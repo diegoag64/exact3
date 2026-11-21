@@ -777,11 +777,11 @@ async function drained(store, limit = 20000) {
   return log;
 }
 
-// Writes posted back to back, with no maintenance request from the caller: none is
-// refused as busy, each is followed by at most its charge in maintenance calls, and the
-// store owes nothing within one rewrite of what it holds after the last. Whatever the
-// commits and the worker's own calls, it reads its allowance once a second at most, on
-// the browser's own estimate and clock.
+// Writes posted back to back, with no maintenance request from the caller: none is refused
+// as busy, and each that another waits behind is followed by at most its charge in
+// maintenance calls. Behind the last no reply waits: the calls there are its charge and the
+// rest's, the join and the merges the burst left due, which write no more than the files
+// hold. The worker reads its allowance once a second at most, on the browser's own clock.
 async function paced(name, seed, shape) {
   const {rows, size, strict, options} = shapes[shape];
   const store = worker(seed);
@@ -802,23 +802,23 @@ async function paced(name, seed, shape) {
     if (refused) throw Error(`a paced write was refused: ${refused.refusal.kind}`);
     let calls = 0, most = 0, reads = 0;
     if (seed) {
-      let allowed = 0, since = 0, floated = 0;
+      let allowed = 0, since = 0, floated = 0, behind = replies.length;
       const log = await drained(store), seconds = Math.floor((performance.now() - opened + 5) / 1000);
       // The charge for a byte at the most the files held: the store's bytes and the pool's units.
-      const charge = rate((await store.call('space')).disk + BigInt(POOL * UNIT));
+      const held = (await store.call('space')).disk + BigInt(POOL * UNIT), charge = rate(held), rest = Math.ceil(Number(held) / (options?.sliceBytes ?? 32768));
       reads = log.filter(([letter]) => letter === 'e').length;
       if (reads > seconds) throw Error(`the worker read its allowance ${reads} times in ${seconds} s of a burst of ${replies.length} commits`);
       for (const [letter, wrote, steps] of log) {
         if (steps > 1) throw Error('a call of the worker held two pool steps');
         if (letter === 'c') {
           const added = strict ? Math.ceil(wrote / UNIT) * UNIT : wrote;
-          // Its charge and that of the commit before it, which floats.
-          [allowed, since, floated] = [Math.ceil(charge * (added + floated) / UNIT), 0, added];
+          // Its charge and that of the commit before it, which floats, and the rest's behind the last.
+          [allowed, since, floated] = [Math.ceil(charge * (added + floated) / UNIT) + (--behind ? 0 : rest), 0, added];
         } else if (letter === 'm' && ++since > allowed) {
           throw Error(`a write was followed by more than its charge of ${allowed} maintenance calls`);
         }
         calls += letter === 'm';
-        most = Math.max(most, since);
+        if (behind) most = Math.max(most, since);
       }
       const {slice} = shapes[shape];
       if (slice && most > Math.ceil(charge * (Math.ceil(size * 346 / UNIT) * UNIT + (1 << 20) / 15) / slice) + 6) throw Error(`a write waited for ${most} maintenance calls at a charge of ${charge}`);
@@ -1240,7 +1240,7 @@ async function countMany(size, seed) {
 
 // What the pool costs in host imports and milliseconds: a first open, which makes the fixed
 // names, a later open, the maintenance call that freezes and the ones whose publish takes
-// one file back and two.
+// a file back: a flush's one, and the three of a join one a reply.
 export async function poolCosts() {
   const store = worker('none');
   const timed = async (op, fields) => {
@@ -1254,8 +1254,8 @@ export async function poolCosts() {
   try {
     const opening = {name: 'pool-costs', epoch: 1n, options: small};
     const firstOpen = await timed('open', opening);
-    // The first cycle's publish takes back the frozen log. The second's takes back the
-    // frozen log and the run it replaced.
+    // Each cycle's publish takes back the frozen log, and its run is one more of the list.
+    // Behind the third the join's publish takes back the three runs it read, one a reply.
     const cycle = async first => {
       for (let i = 0; i < 25; i++) await commit(store, [row(first + i)]);
       const freeze = await timed('maintain');
@@ -1273,9 +1273,9 @@ export async function poolCosts() {
       return [freeze, reclaim, later];
     };
     const [freeze, reclaim, none] = await cycle(1);
-    const [, reclaimTwo, second] = await cycle(26);
-    same([freeze.calls.truncate, reclaim.calls.truncate, none, reclaimTwo.calls.truncate, second], [undefined, 1, 0, 1, 1],
-      'a freeze takes nothing back, the first publish one file, and the next two in two replies');
+    const [, reclaimTwo, second] = await cycle(26), [, , joined] = await cycle(51);
+    same([freeze.calls.truncate, reclaim.calls.truncate, none, reclaimTwo.calls.truncate, second, joined], [undefined, 1, 0, 1, 0, 3],
+      'a freeze takes nothing back, a flush\'s publish one file, and the join of three runs three in three replies');
     await store.call('close');
     const laterOpen = await timed('open', opening);
     same([firstOpen.made, laterOpen.made], [2 + POOL, 0], 'names made at a first open and at a later one');

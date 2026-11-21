@@ -103,7 +103,7 @@ pub(super) struct Session {
     pub(super) store: WebStore<Pool<Names>>,
     pub(super) debt: Debt,
     /// How the pool step of the last accepted call went, as the module's `served`.
-    served: Result<bool, Refusal>,
+    pub(super) served: Result<bool, Refusal>,
     /// What the maintenance calls have paid: what each wrote, and a unit where less.
     paid: u64,
     /// The bytes the files held when the last commit was charged.
@@ -361,8 +361,10 @@ impl Session {
 /// The default maintenance slice, the most a call writes outside a freeze.
 const SLICE: u64 = 32 * 1024;
 /// The calls of one commit's wait that write less than a slice and pay a unit: a
-/// take-back, a freeze, the start of a merge and each job's publication.
-const SPARE: u64 = 6;
+/// freeze, and for each of two jobs the call that closes its run, its publication and
+/// the take-backs of what it retired, which for a join are three runs. Nine are counted
+/// where a wait holds a flush and the join behind it, in the fill of small entries.
+const SPARE: u64 = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Shape {
@@ -629,15 +631,22 @@ fn writes_sent_back_to_back_are_slowed_and_not_refused() {
     for shape in [Shape::Rows, Shape::Relaxed] {
         paced(shape, &[8_000, 64_000]);
     }
-    // A debt charged by extent alone is refused at 92,000 of these rows.
+    // A debt charged by extent alone is refused at 1,845,000 of these rows.
     paced(Shape::Entries, &[64_000, 512_000]);
 }
 
 /// Values of 64 KiB, at the bytes of 64,000 rows of 340, and a fill whose batches put
-/// again and delete earlier rows: neither is refused, and each wait is its charge.
+/// again and delete earlier rows: neither is refused, and each wait is its charge. The
+/// churned fill goes to 6,400 rows here and to 64,000 hourly.
 #[test]
 fn large_values_and_churned_rows_are_slowed_and_not_refused() {
     paced(Shape::Large, &[332]);
+    paced(Shape::Churn, &[6_400]);
+}
+
+#[test]
+#[ignore = "hourly: churned rows through 64,000"]
+fn hourly_churned_rows_are_slowed_and_not_refused_through_64_000_rows() {
     paced(Shape::Churn, &[6_400, 64_000]);
 }
 
@@ -658,6 +667,12 @@ fn seeded_debt_that_reads_its_charge_once_is_refused() {
 
 #[test]
 fn no_commit_waits_for_more_than_its_charge_at_the_stores_size() {
+    even(&[8_000], &[(13, 12)]);
+}
+
+#[test]
+#[ignore = "hourly: the law of even payment at 8,000 and 64,000 rows of one fill"]
+fn hourly_no_commit_waits_for_more_than_its_charge_through_64_000_rows() {
     even(&[8_000, 64_000], &[(13, 12), (18, 14)]);
 }
 
@@ -668,7 +683,7 @@ fn hourly_no_commit_waits_for_more_than_its_charge_at_the_stores_size() {
     // begins near 970,000 rows is finished.
     even(
         &[64_000, 512_000, 1_000_000, 1_100_000],
-        &[(18, 14), (35, 26), (53, 40), (55, 44)],
+        &[(18, 14), (35, 26), (54, 40), (56, 44)],
     );
 }
 

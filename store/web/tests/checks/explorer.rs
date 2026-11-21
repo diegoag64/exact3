@@ -188,6 +188,12 @@ fn measure(seeds: u64, limits: Limits) {
 
 #[test]
 fn web_survives_crashes() {
+    measure(1, LIMITS);
+}
+
+#[test]
+#[ignore = "hourly: two generated scripts at the small limits"]
+fn hourly_web_survives_crashes_of_two_scripts_at_the_small_limits() {
     measure(2, LIMITS);
 }
 

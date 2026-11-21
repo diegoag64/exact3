@@ -21,6 +21,7 @@ mod room;
 mod rows;
 mod run;
 mod run_law;
+mod six;
 mod tree_law;
 mod upgrade;
 mod upgrade_fixture;
@@ -126,6 +127,14 @@ pub(super) enum Defect {
     UnorderedList,
     FreezeByRun,
     FlushIntoSealed,
+    /// The pace's figure of a flush leaves out the frozen log's records.
+    PaceForgetsLog,
+    /// The pace's figure of a job in flight is not reduced by what its output holds.
+    PaceKeepsWhole,
+    /// The pace's room counts the list's free places and no leading run.
+    PaceRoomOfFreePlaces,
+    /// No merge is ever due and every flush takes the newest run with it: one run of
+    /// the newest level at any length, which each flush writes again.
     NeverMergesDown,
     MergeBlocksFlush,
     /// The logs are bounded by their extent alone, as before the replay bound.
@@ -165,8 +174,6 @@ pub(super) enum Defect {
     /// A freeze is tried, and a merge abandoned for it, before a merge that is written
     /// is published.
     FreezeBeforeWritten,
-    /// The newest run is merged down only from a list short of four.
-    NewestStays,
     /// A key beside a long block is held by that block's run, as missing.
     LongBlockHolds,
     /// Each listed run keeps the store's whole bound of index pages.
@@ -189,6 +196,14 @@ pub(super) enum Defect {
     DestroyReadsNoNamedFile,
     /// A commit asks the host again at each reserve its figure does not hold.
     AsksEachReserve,
+    /// A flush merges the frozen memtable into the newest run while that run is of the
+    /// newest level, as before a flush wrote a run of its own, and nothing is joined.
+    FlushIntoNewest,
+    /// The leading runs of the newest level are joined once they are four.
+    JoinsAtFour,
+    /// A run of the newest level that owes for its deletes is merged down with a newer
+    /// run above it left where it is.
+    OwingMergesDownFirst,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;
@@ -450,17 +465,18 @@ fn directory(host: TestHost, defect: Defect) -> Driver {
 
 /// A job a check chooses in place of maintenance's own (LLP 1172.026.004.000 §6): the
 /// frozen memtable over this many of the newest runs, or the two newest or the two oldest
-/// runs alone.
+/// runs alone, or this many of the newest runs alone, as the join takes them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Chosen {
     Flush(usize),
     Newest,
     Oldest,
+    Join(usize),
 }
 
 impl<F: FileLayer + FileInventory> WebStore<F> {
     /// Makes `chosen` the next job, or answers false where a job is under way, the list
-    /// does not hold its runs, its output would be a fifth, or the log has no commit.
+    /// does not hold its runs, its output would be a seventh, or the log has no commit.
     pub(super) fn choose_job(&mut self, chosen: Chosen) -> bool {
         let runs = self.runs.len();
         let job = match chosen {
@@ -479,6 +495,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                     runs - 2
                 },
                 to: if chosen == Chosen::Newest { 2 } else { runs },
+            },
+            Chosen::Join(count) if (2..=runs).contains(&count) => Job {
+                frozen: false,
+                from: 0,
+                to: count,
             },
             _ => return false,
         };
@@ -515,8 +536,8 @@ pub(super) fn asked(defect: Defect, older: &[crate::run::Run], moved: bool) -> &
     &older[usize::from(past && !older.is_empty())..]
 }
 
-/// Options under which a store keeps one run at any size and refuses no commit as busy,
-/// for the laws of one run.
+/// Options under which every run is of the newest level at any size, so that a store at
+/// rest keeps one run or two, and no commit is refused as busy: for the laws of one run.
 fn one_run() -> Options {
     Options {
         level_bytes: u64::MAX,

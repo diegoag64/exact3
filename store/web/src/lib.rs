@@ -18,7 +18,7 @@ use exact_store_api::{
 use exact_store_files::{FileInventory, FileLayer, FileNumber, FileRequests};
 use format::{boundary, damage, file_error};
 use maintenance::{upcoming, Job, Rewrite, Slice};
-use manifest::{Manifest, MAX_RUNS};
+use manifest::{Manifest, FORMAT_RUNS, MAX_RUNS};
 use rows::Rows;
 use std::cell::RefCell;
 use std::num::NonZeroU64;
@@ -55,6 +55,19 @@ pub struct Pace {
     /// Whether a maintenance call would find work owed. A range can make it so: one that
     /// passes more of a run's deletes than the run may keep leaves its merge down owed.
     pub owes: bool,
+    /// The most bytes the flush in flight has still to write: the bound on a run of the
+    /// frozen log's records and its input runs' entries, less what its output holds,
+    /// and a slice at least until it is published. With a freeze owed and no flush in
+    /// flight, the same bound of the live log's records and the runs that flush would
+    /// take. Zero otherwise. Never less than the flush goes on to write.
+    pub flush_left: u64,
+    /// The same of the merge in flight, by its input runs' entries, or of the merge
+    /// that is due and not begun. Zero where none is.
+    pub merge_left: u64,
+    /// The bytes of runs the list can still take before a freeze has no place: the
+    /// newest level's target for each free place of the list and for each leading run
+    /// of the newest level that no merge holds, less what those runs hold.
+    pub list_room: u64,
 }
 
 impl Pace {
@@ -89,6 +102,10 @@ pub struct Options {
     pub replay_entries: u64,
     /// The most bytes of index pages the listed runs keep beside their roots.
     pub index_cache_bytes: usize,
+    /// The most runs the policy lists: six, the most this build reads. The checks seed
+    /// five, where a freeze can find the list with no place, and seven, which the pool
+    /// of twelve files does not hold and whose manifest this build refuses to open.
+    pub list_runs: usize,
 }
 
 impl Default for Options {
@@ -106,6 +123,7 @@ impl Default for Options {
             replay_bytes: 3 * 1024 * 1024,
             replay_entries: 3 * 8192,
             index_cache_bytes: 4 * 1024 * 1024,
+            list_runs: MAX_RUNS,
         }
     }
 }
@@ -133,6 +151,11 @@ impl<H> WebDirectory<H> {
         if options.slice_bytes < manifest::MAX_BYTES {
             return Err(Refusal::HostFailure(
                 "maintenance slice must be at least 184 bytes".into(),
+            ));
+        }
+        if !(4..=FORMAT_RUNS).contains(&options.list_runs) {
+            return Err(Refusal::HostFailure(
+                "the list must be four to seven runs".into(),
             ));
         }
         if options.backpressure_bytes <= exact_store_api::MAX_BATCH_BYTES as u64 {
@@ -202,7 +225,7 @@ pub struct WebStore<F> {
     #[cfg(test)]
     chosen: bool,
     /// The files a published run replaced, to hand back in the next maintenance call.
-    retired: Option<[Option<FileNumber>; MAX_RUNS + 1]>,
+    retired: Option<[Option<FileNumber>; FORMAT_RUNS + 1]>,
     options: Options,
     commit_slice_limit: usize,
     stopped: Option<Refusal>,
@@ -312,7 +335,7 @@ impl<H: Host> WebDirectory<H> {
         let live = next_number(&present, state.next)?;
         let state = Manifest {
             first: 0,
-            runs: [None; MAX_RUNS],
+            runs: [None; FORMAT_RUNS],
             frozen: None,
             next: live.checked_add(1).ok_or(Refusal::Full)?,
             ..advance(state, 0, None)?
@@ -365,7 +388,7 @@ impl<H: Host> WebDirectory<H> {
                         next: 3,
                         log: None,
                         first: 1,
-                        runs: [None; MAX_RUNS],
+                        runs: [None; FORMAT_RUNS],
                         frozen: None,
                     },
                 )
@@ -728,6 +751,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             maintained: self.written.1,
             held,
             owes: self.owes_work(),
+            flush_left: self.left(true),
+            merge_left: self.left(false),
+            list_room: self.list_room(),
         }
     }
 

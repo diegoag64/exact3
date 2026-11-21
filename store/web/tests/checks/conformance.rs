@@ -635,6 +635,9 @@ fn compare_small_slices(rows: u8, defect: Defect) -> Result<usize, &'static str>
         vec![put(1, 90, 300), Operation::Delete(key(3))],
         Durability::Strict,
     )?;
+    // The flush of a full list, which takes the newest run with it: a rewrite of
+    // every row, where a flush with a place writes only the two entries.
+    assert!(store.choose_job(Chosen::Flush(1)));
     store.defect = defect;
     comparisons += 1;
     let mut resume_steps = 0;
@@ -705,14 +708,14 @@ fn seeded_partial_rewrite_loses_a_resumed_row() {
 
 /// What the hook's jobs did under the reference's script. The kinds are a flush on top,
 /// a flush with the newest run, a flush with every run of two or more, the two newest
-/// runs and the two oldest.
+/// runs, the two oldest, and the three newest as the join takes them.
 #[derive(Debug, Default)]
 struct JobCensus {
-    started: [usize; 5],
-    published: [usize; 5],
+    started: [usize; 6],
+    published: [usize; 6],
     /// Reads by the count of runs listed, and by each place above the oldest whose run
     /// held a delete.
-    reads: [usize; 5],
+    reads: [usize; 7],
     deletes: [usize; 3],
     /// Reads made while a job was under way.
     inside: usize,
@@ -826,13 +829,14 @@ impl Store for Hooked {
         self.store.commit(batch, mode)?;
         self.serve();
         let runs = self.store.runs.len();
-        let kind = [0, 0, 0, 0, 1, 2, 3, 4, 5, 5][self.pick(10) as usize];
+        let kind = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6][self.pick(10) as usize];
         let chosen = match kind {
             0 => Some(Chosen::Flush(0)),
             1 => Some(Chosen::Flush(1)),
             2 if runs >= 2 => Some(Chosen::Flush(runs)),
             3 => Some(Chosen::Newest),
             4 => Some(Chosen::Oldest),
+            5 => Some(Chosen::Join(3)),
             _ => None,
         };
         if self.pending.is_none() && chosen.is_some_and(|chosen| self.store.choose_job(chosen)) {

@@ -429,11 +429,14 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // its stretch of deletes and by its share of the run below, and a range that starts
   // the merge it left owed, raise the share to 58 KiB: the range's part, with a run's
   // figure held to the deletes it holds and the pace's word that maintenance owes work,
-  // costs 166 more, in the module (LLP 1172.026.004 §5).
+  // costs 166 more, in the module (LLP 1172.026.004 §5). A list of up to six runs, a
+  // flush that writes a run of its own, the join of the newest level's runs and the three
+  // figures the pace states of that work cost 874 more, in the module, which raises the
+  // share to 59 KiB (LLP 1172.026.004 §5).
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 59392) throw Error('store publication exceeds its 58 KiB share');
+    if (wasmBrotli + jsBrotli > 60416) throw Error('store publication exceeds its 59 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 59393 - size.jsBrotli})).toThrow('58 KiB share');
+  expect(() => lean({...size, wasmBrotli: 60417 - size.jsBrotli})).toThrow('59 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);

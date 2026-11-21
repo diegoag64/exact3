@@ -240,6 +240,9 @@ fn seeded_reader_that_ignores_the_predecessor_checksum_applies_the_record() {
 /// `d`, and the newer deletes `b` and `f`, replaces `c` and puts an empty `e`.
 const TWO_RUNS: &str = "a list of two runs: a delete hides an older put beside an empty value";
 
+/// Six runs, the most a list holds: each key's newest entry is in a different run.
+const SIX_RUNS: &str = "a list of six runs: the newest entry of each key wins through all six";
+
 #[test]
 fn seeded_reader_that_ignores_a_delete_in_a_run_shows_the_entry_it_hides() {
     let shown = [("a", "1"), ("b", "2"), ("c", "5"), ("d", "4"), ("e", "")];
@@ -253,7 +256,8 @@ fn seeded_reader_that_ignores_a_delete_in_a_run_shows_the_entry_it_hides() {
     // has none.
     assert!(!failed.contains(&"a list of three runs in order"));
     assert!(failed.contains(&"a list of four runs with deletes at every level but the oldest"));
-    assert_eq!(failed.len(), 7, "{failed:?}");
+    assert!(failed.contains(&SIX_RUNS));
+    assert_eq!(failed.len(), 10, "{failed:?}");
     assert!(failed.iter().all(|name| name.starts_with("a list of")));
 }
 
@@ -267,8 +271,34 @@ fn seeded_reader_that_lets_the_oldest_run_win_answers_the_older_value() {
         "a delete in a log hides a run's value",
     );
     assert!(failed.contains(&"a list of four runs under a frozen log and a live one"));
-    assert_eq!(failed.len(), 9, "{failed:?}");
+    assert!(failed.contains(&SIX_RUNS));
+    assert_eq!(failed.len(), 12, "{failed:?}");
     assert!(failed.iter().all(|name| name.starts_with("a list of")));
+}
+
+/// A reader that reads the four newest runs of a list, as a build that lists four did,
+/// answers a list of six without the rows only its two oldest runs hold.
+#[test]
+fn seeded_reader_that_reads_four_runs_of_a_list_loses_the_rows_under_them() {
+    let failed = refuses(
+        Seed::ReadsFourRuns,
+        SIX_RUNS,
+        over(
+            &[("a", "11"), ("b", "10"), ("c", "12")],
+            12,
+            &[8, 7, 6, 5, 4, 3],
+            &[9],
+        ),
+        "a list of four runs with deletes at every level but the oldest",
+    );
+    std::println!("a reader of four runs fails {failed:?}");
+    assert!(failed.contains(
+        &"a list of five runs: a put under four newer runs, and a delete over four older"
+    ));
+    assert!(failed.contains(&"a slot that names six runs"));
+    assert!(failed
+        .iter()
+        .all(|name| name.contains("five runs") || name.contains("six runs")));
 }
 
 #[test]
@@ -294,24 +324,23 @@ fn seeded_reader_that_reads_a_reserved_count_of_runs_as_torn_opens_the_older_sto
     let older = Outcome::Store(older);
     let failed = refuses(
         Seed::ReservedRunsTorn,
-        "a slot that names five runs beside an older slot that names four",
+        "a slot that names seven runs beside an older slot that names four",
         older.clone(),
         "a slot that names five runs under a checksum that fails beside an older slot that names four",
     );
-    for count in ["five", "six", "seven"] {
-        let named = format!("a slot that names {count} runs");
-        let alone = read_seeded(&case(&named).files(), Seed::ReservedRunsTorn);
-        assert_eq!(alone, cannot(Rule::NoManifest), "{named}");
-        let newer = format!("{named} beside a newer slot that names four");
-        let newer = read_seeded(&case(&newer).files(), Seed::ReservedRunsTorn);
-        assert_eq!(newer, older, "{named}");
-    }
-    let foreign = case("a slot that names five runs beside a foreign slot").files();
+    let named = "a slot that names seven runs";
+    let alone = read_seeded(&case(named).files(), Seed::ReservedRunsTorn);
+    assert_eq!(alone, cannot(Rule::NoManifest), "{named}");
+    let newer = format!("{named} beside a newer slot that names four");
+    let newer = read_seeded(&case(&newer).files(), Seed::ReservedRunsTorn);
+    assert_eq!(newer, older, "{named}");
+    let foreign = case("a slot that names seven runs beside a foreign slot").files();
     let foreign = read_seeded(&foreign, Seed::ReservedRunsTorn);
     assert_eq!(foreign, Outcome::NotAByteStore);
-    // Each count alone and beside either slot, one beside a foreign slot, and the four
-    // that fill the slot.
-    assert_eq!(failed.len(), 14, "{failed:?}");
+    // Seven alone and beside either slot, beside a foreign slot, and with the four logs
+    // that fill the slot. Five and six are read, and a reserved count of logs beside
+    // them is refused by the seeded reader as by the sound one.
+    assert_eq!(failed.len(), 5, "{failed:?}");
     assert!(failed
         .iter()
         .all(|name| name.starts_with("a slot that names")));

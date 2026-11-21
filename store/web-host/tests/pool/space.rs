@@ -294,10 +294,16 @@ fn bytes_on_disk_are_within_the_space_mark_after_single_edits() {
     moves_write_what_edits_do(&fill, &moved, &kept).unwrap();
     let harness = law(rows, edits, eighth(), Edit::Harness).unwrap();
     queue_writes_what_edits_do(&harness, [&fill, &kept], edits).unwrap();
-    // The edits' run waits for its level, with the deletes of the entries it moved or
-    // with none: a run of edits is left above the fill's.
-    assert_eq!((fill.runs.len(), moved.runs.len()), (1, 2));
-    assert_eq!(kept.runs.len(), 2, "a run of edits above the fill's");
+    // A list at rest holds at most two runs of the newest level, one of the next and
+    // the oldest. The fill leaves one run, and the edits a run above it until that run
+    // reaches its level.
+    assert_eq!(fill.runs.len(), 1);
+    for edited in [&moved, &kept, &harness[0], &harness[1]] {
+        assert!(
+            edited.runs.len() <= 4,
+            "a list at rest holds at most four runs"
+        );
+    }
 }
 
 /// The write law of single edits, on the pool: edits that each move a scattered index
@@ -365,13 +371,12 @@ fn hourly_bytes_on_disk_are_within_the_space_mark_after_30_000_single_edits() {
         let [fill, moved] = law(rows, 30_000, Options::default(), Edit::Moves).unwrap();
         let [_, kept] = law(rows, 30_000, Options::default(), Edit::Stands).unwrap();
         let harness = law(rows, 30_000, Options::default(), Edit::Harness).unwrap();
-        // At 512,000 rows the harness's fill leaves a run of 61 MB under the oldest, and
-        // the edits fill its level, which writes the oldest run once whatever its
-        // deletes are: the figure there is a reading.
-        let queue = queue_writes_what_edits_do(&harness, [&fill, &kept], 30_000);
-        assert!(queue.is_ok() || rows == 512_000, "{queue:?}");
-        for edited in [&moved, &kept] {
-            assert!(edited.runs.len() <= 3, "a list at rest is under four runs");
+        queue_writes_what_edits_do(&harness, [&fill, &kept], 30_000).unwrap();
+        for edited in [&moved, &kept, &harness[0], &harness[1]] {
+            assert!(
+                edited.runs.len() <= 4,
+                "a list at rest holds at most four runs"
+            );
         }
         moves_write_what_edits_do(&fill, &moved, &kept).unwrap();
         println!("{rows} rows: {:?}", began.elapsed());

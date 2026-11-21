@@ -55,10 +55,16 @@ impl Slices {
         for _ in 0..65_536 {
             volume.serve(store);
             let prior = store.state.runs[0];
-            let freeze = store.owes_work() && store.rewrite.is_none() && store.retired.is_none();
-            let budget = store.options.slice_bytes as u64;
+            // A call that freezes is told by the log it leaves frozen: a merge's slice
+            // also runs with no flush in flight.
+            let (frozen, budget) = (store.state.frozen, store.options.slice_bytes as u64);
+            let flushes = 2 + u64::from(store.log.through != store.log.number);
+            let before = volume.counts.get();
+            let start = Instant::now();
+            let more = store.maintain().unwrap();
+            self.peak_time = self.peak_time.max(start.elapsed());
+            let freeze = store.state.frozen != frozen && store.state.frozen.is_some();
             let (flush_limit, write_limit, call_limit) = if freeze {
-                let flushes = 2 + u64::from(store.log.through != store.log.number);
                 (
                     flushes,
                     format::UNIT + manifest::MAX_BYTES as u64,
@@ -68,10 +74,6 @@ impl Slices {
                 let calls = 4 * (budget / (format::UNIT - 4)) + 11;
                 (1, budget, calls.saturating_add(self.asks))
             };
-            let before = volume.counts.get();
-            let start = Instant::now();
-            let more = store.maintain().unwrap();
-            self.peak_time = self.peak_time.max(start.elapsed());
             let after = volume.counts.get();
             let flushes = after.flushes - before.flushes;
             let written = after.written_bytes - before.written_bytes;
@@ -335,14 +337,22 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
             .unwrap();
     }
     let live = store.live();
-    let run = store.state.runs[0].unwrap();
+    // With the levels off every run is of the newest level, and a rest leaves one or two.
+    let listed: Vec<_> = store.state.runs().collect();
+    assert!(listed.len() <= 2, "{listed:?}");
     directory.close(store).unwrap();
     // Both writer epochs open the same image, including the relaxed appends.
     let run_image = std::mem::take(&mut *volume.bytes.borrow_mut());
     let log_bytes = run_image[&live].len() as u64;
-    let footer = &run_image[&run.number][run.length as usize - 40..];
-    let root_len = u16::from_le_bytes([footer[4], footer[5]]) as usize;
-    let root_at = run.length - 40 - root_len as u64;
+    // Each listed run's three reads: its header, its footer and its root.
+    let three = |run: &crate::run::File| {
+        let footer = &run_image[&run.number][run.length as usize - 40..];
+        let root_len = u16::from_le_bytes([footer[4], footer[5]]) as usize;
+        let root_at = run.length - 40 - root_len as u64;
+        [(0, 16), (run.length - 40, 40), (root_at, root_len)]
+    };
+    let wanted: Vec<_> = listed.iter().flat_map(three).collect();
+    let roots = wanted.iter().map(|read| read.1 as u64).sum::<u64>();
     println!("{rows} rows | get: {} block, {point_time:?} | range: {range_reads} blocks, {range_time:?} | strict: {} calls, {strict_time:?} | slices: {} calls to maintain, peak {} file calls, {} B, {} flush, {:?} | churn: {} cycles, {churn_bytes} B + {charged_padding} B padding, {amplification:.3} B/B, {churn_wall:?}",
         point.reads, strict.total(), churn.slices + initial.slices,
         churn.peak_calls.max(initial.peak_calls), churn.peak_bytes.max(initial.peak_bytes),
@@ -362,7 +372,7 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
         let mut run_reads = Vec::new();
         let mut replay_bytes = 0;
         for (file, offset, size) in volume.read_trace.take().unwrap() {
-            if file == run.number {
+            if listed.iter().any(|run| run.number == file) {
                 run_reads.push((offset, size));
             } else if file == live {
                 replay_bytes += size as u64;
@@ -371,11 +381,12 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
             }
         }
         let publish = u64::from(epoch == 2);
-        if run_reads != [(0, 16), (run.length - 40, 40), (root_at, root_len)]
+        let lengths = 3 + listed.len() as u64;
+        if run_reads != wanted
             || replay_bytes > 2 * log_bytes
-            || (open.lengths, open.writes, open.flushes) != (4, publish, 1 + publish)
+            || (open.lengths, open.writes, open.flushes) != (lengths, publish, 1 + publish)
             || open.written_bytes != publish * manifest::MAX_BYTES as u64
-            || open.read_bytes > 2 * 184 + 56 + root_len as u64 + 2 * log_bytes
+            || open.read_bytes > 2 * 184 + roots + 2 * log_bytes
             || open.trims > 2
         {
             return Err(OPEN);
@@ -435,6 +446,9 @@ fn seeded_run_work(rows: u32) {
         (Defect::ExtraTakeoverFlush, OPEN),
         (Defect::RewriteTooSoon, AMPLIFICATION),
     ] {
+        // A freeze at every commit writes each small run and its joins: the mark is
+        // passed once the store is some hundred commits long.
+        let rows = [rows, rows.max(8_000)][usize::from(defect == Defect::RewriteTooSoon)];
         let found = law(rows, defect, true);
         assert_eq!(found, Err(expected), "{rows} rows: {expected}");
         println!("{rows} rows: {expected}");

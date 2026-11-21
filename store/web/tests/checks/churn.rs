@@ -602,6 +602,9 @@ fn rewrite_flush_law(rows: u32, defect: Defect) -> Result<(), &'static str> {
     let batch =
         Batch::new((0..100).map(|row| Operation::Put(key(row, 40), vec![42; 300]))).unwrap();
     store.commit(&batch, Durability::Relaxed).unwrap();
+    // The flush of a full list, which takes the newest run with it: a rewrite of every
+    // row, so that a run is written that is longer than one flush may cover.
+    assert!(store.choose_job(super::Chosen::Flush(1)));
     let mut phases = BTreeMap::<_, PhaseWork>::new();
     let mut run_flushes = 0;
     let mut run_covered = 0;

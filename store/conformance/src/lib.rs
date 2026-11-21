@@ -354,7 +354,10 @@ impl Check {
     }
 
     fn maintain(&self, store: &mut impl Store) -> Result<(), Difference> {
-        const SLICES: usize = 8;
+        // A flush is five calls under a slice that holds its run: the freeze, the slice,
+        // the run's flush, the publication and the take-back. A store that joins runs
+        // may owe one merge behind it, five more.
+        const SLICES: usize = 10;
         let mut before = self
             .accept("space before maintenance", store.space())?
             .reclaimable;

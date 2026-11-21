@@ -1,5 +1,6 @@
-//! LLP 1172.026.004.000 §6, "What a slot's counts may be": a count of runs of 5 to 7 is
-//! reserved. A slot that states one under a right checksum refuses an open, a read of
+//! LLP 1172.026.004.000 §6, "What a slot's counts may be": a count of seven runs is
+//! reserved, and this build reads and writes five and six. A slot that states seven
+//! under a right checksum refuses an open, a read of
 //! the manifests and a destroy as format 1 that this build does not read, whatever the
 //! other slot holds, and no file changes. Under a wrong checksum, or with counts that do
 //! not fit the slot, it is torn as any slot is.
@@ -181,8 +182,9 @@ pub(super) const PLACES: [Beside; 3] = [Beside::Nothing, Beside::Older, Beside::
 
 #[test]
 fn a_reserved_count_of_runs_refuses_the_open_and_the_destroy_whatever_the_other_slot_holds() {
-    // Each count alone, then with the most logs that fit beside it, which fill the slot.
-    for (count, logs) in [(5, 1), (6, 1), (7, 1), (5, 12), (6, 8), (7, 4)] {
+    // The count alone, then with the most logs that fit beside it, which fill the slot,
+    // and the counts of logs this build does not read beside five and six runs.
+    for (count, logs) in [(7, 1), (7, 4), (5, 12), (6, 8)] {
         for beside in PLACES {
             let named = format!("{count} runs and {logs} logs beside {beside:?}");
             assert_eq!(
@@ -197,13 +199,13 @@ fn a_reserved_count_of_runs_refuses_the_open_and_the_destroy_whatever_the_other_
             );
         }
     }
-    println!("reserved counts of runs: 18 slots refuse an open, a read of the manifests and a destroy, with every file unchanged");
+    println!("reserved counts of runs: 12 slots refuse an open, a read of the manifests and a destroy, with every file unchanged");
 }
 
 #[test]
 fn seeded_store_that_reads_a_reserved_count_of_runs_as_torn_is_refused() {
     let seed = Defect::ReservedRunsTorn;
-    for count in 5..=7 {
+    for count in [7] {
         assert_eq!(
             open_is_refused(count, 1, Beside::Nothing, seed),
             Err(NO_MANIFEST)
@@ -248,10 +250,10 @@ pub(super) fn torn(
 fn a_reserved_count_under_a_wrong_checksum_or_counts_that_do_not_fit_are_torn() {
     let no_manifest = Refusal::CannotRecover("neither manifest identifies the files".into());
     let edits: [(&str, usize, u32, fn(&mut Vec<u8>)); 5] = [
-        ("a bit of the generation", 5, 1, |bytes| bytes[20] ^= 1),
-        ("a bit of the checksum", 5, 1, |bytes| bytes[140] ^= 1),
-        ("a byte after the checksum", 5, 1, |bytes| bytes[183] = 1),
-        ("a byte past the slot", 5, 1, |bytes| bytes.push(0)),
+        ("a bit of the generation", 7, 1, |bytes| bytes[20] ^= 1),
+        ("a bit of the checksum", 7, 1, |bytes| bytes[172] ^= 1),
+        ("a byte after the checksum", 7, 1, |bytes| bytes[183] = 1),
+        ("a byte past the slot", 7, 1, |bytes| bytes.push(0)),
         // Eight runs fill the slot with no log: the checksum holds, and the count does
         // not fit.
         ("eight runs", 8, 0, |_| {}),
@@ -268,13 +270,13 @@ fn a_reserved_count_under_a_wrong_checksum_or_counts_that_do_not_fit_are_torn() 
     }
 }
 
-/// A handle open when a later build publishes a list of five acknowledges nothing more:
+/// A handle open when a later build publishes a list of seven acknowledges nothing more:
 /// its writer check, in a commit or made by its host, is refused and stops it.
 #[test]
 fn a_writer_that_finds_a_reserved_count_of_runs_acknowledges_nothing_more() {
     for by_host in [false, true] {
         let (volume, mut store) = layered(4, 20, Options::default(), Defect::None);
-        let later = stated(5, 1, Beside::Older, |_| {});
+        let later = stated(7, 1, Beside::Older, |_| {});
         *volume.bytes.borrow_mut() = later.before.clone();
         let refused = match by_host {
             true => store.claim(),

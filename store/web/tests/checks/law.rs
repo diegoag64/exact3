@@ -121,29 +121,39 @@ fn measure(rows: u32, defect: Defect) -> Result<(), &'static str> {
 
 #[test]
 fn web_file_work_law() {
-    for rows in [1000, 64000] {
-        measure(rows, Defect::None).unwrap();
-    }
+    measure(1000, Defect::None).unwrap();
 }
 
 #[test]
 fn seeded_excess_file_work() {
-    for rows in [1000, 64000] {
-        assert_eq!(
-            measure(rows, Defect::ExtraRead),
-            Err("commit exceeded its file call bound")
-        );
-        println!("{rows} rows: commit exceeded its file call bound");
-    }
+    excess_file_work(1000);
 }
 
 #[test]
 fn seeded_excess_open_work() {
-    for rows in [1000, 64000] {
-        assert_eq!(
-            measure(rows, Defect::ExtraOpenLength),
-            Err("open exceeded its file call bound")
-        );
-        println!("{rows} rows: open exceeded its file call bound");
-    }
+    excess_open_work(1000);
+}
+
+#[test]
+#[ignore = "hourly: the file work law and its two seeds at 64,000 rows"]
+fn hourly_web_file_work_law_and_its_seeds_at_64_000_rows() {
+    measure(64000, Defect::None).unwrap();
+    excess_file_work(64000);
+    excess_open_work(64000);
+}
+
+fn excess_file_work(rows: u32) {
+    assert_eq!(
+        measure(rows, Defect::ExtraRead),
+        Err("commit exceeded its file call bound")
+    );
+    println!("{rows} rows: commit exceeded its file call bound");
+}
+
+fn excess_open_work(rows: u32) {
+    assert_eq!(
+        measure(rows, Defect::ExtraOpenLength),
+        Err("open exceeded its file call bound")
+    );
+    println!("{rows} rows: open exceeded its file call bound");
 }

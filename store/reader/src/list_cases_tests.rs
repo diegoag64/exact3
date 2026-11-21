@@ -461,9 +461,11 @@ fn manifests(c: &mut Cases) {
 }
 
 /// §6, "What a slot's counts may be": a count of runs of 5 to 7 fits the slot beside the
-/// logs the sum leaves room for, and is reserved. A slot that states one under a right
-/// checksum refuses the read as format 1, whatever the other slot holds. Under a wrong
-/// checksum, or with counts that do not fit, it is torn and the other slot decides.
+/// logs the sum leaves room for. Five and six are read as lists, and decide against the
+/// other slot by their generation as any slot does. Seven is reserved, and so is a count
+/// of logs of 3 to 16: a slot that states one under a right checksum refuses the read as
+/// format 1, whatever the other slot holds. Under a wrong checksum, or with counts that
+/// do not fit, it is torn and the other slot decides.
 fn reserved(c: &mut Cases) {
     let idle = Log::new(7, 14);
     let runs: Vec<Run> = (0..8u8)
@@ -492,26 +494,48 @@ fn reserved(c: &mut Cases) {
         files
     };
     let unsupported = Outcome::Unsupported { format: 1 };
-    for (count, word) in [(5, "five"), (6, "six"), (7, "seven")] {
-        let stated = slot(&named[..count], &[10]);
+    // Five and six of the runs under log 10, from run 8 down: a list this reader reads,
+    // which holds a row for each run it names and leaves the other runs as debris.
+    for (count, word) in [(5usize, "five"), (6, "six")] {
+        let stated = naming(&named[1..=count], &[10], 14).slot();
         assert_eq!(stated.len(), 184);
-        for (place, generation) in [
-            ("", None),
-            (" beside an older slot that names four", Some(5)),
-            (" beside a newer slot that names four", Some(7)),
+        let keys: Vec<_> = (7 - count..7).map(|i| format!("r{i}")).collect();
+        let rows: Vec<_> = keys.iter().map(|key| (key.as_str(), "1")).collect();
+        let listed: Vec<u32> = (9 - count as u32..9).rev().collect();
+        let longer = Outcome::Store(Store {
+            debris: (2..9 - count as u32).chain([9]).collect(),
+            ..holding(&rows, 13, &listed, &[10])
+        });
+        for (place, generation, want) in [
+            ("", None, &longer),
+            (" beside an older slot that names four", Some(5), &longer),
+            (" beside a newer slot that names four", Some(7), &older),
         ] {
             c.add(
                 &format!("a slot that names {word} runs{place}"),
                 beside(stated.clone(), generation),
-                unsupported.clone(),
+                want.clone(),
             );
         }
     }
+    let seven = slot(&named[..7], &[10]);
+    assert_eq!(seven.len(), 184);
+    for (place, generation) in [
+        ("", None),
+        (" beside an older slot that names four", Some(5)),
+        (" beside a newer slot that names four", Some(7)),
+    ] {
+        c.add(
+            &format!("a slot that names seven runs{place}"),
+            beside(seven.clone(), generation),
+            unsupported.clone(),
+        );
+    }
     // A slot that is no byte store's file decides nothing beside a reserved one.
-    let mut foreign = beside(slot(&named[..5], &[10]), None);
+    let mut foreign = beside(seven, None);
     foreign.insert(1, b"another file".to_vec());
     c.add(
-        "a slot that names five runs beside a foreign slot",
+        "a slot that names seven runs beside a foreign slot",
         foreign,
         unsupported.clone(),
     );
@@ -723,8 +747,88 @@ fn small_pages(c: &mut Cases) {
     }
 }
 
+/// §6, "The list of runs", at the most this build lists: six runs, and five. Key `a` is
+/// put, deleted, put, deleted and put again down the list; `k` is put in each of the
+/// five older runs and deleted in the newest; `x` is deleted and held by no run.
+fn longest(c: &mut Cases) {
+    let layers = [
+        layer(
+            &[
+                put("a", "1"),
+                put("b", "2"),
+                put("c", "3"),
+                put("d", "4"),
+                put("e", "5"),
+                put("f", "6"),
+                put("k", "1"),
+            ],
+            2,
+        ),
+        layer(&[del("a"), put("b", "7"), del("f"), put("k", "2")], 4),
+        layer(&[put("a", "8"), del("c"), put("g", ""), put("k", "3")], 6),
+        layer(&[del("a"), del("b"), put("h", "9"), put("k", "4")], 8),
+        layer(&[put("b", "10"), del("d"), del("g"), put("k", "5")], 10),
+        layer(
+            &[put("a", "11"), put("c", "12"), del("h"), del("k"), del("x")],
+            12,
+        ),
+    ];
+    // Runs 8 down to 3, the newest first.
+    let named: Vec<(u32, &Run)> = (3..9).zip(&layers).rev().collect();
+    c.add(
+        "a list of six runs: the newest entry of each key wins through all six",
+        listed(&named, &[(9, &Log::new(7, 13))], 13),
+        over(
+            &[("a", "11"), ("b", "10"), ("c", "12"), ("e", "5")],
+            12,
+            &[8, 7, 6, 5, 4, 3],
+            &[9],
+        ),
+    );
+    c.add(
+        "a list of five runs: a put under four newer runs, and a delete over four older",
+        listed(&named[1..], &[(9, &Log::new(7, 11))], 11),
+        over(
+            &[("b", "10"), ("e", "5"), ("h", "9"), ("k", "5")],
+            10,
+            &[7, 6, 5, 4, 3],
+            &[9],
+        ),
+    );
+    let mut frozen = Log::new(6, 13);
+    frozen.strict(&[put("d", "13"), del("e")]);
+    let mut live = Log::new(7, 14);
+    live.strict(&[del("a"), put("f", "14")]);
+    c.add(
+        "a list of six runs under a frozen log and a live one",
+        listed(&named, &[(9, &frozen), (10, &live)], 13),
+        over(
+            &[("b", "10"), ("c", "12"), ("d", "13"), ("f", "14")],
+            14,
+            &[8, 7, 6, 5, 4, 3],
+            &[9, 10],
+        ),
+    );
+    // The order is checked through the whole list: the fifth run ends above the fourth.
+    let mut swapped = named.clone();
+    swapped.swap(3, 4);
+    c.add(
+        "a list of six runs whose fourth and fifth are swapped",
+        listed(&swapped, &[(9, &Log::new(7, 13))], 13),
+        cannot(Rule::Sequence),
+    );
+    let mut files = listed(&named, &[(9, &Log::new(7, 13))], 13);
+    files.remove(&3);
+    c.add(
+        "a list of six runs whose oldest run is missing",
+        files,
+        cannot(Rule::Missing),
+    );
+}
+
 pub(crate) fn lists(c: &mut Cases) {
     stores(c);
+    longest(c);
     deletes(c);
     filters(c);
     orders(c);

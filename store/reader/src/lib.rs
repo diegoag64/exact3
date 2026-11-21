@@ -106,6 +106,9 @@ pub(crate) enum Seed {
     /// A reserved count of runs is read as torn, so the other slot decides.
     #[cfg(test)]
     ReservedRunsTorn,
+    /// Only the four newest runs of a list are read.
+    #[cfg(test)]
+    ReadsFourRuns,
     /// A slot's header of a later build of format 1 is read as damaged, so as torn.
     #[cfg(test)]
     LaterHeaderTorn,
@@ -139,6 +142,9 @@ const BLOCK: usize = 4096;
 const MAX_KEY: usize = 1024;
 /// §5 and §7: a record's entries, and one run entry, with their entry headers.
 const MAX_BATCH: usize = 4 * 1024 * 1024;
+/// §6: the most runs of a list this reader reads. A slot of format 1 states up to seven,
+/// and seven is reserved.
+const LIST: u32 = 6;
 /// §6: a reserved first log that is zeros of at most this length is not yet written.
 const UNIT: usize = 4096;
 
@@ -310,7 +316,7 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     let most = 7;
     #[cfg(test)]
     let most = if _seed == Seed::ReservedRunsTorn {
-        4
+        LIST
     } else {
         most
     };
@@ -341,9 +347,9 @@ fn slot(bytes: &[u8], _seed: Seed) -> Slot {
     {
         return Slot::Torn;
     }
-    // Counts of runs of 5 to 7 and of logs of 3 to 16 are reserved: this reader reads
-    // four runs and two logs, and what else such a slot states is not read.
-    if runs > 4 || count > 2 {
+    // A count of runs of 7 and counts of logs of 3 to 16 are reserved: this reader reads
+    // six runs and two logs, and what else such a slot states is not read.
+    if runs > LIST as usize || count > 2 {
         return Slot::Refused(Outcome::Unsupported { format: 1 });
     }
     manifest(bytes, runs, count).map_or(Slot::Torn, Slot::Valid)
@@ -415,7 +421,10 @@ fn recover(files: &Files, manifest: &Manifest, seed: Seed) -> Result<Store, Outc
     // Newest first, so a key keeps the entry of the newest run that holds one. A damaged
     // block refuses only after every run's footer and index and every log are verified.
     let (mut damage, mut bound) = (None, manifest.first);
-    for place in 0..runs.len() {
+    let listed = runs.len();
+    #[cfg(test)]
+    let listed = [listed, listed.min(4)][usize::from(seed == Seed::ReadsFourRuns)];
+    for place in 0..listed {
         match run(files, manifest, place, &mut bound, &mut rows, seed) {
             Err(error @ Outcome::CannotRecover(Rule::RunBlock)) => damage = damage.or(Some(error)),
             result => result?,

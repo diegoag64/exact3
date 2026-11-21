@@ -5,15 +5,17 @@ use crate::checks::Defect;
 use exact_store_api::{Epoch, Refusal};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 
-/// The most runs this build writes in a manifest, and the most it reads.
-pub(crate) const MAX_RUNS: usize = 4;
+/// The most runs this build's policy lists, and the most its reader reads.
+pub(crate) const MAX_RUNS: usize = 6;
 /// The most runs a slot of format 1 states (LLP 1172.026.004.000 §6): a manifest with a
 /// run names a log, and eight runs leave room for none. A count above `MAX_RUNS` is
-/// reserved for a later build.
-const FORMAT_RUNS: usize = 7;
+/// reserved for a later build. A list is held in tables of this length, so that a check
+/// can seed a list of seven, which this build refuses to open.
+pub(crate) const FORMAT_RUNS: usize = 7;
 /// A slot: 40 bytes to the list of runs, 16 for each run, the count of logs, 4 for each
-/// log, the first commit and the checksum. Four runs and sixteen logs fill it.
-pub(crate) const MAX_BYTES: usize = 40 + MAX_RUNS * 16 + 4 + 16 * 4 + 12;
+/// log, the first commit and the checksum. Four runs and sixteen logs fill it, and so
+/// do six runs and eight logs.
+pub(crate) const MAX_BYTES: usize = 40 + 4 * 16 + 4 + 16 * 4 + 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Manifest {
@@ -23,7 +25,7 @@ pub(crate) struct Manifest {
     pub(crate) log: Option<FileNumber>,
     pub(crate) frozen: Option<FileNumber>,
     /// The runs, newest first, with no gap before the last.
-    pub(crate) runs: [Option<run::File>; MAX_RUNS],
+    pub(crate) runs: [Option<run::File>; FORMAT_RUNS],
     pub(crate) first: u64,
 }
 
@@ -59,7 +61,7 @@ fn payload_end(bytes: &[u8], most: usize) -> Option<(usize, usize, usize)> {
 }
 
 fn decode(bytes: &[u8], end: usize, count: usize, logs: usize) -> Option<Manifest> {
-    let mut runs = [None; MAX_RUNS];
+    let mut runs = [None; FORMAT_RUNS];
     for (at, run) in runs.iter_mut().take(count).enumerate() {
         let at = 40 + at * 16;
         *run = Some(run::File {

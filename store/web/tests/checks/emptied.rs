@@ -1156,18 +1156,18 @@ const fn leveled(shape: Shape, freeze_bytes: u64) -> Shape {
 const LEVELED: [(Shape, usize, bool); 6] = [
     (leveled(SHAPES[0], 71), 2, false),
     (leveled(SHAPES[1], 67), 1, false),
-    (leveled(SHAPES[2], 93), 4, true),
-    (leveled(SHAPES[3], 1), 4, true),
-    (leveled(SHAPES[4], 9_765), 4, true),
-    (leveled(SHAPES[5], 9_765), 4, true),
+    (leveled(SHAPES[2], 93), 6, true),
+    (leveled(SHAPES[3], 1), 6, true),
+    (leveled(SHAPES[4], 9_765), 6, true),
+    (leveled(SHAPES[5], 9_765), 6, true),
 ];
 /// The three large shapes. One-row commits freeze after any record. Batches larger than
 /// the eight slices between commits keep a flush in flight, and a merge starts only when
-/// none is, so those two stores list four runs and never have both jobs at once.
+/// none is, so those two stores list six runs and never have both jobs at once.
 const LEVELED_LARGE: [(Shape, usize, bool); 3] = [
-    (leveled(LARGE[0], 1), 4, true),
-    (leveled(LARGE[1], 131_072), 4, false),
-    (leveled(LARGE[2], 131_072), 4, false),
+    (leveled(LARGE[0], 1), 6, true),
+    (leveled(LARGE[1], 131_072), 6, false),
+    (leveled(LARGE[2], 131_072), 6, false),
 ];
 
 /// "A full store can be emptied" over a list of levels: every clause of the law on each

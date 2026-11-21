@@ -21,6 +21,7 @@ mod pace;
 mod ranges;
 mod read_only;
 mod rig;
+mod six;
 mod space;
 
 const ALL: Range<'static> = Range {
@@ -402,8 +403,10 @@ fn every_maintenance_call_through_the_pool_can_crash_or_refuse() {
     );
 }
 
-/// Two logs, two runs and two files asked for ahead: the most the store holds at once.
-const HELD: usize = 6;
+/// The most the cycle holds at once. Its two flushes each write a run above the source's,
+/// and the join of the three takes the source's run: those runs, the logs, the join's
+/// output and the two files asked for ahead are seven at most.
+const HELD: usize = 7;
 
 std::thread_local! {
     /// The pool steps a cycle's worker takes in a reply. The module takes one.

@@ -441,13 +441,20 @@ fn charged(rows: u64) {
             cost.oldest
         );
     }
-    // The charge changes no byte written. A run holds no page of its index when it is
+    // The charge changes no byte written while the handle is kept. An open cuts the job
+    // in flight, which the next handle writes again from its start, and the charge moves
+    // where a join or a merge stands at an open: behind an open at each 500 edits the
+    // bytes written are within 1 in 100. A run holds no page of its index when it is
     // published or found, so the asks behind a publication are charged the pages they
     // read once: under 1 call in 1,000 more with the handle kept, and under 2 in 100
     // behind an open at each 500 edits.
     for (at, most) in [(0, 1_001), (2, 1_020)] {
         let (uncharged, charged) = (&lines[at].3, &lines[at + 1].3);
-        assert_eq!(uncharged.written, charged.written);
+        let apart = uncharged.written.abs_diff(charged.written);
+        assert!(
+            apart * 100 <= uncharged.written * u64::from(at == 2),
+            "{apart}"
+        );
         assert!(charged.calls >= uncharged.calls);
         assert!(charged.calls * 1_000 <= uncharged.calls * most);
     }

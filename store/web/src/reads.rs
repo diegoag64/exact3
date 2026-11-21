@@ -1,4 +1,4 @@
-use crate::manifest::MAX_RUNS;
+use crate::manifest::FORMAT_RUNS;
 use crate::rows::Rows;
 use crate::run::{Cursor, HELD};
 use crate::WebStore;
@@ -100,12 +100,12 @@ impl<F: FileLayer> WebStore<F> {
         }
         let mut live = edits(&self.rows, range).peekable();
         let mut frozen = edits(&self.frozen, range).peekable();
-        let mut disk: [Option<Cursor>; MAX_RUNS] = std::array::from_fn(|at| {
+        let mut disk: [Option<Cursor>; FORMAT_RUNS] = std::array::from_fn(|at| {
             Some(Cursor::new(range.reverse, true)).filter(|_| at < self.runs.len())
         });
         let bounds = (range.lo, range.hi);
         // The deletes of each run passed since the last row returned.
-        let mut passed = [0; MAX_RUNS];
+        let mut passed = [0; FORMAT_RUNS];
         while range.limit > 0 {
             for (run, cursor) in self.runs.iter().zip(disk.iter_mut().flatten()) {
                 loop {
@@ -129,7 +129,7 @@ impl<F: FileLayer> WebStore<F> {
                 }
             }
             // Sources are in precedence order: the memtables, then the runs newest first.
-            let mut entries = [None; 2 + MAX_RUNS];
+            let mut entries = [None; 2 + FORMAT_RUNS];
             (entries[0], entries[1]) = (live.peek().copied(), frozen.peek().copied());
             for (entry, cursor) in entries[2..].iter_mut().zip(disk.iter().flatten()) {
                 *entry = cursor.entry();
@@ -160,7 +160,7 @@ impl<F: FileLayer> WebStore<F> {
                     break;
                 }
                 range.limit -= 1;
-                passed = [0; MAX_RUNS];
+                passed = [0; FORMAT_RUNS];
             }
             #[cfg(test)]
             self.stepped

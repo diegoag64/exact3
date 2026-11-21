@@ -145,7 +145,8 @@ fn a_disk_that_fills_at_any_write_loses_nothing_acknowledged() {
 #[test]
 #[ignore = "seventy runs of a script that writes a run past its 1 MiB flush"]
 fn hourly_a_disk_that_fills_past_a_run_flush_loses_nothing_acknowledged() {
-    loses_nothing("a run past its 1 MiB flush", schedule::BIG, 2, 120);
+    // The first value's run passes its 1 MiB flush once: no later flush takes that run.
+    loses_nothing("a run past its 1 MiB flush", schedule::BIG, 1, 120);
 }
 
 /// Each seeded store is refused by its own rule, at the operation and call that show it.

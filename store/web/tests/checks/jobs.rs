@@ -68,14 +68,15 @@ fn settle(disk: &Files, store: &mut WebStore<CountedFiles>) -> Result<(), Refusa
 const UNIVERSE: std::ops::RangeInclusive<u32> = 1..=40;
 
 /// Three runs, the newer two with deletes of keys the oldest holds, a put above a delete
-/// and an empty value beside one, and the rows they read as.
-fn source() -> (Image, View) {
+/// and an empty value beside one, and the rows they read as. Above them `extra` runs
+/// more, each with a delete of a key the oldest holds, an empty value and a put.
+fn source(extra: u32) -> (Image, View) {
     let mut driver = Driver::new(TestHost::default());
     driver.inner.options.slice_bytes = 1_200;
     let disk = driver.prepare(Path::new(DIR));
     let mut store = driver.inner.open(Path::new(DIR), 1).unwrap();
     let mut rows = View::new();
-    let layers = [
+    let mut layers = vec![
         (1..=24).map(|n| put(n, 1, 300)).collect::<Vec<_>>(),
         vec![
             delete(3),
@@ -93,14 +94,29 @@ fn source() -> (Image, View) {
             put(31, 3, 300),
         ],
     ];
+    for run in 0..extra {
+        let (byte, key) = (4 + run as u8, 14 + 2 * run);
+        layers.push(vec![
+            delete(key),
+            put(key + 1, byte, 0),
+            put(34 + run, byte, 300),
+        ]);
+    }
     for edits in layers {
         commit(&mut store, &mut rows, edits);
         assert!(store.choose_job(Chosen::Flush(0)));
         settle(&disk, &mut store).unwrap();
     }
     let deletes: Vec<_> = store.runs.iter().map(|run| run.deletes).collect();
-    assert_eq!(deletes, [2, 3, 0], "deletes in the newer two runs");
-    assert!(store.runs[2].blocks(&mut *store.files.borrow_mut()).len() >= 2);
+    let (above, below) = deletes.split_at(extra as usize);
+    assert!(above.iter().all(|&deletes| deletes == 1), "{deletes:?}");
+    assert_eq!(
+        below,
+        [2, 3, 0],
+        "deletes in the newer two runs of the three"
+    );
+    let oldest = store.runs.last().unwrap();
+    assert!(oldest.blocks(&mut *store.files.borrow_mut()).len() >= 2);
     (disk.crash().resolve("-").unwrap(), rows)
 }
 
@@ -167,11 +183,11 @@ fn verify(
 /// maintenance call and after each, with a strict commit while the job is under way.
 /// Answers the images verified and the calls the job took.
 fn explore(
-    chosen: Chosen,
+    (extra, chosen): (u32, Chosen),
     defect: Defect,
     search: (usize, usize),
 ) -> Result<(usize, usize), Finding> {
-    let (image, mut rows) = source();
+    let (image, mut rows) = source(extra);
     let disk = Files::from_image(image);
     let mut driver = directory(TestHost::with_disk(disk.clone()), defect);
     driver.inner.options.slice_bytes = 1_200;
@@ -235,12 +251,13 @@ fn explore(
 /// and with the newest run where it does not. Crashes before every file call of every
 /// call and after each. Answers the images verified and whether both jobs were in flight.
 fn explore_pair(
-    merge: Chosen,
+    (extra, merge): (u32, Chosen),
     after: usize,
     defect: Defect,
+    pressed: bool,
     search: (usize, usize),
 ) -> Result<(usize, bool), Finding> {
-    let (image, mut rows) = source();
+    let (image, mut rows) = source(extra);
     let disk = Files::from_image(image);
     let mut driver = directory(TestHost::with_disk(disk.clone()), defect);
     driver.inner.options.slice_bytes = 1_200;
@@ -255,6 +272,7 @@ fn explore_pair(
             let edits = vec![delete(5), delete(31), put(7, 4, 40), put(32, 4, 300)];
             commit(&mut store, &mut rows, edits);
             store.options.freeze_bytes = 0;
+            store.pressed = pressed;
         }
         let phase = match (&store.rewrite, &store.merge) {
             _ if store.retired.is_some() => Phase::Reclaim,
@@ -286,13 +304,22 @@ fn explore_pair(
     Ok((checked.len(), both))
 }
 
-/// Both merges, with the flush begun after each of the merge's calls in `steps`.
+/// The merges of two runs over the three, and over five runs the join of the three newest
+/// and the merge of the two oldest, where the flush's run is the list's sixth: each with
+/// the flush begun after each of the merge's calls in `steps`.
+const PAIRS: [(u32, Chosen); 4] = [
+    (0, Chosen::Newest),
+    (0, Chosen::Oldest),
+    (2, Chosen::Join(3)),
+    (2, Chosen::Oldest),
+];
+
 fn every_pair(steps: impl Iterator<Item = usize> + Clone, search: (usize, usize), floor: usize) {
     let start = std::time::Instant::now();
-    for merge in [Chosen::Newest, Chosen::Oldest] {
+    for merge in PAIRS {
         let (mut images, mut pairs) = (0, 0);
         for after in steps.clone() {
-            let (checked, both) = explore_pair(merge, after, Defect::None, search).unwrap();
+            let (checked, both) = explore_pair(merge, after, Defect::None, false, search).unwrap();
             images += checked;
             pairs += usize::from(both);
         }
@@ -318,24 +345,40 @@ fn hourly_a_flush_ahead_of_a_merge_recovers_at_every_cut() {
 }
 
 /// A flush into the run a merge holds leaves that merge reading a run its inputs are
-/// not, and its publication loses what the flush put there.
+/// not, and its publication loses what the flush put there. A flush takes such a run
+/// only where it takes every run, as after a commit refused for room: that flush gives
+/// the merge up, at every cut, and the seed does not: its merge goes on over a list
+/// that no longer holds its inputs, which the explorer stops at as a panic.
 #[test]
 #[ignore = "hourly: seeded flushes into a sealed run"]
 fn seeded_flush_into_a_sealed_run_is_refused() {
-    let found = explore_pair(Chosen::Newest, 1, Defect::FlushIntoSealed, (12, 3));
-    println!("a flush into a sealed run: {found:?}");
-    assert!(found.is_err(), "{found:?}");
-    assert!(explore_pair(Chosen::Oldest, 1, Defect::FlushIntoSealed, (12, 3)).is_ok());
+    let pair = |merge, defect, pressed| explore_pair(merge, 1, defect, pressed, (12, 3));
+    for merge in [
+        (0, Chosen::Newest),
+        (0, Chosen::Oldest),
+        (2, Chosen::Join(3)),
+    ] {
+        let found = std::panic::catch_unwind(|| pair(merge, Defect::FlushIntoSealed, true));
+        println!("a flush into the runs of {merge:?}: {found:?}");
+        assert!(!matches!(found, Ok(Ok(_))), "{found:?}");
+        let honest = pair(merge, Defect::None, true);
+        assert!(honest.is_ok(), "{honest:?}");
+        assert!(pair(merge, Defect::FlushIntoSealed, false).is_ok());
+    }
 }
 
-/// The frozen memtable on top as a new run, over the newest run, over every run, and the
-/// two newest and the two oldest runs alone.
-const KINDS: [Chosen; 5] = [
-    Chosen::Flush(0),
-    Chosen::Flush(1),
-    Chosen::Flush(3),
-    Chosen::Newest,
-    Chosen::Oldest,
+/// Over the three runs: the frozen memtable on top as a run of its own, over the newest
+/// run, over every run, and the two newest and the two oldest runs alone. Over five runs
+/// the join of the three newest, and over six, a full list, the frozen memtable with the
+/// two newest. Each is the count of runs above the three, and the job.
+const KINDS: [(u32, Chosen); 7] = [
+    (0, Chosen::Flush(0)),
+    (0, Chosen::Flush(1)),
+    (0, Chosen::Flush(3)),
+    (0, Chosen::Newest),
+    (0, Chosen::Oldest),
+    (2, Chosen::Join(3)),
+    (3, Chosen::Flush(2)),
 ];
 
 fn every_job(search: (usize, usize), floor: usize) {
@@ -370,18 +413,27 @@ fn hourly_a_job_of_each_kind_recovers_at_every_cut() {
 /// the first case below in every build on the image a crash at its publish leaves.
 #[test]
 fn a_seeded_merge_that_loses_a_delete_is_refused_on_a_recovered_publish_image() {
-    let found = explore(Chosen::Newest, Defect::MergeDropsDelete, (12, 3)).map(drop);
+    let found = explore((0, Chosen::Newest), Defect::MergeDropsDelete, (12, 3)).map(drop);
     assert_eq!(found, Err((Phase::Publish, What::Range)));
 }
 
 #[test]
 #[ignore = "hourly: the seeded lists at every cut, as the law they break is read"]
 fn seeded_lists_that_lose_a_delete_are_refused() {
-    let found = |chosen, defect| explore(chosen, defect, (12, 3)).map(drop);
+    let found = |chosen, defect| explore((0, chosen), defect, (12, 3)).map(drop);
     assert_eq!(
         found(Chosen::Flush(1), Defect::MergeDropsDelete),
         Err((Phase::Publish, What::Range))
     );
+    // The join of three runs above two more keeps its deletes, and so does a flush that
+    // takes the two newest runs of a full list.
+    for kind in [(2, Chosen::Join(3)), (3, Chosen::Flush(2))] {
+        assert_eq!(
+            explore(kind, Defect::MergeDropsDelete, (12, 3)).map(drop),
+            Err((Phase::Publish, What::Range)),
+            "{kind:?}"
+        );
+    }
     // Into the oldest run a delete is dropped by the rule, so the seed changes nothing.
     assert_eq!(found(Chosen::Oldest, Defect::MergeDropsDelete), Ok(()));
     assert_eq!(
@@ -635,20 +687,28 @@ fn list_law(runs: u32, each: u32, defect: Defect) -> Result<ReadCounts, &'static
     Ok(counts)
 }
 
-/// The law at one, two and four runs, at two sizes eightfold apart.
+/// The law at one, two, four and six runs, at two sizes eightfold apart, the larger
+/// hourly: a get asks at most the six runs of the list, newest first, and the newest
+/// that holds the key answers.
 #[test]
 fn a_read_through_the_list_reads_what_the_law_gives_it() {
-    for each in [250, 2_000] {
-        for runs in [1, 2, 4] {
-            list_law(runs, each, Defect::None).unwrap();
-        }
+    for runs in [1, 2, 4, 6] {
+        list_law(runs, 250, Defect::None).unwrap();
     }
 }
 
 #[test]
-#[ignore = "the read law through four runs of 64,000 rows"]
+#[ignore = "hourly: the read law through one, two, four and six runs of 2,000 rows"]
+fn hourly_a_read_through_the_list_of_runs_of_2_000_rows_reads_what_the_law_gives_it() {
+    for runs in [1, 2, 4, 6] {
+        list_law(runs, 2_000, Defect::None).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "the read law through four and six runs of 64,000 rows"]
 fn hourly_a_read_through_the_list_reads_what_the_law_gives_it() {
-    for runs in [1, 4] {
+    for runs in [1, 4, 6] {
         list_law(runs, 64_000, Defect::None).unwrap();
     }
 }
@@ -665,6 +725,15 @@ fn seeded_reads_through_the_list_are_refused() {
         list_law(4, 250, Defect::ExtraRangeBlock).map(drop),
         Err(READS)
     );
+    // Through six runs a get that reads past a delete answers the row under it, and one
+    // with no filter reads a block of each of the five runs above the oldest.
+    assert_eq!(list_law(6, 250, Defect::NoFilter).map(drop), Err(READS));
+}
+
+#[test]
+#[should_panic(expected = "row")]
+fn seeded_get_past_a_delete_through_six_runs_is_refused() {
+    let _ = list_law(6, 250, Defect::ReadPastDelete);
 }
 
 /// A page read twice through four runs is refused in every build. The list's law is
@@ -1039,17 +1108,22 @@ fn window_holds(
 #[test]
 #[ignore = "hourly: windows through deletes at 64,000 rows"]
 fn a_window_through_deletes_reads_what_the_policy_leaves_above_the_oldest_run() {
-    // Stopped half way and at the end, the deletes are in the logs: a freeze is owed
-    // at 8,192 entries, and its flush is under way at the second stop.
+    // Stopped half way and at the end, the deletes are in the logs or in the run a flush
+    // wrote of them above the oldest run: a freeze is owed at 8,192 entries.
     let half = window_law(64_000, 5_000, false, Defect::None).unwrap();
     let whole = window_law(64_000, 10_000, false, Defect::None).unwrap();
-    assert!(half.logged >= 5_000 && whole.logged >= 10_000);
+    let above = |window: &Window| {
+        let runs = &window.deletes[..window.deletes.len() - 1];
+        window.logged + runs.iter().sum::<u64>()
+    };
+    assert!(above(&half) >= 5_000 && above(&whole) >= 10_000);
     // At rest the run of deletes has been merged down.
     let rest = window_law(64_000, 10_000, true, Defect::None).unwrap();
     assert!(rest.deletes.iter().all(|&deletes| deletes == 0) && rest.logged <= 8_192);
-    // A store of an eighth the rows keeps one run, which drops each delete it is given.
+    // A store of an eighth the rows keeps its deletes in the log, under the freeze's
+    // bound, and no run of it holds one.
     let small = window_law(8_000, 1_000, true, Defect::None).unwrap();
-    assert_eq!(small.deletes, [0]);
+    assert!(small.deletes.iter().all(|&deletes| deletes == 0) && small.logged >= 1_000);
     // A store whose deletes stay in the newer run is refused, and writes less.
     assert_eq!(
         window_law(64_000, 10_000, true, Defect::DeletesStay).err(),
@@ -1057,13 +1131,13 @@ fn a_window_through_deletes_reads_what_the_policy_leaves_above_the_oldest_run() 
     );
 }
 
-/// The window law from a full list. Four runs are written through the hook, 6,000 rows,
-/// 400, 50 and 10, under a level target of 64 KiB, so that from the second their levels
-/// rise and no pair below the newest owes a merge. The policy has the store from there:
+/// The window law from a full list. Six runs are written through the hook, 6,000 rows,
+/// 400, and four of 10, under a level target of 64 KiB: the oldest, one of the level
+/// above it and four of the newest level. The policy has the store from there:
 /// `deleted` adjacent keys of the oldest run are deleted in batches of 100 at one
 /// maintenance call a commit, a freeze owed at 256 entries, and maintenance runs to idle.
 /// Also returns the most runs listed while the deletes were committed and the most
-/// deletes the newest of four held.
+/// deletes the newest run of a full list held.
 fn window_from_a_full_list(deleted: u32, defect: Defect) -> (Window, usize, u64) {
     let options = Options {
         level_bytes: 64 << 10,
@@ -1079,7 +1153,7 @@ fn window_from_a_full_list(deleted: u32, defect: Defect) -> (Window, usize, u64)
         store.maintain().unwrap()
     };
     let mut from = 0;
-    for rows in [6_000, 400, 50, 10] {
+    for rows in [6_000, 400, 10, 10, 10, 10] {
         for start in (from..from + rows).step_by(1_000) {
             let rows = start..(start + 1_000).min(from + rows);
             let batch = Batch::new(rows.map(|row| put(row, 1, VALUE))).unwrap();
@@ -1090,7 +1164,7 @@ fn window_from_a_full_list(deleted: u32, defect: Defect) -> (Window, usize, u64)
         from += rows;
     }
     let levels: Vec<_> = store.runs.iter().map(|run| store.level(run)).collect();
-    assert_eq!(levels, [0, 0, 1, 2]);
+    assert_eq!(levels, [0, 0, 0, 0, 1, 2]);
     store.chosen = false;
     let before = volume.counts.get().written_bytes;
     let (mut listed, mut newest) = (0, 0);
@@ -1122,19 +1196,25 @@ fn window_from_a_full_list(deleted: u32, defect: Defect) -> (Window, usize, u64)
 }
 
 /// With maintenance idle no run above the oldest holds more adjacent deletes than the
-/// bound, from a full list as from a short one: the newest pair owes its merge there too.
+/// bound, from a full list as from a short one: the flushes of a full list take its
+/// leading runs with them, and the run they leave owes its merge down as any does.
 #[test]
 fn a_full_list_merges_its_newest_run_down() {
     let (window, listed, newest) = window_from_a_full_list(3_000, Defect::None);
-    println!("from a full list: at most {listed} runs listed while 3,000 keys were deleted, at most {newest} deletes in the newest of four");
-    let window = window_holds(window, 6_460, 3_000, true).unwrap();
-    assert!(window.deletes.len() < manifest::MAX_RUNS);
-    // A store whose newest run stays while the list is full keeps four runs and every
-    // delete its flushes wrote, for ever.
-    let (window, listed, newest) = window_from_a_full_list(3_000, Defect::NewestStays);
-    assert_eq!((listed, window.deletes.len()), (4, 4));
-    assert!(newest > Options::default().level_deletes && window.deletes[0] >= newest);
-    assert_eq!(window_holds(window, 6_460, 3_000, true).err(), Some(WINDOW));
+    println!("from a full list: at most {listed} runs listed while 3,000 keys were deleted, at most {newest} deletes in the newest of six, {} runs at rest", window.deletes.len());
+    assert_eq!(listed, manifest::MAX_RUNS);
+    let window = window_holds(window, 6_440, 3_000, true).unwrap();
+    assert!(window.deletes.len() <= 4);
+    // A store whose runs never owe for their deletes keeps every delete its flushes
+    // wrote in a run above the oldest.
+    let (window, _, _) = window_from_a_full_list(3_000, Defect::DeletesStay);
+    let held = window.deletes.iter().sum::<u64>();
+    assert!(
+        held > Options::default().level_deletes,
+        "{:?}",
+        window.deletes
+    );
+    assert_eq!(window_holds(window, 6_440, 3_000, true).err(), Some(WINDOW));
 }
 
 /// A key beside a long block of a newer run (LLP 1172.026.004.000 §7). The newer run

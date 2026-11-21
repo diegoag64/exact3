@@ -13,7 +13,7 @@ use super::*;
 /// Answers the images verified, and the deletes the jobs met with a run behind their
 /// output, those they did not write and the runs they asked.
 fn arrive(defect: Defect, search: (usize, usize)) -> Result<(usize, [u64; 3]), Finding> {
-    let (image, mut rows) = source();
+    let (image, mut rows) = source(0);
     let disk = Files::from_image(image);
     let mut driver = directory(TestHost::with_disk(disk.clone()), defect);
     driver.inner.options.slice_bytes = 1_200;
@@ -90,7 +90,7 @@ fn seeded(search: (usize, usize)) {
     let lost = Err((Phase::Publish, What::Range));
     assert_eq!(found(Defect::MergeDropsDelete), lost);
     assert_eq!(found(Defect::AsksPastTheRunBehind), lost);
-    let pair = |defect| explore_pair(Chosen::Newest, 1, defect, search).map(drop);
+    let pair = |defect| explore_pair((0, Chosen::Newest), 1, defect, false, search).map(drop);
     assert_eq!(pair(Defect::AsksAMovedPlaceTwice), lost);
 }
 
@@ -111,7 +111,7 @@ fn hourly_a_delete_an_older_run_holds_at_every_image_of_each_cut() {
     let found = |defect| arrive(defect, WHOLE).map(drop);
     assert_eq!(found(Defect::AsksAMovedPlaceTwice), Ok(()));
     assert_eq!(found(Defect::AsksTheOldestAlone), Ok(()));
-    let pair = explore_pair(Chosen::Newest, 1, Defect::None, WHOLE).map(drop);
+    let pair = explore_pair((0, Chosen::Newest), 1, Defect::None, false, WHOLE).map(drop);
     assert_eq!(pair, Ok(()));
 }
 
@@ -119,7 +119,7 @@ fn hourly_a_delete_an_older_run_holds_at_every_image_of_each_cut() {
 /// as a run on top, so the run that holds it is the one directly behind the output, with
 /// two older runs behind that. Answers what a get of the key returns behind the flush.
 fn middle(defect: Defect) -> Option<Vec<u8>> {
-    let (image, mut rows) = source();
+    let (image, mut rows) = source(0);
     let disk = Files::from_image(image);
     let driver = directory(TestHost::with_disk(disk.clone()), defect);
     let mut store = driver.open(Path::new(DIR), 1).unwrap();

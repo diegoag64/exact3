@@ -498,7 +498,7 @@ fn compare(image: &Image) -> Result<(), Difference> {
     if std::env::var_os("EXACT_STORE_COUNT_COMPARISONS").is_some() {
         println!("compared image");
     }
-    // A writer of this build states at most four runs and two logs (§6), so no image it
+    // A writer of this build states at most six runs and two logs (§6), so no image it
     // leaves, at any crash, holds a slot that states a reserved count.
     for number in [0, 1] {
         let bytes = image.get(&number).map_or(&[][..], |bytes| bytes.as_slice());
@@ -954,14 +954,16 @@ fn seed_finding(seed: Seed, image: &Image) -> Difference {
         .expect_err("crash comparison accepted the seeded reader")
 }
 
-/// The cases of a reserved count of runs, on which the store and the reader agree.
+/// The cases of the reserved count of runs, seven, on which the store and the reader
+/// agree: alone, beside an older, a newer and a foreign slot, and with four logs.
 fn reserved_cases() -> Vec<&'static crate::cases_tests::Case> {
     let cases = crate::cases_tests::cases().iter();
     let reserved = |case: &&crate::cases_tests::Case| {
-        case.want == Outcome::Unsupported { format: 1 } && case.name.starts_with("a slot that")
+        case.want == Outcome::Unsupported { format: 1 }
+            && case.name.starts_with("a slot that names seven runs")
     };
     let cases: Vec<_> = cases.filter(reserved).collect();
-    assert_eq!(cases.len(), 14);
+    assert_eq!(cases.len(), 5);
     cases
 }
 
@@ -987,7 +989,7 @@ fn seeded_reader_that_reads_a_reserved_count_of_runs_as_torn_differs_from_the_st
             case.name
         );
     }
-    println!("reserved runs seed: the comparison refuses the seeded reader on 14 slots");
+    println!("reserved runs seed: the comparison refuses the seeded reader on 5 slots");
 }
 
 #[test]

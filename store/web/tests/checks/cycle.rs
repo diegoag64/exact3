@@ -111,6 +111,11 @@ fn schedule(
             let prior = (store.state, store.log.end, store.log.through);
             let before = driver.host.counts.get().total() as usize;
             driver.host.trace.replace(Some(Vec::new()));
+            // A flush drops a put under a delete only where it takes the put's run, which
+            // the policy leaves to a full list: the seed's cycle takes the newest run.
+            if defect == Defect::KeepDeleted {
+                store.choose_job(super::Chosen::Flush(1));
+            }
             let result = store.maintain();
             let cuts = driver.host.trace.take().unwrap();
             if phase == Phase::Freeze && result.is_err() {

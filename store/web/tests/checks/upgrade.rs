@@ -263,17 +263,14 @@ fn seeded_builds_do_not_read_the_fixture() {
     for (defect, reason) in [
         (Defect::DropLastEdit, RANGE),
         (Defect::SkipFrozen, POINT),
-        (Defect::KeepDeleted, MAINTAINED),
+        (Defect::DropFrozen, MAINTAINED),
     ] {
         for name in IMAGES {
-            // The flush that image resumes takes the newest of its three runs, which
-            // holds no key its frozen log deletes, so that seed changes nothing there.
-            // In `four` the frozen log deletes a key of the newest run, which it takes.
-            let spared = name == "merging" && defect == Defect::KeepDeleted;
-            let wanted = if spared { Ok(()) } else { Err(reason) };
+            // Each image names a frozen log, whose flush writes a run of its own: a
+            // build that drops a put of the frozen log loses a row of every image.
             assert_eq!(
                 opens(&fixture::files(name), &rows, defect),
-                wanted,
+                Err(reason),
                 "{name}"
             );
         }
@@ -311,8 +308,21 @@ fn written() -> ([Image; 4], Wanted) {
         put("damson", 0x64, 100),
         put("elder", 0x65, 100),
     ];
+    // The fixture's build flushed into its newest run. Today's policy does so only from
+    // a full list, so wherever a flush is owed and the check chose no other job, the
+    // check chooses that one.
+    let settle = |store: &mut WebStore<Volume>| loop {
+        if store.plan.is_none() {
+            store.choose_job(Chosen::Flush(1));
+        }
+        volume.serve(store);
+        if !store.maintain().unwrap() {
+            volume.serve(store);
+            return;
+        }
+    };
     commit(&mut store, Durability::Strict, first);
-    settle(&mut store, &volume).unwrap();
+    settle(&mut store);
     // The log that will be frozen: two relaxed records, the second crossing a unit, then
     // a strict record that deletes one key of the run and replaces another.
     commit(&mut store, Durability::Relaxed, vec![put("fig", 0x66, 50)]);
@@ -323,6 +333,7 @@ fn written() -> ([Image; 4], Wanted) {
     );
     let edits = vec![delete("cherry"), put("apple", 0x41, 120)];
     commit(&mut store, Durability::Strict, edits);
+    assert!(store.choose_job(Chosen::Flush(1)));
     while store.state.frozen.is_none() {
         volume.serve(&store);
         assert_eq!(store.maintain(), Ok(true));
@@ -342,14 +353,14 @@ fn written() -> ([Image; 4], Wanted) {
     let rows = all(&store).unwrap();
     // Two more runs above the one this rewrite leaves, each with a delete. The frozen log
     // and the live log then put the rows back as they were, so every layer decides a row.
-    settle(&mut store, &volume).unwrap();
+    settle(&mut store);
     for edits in [
         vec![put("kiwi", 0x6b, 40), delete("elder")],
         vec![delete("fig"), put("iris", 0x49, 10)],
     ] {
         commit(&mut store, Durability::Strict, edits);
         assert!(store.choose_job(Chosen::Flush(0)));
-        settle(&mut store, &volume).unwrap();
+        settle(&mut store);
     }
     assert_eq!(store.runs.len(), 3);
     // A job that takes the frozen log and the two newest runs, caught part written.
@@ -377,7 +388,7 @@ fn written() -> ([Image; 4], Wanted) {
     // a delete and the first with a block of two entries; then a frozen log, whose record
     // crosses a unit and deletes a key of the newest run, and a live log of a strict and
     // a relaxed record, which put the rows back as they were.
-    settle(&mut store, &volume).unwrap();
+    settle(&mut store);
     for edits in [
         vec![
             put("jam", 0x6a, 150),
@@ -388,7 +399,7 @@ fn written() -> ([Image; 4], Wanted) {
     ] {
         commit(&mut store, Durability::Strict, edits);
         assert!(store.choose_job(Chosen::Flush(0)));
-        settle(&mut store, &volume).unwrap();
+        settle(&mut store);
     }
     assert_eq!(store.runs.len(), 4);
     let edits = vec![
@@ -398,6 +409,7 @@ fn written() -> ([Image; 4], Wanted) {
         put("iris", 0x49, 10),
     ];
     commit(&mut store, Durability::Strict, edits);
+    assert!(store.choose_job(Chosen::Flush(1)));
     while store.state.frozen.is_none() {
         volume.serve(&store);
         assert_eq!(store.maintain(), Ok(true));

@@ -522,9 +522,10 @@ fn share(below: u64, options: Options) -> u64 {
 /// edits of one size fill both figures in step, so it is written once for each time the
 /// larger of the two is filled: no more, so one write besides is refused.
 ///
-/// Above the oldest run a committed byte is written by each flush while its run is of
-/// the newest level, which is at most the flushes that fill the level and half of them
-/// on average. Where the oldest run is of the third level, a run that left the newest
+/// Above the oldest run a committed byte is written once by its flush, and by each join
+/// of the newest level's runs while its run is of that level: a join for each two
+/// flushes, so at most half the flushes that fill the level, and half of those and the
+/// join it arrives in on average. Where the oldest run is of the third level, a run that left the newest
 /// level lies between, and it is written again each time the newest run holds more
 /// deletes than its share of that run's entries, which the deletes committed after the
 /// first level's bytes can fill so many times. A sixteenth is allowed for checksums,
@@ -540,7 +541,7 @@ fn write_law(cost: &Cost, options: Options) -> Result<(), &'static str> {
     let level = [first, first * ratio][usize::from(third)];
     let downs = (held / level).max(cost.deletes / (share(cost.rows, options) + 1));
     let stays = first.div_ceil(held / freezes) + 1;
-    let flushed = held * stays / 2;
+    let flushed = held + held * (stays.div_ceil(2) + 1) / 2;
     let between = if third && held > first {
         let (entries, after) = (first * cost.entries / held, held - first);
         (cost.deletes * after / held / (share(entries, options) + 1)) * held
@@ -686,9 +687,10 @@ fn a_stretch_under_the_counts_floor_is_merged_down_by_the_writers_count() {
 
 #[test]
 #[ignore = "hourly: the seeded rule of the count alone at 8,000 rows"]
-fn hourly_seeded_count_alone_writes_the_oldest_run_for_each_256_edits() {
+fn hourly_seeded_count_alone_writes_the_oldest_run_again() {
     // A store that owes a merge down by the count of a run's deletes alone, with no
-    // share of the run below, writes the oldest run again for each 256 edits and more.
+    // share of the run below, writes the oldest run again where the rule writes it
+    // once: a run that owes joins the newer runs above it first, so not for each 256.
     let (options, never) = (eighth(), u64::MAX);
     let (files, arrival) = (small(), edits(2_000, true));
     let counts = Rule {
@@ -698,7 +700,7 @@ fn hourly_seeded_count_alone_writes_the_oldest_run_for_each_256_edits() {
     let cost = arrive(files, 8_000, arrival, options, counts, never);
     println!("{}", line(8_000, arrival, counts, &cost));
     assert_eq!(write_law(&cost, options), Err(WRITTEN));
-    assert!(cost.oldest >= 3, "{cost:?}");
+    assert!(cost.oldest >= 2, "{cost:?}");
 }
 
 #[test]
@@ -1153,8 +1155,12 @@ fn table(rows: u64, threads: &[u64]) {
                 // The write law is of single edits, and holds the space law.
                 let edits = matches!(arrival, Arrival::Edits { .. });
                 let written = if edits {
-                    // Twice the bytes written above the oldest run are refused.
-                    assert_eq!(write_law(&twice(&cost), options), Err(WRITTEN), "{text}");
+                    // Twice the bytes the engine's rule writes above the oldest run are
+                    // refused. A seeded rule that owes less often writes less than that.
+                    let doubled = write_law(&twice(&cost), options);
+                    if rule.defect == Defect::None {
+                        assert_eq!(doubled, Err(WRITTEN), "{text}");
+                    }
                     write_law(&cost, options)
                 } else {
                     space_law(&cost, options)

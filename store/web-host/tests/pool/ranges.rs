@@ -211,11 +211,14 @@ fn a_range_that_leaves_a_run_owing_starts_its_merge_in_the_gaps() {
     law(small(), 8_000, &CLOCKS[..1]);
 }
 
+/// The middle size is 56,000 rows. At 64,000 the run the worker left reaches the oldest
+/// run's level with the run below it, so the new worker's rest merges it down by its
+/// level and its ranges find no stretch.
 #[test]
-#[ignore = "hourly: the ranges that pass a found stretch on both clocks, at 64,000 rows and at the default level"]
+#[ignore = "hourly: the ranges that pass a found stretch on both clocks, at 56,000 rows and at the default level"]
 fn hourly_a_range_that_leaves_a_run_owing_starts_its_merge_in_the_gaps() {
     law(small(), 8_000, &CLOCKS);
-    law(small(), 64_000, &CLOCKS);
+    law(small(), 56_000, &CLOCKS);
     law(Options::default(), 40_000, &CLOCKS);
 }
 

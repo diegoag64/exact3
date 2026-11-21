@@ -390,15 +390,17 @@ fn a_higher_allowance_is_seen_at_the_next_freeze() {
     assert!(refused.contains("where the host states more"), "{refused}");
 }
 
-/// A list of four runs with a merge between levels due on the figure last read, a freeze
-/// owed and no job in flight.
+/// A list of six runs, none of the newest level, so that a freeze has no place in it,
+/// with a merge between levels due on the figure last read, a freeze owed and no job in
+/// flight.
 fn full_list(defect: Defect) -> Owed {
     let mut driver = directory(TestHost::default(), defect);
     driver.inner.options.freeze_bytes = 4_096;
+    driver.inner.options.level_bytes = 1;
     driver.host.allowance.set(Some(ROOMY));
     let disk = driver.prepare(Path::new(DIR));
     let mut store = driver.open(Path::new(DIR), 1).unwrap();
-    for run in 0..4 {
+    for run in 0..6 {
         store
             .commit(&rows(run * 10, 10), Durability::Strict)
             .unwrap();
@@ -408,19 +410,20 @@ fn full_list(defect: Defect) -> Owed {
             store.maintain().unwrap()
         } {}
     }
-    // The list is the policy's again: four runs of one level owe a merge.
+    // The list is the policy's again: six runs of one level owe a merge.
     store.chosen = false;
-    for from in [40, 50] {
+    for from in [60, 70] {
         store.commit(&rows(from, 10), Durability::Strict).unwrap();
     }
     serve(&disk, &store, true);
     let jobs = store.rewrite.is_none() && store.merge.is_none() && store.retired.is_none();
-    assert!(store.runs.len() == 4 && jobs && store.freeze_due() && store.owes_work());
+    assert!(store.runs.len() == 6 && jobs && store.freeze_due() && store.owes_work());
+    assert!(store.place().is_none() && store.merge_job().is_some());
     Owed {
         driver,
         disk,
         store,
-        held: 60,
+        held: 80,
     }
 }
 

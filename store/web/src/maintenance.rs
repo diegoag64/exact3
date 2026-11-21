@@ -1,7 +1,7 @@
 #[cfg(test)]
 use super::checks::Defect;
 use super::format::{boundary, damage, file_error, header, ENTRY_HEADER, UNIT};
-use super::manifest::MAX_RUNS;
+use super::manifest::FORMAT_RUNS;
 use super::run::{self, BlockBuilder, Cursor, Path, Run, Tree};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
 use exact_store_api::{Bound, Refusal};
@@ -61,7 +61,7 @@ pub(crate) struct Rewrite {
     /// Whether the key after `after` is known to be written: one asked, or a put, whose
     /// block was full and is on its way out. A delete is asked once.
     kept: bool,
-    cursors: [Cursor; MAX_RUNS],
+    cursors: [Cursor; FORMAT_RUNS],
     block: BlockBuilder,
     tree: Tree,
     pending: Vec<u8>,
@@ -136,7 +136,7 @@ impl Rewrite {
         let mut edits = frozen
             .range(Excluded(after.as_slice()), Unbounded)
             .peekable();
-        let mut paths: [Path; MAX_RUNS] = Default::default();
+        let mut paths: [Path; FORMAT_RUNS] = Default::default();
         while output > 0 {
             #[cfg(test)]
             if defect == super::checks::Defect::LevelInOneCall && matches!(self.stage, Stage::Index)
@@ -263,7 +263,7 @@ impl Rewrite {
                     self.after.clear();
                     self.after.extend(key);
                     let after = &self.after[..];
-                    let matched: [bool; MAX_RUNS] = std::array::from_fn(
+                    let matched: [bool; FORMAT_RUNS] = std::array::from_fn(
                         |at| matches!(self.cursors[at].entry(), Some((key, _)) if key == after),
                     );
                     for (cursor, matched) in self.cursors.iter_mut().zip(matched) {
@@ -314,6 +314,9 @@ impl Rewrite {
         }
     }
 }
+
+/// The runs of the newest level that one merge joins, once the leading runs are so many.
+const JOIN: usize = 3;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Slice {
@@ -450,27 +453,26 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let pressed = self.pressed && all.to > 1;
         // The host is asked once, before the call is routed, where a freeze or a merge
         // may begin in it, and both are chosen and admitted on the figure it states now.
-        // A list is full of what that figure holds: a merge it no longer holds is not
-        // begun, so it does not stand ahead of the freeze that is owed.
-        let waits = all.to == MAX_RUNS && self.merge.is_some();
+        // A freeze with no place in the list waits for the merge in flight, unasked, or
+        // for the merge that figure holds: one it no longer holds is not begun, so it
+        // does not stand ahead of the freeze that is owed.
+        let waits = self.place().is_none() && self.merge.is_some();
         let freeze = owed && !waits && self.log.end > UNIT;
         let merges = match &self.merge {
             Some(merge) => pressed && merge.reserve != 0,
             None => pressed || self.merge_job().is_some(),
         };
         #[cfg(test)]
-        let stale = self.merge_job().is_some();
+        let stale = self.flush_job();
         if freeze || merges {
             self.begins()?;
         }
-        // In a full list a merge goes ahead of the next freeze, or the newest run would
-        // take every flush and grow without a bound.
-        let due = self.merge_job().is_some();
-        #[cfg(test)]
-        let due =
-            [due, stale][usize::from(self.defect == super::checks::Defect::RoutesOnStaleFigure)];
-        if freeze && !(all.to == MAX_RUNS && due) {
-            if let Some(job) = self.flush_job() {
+        if freeze {
+            let job = self.flush_job();
+            #[cfg(test)]
+            let job = [job, stale]
+                [usize::from(self.defect == super::checks::Defect::RoutesOnStaleFigure)];
+            if let Some(job) = job {
                 return self.freeze_step(job);
             }
         }
@@ -569,7 +571,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if count == 0 {
             return Ok(());
         }
-        let mut absent = [None; MAX_RUNS + 1];
+        let mut absent = [None; FORMAT_RUNS + 1];
         let files = self.files.get_mut();
         let probes = count.min(retired.max(2));
         for (offset, missing) in absent.iter_mut().take(probes).enumerate() {
@@ -594,30 +596,57 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         u8::from(length >= first) + u8::from(length >= next)
     }
 
+    /// The leading runs of the newest level, of the first `free` runs of the list.
+    fn small(&self, free: usize) -> usize {
+        let small = |run: &&Run| self.level(run) == 0;
+        self.runs[..free].iter().take_while(small).count()
+    }
+
+    /// The runs a flush takes with it: none where the list has a place for its run, and
+    /// in a full list the leading runs of the newest level that no merge holds. `None`
+    /// where the list is full and has no such run: the freeze has no place.
+    pub(crate) fn place(&self) -> Option<usize> {
+        let runs = self.runs.len();
+        let held = self.merge.as_ref().map_or(runs, |merge| merge.job.from);
+        #[cfg(test)]
+        if self.defect == super::checks::Defect::NeverMergesDown {
+            return Some(runs.min(1));
+        }
+        #[cfg(test)]
+        if self.defect == super::checks::Defect::FlushIntoNewest {
+            let grows =
+                held > 0 && (self.level(&self.runs[0]) == 0 || runs == self.options.list_runs);
+            return (grows || runs < self.options.list_runs).then_some(usize::from(grows));
+        }
+        match (runs < self.options.list_runs, self.small(held)) {
+            (true, _) => Some(0),
+            (false, 0) => None,
+            (false, small) => Some(small),
+        }
+    }
+
     /// The job the next flush takes, from the list alone, so a flush cut short chooses
-    /// again and nothing of the choice is recorded. The frozen memtable is merged with
-    /// the newest run while that run is of the newest level and no merge holds it, or
-    /// where the list is full; otherwise it becomes a new run on top. Nothing where the
-    /// list is full and a merge holds its newest run. A flush that leaves an older run
-    /// keeps its deletes, so its output is held beyond the standing reservation: where a
-    /// commit was refused for room, or the allowance does not hold that, it takes every run.
+    /// again and nothing of the choice is recorded. The frozen memtable becomes a run of
+    /// its own on top where the list has a place. In a full list it takes the leading
+    /// runs of the newest level that no merge holds with it; where there are none the
+    /// freeze waits for a merge, in flight or due, and where the allowance holds no
+    /// merge the flush takes every run. A flush that leaves an older run keeps its
+    /// deletes, so its output is held beyond the standing reservation: where a commit
+    /// was refused for room, or the allowance does not hold that, it takes every run.
     pub(crate) fn flush_job(&self) -> Option<Job> {
         #[cfg(test)]
         if let Some(job) = self.plan.filter(|job| job.frozen) {
             return Some(job);
         }
         let runs = self.runs.len();
-        let sealed = self.merge.as_ref().is_some_and(|merge| merge.job.from == 0);
-        #[cfg(test)]
-        let sealed = sealed && self.defect != super::checks::Defect::FlushIntoSealed;
-        let grows = runs > 0 && !sealed && (self.level(&self.runs[0]) == 0 || runs == MAX_RUNS);
-        if !grows && runs == MAX_RUNS {
-            return None;
-        }
-        let job = Job {
-            frozen: true,
-            from: 0,
-            to: usize::from(grows),
+        let job = match self.place() {
+            Some(to) => Job {
+                frozen: true,
+                from: 0,
+                to,
+            },
+            None if self.merge.is_some() || self.merge_job().is_some() => return None,
+            None => Job::all(runs),
         };
         let log = self.frozen_extent.max(self.log.end) - UNIT;
         if job.to != runs && (self.pressed || !self.holds(self.job_bound(job, log))) {
@@ -631,10 +660,12 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     /// rows than a run above the oldest may, or holds more deletes than the larger of that figure and its share
     /// of the rows of the run after it, is merged with that run, the oldest such pair
     /// first. The stretch bounds what a range passes and the count bounds the rows the
-    /// oldest run keeps under deletes that lie apart. A run the flush holds is left. The
-    /// newest run is taken from a full list as from a short one: the freeze waits for
-    /// that merge as for any in a full list, and a list of four is then never at rest.
-    fn merge_job(&self) -> Option<Job> {
+    /// oldest run keeps under deletes that lie apart. A run the flush holds is left. Two
+    /// runs of the newest level are not such a pair: the leading runs of that level are
+    /// joined in one merge once they are `JOIN`, or two where one of them owes for its
+    /// deletes and a newer run lies above it, since the newer run may undo them and the
+    /// join writes less than the merge down. An older pair that is due goes first.
+    pub(crate) fn merge_job(&self) -> Option<Job> {
         #[cfg(test)]
         if let Some(job) = self.plan.filter(|job| !job.frozen) {
             return Some(job);
@@ -654,12 +685,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             super::checks::Defect::DeletesStay => u64::MAX,
             _ => deletes,
         };
-        let due = |&at: &usize| {
+        let owes = |&at: &usize| {
             let (run, next) = (&self.runs[at], &self.runs[at + 1]);
-            #[cfg(test)]
-            if self.defect == super::checks::Defect::NewestStays && at == 0 && last == 3 {
-                return false;
-            }
             // Its stretch for what a range passes, and its count for the rows it hides.
             let share = self.options.level_deletes_share;
             let (stretch, count) = (deletes, deletes.max(next.rows / share));
@@ -669,16 +696,87 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
                 super::checks::Defect::StretchAlone => (stretch, u64::MAX),
                 _ => (stretch, count),
             };
-            let owes = run.adjacent.get() > stretch || run.deletes > count;
-            self.level(run) >= self.level(next) || owes
+            run.adjacent.get() > stretch || run.deletes > count
         };
-        let from = (held..last).rev().find(due)?;
-        let job = Job {
+        let small = if held == 0 { self.small(last + 1) } else { 0 };
+        #[cfg(test)]
+        let small = match self.defect {
+            super::checks::Defect::FlushIntoNewest => 0,
+            _ => small,
+        };
+        // A newer run of the newest level lies above the run at `at`.
+        let under = |at: usize| (1..small).contains(&at);
+        #[cfg(test)]
+        let under = |at| under(at) && self.defect != super::checks::Defect::OwingMergesDownFirst;
+        let due = |&at: &usize| {
+            let level = self.level(&self.runs[at]) >= self.level(&self.runs[at + 1]);
+            (level && at + 1 >= small) || (owes(&at) && !under(at))
+        };
+        let pair = (held..last).rev().find(due).map(|from| Job {
             frozen: false,
             from,
             to: from + 2,
-        };
+        });
+        let join = JOIN;
+        #[cfg(test)]
+        let join = join + usize::from(self.defect == super::checks::Defect::JoinsAtFour);
+        let joins = small >= join || (1..small.min(last)).any(|at| owes(&at) && under(at));
+        let job = pair.or(joins.then_some(Job {
+            frozen: false,
+            from: 0,
+            to: small,
+        }))?;
         self.holds(self.job_bound(job, 0)).then_some(job)
+    }
+
+    /// The most bytes a job in flight has still to write, by the bound on its output's
+    /// length less what the output holds, and a slice at least, or the bound of the job
+    /// that is owed and not begun (`Pace`).
+    pub(crate) fn left(&self, flush: bool) -> u64 {
+        let slice = self.options.slice_bytes as u64;
+        let (job, log) = if flush {
+            (&self.rewrite, self.frozen_records)
+        } else {
+            (&self.merge, 0)
+        };
+        #[cfg(test)]
+        let (log, whole) = match self.defect {
+            super::checks::Defect::PaceForgetsLog => (0, false),
+            defect => (log, defect == super::checks::Defect::PaceKeepsWhole),
+        };
+        match job {
+            #[cfg(test)]
+            Some(job) if whole => self.job_bound(job.job, log),
+            Some(job) => (self.job_bound(job.job, log))
+                .saturating_sub(job.offset)
+                .max(slice),
+            None if !flush => self.merge_job().map_or(0, |job| self.job_bound(job, 0)),
+            None if self.freeze_due() => {
+                let log = self.log.record_bytes;
+                self.flush_job().map_or(log, |job| self.job_bound(job, log))
+            }
+            None => 0,
+        }
+    }
+
+    /// The bytes of runs the list can still take before a freeze has no place (`Pace`).
+    pub(crate) fn list_room(&self) -> u64 {
+        let held = self
+            .merge
+            .as_ref()
+            .map_or(self.runs.len(), |merge| merge.job.from);
+        let small = self.small(held);
+        #[cfg(test)]
+        let small = match self.defect {
+            super::checks::Defect::PaceRoomOfFreePlaces => 0,
+            _ => small,
+        };
+        let bytes = self.runs[..small]
+            .iter()
+            .map(|run| run.file.length)
+            .sum::<u64>();
+        let places = self.options.list_runs.saturating_sub(self.runs.len()) + small;
+        (places as u64 * self.options.level_bytes).saturating_sub(bytes)
     }
 
     /// The most bytes the output of `job` takes: the blocks of its input runs and, with
@@ -879,7 +977,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         // The output takes its inputs' place in the list, in one publish.
         let job = rewrite.job;
         let old = self.state.runs;
-        let mut runs = [None; MAX_RUNS];
+        let mut runs = [None; FORMAT_RUNS];
         let output = [Some(file)];
         let list = old[..job.from].iter().chain(&output);
         for (place, run) in runs.iter_mut().zip(list.chain(&old[job.to..])) {
@@ -965,10 +1063,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             _ => figure,
         };
         run.adjacent.set(figure);
-        let mut retired = [None; MAX_RUNS + 1];
+        let mut retired = [None; FORMAT_RUNS + 1];
         if job.frozen {
             // The frozen memtable is a few buffers, so it is dropped here in one step.
-            retired[MAX_RUNS] = self.state.frozen;
+            retired[FORMAT_RUNS] = self.state.frozen;
             self.frozen = Rows::default();
             if let Some(file) = self.state.frozen {
                 self.quota.retire(file, self.frozen_extent);
