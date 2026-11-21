@@ -12,7 +12,9 @@ use exact_engine_api::{Acknowledgement, Answered as Asked, Event, Question};
 use exact_scene::Snapshot;
 use exact_session::api::{Answer as Said, Code, Op};
 use exact_session::client::Client;
-use exact_session_host::{About, Answer, Answered, Diagnostic, Host, Record, Revisions};
+use exact_session_host::{
+    About, Answer, Answered, CapabilityInfo, Diagnostic, Host, Record, Revisions, Work,
+};
 use exact_session_host::{Applied, Through, ENGINE};
 use std::path::Path;
 
@@ -37,7 +39,7 @@ pub struct Interim {
     source: Vec<u8>,
     declared_manifest: bool,
     /// Each record with an effect it took since launch, which a typed edit replays.
-    journal: Vec<Record>,
+    journal: Vec<(Record, Option<exact_session_host::Verdict>)>,
 }
 
 type Done<T> = Result<T, Box<Diagnostic>>;
@@ -196,7 +198,7 @@ impl Interim {
                 },
             }),
             Record::Url => Answered::Url(said!(self, Op::Url, Said::Url)),
-            Record::Requests => Answered::Requests(said!(self, Op::Outstanding, Said::Work)),
+            Record::Requests => Answered::Requests(self.outstanding()?),
             Record::Cancelled => Answered::Cancelled(said!(self, Op::TakeCancelled, Said::Tickets)),
             Record::Reply { capability, reply } => {
                 Answered::Replied(said!(self, Op::Answer { capability, reply }, Said::Verdict))
@@ -302,6 +304,10 @@ impl Interim {
         })
     }
 
+    fn outstanding(&self) -> Done<Vec<Work<CapabilityInfo>>> {
+        Ok(said!(self, Op::Outstanding, Said::Work))
+    }
+
     /// The app it launched with, started again on its copy's files as they stand.
     fn relaunch(&mut self) -> Done<()> {
         self.call(Op::Reopen(self.launched.clone()))?;
@@ -341,11 +347,37 @@ impl Interim {
             self.write(edit.before.as_bytes())?;
             return Err(explained(ids::SESSION_REFUSED, error.message));
         }
-        for record in self.journal.clone() {
-            if !matches!(record, Record::SetStyle { .. }) {
-                self.act(record)?;
-                self.present()?;
+        for (mut record, expected) in self.journal.clone() {
+            match &mut record {
+                Record::SetStyle { .. } => continue,
+                Record::Reply { capability, .. } => {
+                    // Only replies already recorded as applied are mapped during replay.
+                    let work = self.outstanding()?;
+                    let live = work.into_iter().map(|w| w.capability).find(|live| {
+                        live.ticket == capability.ticket
+                            && live.session == capability.session
+                            && live.owner == capability.owner
+                            && live.kind == capability.kind
+                    });
+                    *capability = live.ok_or_else(|| {
+                        explained(
+                            ids::SESSION_REFUSED,
+                            format!("the replay did not release request {}", capability.ticket),
+                        )
+                    })?;
+                }
+                _ => {}
             }
+            let answered = self.act(record)?;
+            if let Some(expected) = expected {
+                if !matches!(answered, Answered::Replied(verdict) if verdict == expected) {
+                    return Err(explained(
+                        ids::SESSION_REFUSED,
+                        format!("the replayed reply answered {answered:?}, expected {expected:?}"),
+                    ));
+                }
+            }
+            self.present()?;
         }
         // The replay's cancellations were answered before the edit; the edit cancels none.
         self.call(Op::TakeCancelled)?;
@@ -392,9 +424,15 @@ impl Host for Interim {
                 | Record::SetStyle { .. }
         );
         let kept = effect.then(|| record.clone());
+        let before = matches!(record, Record::Reply { .. }).then(|| self.client.checkpoint());
         let result = self.act(record);
-        if let (Some(record), true) = (kept, result.is_ok()) {
-            self.journal.push(record);
+        let applied = result.is_ok() && before.is_none_or(|at| self.client.checkpoint() != at);
+        if let (Some(record), true) = (kept, applied) {
+            let verdict = match &result {
+                Ok(Answered::Replied(verdict)) => Some(*verdict),
+                _ => None,
+            };
+            self.journal.push((record, verdict));
         }
         let result = match result.is_ok() && !closing {
             true => self.present().and(result),
@@ -414,3 +452,6 @@ fn explained(id: Id, message: impl Into<String>) -> Box<Diagnostic> {
 fn other() -> Box<Diagnostic> {
     explained(ids::CLI_INTERNAL, "the session answered another kind")
 }
+
+#[cfg(test)]
+mod reply_tests;

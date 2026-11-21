@@ -110,7 +110,7 @@ fn completion_matrix() {
         let (group, compares) = match row.kind.as_str() {
             "executor reply" if row.id == "x-draw" => ("draws", [true, true, true]),
             "one-shot reply" | "executor reply" | "browser reply" => {
-                ("replies", [true, false, false])
+                ("replies", [true, true, true])
             }
             "clock" => ("clock", [false, false, false]),
             "host fact" => ("images", [true, true, true]),
@@ -145,7 +145,7 @@ fn completion_matrix() {
                     replies::draws_cannot_answer_http();
                     replies::draw_identity_matrix();
                 }
-                "replies" => { replies::reply_identity_matrix(); replies::issuing_exposes_work_and_never_runs_a_reply_inline(); }
+                "replies" => { replies::reply_identity_matrix(); replies::reply_boot_aliases_are_refused(); replies::issuing_exposes_work_and_never_runs_a_reply_inline(); }
                 "clock" => { clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks(); clock::completion_known_clock_has_no_session_or_arming_generation(); clock::completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable(); }
                 "images" => images::completion_image_observations_compare_identity_and_keep_the_session_usable(),
                 "observations" => { events::completion_observations_and_shown_inputs_check_identity_and_queue(); events::completion_live_scroll_observation_moves_only_the_interim_container(); events::completion_composition_waits_for_completion_and_cancellation_writes_nothing(); }

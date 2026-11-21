@@ -739,10 +739,11 @@ component App
     let (old, held) = open();
     drop(old);
     let (mut new, work) = open();
-    assert_eq!(
-        Drawing::<Declared>::info(&held.capability),
-        Drawing::<Declared>::info(&work.capability)
-    );
+    let mut previous = Drawing::<Declared>::info(&held.capability);
+    let current = Drawing::<Declared>::info(&work.capability);
+    assert_ne!(previous.generation, current.generation);
+    previous.generation = current.generation;
+    assert_eq!(previous, current);
     let reply = || Reply::Response {
         status: 200,
         headers: vec![],

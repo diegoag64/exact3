@@ -41,14 +41,14 @@ explorer = ["generation-ticket-alias", "mutation-refetch-generation-ticket-alias
 family = "Q"
 kind = "one-shot reply"
 protocol = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
-compares = { session = true, generation = false, owner = false }
+compares = { session = true, generation = true, owner = true }
 in_turn = "exclusive borrow"
 status = "carried"
 interim = "http"
 shell = "http"
 evidence = "engine/interim/src/lib.rs: Engine::deliver; engine/shell/src/lib.rs: Engine::deliver; apple/src/drive.rs"
-scope = "HTTP response and transport failure only; ticket cancellation protects superseded requests, but generation and owner fields are not read."
-finding = ["reply-generation-field", "reply-owner-field"]
+scope = "HTTP success and transport failure compare the session, UI engine generation and live answer owner lease before the engine reads the reply."
+finding = []
 
 [[row]]
 configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
@@ -57,14 +57,14 @@ family = "Q"
 kind = "one-shot reply"
 protocol = ["exact_engine_api::Reply::Called", "exact_engine_api::Calls::take_calls"]
 via = ["exact_engine_api::Engine::deliver"]
-compares = { session = true, generation = false, owner = false }
+compares = { session = true, generation = true, owner = true }
 in_turn = "exclusive borrow"
 status = "carried"
 interim = "call"
 shell = "absent"
 evidence = "engine/calls/src/source.rs: AppSources; session/src/carried.rs"
-scope = "The resident engine host carries app calls; the shell issues none. Presence and native package callbacks are separate absent protocols."
-finding = ["reply-generation-field", "reply-owner-field"]
+scope = "The interim compares session, UI engine generation and the app-call owner lease. The shell issues no app calls."
+finding = []
 
 [[row]]
 configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
@@ -316,14 +316,14 @@ family = "X"
 kind = "executor reply"
 protocol = []
 via = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
-compares = { session = true, generation = false, owner = false }
+compares = { session = true, generation = true, owner = true }
 in_turn = "exclusive borrow"
 status = "interface"
 interim = "http"
 shell = "http"
 evidence = "engine/api/src/lib.rs: Engine::deliver; engine/interim/src/lib.rs: http"
-scope = "The terminal HTTP reply kind fits the door; no copied executor is connected to this Rust interface. Progress, stream and cancellation are separate missing entries."
-finding = ["reply-generation-field", "reply-owner-field"]
+scope = "Terminal HTTP replies at the Rust interface compare session, UI engine generation and owner lease. The copied executor has no carrier here. Progress, stream and cancellation are separate entries."
+finding = []
 
 [[row]]
 configuration = ["exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
@@ -409,14 +409,14 @@ family = "J"
 kind = "browser reply"
 protocol = []
 via = ["exact_engine_api::Engine::deliver", "exact_engine_api::Reply::Response", "exact_engine_api::Reply::Failed"]
-compares = { session = true, generation = false, owner = false }
+compares = { session = true, generation = true, owner = true }
 in_turn = "exclusive borrow"
 status = "interface"
 interim = "http"
 shell = "http"
 evidence = "engine/api/src/lib.rs: Reply; engine/interim/src/lib.rs: Engine::deliver"
-scope = "Browser HTTP resource/mutation answers fit this kind; the JS host has its own door and does not carry this Rust capability."
-finding = ["reply-generation-field", "reply-owner-field"]
+scope = "The Rust HTTP interface compares session, UI engine generation and owner lease. The web runtime uses its own door for browser resource and mutation replies."
+finding = []
 
 [[row]]
 configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]

@@ -130,15 +130,13 @@ fn native(case: &Json) -> Result<Observation, String> {
         .cloned()
         .collect();
     if !unsupported.is_empty() {
-        // These observations witness why the current native authority cannot express these schedules.
-        assert_eq!(
-            info.generation, 1,
-            "native generation metadata changed; replace the missing probe"
+        // The app-call capability carries a live engine lease. The carrier has no input
+        // for independently supplying an owner or generation within that lease.
+        assert!(
+            ((1 << 52)..(1 << 53)).contains(&info.generation),
+            "a native release has a construction generation within the exact JSON integer range"
         );
-        assert_eq!(
-            info.owner, 0,
-            "native ownership metadata changed; replace the missing probe"
-        );
+        assert_ne!(info.owner, 0, "a live app call has an issued owner lease");
         return Err(format!(
             "native interface has no independent {} input",
             unsupported.join(", ")

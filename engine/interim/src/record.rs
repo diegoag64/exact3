@@ -72,6 +72,38 @@ pub(super) fn declarations(json: &str, app: &Path) -> Declarations {
 }
 
 impl<S: Answering> Interim<S> {
+    pub(super) fn record_delivery(
+        &mut self,
+        ticket: Ticket,
+        verdict: Verdict,
+        refusal: Option<String>,
+    ) -> Verdict {
+        let has_map = self.map.is_some();
+        let at = &mut self.at;
+        #[cfg(test)]
+        {
+            at.reply_cost[1] += 1;
+            at.reply_cost[2] += at.url.len();
+        }
+        if has_map {
+            at.details.push(Detail {
+                refusal,
+                ..Detail::default()
+            });
+        }
+        at.turns.push(Turn {
+            index: at.turns.len() as u64,
+            cause: Cause::Deliver(ticket),
+            reads: vec![],
+            writes: vec![],
+            verdict,
+            released: vec![],
+            cancelled: vec![],
+            url: at.url.clone(),
+        });
+        verdict
+    }
+
     /// The detail of turn `turn`; none without the development source map.
     pub fn detail(&self, turn: u64) -> Option<&Detail> {
         self.at.details.get(turn as usize)
@@ -136,8 +168,8 @@ impl<S: Answering> Interim<S> {
 
 // These expressions keep the shared engine's call sites and panic locations stable.
 macro_rules! call_issued {
-    ($owner:expr, $runner:expr, $call:ident, $source:ident) => {{
-        let issued = $source::CALLS && $runner.data().issued(&$call);
+    ($owner:expr, $runner:expr, $call:ident, $capability:ident, $source:ident) => {{
+        let issued = $source::CALLS && $runner.data().issued(&$call, &$capability);
         #[cfg(all(exact_canvas_draw, exact_app_calls))]
         if issued {
             if let Some(selection) = &mut $owner.draw_surfaces {

@@ -15,7 +15,7 @@ enum Seed {
 enum Case {
     Session,
     Superseded,
-    Owner,
+    Retired,
     Duplicate,
 }
 
@@ -47,7 +47,7 @@ fn check<E: Inspect>(
             replacement = Some(calls(&mut a.e).remove(0));
             first.clone()
         }
-        Case::Owner => {
+        Case::Retired => {
             assert_eq!(press(&mut a.e, "hide"), Verdict::Accepted);
             first.clone()
         }
@@ -87,7 +87,7 @@ fn check<E: Inspect>(
         verdict,
         match case {
             Case::Session => Verdict::WrongSession,
-            Case::Superseded | Case::Owner => Verdict::Cancelled,
+            Case::Superseded | Case::Retired => Verdict::Cancelled,
             Case::Duplicate => Verdict::Consumed,
         }
     );
@@ -117,7 +117,7 @@ pub fn matrix() -> Vec<String> {
     for case in [
         Case::Session,
         Case::Superseded,
-        Case::Owner,
+        Case::Retired,
         Case::Duplicate,
     ] {
         check(|s| interim(SOURCE, s), http, response, case, Seed::None).unwrap();
@@ -206,7 +206,7 @@ fn completion_failed_replies_use_the_same_admission_policy() {
     for case in [
         Case::Session,
         Case::Superseded,
-        Case::Owner,
+        Case::Retired,
         Case::Duplicate,
     ] {
         check(|s| interim(SOURCE, s), http, failed, case, Seed::None).unwrap();
@@ -287,4 +287,201 @@ pub fn draw_identity_matrix() {
         .unwrap()
         .drawings
         .is_empty());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Alias {
+    Reload,
+    MutationRefetch,
+    Restore,
+}
+impl Alias {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Reload => "generation-ticket-alias",
+            Self::MutationRefetch => "mutation-refetch-generation-ticket-alias",
+            Self::Restore => "restored-request-ticket-alias",
+        }
+    }
+}
+
+fn at_alias<E: Inspect>(
+    make: &impl Fn(u64) -> E,
+    take: &impl Fn(&mut E) -> Vec<E::Capability>,
+    reply: &impl Fn(u8) -> Reply,
+    alias: Alias,
+) -> (Drive<E>, E::Capability) {
+    let mut drive = Drive::new(make(7));
+    let mut work = take(&mut drive.e).remove(0);
+    match alias {
+        Alias::Reload => {}
+        Alias::MutationRefetch => {
+            assert_eq!(drive.e.deliver(&work, reply(1)), Verdict::Accepted);
+            assert_eq!(press(&mut drive.e, "save"), Verdict::Accepted);
+            let mutation = take(&mut drive.e).remove(0);
+            assert_eq!(drive.e.deliver(&mutation, reply(2)), Verdict::Accepted);
+            work = take(&mut drive.e).remove(0);
+        }
+        Alias::Restore => {
+            // The restored engine replays the checkpoint's accepted input.
+            assert_eq!(press(&mut drive.e, "change"), Verdict::Accepted);
+            work = take(&mut drive.e).remove(0);
+        }
+    }
+    (drive, work)
+}
+
+fn aliases<E: Inspect>(
+    carrier: &str,
+    make: impl Fn(u64) -> E,
+    take: impl Fn(&mut E) -> Vec<E::Capability>,
+    reply: impl Fn(u8) -> Reply,
+    failures: &mut Vec<String>,
+) {
+    for alias in [Alias::Reload, Alias::MutationRefetch, Alias::Restore] {
+        let (old, retained) = at_alias(&make, &take, &reply, alias);
+        drop(old);
+        let (mut restored, current) = at_alias(&make, &take, &reply, alias);
+        assert_eq!(E::info(&retained).ticket, E::info(&current).ticket);
+        let before = restored.capture();
+        let verdict = restored.e.deliver(&retained, reply(9));
+        let after = restored.capture();
+        println!("{carrier} {}: {verdict:?}", alias.name());
+        if verdict != Verdict::StaleGeneration || unchanged(&before, &after, verdict).is_err() {
+            failures.push(format!("{carrier} {}: {verdict:?}", alias.name()));
+            continue;
+        }
+        assert_eq!(restored.e.deliver(&current, reply(3)), Verdict::Accepted);
+    }
+}
+
+#[test]
+pub(super) fn reply_boot_aliases_are_refused() {
+    let mut failures = vec![];
+    aliases(
+        "interim HTTP",
+        |s| interim(SOURCE, s),
+        http,
+        response,
+        &mut failures,
+    );
+    aliases(
+        "shell HTTP",
+        |s| shell(SOURCE, s),
+        http,
+        response,
+        &mut failures,
+    );
+    aliases(
+        "interim call",
+        |s| calling(SOURCE, s),
+        app_calls,
+        called,
+        &mut failures,
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn aborted_issue<E: Inspect>(
+    make: impl Fn(u64) -> E,
+    take: impl Fn(&mut E) -> Vec<E::Capability>,
+    reply: impl Fn(u8) -> Reply,
+) {
+    let next_lease = |abort| {
+        let mut drive = Drive::new(make(7));
+        let original = take(&mut drive.e).remove(0);
+        if abort {
+            let before = drive.capture();
+            let verdict = press(&mut drive.e, "abort");
+            assert_eq!(verdict, Verdict::CommitRefused);
+            unchanged(&before, &drive.capture(), verdict).unwrap();
+            assert!(take(&mut drive.e).is_empty());
+            assert!(drive.e.take_cancelled().is_empty());
+        }
+        assert_eq!(drive.e.deliver(&original, reply(3)), Verdict::Accepted);
+        assert_eq!(press(&mut drive.e, "change"), Verdict::Accepted);
+        let next = take(&mut drive.e).remove(0);
+        let owner = E::info(&next).owner;
+        assert_eq!(drive.e.deliver(&next, reply(4)), Verdict::Accepted);
+        owner
+    };
+    assert_eq!(
+        next_lease(true),
+        next_lease(false),
+        "an aborted turn advanced the owner lease"
+    );
+}
+
+#[test]
+fn aborted_reply_issuance_preserves_the_owner_lease() {
+    aborted_issue(|s| interim(SOURCE, s), http, response);
+    aborted_issue(|s| shell(SOURCE, s), http, response);
+    aborted_issue(|s| calling(SOURCE, s), app_calls, called);
+}
+
+#[test]
+fn a_replacement_before_its_first_ask_refuses_the_old_generation() {
+    let mut old_interim = Drive::new(interim(SOURCE, 7));
+    let mut old_shell = Drive::new(shell(SOURCE, 7));
+    let mut old_calling = Drive::new(calling(SOURCE, 7));
+    let verdicts = [
+        interim(SOURCE, 7).deliver(&http(&mut old_interim.e).remove(0), response(9)),
+        shell(SOURCE, 7).deliver(&http(&mut old_shell.e).remove(0), response(9)),
+        calling(SOURCE, 7).deliver(&app_calls(&mut old_calling.e).remove(0), called(9)),
+    ];
+    assert_eq!(verdicts, [Verdict::StaleGeneration; 3]);
+}
+
+#[test]
+fn each_reply_identity_comparison_is_independent() {
+    use exact_engine_api::reply_authority::ReplyEpoch;
+
+    let mut epoch = ReplyEpoch::default();
+    let (live, stamp) = epoch.issue_for_owner(7, 11, 1);
+    let (_, foreign_stamp) = ReplyEpoch::default().issue_for_owner(7, live.ticket, live.owner);
+    let admit = |info: &CapabilityInfo, stamp: &exact_engine_api::reply_authority::ReplyStamp| {
+        epoch.admit(7, info, stamp, |ticket| {
+            assert_eq!(ticket, live.ticket);
+            Some((live.owner, Verdict::Queued))
+        })
+    };
+    assert_eq!(admit(&live, &stamp), Verdict::Queued);
+    assert_eq!(
+        admit(
+            &CapabilityInfo {
+                session: 8,
+                ..live.clone()
+            },
+            &stamp
+        ),
+        Verdict::WrongSession,
+        "the session alone differs"
+    );
+    assert_eq!(
+        admit(
+            &CapabilityInfo {
+                generation: live.generation ^ 1,
+                ..live.clone()
+            },
+            &stamp
+        ),
+        Verdict::StaleGeneration,
+        "the numeric generation alone differs"
+    );
+    assert_eq!(
+        admit(&live, &foreign_stamp),
+        Verdict::StaleGeneration,
+        "the in-process stamp alone differs"
+    );
+    assert_eq!(
+        admit(
+            &CapabilityInfo {
+                owner: live.owner + 1,
+                ..live.clone()
+            },
+            &stamp
+        ),
+        Verdict::OwnerGone,
+        "the owner alone differs on a live ticket"
+    );
 }

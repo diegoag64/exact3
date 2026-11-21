@@ -12,7 +12,7 @@ impl<S: Answering> Drawing<S> {
             return Verdict::Dropped;
         };
         let header = snapshot.header;
-        if header.session != self.core.session {
+        if header.session != self.core.scene.session() {
             return Verdict::WrongSession;
         }
         if header.revision != shown.outer {

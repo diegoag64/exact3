@@ -169,7 +169,7 @@ gap = "native authority exposes no independently supplied zero carrier generatio
 case = "unknown-correlation"
 wire = "UnknownCorrelation"
 wire_spend = false
-native = "UnknownCapability"
+native = "StaleGeneration"
 native_spend = false
 rule = "1177.023/step1-order"
 [[missing]]
@@ -206,8 +206,8 @@ gap = "native interface has no independent entry_session input"
 case = "wrong-generation"
 wire = "StaleGeneration"
 wire_spend = false
-native = "Accepted"
-native_spend = true
+native = "StaleGeneration"
+native_spend = false
 rule = "1177.023/step1-order"
 [[trace]]
 case = "wrong-session"

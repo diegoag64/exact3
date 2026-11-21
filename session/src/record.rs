@@ -364,11 +364,8 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
         if let Some((ticket, generation)) = requested {
             if let Some(releases) = self.abandoned.get(&ticket) {
                 let release = match generation {
-                    Some(generation) => releases.get(&generation),
-                    None => releases
-                        .iter()
-                        .max_by_key(|(generation, _)| *generation)
-                        .map(|(_, release)| release),
+                    Some(generation) => releases.by_generation.get(&generation),
+                    None => releases.by_generation.get(&releases.newest),
                 };
                 if let Some(release) = release {
                     return Ok(Why::Request(release.why.clone()));
@@ -413,7 +410,10 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
         ticket: u64,
         generation: u64,
     ) -> Option<String> {
-        self.abandoned.get(&ticket)?.get(&generation)?;
+        self.abandoned
+            .get(&ticket)?
+            .by_generation
+            .get(&generation)?;
         let mut reference = format!("{}/{ticket}@{generation}", self.name);
         if shown_node(scene, &reference).is_some() {
             let mounted: HashSet<_> = scene

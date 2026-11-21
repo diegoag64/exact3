@@ -38,14 +38,12 @@ impl Shell {
             Target::Mutation(m, _, _) => self.plan.str(self.plan.mutations[*m].name),
         }
         .to_string();
-        let capability = Capability(CapabilityInfo {
-            ticket,
-            session: self.session,
-            generation: 1,
-            owner: ticket,
-            kind: exact_model::Kind::OneShot,
-        });
+        // The candidate's ticket allocator advances only when its turn is accepted.
+        let (info, stamp) = state
+            .reply_epoch
+            .issue_for_owner(self.session, ticket, ticket);
         state.issued.insert(ticket, (target, Verdict::Queued));
+        let capability = Capability(info, stamp);
         state.staged.push(Work {
             capability,
             target: name,

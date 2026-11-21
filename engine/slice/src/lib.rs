@@ -78,6 +78,7 @@ struct Asked {
     url: String,
     forced: bool,
     body: Option<String>,
+    // Zero-based within the step, irrespective of earlier refusal traces.
     turn: Option<u64>,
 }
 #[derive(Deserialize, Default)]
@@ -364,7 +365,7 @@ fn run_steps<E: Engine>(
             let turn = turns
                 .iter()
                 .find(|t| t.released.contains(&ticket))
-                .map(|t| t.index);
+                .and_then(|t| t.index.checked_sub(from));
             let body = String::from_utf8_lossy(&w.body).into_owned();
             let asked = Asked {
                 label: want.map_or(String::new(), |a| a.label.clone()),

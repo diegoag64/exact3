@@ -123,7 +123,7 @@ holds = true
 reply = { to = "save", body = "data/note-2-saved.json" }
 shows = { error = [] }
 cancelled = ["list"]
-work = [{ label = "list", method = "GET", url = "https://notes.example/notes", forced = true, turn = 15 }]
+work = [{ label = "list", method = "GET", url = "https://notes.example/notes", forced = true, turn = 0 }]
 
 [[step]]
 name = "Back to the list"

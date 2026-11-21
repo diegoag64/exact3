@@ -153,7 +153,7 @@ impl<S: Answering> Drawing<S> {
         drawers: &[&str],
         scale: f64,
     ) -> Result<Self, String> {
-        if core.session != incarnation.session() {
+        if core.scene.session() != incarnation.session() {
             return Err(
                 "take the drawing incarnation from the session that owns this engine".into(),
             );
@@ -298,7 +298,7 @@ impl<S: Answering> Drawing<S> {
         }
     }
 
-    #[cfg(all(test, exact_app_calls))]
+    #[cfg(all(test, exact_app_calls, debug_assertions))]
     fn seed_resource_draw_bypass(&mut self) {
         self.core
             .draw_surfaces
@@ -339,35 +339,17 @@ impl<S: Answering> Drawing<S> {
         Ok(())
     }
 
-    fn recorded(&mut self, ticket: Ticket, verdict: Verdict, refusal: Option<String>) -> Verdict {
-        let has_map = self.core.map.is_some();
-        let at = &mut self.core.at;
-        if has_map {
-            at.details.push(Detail {
-                refusal,
-                ..Detail::default()
-            });
-        }
-        at.turns.push(Turn {
-            index: at.turns.len() as u64,
-            cause: Cause::Deliver(ticket),
-            reads: vec![],
-            writes: vec![],
-            verdict,
-            released: vec![],
-            cancelled: vec![],
-            url: at.url.clone(),
-        });
-        verdict
-    }
-
     fn draw_reply(&mut self, identity: &DrawIdentity, reply: Reply) -> Verdict {
         let ticket = draw_ticket(identity);
-        if identity.session != self.core.session {
-            return self.recorded(ticket, Verdict::WrongSession, None);
+        if identity.session != self.core.scene.session() {
+            return self
+                .core
+                .record_delivery(ticket, Verdict::WrongSession, None);
         }
         if identity.incarnation != *self.incarnation.stamp() {
-            return self.recorded(ticket, Verdict::StaleGeneration, None);
+            return self
+                .core
+                .record_delivery(ticket, Verdict::StaleGeneration, None);
         }
         let node = self
             .core
@@ -375,33 +357,37 @@ impl<S: Answering> Drawing<S> {
             .as_ref()
             .and_then(|r| r.kernel().node(identity.node));
         let key = match node {
-            None => return self.recorded(ticket, Verdict::OwnerGone, None),
+            None => return self.core.record_delivery(ticket, Verdict::OwnerGone, None),
             Some(node) if node.key.generation != identity.generation => {
-                return self.recorded(ticket, Verdict::StaleGeneration, None);
+                return self
+                    .core
+                    .record_delivery(ticket, Verdict::StaleGeneration, None);
             }
             Some(node) => node.key,
         };
         if let Err(verdict) = self.draws.check(key, identity.version) {
-            return self.recorded(ticket, verdict, None);
+            return self.core.record_delivery(ticket, verdict, None);
         }
         if let Err(why) = self.prepare_layout() {
-            return self.recorded(ticket, Verdict::CommitRefused, Some(why));
+            return self
+                .core
+                .record_delivery(ticket, Verdict::CommitRefused, Some(why));
         }
         if let Err(verdict) = self.draws.check(key, identity.version) {
-            return self.recorded(ticket, verdict, None);
+            return self.core.record_delivery(ticket, verdict, None);
         }
         let runner = self.core.runner.as_ref().expect("checked a live canvas");
         if let Err(verdict) = self.draws.check_layout(key, runner) {
-            return self.recorded(ticket, verdict, None);
+            return self.core.record_delivery(ticket, verdict, None);
         }
         #[cfg(exact_app_calls)]
         if let Some(selection) = &self.core.draw_surfaces {
             if let Err(verdict) = self.draws.check_resources(key, &selection.resources) {
-                return self.recorded(ticket, verdict, None);
+                return self.core.record_delivery(ticket, verdict, None);
             }
         }
         let verdict = self.draws.deliver_checked(key, reply);
-        self.recorded(ticket, verdict, None)
+        self.core.record_delivery(ticket, verdict, None)
     }
 
     fn drain_events(&mut self) {
@@ -409,7 +395,7 @@ impl<S: Answering> Drawing<S> {
     }
 
     fn check_ack(&self, shown: Acknowledgement) -> Result<Flight, Verdict> {
-        if shown.session != self.core.session {
+        if shown.session != self.core.scene.session() {
             return Err(Verdict::WrongSession);
         }
         if shown.generation != 1 {
@@ -502,7 +488,7 @@ impl<S: Answering> Engine for Drawing<S> {
                 return self.core.turn(Cause::Event(event), |_| Verdict::Dropped);
             }
         }
-        let session = self.core.session;
+        let session = self.core.scene.session();
         let revision = match self.core.at.queue.front_mut() {
             Some(Event::Shown { revision, .. }) => Some(revision),
             Some(Event::Observed { record, .. })
@@ -536,23 +522,27 @@ impl<S: Answering> Engine for Drawing<S> {
         match &capability.0 {
             Door::Draw(identity) => self.draw_reply(identity, reply),
             Door::Ordinary(capability, incarnation) => {
-                if capability.0.session == self.core.session
+                if capability.session == self.core.scene.session()
                     && incarnation != self.incarnation.stamp()
                 {
-                    return self.recorded(capability.0.ticket, Verdict::StaleGeneration, None);
+                    return self.core.record_delivery(
+                        capability.ticket,
+                        Verdict::StaleGeneration,
+                        None,
+                    );
                 }
-                let result = self.core.deliver(capability, reply);
-                #[cfg(exact_app_calls)]
-                if matches!(
-                    result,
-                    Verdict::Accepted | Verdict::CommitRefused | Verdict::Cancelled
-                ) {
-                    if let Some(selection) = &mut self.core.draw_surfaces {
-                        selection.resources.settled(capability.0.ticket);
+                let verdict = match self.core.deliver_recorded(capability, reply, |_| {}) {
+                    Ok(applied) => applied,
+                    Err(refused) => {
+                        return self.core.record_delivery(capability.ticket, refused, None);
                     }
+                };
+                #[cfg(exact_app_calls)]
+                if let Some(selection) = &mut self.core.draw_surfaces {
+                    selection.resources.settled(capability.ticket);
                 }
                 self.committed_inputs();
-                result
+                verdict
             }
         }
     }
@@ -651,7 +641,7 @@ impl<S: Answering> Draws for Drawing<S> {
             return Ok(vec![]);
         };
         self.draws.take(
-            self.core.session,
+            self.core.scene.session(),
             self.incarnation.stamp(),
             self.scale,
             runner.now_ms(),
@@ -679,7 +669,7 @@ impl<S: Answering> Draws for Drawing<S> {
             Ok(shown) => shown,
             Err(verdict) => return verdict,
         };
-        if shown.session == self.core.session
+        if shown.session == self.core.scene.session()
             && shown.generation == 1
             && self
                 .shown
@@ -749,7 +739,7 @@ impl<S: Answering> Draws for Drawing<S> {
                 .core
                 .walk()?
                 .ok_or("open the app before republishing")?;
-            exact_scene::Producer::new(self.core.session, 1)?.next(tables)?
+            exact_scene::Producer::new(self.core.scene.session(), 1)?.next(tables)?
         } else {
             None
         };
@@ -788,7 +778,7 @@ impl<S: Answering> Draws for Drawing<S> {
             scene.header.base = self.shown.map_or(0, |stamp| stamp.outer);
         }
         let drawings = self.draws.publish(
-            self.core.session,
+            self.core.scene.session(),
             self.incarnation.stamp(),
             self.scale,
             revision,

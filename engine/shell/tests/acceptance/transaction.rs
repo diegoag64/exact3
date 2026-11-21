@@ -60,8 +60,9 @@ pub(super) fn print(s: &Shell) -> String {
 /// The "reply" app after its first reply is spent under the given cause,
 /// following a turn refused before it did anything (a kernel batch is
 /// numbered by its turn): what a refused reply must leave.
-pub(super) fn spent_alone(cause: &str) -> String {
+pub(super) fn spent_alone(cause: &str, epoch: &reply_authority::ReplyEpoch) -> String {
     let mut s = Shell::new(&app("reply"), 1).unwrap();
+    s.state.reply_epoch = epoch.clone();
     s.open("/").unwrap();
     let ticket = Shell::info(&s.take_work().remove(0).capability).ticket;
     let target = s.state.issued[&ticket].0.clone();
@@ -95,7 +96,10 @@ fn checkpoint_comparison_refuses_ticket_allocator_work_and_spend_leaks() {
         );
         let cause = "a value is not a finite number";
         assert_eq!(
-            spent_alone(&refusal(&shell).unwrap_or(cause.into())) == print(&shell),
+            spent_alone(
+                &refusal(&shell).unwrap_or(cause.into()),
+                &shell.state.reply_epoch
+            ) == print(&shell),
             seed.is_none(),
             "{:?}",
             seed.map(|s| s as u8)

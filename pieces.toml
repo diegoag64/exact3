@@ -718,6 +718,7 @@ grow = [
   [28, "Check every held source preimage after the offer and record the authored file in the accepted journal."],
   [417, "Read compiled style origins and declaration domains, verify one source splice, and keep the selected design in the captured graph."],
   [61, "Settle the saved source and journal before recovery, guard the selected frame, and lease staged writes."],
+  [176, "Keep verified release aliases and the original app-call dispatch across rewind, and offer a current release after a legacy refusal."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -777,6 +778,7 @@ grow = [
   [56, "Decide Termination from compiler bounds and name every outstanding advisory at its source place."],
   [29, "Compare the verifier’s body visits with the compiler’s independent plan counts for every manifest entry."],
   [4, "Keep the receipt when Termination cannot place warnings and name coverage faults with their entry and counts."],
+  [8, "The verifier seed forwards admission and journal capture through the real interim door."],
 ]
 
 [[piece]]
@@ -827,6 +829,7 @@ grow = [
   [12, "Carry the selected source path with the checked compilation and propagate named edit refusals."],
   [39, "Carry a typed style removal and hash the selected design in each host revision."],
   [16, "Carry the recovery outcome and compare lease ownership without another liveness read."],
+  [38, "Replay only applied interim-host replies with current authority and check that the recorded verdict repeats."],
 ]
 # +113: shared launch registry, Send and host-owned design revisions.
 
@@ -909,6 +912,9 @@ grow = [
   [14, "Keep Canvas call tracking apart from the shared engine source locations."],
   [150, "Validate acknowledged Image batches, release parked draws on layout cancellation, and fence draw and field callbacks by their current inputs."],
   [13, "Carry the scoped UIKit tint to the selected Canvas drawer through the existing current colour environment."],
+  [60, "Publish a construction generation, separate admission from an applied landing, and count the retained reply path."],
+  [80, "Draw the construction generation with std and check its separation in one process and across processes."],
+  [108, "Stamp HTTP work at carrier handoff, keep a verdict-only ledger and share the applied reply turn."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

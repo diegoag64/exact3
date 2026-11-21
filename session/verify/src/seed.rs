@@ -64,6 +64,15 @@ impl exact_session::Carries for Panics {
     fn take_calls(&mut self) -> Vec<Call<Capability>> {
         vec![]
     }
+
+    fn deliver_recorded(
+        &mut self,
+        capability: &Self::Capability,
+        reply: Reply,
+        admitted: impl FnOnce(&Reply),
+    ) -> Result<Verdict, Verdict> {
+        self.0.deliver_recorded(capability, reply, admitted)
+    }
 }
 
 impl exact_session::Resolved for Panics {

@@ -155,10 +155,10 @@ impl<const ADVERTISE: bool> Answering for Source<ADVERTISE> {
     fn fresh() -> Self {
         Self
     }
-    fn issued(&mut self, _: &RequestOut) -> bool {
+    fn issued(&mut self, _: &RequestOut, _: &Capability) -> bool {
         false
     }
-    fn released(&mut self) -> Vec<(Ticket, String, String, Vec<u8>)> {
+    fn released(&mut self) -> Vec<Call<Capability>> {
         vec![]
     }
     fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
@@ -399,7 +399,7 @@ fn image_size_batches_commit_once_and_only_visit_their_reports() {
     eprintln!("seed refused: {}", validate(work, 8).unwrap_err());
 }
 
-#[cfg(exact_app_calls)]
+#[cfg(all(exact_app_calls, debug_assertions))]
 #[test]
 fn a_canvas_waits_for_its_changed_app_input_without_visiting_retained_drawers() {
     fn run(retained: usize, seed: bool) -> (usize, usize, std::time::Duration) {
@@ -1129,4 +1129,106 @@ component App
         Verdict::OwnerGone
     );
     assert!(engine.take_canvas_revision().unwrap().is_none());
+}
+
+#[test]
+fn an_admitted_cancelled_landing_observes_the_runner() {
+    let source = r#"
+source read() as shape number
+  url "https://fixture.example/read"
+component App
+  state n = 2
+  resource answer = read() when n == 2 as shape number
+  action bump
+    n = 3
+  view
+    column
+      canvas surface=rectangle(n) width=20 height=10
+      text `${answer}`
+"#;
+    let plan = contract::compile(source).unwrap().encode();
+    let links = Interim::required_links(&plan).unwrap();
+    let core =
+        Calling::<Declared>::new(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, links).unwrap();
+    let mut engine = Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 2.).unwrap();
+    engine.open("/").unwrap();
+    let old_draw = engine.take_draws().unwrap().remove(0);
+    let work = engine.take_work().remove(0);
+    let runner = engine.core.runner.as_mut().unwrap();
+    // The runner retires the request before the facade collects the committed effects.
+    let ticket = Drawing::<Declared>::info(&work.capability).ticket;
+    runner.act("bump", vec![]).unwrap();
+    assert!(!runner.holds(ticket));
+    let reply = || Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: b"1".to_vec(),
+    };
+    let Door::Ordinary(mut foreign, incarnation) = work.capability.0.clone() else {
+        unreachable!()
+    };
+    foreign.session += 1;
+    let foreign = DrawingCapability(Door::Ordinary(foreign, incarnation));
+    assert_eq!(engine.deliver(&foreign, reply()), Verdict::WrongSession);
+    let due = |engine: &mut Drawing| {
+        engine
+            .draws
+            .take(
+                7,
+                engine.incarnation.stamp(),
+                2.,
+                0.,
+                #[cfg(exact_app_calls)]
+                &engine.core.draw_surfaces.as_ref().unwrap().resources,
+            )
+            .unwrap()
+    };
+    assert!(due(&mut engine).is_empty(), "a refusal observed the runner");
+    assert_eq!(
+        engine.deliver(&work.capability, reply()),
+        Verdict::Cancelled
+    );
+    let [updated] = due(&mut engine)
+        .try_into()
+        .expect("the landing woke one drawing");
+    let updated: DrawRequest<DrawingCapability> = updated;
+    assert_eq!(updated.identity.node, old_draw.identity.node);
+    assert_eq!(
+        Value::from_bytes(&updated.args).unwrap(),
+        Value::list(vec![Value::Number(3.)])
+    );
+    assert_eq!(engine.deliver(&work.capability, reply()), Verdict::Consumed);
+    assert!(due(&mut engine).is_empty());
+}
+
+#[cfg(exact_app_calls)]
+#[test]
+fn an_admitted_cancelled_call_wakes_its_waiting_drawing() {
+    let source = r#"component App
+  state waiting = true
+  resource board = query() when waiting as shape number
+  action cancel
+    waiting = false
+  view
+    canvas surface=tile(board) width=20 height=10
+"#;
+    let mut engine = resource_canvas(source, DrawSession::new(7).advance(), &["tile"]);
+    let call = engine.take_calls().pop().unwrap();
+    assert!(engine.take_draws().unwrap().is_empty());
+    let ticket = Drawing::<AppSources>::info(&call.capability).ticket;
+    let runner = engine.core.runner.as_mut().unwrap();
+    runner.act("cancel", vec![]).unwrap();
+    assert!(!runner.holds(ticket));
+    assert_eq!(
+        engine.deliver(&call.capability, number_answer(11.)),
+        Verdict::Cancelled
+    );
+    let resources = &engine.core.draw_surfaces.as_ref().unwrap().resources;
+    assert!(!resources.tracks(ticket));
+    let draws = engine
+        .draws
+        .take(7, engine.incarnation.stamp(), 2., 0., resources)
+        .unwrap();
+    assert_eq!(draws.len(), 1, "the draw woke before the next layout");
+    assert_eq!(draws[0].surface, "tile");
 }

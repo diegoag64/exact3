@@ -53,7 +53,7 @@ pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>,
 pub use exact_session_api as api;
 
 use api::{send, Code, Op, Refused, Reply, Request};
-use exact_engine_api::{Call, Calls, Engine};
+use exact_engine_api::{Call, Calls, Engine, Verdict};
 use exact_engine_calls::AppSources;
 use exact_engine_interim::{Calling, Interim};
 use exact_scene::{Side, Tables, TextColour};
@@ -132,6 +132,13 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
+    /// Save an admitted reply before its body moves to the runner.
+    fn deliver_recorded(
+        &mut self,
+        capability: &Self::Capability,
+        reply: exact_engine_api::Reply,
+        admitted: impl FnOnce(&exact_engine_api::Reply),
+    ) -> Result<Verdict, Verdict>;
 }
 
 impl Carries for Interim {
@@ -139,11 +146,29 @@ impl Carries for Interim {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         vec![]
     }
+
+    fn deliver_recorded(
+        &mut self,
+        capability: &Self::Capability,
+        reply: exact_engine_api::Reply,
+        admitted: impl FnOnce(&exact_engine_api::Reply),
+    ) -> Result<Verdict, Verdict> {
+        Interim::deliver_recorded(self, capability, reply, admitted)
+    }
 }
 
 impl Carries for Calling<AppSources> {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         Calls::take_calls(self)
+    }
+
+    fn deliver_recorded(
+        &mut self,
+        capability: &Self::Capability,
+        reply: exact_engine_api::Reply,
+        admitted: impl FnOnce(&exact_engine_api::Reply),
+    ) -> Result<Verdict, Verdict> {
+        Interim::deliver_recorded(self, capability, reply, admitted)
     }
 }
 
@@ -317,15 +342,14 @@ where
     start_with(dir, make, Hosts::default())
 }
 
-/// For the interim host only. Disable generation advancement and abandonment archiving
-/// on every `Reopen` of the embedded session, including one a person requests.
+/// Start a private engine session for the interim host.
 #[doc(hidden)]
 pub fn embed<E, F>(dir: &Path, make: F) -> Result<Started, String>
 where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
-    start_in(dir, make, Hosts::default(), true)
+    start_in(dir, make, Hosts::default())
 }
 
 /// Start a session holding the hosts `hosts` launches. Under `<app>/.exact`, it acts for
@@ -335,10 +359,10 @@ where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
-    start_in(dir, make, hosts, false)
+    start_in(dir, make, hosts)
 }
 
-fn start_in<E, F>(dir: &Path, make: F, hosts: Hosts, hosted_replay: bool) -> Result<Started, String>
+fn start_in<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
 where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
@@ -347,7 +371,7 @@ where
         .parent()
         .filter(|p| p.ends_with(".exact"))
         .and_then(Path::parent);
-    start_engine(app, dir, make, hosts, hosted_replay)
+    start_engine(app, dir, make, hosts)
 }
 
 /// Start with an explicit app, independently of where the session keeps its state.
@@ -361,7 +385,7 @@ where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
-    start_engine(app, dir, make, hosts, false)
+    start_engine(app, dir, make, hosts)
 }
 
 fn start_engine<E, F>(
@@ -369,7 +393,6 @@ fn start_engine<E, F>(
     dir: &Path,
     make: F,
     hosts: Hosts,
-    hosted_replay: bool,
 ) -> Result<Started, String>
 where
     E: Carries + Resolved + Provenance + 'static,
@@ -381,7 +404,7 @@ where
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
         };
         let _ = ready.send(Ok(()));
-        begun.run(engine, Box::new(make), None, hosted_replay)
+        begun.run(engine, Box::new(make), None)
     })
 }
 
@@ -431,7 +454,7 @@ fn start_chosen(
         };
         if !calls(&plain, &app) {
             let _ = ready.send(Ok(()));
-            return begun.run(plain, Box::new(move || interim(&app)), None, false);
+            return begun.run(plain, Box::new(move || interim(&app)), None);
         }
         drop(plain);
         let from = app.clone();
@@ -442,7 +465,7 @@ fn start_chosen(
         };
         let carried = carry(carrying(&from), begun.tell.clone());
         let _ = ready.send(Ok(()));
-        begun.run(engine, Box::new(make), Some(carried), false)
+        begun.run(engine, Box::new(make), Some(carried))
     })
 }
 
@@ -464,7 +487,6 @@ impl Begun {
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
         carried: Option<carried::Hostless>,
-        hosted_replay: bool,
     ) {
         let Begun {
             app,
@@ -481,7 +503,6 @@ impl Begun {
         let hosts = hosts::Running::new(hosts, &dir, app, Some(tell));
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
-        state.hosted_replay = hosted_replay;
         if test_faults.is_some() {
             state.enable_test_work();
         }
@@ -1076,6 +1097,9 @@ fn ask<E: Carries + Resolved + Provenance>(
             .into_iter()
             .flat_map(|asked| {
                 let capability = (asked.epoch, asked.ticket);
+                if let Some(reply) = asked.saved {
+                    return vec![(capability, reply)];
+                }
                 if let Some(faults) = faults {
                     if !state.test_live(asked.ticket) {
                         return vec![];
@@ -1150,8 +1174,8 @@ fn interim_for_with(
     }
 }
 
-/// The engine for an app directory with the app's own identity: two sessions of one app
-/// accept each other's completions, so a session builds [`interim_for`] instead.
+/// The engine for an app directory, with an app-derived session identity and its own
+/// reply generation.
 pub fn interim(app: &Path) -> Result<Interim, String> {
     Interim::new(&app.join("app.contract"), identity(app))
 }

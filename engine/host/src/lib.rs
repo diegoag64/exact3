@@ -59,6 +59,9 @@ impl Host {
             composing: BTreeMap::new(),
         })
     }
+    pub fn session(&self) -> u64 {
+        self.session
+    }
     pub fn retain(&mut self, kernel: &Kernel) {
         self.composing
             .retain(|&node, (g, ..)| kernel.node(node).is_some_and(|n| n.key.generation == *g));

@@ -22,17 +22,21 @@ source load() as shape Item
 
 component App
   state count = 0
+  state reference = "1@1"
   resource item = load() as shape Item else empty()
   action increment
     count = count + 1
+  action rename(value: string)
+    reference = value
   view
     column
-      text item.title testId="1@1"
+      text item.title testId=reference
+      input value=reference input=rename testId="reference" aria-label="Reference"
       text "Mounted" testId="list/1@2"
       button press=increment opacity=0.8 testId="increment"
         text "Increment"
       if count > 0
-        text "Qualified spelling" testId="session/1@1"
+        text "Qualified spelling" testId=`session/${reference}`
       if count > 100
         text "High" testId="high"
 "#;
@@ -45,19 +49,45 @@ fn why_session(scratch: &Scratch) -> std::path::PathBuf {
     })
 }
 
-fn abandon_first_release(client: &mut Client) {
+fn abandon_first_release(client: &mut Client) -> exact_engine_api::CapabilityInfo {
     assert!(matches!(client.call(Op::Url), Ok(Answer::Url(_))));
     let checkpoint = client.checkpoint();
     client.open("/").unwrap();
     let old = client.take_work().remove(0).capability;
-    assert_eq!((old.ticket, old.generation), (1, 1));
+    assert_eq!(old.ticket, 1);
     assert!(matches!(
         client.call(Op::Reopen(checkpoint)),
         Ok(Answer::Url(_))
     ));
     client.open("/").unwrap();
     let current = client.take_work().remove(0).capability;
-    assert_eq!((current.ticket, current.generation), (1, 2));
+    assert_eq!(current.ticket, old.ticket);
+    assert_ne!(current.generation, old.generation);
+    old
+}
+
+fn mount_release_spelling(
+    client: &mut Client,
+    release: &exact_engine_api::CapabilityInfo,
+) -> String {
+    let label = format!("{}@{}", release.ticket, release.generation);
+    let Answered::Node(Some(node)) = client
+        .sync(Question::Find {
+            test_id: "reference".into(),
+        })
+        .unwrap()
+    else {
+        panic!("the reference field is mounted")
+    };
+    assert_eq!(
+        client.post(Event::Text {
+            node,
+            text: label.clone()
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(client.run(), Verdict::Accepted);
+    label
 }
 
 #[test]
@@ -69,7 +99,7 @@ fn why_finds_a_mounted_test_id_before_a_generation_reference() {
     let before_open = client.checkpoint();
     client.open("/").unwrap();
     let old = client.take_work().remove(0).capability;
-    assert_eq!((old.ticket, old.generation), (1, 1));
+    assert_eq!(old.ticket, 1);
     let mounted = |client: &mut Client, subject: &str| {
         let why = client.call(Op::Why(subject.into())).unwrap();
         assert!(
@@ -84,13 +114,14 @@ fn why_finds_a_mounted_test_id_before_a_generation_reference() {
         Ok(Answer::Url(_))
     ));
     client.open("/").unwrap();
-    mounted(&mut client, "1@1");
-    let why = client.call(Op::Why("session/1@1".into())).unwrap();
+    let label = mount_release_spelling(&mut client, &old);
+    mounted(&mut client, &label);
+    let why = client.call(Op::Why(format!("session/{label}"))).unwrap();
     assert!(
         matches!(&why, Answer::Why(Ok(why)) if matches!(why.as_ref(), Why::Request(request) if request.ticket == old.ticket)),
         "{why:?}"
     );
-    let foreign = client.call(Op::Why("other/1@1".into())).unwrap();
+    let foreign = client.call(Op::Why(format!("other/{label}"))).unwrap();
     assert!(
         matches!(&foreign, Answer::Why(Err(message)) if message.contains("ask `why` in that session")),
         "{foreign:?}"
@@ -119,7 +150,7 @@ fn why_spellings_leave_a_posted_press_for_run() {
         let dir = why_session(&scratch);
         let mut writer = Client::connect(&dir).unwrap();
         let reader = Client::connect(&dir).unwrap();
-        abandon_first_release(&mut writer);
+        let old = abandon_first_release(&mut writer);
         let Answered::Node(Some(node)) = writer
             .sync(Question::Find {
                 test_id: "increment".into(),
@@ -129,10 +160,11 @@ fn why_spellings_leave_a_posted_press_for_run() {
             panic!("the press target is mounted");
         };
         let numbered = format!("node {node}");
-        let subject = if subject == "node" {
-            &numbered
-        } else {
-            subject
+        let abandoned = format!("session/{}@{}", old.ticket, old.generation);
+        let subject = match subject {
+            "node" => &numbered,
+            "session/1@1" => &abandoned,
+            subject => subject,
         };
         let check = (|| -> Result<(), String> {
             let op = if kind == "style" {
@@ -226,14 +258,15 @@ fn why_reaches_an_abandoned_request_without_a_source_map() {
         Interim::from_plan(&plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL)
     });
     let mut client = Client::connect(&dir).unwrap();
-    abandon_first_release(&mut client);
+    let old = abandon_first_release(&mut client);
+    let label = mount_release_spelling(&mut client, &old);
     assert!(matches!(
         client.sync(Question::Find {
-            test_id: "1@1".into()
+            test_id: label.clone()
         }),
         Ok(Answered::Node(Some(_)))
     ));
-    let answer = client.call(Op::Why("1@1".into())).unwrap();
+    let answer = client.call(Op::Why(label)).unwrap();
     assert!(
         matches!(&answer, Answer::Why(Ok(why)) if matches!(why.as_ref(), Why::Request(request) if request.ticket == 1)),
         "{answer:?}"
@@ -259,7 +292,8 @@ fn why_node_names_a_reachable_abandoned_request_reference() {
 
     let restored = Scratch::new("why-abandoned-reference-restore");
     let mut client = Client::connect(&why_session(&restored)).unwrap();
-    abandon_first_release(&mut client);
+    let old = abandon_first_release(&mut client);
+    let label = mount_release_spelling(&mut client, &old);
     let check = |client: &Client, subject: &str, reference: &str| {
         let why = read(client, subject);
         assert!(matches!(why.as_ref(), Why::Node(_)));
@@ -267,9 +301,11 @@ fn why_node_names_a_reachable_abandoned_request_reference() {
         assert_eq!(why.to_string().lines().last(), Some(line.as_str()));
         let archive = read(client, reference);
         assert!(matches!(archive.as_ref(), Why::Request(r) if r.ticket == 1));
-        assert!(archive.to_string().contains("abandoned generation 1"));
+        assert!(archive
+            .to_string()
+            .contains(&format!("abandoned generation {}", old.generation)));
     };
-    check(&client, "1@1", "session/1@1");
+    check(&client, &label, &format!("session/{label}"));
     let Answered::Node(Some(node)) = client
         .sync(Question::Find {
             test_id: "increment".into(),
@@ -280,8 +316,9 @@ fn why_node_names_a_reachable_abandoned_request_reference() {
     };
     assert_eq!(client.post(Event::Press { node }), Verdict::Queued);
     assert_eq!(client.run(), Verdict::Accepted);
-    check(&client, "1@1", "session/01@1");
-    check(&client, "session/1@1", "session/01@1");
+    let escaped = format!("session/0{label}");
+    check(&client, &label, &escaped);
+    check(&client, &format!("session/{label}"), &escaped);
 }
 
 #[test]
@@ -301,52 +338,67 @@ fn a_standalone_start_refuses_an_answer_held_across_a_restore() {
 }
 
 #[test]
-fn interim_host_relaunch_and_typed_edit_keep_a_held_reply_usable() {
-    use exact_session_host::{Answered, Applied, Host, Record};
+fn a_named_engine_host_reopen_accepts_the_records_in_its_prefix() {
+    use exact_session_host::{Answer as HostAnswer, Answered, Record};
     use exact_session_host_interim::Interim;
 
-    let scratch = Scratch::new("host-replay-reply");
-    for (name, edit) in [("relaunch", false), ("typed-edit", true)] {
-        let mut host = Interim::launch(&app(), &scratch.0.join(name)).unwrap();
-        let open = |host: &mut Interim| host.send(Record::Open("/".into())).result.unwrap();
-        let requests = |host: &mut Interim| {
-            let Answered::Requests(mut work) = host.send(Record::Requests).result.unwrap() else {
-                panic!("interim host did not list requests");
-            };
-            assert_eq!(work.len(), 1);
-            work.remove(0)
+    let scratch = Scratch::new("named-reply");
+    let app = app();
+    let dir = scratch.0.join("session");
+    let hosts = exact_session::Hosts::default().carrier(
+        "engine",
+        std::sync::Arc::new(|app, dir| Ok(Box::new(Interim::launch(app, dir)?))),
+    );
+    let make = exact_session::interim_for(&app, &dir);
+    exact_session::start_for(Some(&app), &dir, make, hosts).unwrap();
+    let client = Client::connect(&dir).unwrap();
+    let hosted = |record| {
+        let op = Op::Host {
+            host: "engine".into(),
+            record: serde_json::to_value(record).unwrap(),
         };
-        open(&mut host);
-        let old = requests(&mut host);
-        if edit {
-            let edited = host.send(Record::SetStyle {
-                test_id: "not-found".into(),
-                property: "gap".into(),
-                value: "9".into(),
-            });
-            assert!(matches!(
-                edited.result,
-                Ok(Answered::StyleSet(Applied::Replayed))
-            ));
-        } else {
-            assert!(matches!(
-                host.send(Record::Relaunch).result,
-                Ok(Answered::Relaunched)
-            ));
-            open(&mut host);
-        }
-        assert_eq!(requests(&mut host), old, "{name} changed the held request");
-        let answered = host.send(Record::Reply {
-            capability: old.capability,
-            reply: list(),
-        });
-        assert!(
-            matches!(answered.result, Ok(Answered::Replied(Verdict::Accepted))),
-            "{name}: {:?}",
-            answered.result
-        );
-        host.send(Record::Close).result.unwrap();
-    }
+        let Answer::Host(answer) = client.call(op).unwrap() else {
+            panic!("host response")
+        };
+        serde_json::from_value::<HostAnswer>(answer)
+            .unwrap()
+            .result
+            .unwrap()
+    };
+    assert!(matches!(
+        hosted(Record::Open("/".into())),
+        Answered::Opened(Ok(_))
+    ));
+    let Answered::Requests(mut work) = hosted(Record::Requests) else {
+        panic!("host requests")
+    };
+    let work = work.remove(0);
+    let checkpoint = client.checkpoint();
+    assert!(matches!(
+        hosted(Record::Reply {
+            capability: work.capability.clone(),
+            reply: list()
+        }),
+        Answered::Replied(Verdict::Accepted)
+    ));
+    assert!(matches!(
+        client.call(Op::ReopenHost {
+            host: "engine".into(),
+            checkpoint
+        }),
+        Ok(Answer::Url(_))
+    ));
+    assert!(
+        matches!(hosted(Record::Requests), Answered::Requests(current) if current == [work.clone()])
+    );
+    assert!(matches!(
+        hosted(Record::Reply {
+            capability: work.capability,
+            reply: list()
+        }),
+        Answered::Replied(Verdict::Accepted)
+    ));
+    exact_session::close(&dir).unwrap();
 }
 
 #[test]

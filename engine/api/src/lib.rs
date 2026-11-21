@@ -1,5 +1,8 @@
 //! The host and engine boundary (LLP 1172.005 E4, E11, E12).
 #![forbid(unsafe_code)]
+#[doc(hidden)]
+pub mod reply_authority;
+
 pub use exact_location::Refusal;
 pub use exact_model::{CapabilityInfo, Source, Ticket, Verdict};
 pub use exact_scene::text::{Measurement, StyledPlatform};

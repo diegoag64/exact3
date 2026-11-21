@@ -53,9 +53,9 @@ pub trait Answering: DataSource + Sized + TicketHistory {
     const CALLS: bool;
     fn fresh() -> Self;
     /// Whether the runner's request is an app call this source asked; it is then released.
-    fn issued(&mut self, out: &RequestOut) -> bool;
-    /// Released calls, in order: ticket, target, source and arguments.
-    fn released(&mut self) -> Vec<(Ticket, String, String, Vec<u8>)>;
+    fn issued(&mut self, out: &RequestOut, capability: &Capability) -> bool;
+    /// Released calls in issue order, each carrying its original capability.
+    fn released(&mut self) -> Vec<Call<Capability>>;
     /// What the runner parses for `reply` to `ticket`, or why the reply does not fit its work.
     fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String>;
     /// The turn's writes beyond the plan's slots: each resource an answer landed in.
@@ -68,10 +68,10 @@ impl Answering for Declared {
         Declared
     }
     #[inline(always)]
-    fn issued(&mut self, _: &RequestOut) -> bool {
+    fn issued(&mut self, _: &RequestOut, _: &Capability) -> bool {
         false
     }
-    fn released(&mut self) -> Vec<(Ticket, String, String, Vec<u8>)> {
+    fn released(&mut self) -> Vec<Call<Capability>> {
         vec![]
     }
     fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
@@ -153,33 +153,20 @@ impl<S: Answering> Calling<S> {
 }
 impl<S: Answering> Calls for Calling<S> {
     fn take_calls(&mut self) -> Vec<Call<Capability>> {
-        let session = self.session;
-        let Some(runner) = self.runner.as_mut() else {
-            return vec![];
-        };
-        let call = |(ticket, target, source, args)| {
-            let capability = capability(session, ticket);
-            Call {
-                capability,
-                target,
-                source,
-                args,
-            }
-        };
-        runner.data().released().into_iter().map(call).collect()
+        self.runner
+            .as_mut()
+            .map(|runner| runner.data().released())
+            .unwrap_or_default()
     }
 }
+use replies::ReplyBook;
 #[derive(Clone, Debug)]
-pub struct Capability(CapabilityInfo);
-fn capability(session: u64, ticket: Ticket) -> Capability {
-    let kind = exact_model::Kind::OneShot;
-    Capability(CapabilityInfo {
-        ticket,
-        session,
-        generation: 1,
-        owner: 0,
-        kind,
-    })
+pub struct Capability {
+    ticket: Ticket,
+    session: u64,
+    generation: u64,
+    owner: u64,
+    stamp: Option<reply_authority::ReplyStamp>,
 }
 const QUEUE_BOUND: usize = 16;
 #[doc = "The plan's input part: a posted scroll or clock, or (`within` a turn) a scroll an\nobservation resolved to."]
@@ -187,7 +174,7 @@ type Input<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Edit<S> = fn(&mut Interim<S>, String, String) -> Result<Answered, Verdict>;
 pub struct Interim<S: Answering = Declared> {
     app: PathBuf,
-    session: u64,
+    replies: Option<Box<ReplyBook>>,
     plan: Plan,
     links: Links,
     input: Input<S>,
@@ -214,6 +201,8 @@ struct Ledger {
     files: Vec<PathBuf>,
     queue: VecDeque<Event>,
     issued: BTreeMap<Ticket, Verdict>,
+    #[cfg(test)]
+    reply_cost: [usize; 3],
     work: Vec<Work<Capability>>,
     cancelled: Vec<Ticket>,
     turns: Vec<Turn>,
@@ -385,7 +374,7 @@ impl<S: Answering> Interim<S> {
             canonical,
             input,
             app: PathBuf::new(),
-            session,
+            replies: None,
             plan,
             links,
             map: None,
@@ -517,16 +506,21 @@ impl<S: Answering> Interim<S> {
             }
             for out in runner.take_requests() {
                 let ticket = out.ticket;
-                let capability = Capability(CapabilityInfo {
+                let mut capability = Capability {
                     ticket,
-                    session: self.session,
+                    session: self.scene.session(),
                     generation: 1,
                     owner: 0,
-                    kind: exact_model::Kind::OneShot,
-                });
+                    stamp: None,
+                };
                 at.issued.insert(ticket, Verdict::Queued);
                 released.push(ticket);
-                if record::call_issued!(self, runner, out, S) {
+                if S::CALLS {
+                    self.replies
+                        .get_or_insert_with(Default::default)
+                        .issue(&mut capability);
+                }
+                if record::call_issued!(self, runner, out, capability, S) {
                     continue;
                 }
                 at.work.push(Work {
@@ -540,13 +534,22 @@ impl<S: Answering> Interim<S> {
                 });
             }
             for (ticket, status) in &mut at.issued {
+                #[cfg(test)]
+                {
+                    at.reply_cost[0] += 1;
+                }
                 if Self::ticket_cancelled(runner, *ticket, *status) {
                     *status = Verdict::Cancelled;
                     cancelled.push(*ticket);
                 }
             }
         }
-        Self::keep_cancelled(at, self.runner.as_mut(), record::settled!(self, cancelled));
+        Self::keep_cancelled(
+            at,
+            &mut self.replies,
+            self.runner.as_mut(),
+            record::settled!(self, cancelled),
+        );
         (released, cancelled)
     }
     fn texts(&self, node: Node) -> Result<Vec<String>, Verdict> {
@@ -597,7 +600,7 @@ macro_rules! engine {
     ($($head:tt)*) => { $($head)* {
     type Capability = Capability;
     fn info(capability: &Capability) -> CapabilityInfo {
-        capability.0.clone()
+        capability.info()
     }
     fn post(&mut self, event: Event) -> Verdict {
         if self.at.queue.len() == QUEUE_BOUND {
@@ -686,45 +689,11 @@ macro_rules! engine {
         })
     }
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
-        let CapabilityInfo {
-            ticket, session, ..
-        } = capability.0;
-        self.turn(Cause::Deliver(ticket), |me| {
-            match me.at.issued.get_mut(&ticket) {
-                _ if session != me.session => return Verdict::WrongSession,
-                None => return me.past_ticket(ticket),
-                Some(status) if *status != Verdict::Queued => return *status,
-                Some(status) => *status = Verdict::Consumed,
-            }
-            let runner = me.runner.as_mut().expect("issued work has a runner");
-            let outcome = match runner.data().land(&me.plan, ticket, reply) {
-                Ok(outcome) => outcome,
-                Err(why) => {
-                    // Spent, as a refused commit's completion is (LLP 1172.005 E12): the target
-                    // fails with the cause and keeps its last value.
-                    let message = why.clone();
-                    let failed = Outcome::Failed { kind: RunnerFailure::Unsupported, message };
-                    let _ = runner.fulfill(ticket, failed).map(|_| runner.land_then());
-                    me.at.refusal = Some(why);
-                    return Verdict::CommitRefused;
-                }
-            };
-            // `land_then` advances the runner: it is called once, as before.
-            match runner.fulfill(ticket, outcome) {
-                Ok(landed) => match (runner.land_then().error, landed) {
-                    (Some(e), _) => {
-                        me.at.refusal = Some(format!("{e:?}"));
-                        Verdict::CommitRefused
-                    }
-                    (None, None) => Verdict::Cancelled,
-                    (None, Some(_)) => Verdict::Accepted,
-                },
-                result => committed(&mut me.at.refusal, result),
-            }
-        })
+        self.deliver_recorded(capability, reply, |_| {})
+            .unwrap_or_else(|refused| self.record_delivery(capability.ticket, refused, None))
     }
     fn take_work(&mut self) -> Vec<Work<Capability>> {
-        std::mem::take(&mut self.at.work)
+        self.released_work()
     }
     fn take_cancelled(&mut self) -> Vec<Ticket> {
         std::mem::take(&mut self.at.cancelled)
@@ -872,9 +841,10 @@ mod presented_stack;
 
 mod calling_host;
 
-#[cfg(exact_app_calls)]
+#[cfg(any(test, exact_app_calls))]
 extern crate self as exact_engine_interim;
-#[cfg(exact_app_calls)]
+#[cfg(any(test, exact_app_calls))]
+#[cfg_attr(not(exact_app_calls), allow(dead_code))]
 #[path = "../../calls/src/source.rs"]
 mod app_sources_catalogue;
 #[cfg(exact_app_calls)]
@@ -887,3 +857,5 @@ pub use ticket_history::TicketHistory;
 mod drawing;
 #[cfg(exact_canvas_draw)]
 pub use drawing::{requires_draws, Drawing, DrawingCapability};
+
+mod replies;

@@ -120,7 +120,10 @@ fn checkpoint_product(seed: Option<Seed>) -> Report {
         Verdict::CommitRefused
     );
     // A refused reply leaves the shell as spending it alone would.
-    let spent = super::transaction::spent_alone(&super::transaction::refusal(&s).unwrap());
+    let spent = super::transaction::spent_alone(
+        &super::transaction::refusal(&s).unwrap(),
+        &s.state.reply_epoch,
+    );
     report.schedules += 1;
     report.steps += 1;
     report.compare(

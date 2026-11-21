@@ -193,6 +193,19 @@ fn engine_refused(what: &str, verdict: Verdict) -> Diagnostic {
     d.expected("Accepted").actual(verdict.fix())
 }
 
+fn reply_owner_refused(ticket: u64, host: Option<&str>) -> Diagnostic {
+    let command = ["exact", "requests"].into_iter().chain(host);
+    record(
+        ids::SESSION_REFUSED,
+        format!("answering {ticket}: the request's owner lease has changed"),
+        Fix::command(
+            "Discard the old reply. List the current request and answer its release.",
+            Applicability::MachineApplicable,
+            command,
+        ),
+    )
+}
+
 type Pick<T> = fn(Answer) -> Result<T, Answer>;
 
 /// One request, and the one kind of answer it should give.
@@ -260,6 +273,10 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
         .collect();
     let mut position = None;
     let mut now_ms = None;
+    let reply_ticket = match &record {
+        Record::Reply { capability, .. } => Some(capability.ticket),
+        _ => None,
+    };
     let through = match on(client, host, record)? {
         Hosted::Scrolled {
             position: p,
@@ -277,6 +294,9 @@ fn step(client: &Client, host: &str, record: Record) -> Done {
             through,
         } => Some(through),
         Hosted::Input { verdict, .. } => return Err(engine_refused("the input", verdict)),
+        Hosted::Replied(Verdict::OwnerGone) if reply_ticket.is_some() => {
+            return Err(reply_owner_refused(reply_ticket.unwrap(), Some(host)));
+        }
         Hosted::Replied(v) if v != Verdict::Accepted => {
             return Err(engine_refused("the answer", v))
         }
@@ -705,6 +725,7 @@ pub fn answer(request: &Request) -> Outcome {
                     ["exact", "requests"],
                 ),
             )),
+            Verdict::OwnerGone => Err(reply_owner_refused(ticket, None)),
             v => Err(engine_refused(&format!("answering {ticket}"), v)),
         }
     })

@@ -1,0 +1,212 @@
+//! Authority for one-shot work issued by a running engine (LLP 1172.005 E11).
+use exact_model::{CapabilityInfo, Kind, Ticket, Verdict};
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The construction's process-local identity. The issuer never recycles an identity,
+/// even after the engine and all its carriers have been dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplyStamp(NonZeroU64);
+
+#[derive(Clone, Debug, Default)]
+pub struct ReplyEpoch {
+    stamp: Option<ReplyStamp>,
+    generation: u64,
+}
+
+impl ReplyEpoch {
+    /// Mint a reply for an owner supplied by an allocator that never reuses its leases.
+    pub fn issue_for_owner(
+        &mut self,
+        session: u64,
+        ticket: Ticket,
+        owner: u64,
+    ) -> (CapabilityInfo, ReplyStamp) {
+        let stamp = match self.stamp {
+            Some(stamp) => stamp,
+            None => {
+                static NEXT_CONSTRUCTION: AtomicU64 = AtomicU64::new(0);
+                let previous = NEXT_CONSTRUCTION
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |serial| {
+                        serial.checked_add(1)
+                    })
+                    .expect("reply construction identity space exhausted");
+                let stamp = ReplyStamp(NonZeroU64::new(previous + 1).unwrap());
+                // The public generation also distinguishes processes. Its high bit
+                // reserves the old build's range while staying exact in JSON.
+                let mut hasher = RandomState::new().build_hasher();
+                hasher.write_u64(previous);
+                self.generation = (hasher.finish() & ((1 << 52) - 1)) | (1 << 52);
+                self.stamp = Some(stamp);
+                stamp
+            }
+        };
+        (
+            CapabilityInfo {
+                ticket,
+                session,
+                generation: self.generation,
+                owner,
+                kind: Kind::OneShot,
+            },
+            stamp,
+        )
+    }
+
+    pub fn admit(
+        &self,
+        session: u64,
+        info: &CapabilityInfo,
+        stamp: &ReplyStamp,
+        issued: impl FnOnce(Ticket) -> Option<(u64, Verdict)>,
+    ) -> Verdict {
+        if info.session != session {
+            return Verdict::WrongSession;
+        }
+        let Some(current) = self.stamp.as_ref() else {
+            return Verdict::StaleGeneration;
+        };
+        if info.generation != self.generation {
+            return Verdict::StaleGeneration;
+        }
+        if current != stamp {
+            return Verdict::StaleGeneration;
+        }
+        match issued(info.ticket) {
+            Some((owner, _)) if info.owner != owner => Verdict::OwnerGone,
+            Some((_, status)) => status,
+            None => Verdict::UnknownCapability,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        collections::{BTreeMap, HashSet},
+        env,
+        process::Command,
+        time::Instant,
+    };
+
+    fn construction_generation() -> u64 {
+        let generation = ReplyEpoch::default().issue_for_owner(7, 1, 1).0.generation;
+        assert!(((1 << 52)..(1 << 53)).contains(&generation));
+        assert_eq!(generation as f64 as u64, generation);
+        generation
+    }
+
+    fn pairwise_distinct(generations: impl IntoIterator<Item = u64>) -> bool {
+        let mut seen = HashSet::new();
+        generations
+            .into_iter()
+            .all(|generation| seen.insert(generation))
+    }
+
+    #[test]
+    fn construction_generations_differ_across_processes() {
+        const CHILD: &str = "EXACT_REPLY_GENERATION_CHILD";
+        const OUTPUT: &str = "reply-generation=";
+        if env::var_os(CHILD).is_some() {
+            println!("\n{OUTPUT}{}", construction_generation());
+            return;
+        }
+
+        let start = Instant::now();
+        let child_generation = || {
+            let output = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "reply_authority::tests::construction_generations_differ_across_processes",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(output.status.success(), "{stdout}\n{:?}", output.stderr);
+            stdout
+                .lines()
+                .find_map(|line| line.strip_prefix(OUTPUT))
+                .expect("the child must issue one generation")
+                .parse::<u64>()
+                .unwrap()
+        };
+        let local = [construction_generation(), construction_generation()];
+        let children = [child_generation(), child_generation()];
+        assert!(
+            pairwise_distinct(local),
+            "two local constructions reused a generation"
+        );
+        assert!(
+            pairwise_distinct(local.into_iter().chain(children)),
+            "two processes reused a generation"
+        );
+        assert!(!pairwise_distinct(
+            local.into_iter().chain([children[0]; 2])
+        ));
+        println!(
+            "four constructions across three processes: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn ten_thousand_construction_generations_are_distinct() {
+        let start = Instant::now();
+        let generations = (0..10_000).map(|_| construction_generation());
+        assert!(
+            pairwise_distinct(generations),
+            "a construction reused a generation"
+        );
+        assert!(!pairwise_distinct([construction_generation(); 10_000]));
+        println!("10,000 constructions in one process: {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn admission_looks_up_only_the_addressed_owner() {
+        for retained in [8, 64] {
+            let mut epoch = ReplyEpoch::default();
+            let issued: BTreeMap<_, _> = (1..=retained)
+                .map(|ticket| (ticket, epoch.issue_for_owner(7, ticket, ticket)))
+                .collect();
+            let (current, stamp) = &issued[&retained];
+            let check = |info: &CapabilityInfo, seed_scan| {
+                let mut accesses = 0;
+                let start = Instant::now();
+                let verdict = epoch.admit(7, info, stamp, |ticket| {
+                    if seed_scan {
+                        for entry in &issued {
+                            std::hint::black_box(entry);
+                            accesses += 1;
+                        }
+                    }
+                    accesses += 1;
+                    issued
+                        .get(&ticket)
+                        .map(|(info, _)| (info.owner, Verdict::Queued))
+                });
+                println!(
+                    "{retained} leases: {verdict:?}, {accesses} accesses, {:?}",
+                    start.elapsed()
+                );
+                (verdict, accesses)
+            };
+            let mut wrong = current.clone();
+            wrong.session += 1;
+            assert_eq!(check(&wrong, false), (Verdict::WrongSession, 0));
+            wrong.session = current.session;
+            wrong.generation += 1;
+            assert_eq!(check(&wrong, false), (Verdict::StaleGeneration, 0));
+            wrong.generation = current.generation;
+            wrong.owner += 1;
+            assert_eq!(check(&wrong, false), (Verdict::OwnerGone, 1));
+            assert_eq!(check(current, false), (Verdict::Queued, 1));
+            let within_bound = |(_, accesses)| accesses <= 1;
+            assert!(within_bound(check(current, false)));
+            assert!(!within_bound(check(current, true)));
+        }
+    }
+}

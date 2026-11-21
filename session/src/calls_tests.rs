@@ -60,7 +60,13 @@ fn answer(state: &mut State<Calling<AppSources>>) -> usize {
                 let mut answer = |c: &crate::state::Asked| adapter.answer(&c.source, &c.args);
                 calls
                     .iter()
-                    .map(|c| (c.epoch, c.ticket, answer(c)))
+                    .map(|c| {
+                        (
+                            c.epoch,
+                            c.ticket,
+                            c.saved.clone().unwrap_or_else(|| answer(c)),
+                        )
+                    })
                     .collect::<Vec<_>>()
             });
             carrier.join().unwrap()
@@ -367,4 +373,164 @@ fn start_for_without_a_carrier_fails_released_calls_immediately() {
                 .starts_with("failed: defaultLocation: no app carrier is configured")),
         "{calls:?}"
     );
+}
+
+#[test]
+fn a_restored_outstanding_call_keeps_its_original_dispatch() {
+    let mut state = caltrain(None);
+    state.handle(Op::Open("/".into())).unwrap();
+    let checkpoint = state.checkpoint();
+    let mut parked = state.take_asked().into_iter();
+    let first = parked.next().expect("the first call");
+    state.handle(Op::Reopen(checkpoint)).unwrap();
+    let dispatched = state.take_asked();
+    let mut carrier = Adapter(caltrain_data::Caltrain);
+    let reply = carrier.answer(&first.source, &first.args);
+    let landed = state.called(first.epoch, first.ticket, reply);
+    assert!(
+        landed && dispatched.is_empty(),
+        "the restored call {} routed={landed}, duplicate dispatches={}",
+        first.source,
+        dispatched.len()
+    );
+    for call in parked {
+        let reply = carrier.answer(&call.source, &call.args);
+        state.called(call.epoch, call.ticket, reply);
+    }
+    answer(&mut state);
+    assert!(texts(&mut state, "station-name")
+        .unwrap()
+        .contains(&"Mountain View".into()));
+}
+
+#[test]
+fn a_restored_call_uses_the_reply_already_received_from_its_carrier() {
+    let mut state = caltrain(None);
+    state.handle(Op::Open("/".into())).unwrap();
+    let checkpoint = state.checkpoint();
+    let first = state.take_asked().remove(0);
+    let reply = Adapter(caltrain_data::Caltrain).answer(&first.source, &first.args);
+    assert!(state.called(first.epoch, first.ticket, reply.clone()));
+    state.handle(Op::Reopen(checkpoint.clone())).unwrap();
+    assert_eq!(state.checkpoint(), checkpoint);
+    let [resumed] = state
+        .take_asked()
+        .try_into()
+        .ok()
+        .expect("only the saved reply is ready");
+    assert_eq!(resumed.epoch, first.epoch);
+    assert_eq!(resumed.ticket, first.ticket);
+    assert_eq!(resumed.saved, Some(reply.clone()));
+    assert!(state.called(resumed.epoch, resumed.ticket, reply));
+    assert!(calls(&mut state)
+        .iter()
+        .any(|call| call.ticket == first.ticket && call.settled == "answered"));
+}
+
+#[test]
+fn two_residents_and_a_restart_refuse_another_constructions_saved_reply() {
+    use crate::client::Client;
+    use exact_engine_api::{Engine, Reply};
+
+    let root = std::env::temp_dir().join(format!("resident-reply-{}", std::process::id()));
+    let app = app("notes");
+    let dir = |name| root.join(name);
+    let start = |directory: &Path| {
+        let (carrying, _) = counted();
+        let crate::Started::New(resident) = crate::start_chosen(
+            directory,
+            &app,
+            (Default::default(), None, None),
+            carrying,
+            by_plan,
+        )
+        .unwrap() else {
+            panic!("a newly started session")
+        };
+        let mut client = Client::connect(directory).unwrap();
+        client.open("/").unwrap();
+        let [work] = client.take_work().try_into().unwrap();
+        (resident, client, work)
+    };
+    let (first, _, original) = start(&dir("one"));
+    let mut first = Some(first);
+    let bytes = serde_json::to_vec(&original.capability).unwrap();
+    let answer = || Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: b"[]".to_vec(),
+    };
+    for name in ["two", "one"] {
+        if name == "one" {
+            crate::close(&dir("one")).unwrap();
+            first.take().unwrap().join();
+        }
+        let (resident, mut client, current) = start(&dir(name));
+        let old = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(original.capability.session, current.capability.session);
+        assert_eq!(original.capability.ticket, current.capability.ticket);
+        let before = client.checkpoint();
+        let refused = client.deliver(&old, answer());
+        let after = client.checkpoint();
+        let settled = client.deliver(&current.capability, answer());
+        crate::close(&dir(name)).unwrap();
+        resident.join();
+        assert_eq!(refused, Verdict::StaleGeneration, "{name}");
+        assert_eq!(before, after, "{name}");
+        assert_eq!(settled, Verdict::Accepted, "{name}");
+    }
+    std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn a_cancelled_carrier_return_leaves_the_journal_and_can_settle_a_restored_release() {
+    let mut state = caltrain(None);
+    state.handle(Op::Open("/".into())).unwrap();
+    answer(&mut state);
+    let change = node(&mut state, "change-station").unwrap();
+    input(&mut state, Event::Press { node: change }).unwrap();
+    answer(&mut state);
+    let field = node(&mut state, "station-search").unwrap();
+    let text = |value: &str| Event::Text {
+        node: field,
+        text: value.into(),
+    };
+    input(&mut state, text("m")).unwrap();
+    let checkpoint = state.checkpoint();
+    let first = state
+        .take_asked()
+        .into_iter()
+        .find(|call| call.source == "search")
+        .unwrap();
+    input(&mut state, text("z")).unwrap();
+    let other = state
+        .take_asked()
+        .into_iter()
+        .find(|call| call.source == "search")
+        .unwrap();
+    assert_ne!(first.args, other.args);
+    let before = state.checkpoint();
+    let turns = state.turns();
+    let mut carrier = Adapter(caltrain_data::Caltrain);
+    let reply = carrier.answer(&first.source, &first.args);
+    assert!(!state.called(first.epoch, first.ticket, reply.clone()));
+    assert_eq!(state.checkpoint(), before);
+    assert_eq!(state.turns(), turns);
+    state.handle(Op::Reopen(checkpoint)).unwrap();
+    let [restored] = state
+        .take_asked()
+        .try_into()
+        .ok()
+        .expect("one saved result");
+    assert_eq!(
+        (restored.epoch, restored.ticket),
+        (first.epoch, first.ticket)
+    );
+    assert_eq!(restored.saved, Some(reply.clone()));
+    assert!(state.called(restored.epoch, restored.ticket, reply));
+    assert!(!state.called(
+        other.epoch,
+        other.ticket,
+        carrier.answer(&other.source, &other.args)
+    ));
 }

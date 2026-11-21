@@ -109,6 +109,7 @@ pub enum Seed {
     ReopensOneShort,
     /// A second client restores and reissues work while `answer` holds the first capability.
     RestoreBeforeAnswer,
+    LegacyOwnerBeforeAnswer,
     /// Answered work stays in the outstanding list.
     KeepsAnswered,
     /// A wait that missed reports its condition held.
@@ -328,6 +329,14 @@ fn relay(
             Some(Answer::Answered(Answered::Node(Some(node)))) => Some(node),
             _ => None,
         };
+        if seed == Seed::LegacyOwnerBeforeAnswer && op.get("answer").is_some() {
+            let first = !std::mem::replace(&mut memory_of.lock().unwrap().ran, true);
+            if first {
+                let capability = &mut request["op"]["answer"]["capability"];
+                capability["owner"] = json!(0);
+                capability["generation"] = json!(1);
+            }
+        }
         if seed == Seed::RestoreBeforeAnswer && op.get("answer").is_some() {
             let checkpoint = {
                 let mut memory = memory_of.lock().unwrap();
@@ -693,6 +702,15 @@ pub fn revision() -> Revision {
 impl exact_session::Carries for Stub {
     fn take_calls(&mut self) -> Vec<exact_engine_api::Call<Self::Capability>> {
         vec![]
+    }
+
+    fn deliver_recorded(
+        &mut self,
+        capability: &Self::Capability,
+        reply: Reply,
+        admitted: impl FnOnce(&Reply),
+    ) -> Result<Verdict, Verdict> {
+        self.0.deliver_recorded(capability, reply, admitted)
     }
 }
 

@@ -1,0 +1,138 @@
+//! A reply is issued when the carrier takes ownership (LLP 1172.005 E11).
+use super::*;
+use exact_engine_api::reply_authority::ReplyEpoch;
+
+impl Capability {
+    pub(super) fn info(&self) -> CapabilityInfo {
+        CapabilityInfo {
+            ticket: self.ticket,
+            session: self.session,
+            generation: self.generation,
+            owner: self.owner,
+            kind: exact_model::Kind::OneShot,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ReplyBook {
+    epoch: ReplyEpoch,
+    last_owner: u64,
+    owners: BTreeMap<Ticket, u64>,
+}
+
+impl ReplyBook {
+    #[inline(never)]
+    pub(super) fn issue(&mut self, capability: &mut Capability) {
+        let ticket = capability.ticket;
+        let owner = self
+            .last_owner
+            .checked_add(1)
+            .expect("request owner space exhausted");
+        let (info, stamp) = self
+            .epoch
+            .issue_for_owner(capability.session, ticket, owner);
+        self.last_owner = owner;
+        capability.generation = info.generation;
+        capability.owner = info.owner;
+        capability.stamp = Some(stamp);
+        // The runner reserves tickets for abandoned work too.
+        if info.owner != ticket {
+            self.owners.insert(ticket, info.owner);
+        }
+    }
+
+    pub(super) fn forget(&mut self, ticket: Ticket) {
+        self.owners.remove(&ticket);
+    }
+
+    #[inline(never)]
+    fn admit(
+        &self,
+        session: u64,
+        work: &Capability,
+        issued: &BTreeMap<Ticket, Verdict>,
+    ) -> Verdict {
+        let stamp = work
+            .stamp
+            .as_ref()
+            .expect("take the work through the engine's carrier");
+        self.epoch.admit(session, &work.info(), stamp, |ticket| {
+            let status = *issued.get(&ticket)?;
+            let owner = self.owners.get(&ticket).copied().unwrap_or(ticket);
+            Some((owner, status))
+        })
+    }
+}
+
+impl<S: Answering> Interim<S> {
+    #[inline(never)]
+    pub(super) fn released_work(&mut self) -> Vec<Work<Capability>> {
+        let mut work = std::mem::take(&mut self.at.work);
+        if !S::CALLS && !work.is_empty() {
+            let replies = self.replies.get_or_insert_with(Default::default);
+            for item in &mut work {
+                replies.issue(&mut item.capability);
+            }
+        }
+        work
+    }
+
+    /// A session records the reply at admission, before the runner takes ownership.
+    /// The error branch has no turn to replay.
+    pub fn deliver_recorded(
+        &mut self,
+        capability: &Capability,
+        reply: Reply,
+        admitted: impl FnOnce(&Reply),
+    ) -> Result<Verdict, Verdict> {
+        let ticket = capability.ticket;
+        let verdict = match self.replies.as_deref() {
+            Some(book) => book.admit(self.scene.session(), capability, &self.at.issued),
+            None if capability.session != self.scene.session() => Verdict::WrongSession,
+            None => Verdict::StaleGeneration,
+        };
+        match verdict {
+            Verdict::Queued => {}
+            Verdict::UnknownCapability => return Err(self.past_ticket(ticket)),
+            verdict => return Err(verdict),
+        }
+        admitted(&reply);
+        Ok(self.land_reply(ticket, reply))
+    }
+
+    #[inline(never)]
+    fn land_reply(&mut self, ticket: Ticket, reply: Reply) -> Verdict {
+        self.turn(Cause::Deliver(ticket), |me| {
+            *me.at.issued.get_mut(&ticket).unwrap() = Verdict::Consumed;
+            let runner = me.runner.as_mut().expect("issued work has a runner");
+            let outcome = match runner.data().land(&me.plan, ticket, reply) {
+                Ok(outcome) => outcome,
+                Err(why) => {
+                    // Spent, as a refused commit's completion is (LLP 1172.005 E12): the target
+                    // fails with the cause and keeps its last value.
+                    let message = why.clone();
+                    let failed = Outcome::Failed {
+                        kind: RunnerFailure::Unsupported,
+                        message,
+                    };
+                    let _ = runner.fulfill(ticket, failed).map(|_| runner.land_then());
+                    me.at.refusal = Some(why);
+                    return Verdict::CommitRefused;
+                }
+            };
+            // `land_then` advances the runner: it is called once, as before.
+            match runner.fulfill(ticket, outcome) {
+                Ok(landed) => match (runner.land_then().error, landed) {
+                    (Some(e), _) => {
+                        me.at.refusal = Some(format!("{e:?}"));
+                        Verdict::CommitRefused
+                    }
+                    (None, None) => Verdict::Cancelled,
+                    (None, Some(_)) => Verdict::Accepted,
+                },
+                result => committed(&mut me.at.refusal, result),
+            }
+        })
+    }
+}

@@ -136,14 +136,10 @@ pub(super) fn finish(
             shell.state.next_ticket += 1;
         }
         Some(Seed::Released) if refused => {
+            let mut epoch = shell.state.reply_epoch.clone();
+            let (info, stamp) = epoch.issue_for_owner(1, 1, 1);
             shell.work.push(Work {
-                capability: Capability(CapabilityInfo {
-                    ticket: 1,
-                    session: 1,
-                    generation: 1,
-                    owner: 1,
-                    kind: exact_model::Kind::OneShot,
-                }),
+                capability: Capability(info, stamp),
                 target: "answer".into(),
                 method: "GET".into(),
                 url: "https://example.test/leaked".into(),
@@ -215,14 +211,17 @@ struct Pair {
     oracle: Shell,
 }
 impl Pair {
-    fn new(path: &Path) -> Self {
-        Self {
-            candidate: Shell::new(path, 1).unwrap(),
-            oracle: Shell::new(path, 1).unwrap(),
-        }
+    fn new(candidate_path: &Path, oracle_path: &Path) -> Self {
+        let mut candidate = Shell::new(candidate_path, 1).unwrap();
+        let mut oracle = Shell::new(oracle_path, 1).unwrap();
+        // Compare the evaluators under the same lease. Construction isolation has its own check.
+        candidate.state.reply_epoch.issue_for_owner(1, 0, 0);
+        oracle.state.reply_epoch = candidate.state.reply_epoch.clone();
+        Self { candidate, oracle }
     }
     fn fixture(name: &str) -> Self {
-        Self::new(&app(name))
+        let path = app(name);
+        Self::new(&path, &path)
     }
     fn check(&self, verdict: Verdict, other: Verdict) -> Verdict {
         assert_eq!(verdict, other);
@@ -337,10 +336,7 @@ fn every_accepted_notes_turn_equals_fresh_evaluation() {
     let candidate = notes_fixture::Notes::new("candidate");
     let oracle = notes_fixture::Notes::new("oracle");
     let app = candidate.0.clone();
-    let mut pair = Pair {
-        candidate: Shell::new(&app.join("app.contract"), 1).unwrap(),
-        oracle: Shell::new(&oracle.0.join("app.contract"), 1).unwrap(),
-    };
+    let mut pair = Pair::new(&app.join("app.contract"), &oracle.0.join("app.contract"));
     let report = exact_engine_slice::run_for(
         &mut pair,
         &app,

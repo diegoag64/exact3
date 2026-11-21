@@ -232,6 +232,7 @@ codec = "One payload copy per write and per read: exactly B payload bytes, indep
 "model::Class" = "The class accessor is computed metadata, not carried in the capability record."
 "model::PressMode" = "Press scheduling is a model setting, not call data."
 "api::Platform" = "Platform layout measurement never crosses the one-shot module call boundary."
+"api::reply_authority" = "The in-process authority issuer and generation stamp do not cross the carrier wire."
 [door_declaration]
 "api::Answered" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub enum Answered { Node (Option < Node >) , Texts (Vec < String >) , Site (Site) , }; resolves:[api::Node,api::Site]"
 "api::Call" = "# [derive (Clone , Debug , PartialEq , Eq , Serialize , Deserialize)] pub struct Call < C > { pub capability : C , pub target : String , pub source : String , pub args : Vec < u8 > , }; resolves:[]"

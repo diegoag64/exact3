@@ -646,6 +646,6 @@ fn seeded_a_replayed_typed_edit_that_honours_the_old_capability() {
         Seed::AcceptsAnOldCapabilityAfterATypedEdit,
         "oldtypedcap",
         "typed round trip: old capability",
-        &["new capability", "old capability"],
+        &["old capability"],
     );
 }

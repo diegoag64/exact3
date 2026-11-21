@@ -36,7 +36,13 @@ impl<S: Answering> Interim<S> {
         if S::CALLS {
             if let (Cause::Deliver(ticket), Some(runner)) = (cause, self.runner.as_mut()) {
                 if self.at.issued.get(ticket) == Some(&Verdict::Consumed) {
-                    Self::retire_ticket(&mut self.at, runner, *ticket, Verdict::Consumed);
+                    Self::retire_ticket(
+                        &mut self.at,
+                        &mut self.replies,
+                        runner,
+                        *ticket,
+                        Verdict::Consumed,
+                    );
                 }
             }
         }
@@ -46,6 +52,7 @@ impl<S: Answering> Interim<S> {
     #[inline(always)]
     pub(super) fn keep_cancelled(
         at: &mut Ledger,
+        replies: &mut Option<Box<ReplyBook>>,
         runner: Option<&mut Runner<S>>,
         tickets: &[Ticket],
     ) {
@@ -53,18 +60,27 @@ impl<S: Answering> Interim<S> {
         if S::CALLS {
             if let Some(runner) = runner {
                 for &ticket in tickets {
-                    Self::retire_ticket(at, runner, ticket, Verdict::Cancelled);
+                    Self::retire_ticket(at, replies, runner, ticket, Verdict::Cancelled);
                 }
             }
         }
     }
 
-    fn retire_ticket(at: &mut Ledger, runner: &mut Runner<S>, ticket: Ticket, verdict: Verdict) {
+    fn retire_ticket(
+        at: &mut Ledger,
+        replies: &mut Option<Box<ReplyBook>>,
+        runner: &mut Runner<S>,
+        ticket: Ticket,
+        verdict: Verdict,
+    ) {
         #[cfg(exact_app_calls)]
         if runner.data_ref().keep_finished_tickets() {
             return;
         }
         at.issued.remove(&ticket);
+        if let Some(replies) = replies {
+            replies.forget(ticket);
+        }
         runner.data().finished_ticket(ticket, verdict);
     }
 

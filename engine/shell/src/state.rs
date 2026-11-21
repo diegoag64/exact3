@@ -50,6 +50,7 @@ pub(crate) struct State {
     pub pending_mutations: Vec<bool>,
     pub failed_mutations: Vec<Option<Failure>>,
     pub issued: std::collections::BTreeMap<u64, (Target, exact_engine_api::Verdict)>,
+    pub reply_epoch: exact_engine_api::reply_authority::ReplyEpoch,
     pub next_ticket: u64,
     pub memo: Memo,
     #[cfg(debug_assertions)]

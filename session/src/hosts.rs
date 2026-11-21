@@ -18,7 +18,7 @@ use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_session_host::selection::{Identity, Query, Selection};
 use exact_session_host::{
     same_request, Answer, Answered, CapabilityInfo, CheckedStyle, CheckedToken, Completion, Host,
-    Launched, Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Work,
+    Launched, Record, Reopened, ReplayCheck, ReplayPoint, Revisions, StyleAccepted, Ticket, Work,
 };
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
@@ -62,16 +62,67 @@ impl From<Reached> for PointReached {
     }
 }
 
-type ReleaseKey = (u64, u64, u64);
+type ReleaseKey = (u64, u64, u64, Ticket);
 
 fn release_key(capability: &CapabilityInfo) -> ReleaseKey {
-    (capability.session, capability.generation, capability.ticket)
+    (
+        capability.session,
+        capability.generation,
+        capability.owner,
+        capability.ticket,
+    )
 }
 
 fn remember_releases(released: &mut Vec<CapabilityInfo>, work: &[Work<CapabilityInfo>]) {
     for item in work {
         if !released.contains(&item.capability) {
             released.push(item.capability.clone());
+        }
+    }
+}
+
+/// Wire aliases for work verified by a carrier's replay.
+#[derive(Default)]
+struct RestoredReleases {
+    by_ticket: BTreeMap<Ticket, (CapabilityInfo, CapabilityInfo)>,
+}
+impl RestoredReleases {
+    fn verified(before: &[Work<CapabilityInfo>], after: &[Work<CapabilityInfo>]) -> Self {
+        let by_ticket = before
+            .iter()
+            .zip(after)
+            .filter(|(old, new)| {
+                old.capability.ticket == new.capability.ticket
+                    && old.capability != new.capability
+                    && same_request(old, new)
+            })
+            .map(|(old, new)| {
+                (
+                    new.capability.ticket,
+                    (old.capability.clone(), new.capability.clone()),
+                )
+            })
+            .collect();
+        Self { by_ticket }
+    }
+
+    fn issued<'a>(&'a self, claimed: &'a CapabilityInfo) -> &'a CapabilityInfo {
+        match self.by_ticket.get(&claimed.ticket) {
+            Some((old, live)) if claimed == old => live,
+            _ => claimed,
+        }
+    }
+
+    fn publish(&self, work: &mut [Work<CapabilityInfo>]) {
+        if self.by_ticket.is_empty() {
+            return;
+        }
+        for work in work {
+            if let Some((old, live)) = self.by_ticket.get(&work.capability.ticket) {
+                if work.capability == *live {
+                    work.capability.clone_from(old);
+                }
+            }
         }
     }
 }
@@ -103,6 +154,7 @@ pub(crate) struct Held {
     replay: Option<Box<ReplayScope>>,
     /// Every request released since launch, in order of release.
     released: Vec<CapabilityInfo>,
+    aliases: RestoredReleases,
     /// The texts read under a test id after the journal's first `n` events.
     reads: Vec<(usize, String, Vec<String>)>,
     selection: Vec<(usize, Option<Identity>)>,
@@ -121,10 +173,11 @@ impl Held {
             let (at, result) = (self.at, Err(Box::new(self.host.about().refusal(verb))));
             return Answer { at, result };
         }
-        let answer = self.host.send(record);
+        let mut answer = self.host.send(record);
         self.at = answer.at;
-        if let Ok(Answered::Requests(work)) = &answer.result {
+        if let Ok(Answered::Requests(work)) = &mut answer.result {
             self.remember(work);
+            self.aliases.publish(work);
         }
         answer
     }
@@ -156,6 +209,7 @@ impl Held {
     }
 
     fn release_position(&self, capability: &CapabilityInfo) -> Option<usize> {
+        let capability = self.aliases.issued(capability);
         if let Some(scope) = &self.replay {
             let &position = scope.releases.get(&release_key(capability))?;
             return (self.released[position] == *capability).then_some(position);
@@ -910,6 +964,7 @@ impl Running {
                 points,
                 replay,
                 released,
+                aliases: RestoredReleases::default(),
                 reads,
                 selection: vec![],
             };
@@ -1185,6 +1240,9 @@ impl Running {
             )));
         }
         held.at = at;
+        if held.host.about().host == exact_session_host::ENGINE {
+            held.aliases = RestoredReleases::verified(&wanted.1, &reached.1);
+        }
         held.released = released;
         held.journal.truncate(n);
         held.points.truncate(n + 1);

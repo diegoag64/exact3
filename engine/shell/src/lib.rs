@@ -40,7 +40,7 @@ use std::{collections::VecDeque, path::Path};
 type Sources = dyn Fn(&str, &[Value]) -> Result<Request, String>;
 
 #[derive(Clone, Debug)]
-pub struct Capability(CapabilityInfo);
+pub struct Capability(CapabilityInfo, reply_authority::ReplyStamp);
 
 pub struct Shell {
     session: u64,
@@ -74,6 +74,10 @@ pub struct Shell {
     seed: Option<acceptance::Seed>,
     #[cfg(test)]
     observed_reads: std::cell::RefCell<acceptance::record::Observations>,
+    #[cfg(test)]
+    reply_clone_counts: std::cell::Cell<[usize; 2]>,
+    #[cfg(test)]
+    seed_owner_copy: bool,
 }
 
 impl Shell {
@@ -184,6 +188,10 @@ impl Shell {
             seed: None,
             #[cfg(test)]
             observed_reads: Default::default(),
+            #[cfg(test)]
+            reply_clone_counts: Default::default(),
+            #[cfg(test)]
+            seed_owner_copy: false,
         })
     }
     /// Drain continuations and waiting heads in scheduling order, one turn at a time.
@@ -619,6 +627,22 @@ impl Shell {
             Option<&dyn Routing>,
         ) -> Result<(), String>,
     ) -> Verdict {
+        #[cfg(test)]
+        if matches!(cause, Cause::Deliver(_)) {
+            use std::mem;
+            let [mut entries, mut bytes] = self.reply_clone_counts.get();
+            entries += self.state.issued.len();
+            if let Some(entry) = self.state.issued.values().next() {
+                let extra = mem::size_of_val(entry) - mem::size_of::<(Target, Verdict)>();
+                bytes += extra * self.state.issued.len();
+            }
+            if self.seed_owner_copy {
+                let owners: Vec<_> = self.state.issued.keys().copied().collect();
+                bytes += mem::size_of_val(owners.as_slice());
+                std::hint::black_box(owners);
+            }
+            self.reply_clone_counts.set([entries, bytes]);
+        }
         let mut candidate = self.state.clone();
         candidate.memo.clear_instances();
         candidate.memo.begin();
@@ -860,14 +884,15 @@ impl Engine for Shell {
         })
     }
     fn deliver(&mut self, c: &Capability, reply: Reply) -> Verdict {
-        let verdict = if c.0.session != self.session {
-            Verdict::WrongSession
-        } else {
-            self.state
-                .issued
-                .get(&c.0.ticket)
-                .map_or(Verdict::UnknownCapability, |(_, v)| *v)
-        };
+        let verdict = self
+            .state
+            .reply_epoch
+            .admit(self.session, &c.0, &c.1, |ticket| {
+                self.state
+                    .issued
+                    .get(&ticket)
+                    .map(|(_, status)| (ticket, *status))
+            });
         if verdict != Verdict::Queued {
             self.inputs.push(None);
             self.turns.push(Turn {

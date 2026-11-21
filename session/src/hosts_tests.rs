@@ -547,6 +547,52 @@ fn a_scoped_host_never_relaunches_before_its_first_answer() {
     }
 }
 
+#[test]
+fn scoped_replay_journals_a_replacement_owner_with_a_reused_ticket() {
+    let work = |owner| {
+        let mut row = request(7);
+        row.capability.owner = owner;
+        row
+    };
+    let hosts = scoped(move |host| {
+        host.work = vec![work(1)];
+        host.work_on_wake = Some(work(2));
+    });
+    let (owner, _inbox) = mpsc::channel();
+    let mut running = Running::new(hosts, Path::new("."), None, Some(owner));
+    record(&mut running, Record::Url);
+    let reply = |owner| Record::Reply {
+        capability: work(owner).capability,
+        reply: Completion::Response {
+            status: 200,
+            headers: vec![],
+            body: vec![],
+        },
+    };
+    assert!(matches!(
+        record(&mut running, reply(1)).result,
+        Ok(Answered::Replied(exact_session_host::Verdict::Accepted))
+    ));
+    let key = running.held["staged"]
+        .replay
+        .as_ref()
+        .unwrap()
+        .wake
+        .clone()
+        .unwrap();
+    running.hear("staged", &key);
+    let before = running.held["staged"].journal.len();
+    assert!(matches!(
+        record(&mut running, reply(2)).result,
+        Ok(Answered::Replied(exact_session_host::Verdict::Accepted))
+    ));
+    assert_eq!(
+        running.held["staged"].journal.len(),
+        before + 1,
+        "an accepted reply for the replacement owner must enter replay"
+    );
+}
+
 fn wake_releases_work(history: u64, scan: bool) -> Result<(), String> {
     let hosts = scoped(move |host| {
         host.work = (1..=history).map(request).collect();

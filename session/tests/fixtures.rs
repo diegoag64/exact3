@@ -63,7 +63,7 @@ fn check(entry: &Entry) -> Result<(), String> {
     if stale_generation {
         let why = exact(&dir, &["why", "1"])?;
         let text = why["result"]["text"].as_str().unwrap_or_default();
-        if !text.contains("restore to ") || !text.contains("abandoned generation 1") {
+        if !text.contains("restore to ") || !text.contains("abandoned generation ") {
             return Err(format!(
                 "why did not name the restore that abandoned the request: {why}"
             ));
@@ -148,4 +148,40 @@ fn every_session_id_is_produced_by_its_fixture() {
         .filter_map(|e| check(e).err().map(|why| format!("{}: {why}", e.id.name)))
         .collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+#[test]
+fn a_legacy_answer_refusal_offers_one_current_request_and_names_the_cli_repair() {
+    use exact_engine_api::Engine;
+    use exact_session::api::{Answer, Op};
+    use exact_session::client::Client;
+    use serde_json::json;
+
+    let scratch = Scratch::new("legacy-answer");
+    let app = scratch.0.join("app");
+    support::copy_app(&app);
+    let backend = scratch.0.join("backend");
+    let front = exact_session::default_dir(&app).unwrap();
+    let make = exact_session::interim_for(&app, &backend);
+    exact_session::start_for(Some(&app), &backend, make, Default::default()).unwrap();
+    support::proxy(&front, &backend, support::Seed::LegacyOwnerBeforeAnswer);
+    let mut client = Client::connect(&front).unwrap();
+    assert!(matches!(
+        client.call(Op::Open("/".into())),
+        Ok(Answer::Opened(Ok(_)))
+    ));
+    let [issued] = client.take_work().try_into().unwrap();
+    let before = client.checkpoint();
+    let refused = exact(&app, &["answer", "1", "--failed", "old reply"]).unwrap();
+    assert_eq!(refused["result"]["checkpoint"], before);
+    assert_eq!(
+        refused["findings"][0]["fixes"][0]["action"]["argv"],
+        json!(["exact", "requests"]),
+        "{refused}"
+    );
+    assert_eq!(client.take_work(), [issued]);
+    assert!(client.take_work().is_empty());
+    let delivered = exact(&app, &["answer", "1", "--failed", "current reply"]).unwrap();
+    assert_eq!(delivered["verdict"], "pass", "{delivered}");
+    exact_session::close(&backend).unwrap();
 }

@@ -1,16 +1,14 @@
 //! The engine's side: every app source answers `Later` (LLP 1172.005 step 7), its call leaves
 //! as work for the host's carrier, and its value lands through the door, checked against the
 //! source row's type.
-use exact_engine_api::{CallFailure, CallFailureKind, Reply, Ticket, Verdict, Write};
-use exact_engine_interim::{http, Answering, TicketHistory};
+use exact_engine_api::{Call, CallFailure, CallFailureKind, Reply, Ticket, Verdict, Write};
+use exact_engine_interim::{http, Answering, Capability, TicketHistory};
 use exact_plan::{Plan, Value};
 use exact_runner::{
     agent, Answer, DataError, DataSource, FailureKind, Outcome, Request, RequestOut, Response,
     Runner, Store,
 };
 use std::collections::BTreeMap;
-
-type Released = (Ticket, String, String, Vec<u8>);
 
 #[derive(Default)]
 pub struct AppSources {
@@ -19,7 +17,7 @@ pub struct AppSources {
     asked: BTreeMap<u64, (String, Vec<u8>)>,
     /// Handed out and not yet answered: the source and target, by ticket.
     issued: BTreeMap<Ticket, (String, String)>,
-    released: Vec<Released>,
+    released: Vec<Call<Capability>>,
     /// The checked answer the runner's parse takes, set just before the runner hears it.
     landing: Option<Result<Value, DataError>>,
     /// Targets a value landed in, since the turn's record last read them.
@@ -104,18 +102,22 @@ impl Answering for AppSources {
     fn fresh() -> Self {
         Self::default()
     }
-    fn issued(&mut self, out: &RequestOut) -> bool {
+    fn issued(&mut self, out: &RequestOut, capability: &Capability) -> bool {
         let asked = out.request.continuation.and_then(|t| self.asked.remove(&t));
         let Some((source, args)) = asked else {
             return false;
         };
         self.issued
             .insert(out.ticket, (source.clone(), out.target.clone()));
-        self.released
-            .push((out.ticket, out.target.clone(), source, args));
+        self.released.push(Call {
+            capability: capability.clone(),
+            target: out.target.clone(),
+            source,
+            args,
+        });
         true
     }
-    fn released(&mut self) -> Vec<Released> {
+    fn released(&mut self) -> Vec<Call<Capability>> {
         std::mem::take(&mut self.released)
     }
     fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String> {

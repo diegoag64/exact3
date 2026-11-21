@@ -70,6 +70,23 @@ fn an_abandoned_generation_is_refused() {
 }
 
 #[test]
+fn serialized_reply_with_a_legacy_owner_is_refused() {
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    let (_, work) = reissue(&mut state);
+    let current = &work[0].capability;
+    let mut legacy = serde_json::to_value(current).unwrap();
+    legacy["owner"] = 0.into();
+    let legacy = serde_json::from_value(legacy).unwrap();
+    let before = state.checkpoint();
+    let turns = state.turns();
+    assert_eq!(answer(&mut state, &legacy), Verdict::OwnerGone);
+    assert_eq!(state.checkpoint(), before);
+    assert_eq!(state.turns(), turns);
+    assert!(state.books.outstanding.contains(&current.ticket));
+    assert_eq!(answer(&mut state, current), Verdict::Accepted);
+}
+
+#[test]
 fn seeded_restore_that_keeps_the_stamp_accepts_the_abandoned_reply() {
     let result = abandoned_answer(Some(GenerationSeed::KeepStamp));
     println!(
@@ -602,4 +619,77 @@ fn awaited_hostless_reopen_reports_the_two_file_write_gap() {
     assert_eq!(after_source, saved_source);
     assert_eq!(after_design, opened_design);
     eprintln!("Awaited two-file reopen: the design was restored before the source write refused.");
+}
+
+#[test]
+fn a_serialized_reply_belongs_to_one_construction() {
+    let mut first = State::new(make().unwrap(), Box::new(make), None, String::new());
+    let mut second = State::new(make().unwrap(), Box::new(make), None, String::new());
+    for state in [&mut first, &mut second] {
+        state.handle(Op::Open("/".into())).unwrap();
+    }
+    let [old] = take_work(&mut first).try_into().unwrap();
+    let [new] = take_work(&mut second).try_into().unwrap();
+    let bytes = serde_json::to_vec(&old.capability).unwrap();
+    let saved = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(old.capability.session, new.capability.session);
+    assert_eq!(old.capability.ticket, new.capability.ticket);
+    let before = second.checkpoint();
+    assert_eq!(answer(&mut second, &saved), Verdict::StaleGeneration);
+    assert_eq!(second.checkpoint(), before);
+    assert_eq!(answer(&mut second, &new.capability), Verdict::Accepted);
+}
+
+fn take_work(state: &mut State<exact_engine_interim::Interim>) -> Vec<Seen> {
+    let Answer::Work(work) = state.handle(Op::TakeWork).unwrap() else {
+        panic!("the session did not return work");
+    };
+    work
+}
+
+#[test]
+fn a_duplicate_delivery_leaves_the_checkpoint_and_journal_unchanged() {
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.handle(Op::Open("/".into())).unwrap();
+    let [work] = take_work(&mut state).try_into().unwrap();
+    assert_eq!(answer(&mut state, &work.capability), Verdict::Accepted);
+    let checkpoint = state.checkpoint();
+    let turns = state.turns();
+    let duplicate = Reply::Response {
+        status: 200,
+        headers: vec![],
+        body: vec![0; 1024 * 1024],
+    };
+    let result = state
+        .handle(Op::Answer {
+            capability: work.capability,
+            reply: duplicate,
+        })
+        .unwrap();
+    assert!(matches!(result, Answer::Verdict(Verdict::Consumed)));
+    assert_eq!(
+        state.checkpoint(),
+        checkpoint,
+        "a duplicate moved the checkpoint"
+    );
+    assert_eq!(state.turns(), turns, "a duplicate entered the journal");
+    state.handle(Op::Reopen(checkpoint)).unwrap();
+}
+
+#[test]
+fn a_legacy_owner_reoffers_the_current_release_once() {
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.handle(Op::Open("/".into())).unwrap();
+    let [current] = take_work(&mut state).try_into().unwrap();
+    let mut legacy = serde_json::to_value(&current.capability).unwrap();
+    legacy["owner"] = 0.into();
+    legacy["generation"] = 1.into();
+    let legacy = serde_json::from_value(legacy).unwrap();
+    let before = state.checkpoint();
+    assert_eq!(answer(&mut state, &legacy), Verdict::OwnerGone);
+    assert_eq!(take_work(&mut state), [current.clone()]);
+    assert_eq!(answer(&mut state, &legacy), Verdict::OwnerGone);
+    assert!(take_work(&mut state).is_empty());
+    assert_eq!(state.checkpoint(), before);
+    assert_eq!(answer(&mut state, &current.capability), Verdict::Accepted);
 }
