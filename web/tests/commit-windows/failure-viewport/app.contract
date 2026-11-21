@@ -1,0 +1,29 @@
+shape Window
+  width: number
+
+source read() as shape bool
+  url "https://publication.example/read"
+
+component App
+  resource measured = exactViewport() as shape Window
+  resource answer = read() as shape bool
+  state divisor = 0
+  state show = true
+  state size = 8
+  derive rows = failed(answer) ? ["failed"] : ["ready"]
+  action expand
+    size = 64
+  action recover
+    show = false
+  view
+    column
+      button press=recover testId="recover"
+        text "Recover"
+      button press=expand testId="expand"
+        text "Expand"
+      text (measured.width >= 640 ? "Wide" : "Narrow")
+      for index in range(size) key=index
+        text "Stable" testId="stable-row"
+      for label in rows key=label
+        text label testId="row"
+      text (show and failed(answer) ? `${range(1 / divisor).length}` : "Ready")

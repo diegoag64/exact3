@@ -169,10 +169,10 @@ fn src3_items_match_runner() {
     assert_eq!(want["cancellations"], 1);
     let (temp, result) = publication("items");
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    document_cost(&result, "src3_items");
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
     let input = json!({"html":html,"steps":steps,"ids":ITEM_IDS});
     assert_eq!(hostless(&input).unwrap(), want);
+    document_cost(&result, "src3_items");
     if let Some(path) = std::env::var_os("EXACT_SRC3_RECORD") {
         std::fs::write(path, json!({"input":input,"want":want}).to_string()).unwrap();
     }
@@ -180,20 +180,35 @@ fn src3_items_match_runner() {
 }
 
 fn document_cost(result: &exact_op::Envelope, name: &str) {
-    let limits: toml::Value = crate::recorded::ratchets();
     let document = result.result["files"]
         .as_array()
         .unwrap()
         .iter()
         .find(|f| f["file"] == "index.html")
         .unwrap();
+    println!("SRC3_BYTES={name}: {document}");
+    if name == "src3_items" && std::env::var("EXACT_SRC3_ITEMS_RECORD").as_deref() == Ok("1") {
+        let path = root().join("web/ratchets/src3_items.toml");
+        let row = std::fs::read_to_string(&path).unwrap();
+        let (declaration, _) = row.split_once("\nraw = ").expect("src3_items raw byte row");
+        std::fs::write(
+            path,
+            format!(
+                "{declaration}\nraw = {}\nbrotli = {}\n",
+                document["raw"].as_u64().unwrap(),
+                document["brotli"].as_u64().unwrap()
+            ),
+        )
+        .unwrap();
+        return;
+    }
+    let limits: toml::Value = crate::recorded::ratchets();
     for key in ["raw", "brotli"] {
         assert!(
             document[key].as_u64().unwrap() <= limits[name][key].as_integer().unwrap() as u64,
             "{name}: {document}"
         );
     }
-    println!("SRC3_BYTES={name}: {document}");
 }
 #[test]
 fn src3_helper_bytes_stay_under_their_rows() {

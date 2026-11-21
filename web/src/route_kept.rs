@@ -229,53 +229,73 @@ pub(super) fn session(
     ))
 }
 
+#[derive(Default)]
+pub(crate) struct InstanceSlots<'p> {
+    kept: Vec<OwnSlot<'p>>,
+    pub(crate) ordinary: bool,
+}
+
+impl<'p> InstanceSlots<'p> {
+    pub(crate) fn select(plan: &'p Plan, dev: bool, instances: bool) -> Result<Self, String> {
+        if !instances || plan.facts.cold_region.is_some() {
+            return Ok(Self::default());
+        }
+        let kept = if dev || super::enabled(plan) {
+            eligible(plan, true)?
+        } else {
+            Vec::new()
+        };
+        let owned = crate::resource::slots(plan)
+            .iter()
+            .filter(|&&id| plan.slots[id as usize].owner.is_some())
+            .count();
+        let ordinary = owned != kept.len();
+        Ok(Self { kept, ordinary })
+    }
+
+    pub(crate) fn keeps(&self) -> bool {
+        !self.kept.is_empty()
+    }
+}
+
 pub(super) fn instances(
     plan: &Plan,
     dev: bool,
     delayed: bool,
-) -> Result<(String, bool, bool), String> {
-    let slots = if dev || super::enabled(plan) {
-        eligible(plan, true)?
-    } else {
-        Vec::new()
-    };
+    slots: &InstanceSlots<'_>,
+) -> String {
     let positions = slots
+        .kept
         .iter()
         .enumerate()
         .map(|(position, slot)| (slot.0, position))
         .collect::<BTreeMap<_, _>>();
-    let ordinary = crate::resource::slots(plan)
-        .iter()
-        .enumerate()
-        .any(|(index, &id)| {
-            plan.slots[id as usize].owner.is_some() && !positions.contains_key(&index)
-        });
-    let source = super::select_template(include_str!("route-instances.js"), "mixed-kept", ordinary);
-    let source = super::select_template(&source, "owner-kept", !slots.is_empty());
-    if slots.is_empty() {
-        return Ok((source, false, true));
+    let source = super::select_template(
+        include_str!("route-instances.js"),
+        "mixed-kept",
+        slots.ordinary,
+    );
+    let source = super::select_template(&source, "owner-kept", slots.keeps());
+    if !slots.keeps() {
+        return source;
     }
     let runtime = super::select_template(include_str!("route-kept.js"), "kept-work", dev);
     let runtime = super::select_template(&runtime, "kept-initializer", delayed);
     let runtime = super::select_template(&runtime, "kept-bindings", plan.facts.binding_graph.get());
-    let bounds = restore_bounds(plan, &slots);
+    let bounds = restore_bounds(plan, &slots.kept);
     let runtime = super::select_template(&runtime, "kept-bounds", !bounds.is_empty());
     let bounds = if bounds.is_empty() {
         String::new()
     } else {
         format!("function keptBounds(row){{{bounds}return row;}}")
     };
-    Ok((
-        format!(
-            "{}const routeOwn={},keptWidth={};{bounds}{}",
-            source.lines().map(str::trim).collect::<String>(),
-            serde_json::json!(positions),
-            slots.len(),
-            runtime.lines().map(str::trim).collect::<String>()
-        ),
-        true,
-        ordinary,
-    ))
+    format!(
+        "{}const routeOwn={},keptWidth={};{bounds}{}",
+        source.lines().map(str::trim).collect::<String>(),
+        serde_json::json!(positions),
+        slots.kept.len(),
+        runtime.lines().map(str::trim).collect::<String>()
+    )
 }
 
 pub(super) fn wire(tail: String, commit: &str, own: bool) -> Result<String, String> {

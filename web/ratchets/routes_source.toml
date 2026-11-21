@@ -58,4 +58,5 @@
 # Split-list frame selection and the router-store fact add three source lines.
 # The combined release heading spelling uses four lines to share the scroll selection.
 # The split-list position selected at acceptance passes through the placement call.
-lines = 3058
+# Recovery shares the installed instance-slot selection (+23 measured lines).
+lines = 3081

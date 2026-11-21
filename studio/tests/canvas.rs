@@ -295,17 +295,24 @@ fn the_canvas_page_holds_its_byte_ceiling() {
 
 #[test]
 fn seeded_canvas_byte_growth_is_refused() {
+    use std::fmt::Write as _;
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+
     let page = build(&source("app.contract")).expect("the canvas builds");
-    let grown = page.replacen(
-        "<script>",
-        "<script>/* one byte more than the ceiling */",
-        1,
-    );
-    assert_eq!(
-        over(&weigh(&grown)).len(),
-        4,
-        "every count grows and each is refused"
-    );
+    let (head, script) = page
+        .split_once("<script>")
+        .expect("the canvas has a script");
+    let mut grown = format!("{head}<script>/*");
+    // A short comment can fit below a raw ceiling and compress to fewer bytes.
+    let hashes = BuildHasherDefault::<DefaultHasher>::default();
+    for index in 0..2048 {
+        write!(grown, "{:016x}", hashes.hash_one(index)).unwrap();
+    }
+    grown.push_str("*/");
+    grown.push_str(script);
+    let refusals = over(&weigh(&grown));
+    println!("{}", refusals.join("\n"));
+    assert_eq!(refusals.len(), 4, "every count exceeds its ceiling");
 }
 
 /// A rung whose feature builds is refused with the lines to move, one that misnames its refusal

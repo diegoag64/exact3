@@ -10,7 +10,9 @@
 # its grid declarations and live row template add 39 raw / 32 Brotli script bytes.
 # Named view functions reduce parsed body exposure from 95577 to 67676 bytes.
 # A failed resource preparation restores the prior view and keeps the failed mark.
-raw = 33456
-brotli = 7665
-script = 32279
-script_brotli = 7404
+# Direct failure recovery clears speculative view caches without a snapshot.
+# The shorter script saves 81 raw bytes and costs 19 Brotli bytes.
+raw = 33375
+brotli = 7664
+script = 32198
+script_brotli = 7423

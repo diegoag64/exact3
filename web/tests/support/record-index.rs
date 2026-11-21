@@ -6,6 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 fn filename(key: &str) -> String {
     key.replace('%', "%25").replace('/', "%2F") + ".json"
 }
+pub fn write_at(directory: &Path, key: &str, value: &Value) {
+    let path = directory.join(filename(key));
+    let row = BTreeMap::from([(key, value)]);
+    let bytes = serde_json::to_string_pretty(&row).unwrap() + "\n";
+    if fs::read(&path).is_ok_and(|old| old == bytes.as_bytes()) {
+        return;
+    }
+    fs::write(&path, bytes)
+        .unwrap_or_else(|e| panic!("{}: cannot record {key}: {e}", path.display()));
+}
 pub fn read(directory: &Path) -> BTreeMap<String, Value> {
     read_counted(directory).0
 }

@@ -86,6 +86,7 @@ pub(crate) fn script(
             },
             crate::routes::expanded,
         );
+    let instance_slots = crate::routes::InstanceSlots::select(plan, development, instances)?;
     let flat = plan.facts.cold_region.is_none()
         && !crate::regions::eligible(plan)
         && plan.regions.iter().any(|r| {
@@ -213,7 +214,11 @@ pub(crate) fn script(
         }
         js.push_str(&declaration);
     }
-    js.push_str(&crate::resource::sources::root_initializers(plan, census));
+    let initializers = crate::resource::sources::root_initializers(plan, census);
+    let late = initializers.is_some();
+    if let Some(initializers) = initializers {
+        js.push_str(&initializers);
+    }
     let values = (0..reached.len())
         .map(|i| format!("s{i}"))
         .collect::<Vec<_>>()
@@ -337,8 +342,9 @@ pub(crate) fn script(
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js").to_owned()
     } else {
+        let template = late_checkpoint(include_str!("mutation.js"), late)?;
         transaction_with_requests(
-            include_str!("mutation.js"),
+            &template,
             local,
             launch,
             crate::resource::sources::extended(plan),
@@ -426,7 +432,7 @@ pub(crate) fn script(
     let runtime = crate::commands::wire(plan, runtime)?;
     let delivery = !cold && !local;
     let runtime = if delivery {
-        crate::resource::sources::wire(plan, runtime)?
+        crate::resource::sources::wire(plan, runtime, &instance_slots, late)?
     } else {
         runtime
     };
@@ -661,7 +667,15 @@ pub(crate) fn script(
     }
     if census.refusals.is_empty() && instances {
         let authored = authored.unwrap_or(plan);
-        view = crate::routes::instances(plan, authored, &mut head, view, &mut js, census)?;
+        view = crate::routes::instances(
+            plan,
+            authored,
+            &mut head,
+            view,
+            &mut js,
+            census,
+            &instance_slots,
+        )?;
     }
     let mut tail_remove = None;
     if !crate::projection::nodes::controlled(plan)
@@ -882,6 +896,15 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
             "[['Accept','application/json'],['Content-Type','application/json']]"
         }
     ))
+}
+
+fn late_checkpoint(template: &str, late: bool) -> Checked<String> {
+    let (save, restore) = if late {
+        ("initialized,", "initialized=saved.initialized;")
+    } else {
+        ("", "")
+    };
+    crate::control_emission::parts(template, &[("late-save", save), ("late-restore", restore)])
 }
 
 fn route_turn(plan: &Plan, mut runtime: String, visit: bool, local: bool) -> Checked<String> {

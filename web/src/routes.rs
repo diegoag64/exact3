@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "route_kept.rs"]
 mod kept;
 pub(crate) use kept::build_note as kept_values_note;
+pub(crate) use kept::InstanceSlots;
 #[path = "route_moves.rs"]
 mod moves;
 #[path = "route_requests.rs"]
@@ -1146,6 +1147,7 @@ pub(crate) fn instances(
     mut view: String,
     tail: &mut String,
     census: &Census,
+    slots: &InstanceSlots<'_>,
 ) -> Result<String, String> {
     let reached = crate::resource::slots(plan);
     let mut depths = vec![0; reached.len()];
@@ -1217,7 +1219,8 @@ pub(crate) fn instances(
         .slots
         .iter()
         .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s));
-    let (runtime, own, ordinary) = kept::instances(plan, census.development, delayed)?;
+    let runtime = kept::instances(plan, census.development, delayed, slots);
+    let own = slots.keeps();
     let runtime = if plan.facts.binding_graph.get() {
         crate::bindings::scope_runtime(plan, &runtime, reached.len(), plan.router.is_some())?
     } else {
@@ -1254,7 +1257,7 @@ pub(crate) fn instances(
     if locals {
         head.push_str(&format!("const routeDepth={};", json!(depths)));
     }
-    let runtime = select_template(&runtime, "ordinary-local", ordinary);
+    let runtime = select_template(&runtime, "ordinary-local", !own || slots.ordinary);
     head.push_str(&select_template(&runtime, "route-locals", locals));
     let commit = format!(
         "patch(r,prepared);{}",

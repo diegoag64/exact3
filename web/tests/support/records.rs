@@ -12,16 +12,6 @@ pub fn json(name: &str) -> Value {
 pub fn write(name: &str, key: &str, value: &Value) {
     write_at(&root().join("web/tests").join(name), key, value);
 }
-pub fn write_at(directory: &Path, key: &str, value: &Value) {
-    let path = directory.join(filename(key));
-    let row = BTreeMap::from([(key, value)]);
-    let bytes = serde_json::to_string_pretty(&row).unwrap() + "\n";
-    if fs::read(&path).is_ok_and(|old| old == bytes.as_bytes()) {
-        return;
-    }
-    fs::write(&path, bytes)
-        .unwrap_or_else(|e| panic!("{}: cannot record {key}: {e}", path.display()));
-}
 
 pub fn byte_failures(files: &[Value], limits: &[Value]) -> Vec<String> {
     let mut failures = key_failures(

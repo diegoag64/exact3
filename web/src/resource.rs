@@ -1260,7 +1260,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         let init = sources::initial(plan, *index, census);
         js.push_str(&format!("let s{id}={init};"));
     }
-    js.push_str(&sources::root_initializers(plan, census));
+    if let Some(initializers) = sources::root_initializers(plan, census) {
+        js.push_str(&initializers);
+    }
     if extended {
         js.push_str(&sources::helpers(plan));
     }

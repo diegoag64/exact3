@@ -97,6 +97,7 @@ fn seeded_source_hooks_refuse_duplicate_and_missing_anchors() {
     .unwrap();
     let plan = crate::plan::Plan::new(&plan);
     let runtime = crate::mutation::full_transaction();
+    let emit = |runtime| wire(&plan, runtime, &Default::default(), false);
     for hook in [
         "release();scan(true);verdict='Accepted';",
         "forced.clear();scan(false);verdict=",
@@ -107,12 +108,9 @@ fn seeded_source_hooks_refuse_duplicate_and_missing_anchors() {
         "row.decode(parsed)",
     ] {
         assert_eq!(runtime.matches(hook).count(), 1);
+        assert!(emit(runtime.replace(hook, "")).is_err(), "missing {hook}");
         assert!(
-            wire(&plan, runtime.replace(hook, "")).is_err(),
-            "missing {hook}"
-        );
-        assert!(
-            wire(&plan, runtime.replace(hook, &format!("{hook}{hook}"))).is_err(),
+            emit(runtime.replace(hook, &format!("{hook}{hook}"))).is_err(),
             "duplicate {hook}"
         );
     }
@@ -242,6 +240,12 @@ fn seeded_requests_mechanism_growth_is_refused() {
 #[test]
 #[ignore = "hourly: requests scalar spent once cost"]
 fn requests_scalar_spent_once_cost() {
+    let selection = std::env::var_os("EXACT_REQUESTS_SPENT_RECORD").unwrap_or_default();
+    let selected = selection
+        .to_str()
+        .expect("name the source spend records as UTF-8 paths")
+        .split_terminator(',')
+        .collect::<Vec<_>>();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .find(|p| p.join("web/tests/sources-spent").is_dir())
@@ -312,7 +316,7 @@ fn requests_scalar_spent_once_cost() {
                     brotli as isize - before as isize
                 ));
             }
-            if std::env::var_os("EXACT_REQUESTS_SPENT_RECORD").is_some() {
+            if selected.contains(&key.as_str()) {
                 row["after_raw"] = serde_json::json!(raw);
                 row["after_brotli"] = serde_json::json!(brotli);
                 row["after_script"] = serde_json::json!(script_raw);
@@ -335,8 +339,18 @@ fn requests_scalar_spent_once_cost() {
         visited.iter().map(String::as_str),
         baseline.as_object().unwrap().keys().map(String::as_str),
     ));
+    for &key in &selected {
+        if !visited.contains(key) {
+            failures.push(format!(
+                "EXACT_REQUESTS_SPENT_RECORD names no publication: {key}"
+            ));
+        }
+    }
     assert_eq!(count, 17);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for key in selected {
+        recorded::write_at(&path, key, &baseline[key]);
+    }
 }
 
 #[test]
@@ -409,11 +423,12 @@ fn seeded_requests_clock_release_hook_is_required_once() {
         contract::compile(include_str!("../../../apps/web-fixture/clock/app.contract")).unwrap();
     let plan = crate::plan::Plan::new(&plan);
     let runtime = crate::mutation::full_transaction();
-    assert!(wire(&plan, runtime.clone()).is_ok());
+    let emit = |runtime| wire(&plan, runtime, &Default::default(), false);
+    assert!(emit(runtime.clone()).is_ok());
     let hook = "/*clock.release*/release();scan(true);verdict='Accepted';";
     assert_eq!(runtime.matches(hook).count(), 1);
     for replacement in ["".to_string(), format!("{hook}{hook}")] {
-        let refusal = wire(&plan, runtime.replace(hook, &replacement)).unwrap_err();
+        let refusal = emit(runtime.replace(hook, &replacement)).unwrap_err();
         assert!(refusal.contains(hook), "{refusal}");
     }
 }

@@ -1,6 +1,19 @@
 use super::{local_request_rows, route_turn, transaction_template, DELIVERY_MARKERS};
 
 #[test]
+fn seeded_late_checkpoint_requires_both_template_points_once() {
+    let template = include_str!("mutation.js");
+    for anchor in ["/*control.late-save*/", "/*control.late-restore*/"] {
+        for replacement in [String::new(), anchor.repeat(2)] {
+            let seed = template.replacen(anchor, &replacement, 1);
+            assert!(super::late_checkpoint(&seed, true)
+                .unwrap_err()
+                .contains(anchor));
+        }
+    }
+}
+
+#[test]
 fn a_deferred_publication_with_a_fetch_row_keeps_delivery_helpers() {
     let app = tempfile::tempdir().unwrap();
     let app_path = app.path().canonicalize().unwrap();

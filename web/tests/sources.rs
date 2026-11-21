@@ -425,6 +425,59 @@ fn sources_without_mutations_match_engine() {
 }
 
 #[test]
+fn source_failure_preparation_ships_only_the_selected_rollback() {
+    fn has_recovery_code(html: &str, code: &str) -> bool {
+        let (_, recovery) = html.split_once("function failedTurn(").unwrap();
+        let (preparation, _) = recovery.split_once("return verdict").unwrap();
+        preparation.contains(code)
+    }
+
+    for development in [false, true] {
+        for (contract, required, unreachable) in [
+            (source(), "cacheRefuse()", &["let saved=snapshot();"][..]),
+            (
+                include_str!("../../apps/web-fixture/src3-items/app.contract").into(),
+                "catch(e){console.error(e);if(saved)putBack(saved)}",
+                &["sync();", "forced.clear();"][..],
+            ),
+        ] {
+            let html = build_mode(&contract, development);
+            assert!(!html.contains("function cacheTrack("));
+            let selected = |html: &str| {
+                has_recovery_code(html, required)
+                    && unreachable
+                        .iter()
+                        .all(|code| !has_recovery_code(html, code))
+            };
+            assert!(
+                selected(&html),
+                "expected {required} without {unreachable:?}"
+            );
+            if required.contains("if(saved)") {
+                let guarded =
+                    html.replacen(required, &required.replace("if(saved)", "if(false)"), 1);
+                assert!(
+                    !selected(&guarded),
+                    "a rollback behind an always-false guard"
+                );
+            }
+            let seed = "prepared=view();";
+            let (head, recovery) = html.split_once("function failedTurn(").unwrap();
+            let (preparation, _) = recovery.split_once("return verdict").unwrap();
+            assert_eq!(preparation.matches(seed).count(), 1);
+            for code in unreachable {
+                let seeded = format!(
+                    "{head}function failedTurn({}",
+                    recovery.replacen(seed, &format!("{code}{seed}"), 1)
+                );
+                assert!(has_recovery_code(&seeded, code));
+                assert!(!selected(&seeded), "the check accepted {code}");
+            }
+        }
+    }
+}
+
+#[test]
 fn sources_without_a_session_origin_keep_the_absolute_address_rule() {
     let s = source().replace("https://sources.example/rows", "/rows");
     let errors = contract::compile(&s).unwrap_err();

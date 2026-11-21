@@ -168,7 +168,13 @@ const APPLY_FAILURE: &str =
 const MARK_FAILURE: &str = "function failedTurn(entry,error){const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation];if(entry.mutation===undefined){row.active=null;row.failed=true}else row.active=row.active.filter(e=>e!==entry);row.pending=!!row.active?.length;row.failure=['error',error.message,''];";
 
 /// Hooks must still name the runtime they extend; a missing hook refuses the build.
-fn spent(plan: &Plan, mut runtime: String, reuse: bool) -> Checked<String> {
+fn spent(
+    plan: &Plan,
+    mut runtime: String,
+    reuse: bool,
+    instances: &crate::routes::InstanceSlots<'_>,
+    late: bool,
+) -> Checked<String> {
     let recovery = plan.facts.covered_regions.get() && !plan.fetches.is_empty();
     let clock = if crate::admission::clock::enabled(plan) && reuse {
         "/*clock.release*/"
@@ -223,36 +229,77 @@ fn spent(plan: &Plan, mut runtime: String, reuse: bool) -> Checked<String> {
     }
     // The failed mark is the starting state for the recovery turn.
     runtime.push_str(if reuse { APPLY_FAILURE } else { MARK_FAILURE });
+    let viewport = !recovery && !plan.fetches.is_empty() && crate::viewport_list::enabled(plan);
+    if viewport {
+        runtime.push_str("viewportBegin();try{");
+    }
     if recovery {
         runtime.push_str(if reuse {
             "return turn(()=>{},true)"
         } else {
             "turn(()=>{},true);return verdict='CommitRefused'"
         });
-    } else {
-        let (boundary, clear, rollback) = if plan.fetches.is_empty() {
-            ("", "", "")
+    } else if plan.fetches.is_empty() {
+        runtime.push_str(if reuse {
+            "sync();try{gates();prepared=view();commitView();release()}catch(cause){console.error(cause)}return verdict='Accepted'"
         } else {
-            (
-                "let saved=snapshot();",
-                "saved=null;",
-                ";if(saved){putBack(saved);forced.clear();return verdict='CommitRefused'}",
-            )
+            "try{prepared=view();commitView()}catch(cause){console.error(cause)}return verdict='CommitRefused'"
+        });
+    } else if reuse || instances.ordinary || instances.keeps() || late {
+        let sync = if reuse && !plan.mutations.is_empty() {
+            "sync();"
+        } else {
+            ""
         };
-        let (prepare, release, verdict) = if reuse {
-            ("sync();try{gates();", ";release()", "Accepted")
+        // Keyed gates speculatively gather refreshed families after the spent
+        // mutation has settled.
+        let (before, after) = if keyed(plan) { (sync, "") } else { ("", sync) };
+        let clears_refresh = reuse && plan.mutations.iter().any(|m| !m.refreshes.is_empty());
+        let (gates, release, verdict) = if reuse {
+            ("gates();", ";release()", "saved?'CommitRefused':'Accepted'")
         } else {
-            ("try{", "", "CommitRefused")
+            ("", "", "'CommitRefused'")
+        };
+        let (frame, finish) = if instances.keeps() {
+            (
+                ",frame=keptTurn",
+                "else if(keptTurn===frame)keptFinish(frame)",
+            )
+        } else {
+            ("", "")
+        };
+        let restore = match clears_refresh {
+            true => "{putBack(saved);forced.clear()}",
+            false if instances.keeps() => "{putBack(saved)}",
+            false => "putBack(saved)",
         };
         runtime.push_str(&format!(
-            "{boundary}{prepare}prepared=view();{clear}commitView(){release}}}catch(cause){{console.error(cause){rollback}}}return verdict='{verdict}'"
+            "{before}let saved=snapshot(){frame};{after}try{{{gates}prepared=view();saved=0;commitView(){release}}}catch(e){{console.error(e);if(saved){restore}{finish}}}return verdict={verdict}"
         ));
+    } else {
+        // This path prepares only the view. Its speculative writes are to the view caches.
+        let (before, accepted, refused) = if plan.facts.binding_graph.get() {
+            ("let p=1;", "p=0;", ";if(p)cacheRefuse()")
+        } else {
+            ("", "", "")
+        };
+        runtime.push_str(&format!(
+            "{before}try{{prepared=view();{accepted}commitView()}}catch(e){{console.error(e){refused}}}return verdict='CommitRefused'"
+        ));
+    }
+    if viewport {
+        runtime.push_str("}finally{viewportEnd()}");
     }
     runtime.push('}');
     Ok(runtime)
 }
 
-pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Checked<String> {
+pub(crate) fn wire(
+    plan: &Plan,
+    mut runtime: String,
+    instances: &crate::routes::InstanceSlots<'_>,
+    late: bool,
+) -> Checked<String> {
     if keyed(plan) {
         let start = runtime
             .find("function gates(){")
@@ -271,9 +318,15 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Checked<String> {
     }
     runtime = platform_wire(plan, runtime)?;
     if !extended(plan) {
-        return spent(plan, runtime, true);
+        return spent(plan, runtime, true, instances, late);
     }
-    runtime = spent(plan, runtime, request_helpers(plan) || keyed(plan))?;
+    runtime = spent(
+        plan,
+        runtime,
+        request_helpers(plan) || keyed(plan),
+        instances,
+        late,
+    )?;
     for anchor in ["function scalar(", "function snapshot("] {
         if runtime.matches(anchor).count() != 1 {
             return Err(format!(
@@ -315,10 +368,11 @@ mod tests {
         .unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = crate::mutation::full_transaction();
-        assert!(super::wire(&plan, runtime.clone()).is_ok());
+        let wire = |runtime| super::wire(&plan, runtime, &Default::default(), false);
+        assert!(wire(runtime.clone()).is_ok());
         for anchor in ["function gates(){", "function commitView(){"] {
             for replacement in [String::new(), anchor.repeat(2)] {
-                assert!(super::wire(&plan, runtime.replace(anchor, &replacement)).is_err());
+                assert!(wire(runtime.replace(anchor, &replacement)).is_err());
             }
         }
     }
@@ -328,7 +382,8 @@ mod tests {
             contract::compile(include_str!("../../apps/web-fixture/sources/app.contract")).unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = crate::mutation::full_transaction();
-        assert!(super::wire(&plan, runtime.clone()).is_ok());
+        let wire = |runtime| super::wire(&plan, runtime, &Default::default(), false);
+        assert!(wire(runtime.clone()).is_ok());
         for hook in [
             "release();scan(true);verdict='Accepted';",
             "forced.clear();scan(false);verdict=",
@@ -338,10 +393,7 @@ mod tests {
             "function snapshot(",
         ] {
             assert!(runtime.contains(hook));
-            assert!(
-                super::wire(&plan, runtime.replace(hook, "missing")).is_err(),
-                "{hook}"
-            );
+            assert!(wire(runtime.replace(hook, "missing")).is_err(), "{hook}");
         }
     }
 }
@@ -673,7 +725,7 @@ pub(crate) fn initial(plan: &Plan, id: u32, census: &mut crate::census::Census) 
         ),
     }
 }
-pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census) -> String {
+pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census) -> Option<String> {
     let body = crate::resource::slots(plan)
         .iter()
         .enumerate()
@@ -691,11 +743,9 @@ pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census)
             })
         })
         .collect::<String>();
-    if body.is_empty() {
-        String::new()
-    } else {
+    (!body.is_empty()).then(|| {
         format!("let initialized=false;function initialize(){{if(!initialized){{{body}initialized=true;}}}}")
-    }
+    })
 }
 
 #[cfg(test)]

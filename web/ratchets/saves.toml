@@ -11,7 +11,7 @@
 [saves]
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Resource and mutation recovery restore the prepared state on refusal.
-raw = 30346
-brotli = 6921
-script = 27245
-script_brotli = 6479
+raw = 30326
+brotli = 6902
+script = 27225
+script_brotli = 6461

@@ -1,9 +1,9 @@
 {
   "apps/web-fixture/saves/index.html": {
-    "after_brotli": 6921,
-    "after_raw": 30346,
-    "after_script": 27245,
-    "after_script_brotli": 6479,
+    "after_brotli": 6902,
+    "after_raw": 30326,
+    "after_script": 27225,
+    "after_script_brotli": 6461,
     "before_brotli": 5110,
     "before_raw": 20999,
     "bindings_brotli": 535,

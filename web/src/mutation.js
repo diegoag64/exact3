@@ -7,8 +7,8 @@ function write(i,v){edits.push([i,v]);}
 /*delivery{*//*finite*/function scalar(value,type){if(typeof value!==type||(type==='number'&&!Number.isFinite(value)))throw Error('expected '+type+', got '+(value===null?'null':typeof value));return value;}/*}else{*//*finite*//*}delivery*/
 /*delivery{*/function array(value){if(!Array.isArray(value))throw Error('expected list, got '+typeof value);return value;}/*}else{*//*}delivery*/
 /*delivery{*/function field(value,name,decode){if(!value||typeof value!=='object'||Array.isArray(value))throw Error('expected an object, got '+(Array.isArray(value)?'an array':value===null?'null':typeof value));if(!(name in value))throw Error('field `'+name+'` is missing');try{return decode(value[name]);}catch(error){throw Error('field `'+name+'`: '+error.message);}}/*}else{*//*}delivery*/
-function snapshot(){return {slots:read(),resources:resources.map(r=>({...r})),mutations:mutations.map(m=>({...m,active:[...m.active],waiting:[...m.waiting]})),sequence};}
-function putBack(saved){restore(saved.slots);resources.splice(0,resources.length,...saved.resources);mutations.forEach((m,i)=>Object.assign(m,saved.mutations[i]));sequence=saved.sequence;}
+function snapshot(){return {slots:read(),/*control.late-save*/resources:resources.map(r=>({...r})),mutations:mutations.map(m=>({...m,active:[...m.active],waiting:[...m.waiting]})),sequence};}
+function putBack(saved){restore(saved.slots);/*control.late-restore*/resources.splice(0,resources.length,...saved.resources);mutations.forEach((m,i)=>Object.assign(m,saved.mutations[i]));sequence=saved.sequence;}
 /*delivery{*/function basis(){return JSON.stringify([read(),resources.map(r=>r.value)]);}/*}else{*//*}delivery*/
 /*delivery{*/function sync(){for(const m of mutations){m.pending=!!(m.active.length||m.waiting.length);if(m.active.some(e=>!e.capability))m.failure=null;}}/*}else{*//*}delivery*/
 /*delivery{*/function idle(m){return !m.active.length&&!Number.isFinite(m.due)&&!Number.isFinite(m.next)&&m.stalled===null;}/*}else{*//*}delivery*/
