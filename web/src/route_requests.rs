@@ -398,17 +398,27 @@ const TRACE_REQUEST: &str = "const {request}=entry,forced=entry.forced||false;wo
 // Claim before yielding so the launch script's retirement preserves the reply.
 const LAUNCH_TAKE: &str = "const {request,forced=false}=entry,held=launch?.take(entry.resource,request,forced,routeTop()[2]);if(held)entry.controller=held.controller;";
 
-// A waiting adoption holds true until the browser supplies a navigation signal.
+// A visible document can outlive a navigation whose signal never aborts.
 const STARTUP_BOUNDARY: &str = concat!(
     "let adoption,cold;function startupBoundary(activate){",
     "if(document.hidden||document.prerendering)return;",
     "if(activate)adoption=true;",
-    "let resume=activate;let timer=setTimeout(open);",
-    "const retry=()=>queueMicrotask(open);function open(event){",
-    "if(timer===null||!hidden&&(document.hidden||event?.persisted===false))return;",
-    "if(activate&&adoption?.aborted===false&&!event?.persisted){adoption.addEventListener('abort',retry,{once:true});return;}",
-    "clearTimeout(timer);timer=null;document.removeEventListener('visibilitychange',open);removeEventListener('pageshow',open);if(!hidden)resume();}",
-    "document.addEventListener('visibilitychange',open);addEventListener('pageshow',open);",
+    "let resume=activate;let timer=setTimeout(open);let held;",
+    "const listener=new AbortController(),options={signal:listener.signal,capture:true};",
+    "function open(event){",
+    "if(timer===null||!hidden&&(document.hidden||event?.persisted===false||event?.isTrusted===false))return;",
+    "const waiting=activate&&adoption?.aborted===false&&!event?.persisted;",
+    "if(waiting&&!held){",
+    "held=true;clearTimeout(timer);timer=setTimeout(open,250);",
+    "addEventListener('pointerdown',open,options);addEventListener('keydown',open,options);return;",
+    "}",
+    "clearTimeout(timer);timer=null;listener.abort();",
+    "if(hidden)return;",
+    "if(!waiting)return resume();",
+    // Publish the view while the browser owns the entry.
+    "const writers=[stamp,writeRecord];stamp=writeRecord=()=>{};",
+    "try{resume();}finally{[stamp,writeRecord]=writers;}}",
+    "addEventListener('visibilitychange',open,options);addEventListener('pageshow',open,options);",
     "return activate||new Promise(done=>resume=done);}",
 );
 

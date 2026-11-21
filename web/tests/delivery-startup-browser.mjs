@@ -13,7 +13,7 @@ function once(text, anchor, replacement) {
   return text.replace(anchor, () => replacement);
 }
 
-function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeClock, dropKeys, countScroll}) {
+function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeClock, dropKeys, countScroll, countHold}) {
   const stats = self.startup = {order: [], boundaries: [], requests: [], replies: [], aborts: [], clicks: [], errors: [],
     decodes:0, tasks:0, scheduled:0, identity:crypto.randomUUID(), shown:[]};
   addEventListener('pageshow', event => stats.shown.push(event.persisted));
@@ -71,14 +71,38 @@ function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeC
     stats.activationState = [document.visibilityState, document.prerendering];
     stats.activationAt = performance.now();
     nativeTimer(() => stats.order.push(['between', !!find('mark')?.onclick]), 0);
+    if (countHold) {
+      const work = stats.holdWork = {timers:0, cleared:0, added:0, removed:0};
+      const clear = self.clearTimeout;
+      self.clearTimeout = id => {
+        if (id !== undefined && id === work.timer) {
+          work.cleared++;
+          work.elapsed = performance.now() - work.started;
+        }
+        clear(id);
+      };
+      const add = self.addEventListener;
+      self.addEventListener = function (type, listener, options) {
+        if (listener.name === 'open' && (type === 'pointerdown' || type === 'keydown')) {
+          work.added++;
+          options.signal.addEventListener('abort', () => work.removed++, {once:true});
+        }
+        return add.call(this, type, listener, options);
+      };
+    }
     self.setTimeout = (run, delay, ...args) => {
+      if (countHold && run.name === 'open' && delay > 0) {
+        stats.holdWork.timers++;
+        stats.holdWork.started ??= performance.now();
+        return stats.holdWork.timer = nativeTimer(run, delay, ...args);
+      }
       if (typeof run !== 'function') return nativeTimer(run, delay, ...args);
       if (delay === undefined || delay === 0) stats.scheduled++;
       const invoke = () => {
         if (run.name === 'open') stats.boundaries.push(!!find('mark')?.onclick);
         run(...args);
       };
-      if (run.name === 'open' && (preAdopt && stats.scheduled === 1 || hold && stats.scheduled === 2)) {
+      if (run.name === 'open' && !delay && (preAdopt && stats.scheduled === 1 || hold && stats.scheduled === 2)) {
         stats.resume = () => nativeTimer(() => {
           stats.tasks++;
           invoke();
@@ -199,10 +223,13 @@ const seeds = {
   claimByKey: html => once(html, 'launch?.attach();', ''),
   guardOnPublish: html => once(html, 'record=null;if(adoption)return;if(navigationType',
     'record=null;if(!published)return;if(navigationType'),
-  earlyAddress: html => once(html,
-    'if(activate&&adoption?.aborted===false&&!event?.persisted)',
-    'if(false)'),
-  lostAbort: html => once(html, "adoption.addEventListener('abort',retry,{once:true});", ''),
+  earlyAddress: html => once(html, 'stamp=writeRecord=()=>{};', ''),
+  competingAddress: html => once(html, 'stamp=writeRecord=()=>{};',
+    'writeRecord=()=>{};stamp=url=>{if(url)location.replace(url);};'),
+  recordWhileHeld: html => once(html, 'stamp=writeRecord=()=>{};', 'stamp=()=>{};'),
+  lostDeadline: html => once(html, 'timer=setTimeout(open,250);', 'timer=setTimeout(()=>{},250);'),
+  extraHoldTimer: html => once(html, 'timer=setTimeout(open,250);',
+    'timer=setTimeout(open,250);setTimeout(open,250);'),
   silentFirst: html => once(html, "if(turn(()=>{})==='CommitRefused')throw turn.error;", 'turn(()=>{});'),
   lateClock: html => once(once(html, 'else startClock();', ''),
     'function activate(){try{', 'function activate(){try{startClock();'),
@@ -356,12 +383,16 @@ describe('cold shell', () => {
 
   async function platformJourney(engine, mode, {
     variant = 'inputs', path = '/', seed, hold, historyGap, fakeClock, dropKeys, holdReply,
-    gap, cold, holdNavigation, countScroll, countAdoption,
+    gap, cold, holdNavigation, countScroll, countAdoption, countHold,
   }, run) {
     const file = path.startsWith('/arrivals/') ? 'routes/1.html' : 'index.html';
     const product = name => readFileSync(join(output, variant, mode, name), 'utf8');
     const baseline = gap && process.env.EXACT_STARTUP_BASELINE;
-    const publication = ['refuseFirst', 'silentFirst'].includes(seed) ? refuseFirst(product(file)) : product(file);
+    let publication = ['refuseFirst', 'silentFirst'].includes(seed) ? refuseFirst(product(file)) : product(file);
+    if (countHold) {
+      const first = "if(turn(()=>{})==='CommitRefused')throw turn.error;";
+      publication = once(publication, first, first + 'writeRecord({holdWitness:true});');
+    }
     const html = baseline === 'trunk' && !cold
       ? gapPublication(publication) : beforeActivation(publication, seed, countAdoption);
     const replies = [];
@@ -391,7 +422,7 @@ describe('cold shell', () => {
       const page = await using.newPage({viewport:{width:500,height:700}});
       if (gap) page.setDefaultTimeout(6000);
       await page.addInitScript(observe, {
-        preAdopt:!cold && baseline !== 'trunk', hold, historyGap, fakeClock, dropKeys, countScroll,
+        preAdopt:!cold && baseline !== 'trunk', hold, historyGap, fakeClock, dropKeys, countScroll, countHold,
       });
       if (cold) await page.addInitScript('globalThis.exactSessionCold=true');
       await page.goto(new URL(path, server.url).href);
@@ -625,58 +656,154 @@ describe('cold shell', () => {
         }), 30000);
     }
 
-    for (const outcome of ['finishes', 'stops', 'returns 204']) {
+    const pendingDocumentUnavailable = engine === 'chromium' && process.platform === 'darwin';
+    const beginNavigation = async ({page, wait, nativeRequest}) => {
+      const identity = await page.evaluate('startup.identity');
+      await page.evaluate(`navigation.addEventListener('navigate', event=>{
+        if(!event.destination.sameDocument) startup.signal=event.signal;
+      })`);
+      await page.getByTestId('away').click({noWaitAfter:true});
+      const answer = await nativeRequest();
+      await wait('native navigate signal', '!!startup.signal');
+      return {answer, identity};
+    };
+    const resume = page => page.evaluate('new Promise(done=>{startup.resume();setTimeout(done,20)})');
+    const isLive = `!!${read('mark')}?.onclick`;
+    const liveWithin = async (page, timeout = 1250) => {
+      try {
+        await page.waitForFunction(isLive, undefined, {timeout, polling:10});
+        return true;
+      } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        return false;
+      }
+    };
+    const address = page => page.evaluate(`[location.search, navigation.currentEntry.getState()??null, startup.errors]`);
+    const nativeOutcomes = ['finishes', 'stops', 'returns 204'];
+    if (engine === 'chromium') for (const outcome of nativeOutcomes) {
+      // A provisional navigation blocks driver evaluation. The current
+      // document can still send its observations from its own tasks.
+      test.skipIf(pendingDocumentUnavailable || !!process.env.EXACT_STARTUP_BASELINE)(
+        `${engine} ${mode} gap native navigation ${outcome} without adoption racing it`, () =>
+          gap({path:'/?b=2&a=1', holdNavigation:true, countAdoption:true},
+            async ({page, nativeRequest}) => {
+              const reports = [];
+              await page.exposeFunction('nativeHoldReport', row => { reports.push(row); });
+              await page.evaluate(`navigation.addEventListener('navigate', event=>{
+                if(event.destination.sameDocument)return;
+                const report=()=>nativeHoldReport([
+                  !!${read('mark')}?.onclick,location.search,navigation.currentEntry.getState()??null,
+                  event.signal.aborted,startup.errors,startup.adoption??0
+                ]);
+                startup.resume();
+                setTimeout(()=>{report();if(${JSON.stringify(outcome)}==='stops')window.stop();},20);
+                setTimeout(report,400);
+              })`);
+              await page.getByTestId('away').click({noWaitAfter:true});
+              const answer = await nativeRequest();
+              const report = index => fixtureReady({evaluate:() => reports.length > index}, 'native hold report', '');
+              await report(0);
+              expect(reports[0]).toEqual([false, '?b=2&a=1', null, false, [], 0]);
+              if (outcome === 'returns 204') answer(204);
+              await report(1);
+              const [live, search, state, aborted, errors, adoptions] = reports[1];
+              expect([live, errors, adoptions]).toEqual([true, [], 1]);
+              if (aborted) expect(search).toBe('?a=1&b=2');
+              else expect([search, state]).toEqual(['?b=2&a=1', null]);
+              if (outcome === 'finishes') {
+                answer();
+                await page.waitForURL('**/other');
+              }
+            }), 30000);
+    }
+    if (engine !== 'chromium') for (const outcome of [...nativeOutcomes, 'pointer', 'key']) {
       const finishes = outcome === 'finishes';
-      const signalAwaited = !finishes && engine !== 'chromium';
-      // The Chromium carrier cannot inspect a provisionally departing document on macOS.
-      const pendingDocumentUnavailable = engine === 'chromium' && process.platform === 'darwin';
-      const mutations = signalAwaited ? [] : finishes ? ['earlyAddress'] : ['lostAbort'];
-      test.skipIf(pendingDocumentUnavailable)(`${engine} ${mode} gap native navigation ${outcome} without adoption racing it`, () =>
-        probe({path:'/?b=2&a=1', holdNavigation:true, countAdoption:true}, mutations,
-          async ({page, wait, frames, nativeRequest, seed}) => {
-          const identity = await page.evaluate('startup.identity');
-          await page.evaluate(`{
-            navigation.addEventListener('navigate', event=>{
-              if(!event.destination.sameDocument) startup.signal=event.signal;
-            });
-          }`);
-          await page.getByTestId('away').click({noWaitAfter:true});
-          const answer = await nativeRequest();
-          await wait('native navigate signal', '!!startup.signal');
-          await page.evaluate('new Promise(done=>{startup.resume();setTimeout(done,20)})');
-          const pending = await page.evaluate(`[location.search, !!${read('mark')}?.onclick,
-            navigation.currentEntry.getState()??null, startup.errors]`);
-          checkOrSeed(() => expect(pending, 'adoption leaves the pending navigation alone').toEqual(['?b=2&a=1', false, null, []]),
-            seed === 'earlyAddress', 'adoption leaves the pending navigation alone');
-          if (seed === 'earlyAddress') return;
-          if (finishes) {
-            answer();
-            await page.waitForURL('**/other');
-            expect(await page.evaluate('startup.identity')).not.toBe(identity);
-          } else {
-            if (outcome === 'stops') await page.evaluate('window.stop()');
-            else answer(204);
-            if (process.env.EXACT_STARTUP_BASELINE === 'trunk') await page.evaluate('startup.resume()');
-            if (signalAwaited && !process.env.EXACT_STARTUP_BASELINE) {
-              await expect(page.waitForFunction('startup.signal.aborted', undefined, {timeout:2000,polling:25})).rejects.toThrow('Timeout');
-              expect(await page.evaluate('[startup.signal.aborted,startup.adoption??0,startup.errors]'))
-                .toEqual([false, 0, []]);
-              expect(await page.evaluate('startup.identity')).toBe(identity);
-              console.info(`COLD_SHELL_AWAITED ${engine} ${mode} ${outcome}: the browser aborts the native navigation signal`);
-              return;
-            }
-            if (seed === 'lostAbort') {
-              await frames();
-              const live = await page.evaluate(`!!${read('mark')}?.onclick`);
-              checkOrSeed(() => expect(live, 'native cancellation resumes adoption').toBe(true), seed, 'native cancellation resumes adoption');
-              return;
-            }
-            await wait('adoption after native cancellation', `!!${read('mark')}?.onclick`);
-            expect(new URL(page.url()).search).toBe('?a=1&b=2');
-            expect(await page.evaluate('startup.identity')).toBe(identity);
-            expect(await page.evaluate('startup.adoption')).toBe(1);
+      const input = outcome === 'pointer' || outcome === 'key';
+      const mutations = finishes && engine === 'firefox' ? ['earlyAddress', 'competingAddress']
+        : outcome === 'returns 204' && engine === 'firefox' ? ['lostDeadline'] : [];
+      test.skipIf(!!process.env.EXACT_STARTUP_BASELINE)(
+        `${engine} ${mode} gap native navigation ${outcome} without adoption racing it`, () =>
+          probe({path:'/?b=2&a=1', holdNavigation:true, countAdoption:true}, mutations,
+            async ({page, wait, nativeRequest, seed}) => {
+              const {answer, identity} = await beginNavigation({page, wait, nativeRequest});
+              await resume(page);
+              expect(await page.evaluate(isLive), 'the navigation holds adoption at first').toBe(false);
+              expect(await address(page)).toEqual(['?b=2&a=1', null, []]);
+              if (outcome === 'stops') await page.evaluate('window.stop()');
+              if (outcome === 'returns 204') answer(204);
+              if (input) {
+                await page.evaluate(`dispatchEvent(new ${outcome === 'key' ? 'KeyboardEvent' : 'PointerEvent'}(
+                  '${outcome === 'key' ? 'keydown' : 'pointerdown'}'))`);
+                expect(await page.evaluate(isLive), 'synthetic input leaves the document held').toBe(false);
+                if (outcome === 'key') await page.keyboard.press('Shift');
+                else {
+                  await page.mouse.move(3, 3);
+                  await page.mouse.down();
+                  await page.mouse.up();
+                }
+                expect(await page.evaluate(isLive), 'trusted input adopts in the input task').toBe(true);
+              }
+              if (seed === 'competingAddress') {
+                await fixtureReady({evaluate:() => new URL(page.url()).search === '?a=1&b=2'},
+                  'competing canonical entry', '');
+                expect(await page.evaluate('startup.identity')).not.toBe(identity);
+                answer();
+                await expect(page.waitForURL('**/other', {timeout:1000}),
+                  'a competing canonical navigation cancels the slow navigation').rejects.toThrow('Timeout');
+                console.log('COLD_SHELL_SEED a competing canonical navigation cancels the slow navigation');
+                return;
+              }
+              const live = await liveWithin(page);
+              checkOrSeed(() => expect(live, 'a shown document adopts after the hold').toBe(true),
+                seed === 'lostDeadline', 'a shown document adopts after the hold');
+              if (seed === 'lostDeadline') {
+                expect(await page.evaluate('[startup.signal.aborted,startup.errors]')).toEqual([false, []]);
+                return;
+              }
+              const aborted = await page.evaluate('startup.signal.aborted');
+              if (!finishes && !input) console.info('COLD_SHELL_NAVIGATION', {engine, mode, outcome, aborted});
+              if (aborted) expect(new URL(page.url()).search).toBe('?a=1&b=2');
+              else {
+                const entry = await address(page);
+                checkOrSeed(() => expect(entry, 'fallback leaves the browser entry untouched')
+                  .toEqual(['?b=2&a=1', null, []]), seed === 'earlyAddress', 'fallback leaves the browser entry untouched');
+              }
+              expect(await page.evaluate('[startup.identity,startup.adoption]')).toEqual([identity, 1]);
+              expect(await page.getByTestId('query').textContent()).toBe('1|2');
+              if (finishes || input) {
+                answer();
+                await page.waitForURL('**/other');
+                expect(await page.evaluate('startup.identity')).not.toBe(identity);
+              } else {
+                await page.getByTestId('mark').evaluate(node => node.click());
+                expect(await page.getByTestId('marked').textContent()).toBe('1');
+                await page.getByTestId('middle').evaluate(node => node.click());
+                await page.waitForURL('**/middle');
+                expect(await page.evaluate('navigation.currentEntry.getState().router.stack.at(-1)[2]')).toBe('/middle');
+              }
+            }), 30000);
+    }
+
+    if (mode === 'development' && engine === 'firefox' && !process.env.EXACT_STARTUP_BASELINE) {
+      test('firefox development gap hold work stays constant across retained scrollers', async () => {
+        for (const [size, seed] of [[0], [8], [64], [64, 'extraHoldTimer'], [64, 'recordWhileHeld']]) {
+          for (const held of seed ? [true] : [false, true]) {
+            await gap({variant:size ? `scrollers-${size}` : '', holdNavigation:held, countHold:true, seed},
+              async ({page, wait, nativeRequest}) => {
+                if (held) await beginNavigation({page, wait, nativeRequest});
+                await page.evaluate('startup.resume()');
+                expect(await liveWithin(page)).toBe(true);
+                const {timers, cleared, added, removed, elapsed} = await page.evaluate('startup.holdWork');
+                console.info('COLD_SHELL_HOLD_WORK', {size, held, seed, timers, cleared, added, removed, elapsed});
+                checkOrSeed(() => expect([timers, cleared, added, removed], 'hold work stays bounded')
+                  .toEqual(held ? [1, 1, 2, 2] : [0, 0, 0, 0]), seed === 'extraHoldTimer', 'hold work stays bounded');
+                const marked = await page.evaluate('navigation.currentEntry.getState()?.holdWitness === true');
+                checkOrSeed(() => expect(marked, 'the held first turn leaves the entry untouched').toBe(!held),
+                  seed === 'recordWhileHeld', 'the held first turn leaves the entry untouched');
+              });
           }
-        }), 30000);
+        }
+      }, 30000);
     }
 
     if (mode === 'development') test(`${engine} development gap guards never set for a cold session`, () =>

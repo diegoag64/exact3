@@ -6,8 +6,8 @@
         "sha256": "ce6cca4623cc2a40e31fd3cd2e725eb49d38199d8e4b8e5d530ce7477178e2d5"
       },
       "index.html": {
-        "raw": 245503,
-        "sha256": "91fbac71dac630ecb052c1a2e4bf1253b8cc0c42f0da067371ee8c2cfcdeef45"
+        "raw": 245771,
+        "sha256": "d2d73a6bb21918d9d66019ebd4b8dac27da0f2f12ae7cd3ca26441680a2266f1"
       },
       "other/index.html": {
         "raw": 244119,
@@ -18,8 +18,8 @@
         "sha256": "c4112e5d94ef5d0a7c684fa6003125f8a305dbbbd94308a5cd50caab07627db4"
       },
       "routes/1.html": {
-        "raw": 247875,
-        "sha256": "b37bceb4a73b168ac4153c4bd93b1fdd73005794087fd648e280a079459bb01f"
+        "raw": 248143,
+        "sha256": "01c97a2533597291049234e864a5ec3a5dd37c656602f87dc9cc7fb309c32174"
       }
     },
     "inputs_sha256": "82de7d993a0dec8bf953ad6de659d64a33b26e358446cec1cdc70ffc9232ef19"
