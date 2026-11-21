@@ -433,23 +433,15 @@ fn document_failures(files: &[Value], limits: &toml::Table) -> Vec<String> {
 }
 
 fn drawing_byte_failures(
-    module: u64,
-    home: u64,
-    control: u64,
-    limits: &toml::Table,
+    module: i64,
+    module_limit: i64,
+    home_raw_growth: i64,
+    home_raw_limit: i64,
 ) -> Vec<String> {
     let mut failures = vec![];
     for (subject, actual, limit) in [
-        (
-            "drawer Brotli",
-            module,
-            limits["drawer"]["brotli"].as_integer().unwrap() as u64,
-        ),
-        (
-            "Home Brotli growth",
-            home.saturating_sub(control),
-            limits["drawer"]["home_growth"].as_integer().unwrap() as u64,
-        ),
+        ("drawer Brotli", module, module_limit),
+        ("Home raw growth", home_raw_growth, home_raw_limit),
     ] {
         if actual > limit {
             failures.push(format!("{subject}: {actual} exceeds {limit} B"));
@@ -458,52 +450,82 @@ fn drawing_byte_failures(
     failures
 }
 
-fn artifact_brotli(files: &[Value], path: &str) -> u64 {
+fn artifact_brotli(files: &[Value], path: &str) -> i64 {
     files
         .iter()
         .find(|row| row["file"] == path)
         .unwrap_or_else(|| panic!("missing {path}"))["brotli"]
-        .as_u64()
+        .as_i64()
         .unwrap()
 }
 
-fn control_publications(app: &Path, work: &Path) -> [u64; 2] {
+fn home_raw_growth(home: &[u8], control: &[u8]) -> i64 {
+    home.len() as i64 - control.len() as i64
+}
+
+fn control_publications(app: &Path, work: &Path) -> [(Vec<u8>, i64); 2] {
     let entry = app.join("app.contract");
     let original = fs::read_to_string(&entry).unwrap();
     let surface = "canvas surface=allStations.map(selectedId, northBoard, nowMs, tv ? 24 : 16)";
     assert_eq!(original.matches(surface).count(), 1);
     fs::write(&entry, original.replacen(surface, "view", 1)).unwrap();
     let controls = [("release", false), ("development", true)].map(|(mode, development)| {
-        exact_static_web::build(&exact_static_web::Build {
+        let out = work.join(format!("control-{mode}"));
+        let result = exact_static_web::build(&exact_static_web::Build {
             app: app.into(),
-            out: work.join(format!("control-{mode}")),
+            out: out.clone(),
             development,
             fragment: None,
-        })
+        });
+        (out, result)
     });
     fs::write(entry, original).unwrap();
-    controls.map(|result| {
+    controls.map(|(out, result)| {
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
         let files = result.result["files"].as_array().unwrap();
         assert!(files
             .iter()
             .all(|row| !row["file"].as_str().unwrap().starts_with("drawers/")));
-        artifact_brotli(files, "index.html")
+        (
+            fs::read(out.join("index.html")).unwrap(),
+            artifact_brotli(files, "index.html"),
+        )
     })
 }
 
 #[test]
-fn seeded_drawing_byte_ceilings_refuse_one_more_byte() {
-    let limits = toml::from_str(include_str!("caltrain-home/bytes.toml")).unwrap();
-    assert!(drawing_byte_failures(2048, 1400, 1000, &limits).is_empty());
-    assert!(drawing_byte_failures(1500, 999, 1000, &limits).is_empty());
+fn seeded_drawer_ceiling_refuses_one_more_brotli_byte() {
+    let limits: toml::Table = toml::from_str(include_str!("caltrain-home/bytes.toml")).unwrap();
+    let ceiling = limits["drawer"]["brotli"].as_integer().unwrap();
+    assert!(drawing_byte_failures(2048, ceiling, 0, 0).is_empty());
     assert_eq!(
-        drawing_byte_failures(2049, 1411, 1000, &limits),
-        [
-            "drawer Brotli: 2049 exceeds 2048 B",
-            "Home Brotli growth: 411 exceeds 410 B"
-        ]
+        drawing_byte_failures(2049, ceiling, -1, 0),
+        ["drawer Brotli: 2049 exceeds 2048 B"]
     );
+}
+
+fn check_home_growth_seeds(mode: &str, home: &[u8], control: &[u8]) {
+    // Seed at the measured boundary so a smaller publication still tests the refusal.
+    let baseline = home_raw_growth(home, control);
+    let check = |home: &[u8], control: &[u8]| {
+        drawing_byte_failures(0, 0, home_raw_growth(home, control), baseline)
+    };
+    let drawer: &[u8; 30] = b"<!--drawer-only growth seed-->";
+    let failures = check(&[home, drawer].concat(), control);
+    assert_eq!(
+        failures,
+        [format!(
+            "Home raw growth: {} exceeds {baseline} B",
+            baseline + 30
+        )]
+    );
+    println!("{mode} 30 B drawer seed: {}", failures[0]);
+
+    let shared = format!("<!--{:107}-->", "shared context");
+    assert_eq!(shared.len(), 114);
+    let shared = shared.as_bytes();
+    assert!(check(&[home, shared].concat(), &[control, shared].concat()).is_empty());
+    println!("{mode} 114 B shared seed: Home raw growth stays at {baseline} B");
 }
 
 #[test]
@@ -522,12 +544,15 @@ fn home_publication_and_runner_trace() {
     )
     .unwrap();
     let limits: toml::Table = toml::from_str(include_str!("caltrain-home/bytes.toml")).unwrap();
+    let module_limit = limits["drawer"]["brotli"].as_integer().unwrap();
     let mut failures = vec![];
     let controls = control_publications(&app, &work);
-    for ((mode, development), control) in [("release", false), ("development", true)]
-        .into_iter()
-        .zip(controls)
+    for ((mode, development), (control, control_brotli)) in
+        [("release", false), ("development", true)]
+            .into_iter()
+            .zip(controls)
     {
+        let home_raw_limit = limits["drawer"]["home_raw"][mode].as_integer().unwrap();
         for (mode, trial, build) in [
             (
                 mode.to_owned(),
@@ -561,20 +586,30 @@ fn home_publication_and_runner_trace() {
                 })
                 .collect::<Vec<_>>();
             if let [module] = module.as_slice() {
-                let home = artifact_brotli(files, "index.html");
-                println!("{mode} Home Brotli: {home}, local control: {control}");
-                let size = drawing_byte_failures(
-                    module["brotli"].as_u64().unwrap(),
-                    home,
-                    control,
-                    &limits,
+                let home = fs::read(work.join(&mode).join("index.html")).unwrap();
+                let raw_growth = home_raw_growth(&home, &control);
+                let brotli = artifact_brotli(files, "index.html");
+                let brotli_growth = brotli - control_brotli;
+                let brotli_reading = format!(
+                    "Home Brotli difference: {brotli_growth} B ({brotli} - {control_brotli})"
                 );
+                println!("{mode} Home raw growth: {raw_growth} B, {brotli_reading}");
+                let size = drawing_byte_failures(
+                    module["brotli"].as_i64().unwrap(),
+                    module_limit,
+                    raw_growth,
+                    home_raw_limit,
+                );
+                let findings = size
+                    .into_iter()
+                    .map(|finding| format!("{mode}: {finding} ({brotli_reading})"));
                 if trial {
-                    for finding in size {
-                        println!("{mode} trial: {finding}");
+                    for finding in findings {
+                        println!("trial {finding}");
                     }
                 } else {
-                    failures.extend(size.into_iter().map(|finding| format!("{mode}: {finding}")));
+                    failures.extend(findings);
+                    check_home_growth_seeds(&mode, &home, &control);
                 }
             } else {
                 failures.push(format!(

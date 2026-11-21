@@ -34,5 +34,5 @@ brotli = 39878
 
 [drawer]
 brotli = 2048
-# Development Home measures 39146 B with the drawer and 38736 B without it.
-home_growth = 410
+# Count raw differences from the drawer-free Home so shared text cancels.
+home_raw = { release = 1271, development = 1585 }
