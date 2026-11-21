@@ -439,7 +439,8 @@ fn destroy_crash_and_refusal_at_each_file_call() {
     control.host.trace.replace(Some(Vec::new()));
     control.inner.destroy_checked(dir).unwrap();
     let cuts = control.host.trace.take().unwrap();
-    assert_eq!(cuts.len(), 6);
+    // Two lengths and two reads of the slots, the named log's header, a write and a flush.
+    assert_eq!(cuts.len(), 7);
     let images = crash_schedules::destroy_cuts(
         &image,
         cuts,
@@ -458,7 +459,7 @@ fn destroy_crash_and_refusal_at_each_file_call() {
             }
         },
     );
-    println!("destroy: 6 cuts, 6 refusals, {images} images");
+    println!("destroy: 7 cuts, 7 refusals, {images} images");
 }
 
 fn pressure_seeds(seeds: u64, cycles: usize) {

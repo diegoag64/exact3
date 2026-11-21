@@ -627,10 +627,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     fn short(&mut self) -> Result<Option<Slice>, Refusal> {
         let now = self.charge(self.log.end, 0, 0, false)[0];
         #[cfg(test)]
-        let asked = self.defect != super::checks::Defect::BeginsUnasked;
+        let mut asked = self.defect != super::checks::Defect::BeginsUnasked;
         #[cfg(not(test))]
-        let asked = true;
-        if self.fits([now, 0], asked)? {
+        let mut asked = true;
+        if self.fits([now, 0], &mut asked)? {
             return Ok(None);
         }
         Ok(Some(if self.awaits_removal(now) {

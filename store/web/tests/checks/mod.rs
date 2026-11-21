@@ -151,6 +151,10 @@ pub(super) enum Defect {
     AbsentNeverAsked,
     /// The files handed back before the first figure are not counted when it is stated.
     LateFigureUncounted,
+    /// A destroy reads the slots and no file the manifest names.
+    DestroyReadsNoNamedFile,
+    /// A commit asks the host again at each reserve its figure does not hold.
+    AsksEachReserve,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;

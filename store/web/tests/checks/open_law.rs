@@ -337,23 +337,41 @@ fn hourly_web_open_law() {
     law(&[16 << 20]);
 }
 
-fn seeded(defect: Defect, law: &str, shapes: &[Shape]) {
+/// A seeded replay is refused, by its own law, over a live log of `extent` bytes: 1 MiB
+/// in every build, and 4 MiB hourly, where the same replay costs four times as much.
+fn seeded(defect: Defect, law: &str, shapes: &[Shape], extent: u64) {
     for &shape in shapes {
-        for extent in [1 << 20, 4 << 20] {
-            let reading = reading(shape, extent, defect);
-            reading.print(shape, " seeded");
-            assert_eq!(reading.refused(), [law], "{shape:?} at {extent}");
-        }
+        let reading = reading(shape, extent, defect);
+        reading.print(shape, " seeded");
+        assert_eq!(reading.refused(), [law], "{shape:?} at {extent}");
     }
 }
 
+const PER_ENTRY: (Defect, &str, &[Shape]) = (
+    Defect::ReplayPerEntry,
+    ALLOCATIONS,
+    &[Shape::Strict, Shape::Batches],
+);
+// One put a batch is read whole in one call, so a unit a call shows where records are small.
+const BY_UNIT: (Defect, &str, &[Shape]) = (
+    Defect::ReplayByUnit,
+    CALLS,
+    &[Shape::Strict, Shape::Batches],
+);
+const KEEPS_LOG: (Defect, &str, &[Shape]) = (Defect::ReplayKeepsLog, HELD, &SHAPES);
+
 #[test]
 fn seeded_open_allocates_per_entry() {
-    seeded(
-        Defect::ReplayPerEntry,
-        ALLOCATIONS,
-        &[Shape::Strict, Shape::Batches],
-    );
+    let (defect, law, shapes) = PER_ENTRY;
+    seeded(defect, law, shapes, 1 << 20);
+}
+
+#[test]
+#[ignore = "hourly: each seeded replay over a 4 MiB live log"]
+fn hourly_seeded_opens_are_refused_at_4_mib() {
+    for (defect, law, shapes) in [PER_ENTRY, BY_UNIT, KEEPS_LOG] {
+        seeded(defect, law, shapes, 4 << 20);
+    }
 }
 
 #[test]
@@ -365,17 +383,14 @@ fn seeded_open_allocates_for_each_key_length() {
 
 #[test]
 fn seeded_open_reads_a_unit_a_call() {
-    // One put a batch is read whole in one call, so a unit a call shows where records are small.
-    seeded(
-        Defect::ReplayByUnit,
-        CALLS,
-        &[Shape::Strict, Shape::Batches],
-    );
+    let (defect, law, shapes) = BY_UNIT;
+    seeded(defect, law, shapes, 1 << 20);
 }
 
 #[test]
 fn seeded_open_keeps_a_second_copy_of_the_log() {
-    seeded(Defect::ReplayKeepsLog, HELD, &SHAPES);
+    let (defect, law, shapes) = KEEPS_LOG;
+    seeded(defect, law, shapes, 1 << 20);
 }
 
 #[test]

@@ -570,10 +570,46 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     } finally { for (const each of stores) each.stop(); }
   }
 
+  // A refused request does not swallow a pool step's refusal (INTERFACE.md): the step a
+  // call of the worker's own was refused is carried by the next accepted reply, whatever
+  // was refused between. `held`, on a rest and a clock the page holds, a new store left
+  // alone is refused its first unit by an origin with no room; a second open is answered
+  // busy; and a `space`, which takes no step of its own, carries the refusal. On the
+  // platform's clock and timers, a commit, a commit with no durability and a commit are
+  // posted together: the seed refuses the step of the call behind the first, the second
+  // is refused without entering the module, and the third carries the refusal.
+  async function stepBehindRefused(name, seed, held) {
+    const store = worker(seed);
+    try {
+      let replies;
+      if (held) {
+        await store.call('rest');
+        await open(store, name);
+        await store.call('clock', {add: 0});
+        await store.call('pace');
+        await store.call('arm');
+        const {log} = await leftAlone(store, 2);
+        if (log !== 'sp') throw Error(`no pool step of a store left alone was refused: ${summary(log)}`);
+        replies = [await store.send('open', {name, epoch: 1n}), await store.send('space')];
+      } else {
+        await open(store, name);
+        await store.call('pace');
+        const put = (at, strict) => store.send('commit', {bytes: batch(edits(at, 100, contents(3))), strict});
+        replies = await Promise.all([put(0, true), put(100), put(200, true)]);
+        const log = letters(await drained(store));
+        if (!/^c[me]*mpe*c/.test(log)) throw Error(`no pool step of the worker's own call was refused before the last commit: ${summary(log)}`);
+      }
+      const kinds = replies.map(reply => reply.ok ? reply.preparation?.kind ?? 'ok' : reply.refusal.kind).join();
+      if (kinds !== (held ? 'Busy,Full' : 'ok,HostFailure,Full')) throw Error(`a refused request swallowed a pool step's refusal: the replies behind it were ${kinds}`);
+      await store.call('close');
+      return kinds;
+    } finally { store.stop(); }
+  }
+
   // The two cases above with their seeds, run from here: `browser-cases.mjs` is at its
   // limit of lines. A worker that arms no timer behind a refused pool step is caught, one
-  // that keeps a step's refusal across a step that was accepted, and one whose commit
-  // goes ahead of the debt behind any open.
+  // that keeps a step's refusal across a step that was accepted, one whose commit goes
+  // ahead of the debt behind any open, and one whose refused reply swallows a step's refusal.
   async function later(seeded, faults) {
     const step = [await stepRetried('step-retried', 'debt-pool', true), await stepRetried('step-retried-none', 'debt-pool', false)];
     faults.push(await seeded(() => stepRetried('step-untried', 'debt-pool-untried', true), 'no retry was armed behind a refused pool step'));
@@ -581,7 +617,10 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     faults.push(await seeded(() => stepRetried('step-kept-none', 'debt-pool-kept', false), 'was not followed by the unit\'s call'));
     const behind = await behindRefusedOpen('open-refused', 'none');
     faults.push(await seeded(() => behindRefusedOpen('open-refused-seed', 'debt-open-any'), 'a commit behind a refused open entered the module behind'));
-    return {step, behind};
+    const kept = [await stepBehindRefused('step-behind-refused', 'debt-pool', true), await stepBehindRefused('step-behind-refused-own', 'debt-step', false)];
+    faults.push(await seeded(() => stepBehindRefused('step-swallowed', 'debt-pool-swallows', true), 'a refused request swallowed a pool step\'s refusal: the replies behind it were Busy,ok'));
+    faults.push(await seeded(() => stepBehindRefused('step-swallowed-own', 'debt-step-swallows', false), 'a refused request swallowed a pool step\'s refusal: the replies behind it were ok,HostFailure,ok'));
+    return {step, behind, kept};
   }
 
   // Work in flight is done when no request waits (INTERFACE.md). With the rest held and a

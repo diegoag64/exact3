@@ -203,15 +203,20 @@ impl Owed {
 
     /// The same store, opened under a host that states `figure`.
     fn under(defect: Defect, bound: bool, figure: Option<u64>) -> Self {
+        Self::sized(defect, bound, figure, 1)
+    }
+
+    /// The same store with `scale` times the rows under `scale` times the bounds.
+    fn sized(defect: Defect, bound: bool, figure: Option<u64>, scale: u32) -> Self {
         let mut driver = directory(TestHost::default(), defect);
-        driver.inner.options.freeze_bytes = 4_096;
+        driver.inner.options.freeze_bytes = 4_096 * u64::from(scale);
         if bound {
-            driver.inner.options.replay_bytes = 8_192;
+            driver.inner.options.replay_bytes = 8_192 * u64::from(scale);
         }
         driver.host.allowance.set(figure);
         let disk = driver.prepare(Path::new(DIR));
         let mut store = driver.open(Path::new(DIR), 1).unwrap();
-        for from in (0..20).step_by(10) {
+        for from in (0..20 * scale).step_by(10) {
             store.commit(&rows(from, 10), Durability::Strict).unwrap();
         }
         serve(&disk, &store, true);
@@ -220,7 +225,7 @@ impl Owed {
             driver,
             disk,
             store,
-            held: 20,
+            held: 20 * scale,
         }
     }
 
@@ -570,5 +575,77 @@ fn files_handed_back_before_the_first_figure_are_counted_from_it() {
         let refused = counts_what_was_handed_back(seed).unwrap_err();
         println!("files handed back before the first figure: {refused}");
         assert!(refused.contains("was taken: true"), "{refused}");
+    }
+}
+
+/// A commit the figure last read does not hold is asked for once, though its own slice
+/// begins a freeze and it reserves again behind that (LLP 1172.026.004 §5). The figure
+/// last read holds the store and not the commit. The host then states what the commit
+/// needs before its freeze, which is less than it needs behind it: the first reserve
+/// asks and is admitted, the slice asks for the freeze it begins, and the second reserve
+/// is refused on a figure this call has read. The law counts two asks: one for the
+/// commit and one for the freeze, at 20 rows held as at 160, and where a commit may run
+/// one slice as where it may run eight.
+fn asked_in_a_commit_that_freezes(defect: Defect, scale: u32) -> Result<(), String> {
+    let mut owed = Owed::sized(defect, true, Some(ROOMY), scale);
+    owed.store.commit_slice_limit = scale as usize;
+    let next = rows(owed.held, 10 * scale);
+    let standing = owed.store.charge(owed.store.log.end, 0, 0, false)[0];
+    let reserved = owed.store.reservation(&next, Durability::Strict).unwrap();
+    let end = reserved.end(owed.store.log.end).unwrap();
+    let [now, later] = (owed.store).charge(end, reserved.puts, reserved.max_key, true);
+    owed.host(standing - 1);
+    owed.refused(maintained, Refusal::Full)?;
+    // The host's disk has room: only its figure is low.
+    owed.driver.host.fill.always.set(false);
+    owed.driver.host.allowance.set(Some(now.max(later)));
+    let asks = owed.driver.host.asks.get();
+    let answer = owed.store.commit(&next, Durability::Strict);
+    let asks = owed.driver.host.asks.get() - asks;
+    // The fixture must be that history, or the law is counted over nothing.
+    if answer != Err(Refusal::Busy) || owed.store.state.frozen.is_none() {
+        return Err(format!(
+            "the commit answered {answer:?} and its slice began a freeze: {}",
+            owed.store.state.frozen.is_some()
+        ));
+    }
+    if asks != 2 {
+        return Err(format!(
+            "{asks} allowance calls for one commit the figure last read did not hold and the one freeze its slice began, where the law is 2"
+        ));
+    }
+    // The refused commit left no row, and with room the store goes on.
+    owed.host(ROOMY);
+    for _ in 0..64 {
+        serve(&owed.disk, &owed.store, true);
+        if owed.store.maintain() == Ok(false) {
+            break;
+        }
+    }
+    let committed = owed.store.commit(&next, Durability::Strict);
+    let before = owed.reads();
+    owed.held += 10 * scale;
+    if committed != Ok(()) || before || !owed.reads() {
+        return Err(format!("the store did not go on: {committed:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_commit_whose_slice_begins_a_freeze_is_asked_for_once() {
+    for scale in [1, 8] {
+        asked_in_a_commit_that_freezes(Defect::None, scale).unwrap();
+    }
+}
+
+#[test]
+fn seeded_store_that_asks_at_each_reserve_of_a_commit_is_refused() {
+    for scale in [1, 8] {
+        let refused = asked_in_a_commit_that_freezes(Defect::AsksEachReserve, scale).unwrap_err();
+        println!(
+            "a commit that asks at each reserve, at {} rows held: {refused}",
+            20 * scale
+        );
+        assert!(refused.starts_with("3 allowance calls"), "{refused}");
     }
 }

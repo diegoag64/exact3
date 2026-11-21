@@ -1,9 +1,11 @@
 """Seed the same rules the hourly reading applies to real strace calls."""
 
+import contextlib
 from dataclasses import replace
+import io
 import unittest
 
-from calibration_check import Entry, Write, failures, names
+from calibration_check import Entry, Write, failures, hourly, names
 from calibration_crash import rewrite
 from calibration_trace import OWN, Call, Operation, backing_files, pair
 
@@ -212,6 +214,55 @@ class ReplaySteps(unittest.TestCase):
                 self.named(self.STEPS[:gone] + [[]] + self.STEPS[gone + 1:])
         with self.assertRaises(ValueError):
             self.named(self.STEPS + [[("write", 0), ("flush", 0)]])
+
+
+class RequiredEngines(unittest.TestCase):
+    """The unit's row names the engines a run must have (`EXACT_STORE_ENGINES`)."""
+
+    INSTALL = "firefox not installed: bunx playwright install firefox"
+    AWAITED = "error: the recorded syncs leave the first open's names unverified"
+
+    def run_hourly(self, required, absent, errors=()):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = hourly(
+                required,
+                missing=lambda engine: self.INSTALL if engine in absent else None,
+                record=lambda path, engine, mode: {"pool": 5, "version": f"{engine} 1.0"},
+                check=lambda path, engine, pool: list(errors),
+            )
+        return code, out.getvalue()
+
+    def test_a_required_engine_that_is_missing_fails_with_its_install_command(self):
+        code, out = self.run_hourly(("chromium", "firefox"), {"firefox"})
+        self.assertEqual(code, 1)
+        self.assertIn(f"error: firefox is required (EXACT_STORE_ENGINES) and did not run: {self.INSTALL}", out)
+        self.assertIn("ran chromium (chromium 1.0); required chromium, firefox", out)
+        # The failure is not the one the row awaits.
+        self.assertNotIn(self.AWAITED, out)
+        code, out = self.run_hourly(("chromium", "firefox"), {"chromium", "firefox"})
+        self.assertEqual((code, out.count("is required")), (1, 2))
+
+    def test_a_required_engine_is_one_of_the_two(self):
+        code, out = self.run_hourly(("webkit",), set())
+        self.assertEqual(code, 1)
+        self.assertIn("error: EXACT_STORE_ENGINES names webkit", out)
+
+    def test_without_the_requirement_a_missing_engine_is_skipped_by_name(self):
+        code, out = self.run_hourly((), {"firefox"})
+        self.assertEqual(code, 0)
+        self.assertIn(f"firefox calibration did not run: {self.INSTALL}", out)
+        self.assertIn("ran chromium (chromium 1.0); required none", out)
+        self.assertEqual(self.run_hourly((), {"chromium", "firefox"})[0], 77)
+        self.assertEqual(self.run_hourly(("chromium",), {"firefox"})[0], 0)
+
+    def test_both_engines_run_and_the_awaited_failure_is_the_rows(self):
+        code, out = self.run_hourly(("chromium", "firefox"), set())
+        self.assertEqual(code, 0)
+        self.assertIn("ran chromium (chromium 1.0), firefox (firefox 1.0); required chromium, firefox", out)
+        code, out = self.run_hourly(("chromium", "firefox"), set(), ["name 2 lacks a name-index sync"])
+        self.assertEqual(code, 1)
+        self.assertIn(self.AWAITED, out)
 
 
 if __name__ == "__main__":

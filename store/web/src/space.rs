@@ -112,8 +112,8 @@ pub(crate) fn put_bytes(key: &[u8], value: Option<&[u8]>) -> u64 {
 #[derive(Clone, Copy)]
 pub(crate) struct Reservation {
     record: usize,
-    puts: u64,
-    max_key: usize,
+    pub(crate) puts: u64,
+    pub(crate) max_key: usize,
     strict: bool,
 }
 
@@ -136,7 +136,7 @@ impl Reservation {
     }
 
     /// Where the log is charged to once this record is appended at `start`.
-    fn end(self, start: u64) -> Result<u64, Refusal> {
+    pub(crate) fn end(self, start: u64) -> Result<u64, Refusal> {
         let end = start
             .checked_add(framed_length(start, self.record) as u64)
             .ok_or(Refusal::Full)?;
@@ -192,7 +192,12 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     /// Admits a commit the allowance holds. One it does not hold is busy where maintenance
     /// has a log record, a rewrite or debris to clear and the allowance could hold the
     /// batch in an empty store, and that refusal makes a rewrite owed. Otherwise it is full.
-    pub(crate) fn reserve(&mut self, reservation: Option<Reservation>) -> Result<(), Refusal> {
+    /// A commit reserves before and behind each of its slices and has `asked` once it asks.
+    pub(crate) fn reserve(
+        &mut self,
+        reservation: Option<Reservation>,
+        asked: &mut bool,
+    ) -> Result<(), Refusal> {
         #[cfg(test)]
         if self.defect == Defect::IgnoreAllowance {
             return Ok(());
@@ -204,6 +209,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         #[cfg(test)]
         if self.defect == Defect::AsksEachCommit {
             self.ask_allowance()?;
+        }
+        #[cfg(test)]
+        if self.defect == Defect::AsksEachReserve {
+            *asked = false;
         }
         let unit = puts != 0;
         #[cfg(test)]
@@ -220,7 +229,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         } else {
             charge
         };
-        if self.fits(charge, false)? {
+        if self.fits(charge, asked)? {
             #[cfg(test)]
             if self.defect == Defect::EagerPressure {
                 self.pressed = true;
@@ -260,8 +269,12 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 
     /// Whether the allowance holds the second figure, and the first beside the debris the
     /// host still holds. Before a refusal the host is asked for its allowance again,
-    /// unless the caller has `asked`, and debris it has removed is forgotten.
-    pub(crate) fn fits(&mut self, [now, later]: [u64; 2], asked: bool) -> Result<bool, Refusal> {
+    /// unless the call has `asked`, as it then has, and debris it has removed is forgotten.
+    pub(crate) fn fits(
+        &mut self,
+        [now, later]: [u64; 2],
+        asked: &mut bool,
+    ) -> Result<bool, Refusal> {
         let over = |quota: &Quota<F>| {
             Some(later.max(now.saturating_add(quota.retired_bytes))) > quota.allowance
         };
@@ -269,8 +282,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             return Ok(true);
         }
         #[cfg(test)]
-        let asked = asked || self.defect == Defect::StaleAllowance;
-        if !asked {
+        if self.defect == Defect::StaleAllowance {
+            *asked = true;
+        }
+        if !std::mem::replace(asked, true) {
             self.ask_allowance()?;
         }
         if self.quota.allowance.is_none() {

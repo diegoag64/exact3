@@ -367,7 +367,7 @@ let stepped = false, stepRefused = false, committed = false;
 // whether a maintenance call was refused with no reply posted since: a call of the worker's own.
 let last, unanswered = false;
 // The refusal a seeded worker keeps, and the commits that arrived next behind an open.
-let kept = 0, prior;
+let kept = 0, prior, swallows = false;
 const behind = new WeakSet();
 // A worker that lets no message arrive between two maintenance calls of its own.
 if (defect === 'debt-no-yield') {
@@ -400,6 +400,11 @@ serve({
     refusedLast = defect === 'quota-refused' && (!reply.ok || reply.preparation !== undefined);
     last = 'r';
     unanswered = !!(kept = 0);
+    // A seeded worker's refused reply swallows a pool step's refusal: the next reply carries none.
+    if (defect?.endsWith('-swallows')) {
+      if (swallows) delete reply.preparation;
+      swallows = !reply.ok;
+    }
     self.postMessage(reply, transfers);
     const commit = commits.delete(reply.id);
     if (commit && owed) owed--;

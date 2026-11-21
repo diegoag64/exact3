@@ -264,7 +264,8 @@ impl<H: Host> WebDirectory<H> {
         Ok(Manifests(self.latest(&mut files)?))
     }
 
-    /// Publishes the empty directory and returns the host's removal requests.
+    /// Publishes the empty directory and returns the host's removal requests. Refused,
+    /// with no file changed, by a slot or a named file in a format this build does not read.
     pub fn destroy_checked(&self, dir: &Path) -> Result<Requests, Refusal> {
         if self.host.busy(dir) {
             return Err(Refusal::Busy);
@@ -281,6 +282,15 @@ impl<H: Host> WebDirectory<H> {
         };
         if state.destroyed() {
             return Ok(requests(&present, &[state.next - 1], state.next - 1));
+        }
+        // A named file in a format this build does not read is a later build's, and live.
+        let logs = [state.frozen, Some(state.log.unwrap_or(state.next - 1))];
+        let runs = state.runs().map(|run| run.number);
+        let named = runs.chain(logs.into_iter().flatten());
+        #[cfg(test)]
+        let named = named.filter(|_| self.defect != checks::Defect::DestroyReadsNoNamedFile);
+        for file in named {
+            readable(&mut files, file)?;
         }
         let live = next_number(&present, state.next)?;
         let state = Manifest {
@@ -604,6 +614,21 @@ impl<H: Host + 'static> StoreDirectory for WebDirectory<H> {
     }
 }
 
+/// Refuses a file whose header holds its checksum and states a format this build does not
+/// read (LLP 1172.026.004.000 §4, steps 3 and 4), by one read of its 16 bytes. A file
+/// that is missing, shorter than a header, not a byte store's, under a damaged header or
+/// of any kind this build writes is not refused: a destroy clears a broken store.
+fn readable(files: &mut impl FileLayer, file: FileNumber) -> Result<(), Refusal> {
+    use exact_store_files::Refusal::{NotFound, ShortRead};
+    let mut header = [0; 16];
+    let read = files.read(file, 0, &mut header);
+    match read.map(|()| format::kind(&header)) {
+        Ok(Err(refusal @ Refusal::UnsupportedFormat { .. })) => Err(refusal),
+        Ok(_) | Err(NotFound | ShortRead) => Ok(()),
+        Err(error) => Err(file_error(error)),
+    }
+}
+
 fn next_number(present: &[FileNumber], next: FileNumber) -> Result<FileNumber, Refusal> {
     let largest = present.iter().copied().max().unwrap_or(1);
     Ok(next.max(largest.checked_add(1).ok_or(Refusal::Full)?))
@@ -808,12 +833,16 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
         }
         let reservation = self.reservation(batch, durability);
         #[cfg(test)]
-        if self.defect == checks::Defect::HalfOnFull && self.reserve(reservation).is_err() {
+        if self.defect == checks::Defect::HalfOnFull
+            && self.reserve(reservation, &mut false).is_err()
+        {
             if let Some((key, value)) = batch.entries().next() {
                 self.rows.apply(key, value);
             }
         }
-        self.reserve(reservation)?;
+        // The host is asked once for a commit, whatever its slices begin.
+        let mut asked = false;
+        self.reserve(reservation, &mut asked)?;
         if !flush_only {
             let limit = self.commit_slice_limit;
             #[cfg(test)]
@@ -840,7 +869,7 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
                     }
                     Err(error) => return Err(error),
                 }
-                self.reserve(reservation)?;
+                self.reserve(reservation, &mut asked)?;
             }
             if over(self) {
                 return Err(Refusal::Busy);

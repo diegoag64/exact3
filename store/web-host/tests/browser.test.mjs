@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { brotliCompressSync, constants } from 'node:zlib';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -56,11 +56,28 @@ function reference() {
   return JSON.parse(fixture.stdout.toString());
 }
 
-for (const engine of ['chromium', 'firefox', 'webkit']) {
+// The engines a run must have are named in `EXACT_STORE_ENGINES`, as the unit's row names
+// them: a required engine that is missing fails, with the command that installs it. An
+// engine the run does not require is skipped by name where it is missing.
+const engines = ['chromium', 'firefox', 'webkit'];
+const required = (process.env.EXACT_STORE_ENGINES ?? '').split(',').filter(Boolean);
+for (const engine of required) {
+  if (!engines.includes(engine)) throw Error(`EXACT_STORE_ENGINES names ${engine}, which is none of ${engines}`);
+}
+const passed = [];
+// The one line a reader of the run looks for: each engine whose cases passed, with its version.
+afterAll(() => console.log(`byte store browser unit: passed in ${passed.join(', ') || 'no engine'}; ` +
+  `not passed in ${engines.filter(engine => !passed.some(ran => ran.startsWith(engine))).join(', ') || 'none'}; ` +
+  `required ${required.join(', ') || 'none'}`));
+
+for (const engine of engines) {
   test(`${engine} browser byte store and seeded file faults`, async () => {
     const missing = await browserMissing(engine);
+    if (missing && required.includes(engine)) {
+      throw Error(`${engine} is required (EXACT_STORE_ENGINES=${required}) and did not run: ${missing}`);
+    }
     if (missing) {
-      console.log(`${engine}: ${missing}`);
+      console.log(`${engine}: skipped, ${missing}`);
       return;
     }
     for (const profile of ['web', 'debug']) if (!await Bun.file(product(profile)).exists()) {
@@ -173,8 +190,16 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         // whole charge of the commit before it. A worker that arms no retry there, one
         // that keeps a refusal across an accepted step and one whose commit goes ahead
         // behind any open are caught.
-        const {step, behind} = result.checks[build].pace.later;
+        const {step, behind, kept} = result.checks[build].pace.later;
         expect([step[1], step[0] > 2, behind >= 100]).toEqual([2, true, true]);
+        // A pool step refused in a call of the worker's own was carried by the next accepted
+        // reply behind a request that was itself refused: a `space` behind a second open, on
+        // a clock the page holds, and a commit behind a commit with no durability, on the
+        // platform's. A worker whose refused reply swallows the step's refusal is caught.
+        expect(kept).toEqual(['Busy,Full', 'ok,HostFailure,Full']);
+        for (const replies of ['Busy,ok', 'ok,HostFailure,ok']) {
+          expect(result.checks[build].faults).toContain(`a refused request swallowed a pool step's refusal: the replies behind it were ${replies}`);
+        }
         for (const fault of ['no retry was armed behind a refused pool step', 'a pool step accepted behind a refused one left the worker stopped',
           'was not followed by the unit\'s call', 'a commit behind a refused open entered the module behind']) {
           expect(result.checks[build].faults).toContain(fault);
@@ -227,6 +252,7 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
         expect(result.checks[build].reads.set).toEqual({opened: 1, run: {started: 0, pending: 0}});
       }
       console.log(`${engine} browser checks ${JSON.stringify(result)} ${(performance.now() - started).toFixed(1)} ms`);
+      passed.push(`${engine} ${browser.browser?.version() ?? await page.evaluate(() => navigator.userAgent)}`);
     } finally {
       await browser?.close();
       site.stop(true);
@@ -322,7 +348,10 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // of format 1 refused as a format, an allowance asked again where the host stated none,
   // the files handed back counted from its first figure and the one ask before a
   // maintenance call is routed cost 100 more, in the module, inside that share
-  // (LLP 1172.026.004.000 §4; LLP 1172.026.004 §5).
+  // (LLP 1172.026.004.000 §4; LLP 1172.026.004 §5). A destroy that reads the header of
+  // each file the manifest names, a commit that carries its one ask of the host and a
+  // step's refusal kept across a refused reply cost 372 more, inside it: 336 in the
+  // module and 36 in the worker (LLP 1172.026.004.000 §6).
   const lean = ({wasmBrotli, jsBrotli}) => {
     if (wasmBrotli + jsBrotli > 58368) throw Error('store publication exceeds its 57 KiB share');
   };

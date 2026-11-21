@@ -1,5 +1,6 @@
 """Check what a Linux browser asks the kernel to keep for the byte store."""
 
+import os
 import re
 import subprocess
 import sys
@@ -180,26 +181,44 @@ def check(directory, engine, pool):
     return errors
 
 
-def hourly():
-    # A missing browser is a skipped reading. A launched browser has to satisfy
+ENGINES = ("chromium", "firefox")
+
+
+def hourly(required=(), missing=missing, record=record, check=check):
+    # The engines a run must have are the unit's row's (`EXACT_STORE_ENGINES`): a required
+    # engine that did not run is a failure, with why and the command that installs it.
+    # Any other missing browser is a skipped reading. A launched browser has to satisfy
     # the rules, even if its build was previously observed to violate one.
     errors = []
-    ran = False
+    ran = []
+
+    def fail(engine, message):
+        print(f"error: {message}", flush=True)
+        errors.append((engine, message))
+
+    for engine in required:
+        if engine not in ENGINES:
+            fail(engine, f"EXACT_STORE_ENGINES names {engine}, which is none of {ENGINES}")
     with tempfile.TemporaryDirectory(prefix="exact-store-calibration-") as directory:
-        for engine in ("chromium", "firefox"):
+        for engine in ENGINES:
             try:
                 reason = missing(engine)
-                if reason:
+                if reason and engine in required:
+                    fail(engine, f"{engine} is required (EXACT_STORE_ENGINES) and did not run: {reason}")
+                elif reason:
                     print(f"{engine} calibration did not run: {reason}", flush=True)
+                if reason:
                     continue
-                ran = True
                 path = Path(directory) / engine
-                pool = record(path, engine, "check")["pool"]
-                errors.extend((engine, error) for error in check(path, engine, pool))
+                reading = record(path, engine, "check")
+                ran.append(f"{engine} ({reading['version']})")
+                errors.extend((engine, error) for error in check(path, engine, reading["pool"]))
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 message = f"{engine} calibration failed: {error}"
                 print(message, flush=True)
                 errors.append((engine, message))
+    print(f"byte store calibration: ran {', '.join(ran) or 'no engine'}; "
+          f"required {', '.join(required) or 'none'}", flush=True)
     if errors:
         # Every name the fixture flushes is made at the first open; a later one is its own failure.
         if all(error.startswith("name ") for _, error in errors):
@@ -209,4 +228,4 @@ def hourly():
 
 
 if __name__ == "__main__":
-    sys.exit(hourly())
+    sys.exit(hourly(tuple(filter(None, os.environ.get("EXACT_STORE_ENGINES", "").split(",")))))

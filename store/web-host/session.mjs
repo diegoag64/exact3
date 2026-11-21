@@ -179,10 +179,10 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
       const value = await dispatch(data);
       scope.postMessage({id, ok: true, value, ...(preparation && {preparation})}, transfers(value));
       refused = preparation !== undefined;
+      preparation = undefined; // A refused reply carries no step's refusal and clears none: the next accepted one does.
     } catch (error) {
       scope.postMessage({id, ok: false, refusal: refusal(error)});
     }
-    preparation = undefined;
     // The allowance is read again before the next request when this one met a refusal,
     // which may be the quota's, and after another reply but an accepted commit's once
     // the last read is `stale`, off the next request's path.
@@ -247,9 +247,9 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
       if (made) {
         if (!waiting.length) await arrivals();
       } else if (waiting.length) {
-        // A pool step refused in a call of the worker's own may be the quota's: the
+        // A pool step refused in a call of the worker's own may be the quota's: the first
         // request behind it reserves against the allowance read after it.
-        if (preparation && files) await reread();
+        if (preparation && retry && files) await reread();
         // A request served behind a refused call arms the rest again.
         settled = !!(retry = 0);
         const data = waiting.shift(), held = files;
