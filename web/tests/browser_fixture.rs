@@ -306,6 +306,10 @@ fn std_site() {
     .unwrap();
     let result = exact_static_web::build(&support::options(&feed::app(), &site.join("feed-site")));
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let mut development = support::options(&feed::app(), &site.join("feed-development"));
+    development.development = true;
+    let result = exact_static_web::build(&development);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     std::fs::write(
         site.join("feed.plan"),
         contract::compile_path(&feed::app().join("app.contract"))
@@ -527,6 +531,7 @@ fn serve(mut stream: TcpStream, site: &std::path::Path) -> bool {
         let name = match path {
             "/" => "index.html",
             "/feed" => "feed-site/index.html",
+            "/feed-development" => "feed-development/index.html",
             "/repeated" => "repeated-site/index.html",
             "/repeated.json" => "repeated.json",
             "/draft" => "draft-site/index.html",

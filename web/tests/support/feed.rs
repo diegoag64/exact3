@@ -25,7 +25,7 @@ pub enum Step {
     RefreshExtra,
     Toggle,
     Foreign,
-    Unknown,
+    OtherConstruction,
     Reply { ticket: usize, outcome: u8 },
     Latest { resource: usize, outcome: u8 },
     Drop { ticket: usize },
@@ -192,32 +192,25 @@ pub fn trace_keys(plan: &[u8], steps: &[Step], keys: usize) -> Vec<Value> {
             Step::Reply { ticket, outcome } => {
                 engine.deliver(&tickets[*ticket], reply_keys(*ticket, *outcome, keys))
             }
-            Step::Foreign | Step::Unknown => {
+            Step::Foreign | Step::OtherConstruction => {
                 let mut peer =
                     self::engine(plan, if matches!(step, Step::Foreign) { 2 } else { 1 });
                 peer.open("/").unwrap();
-                for _ in 0..tickets.len() {
-                    let Answered::Node(Some(node)) = peer
-                        .sync(Question::Find {
-                            test_id: "refresh".into(),
-                        })
-                        .unwrap()
-                    else {
-                        panic!()
-                    };
-                    peer.post(Event::Press { node });
-                    peer.run();
-                }
                 let work = peer.take_work();
-                engine.deliver(&work.last().unwrap().capability, reply(0, 0))
+                let capability = &work[0].capability;
+                assert_eq!(
+                    Interim::info(capability).ticket,
+                    Interim::info(&tickets[0]).ticket
+                );
+                engine.deliver(capability, reply(0, 0))
             }
             Step::Drop { .. } => Verdict::Dropped,
             Step::Latest { .. } => unreachable!(),
         };
         let delivery = if let Step::Reply { ticket, .. } = step {
             Some(json!({"ticket":Interim::info(&tickets[*ticket]).ticket,"verdict":verdict}))
-        } else if matches!(step, Step::Foreign | Step::Unknown) {
-            Some(json!({"ticket":tickets.len()+1,"verdict":verdict}))
+        } else if matches!(step, Step::Foreign | Step::OtherConstruction) {
+            Some(json!({"ticket":Interim::info(&tickets[0]).ticket,"verdict":verdict}))
         } else {
             None
         };

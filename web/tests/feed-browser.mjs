@@ -15,14 +15,14 @@ export function feedTests({test,expect,tab,site,connection}) {
     if(outcome<3)return {status:outcome===1?503:200,body:outcome===1?'unavailable':'invalid json'};
     return {kind:['Network','Timeout','Refused','Status','Decode'][outcome-3],message:'scheduled failure',status:outcome===6?503:200,body:outcome===7?'invalid json':''};
   }
-  async function compare(schedule,mutate=s=>s) {
+  async function compare(schedule,mutate=s=>s,development=false) {
     const started=performance.now();
     const scenario=Array.isArray(schedule)?null:schedule;
     const saves=scenario?.kind==='saves';
     const payload=scenario?await(await fetch(`${site()}/${saves?'__saves':'__product'}?${Buffer.from(JSON.stringify(scenario)).toString('hex')}`)).json():null;
     if(scenario){if(saves&&scenario.case.startsWith('equal-depth-')&&Number(scenario.case.split('-').at(-1))>=1){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.input-invalid');expect(payload.findings[0].message).toStartWith('`option<option<?>>` holds');return;}if(saves&&(scenario.case===''&&scenario.assign&&scenario.count*scenario.sends>1)){expect(payload.html).toBeNull();expect(payload.findings[0].id).toBe('web.static-required');expect(payload.findings[0].message).toStartWith('mutation actions cannot mix sends and mutation assignments;');return;}expect(payload.findings,scenario.name).toEqual([]);schedule=payload.steps??scenario.steps;}
     const expected=payload?.expected??await(await fetch(`${site()}/__feed?${Buffer.from(JSON.stringify(schedule)).toString('hex')}`)).json();
-    const original=payload?.html??await(await fetch(`${site()}/feed`)).text();
+    const original=payload?.html??await(await fetch(`${site()}/${development?'feed-development':'feed'}`)).text();
     timing.program+=performance.now()-started;const prepared=performance.now();
     const html=mutate(original);
     if(mutate.seed){mutate.applied=html!==original;expect(html,mutate.seed).not.toBe(original);}
@@ -70,8 +70,15 @@ export function feedTests({test,expect,tab,site,connection}) {
     connection().listeners.add(listener);
     await page.call('Network.enable');
     await page.call('Fetch.enable',{patterns:[{urlPattern:'*/feed',requestStage:'Response'},{urlPattern:'*/extra',requestStage:'Response'},...(saves?[{urlPattern:'*/notes*',requestStage:'Response'}]:[])]});
-    async function check(verdict) {
+    async function check(verdict, copiedTicket) {
       const target=structuredClone(expected[at++]);
+      if(copiedTicket!==undefined){
+        // Native receives a capability issued by another construction of the same
+        // session. The page receives a plain object with copied ticket metadata.
+        expect(target.verdict).toBe('StaleGeneration');
+        expect(target.deliveries).toEqual([{ticket:copiedTicket,verdict:'StaleGeneration'}]);
+        target.verdict=target.deliveries[0].verdict='UnknownCapability';
+      }
       // The platform spells a neutral selection direction; preserve every offset
       // and explicit direction, and project only the engine's neutral value.
       if(saves&&target.input.selection[2]==='none')target.input.selection[2]=neutralDirection;
@@ -98,6 +105,7 @@ export function feedTests({test,expect,tab,site,connection}) {
       if(saves)Object.assign(actual,await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=title]');return {input:{value:n.value,selection:[n.selectionStart,n.selectionEnd,n.selectionDirection]},focus:document.activeElement?.dataset.testid??null}})()`));
       // work is a drain; keep an independent issued count in the test.
 
+      if(development)actual.released=actual.released.map(({headers,...request})=>request);
       for(const w of actual.released)w.url=w.url.replace(origin,'https://feed.example');
       if(saves)for(const key of Object.keys(actual.texts))if(key.endsWith('message'))actual.texts[key]=actual.texts[key].replaceAll(origin,'https://feed.example');
       // Compare records by value; map key order is immaterial.
@@ -116,7 +124,7 @@ export function feedTests({test,expect,tab,site,connection}) {
           const work=expected.slice(0,at).flatMap(f=>f.released).filter(w=>w.url.endsWith(suffix)).at(-1);
           step=work?{action:'reply',ticket:work.ticket-1,outcome:step.outcome}:{action:'drop'};
         }
-        let verdict='Accepted';
+        let verdict='Accepted',copiedTicket;
         if(saves&&step.action==='press'){
           verdict=await page.evaluate(`(()=>{document.querySelector('[data-testid=${step.id}]').click();return document.body.exact.verdict})()`);
         } else if(saves&&step.action==='unhandled'){
@@ -153,10 +161,17 @@ export function feedTests({test,expect,tab,site,connection}) {
           } else {
             verdict=await page.evaluate(`document.body.exact.deliver(document.body.exact.capabilities[${step.ticket}],${JSON.stringify(reply)})`);
           }
-        } else if(step.action==='foreign'||step.action==='unknown') {
-          verdict=await page.evaluate(`(()=>{const x=document.body.exact,c={...x.capabilities[0],ticket:x.capabilities.length+1};if(${JSON.stringify(step.action)}==='foreign')c.session='foreign';return x.deliver(c,${JSON.stringify(response(0,0))})})()`);
+        } else if(step.action==='foreign'||step.action==='otherconstruction') {
+          const foreign=step.action==='foreign';
+          const result=await page.evaluate(`(()=>{
+            const x=document.body.exact, metadata={...x.capabilities[0]};
+            if(${foreign})metadata.session='foreign';
+            return {ticket:metadata.ticket,verdict:x.deliver(metadata,${JSON.stringify(response(0,0))})};
+          })()`);
+          verdict=result.verdict;
+          if(!foreign)copiedTicket=result.ticket;
         } else verdict='Dropped';
-        await check(verdict);
+        await check(verdict,copiedTicket);
       }
       if(differences.length)throw new Error(differences.join('\n'));
     } finally {
@@ -224,8 +239,17 @@ export function feedTests({test,expect,tab,site,connection}) {
     console.info(`feed timing ms: ${JSON.stringify(phase(before))}`);
     expect(failures.length).toBe(0);
   },3600000);
-  test('feed foreign and unknown capabilities agree with the engine',async()=>{
-    await compare([{action:'foreign'},{action:'unknown'}]);
+  test('feed foreign sessions and copied ticket metadata leave the issued reply pending',async()=>{
+    const steps=[{action:'foreign'},{action:'otherconstruction'},{action:'reply',ticket:0,outcome:0}];
+    for(const development of [false,true]){
+      await compare(steps,undefined,development);
+      const seed=html=>{
+        const lookup='const entry=book.get(capability);';
+        expect(html.split(lookup)).toHaveLength(2);
+        return html.replace(lookup,"const entry=book.get(capabilities.find(c=>c.ticket===capability.ticket));");
+      };
+      await expect(compare(steps,seed,development)).rejects.toThrow(/frame 2:.*"verdict":"Accepted".*"verdict":"UnknownCapability"/s);
+    }
   });
   test('feed forced requests match the engine on first ask, waking and refresh',async()=>{
     await compare([{action:'toggle'},{action:'toggle'},{action:'toggle'},{action:'refresh'}]);
