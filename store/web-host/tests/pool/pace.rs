@@ -145,6 +145,13 @@ impl Session {
         self.names.1.get().1
     }
 
+    /// Each fixed name as the origin holds it: its length and its first 184 bytes, which
+    /// are a slot whole and the start of a pool file's unit.
+    pub(super) fn names(&self) -> Vec<(u64, Vec<u8>)> {
+        let head = |file: &Vec<u8>| (file.len() as u64, file[..file.len().min(184)].to_vec());
+        self.names.0.borrow().iter().map(head).collect()
+    }
+
     /// A close and an open of the same files, as a worker started again: a new debt.
     fn reopen(self) -> Self {
         let seed = self.debt.seed;

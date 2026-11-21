@@ -198,6 +198,65 @@ fn a_changed_byte_of_the_fourth_image_is_not_read_as_its_rows() {
     }
 }
 
+/// Every byte of an image is pinned, in a file a manifest names or not: a last byte
+/// changed, a file emptied or lengthened, removed, renumbered or added, and the loader
+/// refuses the image by name. The digest is the store's own checksum of the same bytes.
+#[test]
+fn a_changed_added_or_removed_file_of_any_image_is_refused_by_name() {
+    let stated = fixture::stated();
+    assert_eq!(stated.keys().collect::<Vec<_>>(), {
+        let mut names = IMAGES.to_vec();
+        names.sort();
+        names
+    });
+    let (mut refused, mut empty) = (0, 0);
+    for name in IMAGES {
+        let image = fixture::files(name);
+        let pinned = stated.get(name).copied();
+        assert_eq!(fixture::verify(name, &image, pinned), Ok(()));
+        let mut framed = Vec::new();
+        for (number, bytes) in &image {
+            framed.extend(number.to_le_bytes());
+            framed.extend((bytes.len() as u64).to_le_bytes());
+            framed.extend(bytes);
+        }
+        assert_eq!(fixture::digest(&image), format::checksum(&[&framed]));
+        let mut seeds = Vec::new();
+        for (number, bytes) in &image {
+            let mut changed = image.clone();
+            match changed.get_mut(number).unwrap().last_mut() {
+                Some(last) => *last ^= 1,
+                None => empty += 1,
+            }
+            changed
+                .get_mut(number)
+                .unwrap()
+                .extend(bytes.is_empty().then_some(0));
+            let mut removed = image.clone();
+            removed.remove(number);
+            let mut renumbered = removed.clone();
+            renumbered.insert(number + 100, bytes.clone());
+            let mut emptied = image.clone();
+            emptied.get_mut(number).unwrap().clear();
+            seeds.extend([changed, removed, renumbered]);
+            seeds.extend((!bytes.is_empty()).then_some(emptied));
+        }
+        let mut added = image.clone();
+        added.insert(99, Vec::new());
+        seeds.push(added);
+        for seed in seeds {
+            let refusal = fixture::verify(name, &seed, pinned).unwrap_err();
+            assert!(refusal.contains(&format!("image `{name}` is not the bytes")));
+            refused += 1;
+        }
+        let unstated = fixture::verify(name, &image, None).unwrap_err();
+        assert!(unstated.contains(&format!("image `{name}` has no digest")));
+    }
+    // The four images hold 33 files, 6 of them empty: the outputs no job has written to.
+    assert_eq!((refused, empty), (33 * 3 + 27 + 4, 6));
+    println!("format 1 fixture: {refused} changed, added or removed files refused by name");
+}
+
 #[test]
 fn seeded_builds_do_not_read_the_fixture() {
     let rows = fixture::rows();
@@ -354,8 +413,10 @@ fn written() -> ([Image; 4], Wanted) {
 
 /// Writes the images the fixture lacks where `EXACT_STORE_WRITE_FIXTURE` is set, and
 /// otherwise only says so. An image the tree holds is never written again: it is the
-/// bytes a build of format 1 wrote, and today's writer need not write them still. Write
-/// a new image with
+/// bytes a build of format 1 wrote, and today's writer need not write them still. An
+/// image `digests.txt` states is written only as the bytes stated, so a removed image
+/// comes back as it was or not at all; a new image's digest is printed for a person to
+/// state, and until it is stated every load of the fixture fails. Write a new image with
 /// `EXACT_STORE_WRITE_FIXTURE=1 cargo test -p exact-store-web --lib write_the_format_1_fixture -- --ignored`.
 #[test]
 #[ignore = "writes the format 1 fixture when EXACT_STORE_WRITE_FIXTURE is set"]
@@ -367,18 +428,27 @@ fn write_the_format_1_fixture() {
     }
     let directory = fixture::directory();
     assert_eq!(rows, fixture::rows(), "every image reads as the same rows");
+    let text = std::fs::read_to_string(directory.join("digests.txt")).unwrap();
     for (name, image) in IMAGES.iter().zip(images) {
         if directory.join(name).exists() {
             println!("{name}: kept as it was written");
             continue;
         }
+        let line = format!("{name} {:08x}", fixture::digest(&image));
+        let stated = text
+            .lines()
+            .find(|line| line.split(' ').next() == Some(*name));
+        assert!(
+            stated.is_none_or(|stated| stated == line),
+            "{name} is pinned as `{stated:?}` and today's writer writes `{line}`"
+        );
         std::fs::create_dir_all(directory.join(name)).unwrap();
         for (number, bytes) in image {
             assert_eq!(fixture::decode(&fixture::encode(&bytes)), bytes);
             let text = fixture::encode(&bytes);
             std::fs::write(directory.join(name).join(number.to_string()), text).unwrap();
         }
-        println!("{name}: written");
+        println!("{name}: written; digests.txt must state `{line}`");
     }
 }
 

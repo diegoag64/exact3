@@ -19,6 +19,7 @@ mod lengths;
 mod pace;
 mod read_only;
 mod rig;
+mod space;
 
 const ALL: Range<'static> = Range {
     lo: Bound::Unbounded,
