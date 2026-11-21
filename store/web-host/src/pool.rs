@@ -7,8 +7,8 @@ use exact_store_web::{Host, OpenFailure, Requests, WebDirectory, WebStore};
 use std::{cell::RefCell, path::Path, rc::Rc, vec::Vec};
 
 pub(crate) const UNIT: usize = 4096;
-/// Two logs, four runs, the outputs of a flush and of a merge, and two files asked for
-/// ahead are held at once. Two more are the margin.
+/// Two logs, the six listed runs, the outputs of a flush and of a merge, and the two
+/// files asked for ahead are held at once. That is the whole pool, with no margin.
 pub(crate) const FILES: usize = 12;
 /// A write above this is issued as pieces that meet on unit boundaries.
 pub(crate) const PIECE: usize = 1 << 20;

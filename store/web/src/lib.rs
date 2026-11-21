@@ -57,12 +57,16 @@ pub struct Pace {
     pub owes: bool,
     /// The most bytes the flush in flight has still to write: the bound on a run of the
     /// frozen log's records and its input runs' entries, less what its output holds,
-    /// and a slice at least until it is published. With a freeze owed and no flush in
-    /// flight, the same bound of the live log's records and the runs that flush would
-    /// take. Zero otherwise. Never less than the flush goes on to write.
+    /// and a slice at least until it is published. With no flush in flight and a freeze
+    /// owed, by a bound of the live log or by a commit refused for room, the same bound
+    /// of the live log's records and the runs the flush the next call begins takes, and
+    /// of those records alone where the freeze waits for a place. Zero otherwise. Never
+    /// less than the flush goes on to write.
     pub flush_left: u64,
-    /// The same of the merge in flight, by its input runs' entries, or of the merge
-    /// that is due and not begun. Zero where none is.
+    /// The same of the merge in flight, by its input runs' entries, or of the merge the
+    /// next call begins: the one that is due, or the merge of every run behind a commit
+    /// refused for room. Zero where none is. Where `owes` is true one of the two is
+    /// above zero, unless all that is owed is to hand back a publication's files.
     pub merge_left: u64,
     /// The bytes of runs the list can still take before a freeze has no place: the
     /// newest level's target for each free place of the list and for each leading run
@@ -103,8 +107,9 @@ pub struct Options {
     /// The most bytes of index pages the listed runs keep beside their roots.
     pub index_cache_bytes: usize,
     /// The most runs the policy lists: six, the most this build reads. The checks seed
-    /// five, where a freeze can find the list with no place, and seven, which the pool
-    /// of twelve files does not hold and whose manifest this build refuses to open.
+    /// five, where a freeze can find the list with no place. A list above six is
+    /// refused: the pool of twelve files does not hold seven, and this build refuses
+    /// to open or destroy a store whose manifest lists them.
     pub list_runs: usize,
 }
 
@@ -148,14 +153,29 @@ impl<H> WebDirectory<H> {
     }
 
     pub fn with_options(host: H, options: Options) -> Result<Self, Refusal> {
+        Self::admit(
+            &options,
+            #[cfg(test)]
+            checks::Defect::None,
+        )?;
+        Ok(Self {
+            options,
+            ..Self::new(host)
+        })
+    }
+
+    fn admit(options: &Options, #[cfg(test)] defect: checks::Defect) -> Result<(), Refusal> {
         if options.slice_bytes < manifest::MAX_BYTES {
             return Err(Refusal::HostFailure(
                 "maintenance slice must be at least 184 bytes".into(),
             ));
         }
-        if !(4..=FORMAT_RUNS).contains(&options.list_runs) {
+        let most = MAX_RUNS;
+        #[cfg(test)]
+        let most = [most, FORMAT_RUNS][usize::from(defect == checks::Defect::ListOfSeven)];
+        if !(4..=most).contains(&options.list_runs) {
             return Err(Refusal::HostFailure(
-                "the list must be four to seven runs".into(),
+                "the list must be four to six runs: format 1 reserves a count of seven".into(),
             ));
         }
         if options.backpressure_bytes <= exact_store_api::MAX_BATCH_BYTES as u64 {
@@ -163,10 +183,7 @@ impl<H> WebDirectory<H> {
                 "backpressure must exceed the 4 MiB batch limit".into(),
             ));
         }
-        Ok(Self {
-            options,
-            ..Self::new(host)
-        })
+        Ok(())
     }
     /// Limits the maintenance slices one pressured commit may run. The default
     /// is one. Zero leaves all maintenance to the caller.

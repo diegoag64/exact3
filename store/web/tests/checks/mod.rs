@@ -133,6 +133,10 @@ pub(super) enum Defect {
     PaceKeepsWhole,
     /// The pace's room counts the list's free places and no leading run.
     PaceRoomOfFreePlaces,
+    /// The pace's figure of a freeze that waits for a place is its log's bytes of records.
+    PaceWaitsByRecords,
+    /// The pace's figures leave out a commit refused for room.
+    PaceForgetsPressed,
     /// No merge is ever due and every flush takes the newest run with it: one run of
     /// the newest level at any length, which each flush writes again.
     NeverMergesDown,
@@ -204,6 +208,14 @@ pub(super) enum Defect {
     /// A run of the newest level that owes for its deletes is merged down with a newer
     /// run above it left where it is.
     OwingMergesDownFirst,
+    /// A publication moves the other job's place one run down the list, whatever
+    /// runs it took: right for a flush with a place, wrong for one that takes runs.
+    ShiftsByOne,
+    /// The options accept a list of seven runs, which this build refuses to open.
+    ListOfSeven,
+    /// The newest run of the newest level that owes for its deletes is merged with the
+    /// run under it alone, whatever runs of that level lie below.
+    NewestOwingPairs,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;

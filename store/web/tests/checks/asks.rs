@@ -211,3 +211,103 @@ fn a_delete_whose_block_is_full_is_asked_once() {
         assert_eq!(seeded[2], asked + 11 * u64::from(behind));
     }
 }
+
+const FIRST: &str = "a job's first slice made more file calls than its law and its descents";
+
+/// What the calls of a job over `inputs` runs cost at the least budget, each listed run
+/// two levels deep and no page kept: the most file calls in one call, the reads of the
+/// inputs' first descents (a page for each level below the root and the first block),
+/// the pages one delete's asks may read, and the index pages of the runs behind the
+/// output that were read. The job is the join of the runs, or with `flush` a flush that
+/// takes them from a full list, and with `asks` the flush is of one delete of a key
+/// past every run's last, so each run behind is asked and reads its last leaf page.
+fn first_slice(inputs: u32, (flush, asks): (bool, bool), defect: Defect) -> [u64; 4] {
+    let volume = Volume::new();
+    let directory = WebDirectory::with_options(volume.clone(), never_frozen()).unwrap();
+    let mut store = directory.open(Path::new(DIR), 1).unwrap();
+    let put = |row: u32| Operation::Put(long(row), vec![]);
+    let runs = [inputs, manifest::MAX_RUNS as u32][usize::from(flush)];
+    for run in (0..runs).rev() {
+        let rows = (100 * run..100 * run + 16).map(put);
+        let batch = Batch::new(rows).unwrap();
+        store.commit(&batch, Durability::Relaxed).unwrap();
+        assert!(store.choose_job(Chosen::Flush(0)));
+        settle(&volume, &mut store);
+    }
+    drop(store);
+    let options = Options {
+        index_cache_bytes: 0,
+        slice_bytes: manifest::MAX_BYTES,
+        ..never_frozen()
+    };
+    let directory = WebDirectory::with_options(volume.clone(), options).unwrap();
+    let mut store = directory.open(Path::new(DIR), 1).unwrap();
+    assert!(store.runs.iter().all(|run| run.depth() == 2));
+    let (taken, behind) = store.runs.split_at(inputs as usize);
+    let descents = taken.iter().map(|run| run.depth() as u64).sum();
+    let term = behind.iter().map(|run| run.depth() as u64 - 1).sum::<u64>();
+    let term = [0, term][usize::from(asks)];
+    let index = |run: &crate::run::Run| (run.file.number, 16 + run.data_bytes());
+    let behind: Vec<_> = behind.iter().map(index).collect();
+    store.defect = defect;
+    let chosen = if flush {
+        let edit = [put(9_999), Operation::Delete(short(9_999))];
+        let batch = Batch::new([edit[usize::from(asks)].clone()]).unwrap();
+        store.commit(&batch, Durability::Relaxed).unwrap();
+        Chosen::Flush(inputs as usize)
+    } else {
+        Chosen::Join(inputs as usize)
+    };
+    assert!(store.choose_job(chosen));
+    let mut slices = Slices::default();
+    slices.asks = u64::MAX;
+    volume.read_trace.replace(Some(Vec::new()));
+    slices.drain(&volume, &mut store).unwrap();
+    let reads = volume.read_trace.take().unwrap();
+    let paged = |read: &&(FileNumber, u64, usize)| {
+        let page = |(file, index): &(FileNumber, u64)| read.0 == *file && read.1 >= *index;
+        behind.iter().any(page)
+    };
+    let pages = reads.iter().filter(paged).count() as u64;
+    [slices.peak_calls, descents, term, pages]
+}
+
+fn first_law(inputs: u32, kind: (bool, bool), defect: Defect) -> Result<[u64; 4], &'static str> {
+    let law = 4 * (manifest::MAX_BYTES as u64 / (format::UNIT - 4)) + 11;
+    let found = first_slice(inputs, kind, defect);
+    let [calls, descents, term, pages] = found;
+    println!(
+        "{inputs} inputs, a flush and its asks {kind:?}: at most {calls} file calls in one \
+         call, against {law}, {descents} for the inputs' first descents and {term} for one \
+         delete's asks, which read {pages} pages"
+    );
+    if calls > law + descents + term || pages > term {
+        return Err(FIRST);
+    }
+    Ok(found)
+}
+
+/// A job's first slice descends into each of its inputs (W10): the join of two, three
+/// and six runs and a flush that takes two and five runs from a full list make, at the
+/// least budget, no more file calls in one call than the slice's law and a page for
+/// each level below each input's root and its first block. A flush from a full list
+/// whose one delete is asked of the five runs behind its output reads a page of each,
+/// which is the term for one delete's asks.
+#[test]
+fn a_first_slice_descends_into_its_inputs_inside_its_file_calls() {
+    for (inputs, flush) in [(2, false), (3, false), (6, false), (2, true), (5, true)] {
+        let [calls, descents, ..] = first_law(inputs, (flush, false), Defect::None).unwrap();
+        // The descents are counted: the calls are the six of a first slice and theirs.
+        assert_eq!(calls, 6 + descents, "{inputs} inputs");
+    }
+    let [calls, _, term, pages] = first_law(1, (true, true), Defect::None).unwrap();
+    assert_eq!((term, pages), (5, 5), "{calls} calls");
+}
+
+/// A reader that takes each index page from its file twice is over the law in the
+/// first slice of a join of six, and where a delete is asked of five runs.
+#[test]
+fn seeded_first_slice_that_reads_each_page_twice_is_refused() {
+    assert_eq!(first_law(6, (false, false), Defect::PageTwice), Err(FIRST));
+    assert_eq!(first_law(1, (true, true), Defect::PageTwice), Err(FIRST));
+}

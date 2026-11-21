@@ -438,52 +438,35 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if written {
             return self.job_step(false);
         }
-        let owed = force || self.freeze_due() || self.pressed;
+        let owed = force || self.owed();
         #[cfg(test)]
-        let owed = (owed || self.plan.is_some_and(|job| job.frozen))
+        let owed = owed
             && !(self.defect == super::checks::Defect::MergeBlocksFlush && self.merge.is_some());
         if self.rewrite.is_some() {
             return self.job_step(true);
         }
-        let all = Job {
-            frozen: false,
-            from: 0,
-            to: self.runs.len(),
-        };
-        let pressed = self.pressed && all.to > 1;
         // The host is asked once, before the call is routed, where a freeze or a merge
-        // may begin in it, and both are chosen and admitted on the figure it states now.
-        // A freeze with no place in the list waits for the merge in flight, unasked, or
-        // for the merge that figure holds: one it no longer holds is not begun, so it
-        // does not stand ahead of the freeze that is owed.
-        let waits = self.place().is_none() && self.merge.is_some();
-        let freeze = owed && !waits && self.log.end > UNIT;
-        let merges = match &self.merge {
-            Some(merge) => pressed && merge.reserve != 0,
-            None => pressed || self.merge_job().is_some(),
-        };
-        #[cfg(test)]
-        let stale = self.flush_job();
-        if freeze || merges {
+        // may begin in it, and both are chosen and admitted on the figure it states now:
+        // a merge it no longer holds is not begun, so it does not stand ahead of the
+        // freeze that is owed.
+        let stale = self.routed(owed);
+        if stale.0.is_some() || stale.1.is_some() {
             self.begins()?;
         }
-        if freeze {
-            let job = self.flush_job();
-            #[cfg(test)]
-            let job = [job, stale]
-                [usize::from(self.defect == super::checks::Defect::RoutesOnStaleFigure)];
-            if let Some(job) = job {
-                return self.freeze_step(job);
-            }
+        let (flush, merge) = self.routed(owed);
+        #[cfg(test)]
+        let flush = [flush, stale.0]
+            [usize::from(self.defect == super::checks::Defect::RoutesOnStaleFigure)];
+        if let Some(job) = flush {
+            return self.freeze_step(job);
         }
-        if pressed && self.merge.as_ref().is_some_and(|merge| merge.reserve != 0) {
+        if merge.is_some() {
             self.abandon();
         }
         if self.merge.is_none() {
             // A merge between levels that the figure does not hold is not begun, and one
             // of every run waits as a freeze.
-            let job = if pressed { Some(all) } else { self.merge_job() };
-            let Some(job) = job else {
+            let Some(job) = merge else {
                 return Ok(Slice::Idle);
             };
             if let Some(short) = self.short()? {
@@ -497,6 +480,40 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             return Ok(Slice::More);
         }
         self.job_step(false)
+    }
+
+    /// Whether a freeze is owed: the live log is past a bound, or a commit was refused
+    /// for room.
+    fn owed(&self) -> bool {
+        #[cfg(test)]
+        if self.plan.is_some_and(|job| job.frozen) {
+            return true;
+        }
+        self.freeze_due() || self.pressed
+    }
+
+    /// The jobs a call begins where no flush is in flight, by the list, the logs and the
+    /// allowance as last read: the flush, where a freeze is owed and has a place, and
+    /// the merge it begins where there is no such flush. A freeze with no place in the
+    /// list waits for the merge in flight or for the merge that is due. A commit
+    /// refused for room owes a merge of every run, which gives up a merge of fewer.
+    /// `step` begins what this states and `left` states its bound, so the pace's
+    /// figures are of the jobs that run.
+    fn routed(&self, owed: bool) -> (Option<Job>, Option<Job>) {
+        let all = Job {
+            frozen: false,
+            from: 0,
+            to: self.runs.len(),
+        };
+        let pressed = self.pressed && all.to > 1;
+        let waits = self.place().is_none() && self.merge.is_some();
+        let flush = (owed && !waits && self.log.end > UNIT).then(|| self.flush_job());
+        let merge = match &self.merge {
+            Some(merge) if !pressed || merge.reserve == 0 => None,
+            _ if pressed => Some(all),
+            _ => self.merge_job(),
+        };
+        (flush.flatten(), merge)
     }
 
     /// One slice of the flush or of the merge, or its publication once it is written.
@@ -663,8 +680,9 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     /// oldest run keeps under deletes that lie apart. A run the flush holds is left. Two
     /// runs of the newest level are not such a pair: the leading runs of that level are
     /// joined in one merge once they are `JOIN`, or two where one of them owes for its
-    /// deletes and a newer run lies above it, since the newer run may undo them and the
-    /// join writes less than the merge down. An older pair that is due goes first.
+    /// deletes, whichever it is: the join writes less than the merge down, a newer run
+    /// may undo the deletes of one under it, and the newest run's deletes go down only
+    /// through the runs under it. An older pair that is due goes first.
     pub(crate) fn merge_job(&self) -> Option<Job> {
         #[cfg(test)]
         if let Some(job) = self.plan.filter(|job| !job.frozen) {
@@ -704,13 +722,17 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             super::checks::Defect::FlushIntoNewest => 0,
             _ => small,
         };
-        // A newer run of the newest level lies above the run at `at`.
-        let under = |at: usize| (1..small).contains(&at);
+        // The run at `at` is one of two or more leading runs of the newest level.
+        let leads = |at: usize| at < small && small > 1;
         #[cfg(test)]
-        let under = |at| under(at) && self.defect != super::checks::Defect::OwingMergesDownFirst;
+        let leads = |at| match self.defect {
+            Defect::OwingMergesDownFirst => false,
+            Defect::NewestOwingPairs => leads(at) && at != 0,
+            _ => leads(at),
+        };
         let due = |&at: &usize| {
             let level = self.level(&self.runs[at]) >= self.level(&self.runs[at + 1]);
-            (level && at + 1 >= small) || (owes(&at) && !under(at))
+            (level && at + 1 >= small) || (owes(&at) && !leads(at))
         };
         let pair = (held..last).rev().find(due).map(|from| Job {
             frozen: false,
@@ -720,7 +742,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         let join = JOIN;
         #[cfg(test)]
         let join = join + usize::from(self.defect == super::checks::Defect::JoinsAtFour);
-        let joins = small >= join || (1..small.min(last)).any(|at| owes(&at) && under(at));
+        let joins = small >= join || (0..small.min(last)).any(|at| owes(&at) && leads(at));
         let job = pair.or(joins.then_some(Job {
             frozen: false,
             from: 0,
@@ -729,9 +751,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         self.holds(self.job_bound(job, 0)).then_some(job)
     }
 
-    /// The most bytes a job in flight has still to write, by the bound on its output's
-    /// length less what the output holds, and a slice at least, or the bound of the job
-    /// that is owed and not begun (`Pace`).
+    /// The most bytes a job has still to write (`Pace`): the bound of the job the next
+    /// call begins, by the routing that begins it; else, of a job in flight, the bound
+    /// on its output's length less what the output holds, and a slice at least; else
+    /// the bound of a run of the live log's records where a freeze is owed and waits
+    /// for a place, or of the merge that is due behind a flush.
     pub(crate) fn left(&self, flush: bool) -> u64 {
         let slice = self.options.slice_bytes as u64;
         let (job, log) = if flush {
@@ -739,23 +763,39 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         } else {
             (&self.merge, 0)
         };
+        let (owed, live) = (self.owed(), self.log.record_bytes * u64::from(flush));
         #[cfg(test)]
-        let (log, whole) = match self.defect {
-            super::checks::Defect::PaceForgetsLog => (0, false),
-            defect => (log, defect == super::checks::Defect::PaceKeepsWhole),
+        let (log, whole, owed) = match self.defect {
+            super::checks::Defect::PaceForgetsLog => (0, false, owed),
+            super::checks::Defect::PaceForgetsPressed => (log, false, self.freeze_due()),
+            defect => (log, defect == super::checks::Defect::PaceKeepsWhole, owed),
         };
-        match job {
+        let (flushes, merges) = match self.rewrite {
+            Some(_) => (None, None),
+            None => self.routed(owed),
+        };
+        let begins = if flush {
+            flushes
+        } else {
+            merges.filter(|_| flushes.is_none())
+        };
+        let alone = Job {
+            frozen: true,
+            from: 0,
+            to: 0,
+        };
+        match (begins, job) {
+            (Some(job), _) => self.job_bound(job, live),
             #[cfg(test)]
-            Some(job) if whole => self.job_bound(job.job, log),
-            Some(job) => (self.job_bound(job.job, log))
+            (None, Some(job)) if whole => self.job_bound(job.job, log),
+            (None, Some(job)) => (self.job_bound(job.job, log))
                 .saturating_sub(job.offset)
                 .max(slice),
-            None if !flush => self.merge_job().map_or(0, |job| self.job_bound(job, 0)),
-            None if self.freeze_due() => {
-                let log = self.log.record_bytes;
-                self.flush_job().map_or(log, |job| self.job_bound(job, log))
-            }
-            None => 0,
+            (None, None) if !flush => self.merge_job().map_or(0, |job| self.job_bound(job, 0)),
+            #[cfg(test)]
+            (None, None) if self.defect == Defect::PaceWaitsByRecords && owed => live,
+            (None, None) if owed && self.log.end > UNIT => self.job_bound(alone, live),
+            (None, None) => 0,
         }
     }
 
@@ -1029,8 +1069,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         };
         // The other job's runs keep their place under a list this one made shorter or longer.
         if let Some(other) = other.as_mut().filter(|other| other.job.from >= job.to) {
-            other.job.from = other.job.from + 1 - (job.to - job.from);
-            other.job.to = other.job.to + 1 - (job.to - job.from);
+            let taken = job.to - job.from;
+            #[cfg(test)]
+            let taken = [taken, 0][usize::from(self.defect == Defect::ShiftsByOne)];
+            other.job.from = other.job.from + 1 - taken;
+            other.job.to = other.job.to + 1 - taken;
         }
         #[cfg(test)]
         (0..3).for_each(|at| self.spared[at] += rewrite.spared[at]);

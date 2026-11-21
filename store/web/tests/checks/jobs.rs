@@ -8,6 +8,7 @@ use exact_store_api::{Bound, Operation};
 use exact_store_faults::Image;
 use exact_store_reader::{read, Outcome};
 
+mod cuts;
 mod spared;
 
 const DIR: &str = "";

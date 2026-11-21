@@ -1,7 +1,7 @@
 check = "cargo test -p exact-store-web --config profile.dev.package.exact-store-web.opt-level=2 --config profile.dev.package.exact-store-files.opt-level=2 --config profile.dev.package.exact-store-faults.opt-level=2 -- --nocapture"
-measured_ms = 6702
-budget_ms = 13500
-readings_ms = [6676, 6661, 6702, 6695, 6691]
+measured_ms = 7355
+budget_ms = 14800
+readings_ms = [7355, 7305, 7301, 7195, 7146]
 
 gate = true
 
