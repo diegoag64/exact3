@@ -18,6 +18,8 @@ pub(super) struct Names(
     Rc<Cell<(bool, u64)>>,
     /// The count of file calls past which a read is refused, where it is not zero.
     Rc<Cell<u64>>,
+    /// The flushes so far: of the manifest's slots, and of the pool's files.
+    Rc<Cell<[u64; 2]>>,
 );
 
 impl Names {
@@ -63,8 +65,11 @@ impl FileLayer for Names {
         Ok(())
     }
 
-    fn flush(&mut self, _: FileNumber) -> Result<(), FileRefusal> {
+    fn flush(&mut self, file: FileNumber) -> Result<(), FileRefusal> {
         self.call();
+        let mut flushed = self.3.get();
+        flushed[usize::from(file > 1)] += 1;
+        self.3.set(flushed);
         Ok(())
     }
 }
@@ -111,6 +116,24 @@ pub(super) struct Session {
     /// The flushes published, one for each freeze: the calls that left the logs holding
     /// less.
     pub(super) flushes: u64,
+    /// Each call of the worker's own since the trace was last taken, where one is kept.
+    pub(super) trace: Option<Vec<Call>>,
+}
+
+/// One maintenance call, for the trace of a wait: what its manifest write published (a
+/// freeze `F`, a flush's run `P`, a join of the newest level `J`, a merge between levels
+/// `M`, or nothing `-`), and the file flushes it made: the store's of a manifest slot,
+/// the store's of a log or a run, and its pool step's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Call {
+    pub(super) what: char,
+    pub(super) flushes: [u64; 3],
+}
+
+impl Call {
+    pub(super) fn flushed(&self) -> u64 {
+        self.flushes.iter().sum()
+    }
 }
 
 impl Session {
@@ -157,7 +180,32 @@ impl Session {
             paid: 0,
             sized: 0,
             flushes: 0,
+            trace: None,
         }
+    }
+
+    /// The file flushes so far: of the manifest's slots, and of the pool's files.
+    pub(super) fn flushed(&self) -> [u64; 2] {
+        self.names.3.get()
+    }
+
+    /// The list the newer slot states: each run's length, newest first, and its logs.
+    fn listed(&self) -> (Vec<u64>, u32) {
+        let names = self.names.0.borrow();
+        let word =
+            |slot: &[u8], at: usize| u32::from_le_bytes(slot[at..at + 4].try_into().unwrap());
+        let long =
+            |slot: &[u8], at: usize| u64::from_le_bytes(slot[at..at + 8].try_into().unwrap());
+        let slot = names[..2]
+            .iter()
+            .filter(|slot| slot.len() >= 44)
+            .max_by_key(|slot| long(slot, 16));
+        let Some(slot) = slot else {
+            return (Vec::new(), 0);
+        };
+        let runs = word(slot, 36) as usize;
+        let lengths = (0..runs).map(|run| long(slot, 44 + 16 * run)).collect();
+        (lengths, word(slot, 40 + 16 * runs))
     }
 
     /// The origin has room for a pool file's unit, or none.
@@ -245,11 +293,35 @@ impl Session {
             held,
             ..
         } = self.store.written();
+        let traced = self.trace.as_ref().map(|_| (self.listed(), self.flushed()));
         let result = self.store.maintain();
+        let stored = self.flushed();
         self.flushes += u64::from(self.store.written().held < held);
         self.served = self
             .pool
             .serve(result.is_ok(), &mut self.store, 1, WebStore::claim);
+        if let Some(((runs, logs), before)) = traced {
+            let (after, step) = (self.listed(), self.flushed());
+            let level = self.options.level_bytes;
+            let what = match (after.1.cmp(&logs), after.0.len() < runs.len()) {
+                _ if stored[0] == before[0] => '-',
+                (std::cmp::Ordering::Greater, _) => 'F',
+                (std::cmp::Ordering::Less, _) => 'P',
+                (_, true) => {
+                    let taken = runs.len() - after.0.len() + 1;
+                    let from = runs.iter().zip(&after.0).position(|(a, b)| a != b);
+                    let inputs = &runs[from.unwrap_or(0)..][..taken];
+                    [b'M', b'J'][usize::from(inputs.iter().all(|run| *run < level))] as char
+                }
+                _ => '?',
+            };
+            let flushes = [
+                stored[0] - before[0],
+                stored[1] - before[1],
+                step[0] + step[1] - stored[0] - stored[1],
+            ];
+            self.trace.as_mut().unwrap().push(Call { what, flushes });
+        }
         let more = result.map(|more| more || self.served == Ok(true));
         let pace = self.store.written();
         self.paid += (pace.maintained - before).max(UNIT as u64);

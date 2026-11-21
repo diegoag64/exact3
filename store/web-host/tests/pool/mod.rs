@@ -11,6 +11,7 @@ use pool::{Asked, Seed, FILES, PIECE, UNIT};
 use rig::{Rig, Served};
 use std::collections::BTreeSet;
 
+mod burst;
 #[allow(dead_code)]
 #[path = "../../../web/tests/checks/crash_schedules.rs"]
 mod crash_schedules;

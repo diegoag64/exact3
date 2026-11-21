@@ -3,7 +3,7 @@
 //! worker's loop modelled as in `pace.rs`: after a reply, calls while the debt says a
 //! commit waits for one, then one call at a time while it says work is in flight and
 //! no commit is due, then the next commit.
-use super::pace::{batch, Session, Shape, ROW};
+use super::pace::{batch, Call, Session, Shape, ROW};
 use crate::debt::Seed;
 use exact_store_api::{Durability, Refusal, Store};
 use exact_store_web::{Options, Pace};
@@ -11,38 +11,44 @@ use exact_store_web::{Options, Pace};
 /// What one burst counted, through a mark.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Reading {
-    rows: u64,
-    commits: u64,
+    pub(super) rows: u64,
+    pub(super) commits: u64,
     /// Commits answered busy, each sent again behind the worker's calls.
-    refused: u64,
+    pub(super) refused: u64,
     /// The worker's calls between one reply and the next, in rising order.
-    waits: Vec<u64>,
+    pub(super) waits: Vec<u64>,
     /// Under arrivals on a schedule: the calls that ended after a commit was due and
     /// before its reply, in rising order, and the model's time from due to reply in µs.
-    behind: Vec<u64>,
-    late: Vec<u64>,
-    sum: u64,
+    pub(super) behind: Vec<u64>,
+    pub(super) late: Vec<u64>,
+    pub(super) sum: u64,
     /// Log and maintenance bytes written for a logical byte, in hundredths.
-    written: u64,
+    pub(super) written: u64,
     /// The most the logs held of the bound nearest, in parts of `Pace::FULL`.
-    peak: u64,
+    pub(super) peak: u64,
     /// The calls of the store left alone after the last reply, until one owes nothing.
-    settle: u64,
+    pub(super) settle: u64,
     /// The flushes published, one for each freeze: before the store was left alone, and
     /// with those of its rest.
-    flushes: (u64, u64),
+    pub(super) flushes: (u64, u64),
     /// Under arrivals: the model's time the worker spent in commits and calls, in µs.
-    busy: u64,
+    pub(super) busy: u64,
     /// Under arrivals: the replies behind which the next commit waits for more than one
     /// call, since the debt says so.
-    lumps: u64,
+    pub(super) lumps: u64,
     /// The second each of those commits was due in, and the calls behind its reply.
-    lumped: Vec<(u64, u64)>,
+    pub(super) lumped: Vec<(u64, u64)>,
     /// The calls between one reply and the next, in the order of the commits.
-    order: Vec<u64>,
+    pub(super) order: Vec<u64>,
+    /// Where a trace is kept: each call of the worker's own, the count of them before
+    /// each commit and before the rest, and the file flushes inside each commit, its
+    /// log's and its pool step's.
+    pub(super) trace: Vec<Call>,
+    pub(super) cuts: Vec<usize>,
+    pub(super) inside: Vec<u64>,
 }
 
-fn at(sorted: &[u64], part: usize) -> u64 {
+pub(super) fn at(sorted: &[u64], part: usize) -> u64 {
     match sorted.len() {
         0 => 0,
         len => sorted[(len * part).div_ceil(100) - 1],
@@ -99,14 +105,14 @@ impl Reading {
 
 const HEAD: &str = "| debt | rows | commits | calls between two replies, median / 95th / 99th / most | mean | sum | written for a byte | refused | logs at most | calls at the rest |";
 
-struct Burst {
-    store: Session,
-    reading: Reading,
-    logical: u64,
+pub(super) struct Burst {
+    pub(super) store: Session,
+    pub(super) reading: Reading,
+    pub(super) logical: u64,
 }
 
 impl Burst {
-    fn new(seed: Seed) -> Self {
+    pub(super) fn new(seed: Seed) -> Self {
         Self {
             store: Session::open(seed, Options::default()),
             reading: Reading::default(),
@@ -116,11 +122,23 @@ impl Burst {
 
     /// One commit and the worker's calls behind its reply. A commit answered busy is
     /// counted and sent again behind those calls, as its caller sends it.
-    fn commit(&mut self, shape: Shape, from: u64, rows: u64, durability: Durability) -> u64 {
+    pub(super) fn commit(
+        &mut self,
+        shape: Shape,
+        from: u64,
+        rows: u64,
+        durability: Durability,
+    ) -> u64 {
         let batch = batch(shape, from, rows);
         let mut calls = 0;
+        if let Some(trace) = &self.store.trace {
+            self.reading.cuts.push(trace.len());
+        }
         for _ in 0..64 {
+            let flushed = self.store.flushed();
             let result = self.store.commit(&batch, durability);
+            let inside = self.store.flushed();
+            let inside = inside[0] + inside[1] - flushed[0] - flushed[1];
             self.reading.peak = self.reading.peak.max(self.store.store.written().held);
             calls += self.store.own();
             match result {
@@ -129,6 +147,7 @@ impl Burst {
                     self.reading.commits += 1;
                     self.reading.sum += calls;
                     self.reading.waits.push(calls);
+                    self.reading.inside.push(inside);
                     return calls;
                 }
                 Err(Refusal::Busy) => self.reading.refused += 1,
@@ -138,11 +157,12 @@ impl Burst {
         panic!("a commit at {from} rows was sent 64 times and not accepted");
     }
 
-    fn mark(&self, rows: u64) -> Reading {
+    pub(super) fn mark(&self, rows: u64) -> Reading {
         let pace = self.store.store.written();
         let mut reading = self.reading.clone();
         reading.rows = rows;
         reading.order = reading.waits.clone();
+        reading.trace = self.store.trace.clone().unwrap_or_default();
         reading.written = (pace.added + pace.maintained) * 100 / self.logical.max(1);
         for list in [&mut reading.waits, &mut reading.behind, &mut reading.late] {
             list.sort_unstable();
@@ -152,8 +172,11 @@ impl Burst {
 
     /// The store left alone after the last reply: the worker's calls until one owes
     /// nothing more, after which a caller's maintenance request finds nothing owed.
-    fn rest(&mut self, rows: u64) -> Reading {
+    pub(super) fn rest(&mut self, rows: u64) -> Reading {
         let flushes = self.store.flushes;
+        if let Some(trace) = &self.store.trace {
+            self.reading.cuts.push(trace.len());
+        }
         let settle = self.store.rested();
         assert_eq!(
             self.store.maintain(),
@@ -196,13 +219,14 @@ fn burst(seed: Seed, marks: &[u64]) -> Vec<Reading> {
 
 /// A store of `rows` rows of the marks, filled by strict batches of 100 under the sound
 /// debt and left at rest, with `seed` for what follows.
-fn filled(seed: Seed, rows: u64) -> Burst {
+pub(super) fn filled(seed: Seed, rows: u64) -> Burst {
     let mut burst = Burst::new(Seed::Sound);
     for from in (0..rows).step_by(100) {
         burst.commit(Shape::Marks, from, 100, Durability::Strict);
     }
     burst.rest(rows);
     burst.store.debt.seed = seed;
+    burst.store.trace = Some(Vec::new());
     (burst.reading, burst.logical) = (Reading::default(), 0);
     burst
 }
@@ -237,13 +261,13 @@ fn after(seed: Seed, rows: u64, batches: u64, times: u64) -> Vec<Reading> {
 /// of the supported Android phones; the counts are the law and do not move with it,
 /// except the calls a commit finds still to be made when it is due.
 #[derive(Clone, Copy, Debug)]
-struct Clock {
-    call: u64,
+pub(super) struct Clock {
+    pub(super) call: u64,
     batch: u64,
     row: u64,
 }
 
-const CLOCK: Clock = Clock {
+pub(super) const CLOCK: Clock = Clock {
     call: 2_150,
     batch: 14_000,
     row: 1_000,
@@ -251,7 +275,7 @@ const CLOCK: Clock = Clock {
 
 /// A clock twice as slow, so that the law is not one clock's accident: a commit's
 /// charge no longer fits in the gap behind it.
-const SLOW: Clock = Clock {
+pub(super) const SLOW: Clock = Clock {
     call: 4_300,
     batch: 28_000,
     row: 2_000,
@@ -259,7 +283,7 @@ const SLOW: Clock = Clock {
 
 /// What arrives each second, evenly spaced.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Mix {
+pub(super) enum Mix {
     /// The sustained arrival of the marks: 20 relaxed one-row commits and 2 strict
     /// batches of 100 rows.
     Marks,
@@ -274,7 +298,7 @@ enum Mix {
 
 /// When the worker makes a call with no request waiting.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Worker {
+pub(super) enum Worker {
     /// One call at a time while the module says work is in flight.
     Sound,
     /// Never before its rest, which no gap of the arrival reaches: the worker before
@@ -291,7 +315,7 @@ enum Worker {
 /// commit that falls due meanwhile waits for them. Then, until the next commit is due,
 /// it makes one call at a time as `worker` says: a commit that falls due inside one
 /// waits for that one.
-fn arrivals(
+pub(super) fn arrivals(
     seed: Seed,
     worker: Worker,
     rows: u64,
