@@ -17,6 +17,22 @@ pub(crate) const PER: u64 = 11 << 20;
 /// bound on records, the log a flush is given, so its charge is the flush.
 pub(crate) const THIRD: u64 = 1 << 20;
 
+/// The float: the charge of this share of the room the logs have left may stand unpaid,
+/// waited for by no commit, behind a commit that took no more than 1 in `SMALL` of
+/// `THIRD`, the room two thirds of a bound leaves: 65,536 bytes of the bound on records
+/// or 512 entries, which a batch of 100 rows with five entries each is under and a value
+/// of 64 KiB is over. The share is one part larger than the cap, so that the commit of
+/// that size that crosses two thirds floats whole in the room it leaves. The room is
+/// counted in the parts of `Pace::FULL` and is at most the 21,845 parts the first part
+/// past two thirds leaves, 1,048,560 bytes, also where a flush has left the logs
+/// holding less. So the float is the charge of at most 69,904 bytes of log and of none
+/// at the bound, where the flush must have been written. It is read again at each
+/// commit, so behind a commit that took more nothing floats, and all that is owed is
+/// waited for. What is lent is maintenance not yet written: in a run of commits with no
+/// gap a freeze is taken up to 69,904 bytes of arrivals later than with no float.
+pub(crate) const FLOAT: u64 = SMALL - 1;
+pub(crate) const SMALL: u64 = 16;
+
 /// The charge of a store at any size before this one grew with the store.
 #[cfg(test)]
 pub(crate) const FLAT: u64 = 40;
@@ -72,6 +88,21 @@ pub(crate) enum Seed {
     /// Work stays in flight behind a refused call or a refused pool step: the worker
     /// calls on with no request.
     FliesOn,
+    /// No float: a commit waits for all that is owed, as before the float.
+    Unfloated,
+    /// A float with no bound: no commit waits for a charge while work is in flight.
+    FloatUnbounded,
+    /// A float counted in commits: the last commit's charge stands, whatever it took.
+    FloatByCommits,
+    /// A commit of any size floats, one of large values among them.
+    FloatsLarge,
+    /// A float that does not fall with the room: it stands whole at the bound.
+    FloatStands,
+    /// A float taken once: behind a commit sent back to back with a floated one nothing
+    /// floats, so in a burst one commit of each flight waits for two charges.
+    FloatsOnce,
+    /// A float of a tenth of the room, where the text says a fifteenth.
+    FloatTenth,
 }
 
 /// What a session's maintenance may still have to write. `seen` is the store's pace as
@@ -99,6 +130,8 @@ pub(crate) struct Debt {
     /// from it. The other half is kept, since a freeze taken in a pause holds a commit
     /// less than one taken behind the next commit, and its flush is that much sooner.
     ahead: u64,
+    /// What may stand unpaid behind the last commit, waited for by no commit: `FLOAT`.
+    float: u64,
     seen: Pace,
     #[cfg(test)]
     pub(crate) seed: Seed,
@@ -140,6 +173,7 @@ impl Debt {
                 self.rate = FLAT;
             }
         }
+        let once = self.float > 0 && self.owed > 0 && self.seeded(Seed::FloatsOnce);
         self.resting &= !near(pace, 0);
         self.stopped = false;
         self.flight |= !self.resting || self.seeded(Seed::FliesAtRest);
@@ -157,13 +191,35 @@ impl Debt {
             } else {
                 entries
             };
-            let charge = self.rate * (pace.added - self.seen.added).max(entries);
+            let took = (pace.added - self.seen.added).max(entries);
+            let charge = self.rate * took;
+            self.float = self.float(pace, took, charge) * u64::from(!once);
             let inside = pace.maintained - self.seen.maintained;
             self.owed = (self.owed + charge).saturating_sub(inside);
             let met = self.owed.min(self.ahead);
             (self.owed, self.ahead) = (self.owed - met, self.ahead - met);
         }
         self.seen = pace;
+    }
+
+    /// The float behind a commit that `took` so much of the bounds: the charge of 1 in
+    /// `FLOAT` of the room the logs have left, in bytes of the bound on records, and of
+    /// no more room than two thirds of a bound leaves, whatever a flush has published.
+    fn float(&self, pace: Pace, took: u64, _charge: u64) -> u64 {
+        let left = Pace::FULL.saturating_sub(pace.held).min(Pace::FULL / 3);
+        let room = left * 3 * THIRD / Pace::FULL;
+        let (small, float) = (took * SMALL <= THIRD, self.rate * room / FLOAT);
+        #[cfg(test)]
+        match self.seed {
+            Seed::Unfloated => return 0,
+            Seed::FloatUnbounded => return u64::MAX,
+            Seed::FloatByCommits => return _charge,
+            Seed::FloatsLarge => return float,
+            Seed::FloatStands if small => return self.rate * THIRD / FLOAT,
+            Seed::FloatTenth if small => return self.rate * room / 10,
+            _ => {}
+        }
+        float * u64::from(small)
     }
 
     /// At an open, with the pace of the store it recovered: where its logs are past two
@@ -250,9 +306,16 @@ impl Debt {
         self.resting
     }
 
-    /// Whether the worker owes a call of its own before the next commit.
+    /// What stands unpaid and is waited for by no commit.
+    #[cfg(test)]
+    pub(crate) fn lent(&self) -> u64 {
+        self.owed.min(self.float)
+    }
+
+    /// Whether the worker owes a call of its own before the next commit: more is owed
+    /// than may float, or a refused commit's flush is.
     pub(crate) fn owed(&self) -> bool {
-        !self.stopped && (self.owed > 0 || self.pressed > 0)
+        !self.stopped && (self.owed > self.float || self.pressed > 0)
     }
 
     /// What the worker is told: 1 where a commit waits for a call, 2 where work is in

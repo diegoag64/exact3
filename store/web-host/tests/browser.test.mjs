@@ -210,7 +210,9 @@ for (const engine of engines) {
         const {idle} = result.checks[build].pace;
         expect(idle.calls).toBeGreaterThan(0);
         expect(idle.ahead).toBeLessThanOrEqual(1);
+        expect(idle.crossed).toBeLessThanOrEqual(1);
         expect(result.checks[build].faults).toContain('charged the worker made 0 and a maintenance request found more owed');
+        expect(result.checks[build].faults).toContain('the commit behind the one that left the logs past two thirds of a bound waited for');
         for (const fault of ['a module without debt', 'the worker answered 1 of 4 requests',
           'after its own call failed the worker answered "a success"']) {
           expect(result.checks[build].faults).toContain(fault);

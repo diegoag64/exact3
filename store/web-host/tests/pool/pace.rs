@@ -3,7 +3,7 @@
 //! waits for more calls than its charge at the store's size. The worker's loop is
 //! modelled here as it is written in `session.mjs`: after a commit's reply, maintenance
 //! calls while the session's debt is owed, then the next write.
-use crate::debt::{rate, share, Debt, Seed, FLAT, THIRD};
+use crate::debt::{rate, share, Debt, Seed, FLAT, FLOAT, THIRD};
 use crate::pool::{Pool, FILES, PIECE, UNIT};
 use exact_store_api::{Batch, Durability, Epoch, Operation, Refusal, Store, StoreDirectory};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
@@ -235,6 +235,20 @@ impl Session {
     }
 }
 
+impl Session {
+    /// The rest of a store left alone, taken to its end: the model's worker stops at
+    /// 4,096 calls, which a merge into the oldest run of a large store passes, and the
+    /// shipped worker has no such stop. Returns the calls.
+    pub(super) fn rested(&mut self) -> u64 {
+        let (mut calls, mut last) = (0, 1 << 12);
+        while last == 1 << 12 && calls < 1 << 16 {
+            last = self.left_alone(false);
+            calls += last;
+        }
+        calls
+    }
+}
+
 /// A worker's timers behind a call that was refused: the shipped one tries once more,
 /// 5 s later. A seeded one never tries, and one tries again after every refusal.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -297,8 +311,11 @@ const SPARE: u64 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Shape {
-    /// Strict batches of 100 rows.
-    Batches,
+    /// Strict batches of 100 puts: rows with no index entry and no outbox change.
+    Puts,
+    /// The rows of the store's marks (§3), each with its three index entries and its
+    /// outbox change: five entries a row, 500 in a batch of 100.
+    Marks,
     /// Strict commits of one row.
     Rows,
     /// Relaxed batches of 100 rows.
@@ -338,6 +355,34 @@ struct Fill {
     spare: u64,
 }
 
+/// The keys and values of a row of the marks with its entries, in bytes: the row, a
+/// 40-byte key in the time order of its thread under a 300-byte value; three index
+/// entries, each a 17-byte key and no value; and the outbox change, a 9-byte key and no
+/// value. 400 bytes, and 430 with a header for each entry: a store of them is the size
+/// that the charge a phone's worker pays behind a batch states, 59 calls at 512,000
+/// rows.
+pub(super) const ROW: u64 = 340 + 3 * 17 + 9;
+
+/// What a row of the marks commits beside itself. An index entry's key is its index,
+/// the value indexed and the row: the value is scattered, as an index's keys are and a
+/// thread's are not, so each batch lands across the whole of an index. The outbox
+/// change is keyed in the order of the commits, as the rows are.
+fn beside(row: u64) -> impl Iterator<Item = Operation> {
+    let index = move |index: u8| {
+        let scattered = (3 * row + u64::from(index) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let key = [
+            &[b'i' + index][..],
+            &scattered.to_be_bytes(),
+            &row.to_be_bytes(),
+        ];
+        Operation::Put(key.concat(), Vec::new())
+    };
+    let outbox = [&b"o"[..], &row.to_be_bytes()].concat();
+    (0..3)
+        .map(index)
+        .chain([Operation::Put(outbox, Vec::new())])
+}
+
 pub(super) fn batch(shape: Shape, from: u64, rows: u64) -> Batch {
     let key = |row: u64| format!("{row:040}").into_bytes();
     let put = |row: u64| match shape {
@@ -352,11 +397,15 @@ pub(super) fn batch(shape: Shape, from: u64, rows: u64) -> Batch {
         .map(|row| put(earlier + row))
         .chain((0..10).map(|row| Operation::Delete(key(earlier + 50 + 10 * turn + row))))
         .filter(|_| shape == Shape::Churn && from > 0);
-    Batch::new((from..from + rows).map(put).chain(churn)).unwrap()
+    let marks = (from..from + rows)
+        .flat_map(beside)
+        .filter(|_| shape == Shape::Marks);
+    Batch::new((from..from + rows).map(put).chain(churn).chain(marks)).unwrap()
 }
 
 /// Fills an empty store to `rows` by commits sent back to back, and checks the wait of
-/// each against its charge: at the store's size, or `flat` at any size. Each size in
+/// each against its charge and what floated unpaid before it, less what floats behind
+/// it: at the store's size, or `flat` at any size. Each size in
 /// `marks` gets the counts of the fill so far.
 fn fill(
     shape: Shape,
@@ -367,7 +416,8 @@ fn fill(
 ) -> Result<Vec<Fill>, String> {
     let mut store = Session::open(seed, Options::default());
     let (size, durability, logical) = match shape {
-        Shape::Batches | Shape::Churn => (100, Durability::Strict, 340),
+        Shape::Puts | Shape::Churn => (100, Durability::Strict, 340),
+        Shape::Marks => (100, Durability::Strict, ROW),
         Shape::Rows => (1, Durability::Strict, 340),
         Shape::Relaxed => (100, Durability::Relaxed, 340),
         Shape::Entries => (1000, Durability::Relaxed, 3),
@@ -387,6 +437,7 @@ fn fill(
     for from in (0..rows).step_by(size as usize) {
         let before = store.store.written();
         let (paid, rested) = (store.paid, store.debt.resting() || from == 0);
+        let lent = store.debt.lent();
         fill.rests += u64::from(rested);
         match store.commit(&batch(shape, from, size), durability) {
             Ok(()) => {}
@@ -401,21 +452,24 @@ fn fill(
         if rested {
             price = if flat { FLAT } else { rate(held) };
         }
-        let charge = took * price;
+        // What floated is at most the float of this price at two thirds of a bound.
+        let lent = lent.min(price * THIRD / FLOAT);
+        let charge = took * price + lent;
         let calls = store.own();
         let wait = store.store.written().maintained - after.maintained;
         let most = charge.div_ceil(slice) + spare;
         if wait >= charge + SLICE || calls > most {
             return Err(format!(
-                "a commit that took {took} bytes of the bounds in a store of {held} was followed by {calls} calls and {wait} bytes, where its charge allows {most} calls"
+                "a commit that took {took} bytes of the bounds in a store of {held} was followed by {calls} calls and {wait} bytes, where its charge and the {lent} that floated allow {most} calls"
             ));
         }
         fill.spare = fill.spare.max(calls.saturating_sub(charge.div_ceil(slice)));
-        // Where work is still owed after the calls, they paid the commit's whole charge.
-        let paid = store.paid - paid;
+        // Where work is still owed after the calls, they paid the commit's whole charge
+        // and what floated before it, but what floats behind it.
+        let paid = store.paid - paid + store.debt.lent();
         if calls > 0 && !store.debt.resting() && paid < charge && short.is_none() {
             short = Some(format!(
-                "a commit that took {took} bytes of the bounds in a store of {held} was followed by {calls} calls that paid {paid} bytes with work still owed, where its charge is {charge}"
+                "a commit that took {took} bytes of the bounds in a store of {held} was followed by {calls} calls that paid {paid} bytes with work still owed and what floats, where its charge with what floated is {charge}"
             ));
         }
         waits.push(calls);
@@ -485,20 +539,26 @@ fn paced(shape: Shape, marks: &[u64]) -> Vec<Fill> {
     fills
 }
 
-/// The law of even payment (W10), in counts at each mark: no commit of the fill waits
-/// for more calls than `most`, none is refused, and the fill writes no more for a
-/// logical byte than the flat charge did by more than a tenth. The flat charge is
-/// counted first, under its own law, in the same fill.
-fn even(marks: &[u64], most: &[u64]) {
+/// The law of even payment (W10), in counts at each mark, over strict batches of 100
+/// puts, rows with no index entry: no commit of the fill waits for more calls than the
+/// first of each pair in `stated`, 95 commits in 100 wait for no more than the second,
+/// each asserted by itself, none is refused, and the fill writes no more for a logical
+/// byte than the flat charge did by more than a tenth. The flat charge is counted
+/// first, under its own law, in the same fill, and from 64,000 rows its 95th
+/// percentile is over the second figure.
+fn even(marks: &[u64], stated: &[(u64, u64)]) {
     let rows = *marks.last().unwrap();
-    let flat = fill(Shape::Batches, rows, Seed::Flat, true, marks).unwrap();
-    let sized = paced(Shape::Batches, marks);
-    for (((flat, sized), rows), most) in flat.iter().zip(&sized).zip(marks).zip(most) {
+    let flat = fill(Shape::Puts, rows, Seed::Flat, true, marks).unwrap();
+    let sized = paced(Shape::Puts, marks);
+    for (((flat, sized), rows), (most, p95)) in flat.iter().zip(&sized).zip(marks).zip(stated) {
         println!("the flat charge to {rows} rows: {flat:?}");
         assert!(
-            sized.calls <= *most && sized.p95 <= *most,
-            "{rows} rows: {sized:?} waits more than {most} calls"
+            sized.calls <= *most,
+            "{rows} rows: the most is {}",
+            sized.calls
         );
+        assert!(sized.p95 <= *p95, "{rows} rows: the 95th is {}", sized.p95);
+        assert!(*rows < 64_000 || flat.p95 > *p95, "{rows} rows: {flat:?}");
         assert!(
             sized.written * 10 <= flat.written * 11,
             "{rows} rows: {} hundredths of a byte written for a byte against {}",
@@ -536,14 +596,14 @@ fn hourly_large_values_and_churned_rows_are_slowed_and_not_refused() {
 
 #[test]
 fn seeded_debt_that_reads_its_charge_once_is_refused() {
-    let refused = refused(Shape::Batches, Seed::RateOnce);
+    let refused = refused(Shape::Puts, Seed::RateOnce);
     println!("a charge read at the first commit alone: {refused}");
     assert!(refused.contains("with work still owed"), "{refused}");
 }
 
 #[test]
 fn no_commit_waits_for_more_than_its_charge_at_the_stores_size() {
-    even(&[8_000, 64_000], &[17, 18]);
+    even(&[8_000, 64_000], &[(13, 12), (18, 14)]);
 }
 
 #[test]
@@ -551,7 +611,10 @@ fn no_commit_waits_for_more_than_its_charge_at_the_stores_size() {
 fn hourly_no_commit_waits_for_more_than_its_charge_at_the_stores_size() {
     // The fill goes on past its last mark, so that the merge into the oldest run that
     // begins near 970,000 rows is finished.
-    even(&[64_000, 512_000, 1_000_000, 1_100_000], &[18, 34, 52, 56]);
+    even(
+        &[64_000, 512_000, 1_000_000, 1_100_000],
+        &[(18, 14), (35, 26), (53, 40), (55, 44)],
+    );
 }
 
 #[test]
@@ -569,20 +632,20 @@ fn refused(shape: Shape, seed: Seed) -> String {
 
 #[test]
 fn seeded_debt_that_charges_nothing_is_refused() {
-    let refused = refused(Shape::Batches, Seed::PaysNothing);
+    let refused = refused(Shape::Puts, Seed::PaysNothing);
     println!("a debt that charges nothing: {refused}");
     assert!(refused.contains("a write was refused"), "{refused}");
 }
 
 #[test]
 fn seeded_debt_that_pays_all_that_is_owed_is_refused() {
-    let refused = refused(Shape::Batches, Seed::PaysAll);
+    let refused = refused(Shape::Puts, Seed::PaysAll);
     assert!(refused.contains("was followed by"), "{refused}");
 }
 
 #[test]
 fn seeded_debt_that_charges_a_small_store_as_a_large_one_is_refused() {
-    let refused = refused(Shape::Batches, Seed::Flat);
+    let refused = refused(Shape::Puts, Seed::Flat);
     println!("the flat charge under the law of a store's size: {refused}");
     assert!(refused.contains("was followed by"), "{refused}");
 }
@@ -610,10 +673,7 @@ fn refused_call(seed: Seed, page: bool) -> Result<u64, String> {
     let mut store = Session::over(seed, Options::default(), Some(7 << 19), FILES);
     store.allowance.set(Some(0));
     let (strict, mut from) = (Durability::Strict, 0);
-    while store
-        .commit(&batch(Shape::Batches, from, 100), strict)
-        .is_ok()
-    {
+    while store.commit(&batch(Shape::Puts, from, 100), strict).is_ok() {
         from += 100;
     }
     let held = store.store.written().held;
@@ -634,7 +694,7 @@ fn refused_call(seed: Seed, page: bool) -> Result<u64, String> {
     if page && (store.maintain() != Ok(true) || !store.debt.owed()) {
         return Err("an accepted maintenance request left the worker stopped".into());
     }
-    let commit = store.commit(&batch(Shape::Batches, from, 100), strict);
+    let commit = store.commit(&batch(Shape::Puts, from, 100), strict);
     commit.map_err(|refusal| refusal.to_string())?;
     match store.own() {
         0 => Err("the commit after a refused call was charged nothing, with a flush owed".into()),
@@ -781,7 +841,7 @@ fn out_of_room(seed: Seed, forgets: bool) -> Result<(u64, u64), String> {
     store.room(false);
     let strict = Durability::Strict;
     let put = |store: &mut Session, from| {
-        let commit = store.commit(&batch(Shape::Batches, from, 100), strict);
+        let commit = store.commit(&batch(Shape::Puts, from, 100), strict);
         commit.map_err(|refusal| refusal.to_string())
     };
     // 6,400 rows are more than the 2 MiB of records at which a store at rest is charged.
@@ -950,7 +1010,7 @@ fn an_open_of_a_settled_store_is_followed_by_no_call() {
         let mut store = Session::open(Seed::Sound, Options::default());
         for from in (0..rows).step_by(100) {
             store
-                .commit(&batch(Shape::Batches, from, 100), Durability::Strict)
+                .commit(&batch(Shape::Puts, from, 100), Durability::Strict)
                 .unwrap();
             store.own();
         }
@@ -977,7 +1037,7 @@ fn refused_and_left_alone(retry: Retry, unit: bool, returns: bool) -> Result<u64
     let roomy = Some(1 << 40);
     let mut store = Session::over(Seed::Sound, Options::default(), roomy, FILES);
     for from in (0..3_300).step_by(100) {
-        let commit = store.commit(&batch(Shape::Batches, from, 100), Durability::Strict);
+        let commit = store.commit(&batch(Shape::Puts, from, 100), Durability::Strict);
         commit.map_err(|refusal| refusal.to_string())?;
     }
     let room = |store: &Session, room: bool| match unit {

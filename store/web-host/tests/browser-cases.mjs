@@ -802,7 +802,7 @@ async function paced(name, seed, shape) {
     if (refused) throw Error(`a paced write was refused: ${refused.refusal.kind}`);
     let calls = 0, most = 0, reads = 0;
     if (seed) {
-      let allowed = 0, since = 0;
+      let allowed = 0, since = 0, floated = 0;
       const log = await drained(store), seconds = Math.floor((performance.now() - opened + 5) / 1000);
       // The charge for a byte at the most the files held: the store's bytes and the pool's units.
       const charge = rate((await store.call('space')).disk + BigInt(POOL * UNIT));
@@ -812,7 +812,8 @@ async function paced(name, seed, shape) {
         if (steps > 1) throw Error('a call of the worker held two pool steps');
         if (letter === 'c') {
           const added = strict ? Math.ceil(wrote / UNIT) * UNIT : wrote;
-          [allowed, since] = [Math.ceil(charge * added / UNIT), 0];
+          // Its charge and that of the commit before it, which floats.
+          [allowed, since, floated] = [Math.ceil(charge * (added + floated) / UNIT), 0, added];
         } else if (letter === 'm' && ++since > allowed) {
           throw Error(`a write was followed by more than its charge of ${allowed} maintenance calls`);
         }
@@ -820,7 +821,7 @@ async function paced(name, seed, shape) {
         most = Math.max(most, since);
       }
       const {slice} = shapes[shape];
-      if (slice && most > Math.ceil(charge * Math.ceil(size * 346 / UNIT) * UNIT / slice) + 6) throw Error(`a write waited for ${most} maintenance calls at a charge of ${charge}`);
+      if (slice && most > Math.ceil(charge * (Math.ceil(size * 346 / UNIT) * UNIT + (1 << 20) / 15) / slice) + 6) throw Error(`a write waited for ${most} maintenance calls at a charge of ${charge}`);
     }
     const {steps} = await settle(store, 'a paced store never settled', Math.ceil((rows * 353 + (96 << 20)) / (options?.sliceBytes ?? 32768)) + 64);
     same((await range(store, rows + 1)).length, rows, 'paced rows');
@@ -1081,6 +1082,7 @@ export async function browserCases(expected) {
   pace.idle = await idle('idle', 'debt-idle');
   pace.later = await later(seeded, faults);
   faults.push(await seeded(() => idle('idle-waits', 'debt-idle-waits'), 'charged the worker made 0 and a maintenance request found more owed'));
+  faults.push(await seeded(() => idle('idle-owed', 'debt-idle-owed'), 'the commit behind the one that left the logs past two thirds of a bound waited for'));
   pace.reads = await readsFirst('reads-first', 'none');
   faults.push(await seeded(() => readsFirst('reads-wait-seed', 'debt-reads-wait'), 'a read waited for the debt after it arrived'));
   faults.push(await seeded(() => readsFirst('reads-yield-seed', 'debt-no-yield'), 'a read arrived only once the debt was paid'));

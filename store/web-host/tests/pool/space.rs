@@ -152,7 +152,7 @@ fn read(store: &Session) -> Reading {
 
 /// The rest of a store left alone, as the worker takes it, until a call owes nothing.
 fn rest(store: &mut Session) {
-    store.left_alone(false);
+    store.rested();
     assert_eq!(store.maintain(), Ok(false), "the rest left work owed");
 }
 

@@ -332,7 +332,7 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       },
       // A seeded module owes nothing at an open, whatever its logs hold, until a commit.
       // One never says work is in flight, so its worker waits for its rest.
-      debt: session => (last = 'd', owes = defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : wasm.debt(session) % (defect === 'debt-idle-waits' ? 2 : 3))}}};
+      debt: session => (last = 'd', owes = defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {

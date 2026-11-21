@@ -3,7 +3,7 @@
 //! worker's loop modelled as in `pace.rs`: after a reply, calls while the debt says a
 //! commit waits for one, then one call at a time while it says work is in flight and
 //! no commit is due, then the next commit.
-use super::pace::{batch, Session, Shape};
+use super::pace::{batch, Session, Shape, ROW};
 use crate::debt::Seed;
 use exact_store_api::{Durability, Refusal, Store};
 use exact_store_web::{Options, Pace};
@@ -36,6 +36,10 @@ pub(super) struct Reading {
     /// Under arrivals: the replies behind which the next commit waits for more than one
     /// call, since the debt says so.
     lumps: u64,
+    /// The second each of those commits was due in, and the calls behind its reply.
+    lumped: Vec<(u64, u64)>,
+    /// The calls between one reply and the next, in the order of the commits.
+    order: Vec<u64>,
 }
 
 fn at(sorted: &[u64], part: usize) -> u64 {
@@ -95,9 +99,6 @@ impl Reading {
 
 const HEAD: &str = "| debt | rows | commits | calls between two replies, median / 95th / 99th / most | mean | sum | written for a byte | refused | logs at most | calls at the rest |";
 
-/// The row of the store's marks: a 40-byte key and a 300-byte value.
-const LOGICAL: u64 = 340;
-
 struct Burst {
     store: Session,
     reading: Reading,
@@ -124,7 +125,7 @@ impl Burst {
             calls += self.store.own();
             match result {
                 Ok(()) => {
-                    self.logical += rows * LOGICAL;
+                    self.logical += rows * ROW;
                     self.reading.commits += 1;
                     self.reading.sum += calls;
                     self.reading.waits.push(calls);
@@ -141,6 +142,7 @@ impl Burst {
         let pace = self.store.store.written();
         let mut reading = self.reading.clone();
         reading.rows = rows;
+        reading.order = reading.waits.clone();
         reading.written = (pace.added + pace.maintained) * 100 / self.logical.max(1);
         for list in [&mut reading.waits, &mut reading.behind, &mut reading.late] {
             list.sort_unstable();
@@ -152,7 +154,7 @@ impl Burst {
     /// nothing more, after which a caller's maintenance request finds nothing owed.
     fn rest(&mut self, rows: u64) -> Reading {
         let flushes = self.store.flushes;
-        let settle = self.store.left_alone(false);
+        let settle = self.store.rested();
         assert_eq!(
             self.store.maintain(),
             Ok(false),
@@ -163,7 +165,12 @@ impl Burst {
             count += 1;
             true
         });
-        assert_eq!((counted, count), (Ok(()), rows), "the rows the store holds");
+        let entries = 5 * rows;
+        assert_eq!(
+            (counted, count),
+            (Ok(()), entries),
+            "the entries the store holds"
+        );
         Reading {
             settle,
             flushes: (flushes, self.store.flushes),
@@ -172,19 +179,57 @@ impl Burst {
     }
 }
 
-/// Strict 100-row batches sent back to back into an empty store, counted through each
-/// mark; the store is left alone after the last.
+/// Strict batches of 100 rows of the marks sent back to back into an empty store,
+/// counted through each mark; the store is left alone after the last.
 fn burst(seed: Seed, marks: &[u64]) -> Vec<Reading> {
     let mut burst = Burst::new(seed);
     let (rows, mut readings) = (*marks.last().unwrap(), Vec::new());
     for from in (0..rows).step_by(100) {
-        burst.commit(Shape::Batches, from, 100, Durability::Strict);
+        burst.commit(Shape::Marks, from, 100, Durability::Strict);
         if marks[..marks.len() - 1].contains(&(from + 100)) {
             readings.push(burst.mark(from + 100));
         }
     }
     readings.push(burst.rest(rows));
     readings
+}
+
+/// A store of `rows` rows of the marks, filled by strict batches of 100 under the sound
+/// debt and left at rest, with `seed` for what follows.
+fn filled(seed: Seed, rows: u64) -> Burst {
+    let mut burst = Burst::new(Seed::Sound);
+    for from in (0..rows).step_by(100) {
+        burst.commit(Shape::Marks, from, 100, Durability::Strict);
+    }
+    burst.rest(rows);
+    burst.store.debt.seed = seed;
+    (burst.reading, burst.logical) = (Reading::default(), 0);
+    burst
+}
+
+/// What a phone reads as a burst: over a store of `rows` rows at rest, `batches` strict
+/// batches of 100 sent back to back, each rewriting rows the store holds, and the store
+/// left alone; `times` over.
+fn after(seed: Seed, rows: u64, batches: u64, times: u64) -> Vec<Reading> {
+    let mut burst = filled(seed, rows);
+    let mut from = 0;
+    (0..times)
+        .map(|_| {
+            let pace = burst.store.store.written();
+            let before = pace.added + pace.maintained;
+            (burst.reading, burst.logical) = (Reading::default(), 0);
+            for _ in 0..batches {
+                burst.commit(Shape::Marks, from % (rows - 200), 100, Durability::Strict);
+                from += 100;
+            }
+            let pace = burst.store.store.written();
+            let written = (pace.added + pace.maintained - before) * 100 / burst.logical;
+            Reading {
+                written,
+                ..burst.rest(rows)
+            }
+        })
+        .collect()
 }
 
 /// The model's clock for arrivals on a schedule, in µs: one call of the worker's own,
@@ -222,6 +267,9 @@ enum Mix {
     Rows,
     /// 22 strict batches of 100 rows.
     Batches,
+    /// The marks with batches of 120 rows, 600 entries, each more of the bounds than
+    /// may float.
+    Wide,
 }
 
 /// When the worker makes a call with no request waiting.
@@ -252,21 +300,19 @@ fn arrivals(
     mix: Mix,
 ) -> Reading {
     let (call, strict, single) = (clock.call, clock.batch, clock.row);
-    let mut burst = Burst::new(seed);
-    for from in (0..rows).step_by(100) {
-        burst.commit(Shape::Batches, from, 100, Durability::Strict);
-    }
-    burst.rest(rows);
+    // Every debt is counted over the store the sound one filled and left at rest, so
+    // that each begins from one list of runs.
+    let mut burst = filled(seed, rows);
     let pace = burst.store.store.written();
     let (before, flushed) = (pace.added + pace.maintained, burst.store.flushes);
-    (burst.reading, burst.logical) = (Reading::default(), 0);
     // When the worker is next free: its last reply and the calls behind it.
     let (mut free, mut from, mut probe) = (0u64, 0u64, false);
     for arrival in 0..seconds * 22 {
         let due = arrival * 1_000_000 / 22;
         let (size, durability, cost) = match (mix, arrival % 11) {
             (Mix::Marks, 10) | (Mix::Batches, _) => (100, Durability::Strict, strict),
-            (Mix::Marks, _) => (1, Durability::Relaxed, single),
+            (Mix::Wide, 10) => (120, Durability::Strict, 2 * strict),
+            (Mix::Marks | Mix::Wide, _) => (1, Durability::Relaxed, single),
             (Mix::Rows, _) => (1, Durability::Strict, single),
         };
         while free < due {
@@ -287,11 +333,14 @@ fn arrivals(
         // The calls that end after this commit is due.
         let behind = free.saturating_sub(due).div_ceil(call);
         let reply = free.max(due) + cost;
-        let calls = burst.commit(Shape::Batches, from % (rows - 100), size, durability);
+        let calls = burst.commit(Shape::Marks, from % (rows - 200), size, durability);
         burst.reading.behind.push(behind);
         burst.reading.late.push(reply - due);
         burst.reading.busy += cost + calls * call;
         burst.reading.lumps += u64::from(calls > 1);
+        if calls > 1 {
+            burst.reading.lumped.push((due / 1_000_000, calls));
+        }
         (free, from, probe) = (reply + calls * call, from + size, true);
     }
     let pace = burst.store.store.written();
@@ -304,44 +353,36 @@ fn arrivals(
 /// The law of work done when no request waits (W10), at one size and on one clock.
 /// Workload: a store of `rows` rows at rest, then 90 s of the sustained arrival of the
 /// marks, 1,980 commits. Counted: the replies behind which the next commit waits for
-/// more than one call. Bound: one for each freeze, where the arrival leaves at least
-/// twice the time its commits and calls take: the commit that leaves a store at rest
-/// past two thirds of a bound is charged with nothing written ahead, and every other
-/// charge is met from what the calls in the gaps wrote. Beside it, on the clock: 99 in
-/// 100 commits fall due with one call ahead of them at most. The work is the same work:
-/// the calls and the bytes written for a logical byte are within a fiftieth of those of
-/// a worker that waits for its rest, `waits`, and no freeze is added to that worker's,
-/// through the rest that ends each. Nothing is refused.
-fn steady(
-    waits: &Reading,
-    seed: Seed,
-    worker: Worker,
-    clock: Clock,
-    mix: Mix,
-) -> Result<(), String> {
-    let rows = waits.rows;
-    let reading = arrivals(seed, worker, rows, 90, clock, mix);
-    println!("{}", reading.row(&format!("{seed:?}, {worker:?}")));
+/// more than one call. Bound: `lumps`, where the arrival leaves at least twice the time
+/// its commits and calls take. It is none where the arrival's commits float: the charge
+/// of the commit that leaves a store at rest past two thirds of a bound is paid in the
+/// gaps behind it, as every later one is or is met from what the calls in the gaps
+/// wrote. It is one for each freeze where a batch takes more of the bounds than may
+/// float. Beside it, on the clock: 99 in 100 commits fall due with one call ahead of
+/// them at most. The work is the same work: the calls and the bytes written for a
+/// logical byte are within a fiftieth of those of the debt with no float, `bare`, and no
+/// freeze is added to its freezes, through the rest that ends each. Nothing is refused.
+fn judge(bare: &Reading, reading: &Reading, lumps: u64) -> Result<(), String> {
+    let rows = bare.rows;
     if reading.busy * 2 > 90_000_000 {
         return Err(format!(
             "the arrival leaves no room: {} ms of 90,000 are commits and calls",
             reading.busy / 1000
         ));
     }
-    if reading.flushes.1 > waits.flushes.1 || reading.flushes.0 > waits.flushes.0 {
+    if reading.lumps > lumps || at(&reading.behind, 99) > 1 {
         return Err(format!(
-            "{rows} rows: {:?} freezes where a worker that waits for its rest makes {:?}",
-            reading.flushes, waits.flushes
-        ));
-    }
-    if reading.lumps > reading.flushes.1 || at(&reading.behind, 99) > 1 {
-        return Err(format!(
-            "{rows} rows: a commit waits for more than one call behind {} replies, and 99 in 100 fall due with {} ahead, where the law allows {} replies, one for each freeze, and 1 call, and a worker that waits for its rest has {} and {}",
+            "{rows} rows: a commit waits for more than one call behind {} replies, and 99 in 100 fall due with {} ahead, where the law allows {lumps} replies and 1 call, and the debt with no float has {} and {}",
             reading.lumps,
             at(&reading.behind, 99),
-            reading.flushes.1,
-            waits.lumps,
-            at(&waits.behind, 99),
+            bare.lumps,
+            at(&bare.behind, 99),
+        ));
+    }
+    if reading.flushes.1 > bare.flushes.1 || reading.flushes.0 > bare.flushes.0 {
+        return Err(format!(
+            "{rows} rows: {:?} freezes where the debt with no float makes {:?}",
+            reading.flushes, bare.flushes
         ));
     }
     if reading.refused != 0 {
@@ -350,64 +391,122 @@ fn steady(
             reading.refused
         ));
     }
-    if reading.sum * 50 > waits.sum * 51 || reading.written * 50 > waits.written * 51 {
+    if reading.sum * 50 > bare.sum * 51 || reading.written * 50 > bare.written * 51 {
         return Err(format!(
             "{rows} rows: {} calls and {} hundredths of a byte written for a byte, against {} and {}",
-            reading.sum, reading.written, waits.sum, waits.written
+            reading.sum, reading.written, bare.sum, bare.written
         ));
     }
     Ok(())
 }
 
-/// The worker that waits for its rest, counted first: the worker and the debt before
-/// this law.
-fn waits(rows: u64, clock: Clock, mix: Mix) -> Reading {
-    let waits = arrivals(
-        Seed::AheadUnpaid,
-        Worker::WaitsForRest,
-        rows,
-        90,
-        clock,
-        mix,
-    );
+fn steady(
+    bare: &Reading,
+    seed: Seed,
+    worker: Worker,
+    clock: Clock,
+    mix: Mix,
+    lumps: u64,
+) -> Result<Reading, String> {
+    let reading = arrivals(seed, worker, bare.rows, 90, clock, mix);
+    println!("{}", reading.row(&format!("{seed:?}, {worker:?}")));
+    judge(bare, &reading, lumps).map(|()| reading)
+}
+
+/// The debt with no float, counted first: the debt before this law, under the worker
+/// that makes a call when no request waits.
+fn bare(rows: u64, clock: Clock, mix: Mix) -> Reading {
+    let bare = arrivals(Seed::Unfloated, Worker::Sound, rows, 90, clock, mix);
     println!("{rows} rows, {mix:?}, {} µs a call", clock.call);
     println!("{HEAD}");
-    println!("{}", waits.row("waits for its rest"));
-    waits
+    println!("{}", bare.row("no float"));
+    bare
 }
 
 /// The law at one size on both clocks, and each seed refused for its own reason on
-/// `seeds`, a clock that shows it at that size.
-fn law(rows: u64, seeds: Option<Clock>) {
+/// `seeds`, a clock that shows it at that size. On each clock the debt with no float is
+/// refused by the law: a commit waits behind one reply for each freeze. Under the sound
+/// debt no commit is due behind more than one call, and none waits longer for its reply
+/// than under that one.
+fn law(rows: u64, seeds: Option<Clock>, lump: std::ops::RangeInclusive<u64>) {
+    let mut bares = Vec::new();
     for clock in [CLOCK, SLOW] {
-        let waits = waits(rows, clock, Mix::Marks);
-        steady(&waits, Seed::Sound, Worker::Sound, clock, Mix::Marks).unwrap();
+        let bare = bare(rows, clock, Mix::Marks);
+        let refused = judge(&bare, &bare, 0).unwrap_err();
+        println!(
+            "no float: {refused}; behind the replies of the seconds {:?}",
+            bare.lumped
+        );
+        // What two phones read of the debt with no float: one lump for each time the
+        // logs pass two thirds of a bound, about every 15 s, of the calls of a batch's
+        // charge: 25 to 27 at 64,000 rows and up to 60 at 512,000. On the slower clock
+        // the batches behind that one wait too, at 512,000 rows.
+        let runs = bare.lumped.chunk_by(|a, b| b.0 - a.0 < 5);
+        let most: Vec<_> = runs
+            .map(|run| run.iter().map(|lump| lump.1).max().unwrap())
+            .collect();
+        let whole = most.iter().filter(|calls| lump.contains(calls)).count();
+        // One of the six may be less: a batch that passes two thirds by a few entries.
+        assert!(
+            most.len() == 6 && whole >= 5 && most.iter().all(|calls| calls <= lump.end()),
+            "{most:?}"
+        );
+        let sound = steady(&bare, Seed::Sound, Worker::Sound, clock, Mix::Marks, 0).unwrap();
+        let most = |reading: &Reading| (at(&reading.behind, 100), at(&reading.late, 100));
+        println!(
+            "{rows} rows: most ahead of a due commit and longest due to reply in µs {:?}, and with no float {:?}",
+            most(&sound),
+            most(&bare)
+        );
+        assert!(most(&sound).0 <= 1 && most(&sound).1 <= most(&bare).1);
+        bares.push((clock.call, bare));
     }
     let Some(clock) = seeds else { return };
-    let waits = waits(rows, clock, Mix::Marks);
+    let marks = bares.remove(usize::from(clock.call == SLOW.call)).1;
     for (seed, worker, reason) in [
         (Seed::Sound, Worker::WaitsForRest, "behind"),
         (Seed::Sound, Worker::Settles, "freezes where"),
         (Seed::FliesAtRest, Worker::Sound, "freezes where"),
-        (Seed::AheadUnpaid, Worker::Sound, "behind"),
     ] {
-        let refused = steady(&waits, seed, worker, clock, Mix::Marks).unwrap_err();
+        let refused = steady(&marks, seed, worker, clock, Mix::Marks, 0).unwrap_err();
         println!("{seed:?}, {worker:?}: {refused}");
         assert!(refused.contains(reason), "{refused}");
     }
 }
 
+/// Batches of 120 rows take more of the bounds than may float. A commit then waits for
+/// more than one call once for each freeze, as before the float, and what the calls in
+/// the gaps wrote is met against the charges behind them: a seeded debt that counts
+/// nothing ahead is refused.
+fn wide(rows: u64) {
+    let wide = bare(rows, CLOCK, Mix::Wide);
+    let freezes = wide.flushes.1;
+    steady(&wide, Seed::Sound, Worker::Sound, CLOCK, Mix::Wide, freezes).unwrap();
+    let refused = steady(
+        &wide,
+        Seed::AheadUnpaid,
+        Worker::Sound,
+        CLOCK,
+        Mix::Wide,
+        freezes,
+    );
+    let refused = refused.unwrap_err();
+    println!("AheadUnpaid: {refused}");
+    assert!(refused.contains("behind"), "{refused}");
+}
+
 #[test]
 fn seeded_workers_and_debts_are_refused_and_a_commit_under_a_steady_arrival_waits_for_one_call() {
-    law(8_000, Some(SLOW));
+    law(8_000, Some(SLOW), 21..=38);
 }
 
 #[test]
 #[ignore = "hourly"]
 fn hourly_seeded_workers_and_debts_are_refused_and_a_commit_under_a_steady_arrival_waits_for_one_call(
 ) {
-    law(64_000, Some(CLOCK));
-    law(512_000, None);
+    law(64_000, Some(CLOCK), 25..=27);
+    law(512_000, None, 50..=61);
+    wide(64_000);
 }
 
 /// The law on other arrivals: strict one-row commits alone, on both clocks; and strict
@@ -416,48 +515,100 @@ fn hourly_seeded_workers_and_debts_are_refused_and_a_commit_under_a_steady_arriv
 #[ignore = "hourly"]
 fn hourly_the_law_holds_for_one_row_commits_and_stops_where_an_arrival_leaves_no_room() {
     for clock in [CLOCK, SLOW] {
-        let waits = waits(64_000, clock, Mix::Rows);
-        steady(&waits, Seed::Sound, Worker::Sound, clock, Mix::Rows).unwrap();
+        let bare = bare(64_000, clock, Mix::Rows);
+        steady(&bare, Seed::Sound, Worker::Sound, clock, Mix::Rows, 0).unwrap();
     }
-    let waits = waits(64_000, CLOCK, Mix::Batches);
-    let outside = steady(&waits, Seed::Sound, Worker::Sound, CLOCK, Mix::Batches).unwrap_err();
+    let bare = bare(64_000, CLOCK, Mix::Batches);
+    let outside = steady(&bare, Seed::Sound, Worker::Sound, CLOCK, Mix::Batches, 0).unwrap_err();
     println!("22 strict batches a second: {outside}");
     assert!(outside.contains("leaves no room"), "{outside}");
 }
 
-/// A burst has no gap, so it counts as it did, call for call: the debt that counts no
-/// work ahead is the debt before this law.
-fn same_burst(marks: &[u64]) {
+/// A burst has no gap, so each batch's charge is waited for one commit later and no
+/// work is done ahead: the debt that counts no work ahead counts the same, call for
+/// call. Against the debt with no float nothing is refused, the logs stay under their
+/// bounds, the calls between two replies are the same at the median and the 95th
+/// percentile and within a quarter and two calls at the 99th and at the most, and their
+/// sum and the bytes written are within a twenty-fourth. A seeded float that is taken
+/// once is refused: one commit of each flight waits for two charges.
+///
+/// `stated` is what the text states of the fill at each mark (`INTERFACE.md`, "The
+/// float"): the most calls between two replies, and those at the 95th percentile, each
+/// asserted by itself. The debt with no float is under the first and over the second
+/// from 512,000 rows, and the float taken once is over the first.
+fn same_burst(marks: &[u64], stated: &[(u64, u64)]) {
     println!("{HEAD}");
     let (sound, before) = (burst(Seed::Sound, marks), burst(Seed::AheadUnpaid, marks));
-    for (sound, before) in sound.iter().zip(&before) {
+    let bare = burst(Seed::Unfloated, marks);
+    let tail = |reading: &Reading, bare: &Reading| {
+        [99, 100].map(|part| at(&reading.waits, part) <= at(&bare.waits, part) * 5 / 4 + 2)
+    };
+    let within = |reading: &Reading, (most, p95): (u64, u64)| {
+        [
+            at(&reading.waits, 100) <= most,
+            at(&reading.waits, 95) <= p95,
+        ]
+    };
+    let once = &burst(Seed::FloatsOnce, &marks[..1])[0];
+    println!("{}", once.row("a float taken once"));
+    assert_eq!(tail(once, &bare[0]), [false, false], "a float taken once");
+    assert!(!within(once, stated[0])[0], "a float taken once");
+    for (bare, stated) in bare.iter().zip(stated).skip(1) {
+        assert_eq!(
+            within(bare, *stated),
+            [true, false],
+            "no float, {} rows",
+            bare.rows
+        );
+    }
+    for (((sound, before), bare), stated) in sound.iter().zip(&before).zip(&bare).zip(stated) {
         println!("{}", sound.row("sound"));
+        println!("{}", bare.row("no float"));
+        println!(
+            "{} rows: the logs reach {} and {} parts in 65,536 of a bound",
+            sound.rows, sound.peak, bare.peak
+        );
+        assert_eq!(within(sound, *stated), [true, true], "{} rows", sound.rows);
         assert_eq!(
             (&sound.waits, sound.written, sound.refused, sound.settle),
             (&before.waits, before.written, before.refused, before.settle),
             "{} rows",
             sound.rows
         );
+        assert_eq!((sound.refused, bare.refused), (0, 0), "{} rows", sound.rows);
+        assert!(sound.peak < Pace::FULL && sound.peak <= bare.peak + Pace::FULL / 36);
+        for part in [50, 95] {
+            let (sound, bare) = (at(&sound.waits, part), at(&bare.waits, part));
+            assert!(
+                sound <= bare + bare / 24 + 1,
+                "{sound} calls against {bare}"
+            );
+        }
+        assert_eq!(tail(sound, bare), [true, true], "{} rows", sound.rows);
+        assert!(sound.sum * 24 <= bare.sum * 25 && sound.written * 24 <= bare.written * 25);
     }
 }
 
 #[test]
 fn a_burst_counts_as_it_did_call_for_call() {
-    same_burst(&[8_000]);
+    same_burst(&[8_000], &[(22, 21)]);
 }
 
 #[test]
 #[ignore = "hourly"]
 fn hourly_a_burst_counts_as_it_did_call_for_call() {
-    same_burst(&[64_000, 512_000, 1_000_000]);
+    same_burst(
+        &[64_000, 512_000, 1_000_000],
+        &[(29, 25), (65, 52), (105, 74)],
+    );
 }
 
-/// Where a fill of 4,000 values of 64 KiB, `size` to a commit, is first refused, with
+/// Where a fill of `values` values of 64 KiB, `size` to a commit, is first refused, with
 /// `pause` calls at most in the pause behind each reply, made while the module says
 /// work is in flight: none is a burst sent back to back.
-fn first_refusal(seed: Seed, size: u64, pause: u64) -> Option<u64> {
+fn first_refusal(seed: Seed, size: u64, pause: u64, values: u64) -> Option<u64> {
     let mut burst = Burst::new(seed);
-    for from in (0..4_000).step_by(size as usize) {
+    for from in (0..values).step_by(size as usize) {
         burst.commit(Shape::Large, from, size, Durability::Relaxed);
         if burst.reading.refused != 0 {
             return Some(from);
@@ -473,25 +624,558 @@ fn first_refusal(seed: Seed, size: u64, pause: u64) -> Option<u64> {
 }
 
 /// Values of 64 KiB are refused no earlier. Sent back to back, the fill's first refusal
-/// is at the same value under the debt before this law; with one call or five in each
-/// pause it is no earlier than that. A seeded debt that counts the whole of what a call
-/// wrote ahead is refused sooner, at one value to a commit and five calls in a pause.
+/// is at the same value under the debt with no float and under the debt that counts no
+/// work ahead; with one call or five in each pause it is no earlier than under the debt
+/// with no float in the same pauses. A seeded debt that counts the whole of what a call
+/// wrote ahead is refused sooner, at one value to a commit and five calls in a pause,
+/// and so is each seeded float: one with no bound and one counted in commits. One that
+/// a commit of these values is given is not refused sooner here since the float's room
+/// is no more than two thirds leaves (3,488 and 2,269): the float's own figures refuse it.
 #[test]
 #[ignore = "hourly"]
-fn hourly_large_values_are_refused_no_earlier_and_a_seeded_debt_that_counts_all_work_ahead_is() {
+fn hourly_large_values_are_refused_no_earlier_and_seeded_floats_and_a_debt_that_counts_all_work_ahead_are(
+) {
     let later = |first: Option<u64>| first.unwrap_or(u64::MAX);
     for size in [4, 1] {
-        let before = first_refusal(Seed::AheadUnpaid, size, 0);
-        assert_eq!(first_refusal(Seed::Sound, size, 0), before);
-        for pause in [1, 5] {
-            let paused = first_refusal(Seed::Sound, size, pause);
-            println!("values of 64 KiB, {size} to a commit: first refused at {before:?} sent back to back and at {paused:?} with {pause} calls in a pause");
-            assert!(later(paused) >= later(before));
+        let before = first_refusal(Seed::AheadUnpaid, size, 0, 4_000);
+        for pause in [0, 1, 5] {
+            let bare = first_refusal(Seed::Unfloated, size, pause, 4_000);
+            let sound = first_refusal(Seed::Sound, size, pause, 4_000);
+            println!("values of 64 KiB, {size} to a commit, {pause} calls in a pause: first refused at {sound:?}, and at {bare:?} with no float");
+            assert!(later(sound) >= later(bare) && later(sound) >= later(before));
+            assert!(pause != 0 || sound == before);
+        }
+        for seed in [Seed::FloatUnbounded, Seed::FloatByCommits] {
+            let seeded = first_refusal(seed, size, 1, 4_000);
+            println!(
+                "{seed:?}, {size} to a commit, 1 call in a pause: first refused at {seeded:?}"
+            );
+            // One value to a commit is a twentieth of four: that float is the hourly
+            // scattered arrival's to refuse.
+            let small = (seed, size) == (Seed::FloatByCommits, 1);
+            assert!(later(seeded) < later(before) || small, "{seed:?}");
         }
         if size == 1 {
-            let whole = first_refusal(Seed::AheadWhole, size, 5);
+            let whole = first_refusal(Seed::AheadWhole, size, 5, 4_000);
             println!("the whole of the work ahead counted: first refused at {whole:?}");
             assert!(later(whole) < later(before));
         }
     }
+}
+
+/// A scattered arrival into an empty store: commits of four values of 64 KiB, of two
+/// and of one, strict batches of 100 rows and one-row commits, in the order a fixed
+/// generator gives, three in four of them values, with `pause` calls at most in the
+/// pause behind each reply, made while the module says work is in flight. Returns the
+/// commits accepted before the first that was answered busy, or all of them.
+fn scattered(seed: Seed, commits: u64, pause: u64) -> u64 {
+    scattered_from(7, seed, commits, pause)
+}
+
+/// The same from another state of the generator: another order of the same mix.
+fn scattered_from(state: u64, seed: Seed, commits: u64, pause: u64) -> u64 {
+    let (mut burst, mut state, mut values, mut rows) = (Burst::new(seed), state, 0, 1 << 40);
+    for _ in 0..commits {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let (shape, from, size, durability) = match (state >> 33) % 8 {
+            0 => (Shape::Marks, &mut rows, 100, Durability::Strict),
+            1 => (Shape::Marks, &mut rows, 1, Durability::Relaxed),
+            2 | 3 => (Shape::Large, &mut values, 1, Durability::Relaxed),
+            4 | 5 => (Shape::Large, &mut values, 2, Durability::Relaxed),
+            _ => (Shape::Large, &mut values, 4, Durability::Relaxed),
+        };
+        burst.commit(shape, *from, size, durability);
+        if burst.reading.refused != 0 {
+            return burst.reading.commits - 1;
+        }
+        *from += size;
+        for _ in 0..pause {
+            if burst.store.debt.state() != 2 {
+                break;
+            }
+            let _ = burst.store.maintain();
+        }
+    }
+    burst.reading.commits
+}
+
+/// Commits of mixed sizes are refused no earlier than with no float, sent back to back
+/// and with a call in each pause, and the first 120 are accepted under both. A float
+/// with no bound is refused. Hourly, over 1,500 commits, so is a float counted in
+/// commits, which lends the charge of whatever came last, with a call in each pause.
+///
+/// That is one order of the mix. Three quarters of it are values of 64 KiB, and in
+/// other orders it is refused under any debt, the one with no float included, at a
+/// commit that moves with every call made or not made before it: with a call in each
+/// pause that debt is refused in an order it accepts whole sent back to back. Hourly,
+/// in the orders of four states, sent both ways, the sound debt is refused in none that
+/// the debt with no float accepts and no earlier in any: of the eight it accepts two
+/// whole where that debt is refused.
+fn mixed(commits: u64) {
+    for pause in [0, 1] {
+        let bare = scattered(Seed::Unfloated, commits, pause);
+        let sound = scattered(Seed::Sound, commits, pause);
+        println!("{commits} scattered commits, {pause} calls in a pause: {sound} accepted before a refusal, and {bare} with no float");
+        assert!(
+            sound >= bare && bare >= commits.min(200),
+            "{sound} against {bare}"
+        );
+    }
+    for (seed, pause, least) in [
+        (Seed::FloatUnbounded, 0, 0),
+        (Seed::FloatByCommits, 1, 1_500),
+    ] {
+        if commits >= least {
+            let seeded = scattered(seed, commits, pause);
+            println!("{seed:?}: {seeded} accepted before a refusal");
+            assert!(seeded < commits, "{seed:?}");
+        }
+    }
+    if commits < 1_500 {
+        return;
+    }
+    let (mut bare, mut sound) = (0, 0);
+    for (state, pause) in [
+        (7, 0),
+        (7, 1),
+        (8, 0),
+        (8, 1),
+        (10, 0),
+        (10, 1),
+        (12, 0),
+        (12, 1),
+    ] {
+        let accepted =
+            [Seed::Unfloated, Seed::Sound].map(|seed| scattered_from(state, seed, commits, pause));
+        println!("state {state}, {pause} calls in a pause: {} accepted before a refusal, and {} with no float", accepted[1], accepted[0]);
+        assert!(accepted[1] >= accepted[0], "state {state}");
+        (bare, sound) = (bare + accepted[0], sound + accepted[1]);
+    }
+    println!("in sum {sound}, and {bare} with no float");
+    assert!(sound > bare && bare >= 8 * 200, "{sound} against {bare}");
+}
+
+/// The float in the wrong unit is refused by values of 64 KiB, four to a commit with a
+/// call in each pause, where the sound debt accepts 200 of them.
+#[test]
+fn seeded_floats_are_refused_by_a_scattered_arrival_of_mixed_sizes() {
+    mixed(120);
+    let (sound, seeded) = (
+        first_refusal(Seed::Sound, 4, 1, 200),
+        first_refusal(Seed::FloatByCommits, 4, 1, 200),
+    );
+    println!("a float counted in commits: first refused at {seeded:?}");
+    assert!(sound.is_none() && seeded.is_some());
+}
+
+#[test]
+#[ignore = "hourly"]
+fn hourly_seeded_floats_are_refused_by_a_scattered_arrival_of_mixed_sizes() {
+    mixed(1_500);
+}
+
+/// The float falls with the room: a commit that leaves the logs at a bound floats
+/// nothing, so all that is owed is waited for there, and one at two thirds floats the
+/// charge of a fifteenth of the room. It is read at each commit and needs no gap: sent
+/// back to back, the second commit of a store at rest floats with the first. A seeded
+/// float that stands whole at the bound is refused, and so is one that is taken once,
+/// behind which the second commit waits for both charges.
+#[test]
+fn seeded_floats_that_stand_at_the_bound_or_are_taken_once_are_refused() {
+    use crate::debt::{rate, Debt, FLOAT, THIRD};
+    let pace = |added: u64, held: u64| Pace {
+        added,
+        held,
+        ..Pace::default()
+    };
+    let crossed = Pace::FULL * 2 / 3 + 1;
+    let owes = |seed: Seed, gap: bool, held: u64| {
+        let mut debt = Debt::default();
+        debt.seed = seed;
+        debt.pay(pace(0, 0), Some(false), None);
+        debt.charge(pace(4_096, crossed), 0);
+        let bare = seed == Seed::Unfloated;
+        assert_eq!((debt.owed(), debt.state()), (bare, 2 - u32::from(bare)));
+        if gap {
+            debt.pay(pace(4_096, crossed), Some(true), None);
+        }
+        debt.charge(pace(8_192, held), 0);
+        (debt.owed(), debt.lent())
+    };
+    // Two charges of a unit of extent, less the unit the call in the gap paid.
+    let (unit, paid) = (rate(0) * 4_096, 2 * rate(0) * 4_096 - 4_096);
+    assert!(2 * unit <= rate(0) * THIRD / FLOAT);
+    assert_eq!(owes(Seed::Sound, true, crossed), (false, paid));
+    assert_eq!(owes(Seed::Sound, true, Pace::FULL), (true, 0));
+    assert_eq!(owes(Seed::FloatStands, true, Pace::FULL), (false, paid));
+    assert_eq!(owes(Seed::Sound, false, crossed), (false, 2 * unit));
+    assert_eq!(owes(Seed::FloatsOnce, false, crossed), (true, 0));
+}
+
+/// A burst of the marks' batches into an empty store with a gap behind every `every`th:
+/// `pause` calls at most, made while the module says work is in flight.
+fn gapped(seed: Seed, rows: u64, every: u64, pause: u64) -> Reading {
+    let mut burst = Burst::new(seed);
+    for from in (0..rows).step_by(100) {
+        burst.commit(Shape::Marks, from, 100, Durability::Strict);
+        for _ in 0..pause * u64::from(from / 100 % every == 0) {
+            if burst.store.debt.state() != 2 {
+                break;
+            }
+            let _ = burst.store.maintain();
+        }
+    }
+    burst.mark(rows)
+}
+
+/// Over a store of `rows` rows at rest, batches of the marks until one leaves it past
+/// two thirds of a bound, then at once a commit of `values` values of 64 KiB, sent
+/// again behind the worker's calls while it is answered busy, eight times at most: the
+/// times it was, and the calls from the batch's reply to the sending that was accepted.
+fn behind(seed: Seed, rows: u64, values: u64) -> (u64, u64) {
+    let mut burst = filled(seed, rows);
+    let mut from = 0;
+    while burst.store.debt.resting() {
+        burst.commit(Shape::Marks, from, 100, Durability::Strict);
+        from += 100;
+    }
+    let (large, mut calls) = (
+        batch(Shape::Large, 1 << 40, values),
+        *burst.reading.waits.last().unwrap(),
+    );
+    for busy in 0..8 {
+        match burst.store.commit(&large, Durability::Relaxed) {
+            Ok(()) => return (busy, calls),
+            Err(Refusal::Busy) => calls += burst.store.own(),
+            Err(refusal) => panic!("a commit was refused: {refusal}"),
+        }
+    }
+    (8, calls)
+}
+
+/// The loan taken again and again: a burst with a gap behind every `every`th batch, in
+/// which the float is paid and taken again. Nothing is refused, the logs stay under
+/// their bounds and no nearer them than with no float by more than a thirty-sixth, and
+/// the most calls between two replies are within a quarter and two calls. A float with
+/// no bound is refused.
+fn loaned(rows: u64, gaps: &[(u64, u64)]) {
+    println!("{HEAD}");
+    for &(every, pause) in gaps {
+        let (bare, sound) = (
+            gapped(Seed::Unfloated, rows, every, pause),
+            gapped(Seed::Sound, rows, every, pause),
+        );
+        println!(
+            "{}",
+            bare.row(&format!("no float, {pause} calls behind every {every}"))
+        );
+        println!(
+            "{}",
+            sound.row(&format!("sound, {pause} calls behind every {every}"))
+        );
+        assert_eq!((sound.refused, bare.refused), (0, 0));
+        assert!(sound.peak < Pace::FULL && sound.peak <= bare.peak + Pace::FULL / 36);
+        assert!(at(&sound.waits, 100) <= at(&bare.waits, 100) * 5 / 4 + 2);
+        assert!(sound.sum * 24 <= bare.sum * 25);
+    }
+    let (every, pause) = gaps[0];
+    let seeded = gapped(Seed::FloatUnbounded, rows, every, pause);
+    println!("{}", seeded.row("a float with no bound"));
+    assert!(seeded.refused > 0, "a float with no bound refused nothing");
+}
+
+#[test]
+fn seeded_floats_are_refused_by_a_burst_with_gaps_and_a_loan_taken_again_refuses_nothing() {
+    loaned(8_000, &[(1, 1), (2, 1), (5, 1)]);
+}
+
+#[test]
+#[ignore = "hourly"]
+fn hourly_seeded_floats_are_refused_by_a_burst_with_gaps_and_a_loan_taken_again_refuses_nothing() {
+    loaned(64_000, &[(1, 1), (2, 1), (3, 2), (5, 1), (8, 4)]);
+}
+
+/// The arrival that finds the loan: a commit that needs more than the room the logs have
+/// left, sent behind a floated batch with no call between them. It is answered as with
+/// no float: busy once where it passes a bound, 27 values of 64 KiB and more, up to
+/// the 60 that a batch may hold, and accepted when sent again, behind no more calls;
+/// under that, accepted at once. What answers it is the flush a refused commit owes,
+/// which no float lends against: a seeded debt in which that commit owes nothing is
+/// refused, its commit busy at every sending.
+#[test]
+fn seeded_debts_are_refused_by_a_commit_of_the_room_left_behind_a_floated_batch() {
+    for values in [26, 27, 60] {
+        let (bare, sound) = (
+            behind(Seed::Unfloated, 8_000, values),
+            behind(Seed::Sound, 8_000, values),
+        );
+        println!("{values} values of 64 KiB behind the batch that crosses: busy and calls {sound:?}, and {bare:?} with no float");
+        assert_eq!(sound.0, u64::from(values > 26));
+        assert!(sound.0 == bare.0 && (sound.1 <= bare.1));
+    }
+    let seeded = behind(Seed::BusyOwesNothing, 8_000, 60);
+    println!("a refused commit that owes nothing: {seeded:?}");
+    assert_eq!(seeded.0, 8, "{seeded:?}");
+}
+
+/// What a phone reads as a burst, at one size: 300 batches over a store at rest. With no
+/// float the 95th percentile of the calls between two replies is the charge of a batch,
+/// within two calls of the phones' `charge`. The float changes the median nowhere and
+/// refuses nothing, and the most calls are within a quarter and two calls.
+fn phones(rows: u64, charge: u64) {
+    println!("{HEAD}");
+    let (bare, sound) = (
+        after(Seed::Unfloated, rows, 300, 1).remove(0),
+        after(Seed::Sound, rows, 300, 1).remove(0),
+    );
+    println!("{}", bare.row("no float"));
+    println!("{}", sound.row("sound"));
+    assert!(at(&bare.waits, 95).abs_diff(charge) <= 2, "{charge}");
+    assert_eq!(
+        (bare.refused, sound.refused, at(&sound.waits, 50)),
+        (0, 0, 0)
+    );
+    assert!(at(&sound.waits, 100) <= at(&bare.waits, 100) * 5 / 4 + 2);
+    assert!(sound.sum * 24 <= bare.sum * 25);
+}
+
+#[test]
+#[ignore = "hourly"]
+fn hourly_a_burst_over_a_store_at_rest_counts_what_two_phones_read() {
+    phones(64_000, 25);
+    phones(512_000, 59);
+}
+
+/// The float's size, by the debt's own answers, in the figures of the text: behind a
+/// commit that took at most a 16th of the room two thirds of a bound leaves, 65,536
+/// bytes of the bounds or 512 entries, the charge of a 15th of the room the logs have
+/// left stands unpaid, and that room is never more than the 1,048,560 bytes the first
+/// part past two thirds leaves, however little the logs hold once a flush is published.
+/// `stands` is what stands unpaid, and whether a commit waits, behind the last of
+/// `commits` commits sent back to back over a store at rest whose files hold `size`,
+/// the first of which leaves the logs past two thirds and the last at `held` parts,
+/// each taking `added` bytes of extent and `entries` entries.
+fn stands(seed: Seed, size: u64, commits: u64, took: (u64, u64), held: u64) -> (bool, u64) {
+    let mut debt = crate::debt::Debt::default();
+    debt.seed = seed;
+    debt.pay(Pace::default(), Some(false), None);
+    for commit in 1..=commits {
+        let pace = Pace {
+            added: commit * took.0,
+            shared: commit * took.1 * 128,
+            held: if commit == commits { held } else { 43_691 },
+            maintained: 0,
+        };
+        debt.charge(pace, size);
+    }
+    (debt.owed(), debt.lent())
+}
+
+fn pinned(seed: Seed) -> Result<(), String> {
+    use crate::debt::rate;
+    // A new store, one of 33 MiB, and 1,000,000 rows of the marks at 430 bytes.
+    let sizes = [(0, 10), (33 << 20, 13), (430_000_000, 47)];
+    // The parts held and the room left in bytes of the bound on records: just past two
+    // thirds, midway, one part under the bound, at the bound, and under two thirds, as
+    // the logs are in a flight once the frozen log's flush is published.
+    let rooms = [
+        (43_691, 1_048_560),
+        (54_613, 524_304),
+        (65_535, 48),
+        (65_536, 0),
+        (20_000, 1_048_560),
+        (0, 1_048_560),
+    ];
+    let mut wrong = Vec::new();
+    let mut expect = |name: String, read: (bool, u64), stated: (bool, u64)| {
+        if read != stated {
+            wrong.push(format!(
+                "{name}: {read:?}, where the text states {stated:?}"
+            ));
+        }
+    };
+    for (size, price) in sizes {
+        assert_eq!(rate(size), price);
+        for (held, room) in rooms {
+            // Two commits of the cap's size owe more than any float: the float stands whole.
+            let read = stands(seed, size, 2, (65_536, 0), held);
+            let name = format!("a charge of {price} at {held} parts");
+            expect(name, read, (true, price * room / 15));
+        }
+    }
+    let most = [699_040, 908_752, 3_285_488];
+    for ((size, price), most) in sizes.into_iter().zip(most) {
+        let read = stands(seed, size, 2, (4_096, 512), 43_691);
+        expect(
+            format!("the most at a charge of {price}"),
+            read,
+            (true, most),
+        );
+    }
+    // The cap, 1 in 16 of the room two thirds leaves: its own charge floats whole there.
+    for (took, floats) in [
+        ((65_536, 0), true),
+        ((65_537, 0), false),
+        ((4_096, 512), true),
+        ((4_096, 513), false),
+    ] {
+        let stated = (!floats, 655_360 * u64::from(floats));
+        expect(
+            format!("a commit of {took:?}"),
+            stands(seed, 0, 1, took, 43_691),
+            stated,
+        );
+    }
+    // A commit of the cap's size floats whole while 15 parts in 16 of that room are left.
+    expect(
+        "at 45,056 parts".into(),
+        stands(seed, 0, 1, (65_536, 0), 45_056),
+        (false, 655_360),
+    );
+    expect(
+        "at 45,057 parts".into(),
+        stands(seed, 0, 1, (65_536, 0), 45_057),
+        (true, 655_328),
+    );
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("; "))
+    }
+}
+
+/// The most that stands unpaid behind a reply of a burst of the marks into an empty
+/// store, whose charge is 10 throughout, with the parts the logs held there.
+fn most_lent(rows: u64) -> (u64, u64) {
+    let (mut burst, mut most) = (Burst::new(Seed::Sound), (0, 0));
+    for from in (0..rows).step_by(100) {
+        burst.commit(Shape::Marks, from, 100, Durability::Strict);
+        most = most.max((burst.store.debt.lent(), burst.store.store.written().held));
+    }
+    assert_eq!(crate::debt::rate(burst.store.pool.held()), 10);
+    most
+}
+
+#[test]
+fn seeded_float_of_a_tenth_is_refused_by_the_floats_own_figures() {
+    assert_eq!(pinned(Seed::Sound), Ok(()));
+    let seeded = pinned(Seed::FloatTenth).unwrap_err();
+    println!("a float of a tenth: {seeded}");
+    assert!(seeded.contains("the most at a charge of 10: (true, 1048560)"));
+    let large = pinned(Seed::FloatsLarge).unwrap_err();
+    println!("a float given to a commit of any size: {large}");
+    assert!(large.starts_with("a commit of (65537, 0): (false, 655370)"));
+    assert!(large.contains("a commit of (4096, 513): (false, 656640)"));
+}
+
+/// In a flight the logs hold less than two thirds once the frozen log's flush is
+/// published, and the float there is that of two thirds, no more.
+#[test]
+fn the_most_that_stands_unpaid_in_a_burst_is_the_float_at_two_thirds() {
+    let most = most_lent(8_000);
+    println!(
+        "the most that stood unpaid behind a reply of a burst: {} bytes at {} parts",
+        most.0, most.1
+    );
+    assert!(most.0 <= 699_040, "{most:?}");
+}
+
+/// The float's price. Over a new store at rest, relaxed commits of entries with 3-byte
+/// keys bring the logs to 16,376 entries of the 24,576 of their bound, where nothing is
+/// charged; then `run` commits of 9 entries are sent with no gap, the first of which
+/// leaves the logs past two thirds; then one commit of `last` entries, sent again
+/// behind the worker's calls while it is answered busy, eight times at most. Returns
+/// the times it was, the calls the worker made in the run, and the entries the store
+/// holds at the end.
+fn priced(seed: Seed, run: u64, last: u64) -> (u64, u64, u64) {
+    let mut burst = Burst::new(seed);
+    burst.store.rested();
+    let mut from = 0;
+    for entries in [1_000; 16].into_iter().chain([376]) {
+        burst.commit(Shape::Entries, from, entries, Durability::Relaxed);
+        from += entries;
+    }
+    assert!(burst.store.debt.resting() && burst.reading.sum == 0);
+    for _ in 0..run {
+        burst.commit(Shape::Entries, from, 9, Durability::Relaxed);
+        from += 9;
+    }
+    assert_eq!(burst.reading.refused, 0, "a commit of the run was refused");
+    let (calls, batch) = (burst.reading.sum, batch(Shape::Entries, from, last));
+    let busy = (0..8).find(|_| {
+        let accepted = burst.store.commit(&batch, Durability::Relaxed) == Ok(());
+        burst.store.own();
+        accepted
+    });
+    let mut count = 0;
+    let counted = burst.store.store.range(super::ALL, &mut |_, _| {
+        count += 1;
+        true
+    });
+    assert_eq!(counted, Ok(()));
+    (busy.unwrap_or(8), calls, count)
+}
+
+/// The law of the float's price, over gapless runs of each length in `runs` and last
+/// commits of each size in `sizes`. With no float the freeze is taken behind the commit
+/// that leaves the logs past two thirds, its flush is published 8 commits later, and
+/// every last commit here is accepted at once. With the float no call is made while
+/// what is owed may float, and the flush, nine calls here, is published later: until
+/// it is, the last commit finds the logs as the run left them, and where they and it
+/// pass the bound it is answered busy once, charged a flush, and accepted at the
+/// second sending; nothing is lost. What is lent is the maintenance of at most
+/// 69,904 bytes of the bounds, 546 entries: the worker's first call is made behind the
+/// 57th commit of the run, 65,664 bytes of arrivals from the rest, and past 69,904
+/// bytes of arrivals it has always been made.
+fn price(seed: Seed, runs: &[u64], sizes: &[u64]) -> Result<u64, String> {
+    let mut busied = 0;
+    for &run in runs {
+        for &last in sizes {
+            let (bare, sound) = (priced(Seed::Unfloated, run, last), priced(seed, run, last));
+            println!("a run of {run} and a commit of {last} entries: busy, calls in the run and entries held {sound:?}, and {bare:?} with no float");
+            let held = 16_376 + 9 * run;
+            let passes = held + last > 24_576 && sound.1 < 9;
+            let stated = (u64::from(passes), u64::from(run >= 57), held + last);
+            let read = (sound.0, sound.1.min(1), sound.2);
+            if (bare.0, bare.2) != (0, held + last) {
+                return Err(format!("no float, a run of {run} and {last}: {bare:?}"));
+            }
+            if read != stated || (sound.1 == 0 && run * 9 * 128 > 69_904) {
+                return Err(format!(
+                    "a run of {run} and {last}: {sound:?}, where the law states {stated:?}"
+                ));
+            }
+            busied += sound.0;
+        }
+    }
+    Ok(busied)
+}
+
+/// The arrival that the float makes busy once: 55 commits of 9 entries with no gap
+/// behind the rest, then one of 8,000. A seeded debt in which a refused commit owes
+/// nothing is busy seven times, until the slices inside the sendings have written the
+/// flush, and a float of a tenth, or one with no bound, has
+/// made no call 92,160 bytes of arrivals past the rest.
+#[test]
+fn seeded_floats_and_debts_are_refused_by_the_floats_price() {
+    assert_eq!(priced(Seed::Unfloated, 55, 8_000), (0, 9, 24_871));
+    assert_eq!(priced(Seed::Sound, 55, 8_000), (1, 0, 24_871));
+    assert_eq!(price(Seed::Sound, &[8, 56, 57, 80], &[1_000, 8_000]), Ok(2));
+    let owes = price(Seed::BusyOwesNothing, &[55], &[8_000]).unwrap_err();
+    assert!(owes.contains("(7, 0, 24871), where the law"), "{owes}");
+    for seed in [Seed::FloatTenth, Seed::FloatUnbounded] {
+        let seeded = price(seed, &[80], &[1_000]).unwrap_err();
+        println!("{seed:?}: {seeded}");
+        assert!(seeded.contains("(0, 0, 18096), where the law"), "{seeded}");
+    }
+}
+
+#[test]
+#[ignore = "hourly"]
+fn hourly_the_floats_price_is_one_busy_answer_over_runs_and_sizes() {
+    let runs = [1, 8, 40, 55, 56, 57, 64, 80, 160, 512];
+    let busied = price(Seed::Sound, &runs, &[1_000, 2_000, 4_000, 8_000, 8_190]);
+    assert_eq!(busied, Ok(11));
 }
