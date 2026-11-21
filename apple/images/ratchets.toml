@@ -6,5 +6,5 @@
 executable_bytes = 4612792 # 2831c737 resolves CSS logical insets from inherited direction.
 bundle_bytes = 4617895 # The 2831c737 logical-inset page and 5,103 resource bytes.
 [images-control]
-executable_bytes = 4388544 # 2831c737 resolves CSS logical insets from inherited direction.
-bundle_bytes = 4392252 # The image-free control carries the shared logical-inset path from 2831c737.
+executable_bytes = 4404928 # Reply admission crosses one 16,384-byte executable page.
+bundle_bytes = 4408636 # Reply admission crosses one 16,384-byte executable page.

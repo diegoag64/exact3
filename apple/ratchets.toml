@@ -3,7 +3,7 @@
 # in 03bfc8d0 changes attribution within these totals.
 # Includes the image paths and the settled navigation, clipping and border projections.
 applier_lines = 2904 # Viewport scrollers reconcile changed policy and preserve position when restoring automatic insets.
-swift_lines = 4000 # Include the same 18 lines in the complete Swift count.
+swift_lines = 4099 # Count the viewport, safe-area and field composition changes in the complete Swift sources.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

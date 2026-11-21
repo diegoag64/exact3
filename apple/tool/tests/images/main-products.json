@@ -2,9 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 4168040,
-    "sha256": "6d5c17ecc2edc46b641eed1fc0b319ecf6c0ce501e4770a8c83f24b89070eacd",
-    "content_sha256": "886de2af3d6086142e12d7d3f1e83bdfa820ed851d25404a97ad5172a429b956",
-    "why": "03bfc8d0 grows shared plan decoding and validation, list and persisted-type checks, and reply decoders. Linked text grows 1,948 bytes; executable size is unchanged.",
+    "sha256": "b5cc11d8972f55ed5a2600b0fcc94b89ad6d90dbca58cb83a4edb56ec5f4c9a6",
+    "content_sha256": "e05bf8c38990c53a70ac9f32c93cc76254274a3a4e4670a4aa9de800fa8d9539",
+    "why": "Hello asks for no reply. Linked text grows 32 bytes: 20 for optional reply-book teardown and 12 from outlining shifts. Compact unwind adds 8 bytes. The 128-byte constants increase is zero fill: 43 bytes between the 72-byte l_anon.609d10f34788b23778d0599657b4042a.282 atom and 'router parameter declaration', 24 between 'login' and 'feeds', 40 more between 'set' and 'layout has a runner', 7 more between 'utcOffset' and 'exact-activity:', and a net 14 at the tails of 'inCall' (-3), 'a value outside its declared shape' (+1) and 'Error' (+16). All of it fits in the existing executable pages.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9312,
@@ -21,7 +21,7 @@
       "__DATA_CONST,__objc_classlist": 48,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 32,
-      "__TEXT,__const": 252044,
+      "__TEXT,__const": 252172,
       "__TEXT,__constg_swiftt": 432,
       "__TEXT,__cstring": 33633,
       "__TEXT,__eh_frame": 27176,
@@ -37,17 +37,17 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3615636,
-      "__TEXT,__unwind_info": 22808
+      "__TEXT,__text": 3615668,
+      "__TEXT,__unwind_info": 22816
     }
   },
   "notes": {
     "executable_bytes": 4592976,
-    "sha256": "86ab29cb7f4f91e657f6056e2c33263ef06c250166707872e0cf8407f13abf32",
-    "content_sha256": "c353a2b1694e0fd1920910d475da116f978a55a4eb96c8ed33ffb2fa3e9772a3",
-    "why": "Reordering gives String::write_str a separate compact-unwind entry and grows the section by eight bytes within the existing executable size.",
+    "sha256": "26c3c1a15f4d8fc626c435805951bcc54a19d7acb8bd23d04b1c93a8a5a64f84",
+    "content_sha256": "ba02f2fdfe0f450e6ec0bc07c6731fa27cb0b37b18af5425268d3418470d41d8",
+    "why": "Interim::land_reply, ReplyBook::issue and admit, released_work and lazy hasher-key storage add 1,040 linked text bytes after the loader's pump shrinks. The construction counter adds 8 BSS bytes, reply paths add 64 source-path bytes and 176 pointer-constant bytes, repacking adds 128 text-constant bytes, and compact unwind grows 64 bytes. The executable stays within its existing pages.",
     "sections": {
-      "__DATA,__bss": 936,
+      "__DATA,__bss": 944,
       "__DATA,__data": 10496,
       "__DATA,__objc_classrefs": 256,
       "__DATA,__objc_const": 5528,
@@ -57,14 +57,14 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 127832,
+      "__DATA_CONST,__const": 128008,
       "__DATA_CONST,__got": 2624,
       "__DATA_CONST,__objc_classlist": 112,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 72,
-      "__TEXT,__const": 256656,
+      "__TEXT,__const": 256784,
       "__TEXT,__constg_swiftt": 1048,
-      "__TEXT,__cstring": 38248,
+      "__TEXT,__cstring": 38312,
       "__TEXT,__eh_frame": 29896,
       "__TEXT,__gcc_except_tab": 3456,
       "__TEXT,__objc_classname": 757,
@@ -81,17 +81,17 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1614,
       "__TEXT,__swift5_types": 88,
-      "__TEXT,__text": 3979548,
-      "__TEXT,__unwind_info": 26216
+      "__TEXT,__text": 3980588,
+      "__TEXT,__unwind_info": 26280
     }
   },
   "images": {
     "executable_bytes": 4612792,
-    "sha256": "dc9df1533429a516ee6028b6198957a46b7161cf9f8c7119535f09234fba0ce3",
-    "content_sha256": "18c5b2e7f480e32722ff5a6ab1053cd0064040111f982060f27c37259f1b8c48",
-    "why": "03bfc8d0 grows shared plan decoding and validation, list and persisted-type checks, and reply decoders. Linked text grows 1,912 bytes; executable size is unchanged.",
+    "sha256": "587f8d4b71e76b93c82997ef2f7331727475de4266921190c40cd3dce15a79ce",
+    "content_sha256": "73cd45fac76afa96d22f267b17a4a1ca487ff3cf763b52c6ccbe2c6d43345a22",
+    "why": "Interim::land_reply, ReplyBook::issue and admit, and released_work add 952 linked text bytes after the loader's pump shrinks. The reply path reuses the existing lazy hasher-key storage. The construction counter adds 8 BSS bytes, reply paths add 64 source-path bytes and 176 pointer-constant bytes, repacking adds 128 text-constant bytes, and compact unwind grows 48 bytes. The executable stays within its existing pages.",
     "sections": {
-      "__DATA,__bss": 648,
+      "__DATA,__bss": 656,
       "__DATA,__data": 11032,
       "__DATA,__objc_classrefs": 248,
       "__DATA,__objc_const": 6152,
@@ -101,14 +101,14 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 126128,
+      "__DATA_CONST,__const": 126304,
       "__DATA_CONST,__got": 3000,
       "__DATA_CONST,__objc_classlist": 136,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 56,
-      "__TEXT,__const": 259932,
+      "__TEXT,__const": 260060,
       "__TEXT,__constg_swiftt": 1252,
-      "__TEXT,__cstring": 38011,
+      "__TEXT,__cstring": 38075,
       "__TEXT,__eh_frame": 30728,
       "__TEXT,__gcc_except_tab": 3460,
       "__TEXT,__objc_classname": 789,
@@ -125,14 +125,14 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1362,
       "__TEXT,__swift5_types": 100,
-      "__TEXT,__text": 3990768,
-      "__TEXT,__unwind_info": 26896
+      "__TEXT,__text": 3991720,
+      "__TEXT,__unwind_info": 26944
     }
   },
   "text-line-height": {
     "executable_bytes": 4391104,
-    "sha256": "228462e60edce2705b3f9f1ec666157d416c8ccfe21eb4098ac06ba68fb4edd8",
-    "content_sha256": "15a3627972191e1f20a853964124d08e26b3aea4f3e417a01eed82632cd1c136",
-    "why": "03bfc8d0 grows shared plan decoding and validation, list and persisted-type checks, and reply decoders. The styled catalogue links the same shared paths; executable size is unchanged."
+    "sha256": "eaa5c8e3145c2870015cea5b885911ff9312906d995c8484cd129214187ff79c",
+    "content_sha256": "935ff982fef05856760b55781447fe6893a66a67b511bb6bd7ae2d896c1fad0f",
+    "why": "Optional reply-book teardown and outlining shifts add 28 linked text bytes. Repacked constants and compact unwind stay within the existing executable pages."
   }
 }
