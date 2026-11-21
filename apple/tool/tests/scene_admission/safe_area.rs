@@ -642,7 +642,13 @@ fn safe_area_viewport_work_is_bounded() -> Result<()> {
                 ] {
                     let rows = read_viewport_work(&mut device, product, witness.as_deref(), seed)?;
                     if seed == "safe-area-duplicate" {
-                        assert_eq!(viewport_delta(&rows[1], &rows[2])[..3], [2, 1, 1]);
+                        let rotation = viewport_delta(&rows[1], &rows[2]);
+                        // A seeded rotation can span two changed UIKit samples.
+                        // The seed resends each accepted sample once, and the repeat is idle.
+                        assert!(
+                            matches!(rotation[..3], [2, 1, 1] | [4, 2, 2]),
+                            "{host}: expected one duplicate per accepted rotation sample: {rotation:?}"
+                        );
                         check_padding(&rows[2]["admission"], true)?;
                     } else {
                         assert_eq!(rows[0]["admission"]["padding"], json!([0, 0, 0, 0]));
