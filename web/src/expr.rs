@@ -655,8 +655,8 @@ fn lower_checked(
     // Conditionals awaiting their join, innermost last, with the callbacks open at each.
     type Join = (usize, usize, Entry, Option<Entry>, String, usize, usize);
     let mut joins: Vec<Join> = vec![];
-    // Open callbacks: where each ends, its caller's stack, its list and whether it filters.
-    let mut callbacks: Vec<(usize, Vec<Entry>, String, bool)> = vec![];
+    // Open callbacks remember the caller's stack and the start of their statements.
+    let mut callbacks: Vec<(usize, Vec<Entry>, String, bool, usize)> = vec![];
     let (reached, joined) = (slots(plan), crate::routes::joined(plan));
     let transactional = scope.turns || transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
@@ -710,7 +710,7 @@ fn lower_checked(
                     }
                 }
             } else if callbacks.last().is_some_and(|c| c.0 == i.pc) {
-                let (_, caller, list, filter) = callbacks.pop().unwrap();
+                let (_, caller, list, filter, start) = callbacks.pop().unwrap();
                 let body = pop(&mut stack)?;
                 let at = locals.len() - 2;
                 if !stack.is_empty() {
@@ -719,8 +719,20 @@ fn lower_checked(
                 locals.truncate(at);
                 stack = caller;
                 let method = if filter { "filter" } else { "map" };
-                let js = format!("{list}.{method}((a{at},a{})=>{})", at + 1, body.js);
-                stack.push(entry(js, false));
+                let result = if statements.len() == start {
+                    format!("{list}.{method}((a{at},a{})=>{})", at + 1, body.js)
+                } else {
+                    let effects = statements.split_off(start);
+                    let result = format!("callback{}", i.pc);
+                    // An effectful callback runs once even if its result is discarded.
+                    statements.push_str(&format!(
+                        "const {result}={list}.{method}((a{at},a{})=>{{{effects}return {};}});",
+                        at + 1,
+                        body.js
+                    ));
+                    result
+                };
+                stack.push(entry(result, false));
             } else {
                 break;
             }
@@ -831,7 +843,13 @@ fn lower_checked(
                     locals.push(entry(format!("a{at}"), false));
                     locals.push(entry(format!("a{}", at + 1), true));
                     let filter = i.op == Opcode::Filter;
-                    callbacks.push((id as usize, std::mem::take(&mut stack), list, filter));
+                    callbacks.push((
+                        id as usize,
+                        std::mem::take(&mut stack),
+                        list,
+                        filter,
+                        statements.len(),
+                    ));
                     None
                 }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {

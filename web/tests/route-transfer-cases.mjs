@@ -2,7 +2,82 @@ import assert from 'node:assert/strict';
 import {test} from 'bun:test';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 
-export function transferCases({source, redirectSource, variant, drive, serve, eventually, replaceOnce}) {
+export function transferCases({source, redirectSource, variant, drive, serve, eventually, replaceOnce, engines, release}) {
+  async function wrongPress(engine, wrong, seed) {
+    const site = release();
+    const start = performance.now();
+    await drive(engine, site, async ({page, open, requested, complete, arrived}) => {
+      page.setDefaultTimeout(3000);
+      const records = () => page.evaluate(() => navigation.entries().map(entry => entry.getState()));
+      await page.getByTestId('increment').click();
+      const before = await records();
+      await page.evaluate(() => {
+        self.refusal = null;
+        navigation.addEventListener('navigateerror', event => { self.refusal = event.message; });
+      });
+      await open.hover();
+      await page.mouse.down();
+      await eventually(complete, 'the invalid 200 finishes during the press');
+      await page.mouse.up();
+      await eventually(() => requested().length === 2, 'the same click requests a fresh body after the invalid press');
+      if (wrong === 2) {
+        await eventually(() => page.evaluate(() => self.refusal !== null), 'the second invalid body refuses the click');
+        assert.equal(new URL(page.url()).pathname, '/');
+        assert.deepEqual(await records(), before);
+        await page.evaluate(() => document.querySelector('[data-testid=increment]').click());
+        await page.evaluate(() => document.querySelector('[data-testid=open]').click());
+      }
+      await arrived();
+      assert.equal(await page.getByTestId('count').textContent(), String(wrong));
+      assert.deepEqual(requested().map(row => row.status), Array(wrong + 1).fill(200));
+      console.info('WRONG_PRESS_WORK', JSON.stringify({engine, wrong, requests:requested().length, ms:performance.now()-start}));
+    }, {policy:'uncacheable', seed, reply(row, transfers) {
+      if (row.path === site.regions.templates.item && transfers.filter(r => r.path === row.path).length <= wrong) {
+        return new Response(wrong === 1 ? '<html>Sign in</html>' : 'void 0', {
+          headers:{'content-type':wrong === 1 ? 'text/html' : 'text/javascript', 'cache-control':'no-store'},
+        });
+      }
+    }});
+  }
+
+  for (const engine of engines) {
+    for (const wrong of [1, 2]) {
+      test(`${engine} replaces an invalid pressed 200/${wrong}`, () => wrongPress(engine, wrong), 15000);
+    }
+    test(`${engine} a second click abandons a hung press`, async () => {
+      const site = release(), held = Promise.withResolvers();
+      try {
+        await drive(engine, site, async ({page, arrived, requested, transfers}) => {
+          const before = await page.evaluate(() => navigation.entries().map(entry => entry.getState()));
+          await page.mouse.down();
+          await eventually(() => requested().length === 1, 'the press reaches the held response');
+          await page.mouse.up();
+          await eventually(() => transfers.some(row => row.path === site.regions.continuation), 'the first click is pending');
+          assert.equal(requested().length, 1);
+          assert.equal(new URL(page.url()).pathname, '/');
+          assert.deepEqual(await page.evaluate(() => navigation.entries().map(entry => entry.getState())), before);
+          await page.mouse.down();
+          await page.mouse.up();
+          await eventually(() => requested().length === 2, 'the second click requests the abandoned address');
+          await arrived();
+          assert.equal(requested().length, 2, 'the second click uses exactly one new request');
+        }, {policy:'uncacheable', reply(row, transfers) {
+          if (row.path !== site.regions.templates.item || transfers.find(r => r.path === row.path) !== row) return;
+          return new Response(new ReadableStream({async start(controller) {
+            controller.enqueue(new Uint8Array([32]));
+            await held.promise;
+            controller.close();
+          }}), {headers:{'cache-control':'no-store'}});
+        }});
+      } finally { held.resolve(); }
+    }, 15000);
+  }
+
+  test('the invalid 200 check refuses a seed that keeps the invalid body', () =>
+    assert.rejects(() => wrongPress('chromium', 1, html => replaceOnce(html,
+      "try{const x=await c.text;if(typeof eval(x)=='function')return x}catch{}", 'return c.text;')),
+    /the same click requests a fresh body after the invalid press/), 15000);
+
   const visitTimerSource = source
     .replace('  item "/items/:id"', '    item "/items/:id"')
     .replace('  state count = 0', `  state count = 0
@@ -94,6 +169,70 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
   const extraRoutes = count => Array.from({length:count-3}, (_, i) => `  idle${i} "/idle/${i}" render=build\n`).join('');
   const extended = (code, count) => code.replace('component App', extraRoutes(count) + 'component App');
   const bad = () => new Response(null, {status:503, headers:{'cache-control':'no-store'}});
+
+  async function pressedRedirect(kind, routes, seed) {
+    const code = (kind === 'demand' ? action(redirectSource, '    nav = go(nav, target)')
+      .replace('  state count = 0', '  state count = 0\n  state target = "/other"') : redirectSource)
+      .replace('          text "Open item"', '          text "Open item"\n        link href="/other" testId="warm-other"\n          text "Warm other"');
+    const site = variant('pressed-redirect', extended(code, routes));
+    const target = site.regions.templates.other;
+    const start = performance.now();
+    await drive('chromium', site, async ({page, open, transfers}) => {
+      const key = page.getByTestId('warm-other');
+      await key.hover();
+      await page.evaluate(() => addEventListener('click', event => event.preventDefault(), {capture:true, once:true}));
+      const finished = page.waitForEvent('requestfinished', {timeout:4000,
+        predicate: request => new URL(request.url()).pathname === target});
+      await key.click();
+      await finished;
+      await open.evaluate(anchor => anchor.click());
+      await eventually(() => new URL(page.url()).pathname === '/other', 'the pressed redirect address paints');
+      assert.equal(await page.getByTestId('other').textContent(), 'Other');
+      assert.equal(transfers.filter(row => row.path === target).length, 1);
+      assert.equal(transfers.length, 4);
+      console.info('PRESSED_REDIRECT_WORK', JSON.stringify({kind, routes, requests:transfers.length, ms:performance.now()-start}));
+    }, {policy:'uncacheable', seed, reply: (row, transfers) => row.path === target &&
+      transfers.find(r => r.path === target) !== row ? bad() : undefined});
+  }
+
+  for (const routes of [3, 24]) {
+    for (const kind of ['demand', 'hint']) {
+      test(`a redirect ${kind} reuses a separately pressed address/${routes}`, () => pressedRedirect(kind, routes), 15000);
+    }
+  }
+  test('the redirect check refuses a demand that bypasses the pressed address', () =>
+    assert.rejects(() => pressedRedirect('demand', 3, html => replaceOnce(html,
+      'const get=path=>read(path,e.signal,rows[path]);', 'const get=path=>read(path,e.signal);')),
+    /the pressed redirect address paints/), 15000);
+
+  test('a handler that leaves the router alone agrees cold, live and in development', async () => {
+    const code = action(redirectSource, '    count = count + 1');
+    for (const mode of ['development', 'live', 'cold']) {
+      const site = variant('unwritten-router', code, mode === 'development');
+      const observe = async page => page.evaluate(() => [location.pathname,
+        document.querySelector('[data-testid=open]')?.textContent.trim(),
+        document.querySelector('[data-testid=count]')?.textContent]);
+      const check = async page => {
+        await navigate(page, '/items/one');
+        const result = await observe(page);
+        console.info('UNWRITTEN_ROUTER', mode, JSON.stringify(result));
+        assert.deepEqual(result, ['/items/one', 'Open item', '1'], mode);
+      };
+      if (mode !== 'live') await drive('chromium', site, async ({page}) => check(page));
+      else {
+        await drive('chromium', site, async ({page}) => {
+          await navigate(page, '/items/one');
+          await page.evaluate(() => navigation.back().finished.then(() => void 0));
+          assert.equal(new URL(page.url()).pathname, '/');
+          const count = Number(await page.getByTestId('count').textContent());
+          await navigate(page, '/items/one');
+          const result = await observe(page);
+          console.info('UNWRITTEN_ROUTER', mode, JSON.stringify(result));
+          assert.deepEqual(result, ['/items/one', 'Open item', String(count + 1)], mode);
+        });
+      }
+    }
+  }, 15000);
 
   for (const routes of [3, 24]) {
     test(`a missing required redirect is requested, refused and retried/${routes}`, async () => {

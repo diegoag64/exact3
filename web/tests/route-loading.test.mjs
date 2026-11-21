@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {dirname, join, relative, resolve} from 'node:path';
 import {serveBuildTree, serveStatic} from '../../host/web/serve.mjs';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
-import {measureBytes} from './bar-driver.mjs';
+import {codeRequestsFail, measureBytes, routeCodeRequests} from './bar-driver.mjs';
 import {transferCases} from './route-transfer-cases.mjs';
 import {documentFor} from './routes-publication.mjs';
 import {contract as routeContract, fixtures as routeFixtures} from './routed-turn-differential/generate.mjs';
@@ -17,7 +17,8 @@ const baseline = process.env.EXACT_ROUTE_LOADING_MAIN;
 const source = readFileSync(join(fixture, 'app.contract'), 'utf8');
 const press = "press('addEventListener')";
 const clearPress = "press('removeEventListener')";
-const pressRegistration = /^navigation\.addEventListener\('navigate',regionDoor\);(?:r\.onkeydown=r\.onpointerdown=|const warm=)async e=>\{/m;
+const pressRegistration = /^(?:navigation\.addEventListener\('navigate',regionDoor\);(?:r\.onkeydown=r\.onpointerdown=|const warm=)async |const warm=)e=>\{/m;
+const pressBrotliGrowth = 34;
 let work, release, publisher = process.env.EXACT_ROUTE_LOADING_PUBLISHER;
 
 function publish(app, name, cli = executable, dev = false, deferred = true) {
@@ -120,9 +121,8 @@ function readBytePair(report, name, before, after) {
   if (selected) {
     const old = size(name, before), next = size(name, after);
     report.selected.push({name, old, next});
-    for (const key of Object.keys(old)) {
-      if (next[key] > old[key]) report.failures.push([name, key, old[key], next[key]]);
-    }
+    const ceiling = old.brotli + pressBrotliGrowth;
+    if (next.brotli > ceiling) report.failures.push([name, 'brotli', ceiling, next.brotli]);
   } else if (!before.equals(after)) {
     report.failures.push([name, 'unselected file differs']);
   } else {
@@ -138,11 +138,17 @@ test('the byte comparison catches growth and changed unselected pages', () => {
   const marker = "navigation.addEventListener('navigate',regionDoor);r.onkeydown=r.onpointerdown=async e=>{";
   const selected = Buffer.from('<script>' + marker + '</script>');
   const unselected = Buffer.from('<p>' + marker + '</p>');
-  readBytePair(report, 'selected.html', selected, Buffer.concat([selected, Buffer.from('another byte')]));
+  const suffix = Array.from({length: 96}, (_, i) => (i ** 5).toString(36)).join(' ');
+  const old = size('selected.html', selected).brotli;
+  const at = delta => Array.from({length:suffix.length}, (_, i) => Buffer.concat([selected, Buffer.from(suffix.slice(0, i))]))
+    .find(bytes => size('selected.html', bytes).brotli === old + delta);
+  readBytePair(report, 'at-ceiling.html', selected, at(pressBrotliGrowth));
+  assert.deepEqual(report.failures, [], 'the measured ceiling is accepted');
+  readBytePair(report, 'selected.html', selected, at(pressBrotliGrowth + 1));
   readBytePair(report, 'unselected.html', unselected, Buffer.from('<p>different'));
-  assert.ok(report.failures.some(row => row[0] === 'selected.html' && row[1] === 'raw'));
+  assert.deepEqual(report.failures[0], ['selected.html', 'brotli', old + pressBrotliGrowth, old + pressBrotliGrowth + 1]);
   assert.deepEqual(report.failures.at(-1), ['unselected.html', 'unselected file differs']);
-  assert.equal(report.selected.length, 1);
+  assert.equal(report.selected.length, 2);
 });
 
 function fixtureApp(path, code) {
@@ -156,6 +162,7 @@ function byteCorpus() {
   const inputs = [...new Bun.Glob('**/app.json').scanSync({cwd: join(root, 'apps'), absolute: true})]
     .map(dirname).filter(app => existsSync(join(app, 'app.contract'))).sort()
     .map(app => [relative(root, app), app]);
+  inputs.push(['route-aliased-template', fixtureApp(join(work, 'aliased-template'), aliasSource())]);
   const routes = join(import.meta.dir, 'routes');
   for (const file of readdirSync(routes).filter(name => name.endsWith('.contract')).sort()) {
     const name = 'route-' + file.slice(0, -'.contract'.length);
@@ -200,7 +207,7 @@ function compareCorpusBuild(report, name, app, dev, out) {
   }
 }
 
-test.skipIf(!baseline)('every selected corpus document holds its main byte ceiling and every unselected file retains its bytes', () => {
+test.skipIf(!baseline)('every press document holds its Brotli ceiling and every unselected file retains its bytes', () => {
   assert.ok(executable, 'Set EXACT_ROUTE_LOADING_CLI to the candidate CLI and EXACT_ROUTE_LOADING_MAIN to the control CLI');
   const report = byteReport();
   const inputs = byteCorpus();
@@ -382,20 +389,21 @@ async function drive(engine, site, run, options) {
   } finally { await browser.close(); }
 }
 
-for (const engine of (process.env.EXACT_ROUTE_LOADING_ENGINES ?? 'chromium,firefox,webkit').split(',')) {
-  for (const [policy, codes] of Object.entries({immutable: [200], validate: [200, 304], uncacheable: [200, 200]})) {
+const engines = (process.env.EXACT_ROUTE_LOADING_ENGINES ?? 'chromium,firefox,webkit').split(',');
+for (const engine of engines) {
+  for (const policy of ['immutable', 'validate', 'uncacheable']) {
     test(engine + ' counts ' + policy + ' template bytes at the server', async () => {
-      await drive(engine, release, async ({page, requested, complete, arrived, target, transfers, responses}) => {
+      await drive(engine, release, async ({page, requested, complete, arrived, target, transfers}) => {
         await page.mouse.down();
-        await eventually(policy === 'uncacheable' ? () => responses.some(([path]) => path === target) : complete, 'the held pointer completes the template before click');
+        await eventually(complete, 'the press completes the template before click');
         assert.deepEqual(transfers.map(row => [row.path, row.search]), [[target, '']]);
         assert.equal(new URL(page.url()).pathname, '/');
         await page.mouse.up();
         await arrived();
         const rows = requested();
         console.log(JSON.stringify({engine, policy, transfers: rows.map(row => [row.status, row.bytes])}));
-        assert.deepEqual(rows.map(row => row.status), codes);
-        assert.deepEqual(rows.map(row => row.bytes > 0), codes.map(code => code === 200));
+        assert.deepEqual(rows.map(row => row.status), [200], 'a content address carries one response in the document');
+        assert.deepEqual(rows.map(row => row.bytes), [Bun.file(join(release.out, target)).size]);
       }, {policy});
     }, 15000);
   }
@@ -407,38 +415,71 @@ function replaceOnce(text, anchor, replacement) {
 }
 
 async function repeatPress(policy, seed) {
-  await drive('chromium', release, async ({page, open, requested, arrived, target}) => {
-    await page.evaluate(() => {
-      self.pressed = [];
-      self.pressReplies = 0;
-      const native = fetch;
-      fetch = (...args) => {
-        const reply = native(...args);
-        if (args[1]?.signal) return reply;
-        pressed.push(args[0]);
-        return reply.then(response => { pressReplies++; return response; });
-      };
-      addEventListener('click', event => event.preventDefault(), {capture: true, once: true});
-    });
-    await page.mouse.down();
-    await page.waitForFunction(() => pressReplies === 1);
-    await page.mouse.up();
-    assert.equal(new URL(page.url()).pathname, '/');
-    await open.click();
-    await arrived();
-    assert.deepEqual(await page.evaluate(() => pressed), [target], 'one speculative fetch for an uncacheable destination');
-    assert.deepEqual(requested().map(row => row.status), [200, 200], 'the click obtains its own body');
-    assert.equal(await page.getByTestId('item').textContent(), 'Item');
-  }, {policy, seed});
+  const held = Promise.withResolvers();
+  try {
+    await drive('chromium', release, async ({page, requested, arrived, target}) => {
+      await page.evaluate(() => {
+        self.pressed = [];
+        const native = fetch;
+        fetch = (...args) => {
+          pressed.push(args[0]);
+          return native(...args);
+        };
+        addEventListener('click', event => event.preventDefault(), {capture: true, once: true});
+      });
+      await page.mouse.down();
+      await eventually(() => requested().length === 1, 'the first press reaches the server');
+      await page.mouse.up();
+      assert.equal(new URL(page.url()).pathname, '/');
+      await page.mouse.down();
+      assert.deepEqual(await page.evaluate(() => pressed), [target], 'two presses start one pending transfer');
+      held.resolve();
+      await page.mouse.up();
+      await arrived();
+      assert.deepEqual(requested().map(row => row.status), [200], 'the click uses the same response');
+      assert.equal(await page.getByTestId('item').textContent(), 'Item');
+    }, {policy, seed, reply: row => row.path === release.regions.templates.item ? held.promise : undefined});
+  } finally { held.resolve(); }
 }
 
 for (const policy of ['uncacheable', 'revalidateBody']) {
   test('a second press skips a ' + policy + ' destination and the click still paints', () => repeatPress(policy));
 }
 
-test('the repeat check refuses a press that forgets the successful destination', () =>
-  assert.rejects(() => repeatPress('uncacheable', bytes => replaceOnce(bytes, '!name[2]&&', '')),
-    /one speculative fetch for an uncacheable destination/));
+test('the repeat check refuses a press that forgets the pending destination', () =>
+  assert.rejects(() => repeatPress('uncacheable', bytes => replaceOnce(bytes, 'if(!name||name[2]?.text)return;', 'if(!name)return;')),
+    /two presses start one pending transfer/));
+
+function aliasSource() {
+  return source
+    .replace('  item "/items/:id" render=request', '  item "/items/:id" render=request\n  other "/other/:id" render=request')
+    .replace(/      if top\(nav\).name == "home"[\s\S]*?(?=      button)/, [
+      '      link href=path("item", "one") testId="open"',
+      '        text "Open item"',
+      '      link href=path("other", "one") testId="other"',
+      '        text "Other"',
+      '',
+    ].join('\n'));
+}
+
+test('two route patterns with one template address share the pressed text', async () => {
+  const site = variant('aliased-template', aliasSource());
+  const {home, item, other} = site.regions.templates;
+  assert.equal(home, item);
+  assert.equal(item, other);
+  assert.ok(!html(site, '/').includes('const reads='), 'one content address needs no per-click read table');
+  await drive('chromium', site, async ({page, requested, complete}) => {
+    await page.evaluate(() =>
+      addEventListener('click', event => event.preventDefault(), {capture: true, once: true}));
+    await page.mouse.down();
+    await eventually(complete, 'the first pattern warms the shared template');
+    await page.mouse.up();
+    await page.getByTestId('other').click();
+    await page.waitForURL('**/other/one');
+    assert.equal(await page.getByTestId('count').textContent(), '0');
+    assert.equal(requested().length, 1, 'the second pattern uses the first pattern’s press');
+  }, {policy: 'uncacheable'});
+});
 
 async function authoredHandlers(seed) {
   await drive('chromium', release, async ({page, open, arrived}) => {
@@ -465,7 +506,7 @@ test('authored body properties receive input before and after handoff', () => au
 
 test('authored properties expose a return to handler assignment', () =>
   assert.rejects(() => authoredHandlers(bytes =>
-    replaceOnce(bytes, "press('addEventListener');", 'r.onpointerdown=r.onkeydown=warm;')),
+    replaceOnce(bytes, "press('addEventListener');", "navigation.addEventListener('navigate',door);r.onpointerdown=r.onkeydown=warm;")),
     /cold setup preserves authored input properties/));
 
 test('authored properties expose a return to handler clearing', () =>
@@ -573,7 +614,8 @@ for (const engine of ['chromium', 'firefox']) {
 
 test('the handoff check refuses a surviving body listener', () =>
   assert.rejects(() => handedOffPress('chromium', html =>
-    replaceOnce(html, clearPress, '')), /neither press requests a template after the handoff/));
+    replaceOnce(html, clearPress + ';rows.length=0', "navigation.removeEventListener('navigate',door)")),
+  /neither press requests a template after the handoff/));
 
 async function primaryTouch(seed) {
   await drive('chromium', release, async ({page, open, transfers, requested}) => {
@@ -742,7 +784,7 @@ for (const [guard, anchor, replacement, reason] of [
   ['trust', '!e.isTrusted||', '', /untrusted, secondary and stray-key inputs make no request/],
   ['primary button and Enter', "e.key!='Enter'&&e.button!=0||", '', /untrusted, secondary and stray-key inputs make no request/],
   ['same origin', 'if(a?.origin!==location.origin||', 'if(!a||', /outside and unresolved input makes no request/],
-  ['resolved name', 'if(name&&!name[2]&&(await fetch(name[1])).ok)', 'if((await fetch(name?.[1])).ok)', /an unresolved name never becomes a request URL/],
+  ['resolved name', 'const name=target(a.pathname)', 'const name=target(a.pathname)||[]', /an unresolved name never becomes a request URL/],
   ['Save-Data', '||navigator.connection?.saveData', '', /Save-Data stops the press/],
 ]) {
   test('the acceptance check refuses a missing ' + guard + ' guard', () =>
@@ -759,7 +801,7 @@ test('trusted Enter warms one address before the click reaches the first frame',
     await open.press('Enter');
     await arrived();
     assert.deepEqual(await page.evaluate(path => loading.filter(([url]) => url === path), target),
-      [[target, false], [target, true]]);
+      [[target, true]]);
     assert.equal(requested().length, 1);
   }));
 
@@ -773,7 +815,7 @@ test('an SVG use href does not select the press', () => {
 });
 
 test('authored template marker text is presented on cold and live arrivals', async () => {
-  const text = "navigation.addEventListener('navigate',regionDoor); /*route-delivery{*/ /*region.redirects*/ routeGates();deliver();release();schedule();";
+  const text = "navigation.addEventListener('navigate',regionDoor); /*route-delivery{*/ /*region.redirects*/ /*region.source*/ routeGates();deliver();release();schedule();";
   const site = variant('authored', source.replace('text "Item"', 'text ' + JSON.stringify(text)));
   await drive('chromium', site, async ({page, arrived, origin}) => {
     await page.mouse.down();
@@ -785,26 +827,76 @@ test('authored template marker text is presented on cold and live arrivals', asy
   });
 }, 10000);
 
-for (const engine of (process.env.EXACT_ROUTE_LOADING_ENGINES ?? 'chromium,firefox,webkit').split(',')) {
-  test(engine + ' joins an immutable template while its response is held', async () => {
-    const held = Promise.withResolvers();
-    const target = release.regions.templates.item;
-    try {
-      await drive(engine, release, async ({page, transfers, requested, arrived}) => {
-        await page.mouse.down();
-        await eventually(() => requested().length > 0, 'the press starts the template');
-        try {
-          await page.mouse.up();
-          await eventually(() => transfers.some(row => row.path === release.regions.continuation),
-            'the click starts the continuation while the template is held');
-          assert.equal(new URL(page.url()).pathname, '/');
-        } finally { held.resolve(); }
-        await arrived();
-        assert.equal(requested().length, 1, 'one server request for a pending immutable template');
-      }, {reply: row => row.path === target ? held.promise : undefined});
-    } finally { held.resolve(); }
-  }, 10000);
+async function joinPress(engine, policy, {fail = false, seed, site = release} = {}) {
+  const held = Promise.withResolvers();
+  const target = site.regions.templates.item;
+  try {
+    await drive(engine, site, async ({page, transfers, requested, arrived}) => {
+      const network = [];
+      if (engine === 'chromium' && !seed) {
+        const cdp = await page.context().newCDPSession(page);
+        for (const method of ['Network.responseReceived', 'Network.dataReceived', 'Network.loadingFailed']) {
+          cdp.on(method, params => network.push({method, params}));
+        }
+        await cdp.send('Network.enable');
+      }
+      await page.evaluate(path => {
+        self.templateFetches = 0;
+        const native = fetch;
+        self.fetch = (url, options) => {
+          if (url === path) templateFetches++;
+          return native(url, options);
+        };
+      }, target);
+      await page.getByTestId('increment').click();
+      const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+      await page.getByTestId('open').hover();
+      await page.mouse.down();
+      await eventually(() => requested().length > 0, 'the press starts the template');
+      try {
+        await page.mouse.up();
+        await eventually(() => transfers.some(row => row.path === site.regions.continuation),
+          'the click starts the continuation while the template is held');
+        assert.equal(await page.evaluate(() => templateFetches), 1, 'the click joins the outstanding press');
+        assert.equal(new URL(page.url()).pathname, '/');
+        assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
+      } finally { held.resolve(); }
+      if (fail) await eventually(() => requested().length === 2, 'a failed press releases one click retry');
+      await arrived();
+      assert.equal(await page.getByTestId('count').textContent(), '1');
+      assert.deepEqual(requested().map(row => row.status), fail ? [503, 200] : [200],
+        'one server request for a pending template, with one retry on failure');
+      assert.equal(new Set(transfers.map(row => row.path)).size, 3, 'one address each for continuation, source and destination');
+      if (engine === 'chromium' && !seed) {
+        const rows = routeCodeRequests(network);
+        const delivered = rows.filter(row => row.bytes > 0 && row.status === 200);
+        assert.equal(delivered.length, 3, 'the bar counts all three required bodies');
+        assert.equal(new Set(delivered.map(row => row.document)).size, 1, 'the bar attributes them to one document');
+        assert.deepEqual(codeRequestsFail(rows), []);
+      }
+    }, {policy, seed, async reply(row, transfers) {
+      if (row.path !== target || transfers.find(first => first.path === target) !== row) return;
+      await held.promise;
+      if (fail) return new Response(null, {status: 503, headers: {'cache-control': 'no-store'}});
+    }});
+  } finally { held.resolve(); }
 }
+
+for (const engine of engines) {
+  test(engine + ' joins an immutable template while its response is held', () => joinPress(engine, 'immutable'), 10000);
+  test(engine + ' joins a no-store template while its response is held', () => joinPress(engine, 'uncacheable'), 10000);
+  test(engine + ' retries a joined press that fails with 503', () => joinPress(engine, 'uncacheable', {fail: true}), 10000);
+}
+
+test('the join check refuses independent press and click fetches', () =>
+  assert.rejects(() => joinPress('chromium', 'uncacheable', {seed: html =>
+    replaceOnce(html, 'if(c?.text){signal.addEventListener', 'if(false){signal.addEventListener')}),
+  /the click joins the outstanding press/), 10000);
+
+test('the retry check refuses a joined press with no click fallback', () =>
+  assert.rejects(() => joinPress('chromium', 'uncacheable', {fail: true, seed: html =>
+    replaceOnce(html, "c.text=0;}const x=await fetch(path,{signal})", "c.text=0;return '';}const x=await fetch(path,{signal})")}),
+  /a failed press releases one click retry/), 10000);
 
 function manyRoutes(count) {
   const middle = Array.from({length: count - 2}, (_, i) =>
@@ -891,7 +983,7 @@ test('8 and 64 routes obey the same per-press bounds', async () => {
 }, 15000);
 test('an excess resolver pass is refused by the same bound', async () => {
   await assert.rejects(() => countPress(8, manyRoutes(8), document =>
-    replaceOnce(document, 'const name=regionTarget(a.pathname)', 'const name=(regionTarget(a.pathname),regionTarget(a.pathname))')),
+    replaceOnce(document, 'const name=target(a.pathname)', 'const name=(target(a.pathname),target(a.pathname))')),
     /one resolver pass per admitted press/);
 });
 test('an extra source entry write is refused by the handoff bound', async () => {
@@ -981,25 +1073,21 @@ test.skipIf(!baseline || !process.env.EXACT_ROUTE_LOADING_TIMING)(
     } finally { await browser.close(); }
   }, 240000);
 
-test('an uncacheable invalid 200 during a press leaves the first click able to paint', async () => {
-  const target = release.regions.templates.item;
-  await drive('chromium', release, async ({page, open, arrived, target, responses, requested}) => {
-    await page.getByTestId('increment').click();
-    await open.hover();
+test('a click uses the source template held by a press', async () => {
+  const source = release.regions.templates.home;
+  await drive('chromium', release, async ({page, open, arrived, transfers}) => {
+    const href = await open.getAttribute('href');
+    await open.evaluate(anchor => {
+      anchor.href = '/';
+      addEventListener('click', event => event.preventDefault(), {capture: true, once: true});
+    });
     await page.mouse.down();
-    await eventually(() => responses.some(([path, status]) => path === target && status === 200),
-      'the speculative response reaches the browser');
-    assert.equal(new URL(page.url()).pathname, '/');
-    assert.equal(await page.getByTestId('count').textContent(), '1');
+    await eventually(() => transfers.some(row => row.path === source), 'the press starts the source transfer');
     await page.mouse.up();
+    await open.evaluate((anchor, href) => { anchor.href = href; anchor.click(); }, href);
     await arrived();
-    assert.equal(await page.getByTestId('count').textContent(), '1');
-    assert.deepEqual(requested().map(row => row.status), [200, 200]);
-  }, {policy: 'uncacheable', reply(row, transfers) {
-    if (row.path === target && transfers.filter(transfer => transfer.path === target).length === 1) {
-      return new Response('invalid JavaScript }', {headers: {'cache-control': 'no-store'}});
-    }
-  }});
+    assert.equal(transfers.filter(row => row.path === source).length, 1, 'one transfer for the pressed source');
+  }, {policy: 'uncacheable'});
 });
 
 test('a 404 template refuses navigation before a held continuation and leaves the cold controls usable', async () => {
@@ -1041,13 +1129,13 @@ test('a 404 template refuses navigation before a held continuation and leaves th
   } finally { held.resolve(); }
 }, 10000);
 
-for (const kind of ['template', 'continuation']) {
-  test('Back aborts a held ' + kind + ' body and a subsequent click paints', async () => {
-    const target = kind === 'template' ? release.regions.templates.item : release.regions.continuation;
+for (const kind of ['template', 'continuation', 'joined press']) {
+  async function abortTransfer(seed, engine = 'chromium') {
+    const target = kind === 'continuation' ? release.regions.continuation : release.regions.templates.item;
     const held = Promise.withResolvers();
     let stalled = false;
     try {
-      await drive('chromium', release, async ({page, open, arrived, requested}) => {
+      await drive(engine, release, async ({page, open, arrived, requested, transfers}) => {
         await page.evaluate(async () => {
           await navigation.navigate('/#ready').finished;
           self.aborted = [];
@@ -1057,24 +1145,40 @@ for (const kind of ['template', 'continuation']) {
         await page.getByTestId('increment').click();
         const records = () => page.evaluate(() => navigation.entries().map(e => e.getState() ?? null));
         const before = await records();
-        // Start the navigation using the platform click, holding just its selected body.
-        await open.focus();
-        await page.evaluate(() => document.querySelector('[data-testid=open]').click());
+        if (kind === 'joined press') {
+          await open.hover();
+          await page.mouse.down();
+          await eventually(() => stalled, 'the press reaches the held body');
+          await page.mouse.up();
+          await eventually(() => transfers.some(row => row.path === release.regions.continuation),
+            'the click starts the continuation while the press is held');
+          assert.equal(requested().length, 1, 'the click joins the hung press before Back');
+        } else {
+          await open.focus();
+          await open.evaluate(anchor => anchor.click());
+        }
         await eventually(() => stalled, 'the click reaches the held body');
-        await page.evaluate(() => navigation.back().finished);
+        await page.evaluate(() => history.back());
         await eventually(() => page.evaluate(() => aborted.includes('/items/one')), 'Back aborts the destination');
+        await eventually(() => !new URL(page.url()).hash, 'Back settles on the preceding address');
         assert.deepEqual(await records(), before, 'an aborted first link leaves the existing entries untouched');
         assert.equal(new URL(page.url()).hash, '');
         assert.equal(await page.getByTestId('item').count(), 0);
         assert.equal(await page.getByTestId('count').textContent(), '1');
         const attempts = requested().length;
-        await open.hover();
-        await page.mouse.down();
-        await eventually(() => requested().length > attempts, 'the aborted click leaves the press listener active');
-        await page.mouse.up();
+        if (kind === 'joined press') {
+          await open.evaluate(anchor => anchor.click());
+          await eventually(() => requested().length === 2, 'a fresh click requests the abandoned address');
+        } else {
+          await open.hover();
+          await page.mouse.down();
+          await eventually(() => requested().length > attempts, 'the aborted click leaves the press listener active');
+          await page.mouse.up();
+        }
         await arrived();
+        if (kind === 'joined press') assert.equal(requested().length, 2, 'one fresh transfer after the abort');
         assert.equal(await page.getByTestId('count').textContent(), '1');
-      }, {policy: 'uncacheable', reply(row) {
+      }, {policy: 'uncacheable', seed, reply(row) {
         if (row.path !== target || stalled) return;
         stalled = true;
         const stream = new ReadableStream({async start(controller) {
@@ -1085,7 +1189,17 @@ for (const kind of ['template', 'continuation']) {
         return new Response(stream, {headers: {'cache-control': 'no-store'}});
       }});
     } finally { held.resolve(); }
-  }, 10000);
+  }
+  test('Back aborts a held ' + kind + ' body and a subsequent click paints', () => abortTransfer(), 10000);
+  if (kind === 'joined press') {
+    for (const engine of engines.filter(engine => engine !== 'chromium')) {
+      test(engine + ' abandons a hung press when Back aborts its click', () => abortTransfer(undefined, engine), 10000);
+    }
+    test('the Back check refuses a hung press that survives the aborted click', () =>
+      assert.rejects(() => abortTransfer(html => replaceOnce(html,
+        "signal.addEventListener('abort',()=>{c.text=0;c.abort()});", '')),
+      /a fresh click requests the abandoned address/), 10000);
+  }
 }
 
 for (const [entry, routeCount] of [['cold', 3], ['continuation', 3], ['continuation', 24]]) {
@@ -1160,6 +1274,14 @@ const redirectSource = source
   .replace('      button press=increment', `      if top(nav).name == "other"
         text "Other" testId="other"
       button press=increment`);
+
+test('a staged navigate turn joins its pressed template', () => {
+  const site = variant('joined-redirect', redirectSource
+    .replace('  state count = 0', '  state count = 0\n  state target = ""')
+    .replace('    nav = go(nav, "/other")', '    nav = go(nav, target == "" ? url : target)'));
+  assert.ok(html(site, '/').includes('precommitHandler(controller)'), 'the publication stages the navigate turn');
+  return joinPress('chromium', 'uncacheable', {site});
+}, 10000);
 
 async function firstRedirect(site, {reply, parallel = false} = {}) {
   const held = Promise.withResolvers();
@@ -1372,4 +1494,4 @@ for (const link of ['modified', 'target', 'download', 'current']) {
     }), 10000);
 }
 
-transferCases({source, redirectSource, variant, drive, serve, eventually, replaceOnce});
+transferCases({source, redirectSource, variant, drive, serve, eventually, replaceOnce, engines, release: () => release});

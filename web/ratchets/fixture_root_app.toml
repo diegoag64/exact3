@@ -18,7 +18,7 @@
 # counts the visit restoration from 01304884 and entry cleanup from 049ceb3e.
 # The activation continuation ships only the instance and frame readers it uses.
 # The continuation carries timer deadlines and waits for each template before committing the entry.
-raw = 343619
-brotli = 92891
-script = 267969
-script_brotli = 73944
+raw = 339609
+brotli = 92184
+script = 263959
+script_brotli = 73157

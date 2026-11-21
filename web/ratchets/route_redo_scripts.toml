@@ -141,10 +141,10 @@
 "member-owned-version-64-release" = [10747]
 "member-owned-version-8-release" = [10753]
 "member-replace-release" = [9910]
-"member-request-distinct-release" = [1397] # The cold loader checks a factory before handoff. The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,953 Brotli bytes.
-"member-request-extra-release" = [1392] # The cold loader checks a factory before handoff. The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,997 Brotli bytes.
-"member-request-group-release" = [1396] # The cold loader checks a factory before handoff.
-"member-request-release" = [1397] # The cold loader checks a factory before handoff. The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,942 Brotli bytes.
+"member-request-distinct-release" = [1336] # The cold loader checks a factory before handoff. The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,953 Brotli bytes.
+"member-request-extra-release" = [1332] # The cold loader checks a factory before handoff. The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,997 Brotli bytes.
+"member-request-group-release" = [1332] # The cold loader checks a factory before handoff.
+"member-request-release" = [1348] # The cold loader checks a factory before handoff. The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,942 Brotli bytes.
 "member-retire-resource-release" = [11134]
 "member-retire-window-release" = [294, 13012]
 "member-routed-count-release" = [12297]
