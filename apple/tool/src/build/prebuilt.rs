@@ -1,6 +1,8 @@
 //! One simulator resident executable; app inputs are stamped after the cache lookup.
 use super::*;
-use exact_session_host::{BuildInput, BuildPublication, BuildRecord, BuildStatus, BuildStep};
+use exact_session_host::{
+    lease::process_identity, BuildInput, BuildPublication, BuildRecord, BuildStatus, BuildStep,
+};
 use publication::{Output, Publication};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -398,6 +400,126 @@ impl Drop for Building {
     }
 }
 
+const HOST_BUILD_MARKER: &str = "building-v1";
+const BUILDER_HOLDER: &str = "holder.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BuilderIdentity {
+    pid: u32,
+    process: String,
+}
+
+impl BuilderIdentity {
+    fn work_path(&self, tree: &Path, key: &str) -> PathBuf {
+        let start = digest(self.process.as_bytes());
+        tree.join(format!("target/skelios/host-{key}-{}-{start}", self.pid))
+    }
+}
+
+struct HostBuild {
+    pending: PathBuf,
+    owner: BuilderIdentity,
+    _lock: BuilderLock,
+}
+
+impl Drop for HostBuild {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.pending);
+    }
+}
+
+struct BuilderLock(fs::File);
+
+impl Drop for BuilderLock {
+    fn drop(&mut self) {
+        // A child can still hold an inherited descriptor until it has exec'd.
+        let _ = self.0.unlock();
+    }
+}
+
+impl HostBuild {
+    fn publish(self, host: &Path) -> Result<()> {
+        let pending = &self.pending;
+        fs::remove_file(pending.join(BUILDER_HOLDER))
+            .and_then(|()| fs::rename(pending, host))
+            .map_err(|e| {
+                format!(
+                    "publish prebuilt host {}: {e}; check the host cache and retry",
+                    host.display()
+                )
+                .into()
+            })
+    }
+}
+
+fn claim_host_build(host: &Path, key: &str) -> Result<Option<HostBuild>> {
+    claim_host_build_with(host, key, open_builder_lock)
+}
+
+fn open_builder_lock(path: &Path) -> std::io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+}
+
+fn claim_host_build_with(
+    host: &Path,
+    key: &str,
+    open_lock: impl FnOnce(&Path) -> std::io::Result<fs::File>,
+) -> Result<Option<HostBuild>> {
+    let pending = host.with_extension(HOST_BUILD_MARKER);
+    let unavailable = |e| {
+        format!("prebuilt host {key} rebuild unavailable: {e}; check the host cache directory and retry")
+    };
+    let waiting = || format!("prebuilt host {key} rebuild unavailable; wait for its builder");
+    let lock = open_lock(&host.with_extension("lock")).map_err(unavailable)?;
+    let lock = match lock.try_lock() {
+        Ok(()) => BuilderLock(lock),
+        Err(fs::TryLockError::WouldBlock) if host.exists() => return Ok(None),
+        Err(fs::TryLockError::WouldBlock) => return Err(waiting().into()),
+        Err(fs::TryLockError::Error(e)) => return Err(unavailable(e).into()),
+    };
+    if host.exists() {
+        return Ok(None);
+    }
+    let holder = pending.join(BUILDER_HOLDER);
+    match fs::read(&holder) {
+        Ok(record) => {
+            let owner: BuilderIdentity = serde_json::from_slice(&record).map_err(|e| {
+                format!("prebuilt host {key} has an unreadable builder identity: {e}; check its .{HOST_BUILD_MARKER} entry")
+            })?;
+            if process_identity(owner.pid)?.as_ref() == Some(&owner.process) {
+                return Err(waiting().into());
+            }
+        }
+        // A builder can exit before publishing its holder record.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unavailable(e).into()),
+    }
+    let pid = std::process::id();
+    let process = process_identity(pid)?.ok_or("cannot identify the host builder; check ps")?;
+    let owner = BuilderIdentity { pid, process };
+    let record = serde_json::to_vec(&owner).map_err(|e| e.to_string())?;
+    match fs::remove_dir_all(&pending) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unavailable(e).into()),
+    }
+    fs::create_dir(&pending).map_err(unavailable)?;
+    let temporary = pending.join("holder.tmp");
+    let build = HostBuild {
+        pending,
+        owner,
+        _lock: lock,
+    };
+    fs::write(&temporary, record)
+        .and_then(|()| fs::rename(temporary, holder))
+        .map_err(unavailable)?;
+    Ok(Some(build))
+}
+
 fn workspace(work: &Path) -> Result<()> {
     let parent = work
         .parent()
@@ -435,7 +557,17 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
     let cache = cache()?;
     fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let host = cache.join(&key);
-    if host.exists() {
+    let building = if host.exists() {
+        None
+    } else {
+        if kind == ResidentKind::Core && super::catalogue::declared("cache:apple-resident") {
+            return Err(Failure::environment(format!(
+                "resident simulator host {key} was not published; rerun the resident_host publisher"
+            )));
+        }
+        claim_host_build(&host, &key)?
+    };
+    let Some(building) = building else {
         validate(&host, &key)?;
         let steps = [ARCHIVE, LINK].map(|name| {
             step(
@@ -450,16 +582,9 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
             selection: recipe.selection(sdk),
             steps,
         });
-    }
-    if kind == ResidentKind::Core && super::catalogue::declared("cache:apple-resident") {
-        return Err(Failure::environment(format!(
-            "resident simulator host {key} was not published; rerun the resident_host publisher"
-        )));
-    }
-    let pending = cache.join(format!("{key}.building"));
-    fs::create_dir(&pending).map_err(|e| format!("prebuilt host {key} rebuild unavailable: {e}; wait for its builder or remove an abandoned .building entry"))?;
-    let _building = Building(pending.clone());
-    let work = root().join(format!("target/skelios/host-{key}-{}", std::process::id()));
+    };
+    let pending = &building.pending;
+    let work = building.owner.work_path(&root(), &key);
     workspace(&work)?;
     let _work = Building(work.clone());
     stage("compile")?;
@@ -521,7 +646,7 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
     if identity()?.key != key {
         return Err("development host inputs changed during rebuild; retry open ios".into());
     }
-    fs::rename(&pending, &host).map_err(|e| e.to_string())?;
+    building.publish(&host)?;
 
     Ok(Prepared {
         host,

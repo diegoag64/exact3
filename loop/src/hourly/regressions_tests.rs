@@ -600,9 +600,15 @@ fn private_rows_keep_only_declared_native_cache_outputs() {
         "env -u CARGO_TARGET_DIR cargo build --offline -p leaf --target-dir '{}'",
         target.display()
     );
+    let staged =
+        "cargo build --offline -p leaf --target-dir target/carrier-fixture/.exact/carrier/target";
     assert!(!guard.shell(&carrier, deadline).unwrap().success);
+    let refused = guard.shell(staged, deadline).unwrap();
+    assert_eq!(refused.code, Some(125), "{}", refused.log);
     guard.native_cache = true;
     assert!(guard.shell(&carrier, deadline).unwrap().success);
+    let admitted = guard.shell(staged, deadline).unwrap();
+    assert!(admitted.success, "{}", admitted.log);
     assert!(guard.shell(native, deadline).unwrap().success);
     let refused =
         guard.shell("cargo build --offline -p leaf --target-dir target", deadline).unwrap();
@@ -613,6 +619,256 @@ fn private_rows_keep_only_declared_native_cache_outputs() {
             .unwrap()
             .success
     );
+}
+
+#[test]
+fn native_cargo_outputs_stay_in_this_checkout() {
+    let repo = Repo::new();
+    let foreign = Repo::new();
+    let root = repo.directory.path();
+    let mut guard = super::artifacts::Guard::new(root, repo.cache.path(), true, 1).unwrap();
+    guard.own_target(&root.join("target/private"));
+    guard.native_cache = true;
+    let target = foreign.directory.path().join(".exact/carrier/target");
+    std::os::unix::fs::symlink(foreign.directory.path(), root.join("native-alias")).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut admitted = Vec::new();
+    for command in [
+        format!("cargo build --offline -p leaf --target-dir '{}'", target.display()),
+        format!("CARGO_TARGET_DIR='{}' cargo build --offline -p leaf", target.display()),
+        format!("CARGO_BUILD_TARGET_DIR='{}' cargo build --offline -p leaf", target.display()),
+        format!("CARGO_BUILD_BUILD_DIR='{}' cargo build --offline -p leaf", target.display()),
+        "cargo build --offline -p leaf --target-dir native-alias/.exact/carrier/target".into(),
+        format!(
+            "cargo build --offline -p leaf --config 'build.build-dir=\"{}\"'",
+            target.display()
+        ),
+        format!(
+            "EXACT_HOURLY_GUARD_ROOT='{}' cargo build --offline -p leaf --target-dir '{}/target/skelios/fixture'",
+            foreign.directory.path().canonicalize().unwrap().display(),
+            foreign.directory.path().display()
+        ),
+    ] {
+        let output = guard.shell(&command, deadline).unwrap();
+        if output.code != Some(125) || !output.log.contains("private-target-override") {
+            admitted.push(command);
+        }
+    }
+    assert!(admitted.is_empty() && !target.exists(), "admitted: {admitted:?}");
+}
+
+#[test]
+fn cargo_output_overrides_follow_directory_ownership() {
+    let repo = Repo::new();
+    let root = repo.directory.path().canonicalize().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let mut guard = super::artifacts::Guard::new(&root, storage.path(), false, 1).unwrap();
+    let private = root.join("target/private");
+    repo.write("target/private/keep/.keep", "");
+    repo.write("target/private-sibling/.keep", "");
+    repo.write("target/skelios/.keep", "");
+    std::os::unix::fs::symlink(root.join("target"), private.join("escape")).unwrap();
+    std::os::unix::fs::symlink(root.join("target"), root.join("target/skelios/escape")).unwrap();
+    std::os::unix::fs::symlink(root.join("target/not-yet"), private.join("dangling")).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut failures = Vec::new();
+    let run = |guard: &super::artifacts::Guard,
+               cases: &[(&str, &str, bool)],
+               failures: &mut Vec<String>| {
+        for &(environment, args, admitted) in cases {
+            let output = guard
+                .shell(&format!("{environment} cargo build --offline -p leaf {args}"), deadline)
+                .unwrap();
+            if if admitted {
+                !output.success
+            } else {
+                output.code != Some(125) || !output.log.contains("private-target-override")
+            } {
+                failures
+                    .push(format!("{environment} {args} (admitted: {admitted}): {}", output.log));
+            }
+        }
+    };
+    guard.own_target(&private);
+    run(
+        &guard,
+        &[
+            ("", "--target-dir 'target/private/cli output'", true),
+            ("", "--target-dir=target/private/keep/../equals", true),
+            ("", "--config 'build.build-dir=\"target/private/build\"'", true),
+            ("", "--config=\"build.build-dir='target/private/literal'\"", true),
+            ("CARGO_TARGET_DIR=target/private/env", "", true),
+            ("CARGO_BUILD_BUILD_DIR=target/private/env-build", "", true),
+            ("CARGO_BUILD_TARGET_DIR=target/private/env-target", "", true),
+            ("", "--target-dir target", false),
+            ("", "--target-dir=target/private-sibling", false),
+            ("", "--target-dir target/private/keep/../../debug", false),
+            ("", "--target-dir target/private/escape/debug", false),
+            ("", "--target-dir target/private/dangling/debug", false),
+            ("", "--config 'build.build-dir=\"target/private/escape/debug\"'", false),
+            ("", "--config 'build.build-dir=\"{workspace-root}/target/debug\"'", false),
+            ("CARGO_TARGET_DIR=target/private/../debug", "", false),
+            ("CARGO_BUILD_BUILD_DIR=target/env-build", "", false),
+            ("CARGO_BUILD_BUILD_DIR='{workspace-root}/target/env-template'", "", false),
+            ("CARGO_BUILD_BUILD_DIR='target/private/template}'", "", false),
+            ("CARGO_BUILD_TARGET_DIR=target/env-target", "", false),
+            ("CARGO_BUILD_TARGET_DIR='target/private/{workspace-path-hash}'", "", false),
+            ("CARGO_BUILD_TARGET_DIR='target/private/template}'", "", false),
+            ("", "--target-dir target/skelios/recipe", false),
+        ],
+        &mut failures,
+    );
+    guard.native_cache = true;
+    run(&guard, &[
+        ("", "--target-dir target/skelios/recipe --config 'build.build-dir=\"target/skelios/recipe\"'", true),
+        ("", "--target-dir target/skelios/recipe --config 'build.build-dir=\"target/debug\"'", false),
+        ("", "--target-dir target/skelios/escape/debug", false),
+        ("", "--target-dir target/skelios/../debug", false),
+    ], &mut failures);
+    let undeclared = super::artifacts::Guard::new(&root, storage.path(), false, 1).unwrap();
+    run(&undeclared, &[("", "--target-dir target", false)], &mut failures);
+    assert!(failures.is_empty() && !root.join("target/debug").exists(), "{}", failures.join("\n"));
+    assert!(private.join("env-build").is_dir());
+    assert!(!root.join("target/env-build").exists());
+    assert!(!root.join("target/env-template").exists());
+}
+
+#[test]
+fn private_cargo_allows_profile_assignments_and_the_checkout_release_config() {
+    let repo = Repo::new();
+    let fixture = Repo::new();
+    let root = repo.directory.path();
+    let mut guard = super::artifacts::Guard::new(root, repo.cache.path(), true, 1).unwrap();
+    guard.own_target(&root.join("target/private"));
+    let escaped = root.join("target/profile-escape");
+    let redirect = format!("[build]\nbuild-dir = \"{}\"\n", escaped.display());
+    repo.write("profile.local.toml", &redirect);
+    repo.write("profile.dev.opt-level=2", &redirect);
+    repo.write("apple/tool/release.toml", "[profile.dev]\nopt-level = 1\n");
+    repo.write("leaf/apple/tool/release.toml", &redirect);
+    fixture.write("profile.local.toml", &redirect);
+    let release = root.join("apple/tool/release.toml");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut failures = Vec::new();
+    for (cwd, option, native, admitted) in [
+        (root, "--config profile.dev.opt-level=1", false, true),
+        (root, "--config=profile.dev.opt-level=1", false, true),
+        (root, "--config profile.dev.package.leaf.opt-level=1", false, true),
+        (root, "--config 'profile.dev={opt-level=1}'", false, false),
+        (root, "--config profile.local.toml", false, false),
+        (root, "--config=profile.local.toml", false, false),
+        (root, "--config profile.dev.opt-level=2", false, false),
+        (root, "--config=profile.dev.opt-level=2", false, false),
+        (fixture.directory.path(), "--config profile.local.toml", false, false),
+        (root, "--config apple/tool/release.toml", false, false),
+        (root, "--config apple/tool/release.toml", true, true),
+        (&root.join("leaf"), "--config ../apple/tool/release.toml", true, true),
+        (&root.join("leaf"), "--config apple/tool/release.toml", true, false),
+        (&root.join("leaf"), &format!("--config='{}'", release.display()), true, true),
+    ] {
+        guard.native_cache = native;
+        let command = format!("cd '{}' && cargo build --offline -p leaf {option}", cwd.display());
+        let output = guard.shell(&command, deadline).unwrap();
+        if if admitted {
+            !output.success
+        } else {
+            output.code != Some(125) || !output.log.contains("private-target-override")
+        } {
+            failures.push(format!("{command} (admitted: {admitted}): {}", output.log));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(!escaped.exists(), "Cargo wrote using the shadow config");
+}
+
+#[test]
+fn private_artifact_preparation_checks_cargo_output_environment() {
+    let repo = Repo::new();
+    let root = repo.directory.path();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let prepare = |variable, directory| {
+        super::artifacts::Plan::build(
+            root,
+            &format!("{variable}={directory} cargo build --offline -p leaf"),
+            repo.cache.path(),
+            deadline,
+            Some(&root.join("target/private")),
+        )
+    };
+    assert!(prepare("CARGO_BUILD_BUILD_DIR", "target/private/build").is_ok());
+    for variable in ["CARGO_BUILD_BUILD_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_ARTIFACT_DIR"]
+    {
+        let result = prepare(variable, "target/unowned");
+        match result {
+            Err(super::deadlines::PhaseError::Failure(error)) => {
+                assert!(error.contains("private-target-override"), "{variable}: {error}");
+            }
+            Err(super::deadlines::PhaseError::TimedOut(error)) => panic!("{variable}: {error}"),
+            Ok(_) => panic!("{variable}: private build accepted an unowned output"),
+        }
+    }
+    assert!(!root.join("target/unowned").exists());
+}
+
+#[test]
+fn private_cargo_checks_artifact_output_selectors() {
+    let repo = Repo::new();
+    let fixture = Repo::new();
+    let root = repo.directory.path();
+    repo.write("app/src/main.rs", "fn main() {}\n");
+    fixture.write("app/src/main.rs", "fn main() {}\n");
+    let mut guard = super::artifacts::Guard::new(root, repo.cache.path(), true, 1).unwrap();
+    guard.own_target(&root.join("target/private"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let sibling = root.file_name().unwrap().to_str().unwrap();
+    let relative = format!("../{sibling}/target/escaped");
+    let run = |cwd: &std::path::Path, env, args| {
+        guard
+            .shell(
+                &format!(
+                    "cd '{}' && RUSTC_BOOTSTRAP=1 {env} cargo build --offline -Zunstable-options -p app {args}",
+                    cwd.display()
+                ),
+                deadline,
+            )
+            .unwrap()
+    };
+    let cases = [
+        (root, "", "--artifact-dir target/private/separate", true),
+        (root, "", "--artifact-dir=target/private/equals", true),
+        (root, "CARGO_BUILD_ARTIFACT_DIR=target/private/env", "", true),
+        (root, "", "--artifact-dir target/escaped", false),
+        (root, "", "--artifact-dir=target/escaped", false),
+        (root, "", "--out-dir target/escaped", false),
+        (root, "", "--out-dir=target/escaped", false),
+        (root, "CARGO_BUILD_ARTIFACT_DIR=target/escaped", "", false),
+        (fixture.directory.path(), "", &format!("--artifact-dir='{relative}'"), false),
+        (fixture.directory.path(), &format!("CARGO_BUILD_ARTIFACT_DIR='{relative}'"), "", false),
+    ];
+    let mut failures = Vec::new();
+    for (cwd, env, args, admitted) in cases {
+        let output = run(cwd, env, args);
+        if if admitted {
+            !output.success
+        } else {
+            output.code != Some(125) || !output.log.contains("private-target-override")
+        } {
+            failures.push(format!("{env} {args} (admitted: {admitted}): {}", output.log));
+        }
+    }
+    for legacy in ["--out-dir target/private/legacy", "--out-dir=target/private/legacy"] {
+        let output = run(root, "", legacy);
+        assert!(output.success || output.log.contains("--out-dir"), "{}", output.log);
+    }
+    let app = guard
+        .shell("cargo run --offline -p app -- --artifact-dir target/escaped", deadline)
+        .unwrap();
+    assert!(app.success, "{}", app.log);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    for form in ["separate", "equals", "env"] {
+        assert!(root.join("target/private").join(form).join("app").is_file(), "{form}");
+    }
+    assert!(!root.join("target/escaped").exists());
 }
 
 #[test]
@@ -677,6 +933,45 @@ fn private_cargo_keeps_an_outside_fixture_in_its_own_target() {
         !refused.success && refused.log.contains("private-target-override"),
         "an outside cwd must not bypass root ownership: {}",
         refused.log
+    );
+    let sibling = root.directory.path().file_name().unwrap().to_str().unwrap();
+    let shared = format!("../{sibling}/target");
+    let mut admitted = Vec::new();
+    for command in [
+        format!("cargo build --offline -p leaf --target-dir '{shared}'"),
+        format!("cargo build --offline -p leaf --target-dir='{shared}'"),
+        format!("cargo build --offline -p leaf --target-dir '../{sibling}/missing/../target'"),
+        format!("CARGO_TARGET_DIR='{shared}' cargo build --offline -p leaf"),
+        format!("CARGO_BUILD_TARGET_DIR='{shared}' cargo build --offline -p leaf"),
+        format!("CARGO_BUILD_BUILD_DIR='{shared}' cargo build --offline -p leaf"),
+        format!("cargo build --offline -p leaf --config 'build.build-dir=\"{shared}\"'"),
+    ] {
+        let output = guard.shell(&format!("cd '{cwd}' && {command}"), deadline).unwrap();
+        if output.code != Some(125) || !output.log.contains("private-target-override") {
+            admitted.push(command);
+        }
+    }
+    let outside = guard
+        .shell(
+            &format!("cd '{cwd}' && cargo build --offline -p leaf --target-dir ./own-target"),
+            deadline,
+        )
+        .unwrap();
+    assert!(outside.success, "{}", outside.log);
+    assert!(fixture.directory.path().join("own-target/debug/libleaf.rlib").is_file());
+    let private = guard
+        .shell(
+            &format!(
+                "cd '{cwd}' && cargo build --offline -p leaf --target-dir '{shared}/private/explicit'"
+            ),
+            deadline,
+        )
+        .unwrap();
+    assert!(private.success, "{}", private.log);
+    assert!(root.directory.path().join("target/private/explicit/debug/libleaf.rlib").is_file());
+    assert!(
+        admitted.is_empty() && !root.directory.path().join("target/debug").exists(),
+        "admitted: {admitted:?}"
     );
 }
 

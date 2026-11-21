@@ -1,6 +1,6 @@
-check = "cargo test -p exact-apple-tool --lib -- --include-ignored --nocapture catalogue_keys_select_the_changed_archive_inputs catalogue_dispatcher_loader_keeps_the_manual_key catalogue_refuses_a_manifest_edit_after_resolution catalogue_keys_include_build_dependency_checksums catalogue_keys_include_resolved_features catalogue_compiler_observes_the_keyed_loader_path interrupted_catalogue_rebuilds_only_missing_archives"
+check = "cargo test -p exact-apple-tool --lib -- --include-ignored --nocapture catalogue_keys_select_the_changed_archive_inputs catalogue_dispatcher_loader_keeps_the_manual_key catalogue_refuses_a_manifest_edit_after_resolution catalogue_keys_include_build_dependency_checksums catalogue_keys_include_resolved_features catalogue_compiler_observes_the_keyed_loader_path interrupted_catalogue_rebuilds_only_missing_archives guarded_catalogue_publishes_with_an_outside_loader"
 
-builds = "Compiles tiny real archives in the interruption fixture."
+builds = "Compiles real archives for the interruption and private publisher checks."
 exclusive = ["cache:apple-catalogue-fixtures"]
 
 gate = false
@@ -12,4 +12,4 @@ paths = ["apple", "engine", "scene", "Cargo.lock", "rust-toolchain.toml"]
 
 requires = ["xcrun --sdk iphoneos --show-sdk-path"]
 
-reason = "The carrier edit changes 30 of 34 archive keys and retains four. Lockfile checksums only change keys for archives that use those packages. Manual and dispatcher keys agree, resolution races are refused, and a killed publisher recompiles only its missing fixture archives."
+reason = "The carrier edit changes 30 of 34 archive keys and retains four. Lockfile checksums only change keys for archives that use those packages. Manual and dispatcher keys agree, resolution races are refused, a killed publisher recompiles only its missing fixture archives, and an outside loader keeps archives in the publisher's private build."

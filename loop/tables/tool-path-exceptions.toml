@@ -74,10 +74,6 @@ hits = ["target/aarch64-apple-ios-sim/release/build"]
 reason = "The standalone native trial reads its generated source and archive from its declared build resource."
 hits = ["target/aarch64-apple-ios-sim/release/libscene_comparison.a", "target/aarch64-apple-ios-sim/release/build"]
 
-["web/tests/turn-browser.test.mjs"]
-reason = "The test reads its release publication from its temporary directory."
-hits = ["'release/index.html"]
-
 ["web/tests/turn-shop-browser.test.mjs"]
 reason = "The test reads its release publication from its temporary directory."
 hits = ["'release/turn-shop"]

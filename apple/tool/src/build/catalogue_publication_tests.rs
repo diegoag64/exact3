@@ -94,10 +94,7 @@ fn interrupt_publication(directory: &Path) -> ! {
 
 #[test]
 fn changed_input_refuses_only_the_unverified_archive_and_catalogue() {
-    let directory = root().join("target").join(format!(
-        "catalogue-publication-refusal-{}",
-        std::process::id()
-    ));
+    let directory = fixture_directory("catalogue-publication-refusal");
     let _cleanup = prebuilt::Building(directory.clone());
     let source = fixture_source(&directory);
     let mut builds = 0;
@@ -178,7 +175,7 @@ fn publish_fixture(
         entries,
         key: "a".repeat(64),
         directory: directory.join("published"),
-        scratch: directory.strip_prefix(root()).unwrap().join("build"),
+        scratch: directory.join("build"),
         inputs: inputs::Inputs::fixture("archive-publication", host, &[&manifest, &source]),
     };
     publish_with_compiler(
@@ -192,7 +189,7 @@ fn publish_fixture(
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "awaits the hourly guard admitting the publisher's own private Cargo intermediates"]
+#[ignore = "runs under the hourly Cargo guard with the iOS SDK"]
 fn guarded_catalogue_publishes_with_an_outside_loader() {
     let private_target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .expect("run under the hourly guard with a private Cargo target");

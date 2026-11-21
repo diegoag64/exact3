@@ -235,6 +235,24 @@ fn has_target_selector(words: &[String]) -> bool {
 }
 
 impl Plan {
+    fn cargo(root: &Path, target: Option<&Path>) -> Command {
+        let mut command = if let Some(target) = target {
+            let mut command = Command::new("sh");
+            let script = format!(
+                "guard_root=$(pwd -P) || exit 125\n{PRIVATE_CARGO}\nenforce_private \"$@\"\nexec cargo \"$@\""
+            );
+            command
+                .args(["-c", &script, "cargo"])
+                .env("CARGO_TARGET_DIR", target)
+                .env("EXACT_HOURLY_PRIVATE_TARGET", target);
+            command
+        } else {
+            Command::new("cargo")
+        };
+        command.current_dir(root);
+        command
+    }
+
     pub fn key(text: &str) -> Option<String> {
         let cargo = parse(text)?;
         let docs = cargo.words[1] == "test" && !has_target_selector(&cargo.words);
@@ -259,12 +277,8 @@ impl Plan {
     ) -> Result<Self, PhaseError> {
         let cargo =
             parse(text).ok_or("artifact-command: declare builds with a reason for this command")?;
-        let mut command = Command::new("cargo");
-        if let Some(target) = target {
-            command.env("CARGO_TARGET_DIR", target);
-        }
+        let mut command = Self::cargo(root, target);
         command
-            .current_dir(root)
             .arg(if cargo.run { "build" } else { &cargo.words[1] })
             .args(&cargo.words[2..])
             .envs(&cargo.env);
@@ -336,11 +350,8 @@ impl Plan {
             })
         });
         if !cargo.run && !cargo.build_only && !has_target_selector(&cargo.words) && has_doctests {
-            let mut docs = Command::new("cargo");
-            if let Some(target) = target {
-                docs.env("CARGO_TARGET_DIR", target);
-            }
-            docs.current_dir(root).envs(&cargo.env).args(&cargo.words[1..]).arg("--doc");
+            let mut docs = Self::cargo(root, target);
+            docs.envs(&cargo.env).args(&cargo.words[1..]).arg("--doc");
             if !cargo.args.is_empty() {
                 docs.arg("--").args(&cargo.args);
             }
@@ -520,6 +531,182 @@ impl Plan {
     }
 }
 
+const PRIVATE_CARGO: &str = r#"
+resolve_output() (
+ case "$1" in /*) path=$1;; ?*) path=./$1;; *) exit 1;; esac
+ tail=
+ while [ ! -d "$path" ]; do
+  [ ! -e "$path" ] && [ ! -L "$path" ] || exit 1
+  component=${path##*/}
+  case "$component" in
+   ..) exit 1;;
+   ''|.) ;;
+   *) tail="$component/$tail";;
+  esac
+  path=${path%/*}
+  path=${path:-/}
+ done
+ cd -P "$path" && printf '%s/%s' "${PWD%/}" "$tail"
+)
+
+owns_output() {
+ resolved=$(resolve_output "$1") || return 1
+ # An override inside an owned directory keeps this row's writes isolated.
+ case "$resolved" in "$private_root"*) return 0;; esac
+ [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] || return 1
+ case "$resolved" in
+  "$guard_root/target/skelios/"?*|"$guard_root/target/carrier/host/"*|\
+  "$guard_root/.exact/carrier/target/"|"$guard_root/"*/.exact/carrier/target/)
+   return 0;;
+  *) return 1;;
+ esac
+}
+
+literal_build_dir() {
+ directory=${1#build.build-dir=}
+ # Check literal paths, before Cargo can expand a build-directory template.
+ case "$directory" in
+  \"*\") directory=${directory#\"}; directory=${directory%\"}
+         case "$directory" in *\\*|*\"*) return 1;; esac;;
+  \'*\') directory=${directory#\'}; directory=${directory%\'}
+         case "$directory" in *\'*) return 1;; esac;;
+  *) return 1;;
+ esac
+ printf '%s' "$directory"
+}
+
+literal_build_output() {
+ case "$1" in ''|*'{'*|*'}'*) return 1;; esac
+}
+
+owns_build_output() {
+ literal_build_output "$1" && owns_output "$1"
+}
+
+profile_assignment() {
+ case "$1" in profile.*=*) ;; *) return 1;; esac
+ key=${1%%=*}
+ profile_key=${key#profile.}
+ profile_name=${profile_key%%.*}
+ [ "$profile_name" != "$profile_key" ] || return 1
+ case "$profile_name" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac
+ case "${profile_key#*.}" in ''|.*) return 1;; esac
+}
+
+checkout_release_config() {
+ [ -f "$1" ] && [ ! -L "$1" ] || return 1
+ case "$1" in */*) parent=${1%/*};; *) parent=.;; esac
+ directory=$(resolve_output "$parent") || return 1
+ [ "$directory${1##*/}" = "$guard_root/apple/tool/release.toml" ]
+}
+
+config_names_path() {
+ # Cargo reads an existing path before trying to parse an assignment.
+ [ -e "$1" ] || [ -L "$1" ]
+}
+
+check_private_config() {
+ if config_names_path "$1"; then
+  [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] && checkout_release_config "$1"
+  return
+ fi
+ case "$1" in
+  profile.*=*) profile_assignment "$1";;
+  build.build-dir=*)
+   directory=$(literal_build_dir "$1") && owns_build_output "$directory";;
+  build.rustflags=*) [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ];;
+  *) return 1;;
+ esac
+}
+
+inspect_cargo_args() {
+ output_check=$1 config_check=$2 manifest_check=$3
+ shift 3
+ while [ "$#" -gt 0 ]; do
+  option=${1%%=*}
+  case "$1" in
+   --) break;;
+   --config|--target-dir|--artifact-dir|--out-dir|--manifest-path) shift; value=${1-};;
+   --config=*|--target-dir=*|--artifact-dir=*|--out-dir=*|--manifest-path=*) value=${1#*=};;
+   *) shift; continue;;
+  esac
+  case "$option" in
+   --config) "$config_check" "$value" || return 1;;
+   --target-dir|--artifact-dir|--out-dir) "$output_check" "$value" || return 1;;
+   --manifest-path) "$manifest_check" "$value" || return 1;;
+  esac
+  [ "$#" -gt 0 ] || break
+  shift
+ done
+}
+
+record_checkout_path() {
+ [ -n "$1" ] || return 0
+ if ! resolved=$(resolve_output "$1"); then
+  shared=1
+  return
+ fi
+ case "$resolved" in "$guard_root/"*) shared=1;; esac
+}
+
+require_own_config_check() {
+ if [ "${EXACT_HOURLY_GUARD_ROOT-}" = "$guard_root" ]; then shared=1; fi
+}
+
+record_build_output() {
+ if literal_build_output "$1"; then
+  record_checkout_path "$1"
+ else
+  require_own_config_check
+ fi
+}
+
+record_config_output() {
+ if config_names_path "$1"; then
+  require_own_config_check
+  return
+ fi
+ case "$1" in
+  build.build-dir=*)
+   if directory=$(literal_build_dir "$1"); then
+    record_build_output "$directory"
+   else
+    require_own_config_check
+   fi;;
+  build.rustflags=*) ;;
+  *) if ! profile_assignment "$1"; then require_own_config_check; fi;;
+ esac
+}
+
+record_manifest_path() {
+ case "$1" in */*) record_checkout_path "${1%/*}";; esac
+}
+
+validate_private() {
+ private_root=$(resolve_output "$EXACT_HOURLY_PRIVATE_TARGET") || return 1
+ if [ "${CARGO_TARGET_DIR-}" != "$EXACT_HOURLY_PRIVATE_TARGET" ]; then
+  owns_output "${CARGO_TARGET_DIR-}" || return 1
+ fi
+ if [ "${CARGO_BUILD_BUILD_DIR+x}" ]; then
+  owns_build_output "$CARGO_BUILD_BUILD_DIR" || return 1
+ fi
+ if [ "${CARGO_BUILD_TARGET_DIR+x}" ]; then
+  owns_build_output "$CARGO_BUILD_TARGET_DIR" || return 1
+ fi
+ if [ "${CARGO_BUILD_ARTIFACT_DIR+x}" ]; then
+  owns_output "$CARGO_BUILD_ARTIFACT_DIR" || return 1
+ fi
+ inspect_cargo_args owns_output check_private_config : "$@"
+}
+
+enforce_private() {
+ if [ -n "${EXACT_HOURLY_PRIVATE_TARGET-}" ] && ! validate_private "$@"; then
+  echo 'private-target-override: use a Cargo output directory owned by this row or declare shared-directory ownership' >&2
+  exit 125
+ fi
+}
+"#;
+
 /// A row cannot silently return to shared Cargo after artifact preparation.
 pub(super) struct Guard {
     directory: tempfile::TempDir,
@@ -529,6 +716,7 @@ pub(super) struct Guard {
     root: PathBuf,
     target: Option<PathBuf>,
     tools: Option<String>,
+    pub shared_build_directory: bool,
     pub native_cache: bool,
     pub prebuilt: Vec<String>,
     pub publishes: Option<String>,
@@ -561,25 +749,50 @@ impl Guard {
         } else {
             ":".into()
         };
-        let private = r#"if [ -n "${EXACT_HOURLY_PRIVATE_TARGET-}" ]; then
- if [ "${CARGO_TARGET_DIR-}" != "$EXACT_HOURLY_PRIVATE_TARGET" ]; then
-  echo 'private-target-override: retain the runner target or declare shared-directory ownership' >&2; exit 125
- fi
- validate_private() {
- while [ "$#" -gt 0 ]; do
-  case "$1" in --config) shift; case "${1-}" in profile.*) ;; apple/tool/release.toml|build.rustflags=*) [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] || return 1;; *) return 1;; esac;;
-   --config=profile.*) ;;
-   --target-dir) shift; case "${1-}" in target/skelios/*|target/carrier/host|*/.exact/carrier/target) [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] || return 1;; *) return 1;; esac;;
-   --target-dir=*|--config=*) return 1;; esac
-  shift
+        let script = format!(
+            r#"#!/bin/sh
+inherited_private=${{EXACT_HOURLY_PRIVATE_TARGET-}}
+guard_root={}
+{PRIVATE_CARGO}
+case "$(pwd -P)/" in "$guard_root"/*) shared=1;; *) shared=0;; esac
+if [ "$shared" = 0 ] && [ -n "$inherited_private" ] && [ "${{EXACT_HOURLY_GUARD_ROOT-}}" = "$guard_root" ]; then
+ if [ "${{CARGO_TARGET_DIR-}}" = "$inherited_private" ]; then unset CARGO_TARGET_DIR; fi
+ unset EXACT_HOURLY_PRIVATE_TARGET
+fi
+if [ "$shared" = 0 ]; then
+ for output in "${{CARGO_TARGET_DIR-}}" "${{CARGO_BUILD_ARTIFACT_DIR-}}"; do
+  record_checkout_path "$output"
  done
- }
- if ! validate_private "$@"; then
-  echo 'private-target-override: remove the Cargo output override or declare shared-directory ownership' >&2; exit 125
+ if [ "${{CARGO_BUILD_BUILD_DIR+x}}" ]; then record_build_output "$CARGO_BUILD_BUILD_DIR"; fi
+ if [ "${{CARGO_BUILD_TARGET_DIR+x}}" ]; then record_build_output "$CARGO_BUILD_TARGET_DIR"; fi
+ inspect_cargo_args record_checkout_path record_config_output record_manifest_path "$@"
+fi
+if [ "$shared" = 1 ] && [ -n "$inherited_private" ]; then
+ export EXACT_HOURLY_PRIVATE_TARGET="$inherited_private"
+ if [ -z "${{CARGO_TARGET_DIR-}}" ]; then export CARGO_TARGET_DIR="$inherited_private"; fi
+fi
+case "$1" in --version|-V|metadata|fmt|locate-project) shared=0;; esac
+if [ "$shared" = 1 ]; then
+ event=build
+ if [ {} != 1 ]; then event=denied; fi
+ {log}
+ if [ "$event" = denied ] && [ -z "${{EXACT_HOURLY_PRIVATE_TARGET-}}" ]; then
+  export CARGO_TARGET_DIR={}
+  if [ "${{EXACT_HOURLY_SHARED_BUILD_DIRECTORY-}}" != 1 ]; then
+   EXACT_HOURLY_PRIVATE_TARGET="$CARGO_TARGET_DIR"
+  fi
  fi
 fi
-"#;
-        let script = format!("#!/bin/sh\ninherited_private=${{EXACT_HOURLY_PRIVATE_TARGET-}}\nguard_root={}\ncase \"$PWD/\" in \"$guard_root\"/*) shared=1;; *) shared=0;; esac\nif [ \"$shared\" = 0 ] && [ -n \"$inherited_private\" ] && [ \"${{EXACT_HOURLY_GUARD_ROOT-}}\" = \"$guard_root\" ]; then\n if [ \"${{CARGO_TARGET_DIR-}}\" = \"$inherited_private\" ]; then unset CARGO_TARGET_DIR; fi\n unset EXACT_HOURLY_PRIVATE_TARGET\nfi\nfor arg in \"$@\" \"${{CARGO_TARGET_DIR-}}\"; do case \"$arg\" in {}/*|--target-dir={}/*|--manifest-path={}/*) shared=1;; esac; done\nif [ \"$shared\" = 1 ] && [ -n \"$inherited_private\" ]; then\n export EXACT_HOURLY_PRIVATE_TARGET=\"$inherited_private\"\n if [ -z \"${{CARGO_TARGET_DIR-}}\" ]; then export CARGO_TARGET_DIR=\"$inherited_private\"; fi\nfi\n{private}case \"$1\" in --version|-V|metadata|fmt|locate-project) shared=0;; esac\nif [ \"$shared\" = 1 ]; then\n event=build\n if [ {} != 1 ]; then event=denied; fi\n {}\n if [ \"$event\" = denied ] && [ -z \"${{EXACT_HOURLY_PRIVATE_TARGET-}}\" ]; then\n export CARGO_TARGET_DIR={}\n fi\nfi\nexec {} \"$@\"\n", quote(&physical.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), quote(&root.to_string_lossy()), u8::from(declared), log, quote(&directory.path().join("target").to_string_lossy()), quote(real.trim()));
+if [ "$shared" = 1 ] || [ "${{EXACT_HOURLY_GUARD_ROOT-}}" = "$guard_root" ]; then
+ enforce_private "$@"
+fi
+exec {} "$@"
+"#,
+            quote(&physical.to_string_lossy()),
+            u8::from(declared),
+            quote(&directory.path().join("target").to_string_lossy()),
+            quote(real.trim()),
+        );
         let cargo = directory.path().join("cargo");
         std::fs::write(&cargo, script).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -626,6 +839,7 @@ exec xcrun "$@"
             root: physical,
             target: None,
             tools: None,
+            shared_build_directory: false,
             native_cache: false,
             prebuilt: vec![],
             publishes: None,
@@ -666,6 +880,10 @@ exec xcrun "$@"
             command.env_remove("CARGO_TARGET_DIR").env_remove("EXACT_HOURLY_PRIVATE_TARGET");
         }
         command.env("EXACT_HOURLY_NATIVE_CACHE", u8::from(self.native_cache).to_string());
+        command.env(
+            "EXACT_HOURLY_SHARED_BUILD_DIRECTORY",
+            u8::from(self.shared_build_directory).to_string(),
+        );
         command.env("EXACT_HOURLY_PREBUILT", self.prebuilt.join(" "));
         command.env("EXACT_HOURLY_PUBLISHES", self.publishes.as_deref().unwrap_or(""));
         command.env("EXACT_HOURLY_SIMULATOR", if self.simulator { "1" } else { "0" });

@@ -1262,6 +1262,10 @@ fn dispatch(
                     let interrupted = match result {
                         Ok((mut guard, trace)) => {
                             guard.shared_products = shared_products;
+                            guard.shared_build_directory = command
+                                .resources
+                                .iter()
+                                .any(|resource| resource == "build-directory");
                             guard.simulator = simulator;
                             guard.native_cache = unit.is_some_and(|u| {
                                 u.exclusive
@@ -1338,6 +1342,8 @@ fn dispatch(
                                     },
                                 )
                             };
+                            // Finish removing private test snapshots before the next row can trace.
+                            drop(plan);
                             if let Some(trace) = trace.filter(|_| command.status == "passed") {
                                 match trace.finish(root, command.simulator_slots) {
                                     Ok(row) => command.apple_trace = Some(row),

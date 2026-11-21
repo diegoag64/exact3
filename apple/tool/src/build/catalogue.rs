@@ -16,6 +16,14 @@ const SKELIOS: &str = "target/skelios";
 const RELEASE_CONFIG: &str = "apple/tool/release.toml";
 const PRIVATE_STAMP: &str = "private";
 
+#[cfg(test)]
+fn fixture_directory(name: &str) -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
+    root()
+        .join(target)
+        .join(format!("{name}-{}", std::process::id()))
+}
+
 pub(super) fn target(simulator: bool) -> &'static str {
     if simulator {
         "aarch64-apple-ios-sim"

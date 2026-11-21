@@ -1007,9 +1007,7 @@ fn catalogue_second_publication_refuses_different_archive_bytes() {
 
 #[test]
 fn catalogue_miss_refuses_an_unkeyed_include_and_build_script_file() {
-    let directory = root()
-        .join("target")
-        .join(format!("catalogue-compiler-inputs-{}", std::process::id()));
+    let directory = fixture_directory("catalogue-compiler-inputs");
     let _cleanup = prebuilt::Building(directory.clone());
     fs::create_dir_all(directory.join("src")).unwrap();
     let manifest = directory.join("Cargo.toml");
@@ -1142,9 +1140,7 @@ fn catalogue_refuses_response_files_and_external_build_directories() {
 
 #[test]
 fn catalogue_local_compile_keeps_cargo_intermediates_inside_its_build() {
-    let directory = root()
-        .join("target")
-        .join(format!("catalogue-private-build-{}", std::process::id()));
+    let directory = fixture_directory("catalogue-private-build");
     let _cleanup = prebuilt::Building(directory.clone());
     fs::create_dir_all(directory.join("src")).unwrap();
     let manifest = directory.join("Cargo.toml");

@@ -54,6 +54,195 @@ fn seeded_shared_workspace_is_refused() {
     );
 }
 
+fn builder_fixture(name: &str) -> Building {
+    let directory =
+        std::env::temp_dir().join(format!("exact-ios-builder-{name}-{}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    Building(directory)
+}
+
+#[test]
+fn builder_marker_unlocks_early_returns_with_an_inherited_descriptor() {
+    let cache = builder_fixture("early-return");
+    let mut locked = Vec::new();
+    for (key, published) in [("available", true), ("bad-holder", false)] {
+        let host = cache.0.join(key);
+        let holder = host.with_extension(HOST_BUILD_MARKER).join(BUILDER_HOLDER);
+        if published {
+            fs::create_dir(&host).unwrap();
+        } else {
+            fs::create_dir(holder.parent().unwrap()).unwrap();
+            fs::write(&holder, b"malformed identity").unwrap();
+        }
+        let lock = host.with_extension("lock");
+        let opened = open_builder_lock(&lock).unwrap();
+        let inherited = opened.try_clone().unwrap();
+        let outcome = claim_host_build_with(&host, key, |_| Ok(opened));
+        if published {
+            assert!(outcome.unwrap().is_none());
+        } else {
+            let error = outcome.err().expect("refuse a malformed holder");
+            assert!(
+                error.to_string().contains("unreadable builder identity"),
+                "{error}"
+            );
+            assert_eq!(fs::read(holder).unwrap(), b"malformed identity");
+        }
+        let next = open_builder_lock(&lock).unwrap();
+        match next.try_lock() {
+            Ok(()) => next.unlock().unwrap(),
+            Err(error) => locked.push(format!("{key}: {error}")),
+        }
+        drop(inherited);
+    }
+    assert!(locked.is_empty(), "{}", locked.join("\n"));
+}
+
+#[test]
+fn builder_marker_preserves_legacy_staging_and_reclaims_unrecorded_staging() {
+    let cache = builder_fixture("unrecorded");
+    let host = cache.0.join("resident");
+    let legacy = host.with_extension("building");
+    fs::create_dir(&legacy).unwrap();
+    let legacy_product = legacy.join("unfinished");
+    fs::write(&legacy_product, b"older builder's host").unwrap();
+
+    let pending = host.with_extension("building-v1");
+    fs::create_dir(&pending).unwrap();
+    fs::write(pending.join("holder.tmp"), b"interrupted identity").unwrap();
+    fs::write(pending.join("unfinished"), b"abandoned host").unwrap();
+
+    let build = claim_host_build(&host, "resident").unwrap().unwrap();
+    assert_eq!(
+        fs::read(&legacy_product).expect("legacy staging must survive the claim"),
+        b"older builder's host"
+    );
+    assert_eq!(build.pending, pending);
+    assert!(pending.join(BUILDER_HOLDER).is_file());
+    assert!(!pending.join("holder.tmp").exists());
+    assert!(!pending.join("unfinished").exists());
+    fs::write(pending.join("artifact"), b"finished host").unwrap();
+    build.publish(&host).unwrap();
+    assert_eq!(fs::read(legacy_product).unwrap(), b"older builder's host");
+    assert_eq!(fs::read(host.join("artifact")).unwrap(), b"finished host");
+    assert!(!host.join(BUILDER_HOLDER).exists());
+    assert!(!pending.exists());
+}
+
+#[test]
+fn builder_marker_waits_for_a_live_owner_and_reclaims_a_killed_owner() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CHILD_HOST: &str = "EXACT_TEST_BUILD_MARKER_HOST";
+    const KEY: &str = "resident";
+    if let Some(host) = std::env::var_os(CHILD_HOST).map(PathBuf::from) {
+        let _builder = claim_host_build(&host, KEY).unwrap().unwrap();
+        fs::write(host.with_extension("ready"), []).unwrap();
+        std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+        return;
+    }
+
+    let cache = builder_fixture("killed");
+    let host = cache.0.join(KEY);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "build::prebuilt::tests::builder_marker_waits_for_a_live_owner_and_reclaims_a_killed_owner",
+        ])
+        .env(CHILD_HOST, &host)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let ready = host.with_extension("ready");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ready.is_file() {
+        let _ = child.kill();
+        let status = child.wait().unwrap();
+        panic!("resident builder did not claim its marker: {status}");
+    }
+    let pending = host.with_extension(HOST_BUILD_MARKER);
+    let holder = pending.join("holder.json");
+    let before = fs::read(&holder);
+    let child_process = process_identity(child.id());
+    let unfinished = pending.join("unfinished");
+    let seed_unfinished = fs::write(&unfinished, b"unfinished host");
+    let refused = claim_host_build(&host, KEY)
+        .err()
+        .map(|error| error.to_string());
+    let after = fs::read(&holder);
+    child.kill().unwrap();
+    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+
+    seed_unfinished.unwrap();
+    assert!(refused.unwrap().contains("wait for its builder"));
+    let next = claim_host_build(&host, KEY)
+        .expect("take over the killed builder's marker")
+        .unwrap();
+    let before = before.unwrap();
+    assert_eq!(after.unwrap(), before);
+    let recorded: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(recorded["pid"], child.id());
+    assert_eq!(recorded["process"], child_process.unwrap().unwrap());
+    assert!(!unfinished.exists());
+    drop(next);
+    assert!(!pending.exists());
+    assert!(!host.exists());
+}
+
+#[test]
+fn builder_marker_reclaims_a_recycled_pid() {
+    let cache = builder_fixture("recycled");
+    let host = cache.0.join("resident");
+    let pending = host.with_extension(HOST_BUILD_MARKER);
+    fs::create_dir(&pending).unwrap();
+    let holder = pending.join("holder.json");
+    let pid = std::process::id();
+    let process = exact_session_host::lease::process_identity(pid)
+        .unwrap()
+        .unwrap();
+    let record = |process: &str| serde_json::json!({"pid": pid, "process": process}).to_string();
+    fs::write(&holder, record(&process)).unwrap();
+    assert!(claim_host_build(&host, "resident")
+        .err()
+        .expect("a live builder must retain its marker")
+        .to_string()
+        .contains("wait for its builder"));
+    assert_eq!(fs::read_to_string(&holder).unwrap(), record(&process));
+    let previous = BuilderIdentity {
+        pid,
+        process: "a different process start".into(),
+    };
+    fs::write(&holder, record(&previous.process)).unwrap();
+    workspace(&cache.0.join(format!("target/skelios/host-resident-{pid}"))).unwrap();
+    workspace(&previous.work_path(&cache.0, "resident")).unwrap();
+    let next = claim_host_build(&host, "resident")
+        .expect("take over a recycled pid's marker")
+        .unwrap();
+    workspace(&next.owner.work_path(&cache.0, "resident"))
+        .expect("a recycled pid must have a fresh build workspace");
+    let recorded: serde_json::Value = serde_json::from_slice(&fs::read(holder).unwrap()).unwrap();
+    assert_eq!(recorded["pid"], pid);
+    assert_eq!(recorded["process"], process);
+    let inherited = next._lock.0.try_clone().unwrap();
+    drop(next);
+    let retry = claim_host_build(&host, "resident")
+        .expect("claim again after an aborted build")
+        .unwrap();
+    fs::write(pending.join("artifact"), b"finished host").unwrap();
+    retry.publish(&host).unwrap();
+    assert!(!pending.exists());
+    assert!(!host.join(BUILDER_HOLDER).exists());
+    assert_eq!(fs::read(host.join("artifact")).unwrap(), b"finished host");
+    assert!(claim_host_build(&host, "resident").unwrap().is_none());
+    drop(inherited);
+}
+
 struct Restoring(PathBuf, Vec<u8>);
 impl Drop for Restoring {
     fn drop(&mut self) {
