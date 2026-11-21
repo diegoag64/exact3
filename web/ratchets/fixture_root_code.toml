@@ -1,5 +1,6 @@
 # The live continuation schedules the landing after the browser processes autofocus.
 [fixture_root_code]
+# A continuation stages demand and validates its factories before retiring the entry.
 # Cold ancestors bind their declared captures and literal tables omit capture helpers.
 # Cold route frames share parameter binding and pathname construction with URL matching.
 # Zero-specificity heading margins and pressable sizing in the reset stylesheet.
@@ -8,7 +9,8 @@
 # One departure capture precedes the first routed patch.
 # Deferred routes without requests omit delivery. The continuation keeps
 # visit ID reservation and Forward restoration (01304884) and entry cleanup (049ceb3e).
-"@continuation" = { raw = 30052, brotli = 9287 }
+# The continuation carries timer deadlines and waits for each template before committing the entry.
+"@continuation" = { raw = 30761, brotli = 9496 }
 "counter" = { raw = 8531, brotli = 1673 }
 "docs" = { raw = 49320, brotli = 11262 }
 "form" = { raw = 9344, brotli = 1884 }

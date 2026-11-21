@@ -18,9 +18,9 @@ fn visible(runner: &Runner<()>) -> Vec<ViewId> {
 pub(super) fn script(
     plan: &Plan,
     runner: &Runner<()>,
-    timers: &[&exact_plan::TimersRow],
+    has_timers: bool,
 ) -> Result<Option<String>, String> {
-    if !timers.is_empty() {
+    if has_timers {
         return Ok(None);
     }
     let mut handlers = vec![];
@@ -207,6 +207,11 @@ fn native_navigation(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {
         let ops = exact_runner::vm::instructions(plan.code(plan.action(handler.action).body))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("{e:?}"))?;
+        if ops.iter().any(|op| super::writes_router(plan, op))
+            && !super::forwards_link(plan, handler)
+        {
+            return Ok(false);
+        }
         for (index, op) in ops.iter().enumerate().filter(|(_, i)| {
             i.op == Opcode::StoreSlot && Some(exact_plan::SlotsId(i.args[0] as u32)) != plan.router
         }) {

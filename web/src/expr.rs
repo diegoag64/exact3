@@ -9,6 +9,7 @@ use crate::plan::Plan;
 use crate::resource::{guarded, quote, slots, transactional};
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 use exact_runner::vm::instructions;
+use std::collections::BTreeSet;
 
 /// What the web does with one operation or function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -406,6 +407,8 @@ struct Entry {
     binding: Option<(String, usize)>,
     projection: Option<(String, u32)>,
     slot: Option<u32>,
+    carried: bool,
+    forwards: bool,
 }
 
 fn entry(js: String, scalar: bool) -> Entry {
@@ -429,10 +432,7 @@ fn known(v: Value) -> Option<Entry> {
         failure: false,
         startup_record: None,
         value: Some(v),
-        choice: None,
-        binding: None,
-        projection: None,
-        slot: None,
+        ..Entry::default()
     })
 }
 
@@ -502,13 +502,13 @@ pub(crate) fn startup(plan: &Plan, code: Code) -> Checked<String> {
 
 /// Code `code` as script inside `scope`.
 pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
-    lower_checked(plan, code, scope, None, &mut false).map(|v| v.js)
+    lower_checked(plan, code, scope, None, &mut false, None).map(|v| v.js)
 }
 
 /// Continue past refused values while retaining the compiled result shape.
 pub(crate) fn collect(plan: &Plan, code: Code, scope: &Scope) -> (String, Vec<String>) {
     let mut errors = vec![];
-    let value = match lower_checked(plan, code, scope, Some(&mut errors), &mut false) {
+    let value = match lower_checked(plan, code, scope, Some(&mut errors), &mut false, None) {
         Ok(value) => value.js,
         Err(why) => {
             errors.push(why);
@@ -522,7 +522,7 @@ pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> 
     let mut scope = scope.clone();
     scope.alternatives = true;
     scope.finite_items = true;
-    let lowered = lower_checked(plan, code, &scope, None, &mut false).ok()?;
+    let lowered = lower_checked(plan, code, &scope, None, &mut false, None).ok()?;
     lowered.value
 }
 
@@ -572,8 +572,50 @@ pub(crate) fn finite(
     let mut scope = scope.clone();
     scope.alternatives = true;
     let mut traps = false;
-    let value = lower_checked(plan, code, &scope, None, &mut traps)?;
+    let value = lower_checked(plan, code, &scope, None, &mut traps, None)?;
     Ok((visit(value, map)?, traps))
+}
+
+struct Navigation<'a> {
+    carried: u32,
+    hints: &'a mut BTreeSet<String>,
+    forwards: Option<bool>,
+}
+
+pub(crate) fn navigation_hints(
+    plan: &Plan,
+    code: Code,
+    carried: u32,
+    hints: &mut BTreeSet<String>,
+) -> bool {
+    let scope = Scope {
+        alternatives: true,
+        ..Scope::default()
+    };
+    let mut navigation = Navigation {
+        carried,
+        hints,
+        forwards: None,
+    };
+    let mut errors = Vec::new();
+    let result = lower_checked(
+        plan,
+        code,
+        &scope,
+        Some(&mut errors),
+        &mut false,
+        Some(&mut navigation),
+    );
+    result.is_ok() && errors.is_empty() && navigation.forwards == Some(true)
+}
+
+fn hint_values(entry: &Entry, hints: &mut BTreeSet<String>) {
+    if let Some((_, yes, no)) = entry.choice.as_deref() {
+        hint_values(yes, hints);
+        hint_values(no, hints);
+    } else if let Some(address) = entry.value.as_ref().and_then(Value::as_str) {
+        hints.insert(address.into());
+    }
 }
 
 // Function arguments and lexical values are strict, kept values. A use inside
@@ -606,6 +648,7 @@ fn lower_checked(
     scope: &Scope,
     mut errors: Option<&mut Vec<String>>,
     traps: &mut bool,
+    mut navigation: Option<&mut Navigation<'_>>,
 ) -> Checked<Entry> {
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
@@ -643,6 +686,8 @@ fn lower_checked(
                         };
                         let mut result = entry(js, yes.scalar && no.scalar);
                         result.startup_record = yes.startup_record.or(no.startup_record);
+                        result.carried = yes.carried && no.carried;
+                        result.forwards = yes.forwards && no.forwards;
                         if pure {
                             result = match (scope.finite_items, test.value) {
                                 (true, Some(Value::Bool(true))) => yes,
@@ -818,6 +863,7 @@ fn lower_checked(
                         &scope.owner(plan, d.owner)?,
                         errors.as_deref_mut(),
                         traps,
+                        None,
                     )?;
                     if !scope.startup && guarded(plan, None) {
                         let t = plan.type_(d.ty);
@@ -917,7 +963,10 @@ fn lower_checked(
                     frame.and_then(|f| f.1.clone()).ok_or_else(unlowered)?,
                     true,
                 )),
-                Opcode::LoadParam => Some(entry(format!("p{id}"), false)),
+                Opcode::LoadParam => Some(Entry {
+                    carried: navigation.as_ref().is_some_and(|nav| nav.carried == id),
+                    ..entry(format!("p{id}"), false)
+                }),
                 Opcode::LoadBound if id == 0 && frame.is_none() && !plan.mutations.is_empty() => {
                     Some(entry("v".into(), false))
                 }
@@ -1009,7 +1058,27 @@ fn lower_checked(
                         ..entry("routeTop()".into(), false)
                     })
                 }
-                Opcode::Call => Some(call(plan, &mut stack, id, traps)?),
+                Opcode::Call => {
+                    let mut forwards = false;
+                    if let Some(nav) = navigation.as_mut() {
+                        match Stdlib::from_wire(id as u8) {
+                            Some(
+                                f @ (Stdlib::Go | Stdlib::Push | Stdlib::Replace | Stdlib::Open),
+                            ) => {
+                                if let Some(address) = stack.last() {
+                                    hint_values(address, nav.hints);
+                                    forwards =
+                                        address.carried && matches!(f, Stdlib::Go | Stdlib::Push);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(Entry {
+                        forwards,
+                        ..call(plan, &mut stack, id, traps)?
+                    })
+                }
                 Opcode::Refresh => {
                     let effect = match (transactional, guarded(plan, None)) {
                         (true, _) => format!("forced.add({id});"),
@@ -1023,7 +1092,17 @@ fn lower_checked(
                     None
                 }
                 Opcode::StoreSlot if plan.router.is_some_and(|r| r.0 == id) => {
-                    statements.push_str(&format!("nav={};", pop(&mut stack)?.js));
+                    let value = pop(&mut stack)?;
+                    if let Some(nav) = navigation.as_mut() {
+                        nav.forwards = Some(
+                            nav.forwards.is_none()
+                                && value.forwards
+                                && callbacks.is_empty()
+                                && choices.is_empty()
+                                && joins.is_empty(),
+                        );
+                    }
+                    statements.push_str(&format!("nav={};", value.js));
                     None
                 }
                 Opcode::StoreSlot => {

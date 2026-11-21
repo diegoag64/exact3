@@ -1,5 +1,5 @@
 import {test, expect} from 'bun:test';
-import {measureBytes, checkReading, codeBytes, codeRequestsFail, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles, timingFailures, nominalInputFindings} from './bar-driver.mjs';
+import {measureBytes, checkReading, codeBytes, codeRequestsFail, routeCodeRequests, pageFor, navigate, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles, timingFailures, nominalInputFindings} from './bar-driver.mjs';
 import {labHostKey, readBar, readingsPath} from './bar-readings.mjs';
 
 const linuxRecord = () => Object.values(readBar(readingsPath).lab)
@@ -123,8 +123,47 @@ test('all deferred code stays in the app ledger and repeated transfers refuse', 
   const rows=codeBytes(files,regions);expect(rows.length).toBe(2);
   const cap={...rows[1]};files.set('later.js',Buffer.from('1 '));
   expect(checkReading(codeBytes(files,regions)[1],cap)).toContain('raw exceeds ceiling');
-  const transfer={url:'https://example.test/regions/a.js',cached:false};
-  const hit={...transfer,cached:true};
+  const transfer={url:'https://example.test/regions/a.js',document:'first',status:200,bytes:1};
+  const hit={...transfer,bytes:0};
   expect(codeRequestsFail([transfer,hit])).toEqual([]);
   expect(codeRequestsFail([transfer,hit,transfer])).toHaveLength(1);
 });
+
+test('route code counts delivered bodies even when Chrome omits its cache flags', async () => {
+  const path = '/regions/template.js', served = [];
+  const server = Bun.serve({port: 0, hostname: '127.0.0.1', fetch(request) {
+    if (new URL(request.url).pathname !== path) {
+      return new Response('<p>Fixture</p>', {headers: {'content-type': 'text/html'}});
+    }
+    const status = request.headers.has('if-none-match') ? 304 : 200;
+    served.push(status);
+    return new Response(status === 200 ? '42' : null, {
+      status, headers: {'cache-control': 'public, max-age=3600', etag: '"template"'},
+    });
+  }});
+  let page;
+  try {
+    page = await pageFor({cpu_slowdown: 1});
+    await navigate(page, server.url.href);
+    const fetchCode = cache => page.evaluate(`fetch(${JSON.stringify(path)},{cache:${JSON.stringify(cache)}}).then(r=>r.text())`);
+    const failures = () => codeRequestsFail(routeCodeRequests(page.events
+      .filter(e => e.method !== 'Network.requestServedFromCache')
+      .map(e => e.method === 'Network.responseReceived'
+        ? {...e, params: {...e.params, response: {...e.params.response, fromDiskCache: false}}} : e)));
+    for (const cache of ['default', 'force-cache', 'no-cache']) {
+      expect(await fetchCode(cache)).toBe('42');
+    }
+    expect(served).toEqual([200, 304]);
+    expect(failures()).toEqual([]);
+    expect(await fetchCode('reload')).toBe('42');
+    expect(served).toEqual([200, 304, 200]);
+    expect(failures()).toEqual([`route code transferred twice: ${path}`]);
+    console.info('bar seed refused: a second route body with two server 200s');
+    await navigate(page, server.url.href);
+    expect(await fetchCode('reload')).toBe('42');
+    expect(failures()).toEqual([`route code transferred twice: ${path}`]);
+  } finally {
+    await page?.close();
+    server.stop(true);
+  }
+}, 15000);

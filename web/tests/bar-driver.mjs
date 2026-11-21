@@ -46,12 +46,31 @@ export function closureFiles(files,document,entryURL,observed=[]) {
 }
 export function codeRequestsFail(requests) {
   const seen = new Set();
-  return requests.filter(row => !row.cached).flatMap(row => {
+  return requests.filter(row => row.bytes > 0 && !row.failed && row.status >= 200 && row.status < 300).flatMap(row => {
     const url = new URL(row.url).pathname;
-    if (seen.has(url)) return [`route code transferred twice: ${url}`];
-    seen.add(url);
+    const key = row.document + ' ' + url;
+    if (seen.has(key)) return [`route code transferred twice: ${url}`];
+    seen.add(key);
     return [];
   });
+}
+export function routeCodeRequests(events) {
+  const rows = new Map();
+  for (const {method, params} of events) {
+    if (method === 'Network.responseReceived' && new URL(params.response.url).pathname.startsWith('/regions/')) {
+      rows.set(params.requestId, {url:params.response.url, document:params.loaderId,
+        status:params.response.status, bytes:0, cached:false, failed:false});
+    } else if (method === 'Network.dataReceived') {
+      const row = rows.get(params.requestId);
+      // A late consumer of a cache fill can have its own response and no cache flag.
+      if (row) row.bytes += params.encodedDataLength;
+    } else if (method === 'Network.loadingFailed') {
+      const row = rows.get(params.requestId);
+      if (row) row.failed = true;
+    }
+  }
+  for (const row of rows.values()) row.cached = row.bytes === 0 && !row.failed && row.status === 200;
+  return [...rows.values()];
 }
 export function codeBytes(files,regions) {
   return Object.entries({'@continuation':regions.continuation,...regions.templates}).map(([name,path])=>({name,path,...measureBytes(files,[path.replace(/^\//,'')])}));
@@ -301,9 +320,7 @@ async function runSample(route,profile,base,tracePath) {
     sample.resources=resources;
     sample.interactions=[];
     sample.declared_checks=await declaredLeg(p,route,base);
-    const cacheHits = new Set(p.events.filter(e => e.method === 'Network.requestServedFromCache').map(e => e.params.requestId));
-    sample.code_requests = p.events.filter(e => e.method === 'Network.responseReceived' && new URL(e.params.response.url).pathname.startsWith('/regions/'))
-      .map(({params}) => ({url:params.response.url, cached:!!params.response.fromDiskCache || cacheHits.has(params.requestId)}));
+    sample.code_requests = routeCodeRequests(p.events);
 
     if(route.measures.includes('inp'))for(const keyboard of [false,true]){
       const { interactions } = await inputPair(route, profile, base, keyboard);

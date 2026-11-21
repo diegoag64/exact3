@@ -4,6 +4,8 @@ use exact_plan::{Code, Opcode, RegionKind, Stdlib, Value};
 use exact_runner::{vm, Runner};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "local_delivery.rs"]
+mod local_delivery;
 #[path = "scalar_region.rs"]
 mod scalar;
 
@@ -43,15 +45,6 @@ impl Edit {
         Ok(Self::at(start + offset, source, Some(body.into())))
     }
 
-    pub(crate) fn navigation(start: usize, template: &str) -> Result<Self, String> {
-        Self::template(
-            start,
-            template,
-            "routeInput(destination,owner);",
-            "return regionInput(destination,owner,event.signal);",
-        )
-    }
-
     pub(crate) fn shift(&mut self, start: usize, bytes: usize) {
         if self.range.start >= start {
             self.range.start += bytes;
@@ -65,6 +58,8 @@ fn continuation(
     document: &Document,
     view: &str,
     live: &str,
+    redirects: bool,
+    local: bool,
 ) -> Result<String, String> {
     let end = script
         .strip_suffix("})();</script>")
@@ -87,32 +82,62 @@ fn continuation(
     let view = Edit::at(start, definition, Some(view.into()));
     edits.push(&view);
     edits.sort_by_key(|edit| edit.range.start);
-    let mut js = "(function(r,regionState,destination,regionInitial){".to_string();
+    let mut js = concat!(
+        "(function(r,regionState,destination,regionInitial,regionHints){",
+        "let regionSetup=[];const regionListen=(target,...args)=>regionSetup?regionSetup.push(()=>target.addEventListener(...args)):target.addEventListener(...args),",
+        "addEventListener=(...args)=>regionListen(window,...args);"
+    ).to_owned();
     for edit in edits {
         if script.get(edit.range.clone()) != Some(edit.source.as_str())
             || edit.range.start < at
             || edit.range.end > end
         {
-            return Err("Continuation edit is outside its emitted part".into());
+            let point: String = edit.source.chars().take(64).collect();
+            return Err(format!(
+                "Continuation edit {point:?} is outside its emitted part at {}",
+                edit.range.start
+            ));
         }
         js.push_str(&script[at..edit.range.start]);
         match &edit.body {
             Some(body) => js.push_str(body),
-            None => {
-                // Capture the outgoing focus before the first patch adopts the routed copy.
-                js.push_str(live);
-                js.push_str(concat!(
-                    "regionViews.set(routeURL(regionState.entry).row.name,eval(regionInitial[1]));",
-                    "regionViews.set(routeURL(destination).row.name,eval(regionInitial[0]));",
-                    "prepared=view();published=nav;routeCapture();patch(r,prepared);stamp();",
-                    "const regionActivate=()=>{traversing='link';try{routeInput(destination,r.querySelector('[data-route-navigate]'));}finally{traversing=false;}};",
-                ));
-            }
+            None => js.push_str(live),
         }
         at = edit.range.end;
     }
     js.push_str(&script[at..end]);
-    js.push_str("return regionActivate;})");
+    if redirects {
+        js.push_str(include_str!("region-navigation.js"));
+    }
+    js.push_str(concat!(
+        "regionViews.set(routeTop()[1],regionFactory(regionInitial[1]));",
+        "regionViews.set(routeURL(destination).row.name,regionFactory(regionInitial[0]));",
+        "const source=view();",
+        "return ",
+    ));
+    if redirects {
+        js.push_str("async (signal,fetchCode)=>{const {apply,url}=await regionPrepare(destination,regionOwner(source),signal,fetchCode);return controller=>{if(url!==destination)controller.redirect(url);");
+    } else {
+        js.push_str("signal=>()=>{");
+    }
+    js.push_str(concat!(
+        "signal.throwIfAborted();regionState.retire?.();regionTransfer();const setup=regionSetup;regionSetup=null;for(const start of setup)start();",
+        "published=nav;routeCapture();patch(r,source);stamp();",
+        "return ()=>{traversing='link';try{",
+    ));
+    js.push_str(if redirects {
+        "turn(apply);"
+    } else {
+        "routeInput(destination,r.querySelector('[data-route-navigate]'));"
+    });
+    js.push_str(if redirects {
+        "}finally{traversing=false;}};};};})"
+    } else {
+        "}finally{traversing=false;}};};})"
+    });
+    if local {
+        local_delivery::check(&js)?;
+    }
     Ok(js)
 }
 
@@ -156,9 +181,13 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
 }
 
 // A cold entry has the current route projection only.
-fn needs_router(plan: &Plan, timers: &[&exact_plan::TimersRow]) -> bool {
+fn needs_router(plan: &Plan, timers: &[usize]) -> bool {
     let mut codes = node_codes(plan, true);
-    codes.extend(timers.iter().flat_map(|t| timer_codes(plan, t)));
+    codes.extend(
+        timers
+            .iter()
+            .flat_map(|&i| timer_codes(plan, &plan.timers[i])),
+    );
     let ops = active::walk(plan, codes);
     let routed = |op: &vm::Instruction| router_operation(plan, op);
     if ops.iter().any(routed) {
@@ -260,7 +289,18 @@ pub(crate) fn split(
         selections.insert(name, selected);
     }
     let paths = serde_json::to_string(&templates).unwrap();
-    let load = format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();async function regionLoad(name){{if(regionViews.has(name))return;if(!regionLoads.has(name))regionLoads.set(name,fetch(regionPaths[name]).then(x=>{{if(!x.ok)throw Error('Region HTTP '+x.status);return x.text()}}).then(code=>{{regionViews.set(name,eval(code));}}));return regionLoads.get(name);}}async function regionInput(raw,owner,signal){{await regionLoad(routeURL(raw).row.name);signal.throwIfAborted();traversing='link';try{{routeInput(raw,owner);}}finally{{traversing=false;}}}}");
+    let mut hints = BTreeSet::new();
+    let redirects = navigation(plan, &mut hints);
+    let hints = if hints.is_empty() {
+        BTreeSet::new()
+    } else {
+        crate::routes::hint_routes(plan, hints)?
+    };
+    let factory =
+        crate::routes::select_template(include_str!("region-factory.js"), "redirect", redirects);
+    let factory: String = factory.lines().map(str::trim).collect();
+    let load =
+        format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();{factory}");
     let view = if active::walk(plan, codes_for(plan, true))
         .iter()
         .any(|op| writes_router(plan, op))
@@ -282,7 +322,19 @@ pub(crate) fn split(
         // The visit snapshot must still see the declaration.
         live.push_str(&format!("s{index}=regionState.slots[{index}]??s{index};"));
     }
-    let continuation = continuation(script, document, &view, &live)?;
+    live.push_str(if crate::admission::clock::enabled(plan) {
+        "const regionTransfer=()=>{if(regionState.clock){regionState.clock(T,clockKeys(),c.now());tick(T.map(t=>t.k));}};"
+    } else {
+        "const regionTransfer=()=>{};"
+    });
+    let continuation = continuation(
+        script,
+        document,
+        &view,
+        &live,
+        redirects,
+        plan.fetches.is_empty(),
+    )?;
     let kernel = chunk(&mut region_files, &continuation);
     let rows = plan
         .routes
@@ -300,6 +352,18 @@ pub(crate) fn split(
         quote_rows(&rows)
     );
     let mut press_manifest = None;
+    let hints = hints
+        .iter()
+        .map(|name| &templates[name])
+        .collect::<Vec<_>>();
+    let hints = if redirects {
+        format!(
+            "const hints=new Map();for(const path of {})if(path!==clickPath&&path!==sourcePath){{const hint=get(path);hint.catch(()=>{{}});hints.set(path,hint);}}",
+            serde_json::to_string(&hints).unwrap()
+        )
+    } else {
+        String::new()
+    };
     let fallback = plan.routes.iter().any(|route| route.notfound);
     let mut loaded = false;
     for (url, file) in documents {
@@ -341,13 +405,13 @@ pub(crate) fn split(
         } else {
             &full_manifest
         };
-        let load = || loader(&kernel, manifest, press, fallback);
+        let load = || loader(&kernel, manifest, &hints, press, fallback, redirects);
         let emit_dynamic =
             |dynamic_url| dynamic(&selected_plan, &runner, dynamic_url, &timers, census, load);
         let cold = if dynamic_url {
             None
         } else {
-            scalar::script(&selected_plan, &runner, &timers)?
+            scalar::script(&selected_plan, &runner, !timers.is_empty())?
         };
         let script = match cold {
             Some(js) if js.is_empty() => String::new(),
@@ -404,12 +468,48 @@ pub(crate) fn split(
     Ok(shells)
 }
 
+fn navigate_handlers<'a>(
+    plan: &'a Plan<'_>,
+) -> impl Iterator<Item = &'a exact_plan::HandlersRow> + 'a {
+    plan.handlers
+        .iter()
+        .filter(|h| h.event == exact_plan::EventKind::Navigate)
+}
+
+pub(super) fn forwards_link(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool {
+    crate::expr::navigation_hints(
+        &Plan::new(plan),
+        plan.action(handler.action).body,
+        handler.args.len,
+        &mut BTreeSet::new(),
+    )
+}
+
+fn navigation(plan: &Plan, hints: &mut BTreeSet<String>) -> bool {
+    let scope = Plan::new(plan);
+    let mut redirects = false;
+    for handler in navigate_handlers(plan) {
+        let body = plan.action(handler.action).body;
+        if vm::instructions(plan.code(body))
+            .flatten()
+            .any(|op| writes_router(plan, &op))
+        {
+            redirects |= !crate::expr::navigation_hints(&scope, body, handler.args.len, hints);
+        }
+    }
+    redirects
+}
+
+pub(crate) fn redirects(plan: &Plan) -> bool {
+    navigation(plan, &mut BTreeSet::new())
+}
+
 pub(crate) fn continues(plan: &Plan, runner: &Runner<()>) -> Result<bool, String> {
     let mut selected = Plan::new(plan);
     selected.facts.route_arms = Some(selection(plan, runner));
     let timers = cold_timers(&selected, runner, false);
     Ok(needs_router(&selected, &timers)
-        || !scalar::script(&selected, runner, &timers)?.is_some_and(|js| js.is_empty()))
+        || !scalar::script(&selected, runner, !timers.is_empty())?.is_some_and(|js| js.is_empty()))
 }
 
 pub(crate) fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
@@ -580,11 +680,7 @@ fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
     true
 }
 
-fn cold_timers<'a>(
-    plan: &'a Plan,
-    runner: &Runner<()>,
-    dynamic_url: bool,
-) -> Vec<&'a exact_plan::TimersRow> {
+fn cold_timers(plan: &Plan, runner: &Runner<()>, dynamic_url: bool) -> Vec<usize> {
     if plan.timers.is_empty() {
         return Vec::new();
     }
@@ -616,10 +712,9 @@ fn cold_timers<'a>(
             break;
         }
     }
-    plan.timers
-        .iter()
-        .zip(live)
-        .filter_map(|(t, enabled)| enabled.then_some(t))
+    live.into_iter()
+        .enumerate()
+        .filter_map(|(i, enabled)| enabled.then_some(i))
         .collect()
 }
 
@@ -697,9 +792,13 @@ fn press_rows(plan: &Plan, templates: &BTreeMap<String, String>) -> String {
     format!("const regionRows={rows};")
 }
 
-fn loader_from(source: &str, kernel: &str, data: &str) -> Result<String, String> {
-    let [data_slot, kernel_slot] = ["/*region.data*/", "/*region.kernel*/"];
-    for slot in [data_slot, kernel_slot] {
+fn loader_from(source: &str, kernel: &str, data: &str, redirects: &str) -> Result<String, String> {
+    let [data_slot, kernel_slot, redirect_slot] = [
+        "/*region.data*/",
+        "/*region.kernel*/",
+        "/*region.redirects*/",
+    ];
+    for slot in [data_slot, kernel_slot, redirect_slot] {
         if source.matches(slot).count() != 1 {
             return Err(format!("Region loader needs one {slot} slot"));
         }
@@ -708,16 +807,28 @@ fn loader_from(source: &str, kernel: &str, data: &str) -> Result<String, String>
     let (head, tail) = rest
         .split_once(kernel_slot)
         .ok_or("Region loader kernel follows data")?;
+    let (calls, tail) = tail
+        .split_once(redirect_slot)
+        .ok_or("Region loader redirects follow the kernel")?;
     Ok(format!(
-        "{start}{data}{head}{}{tail}",
+        "{start}{data}{head}{}{calls}{redirects}{tail}",
         resource::quote(kernel)
     ))
 }
 
-fn loader(kernel: &str, manifest: &str, press: bool, fallback: bool) -> Result<String, String> {
+fn loader(
+    kernel: &str,
+    manifest: &str,
+    redirects: &str,
+    press: bool,
+    fallback: bool,
+    redirects_enabled: bool,
+) -> Result<String, String> {
     let source = crate::routes::select_template(LOADER, "fallback", fallback);
     let source = crate::routes::select_template(&source, "press", press);
-    let mut js = loader_from(&source, kernel, manifest)?;
+    let source = crate::routes::select_template(&source, "redirect", redirects_enabled);
+    let source: String = source.lines().map(str::trim).collect();
+    let mut js = loader_from(&source, kernel, manifest, redirects)?;
     js.truncate(js.trim_end().len());
     if press {
         js.push_str("press('removeEventListener')");
@@ -734,12 +845,12 @@ fn dynamic(
     plan: &Plan,
     runner: &Runner<()>,
     dynamic_url: bool,
-    timers: &[&exact_plan::TimersRow],
+    timers: &[usize],
     census: &Census,
     load: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
     let mut cold_plan = exact_plan::Plan::clone(plan);
-    cold_plan.timers = timers.iter().map(|&timer| timer.clone()).collect();
+    cold_plan.timers = timers.iter().map(|&i| plan.timers[i].clone()).collect();
     let mut cold_plan = Plan::new(&cold_plan);
     cold_plan.facts.route_arms = plan.facts.route_arms.clone();
     cold_plan
@@ -792,7 +903,7 @@ fn dynamic(
         .strip_prefix("<script>(()=>{")
         .and_then(|s| s.strip_suffix("})();</script>"))
         .ok_or("cold region wrapper")?;
-    let bridge = resource::slots(&cold_plan)
+    let mut bridge = resource::slots(&cold_plan)
         .iter()
         .enumerate()
         .map(|(i, id)| {
@@ -803,7 +914,8 @@ fn dynamic(
         })
         .collect::<String>();
     let mut retire = "hidden=true;".to_owned();
-    if !cold_plan.timers.is_empty() {
+    if !timers.is_empty() {
+        bridge.push_str(&crate::admission::clock::handoff(timers));
         retire.push_str("c.clear(h);");
     }
     if let Some(hooks) = &page.control_hooks {
@@ -919,14 +1031,65 @@ fn seeded_region_loader_refuses_missing_and_duplicate_hooks() {
     for press in [false, true] {
         let source = crate::routes::select_template(LOADER, "fallback", true);
         let source = crate::routes::select_template(&source, "press", press);
-        let author_text = "/*region.kernel*//*region.data*/";
-        assert!(loader_from(&source, "/kernel.js", author_text)
+        let author_text = "/*region.kernel*//*region.data*//*region.redirects*/";
+        assert!(loader_from(&source, "/kernel.js", author_text, "")
             .unwrap()
             .contains(author_text));
-        for marker in ["/*region.kernel*/", "/*region.data*/"] {
+        for marker in [
+            "/*region.kernel*/",
+            "/*region.data*/",
+            "/*region.redirects*/",
+        ] {
             for value in [String::new(), marker.repeat(2)] {
-                assert!(loader_from(&source.replace(marker, &value), "/kernel.js", "").is_err());
+                assert!(
+                    loader_from(&source.replace(marker, &value), "/kernel.js", "", "").is_err()
+                );
             }
+        }
+    }
+}
+
+#[test]
+fn seeded_final_continuation_checks_omitted_identifiers() {
+    let definition = "const view=()=>[]";
+    for (snippet, helper) in [
+        ("deliver?.();", Some("deliver")),
+        ("const f=deliver;f();", Some("deliver")),
+        ("const f=`before${deliver}after`;", Some("deliver")),
+        ("routeGates();", Some("routeGates")),
+        ("release();", Some("release")),
+        ("schedule();", Some("schedule")),
+        ("send();", Some("send")),
+        ("/* deliver(); */ // routeGates();\n", None),
+        ("const text='deliver(';const re=/deliver/;", None),
+        ("const f=carried.deliver;const g=carried?.deliver;", None),
+        ("function routePop(){const release=()=>{};release();}", None),
+        (
+            "function routePop(){const release=()=>{};release();}release();",
+            Some("release"),
+        ),
+    ] {
+        let start = crate::expr::SCRIPT_START.len();
+        let script = format!(
+            "{}{definition};{snippet}{}",
+            crate::expr::SCRIPT_START,
+            "})();</script>"
+        );
+        let document = Document {
+            activation: 0..script.len(),
+            view: start + "const view=".len()..start + definition.len(),
+            edits: Vec::new(),
+        };
+        let result = continuation(&script, &document, definition, "", false, true);
+        if let Some(helper) = helper {
+            let diagnostic = result.expect_err(snippet);
+            assert!(
+                diagnostic.contains(&format!("omitted {helper};")),
+                "{diagnostic}"
+            );
+            println!("final continuation refuses {snippet}");
+        } else {
+            assert!(result.is_ok(), "{snippet}: {result:?}");
         }
     }
 }

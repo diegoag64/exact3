@@ -1181,7 +1181,7 @@ function serve(site, regions, seed, fixture) {
       if (seed === 'scroll-on-focus') html = attachProbe(html, arrivalFocusAnchor,
         'if(node)node.focus=()=>HTMLElement.prototype.focus.call(node);');
       if (typeof state.seed === 'function') html = state.seed(html);
-      else if (state.seed !== false && typeof seed === 'function') html = seed(html);
+      else if (state.seed !== false && typeof seed === 'function') html = seed(html, pathname);
       response = new Response(html, {status:row.status??200,headers:{'content-type':'text/html'}});
     }
     return response;
@@ -1267,7 +1267,8 @@ export function historyCommitTests({test, tab, afterAll}) {
       const server = serve(site,regions,config.seed,config.fixture);
       const page = await tab({cache:config.cache,viewport:true});
       try {
-        await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`(${initialize})(${JSON.stringify(config)},${countResetRows})`});
+        const init = config.init ? `(${config.init})();` : '';
+        await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`${init}(${initialize})(${JSON.stringify(config)},${countResetRows})`});
         await page.navigate(server.origin+(config.path??'/'));
         await frame(page);
         return await check(page,server.origin,server.state);

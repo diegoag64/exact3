@@ -1,5 +1,5 @@
 function routeInput(raw,owner){/*action*/turn(()=>{nav=routeMove('go',nav,raw)});}
-navigation.addEventListener('navigate',event=>{
+/*listener*/
   if(publishing||!r.isConnected||!event.canIntercept||event.hashChange||event.downloadRequest!==null||!['push','replace'].includes(event.navigationType))return;
   const anchor=event.sourceElement?.closest('a');
   if(anchor&&(anchor.hasAttribute('target')||anchor.hasAttribute('download')))return;

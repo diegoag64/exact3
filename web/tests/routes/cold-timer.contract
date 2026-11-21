@@ -4,13 +4,25 @@ routes nav
     other "/other" render=request
 component ColdTimer
   state armed = false
-  state answer = "waiting"
+  state answer = 0
+  state phase = 0
+  state homeOnly = 0
   action arm
     armed = true
   action tick
-    answer = "fired"
+    answer = answer + 1
   task turnOn when armed
     after(40, tick)
+  task never when false
+    after(1, tick)
+  action repeat
+    phase = phase + 1
+  task periodic when armed
+    every(60, repeat)
+  action homeTick
+    homeOnly = homeOnly + 1
+  task untilDetail when armed and top(nav).name == "home"
+    after(40, homeTick)
   action follow(url: string)
     nav = go(nav, url)
   view
@@ -20,5 +32,8 @@ component ColdTimer
           text "Arm"
         link href="/detail" testId="detail"
           text "Detail"
-      else
-        text answer testId="answer"
+      text answer.toString() testId="answer"
+      text phase.toString() testId="phase"
+      text homeOnly.toString() testId="home-only"
+      for i in range(8) key=i
+        text "Retained" testId="retained"

@@ -323,6 +323,10 @@ component Stack
         ("entry-detail-push", &detail_push),
         ("entry-router-validation-seed", &refusing_router_validation),
         ("split-cold-timer", include_str!("cold-timer.contract")),
+        (
+            "split-cold-timer-many",
+            &include_str!("cold-timer.contract").replace("range(8)", "range(64)"),
+        ),
         ("entry-timer-self", timer_gates),
         ("entry-timer-many", &many_timer_gates),
         ("entry-timer-cycle", timer_cycle),

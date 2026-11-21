@@ -45,6 +45,9 @@ pub(crate) fn script(
             && no_requests
             && (plan.timers.is_empty() || plan_hover)
             && !cold;
+    if census.split_regions && local {
+        local_request_rows(plan)?;
+    }
     if !development
         && plan.router.is_some()
         && !crate::routes::stateful(plan)
@@ -116,7 +119,22 @@ pub(crate) fn script(
             js.push_str("r.routeRequestWork=launch.work;");
         }
     }
-    js.push_str(&controls.bootstrap()?);
+    let bootstrap = controls.bootstrap()?;
+    if census.split_regions && !controls.retire().is_empty() {
+        page.region_edits.push(Edit::template(
+            js.len(),
+            &bootstrap,
+            "r.addEventListener('input',controlObserve,true);",
+            "regionListen(r,'input',controlObserve,true);",
+        )?);
+    }
+    if census.split_regions && controls.change {
+        page.region_edits.push(Edit::template(
+            js.len(), &bootstrap, "const controlOffers=r._controlOffers??=new Set();",
+            "const controlOffers=r._controlOffers??new Set();regionSetup.push(()=>{r._controlOffers??=controlOffers;});",
+        )?);
+    }
+    js.push_str(&bootstrap);
     let shape_start = js.len();
     let shapes = plan
         .facts
@@ -180,6 +198,20 @@ pub(crate) fn script(
                 "routeURL(location.pathname+location.search+location.hash,true)",
                 "routeURL(regionState.entry||location.pathname+location.search+location.hash,true)",
             )?);
+            for (from, to) in [
+                ("navigation.addEventListener('navigate',routeCapture);", ""),
+                (
+                    "navigation.addEventListener('currententrychange',",
+                    "regionListen(navigation,'currententrychange',",
+                ),
+                (
+                    "r.textContent=JSON.stringify(refusal);return;",
+                    "throw refusal;",
+                ),
+            ] {
+                page.region_edits
+                    .push(Edit::template(js.len(), &session, from, to)?);
+            }
         }
         js.push_str(&session);
     }
@@ -413,7 +445,8 @@ pub(crate) fn script(
     } else {
         runtime
     };
-    let runtime = crate::admission::clock::wire(plan, runtime, delivery)?;
+    let runtime =
+        crate::admission::clock::wire(plan, runtime, delivery, census.split_regions && !cold)?;
     let runtime =
         if !plan.facts.derive_functions.borrow().is_empty() && plan.facts.cold_region.is_none() {
             crate::active::events::replace_once(&runtime, crate::derive::equality(), "")?
@@ -517,19 +550,26 @@ pub(crate) fn script(
         } else {
             "if(parent===r){routeSplitCommit();documentHead();}"
         };
-        js.push_str(&crate::routes::split::runtime(
-            plan,
-            development,
-            controls.change,
-            retained_scroll,
-        ));
+        let runtime =
+            crate::routes::split::runtime(plan, development, controls.change, retained_scroll);
+        if census.split_regions {
+            page.region_edits.push(Edit::template(
+                head.len(),
+                &runtime,
+                "routeSplitMedia.addEventListener(",
+                "regionListen(routeSplitMedia,",
+            )?);
+            head.push_str(&runtime);
+        } else {
+            js.push_str(&runtime);
+        }
         split_inert = format!("if(!row.split){{{inert}}}");
         &split_inert
     } else {
         inert
     };
     let removal = row_hooks.remove();
-    let (event_helpers, dom) = events::row_wire(
+    let (mut event_helpers, dom) = events::row_wire(
         &kinds,
         cold,
         multi,
@@ -543,6 +583,26 @@ pub(crate) fn script(
     } else {
         dom
     };
+    if census.split_regions && kinds.contains(&exact_plan::EventKind::Submit) {
+        // Keep the registration separate from the row writer's later transformations.
+        const START: &str = "r.addEventListener('submit',";
+        const END: &str = "function attachEvent(";
+        let (prefix, rest) = event_helpers
+            .split_once(START)
+            .ok_or("Submit registration")?;
+        if rest.contains(START) {
+            return Err("Submit registration occurs more than once".into());
+        }
+        let (listener, functions) = rest.split_once(END).ok_or("Submit registration end")?;
+        let registration = format!("{START}{listener}");
+        page.region_edits.push(Edit::at(
+            head.len(),
+            &registration,
+            Some(format!("regionListen(r,'submit',{listener}")),
+        ));
+        head.push_str(&registration);
+        event_helpers = format!("{prefix}{END}{functions}");
+    }
     let dom = event_helpers + &dom;
     let dom = if plan.facts.binding_graph.get() || mode_sheet {
         crate::bindings::dom(&dom, mode_sheet, pins, count_scans)?
@@ -887,6 +947,26 @@ fn route_turn(plan: &Plan, mut runtime: String, visit: bool, local: bool) -> Che
         runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
     }
     Ok(runtime)
+}
+
+fn local_request_rows(plan: &Plan) -> Checked<()> {
+    let source = plan
+        .fetches
+        .first()
+        .map(|row| plan.sources[row.source.0 as usize].name)
+        .or_else(|| plan.resources.first().map(|row| row.name))
+        .or_else(|| {
+            plan.mutations
+                .first()
+                .map(|row| plan.slots[row.slot.0 as usize].name)
+        });
+    if let Some(name) = source {
+        return Err(format!(
+            "Local continuation omits request delivery for {}; select the request delivery template",
+            plan.str(name)
+        ));
+    }
+    Ok(())
 }
 
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";

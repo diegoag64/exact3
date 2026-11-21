@@ -39,16 +39,30 @@ fn reads(plan: &Plan, body: exact_plan::Code) -> bool {
         .any(|op| op.op == Opcode::Call && op.args[0] == Stdlib::PerformanceNow as u64)
 }
 
-pub(crate) fn cold_origin(plan: &Plan, timers: &[&exact_plan::TimersRow]) -> String {
+pub(crate) fn cold_origin(plan: &Plan, timers: &[usize]) -> String {
     let reads = |timer: &exact_plan::TimersRow| reads(plan, plan.action(timer.action).body);
-    if plan.timers.iter().any(reads) && !timers.iter().any(|timer| reads(timer)) {
-        format!("{{function startClock(){{if(r._exactClockOrigin===undefined)r._exactClockOrigin=globalThis.exactClock?.now()??performance.now();}}{START}}}")
+    if plan.timers.iter().any(reads) && !timers.iter().any(|&i| reads(&plan.timers[i])) {
+        format!(
+            "{{function startClock(){{if(r._exactClockOrigin===undefined)r._exactClockOrigin=globalThis.exactClock?.now()??performance.now();}}{START}}}"
+        )
     } else {
         String::new()
     }
 }
 
-pub(crate) fn wire(plan: &Plan, runtime: String, delivery: bool) -> Result<String, String> {
+pub(crate) fn handoff(indices: &[usize]) -> String {
+    let indices = serde_json::to_string(indices).unwrap();
+    format!(
+        "regionState.clock=(A,K,n)=>{{const from=c.now();{indices}.forEach((j,i)=>{{A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)}});}};"
+    )
+}
+
+pub(crate) fn wire(
+    plan: &Plan,
+    runtime: String,
+    delivery: bool,
+    handoff: bool,
+) -> Result<String, String> {
     if !enabled(plan) {
         return Ok(runtime
             .replace("/*clock.sample*/", "")
@@ -59,7 +73,9 @@ pub(crate) fn wire(plan: &Plan, runtime: String, delivery: bool) -> Result<Strin
     for &anchor in &HOOKS[usize::from(!delivery)..] {
         let count = runtime.matches(anchor).count();
         if count != 1 {
-            return Err(format!("Timer hook {anchor} occurs {count} times; restore exactly one hook in the emitted runtime"));
+            return Err(format!(
+                "Timer hook {anchor} occurs {count} times; restore exactly one hook in the emitted runtime"
+            ));
         }
     }
     let mut rows = Vec::new();
@@ -98,6 +114,8 @@ pub(crate) fn wire(plan: &Plan, runtime: String, delivery: bool) -> Result<Strin
     } else {
         runtime
     };
+    let keys = format!("[{}]", keys.join(","));
+    let timing = if handoff { "clockKeys()" } else { &keys };
     let runtime = runtime
         .replace(
             HOOKS[2],
@@ -108,32 +126,44 @@ pub(crate) fn wire(plan: &Plan, runtime: String, delivery: bool) -> Result<Strin
             },
         )
         .replace(HOOKS[3], "c.clear(h);")
-        .replace(HOOKS[1], &format!("const timing=[{}];", keys.join(",")));
+        .replace(HOOKS[1], &format!("const timing={timing};"));
     let helper = if plan.timers.iter().any(|t| !t.once) {
         interval(include_str!("clock.js"))?
     } else {
         include_str!("clock.js").into()
     };
     let origin = if reads_clock {
-        format!(concat!(
-            "let $clockOrigin,prerenderTiming;",
-            "function startClock(){{if(prerenderTiming&&(hidden||!r.isConnected))return;",
-            "$clockOrigin=r._exactClockOrigin??=c.now();",
-            "if(prerenderTiming)tick(prerenderTiming);prerenderTiming=undefined;}}",
-            "function armClock(timing){{if(document.prerendering)prerenderTiming=timing;else tick(timing);}}",
-            "{}",
-        ), START)
+        format!(
+            concat!(
+                "let $clockOrigin,prerenderTiming;",
+                "function startClock(){{if(prerenderTiming&&(hidden||!r.isConnected))return;",
+                "$clockOrigin=r._exactClockOrigin??=c.now();",
+                "if(prerenderTiming)tick(prerenderTiming);prerenderTiming=undefined;}}",
+                "function armClock(timing){{if(document.prerendering)prerenderTiming=timing;else tick(timing);}}",
+                "{}",
+            ),
+            START
+        )
+    } else {
+        String::new()
+    };
+    let bridge = if handoff {
+        format!("const clockKeys=()=>{keys};")
     } else {
         String::new()
     };
     Ok(format!(
-        "const T=[{}];{helper}{origin}{runtime}",
+        "const T=[{}];{helper}{origin}{bridge}{runtime}",
         rows.join(",")
     ))
 }
 
 fn interval(source: &str) -> Result<String, String> {
-    crate::active::events::replace_once(source, "t.at=Infinity;turn(t.f);", "const at=t.at,key=t.k;t.at=t.repeat?at+t.d:Infinity;turn(t.f);if(t.repeat&&t.k===key&&t.at===at+t.d&&!globalThis.exactClock)t.at=at+(Math.floor((c.now()-at)/t.d)+1)*t.d;")
+    crate::active::events::replace_once(
+        source,
+        "t.at=Infinity;turn(t.f);",
+        "const at=t.at,key=t.k;t.at=t.repeat?at+t.d:Infinity;turn(t.f);if(t.repeat&&t.k===key&&t.at===at+t.d&&!globalThis.exactClock)t.at=at+(Math.floor((c.now()-at)/t.d)+1)*t.d;",
+    )
 }
 
 #[cfg(test)]
@@ -161,7 +191,7 @@ mod tests {
         .unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
-        assert!(wire(&plan, runtime.into(), true).is_ok());
+        assert!(wire(&plan, runtime.into(), true, false).is_ok());
         for &anchor in if plan.facts.cold_region.is_some() {
             &HOOKS[1..]
         } else {
@@ -171,7 +201,7 @@ mod tests {
                 runtime.replace(anchor, ""),
                 runtime.replace(anchor, &anchor.repeat(2)),
             ] {
-                let error = wire(&plan, changed, true).unwrap_err();
+                let error = wire(&plan, changed, true, false).unwrap_err();
                 assert!(error.contains(anchor), "{error}");
                 assert!(error.contains("exactly one"), "{error}");
             }

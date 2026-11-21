@@ -6,6 +6,7 @@ import {dirname, join, relative, resolve} from 'node:path';
 import {serveBuildTree, serveStatic} from '../../host/web/serve.mjs';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {measureBytes} from './bar-driver.mjs';
+import {transferCases} from './route-transfer-cases.mjs';
 import {documentFor} from './routes-publication.mjs';
 import {contract as routeContract, fixtures as routeFixtures} from './routed-turn-differential/generate.mjs';
 
@@ -17,7 +18,7 @@ const source = readFileSync(join(fixture, 'app.contract'), 'utf8');
 const press = "press('addEventListener')";
 const clearPress = "press('removeEventListener')";
 const pressRegistration = /^navigation\.addEventListener\('navigate',regionDoor\);(?:r\.onkeydown=r\.onpointerdown=|const warm=)async e=>\{/m;
-let work, release, publisher;
+let work, release, publisher = process.env.EXACT_ROUTE_LOADING_PUBLISHER;
 
 function publish(app, name, cli = executable, dev = false, deferred = true) {
   const out = join(work, name);
@@ -36,7 +37,7 @@ function publish(app, name, cli = executable, dev = false, deferred = true) {
 }
 
 beforeAll(async () => {
-  if (!executable) {
+  if (!executable && !publisher) {
     const build = Bun.spawn(['cargo', 'test', '-p', 'exact-static-web', '--test', 'cold-entries', '--no-run', '--message-format=json'], {
       cwd: root, env: {...process.env, CARGO_INCREMENTAL: '0'}, stdout: 'pipe', stderr: 'inherit',
     });
@@ -66,11 +67,11 @@ test.skipIf(!!executable)('the full entry carries its session without speculativ
   assert.equal(site.regions, undefined);
 });
 
-function variant(name, code) {
+function variant(name, code, dev = false) {
   const app = mkdtempSync(join(work, name + '-'));
   writeFileSync(join(app, 'app.contract'), code);
   writeFileSync(join(app, 'app.json'), readFileSync(join(fixture, 'app.json')));
-  return {app, ...publish(app, app.slice(work.length + 1) + '-site')};
+  return {app, ...publish(app, app.slice(work.length + 1) + '-site', executable, dev)};
 }
 
 test('same-route, fragment anchors do not select the press', () => {
@@ -311,7 +312,7 @@ const policies = {
   revalidateBody: 'no-cache',
   uncacheable: 'no-store',
 };
-async function serve(site, run, {policy = 'immutable', reply, seed} = {}) {
+async function serve(site, run, {policy = 'immutable', reply, seed, seedPath = '/'} = {}) {
   const transfers = [];
   const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
     const url = new URL(request.url);
@@ -321,7 +322,7 @@ async function serve(site, run, {policy = 'immutable', reply, seed} = {}) {
       if (url.pathname.startsWith('/assets/') && await asset.exists()) return new Response(asset);
       const row = documentFor(site.routes, url.pathname + url.search);
       const file = Bun.file(join(site.out, row.document));
-      const body = seed && url.pathname === '/' ? seed(await file.text()) : file;
+      const body = seed && url.pathname === seedPath ? seed(await file.text(), url.pathname) : file;
       return new Response(body, {status: row.status ?? 200,
         headers: {'content-type': 'text/html; charset=utf-8'}});
     }
@@ -364,6 +365,7 @@ async function drive(engine, site, run, options) {
       page.on('requestfinished', request => finished.push(new URL(request.url()).pathname));
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
+      if (options?.init) await page.addInitScript(options.init);
       await page.goto(origin.href);
       const open = page.getByTestId('open');
       await open.waitFor();
@@ -771,7 +773,7 @@ test('an SVG use href does not select the press', () => {
 });
 
 test('authored template marker text is presented on cold and live arrivals', async () => {
-  const text = "navigation.addEventListener('navigate',regionDoor); /*route-delivery{*/";
+  const text = "navigation.addEventListener('navigate',regionDoor); /*route-delivery{*/ /*region.redirects*/ routeGates();deliver();release();schedule();";
   const site = variant('authored', source.replace('text "Item"', 'text ' + JSON.stringify(text)));
   await drive('chromium', site, async ({page, arrived, origin}) => {
     await page.mouse.down();
@@ -1086,6 +1088,182 @@ for (const kind of ['template', 'continuation']) {
   }, 10000);
 }
 
+for (const [entry, routeCount] of [['cold', 3], ['continuation', 3], ['continuation', 24]]) {
+  test(`a failed ${entry} template transfer is retried in the same document/${routeCount}`, async () => {
+    const retained = Array.from({length: routeCount-3}, (_, i) => `  retained${i} "/kept/${i}" render=build\n`).join('');
+    const site = variant('retry-' + entry, source
+      .replace('component App', retained + '  retry "/retry" render=request\n\ncomponent App')
+      .replace('        text "Item" testId="item"', `        text "Item" testId="item"
+      if top(nav).name == "retry"
+        text count.toString() testId="retried"
+      if top(nav).name == "item"`));
+    assert.equal(Object.keys(site.regions.templates).length, routeCount);
+    const path = entry === 'cold' ? '/items/one' : '/retry';
+    const target = site.regions.templates[entry === 'cold' ? 'item' : 'retry'];
+    const held = Promise.withResolvers();
+    try {
+      await drive('chromium', site, async ({page, arrived, transfers}) => {
+        await page.getByTestId('increment').click();
+        if (entry === 'continuation') {
+          await page.evaluate(() => document.querySelector('[data-testid=open]').click());
+          await arrived();
+        }
+        await page.evaluate(() => {
+          self.documentToken = crypto.randomUUID();
+          self.attempts = [];
+          self.tryRoute = path => {
+            const {committed, finished} = navigation.navigate(path);
+            committed.catch(() => {});
+            attempts.push(finished.then(() => 'arrived', error => error.message));
+          };
+        });
+        const token = await page.evaluate(() => documentToken);
+        const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+        const navigate = () => page.evaluate(path => tryRoute(path), path);
+        const replies = () => transfers.filter(row => row.path === target);
+        const start = performance.now();
+        await navigate();
+        await eventually(() => replies().length === 1, 'the first demand reaches the server');
+        if (entry === 'continuation') {
+          await navigate();
+          await page.evaluate(() => new Promise(requestAnimationFrame));
+          assert.equal(replies().length, 1, 'a concurrent demand joins the held transfer');
+        }
+        held.resolve();
+        const errors = await page.evaluate(() => Promise.all(attempts));
+        assert.match(errors.at(-1), /Region HTTP 503/, 'the pending transfer refuses the navigation');
+        const refused = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+        await navigate();
+        const recovered = await page.evaluate(() => attempts.at(-1));
+        assert.equal(recovered, 'arrived', 'the next demand retries the failed transfer');
+        assert.deepEqual(refused, before, 'a refused transfer preserves entry records');
+        assert.deepEqual(replies().map(row => row.status), [503, 200], 'one failure followed by one successful request');
+        console.info('TEMPLATE_RETRY_WORK', JSON.stringify({entry, routeCount, requests:replies().length, ms:performance.now()-start}));
+        assert.equal(await page.evaluate(() => documentToken), token, 'retry preserves the document');
+        assert.equal(await page.getByTestId(entry === 'cold' ? 'count' : 'retried').textContent(), '1');
+      }, {async reply(row, transfers) {
+        if (row.path === target && transfers.filter(transfer => transfer.path === target).length === 1) {
+          await held.promise;
+          return new Response(null, {status:503, headers:{'cache-control':'no-store'}});
+        }
+      }});
+    } finally { held.resolve(); }
+  }, 15000);
+}
+
+const redirectSource = source
+  .replace('component App', '  other "/other" render=request\n\ncomponent App')
+  .replace('  view\n    column', [
+    '  action redirect(url: string)', '    nav = go(nav, "/other")',
+    '  view', '    main navigationKey=`${top(nav).id}` navigate=redirect',
+  ].join('\n'))
+  .replace('      button press=increment', `      if top(nav).name == "other"
+        text "Other" testId="other"
+      button press=increment`);
+
+async function firstRedirect(site, {reply, parallel = false} = {}) {
+  const held = Promise.withResolvers();
+  try {
+    await drive('chromium', site, async ({page, transfers}) => {
+      await page.getByTestId('increment').click();
+      const start = performance.now();
+      await page.evaluate(() => {
+        const {committed, finished} = navigation.navigate('/items/one');
+        committed.catch(() => {});
+        self.redirected = finished.catch(error => { if (error.name !== 'AbortError') throw error; });
+      });
+      if (parallel) {
+        await eventually(() => transfers.some(row => row.path === site.regions.templates.item) &&
+          transfers.some(row => row.path === site.regions.templates.other), 'redirect and clicked templates start together');
+        held.resolve();
+      }
+      await page.evaluate(() => redirected.then(() => void 0));
+      assert.deepEqual(await page.evaluate(() => [
+        location.pathname,
+        document.querySelector('[data-testid=other]')?.textContent,
+        document.querySelector('[data-testid=count]')?.textContent,
+      ]), ['/other', 'Other', '1'], 'the first link reaches the route chosen by the navigate handler');
+      if (site.regions) {
+        const paths = transfers.map(row => row.path);
+        assert.equal(paths.filter(path => path === site.regions.templates.other).length, 1,
+          'the redirect requests its template once');
+        assert.equal(paths.filter(path => path === site.regions.templates.item).length, 1,
+          'the click requests its template once');
+        if (parallel) {
+          assert.equal(paths.length, 4, 'the first link requests the source, click, redirect and continuation');
+          console.info('TEMPLATE_REDIRECT_WORK', JSON.stringify({routes:Object.keys(site.regions.templates).length,
+            requests:paths.length, ms:performance.now()-start}));
+        }
+      }
+      await page.evaluate(() => navigation.back().finished.then(() => void 0));
+      assert.equal(new URL(page.url()).pathname, '/');
+      assert.equal(await page.getByTestId('count').textContent(), '1', 'Back restores the departing live view');
+    }, {reply: row => parallel && row.path === site.regions.templates.item ? held.promise : reply?.(row)});
+  } finally { held.resolve(); }
+}
+
+test('a navigate handler redirects the first link/development', () =>
+  firstRedirect(variant('redirect-dev', redirectSource, true)), 15000);
+for (const routes of [3, 24]) {
+  test(`a navigate handler redirects the first link/release/${routes}`, () => {
+    const extra = Array.from({length:routes-3}, (_, i) => `  idle${i} "/idle/${i}" render=build\n`).join('');
+    const app = variant('redirect-release', redirectSource.replace('component App', extra+'component App'));
+    assert.equal(Object.keys(app.regions.templates).length, routes);
+    return firstRedirect(app, {parallel:true});
+  }, 15000);
+}
+test('the first link check rejects a missing redirect template seed', async () => {
+  const app = variant('redirect-seed', redirectSource);
+  const reply = row => {
+    if (row.path !== app.regions.continuation) return;
+    const code = readFileSync(join(app.out, row.path), 'utf8');
+    return new Response(replaceOnce(code, 'const load=regionLoad(next.stack.at(-1)[1],fetchCode);', 'const load=undefined;'));
+  };
+  await assert.rejects(() => firstRedirect(app, {reply}),
+    /the first link reaches the route chosen by the navigate handler/);
+  console.info('redirect seed refused: the first link reaches the route chosen by the navigate handler');
+}, 15000);
+
+for (const development of [true, false]) {
+  test(`the first navigation carries request delivery/${development ? 'development' : 'release'}`, async () => {
+    const requests = [];
+    const effects = Bun.serve({port:0, hostname:'127.0.0.1', fetch(request) {
+      requests.push([request.method, new URL(request.url).pathname]);
+      return Response.json({label:'Delivered'}, {headers:{'access-control-allow-origin':'*'}});
+    }});
+    const app = source.replace('component App', `shape Answer
+  label: string
+source sendAnswer() as shape Answer
+  url "${effects.url.origin}/answer"
+  method "POST"
+
+component App`).replace('  state count = 0', `  state count = 0
+  mutation answer as shape Answer
+  action submitAnswer
+    send answer = sendAnswer()`).replace('        text "Item" testId="item"', `        text "Item" testId="item"
+        button press=submitAnswer testId="send"
+          text "Send"
+        match answer
+          case some(received)
+            text received.label testId="answer"
+          case none
+            text "Waiting" testId="answer"`);
+    try {
+      await drive('chromium', variant('send-live', app, development), async ({page, open, arrived}) => {
+        const before = await page.evaluate(() => self.sendDocument = crypto.randomUUID());
+        await open.click();
+        await arrived();
+        assert.equal(await page.evaluate(() => self.sendDocument), before, 'the first link keeps the session');
+        assert.equal(await page.getByTestId('answer').textContent(), 'Waiting');
+        await page.getByTestId('send').click();
+        await eventually(async () => await page.getByTestId('answer').textContent() === 'Delivered',
+          'the route renders the delivered mutation answer');
+        assert.deepEqual(requests, [['POST', '/answer']], 'the browser delivers one real request');
+      });
+    } finally { effects.stop(true); }
+  }, 15000);
+}
+
 test('an unlisted path with no fallback reaches the original 404 without warming a template', () =>
   drive('chromium', release, async ({page, open, transfers, responses}) => {
     await open.evaluate(anchor => { anchor.href = '/not-a-route'; });
@@ -1193,3 +1371,5 @@ for (const link of ['modified', 'target', 'download', 'current']) {
       }
     }), 10000);
 }
+
+transferCases({source, redirectSource, variant, drive, serve, eventually, replaceOnce});

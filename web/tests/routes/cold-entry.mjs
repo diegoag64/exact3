@@ -75,7 +75,7 @@ async function omitUnrequestedView({page}) {
     window.fetch = async (url, options) => {
       const response = await fetchNative(url, options);
       const source = await response.text();
-      if (!source.startsWith('(function(r,regionState,destination,regionInitial)')) return new Response(source);
+      if (!source.startsWith('(function(r,regionState,destination,regionInitial,')) return new Response(source);
       const anchor = 'return local?local():(';
       const parts = source.split(anchor);
       if (parts.length !== 2) throw Error('missing or duplicate unrequested view');
@@ -134,18 +134,88 @@ async function refusesInvalidRange({page}) {
   assert.deepEqual(page.errors(), []);
 }
 
-async function timerHandoff({page, wait}) {
-  assert.equal(await text(page, 'answer'), null, 'the answer is read only on the child route');
+function drivenClock() {
+  let now = 0, id = 0;
+  const pending = new Map();
+  self.exactClock = {
+    now: () => now,
+    set(fire, delay) {
+      pending.set(++id, {fire, at: now + delay});
+      return id;
+    },
+    clear: handle => pending.delete(handle),
+  };
+  self.advanceClock = at => {
+    for (;;) {
+      const next = [...pending].sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > at) break;
+      pending.delete(next[0]);
+      now = next[1].at;
+      next[1].fire();
+    }
+    now = at;
+  };
+}
+
+async function timerHandoff({page, wait}, order, release = true) {
+  const read = () => page.evaluate("['answer','phase','home-only'].map(id=>Number(matrix.text(id)))");
+  const advance = at => page.evaluate(`advanceClock(${at})`);
+  assert.deepEqual(await read(), [0, 0, 0], 'the cold document renders the declared counts');
   await click(page, 'arm');
-  await page.evaluate('new Promise(resolve=>setTimeout(resolve, 160))');
+  if (order === 'native') {
+    assert.equal(await wait(page, "matrix.text('answer')==='1'"), true, 'the platform timer fires');
+  } else {
+    await advance(order === 'spent' ? 70 : 20);
+    assert.deepEqual(await read(), order === 'spent' ? [1, 1, 1] : [0, 0, 0],
+      'the cold timer reaches the selected state before handoff');
+  }
   await click(page, 'detail');
-  assert.equal(await wait(page, "matrix.text('answer')!==null"), true, 'the child view mounts');
-  assert.equal(await text(page, 'answer'), 'fired', 'a timer enabled after cold entry hands over its write');
+  assert.equal(await wait(page, "location.pathname==='/detail' && !matrix.node('detail')"), true, 'the child view mounts');
+  if (order === 'native') {
+    const phase = Number(await text(page, 'phase'));
+    assert.equal(await wait(page, `Number(matrix.text('phase'))>=${phase+2}`), true, 'the platform timer continues');
+    assert.equal(await text(page, 'answer'), '1', 'the platform one-shot stays spent');
+  } else if (order === 'pending') {
+    await advance(39);
+    assert.deepEqual(await read(), [0, 0, 0], 'pending clocks stay quiet before their deadline');
+    await advance(40);
+    assert.deepEqual(await read(), [1, 0, 0], 'the pending one-shot fires at its original deadline and the closed gate stays idle');
+    await advance(60);
+    assert.deepEqual(await read(), [1, 1, 0], 'the pending interval keeps its first deadline');
+  } else {
+    await advance(119);
+    assert.deepEqual(await read(), [1, 1, 1], 'the spent one-shot stays spent and the interval waits for its original phase');
+    await advance(120);
+    assert.deepEqual(await read(), [1, 2, 1], 'the interval fires at its original phase');
+  }
   const cold = await page.evaluate("fetch('/detail').then(response=>response.text())");
-  assert.equal(cold.includes('const T='), false, 'a cold child with no way to enable the timer ships no clock');
+  if (release) assert.equal(cold.includes('const T='), false, 'a cold child with no timer writer ships no clock');
   const parsed = await page.evaluate(`new DOMParser().parseFromString(${JSON.stringify(cold)},'text/html').querySelector('[data-testid=answer]').textContent`);
-  assert.equal(parsed, 'waiting', 'a separate cold child starts from the declaration');
+  assert.equal(parsed, '0', 'a separate cold child starts from the declaration');
   assert.deepEqual(page.errors(), []);
+}
+
+async function timerHandoffWork(context, retained) {
+  const {page} = context;
+  await page.evaluate(`(() => {
+    const forEach = Array.prototype.forEach;
+    self.timerHandoffRows = 0;
+    Array.prototype.forEach = function (visit, receiver) {
+      if (!Function.prototype.toString.call(visit).includes('A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)')) {
+        return forEach.call(this, visit, receiver);
+      }
+      return forEach.call(this, (...row) => {
+        timerHandoffRows++;
+        visit(...row);
+      });
+    };
+  })()`);
+  assert.equal(await page.evaluate("document.querySelectorAll('[data-testid=retained]').length"), retained);
+  const start = performance.now();
+  await timerHandoff(context, 'pending');
+  const rows = await page.evaluate('timerHandoffRows');
+  console.info('TIMER_HANDOFF_WORK', JSON.stringify({retained, rows, ms:performance.now()-start}));
+  assert.equal(rows, 3, 'handoff visits each of the three selected timers once');
 }
 
 async function waitingClock({page}, size, cold) {
@@ -292,17 +362,66 @@ export function coldEntryTests(test, run, deadline) {
       fixture:'cold-fragment-unrelated', seed,
     }), error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='only raw fragment values select the wrapper');
   }, deadline);
-  test('cold entry keeps a timer whose gate can become true', () =>
-    run(timerHandoff, 'release', {fixture:'split-cold-timer'}), deadline);
-  test('cold entry detects an inert timer gate seed', async () => {
+  for (const mode of ['dev', 'release']) for (const order of ['spent', 'pending', 'native']) {
+    test(`cold entry hands off timers/${mode}/${order}`, () =>
+      run(context => timerHandoff(context, order, mode === 'release'), mode,
+        {fixture:'split-cold-timer', init:order === 'native' ? undefined : drivenClock}), deadline);
+  }
+  test('cold entry detects discarded timer state during handoff', async () => {
     const seed = html => {
-      const parts = html.split('const timing=[(s0)?(true):null];');
-      assert.equal(parts.length, 2, 'the timer seed needs one gate read');
-      return parts.join('const timing=[null];');
+      const parts = html.split('A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)');
+      assert.equal(parts.length, 2, 'the seed changes one cold timer bridge');
+      return parts.join('A[j].k=null;A[j].at=Infinity');
     };
-    await assert.rejects(() => run(timerHandoff, 'release', {fixture:'split-cold-timer', seed}),
-      error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='a timer enabled after cold entry hands over its write');
+    for (const [order, reason] of [
+      ['spent', 'the spent one-shot stays spent'],
+      ['pending', 'the pending one-shot fires at its original deadline'],
+    ]) {
+      await assert.rejects(() => run(context => timerHandoff(context, order), 'release',
+        {fixture:'split-cold-timer', init:drivenClock, seed}),
+      error => error.code === 'ERR_ASSERTION' && error.message.startsWith(reason));
+      console.info(`timer handoff seed refused/${order}: ${reason}`);
+    }
   }, deadline);
+  for (const [retained, suffix] of [[8, ''], [64, '-many']]) {
+    test(`cold entry bounds timer handoff work/${retained}`, () =>
+      run(context => timerHandoffWork(context, retained), 'release',
+        {fixture:'split-cold-timer'+suffix, init:drivenClock}), deadline);
+  }
+  test('cold entry detects extra timer handoff work', async () => {
+    const seed = (html, path) => {
+      if (path !== '/') return html;
+      const visit = '[0,2,3].forEach((j,i)=>{A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)})';
+      const parts = html.split('regionState.clock=(A,K,n)=>{const from=c.now();'+visit+';};');
+      assert.equal(parts.length, 2, 'the seed repeats one timer handoff');
+      return parts.join('regionState.clock=(A,K,n)=>{const from=c.now();'+visit+';'+visit+';};');
+    };
+    await assert.rejects(() => run(context => timerHandoffWork(context, 64), 'release',
+      {fixture:'split-cold-timer-many', init:drivenClock, seed}),
+    error => error.code === 'ERR_ASSERTION' && error.message.startsWith('handoff visits each'));
+  }, deadline);
+  test('cold entry keeps its timer after an aborted first navigation', () =>
+    run(async ({page, server, wait}) => {
+      await page.evaluate("navigation.navigate('/#armed').finished");
+      await click(page, 'arm');
+      await page.evaluate('advanceClock(20)');
+      const before = await page.evaluate('matrix.records()');
+      server.hold = true;
+      await click(page, 'detail');
+      assert.equal(await wait(page, "matrix.options.length>0 && location.hash==='#armed'"), true);
+      await page.evaluate('navigation.back().finished');
+      server.release();
+      assert.deepEqual(await page.evaluate('matrix.records()'), before, 'the abort preserves the entries');
+      await page.evaluate('advanceClock(40)');
+      assert.equal(await text(page, 'answer'), '1', 'the cold timer still owns its original deadline');
+      assert.equal(await text(page, 'home-only'), '1', 'the cold timer gate stays open after the abort');
+      await click(page, 'detail');
+      assert.equal(await wait(page, "location.pathname==='/detail' && !matrix.node('detail')"), true);
+      await page.evaluate('advanceClock(120)');
+      assert.equal(await text(page, 'answer'), '1', 'the later handoff keeps the spent timer');
+      assert.equal(await text(page, 'phase'), '2', 'the later handoff keeps the interval phase');
+      assert.deepEqual(page.errors(), []);
+    }, 'release', {fixture:'split-cold-timer', init:drivenClock}), deadline);
   for (const fixture of ['split-cold-validation','cold-whole-validation'])
     test(`cold entry checks root validation/${fixture}`, () => run(rootValidation, 'release', {fixture}), deadline);
   test('cold entry detects a skipped root validation seed', async () => {

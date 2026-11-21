@@ -28,7 +28,10 @@ pub(crate) fn input(plan: &Plan) -> bool {
                 b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel::PropId::Href as u16
             }))
 }
-pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
+fn location_table<T>(
+    plan: &Plan,
+    use_table: impl FnOnce(&exact_location::Routes<'_>) -> Result<T, String>,
+) -> Result<T, String> {
     use exact_location::{Kind, Param, Place, Presentation, Route, Routes};
     let params: Vec<Vec<_>> = plan
         .routes
@@ -64,7 +67,11 @@ pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
         })
         .collect();
     let table = Routes::new(&rows).map_err(|e| e.to_string())?;
-    match table.open(raw) {
+    use_table(&table)
+}
+
+pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
+    location_table(plan, |table| match table.open(raw) {
         Ok(value) => table.url(&value).map_err(|e| e.to_string()),
         Err(error)
             if error.reason == exact_location::Reason::UnknownRoute
@@ -73,8 +80,32 @@ pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
             table.unmatched_url(raw).map_err(|e| e.to_string())
         }
         Err(error) => Err(error.to_string()),
-    }
+    })
 }
+
+pub(crate) fn hint_routes(
+    plan: &Plan,
+    addresses: BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    let fallback = plan
+        .routes
+        .iter()
+        .find(|row| row.notfound)
+        .map(|row| plan.str(row.name));
+    location_table(plan, |table| {
+        Ok(addresses
+            .iter()
+            .filter_map(|address| match table.open(address) {
+                Ok(value) => Some(value.destination().route().to_owned()),
+                Err(error) if error.reason == exact_location::Reason::UnknownRoute => {
+                    fallback.map(str::to_owned)
+                }
+                Err(_) => None,
+            })
+            .collect())
+    })
+}
+
 pub(crate) fn href(plan: &Plan, raw: &str) -> Result<String, String> {
     let (base, fragment) = raw
         .split_once('#')
@@ -357,7 +388,7 @@ pub(crate) fn href_helper(plan: &Plan) -> Result<String, String> {
         Ok(source.into())
     }
 }
-fn navigation_helpers(plan: &Plan, scroll: bool) -> Result<String, String> {
+fn navigation_helpers(plan: &Plan, scroll: bool, deferred: bool) -> Result<String, String> {
     let authored = plan
         .handlers
         .iter()
@@ -370,6 +401,14 @@ fn navigation_helpers(plan: &Plan, scroll: bool) -> Result<String, String> {
     let mut js = checked_route_hooks(
         include_str!("route-links.js").into(),
         &[
+            (
+                "/*listener*/",
+                if deferred {
+                    "const regionLink=event=>{"
+                } else {
+                    "navigation.addEventListener('navigate',event=>{"
+                },
+            ),
             (
                 "/*action*/",
                 if authored && crate::active::events::hover(plan) {
@@ -390,25 +429,45 @@ fn navigation_helpers(plan: &Plan, scroll: bool) -> Result<String, String> {
             ),
         ],
     )?;
-    js.push_str(
-        &[
-            "  event.intercept({focusReset:'manual',",
-            mode,
-            "handler(){traversing='link';try{routeInput(destination,owner);}finally{traversing=false;",
-            reset,
-            "}}});\n});\n",
-        ]
-        .concat(),
-    );
     if plan.facts.route_href.get() {
         js = href_helper(plan)? + &js;
+    }
+    let prepare = deferred && crate::regions::redirects(plan);
+    if prepare {
+        js.push_str("let apply;");
+    }
+    js.push_str("  event.intercept({focusReset:'manual',");
+    js.push_str(mode);
+    if deferred {
+        if prepare {
+            js.push_str("async precommitHandler(controller){await regionLoad(routeURL(destination).row.name);const draft=await regionPrepare(destination,owner,event.signal);event.signal.throwIfAborted();if(draft.url!==destination)controller.redirect(draft.url);apply=draft.apply;routeCapture();},");
+        } else {
+            js.push_str(concat!(
+                "async precommitHandler(){await regionLoad(routeURL(destination).row.name);",
+                "event.signal.throwIfAborted();routeCapture();},"
+            ));
+        }
+    }
+    js.push_str("handler(){traversing='link';try{");
+    js.push_str(if prepare {
+        "turn(apply);"
+    } else {
+        "routeInput(destination,owner);"
+    });
+    js.push_str("}finally{traversing=false;");
+    js.push_str(reset);
+    js.push_str("}}});\n");
+    if deferred {
+        js.push_str("return true;};\nregionListen(navigation,'navigate',event=>{if(!regionLink(event))routeCapture();});\n");
+    } else {
+        js.push_str("});\n");
     }
     Ok(js)
 }
 #[test]
 fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
     let original = include_str!("route-links.js");
-    for anchor in ["/*action*/", "/*owner*/"] {
+    for anchor in ["/*action*/", "/*owner*/", "/*listener*/"] {
         for replacement in [String::new(), anchor.repeat(2)] {
             let source = original.replacen(anchor, &replacement, 1);
             assert!(checked_route_hooks(source, &[(anchor, "")]).is_err());
@@ -720,10 +779,15 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         if input(plan) && plan.facts.cold_region.is_none() {
             let end = "})();</script>";
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
-            let helpers = navigation_helpers(&selected, !scroll_kinds(plan).is_empty())?;
+            let scroll = !scroll_kinds(plan).is_empty();
+            let helpers = navigation_helpers(&selected, scroll, false)?;
             if census.split_regions {
-                page.region_edits
-                    .push(crate::regions::Edit::navigation(body.len(), &helpers)?);
+                let deferred = navigation_helpers(&selected, scroll, true)?;
+                page.region_edits.push(crate::regions::Edit::at(
+                    body.len(),
+                    &helpers,
+                    Some(deferred),
+                ));
             }
             script = format!("{body}{helpers}{end}");
         }
@@ -1283,11 +1347,11 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
         ("routed_link_ink", ink),
         (
             "routed_link_input",
-            navigation_helpers(&links, false).unwrap(),
+            navigation_helpers(&links, false, false).unwrap(),
         ),
         (
             "navigate_input",
-            navigation_helpers(&navigate, false).unwrap(),
+            navigation_helpers(&navigate, false, false).unwrap(),
         ),
         (
             "navigate_attachment",

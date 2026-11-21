@@ -1,4 +1,61 @@
-use super::{route_turn, transaction_template, DELIVERY_MARKERS};
+use super::{local_request_rows, route_turn, transaction_template, DELIVERY_MARKERS};
+
+#[test]
+fn a_deferred_publication_with_a_fetch_row_keeps_delivery_helpers() {
+    let app = tempfile::tempdir().unwrap();
+    let app_path = app.path().canonicalize().unwrap();
+    let entry = app_path.join("app.contract");
+    let source = include_str!("../tests/route-loading/app.contract").replace(
+        "component App\n",
+        concat!(
+            "shape Answer\n  label: string\n",
+            "source unused() as shape Answer\n  url \"https://effects.invalid/answer\"\n",
+            "component App\n  resource unread = unused() when false as shape Answer else empty()\n"
+        ),
+    );
+    std::fs::write(&entry, source).unwrap();
+    std::fs::write(
+        app_path.join("app.json"),
+        include_str!("../tests/route-loading/app.json"),
+    )
+    .unwrap();
+    let mut checked = contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
+    assert_eq!(checked.0.fetches.len(), 1);
+    assert_eq!(checked.0.resources.len(), 1);
+    assert!(checked.0.mutations.is_empty());
+    // The source row is enough to require delivery selection, even with no consumer.
+    checked.0.resources = Default::default();
+    let incorrectly_local = local_request_rows(&crate::plan::Plan::new(&checked.0)).unwrap_err();
+    assert!(
+        incorrectly_local.contains("omits request delivery for unused"),
+        "{incorrectly_local}"
+    );
+    let site = crate::prepare_checked(
+        &crate::Build {
+            app: app_path.clone(),
+            out: app_path.join("site"),
+            development: false,
+            fragment: None,
+        },
+        &mut crate::census::Census::default(),
+        Some(&checked),
+    )
+    .unwrap_or_else(|findings| panic!("{findings:?}"));
+    let regions = site
+        .regions
+        .expect("the scalar routes defer their templates");
+    let path = regions["continuation"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('/');
+    let script = std::str::from_utf8(&site.files[path]).unwrap();
+    for helper in ["routeGates", "deliver", "release", "schedule"] {
+        assert!(
+            script.contains(&format!("function {helper}(")),
+            "continuation omits {helper}"
+        );
+    }
+}
 
 #[test]
 fn seeded_local_control_selection_requires_the_declared_delivery_alternatives() {

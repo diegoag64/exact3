@@ -1,0 +1,378 @@
+import assert from 'node:assert/strict';
+import {test} from 'bun:test';
+import {suiteBrowser} from '../../tools/browser/launch.mjs';
+
+export function transferCases({source, redirectSource, variant, drive, serve, eventually, replaceOnce}) {
+  const visitTimerSource = source
+    .replace('  item "/items/:id"', '    item "/items/:id"')
+    .replace('  state count = 0', `  state count = 0
+  state visitTicks = 0
+  state paramTicks = 0
+  state slotTicks = 0
+  action visitTick
+    visitTicks = visitTicks + 1
+  action paramTick
+    paramTicks = paramTicks + 1
+  action slotTick
+    slotTicks = slotTicks + 1
+  task visitTimer when true key=top(nav).id
+    after(40, visitTick)
+  task paramTimer when true key=top(nav).params.id
+    after(40, paramTick)
+  task slotTimer when true key=count
+    after(40, slotTick)`)
+    .replace('      text "End" height=1800', `      text visitTicks.toString() testId="visit-ticks"
+      text paramTicks.toString() testId="param-ticks"
+      text slotTicks.toString() testId="slot-ticks"`);
+
+  async function childTimerKeys(site, {entry = '/items/7', next = '/', seed} = {}) {
+    const browser = await suiteBrowser('chromium');
+    try {
+      await serve(site, async origin => {
+        const page = await browser.newPage();
+        const read = () => page.evaluate(() => ['visit', 'param', 'slot'].map(key =>
+          Number(document.querySelector(`[data-testid=${key}-ticks]`)?.textContent)));
+        await page.goto(new URL(entry, origin).href);
+        await eventually(async () => (await read()).every(value => value === 1), 'all entry timers fire');
+        await page.evaluate(() => document.querySelector('[data-testid=home]').click());
+        await eventually(() => new URL(page.url()).pathname === next, 'the link reaches home');
+        await eventually(async () => (await read())[1] === 2, 'home has a new parameter key');
+        assert.deepEqual(await read(), [2, 2, 1], 'home has a fresh visit and parameter, and retains the spent slot key');
+      }, {seed, seedPath:entry});
+    } finally { await browser.close(); }
+  }
+
+  for (const development of [false, true]) {
+    test(`a direct child maps carried timer keys into its continuation/${development ? 'development' : 'release'}`, () =>
+      childTimerKeys(variant('visit-timers', visitTimerSource, development)), 15000);
+  }
+  test('the child timer check refuses the cold visit id as a continuation key', async () => {
+    const site = variant('visit-timers-seed', visitTimerSource);
+    const seed = code => replaceOnce(code, 'A[j].k=T[i].k===null?null:K[j]', 'A[j].k=T[i].k');
+    await assert.rejects(() => childTimerKeys(site, {seed}), error =>
+      error.code==='ERR_ASSERTION' && error.message.startsWith('home has a fresh visit'));
+  }, 15000);
+
+  for (const kind of ['literal child', 'tab root', 'not found']) {
+    test(`a ${kind} maps the source timer keys before navigation`, () => {
+      const reset = visitTimerSource
+        .replace('key=top(nav).params.id', 'key=top(nav).name')
+        .replace('path("item", "one")', 'path("item")');
+      const path = kind==='not found' ? '/bad' : '/item';
+      let code = reset.replace('/items/:id', '/item');
+      if (kind==='tab root') {
+        code = code.replace('  home "/"', '  tab home "/"').replace('    item "/item"', '  tab item "/item"');
+      } else if (kind==='not found') {
+        code = code.replace('component App', '  notfound render=build\n\ncomponent App')
+          .replace('      if top(nav).name == "item"', '      if top(nav).name != "home"');
+      }
+      return childTimerKeys(variant('timer-shell', code), {entry:path});
+    }, 15000);
+  }
+
+  for (const routes of [3, 24]) {
+    test(`a carried URL alias requires no unrelated templates/${routes}`, async () => {
+      const extra = Array.from({length:routes-3}, (_, i) => `  idle${i} "/idle/${i}" render=build\n`).join('');
+      const site = variant('redirect-alias', redirectSource
+        .replace('component App', extra + 'component App')
+        .replace('    nav = go(nav, "/other")', '    let target = url\n    nav = go(nav, target)'));
+      await drive('chromium', site, async ({page, transfers}) => {
+        const start = performance.now();
+        const result = await page.evaluate(async () => {
+          const {committed, finished} = navigation.navigate('/items/one');
+          committed.catch(() => {});
+          return finished.then(() => location.pathname, error => error.message);
+        });
+        console.info('TEMPLATE_ALIAS_WORK', JSON.stringify({routes, requests:transfers.length, result, ms:performance.now()-start}));
+        assert.equal(result, '/items/one', 'an unrelated transfer cannot refuse the link');
+        assert.equal(transfers.length, 3, 'only the source, destination and continuation transfer');
+      }, {reply: row => row.path === site.regions.templates.other ? new Response(null, {status:503}) : undefined});
+    }, 15000);
+  }
+
+  const action = (code, body) => code.replace('    nav = go(nav, "/other")', body);
+  const extraRoutes = count => Array.from({length:count-3}, (_, i) => `  idle${i} "/idle/${i}" render=build\n`).join('');
+  const extended = (code, count) => code.replace('component App', extraRoutes(count) + 'component App');
+  const bad = () => new Response(null, {status:503, headers:{'cache-control':'no-store'}});
+
+  for (const routes of [3, 24]) {
+    test(`a missing required redirect is requested, refused and retried/${routes}`, async () => {
+      const code = action(redirectSource, '    nav = go(nav, target)').replace('  state count = 0',
+        '  state count = 0\n  state target = "/other"');
+      const site = variant('redirect-demand', extended(code, routes));
+      const target = site.regions.templates.other;
+      await drive('chromium', site, async ({page, transfers}) => {
+        await page.getByTestId('increment').click();
+        const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+        const start = performance.now();
+        assert.equal(await navigate(page, '/items/one'), 'Region HTTP 503');
+        assert.equal(new URL(page.url()).pathname, '/');
+        assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
+        assert.equal(await page.getByTestId('count').textContent(), '1');
+        assert.equal(transfers.length, 4, 'one demand follows the first link’s three required transfers');
+        await navigate(page, '/items/one');
+        assert.equal(new URL(page.url()).pathname, '/other');
+        assert.equal(await page.getByTestId('count').textContent(), '1');
+        assert.deepEqual(transfers.filter(row => row.path === target).map(row => row.status), [503, 200]);
+        assert.ok(transfers.every(row => [site.regions.templates.home, site.regions.templates.item, target, site.regions.continuation].includes(row.path)));
+        console.info('TEMPLATE_DEMAND_WORK', JSON.stringify({routes, requests:transfers.length, ms:performance.now()-start}));
+      }, {reply: (row, transfers) => row.path === target && transfers.filter(r => r.path === target).length === 1 ? bad() : undefined});
+    }, 15000);
+  }
+
+  const staticHints = [
+    ['local', action(redirectSource, '    let target = "/other"\n    nav = go(nav, target)')],
+    ['constant function', 'fn redirectPath(id: string): string = "/other"\n\n' + action(redirectSource, '    nav = go(nav, redirectPath(url))')],
+    ['branch join', action(redirectSource, '    nav = go(nav, count > 0 ? "/other" : "/")')],
+  ];
+  for (const [shape, code] of staticHints) {
+    test(`a redirect hint follows its ${shape}`, async () => {
+      const site = variant('redirect-hint', extended(code, 24));
+      const held = Promise.withResolvers();
+      try {
+        await drive('chromium', site, async ({page, transfers}) => {
+          await page.getByTestId('increment').click();
+          const arrival = navigate(page, '/items/one');
+          await eventually(() => transfers.some(row => row.path === site.regions.templates.other),
+            'the named hint starts before the held clicked template finishes');
+          held.resolve();
+          await arrival;
+          assert.equal(new URL(page.url()).pathname, '/other');
+          assert.equal(transfers.length, 4);
+        }, {reply: row => row.path === site.regions.templates.item ? held.promise : undefined});
+      } finally { held.resolve(); }
+    }, 15000);
+  }
+
+  test('an unevaluable hint stays optional and a needed hint is retried', async () => {
+    const code = action(redirectSource, '    nav = go(nav, count > 0 ? "/other" : url)');
+    const site = variant('redirect-optional', extended(code, 24));
+    const target = site.regions.templates.other;
+    await drive('chromium', site, async ({page, transfers}) => {
+      assert.equal(await navigate(page, '/items/one'), '/items/one');
+      assert.equal(await page.getByTestId('item').textContent(), 'Item');
+      await page.getByTestId('increment').click();
+      await navigate(page, '/');
+      assert.equal(new URL(page.url()).pathname, '/other', 'the next handler demand retries the bad hint');
+      assert.equal(await page.getByTestId('other').textContent(), 'Other');
+      assert.equal(transfers.filter(row => row.path === target).length, 2);
+      assert.equal(transfers.length, 5);
+    }, {reply: (row, transfers) => row.path === target && transfers.filter(r => r.path === target).length === 1
+      ? script('throw Error("Bad hint")') : undefined});
+  }, 15000);
+  const nested = redirectSource.replace('  item "/items/:id"', '    item "/items/:id"')
+    .replace('  other "/other"', '    other "/other"');
+  for (const [name, code, want] of [
+    ['back', action(nested, '    nav = back(nav)'), '/'],
+    ['select', action(redirectSource.replace('  home "/"', '  tab home "/"')
+      .replace('  item "/items/:id"', '    item "/items/:id"').replace('  other "/other"', '  tab other "/other"'),
+      '    nav = select(nav, name)').replace('  state count = 0', '  state count = 0\n  state name = "other"'), '/other'],
+    ['map', action(nested, '    let routes = [url].map(address => go(nav, address))\n    nav = match routes.at(0) { case some(value) => value, case none => nav }'), '/items/one'],
+  ]) {
+    test(`only selected templates are required for a navigate ${name}`, async () => {
+      const site = variant('navigate-shape', code);
+      await drive('chromium', site, async ({page, transfers}) => {
+        assert.equal(await navigate(page, '/items/one'), want);
+        const allowed = [site.regions.templates.item, site.regions.templates.home, site.regions.continuation];
+        if (want==='/other') allowed.push(site.regions.templates.other);
+        assert.deepEqual(transfers.map(row => row.path).sort(), allowed.sort());
+      });
+    }, 15000);
+  }
+
+  test('the redirect destination demands just one template on its next navigation', async () => {
+    const code = action(nested, '    nav = top(nav).name == "home" ? go(nav, "/other") : replace(nav, target)')
+      .replace('component App', '    later "/later" render=request\n\ncomponent App')
+      .replace('  state count = 0', '  state count = 0\n  state target = "/later"')
+      .replace('        text "Other" testId="other"', '        text "Other" testId="other"\n        link href="/items/one" testId="next"\n          text "Next"\n      if top(nav).name == "later"\n        text "Later" testId="later"');
+    const site = variant('replace-hop', code);
+    await drive('chromium', site, async ({page, transfers}) => {
+      assert.equal(await navigate(page, '/items/one'), '/other');
+      assert.equal(transfers.length, 4);
+      await page.evaluate(() => document.querySelector('[data-testid=next]').click());
+      await eventually(() => new URL(page.url()).pathname === '/later', 'the replacement reaches the second destination');
+      assert.equal(await page.getByTestId('later').textContent(), 'Later');
+      assert.deepEqual(transfers.slice(4).map(row => row.path), [site.regions.templates.later]);
+    });
+  }, 15000);
+
+  test('a held required redirect reads the latest accepted cold slots once it arrives', async () => {
+    const site = variant('redirect-held', action(redirectSource, '    nav = go(nav, target)\n    count = count + 1')
+      .replace('  state count = 0', '  state count = 0\n  state target = "/other"'));
+    const held = Promise.withResolvers(), demanded = Promise.withResolvers();
+    const target = site.regions.templates.other;
+    try {
+      await drive('chromium', site, async ({page, transfers}) => {
+        const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+        const arrived = navigate(page, '/items/one');
+        await demanded.promise;
+        assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
+        await page.getByTestId('increment').click();
+        assert.equal(await page.getByTestId('count').textContent(), '1');
+        held.resolve();
+        assert.equal(await arrived, '/other');
+        assert.equal(await page.getByTestId('count').textContent(), '2');
+        assert.equal(transfers.filter(row => row.path === target).length, 1);
+      }, {policy:'uncacheable', reply: row => {
+        if (row.path===target) { demanded.resolve(); return held.promise; }
+      }});
+    } finally { held.resolve(); }
+  }, 15000);
+
+  const withOther = source.replace('component App', '  other "/other" render=request\n\ncomponent App')
+    .replace('      text "End" height=1800', '      if top(nav).name == "other"\n        text "Other" testId="other"');
+  const timers = code => code.replace('  state count = 0', [
+    '  state count = 0', '  state armed = false', '  state ticks = 0', '  action arm',
+    '    armed = true', '  action tick', '    ticks = ticks + 1', '  task clock when armed', '    after(40, tick)',
+  ].join('\n')).replace('      button press=increment', [
+    '      button press=arm testId="arm"', '        text "Arm"', '      text ticks.toString() testId="ticks"',
+    '      button press=increment',
+  ].join('\n'));
+
+  test('a thrown cold factory leaves the running source interactive', async () => {
+    const site = variant('factory-cold', timers(withOther));
+    const target = site.regions.templates.item;
+    await drive('chromium', site, async ({page, transfers}) => {
+      await page.getByTestId('arm').click();
+      const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+      assert.equal(await navigate(page, '/items/one'), 'Cold template threw');
+      assert.equal(new URL(page.url()).pathname, '/');
+      assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
+      await page.getByTestId('increment').click();
+      await page.evaluate(() => clockAdvance(40));
+      const counts = await page.evaluate(() => ['count', 'ticks'].map(id =>
+        document.querySelector(`[data-testid=${id}]`).textContent));
+      assert.deepEqual(counts, ['1', '1'], 'a failed factory leaves both the button and the old deadline active');
+      assert.equal(await navigate(page, '/items/one'), '/items/one');
+      assert.equal(await page.getByTestId('count').textContent(), '1');
+      assert.equal(transfers.filter(row => row.path === target).length, 2);
+    }, {init: controlledClock, reply: (row, transfers) => row.path === target &&
+      transfers.filter(r => r.path === target).length === 1 ? script('throw Error("Cold template threw")') : undefined});
+  }, 15000);
+
+  test('a noncallable live factory is refused and the repaired body is requested', async () => {
+    const site = variant('factory-live', withOther);
+    const target = site.regions.templates.other;
+    await drive('chromium', site, async ({page, transfers}) => {
+      assert.equal(await navigate(page, '/items/one'), '/items/one');
+      const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
+      assert.match(await navigate(page, '/other'), /callable factory/);
+      assert.equal(new URL(page.url()).pathname, '/items/one');
+      assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
+      assert.equal(await navigate(page, '/other'), '/other');
+      assert.equal(await page.getByTestId('other').textContent(), 'Other');
+      assert.equal(transfers.filter(row => row.path === target).length, 2);
+    }, {reply: (row, transfers) => row.path === target &&
+      transfers.filter(r => r.path === target).length === 1 ? script('void 0') : undefined});
+  }, 15000);
+
+  for (const development of [false, true]) {
+    test(`a timer survives a refused first navigate turn/${development ? 'development' : 'release'}`, async () => {
+      const site = variant('refused-clock', timers(action(redirectSource, '    nav = replace(nav, url)')), development);
+      await drive('chromium', site, async ({page}) => {
+        await page.getByTestId('arm').click();
+        await page.evaluate(() => clockAdvance(20));
+        await navigate(page, '/items/one');
+        await page.evaluate(() => clockAdvance(39));
+        assert.equal(await page.getByTestId('ticks').textContent(), '0');
+        await page.evaluate(() => clockAdvance(40));
+        assert.equal(await page.getByTestId('ticks').textContent(), '1', 'the carried one-shot fires without further input');
+      }, {init: controlledClock});
+    }, 15000);
+  }
+
+  test('a page with only a navigate handler still redirects in release', async () => {
+    const code = redirectSource
+      .replace('home "/" render=build', 'home "/" render=request')
+      .replace('  state count = 0\n  action increment\n    count = count + 1\n', '')
+      .replace('      button press=increment testId="increment"\n        text count.toString() testId="count"\n', '');
+    for (const development of [true, false]) {
+      const site = variant('only-navigate', code, development);
+      await drive('chromium', site, async ({page}) => {
+        await page.evaluate(() => document.querySelector('[data-testid=open]').click());
+        await eventually(() => new URL(page.url()).pathname !== '/', 'the link finishes');
+        assert.equal(new URL(page.url()).pathname, '/other', development ? 'development route' : 'release route');
+        assert.equal(await page.getByTestId('other').textContent(), 'Other');
+      });
+    }
+  }, 15000);
+
+  test('a dotted redirect requests the selected fallback template', async () => {
+    const code = action(redirectSource, '    nav = go(nav, "/x/../other")')
+      .replace('  item "/items/:id"', '    item "/items/:id"')
+      .replace('  other "/other"', '    other "/other"')
+      .replace('component App', '  notfound render=build\n\ncomponent App')
+      .replace('      if top(nav).name == "other"', '      if top(nav).name == "notfound"\n        text "Missing" testId="missing"\n      if top(nav).name == "other"');
+    const site = variant('redirect-dots', code);
+    await drive('chromium', site, async ({page, transfers}) => {
+      await navigate(page, '/items/one');
+      assert.equal(await page.getByTestId('missing').textContent({timeout:800}), 'Missing');
+      assert.equal(transfers.filter(row => row.path === site.regions.templates.notfound).length, 1);
+      assert.equal(transfers.filter(row => row.path === site.regions.templates.other).length, 0);
+    });
+  }, 15000);
+
+  async function changedClock(site, seed) {
+    await drive('chromium', site, async ({page}) => {
+      await page.getByTestId('arm').click();
+      await page.evaluate(() => {
+        clockAdvance(15);
+        clockReplace(100000);
+      });
+      assert.equal(await navigate(page, '/items/one'), '/items/one');
+      await page.evaluate(() => clockAdvance(100024));
+      assert.equal(await page.getByTestId('ticks').textContent(), '0', 'the new clock waits for the remaining deadline');
+      await page.evaluate(() => clockAdvance(100025));
+      assert.equal(await page.getByTestId('ticks').textContent(), '1');
+      await page.evaluate(() => clockAdvance(200000));
+      assert.equal(await page.getByTestId('ticks').textContent(), '1', 'the rebased one-shot fires once');
+    }, {init: controlledClock, seed});
+  }
+  test('a pending deadline is rebased onto the replacement clock', () =>
+    changedClock(variant('clock-epoch', timers(withOther))), 15000);
+  test('the replacement clock check refuses an absolute cold deadline', async () => {
+    const site = variant('clock-epoch-seed', timers(withOther));
+    const seed = code => replaceOnce(code, 'A[j].at=n+Math.max(0,T[i].at-from)', 'A[j].at=T[i].at');
+    await assert.rejects(() => changedClock(site, seed), error =>
+      error.code==='ERR_ASSERTION' && error.message.startsWith('the new clock waits'));
+  }, 15000);
+
+}
+
+function navigate(page, path) {
+  return page.evaluate(raw => {
+    const {committed, finished} = navigation.navigate(raw);
+    committed.catch(() => {});
+    return finished.then(() => location.pathname, error => error.name==='AbortError' ? location.pathname : error.message);
+  }, path);
+}
+
+function script(body) {
+  return new Response(body, {headers:{'content-type':'text/javascript','cache-control':'no-store'}});
+}
+
+function controlledClock() {
+  self.clockReplace = start => {
+    let now = start, serial = 0;
+    const pending = new Map();
+    self.exactClock = {
+      now: () => now,
+      set(callback, delay) {
+        pending.set(++serial, {callback, at:now+Math.max(0,delay)});
+        return serial;
+      },
+      clear: id => pending.delete(id),
+    };
+    self.clockAdvance = target => {
+      for (;;) {
+        const next = [...pending].sort((a,b) => a[1].at-b[1].at)[0];
+        if (!next || next[1].at > target) break;
+        pending.delete(next[0]);
+        now = next[1].at;
+        next[1].callback();
+      }
+      now = target;
+    };
+  };
+  self.clockReplace(0);
+}
