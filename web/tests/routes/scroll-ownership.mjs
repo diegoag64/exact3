@@ -1116,14 +1116,14 @@ export function scrollOwnershipTests({test, afterAll}) {
         } else copyFileSync(join(import.meta.dir, 'scroll-ownership', fixture + '.contract'), contract);
       }
       for (const mode of modes) {
-        if (deferred && mode === 'development') continue;
+        if (deferred && mode === 'development' && fixture !== 'cold-link-placement') continue;
         const dir = join(root, 'sites', fixture, mode);
         const command = [exact, '--static-web', 'build', app, '--out', dir];
         if (mode === 'development') command.push('--dev');
-        if (deferred) command.push('--json');
+        if (deferred && mode === 'release') command.push('--json');
         const result = Bun.spawnSync(command);
         assert.equal(result.exitCode, 0, fixture + '/' + mode + '\n' + result.stdout.toString() + result.stderr.toString());
-        if (deferred) deliveries.set(fixture, {dir, regions:JSON.parse(result.stdout).result.regions});
+        if (deferred && mode === 'release') deliveries.set(fixture, {dir, regions:JSON.parse(result.stdout).result.regions});
       }
     }
     host = site(root);
