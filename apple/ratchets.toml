@@ -2,7 +2,7 @@
 # apple/ledger.toml attributes these bytes by group. The shared list-maximum code
 # in 03bfc8d0 changes attribution within these totals.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 2805 # The viewport cover work check adds 18 lines for its counters and seed.
+applier_lines = 2904 # Viewport scrollers reconcile changed policy and preserve position when restoring automatic insets.
 swift_lines = 4000 # Include the same 18 lines in the complete Swift count.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;

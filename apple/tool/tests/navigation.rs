@@ -2,7 +2,7 @@
 #[path = "hourly/mod.rs"]
 mod hourly;
 use exact_apple_tool::{
-    build::{self, Options},
+    build::{self, Options, Product},
     root,
     simulator::Simulator,
     Result,
@@ -27,26 +27,46 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
     )?;
     let mut device = Simulator::named(&format!("afield1-navigation-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
+        let mut findings = Vec::new();
         device.install(&product)?;
-        for seed in [
-            "control",
-            "href-lost",
-            "chrome-bar",
-            "chrome-scroll",
-            "chrome-large",
-            "viewport-cover",
+        let release = build::build_app(
+            Options {
+                simulator: true,
+                development: false,
+                reference: false,
+            },
+            "apple-navigation",
+        )?;
+        for (seed, refusal) in [
+            ("control", ""),
+            ("href-lost", "href route URL"),
+            ("chrome-bar", "bar presence"),
+            ("chrome-scroll", "authored navigationScroll"),
+            ("chrome-large", "large title preference"),
+            ("viewport-cover", "viewport frame"),
+            ("viewport-never-insets", "automatic inset of 116 points"),
+            ("viewport-loses-scroll-origin", "stage 4 hittable Details"),
+            ("release", ""),
         ] {
-            let path = device.documents(&product)?.join("navigation.json");
-            let _ = fs::remove_file(path);
-            let pid = device.start(&product, &["--navigation-suite", "--applier-seed", seed])?;
-            let row = device.tree(&product, "navigation.json", pid);
-            device.stop(pid)?;
-            let row = row?;
-            let f = row["failures"].as_array().ok_or("missing failures")?;
-            if seed == "control" {
-                assert!(f.is_empty(), "{row}");
+            let product = if seed == "release" {
+                device.install(&release)?;
+                &release
             } else {
-                assert!(!f.is_empty(), "{seed} escaped {row}");
+                &product
+            };
+            let row = read_navigation(&mut device, product, &["--applier-seed", seed])?;
+            let f = row["failures"].as_array().ok_or("missing failures")?;
+            if refusal.is_empty() {
+                eprintln!("{seed}: {}", row["geometry"]);
+                if !f.is_empty() || row["comparisons"] != 55 || row["geometryComparisons"] != 8 {
+                    findings.push(format!("{seed}: {row}"));
+                }
+            } else if !f.iter().any(|entry| {
+                entry
+                    .as_str()
+                    .is_some_and(|message| message.contains(refusal))
+            }) {
+                findings.push(format!("{seed}: expected {refusal}: {row}"));
             }
             eprintln!(
                 "{seed}: {} comparisons; {} refusals",
@@ -54,12 +74,90 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
                 f.len()
             );
         }
+        if findings.is_empty() {
+            Ok(())
+        } else {
+            Err(findings.join("\n").into())
+        }
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+fn read_navigation(
+    device: &mut Simulator,
+    product: &Product,
+    arguments: &[&str],
+) -> Result<serde_json::Value> {
+    let path = device.documents(product)?.join("navigation.json");
+    let _ = fs::remove_file(path);
+    let pid = device.start(product, &[&["--navigation-suite"], arguments].concat())?;
+    let row = device.tree(product, "navigation.json", pid);
+    device.stop(pid)?;
+    row
+}
+
+#[test]
+#[ignore = "awaited on UIKit: cover with a native bar budgets its top inset once"]
+fn cover_with_native_bar_awaits_single_safe_area_inset() -> Result<()> {
+    hourly::catalogue(true)?;
+    let mut device = Simulator::named(&format!("navigation-inset-limit-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        const AWAITED: &str = "cover with a native bar budgets its top inset once";
+        for development in [true, false] {
+            let product = build::build_app(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "apple-navigation",
+            )?;
+            device.install(&product)?;
+            let row = read_navigation(&mut device, &product, &["--scroll-inset-limit", "yes"])?;
+            assert_eq!(row["comparisons"], 3, "{row}");
+            assert_eq!(row["failures"], serde_json::json!([]), "{row}");
+            let sequence = row["geometry"].as_array().ok_or("missing inset sequence")?;
+            let [plain, padded] = sequence.as_slice() else {
+                return Err(format!("wanted before and after authored padding: {row}").into());
+            };
+            for state in sequence {
+                assert_eq!(state["cover"], true, "{state}");
+                assert_eq!(state["barVisible"], true, "{state}");
+                assert_eq!(state["automatic"], true, "{state}");
+                assert_eq!(state["scrollSafeArea"], 168, "{state}");
+            }
+            let value = |state: &serde_json::Value, field: &str| {
+                state[field]
+                    .as_f64()
+                    .unwrap_or_else(|| panic!("missing {field}: {state}"))
+            };
+            let authored = value(padded, "reportedInset");
+            let native = value(plain, "nativeInset");
+            let added = value(padded, "presentedMarker") - value(plain, "presentedMarker");
+            assert!(
+                added.abs() > 0.5,
+                "{AWAITED} now holds; remove the awaited check entry: {row}"
+            );
+            assert_eq!(value(padded, "nativeInset"), native, "{row}");
+            assert_eq!(
+                value(padded, "marker") - value(plain, "marker"),
+                authored,
+                "{row}"
+            );
+            assert!(native > 0.0 && added == authored && authored > 0.0, "{row}");
+            eprintln!("awaited {AWAITED}: development={development}; UIKit={native}pt, author={authored}pt, marker moved {added}pt");
+        }
         Ok(())
     })();
     let deleted = device.delete();
     result?;
     deleted
 }
+
+#[path = "navigation/inset_work.rs"]
+mod inset_work;
 
 #[test]
 #[ignore = "compares tab stacks and resource content on an owned simulator"]

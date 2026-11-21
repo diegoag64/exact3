@@ -70,6 +70,9 @@ final class SessionView: UIView {
     var viewportInsets = UIEdgeInsets.zero
     var viewportUpdatePending = false
 #endif
+#if SCROLL && VIEWPORT
+    var scrollInsets = ViewportScrollInsets()
+#endif
 #if DEVELOPMENT
     var workHistory: [[String: Any]] = [], workFailures: [String] = []
     var refusedChanges = 0
@@ -662,6 +665,13 @@ final class SessionView: UIView {
         func scrollAncestor(_ id: UInt32) -> UInt32? { var at = snapshot.parent(id); while at >= 0 { if views[UInt32(at)] is UIScrollView { return UInt32(at) }; at = snapshot.parent(at) }; return nil }
         var scrolls = Set(snapshot.subtree(geometry + removed).compactMap { seeded("misses-removed-scroll-ancestor") ? (placement($0)?.0 as? UIScrollView).map { UInt32($0.tag) } : scrollAncestor($0) })
         #endif
+#if SCROLL && VIEWPORT && NAV_CHROME
+        let insetBarChanges = revision.chrome.compactMap { row in
+            ((chrome(row.node)?.bar ?? 2) == 2) != (row.bar == 2) ? row.node : nil
+        } + revision.removals.compactMap { removal in
+            removal.table == SceneTable.chrome.rawValue ? UInt32(truncatingIfNeeded: removal.key) : nil
+        }
+#endif
         if seeded("accepts-wrong-base") && revision.header.whole == 0 {
             _ = exact_snapshot_seed_base(snapshot.raw, revision.raw)
         } else {
@@ -810,13 +820,21 @@ final class SessionView: UIView {
             vectorAccessibilitySeed(view)
 #endif
         }
+#if VIEWPORT
+        let cover = viewportCover
+#if SCROLL && NAV_CHROME
+        applyScrollInsets(cover: cover, barChanges: insetBarChanges)
+#elseif SCROLL
+        applyScrollInsets(cover: cover, barChanges: [])
+#endif
+#endif
 #if NAV_CHROME
         let coverage = whole ? Set(views.keys) : Set(replaced + revision.covered.map { $0.node } + revision.removals.filter { $0.table == SceneTable.covered.rawValue }.map { UInt32(truncatingIfNeeded: $0.key) })
         let chromeChanged = navChanged || !replaced.isEmpty || !revision.chrome.isEmpty || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
         applyNavigationChrome(changed: chromeChanged, coverage: coverage)
 #endif
 #if VIEWPORT
-        fitViewport()
+        fitViewport(cover: cover)
 #endif
 #if VISUAL_STYLE
         for id in touched.union(gates) {applyNativeAppearance(id)}
@@ -908,6 +926,9 @@ final class SessionView: UIView {
         accessObjects.removeValue(forKey: id); presentedStates.removeValue(forKey: id)
 #endif
         if views[id] != nil { worked("removed", id) }
+#if SCROLL && VIEWPORT
+        scrollInsets.remove(id)
+#endif
         views.removeValue(forKey: id)?.removeFromSuperview()
 #if APPEARANCE
         layers.removeValue(forKey: id)?.removeFromSuperlayer()
@@ -984,20 +1005,6 @@ final class SessionView: UIView {
 #if APPEARANCE
                 (view as? SceneScroll)?.host = self; (view as? SceneBox)?.host = self
 #endif
-#if SCROLL && VIEWPORT
-                // Viewport layout owns the content origin and any authored safe-area padding.
-                // https://developer.apple.com/documentation/uikit/uiscrollview/contentinsetadjustmentbehavior-swift.property
-                if let scroll = view as? UIScrollView, !seeded("measure-caltrain-home-automatic-insets") {
-                    scroll.contentInsetAdjustmentBehavior = .never
-#if SCENE_ADMISSION_ACCEPTANCE && DEVELOPMENT
-                    operationWork["scroll-inset-writes", default: 0] += 1
-                    if seeded("scroll-inset-extra-write") {
-                        scroll.contentInsetAdjustmentBehavior = .never
-                        operationWork["scroll-inset-writes", default: 0] += 1
-                    }
-#endif
-                }
-#endif
 #if REPORTS || SNAP
                 (view as? UIScrollView)?.delegate = self
 #endif
@@ -1063,6 +1070,9 @@ final class SessionView: UIView {
         if let object = views[id] {
             if (ordering && !seeded("skips-order")) || object.superview !== target { worked("parented", id); target.addSubview(object) }
             if framing { worked("framed", id); object.frame = frame }
+#if SCROLL && VIEWPORT
+            if object is UIScrollView { locateScrollInset(id, under: target) }
+#endif
 #if BUTTON
             if seeded("button-intrinsic-frame"), let button = object as? UIButton { button.sizeToFit() }
 #endif
@@ -1172,6 +1182,9 @@ final class SessionView: UIView {
         postedRuns = 0
 #endif
         views.values.forEach { $0.removeFromSuperview() }; views.removeAll()
+#if SCROLL && VIEWPORT
+        scrollInsets = ViewportScrollInsets()
+#endif
 #if COLOUR_SCOPES
         installedColourScopes.removeAll()
 #endif

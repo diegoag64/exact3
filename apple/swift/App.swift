@@ -120,7 +120,7 @@ final class ScreenController: UIViewController {
         // Every later layout carries the platform's size, safe area and text size to the sessions.
         guard sessions.isEmpty else {
 #if VIEWPORT
-            sessions.forEach(fitViewport)
+            sessions.forEach { fitViewport($0, cover: $0.viewportCover) }
             return
 #else
             return resized(sessions.map { $0.resize(slot(Int($0.identity) - 1, of: area)) }.contains(true))
@@ -167,8 +167,8 @@ final class ScreenController: UIViewController {
         }
     }
 #if VIEWPORT
-    func fitViewport(_ session: SessionView) {
-        let area = session.viewportCover ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
+    func fitViewport(_ session: SessionView, cover: Bool) {
+        let area = cover ? view.bounds : view.safeAreaLayoutGuide.layoutFrame
         _ = session.resize(slot(Int(session.identity) - 1, of: area))
     }
 #endif

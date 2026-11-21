@@ -380,6 +380,8 @@ fn build_at(
     let mut nav_chrome = resident.is_some();
     let mut hrefs = resident.is_some();
     let mut viewport = resident.is_some();
+    let navigation_acceptance =
+        simulator && matches!(app, "apple-navigation" | "navigation-inset-work");
     let standalone_canvas = if standalone_drawers.is_empty() {
         None
     } else {
@@ -458,7 +460,7 @@ fn build_at(
         if development && app == "apple-tabs" {
             sources.push(root().join("apple/tool/tests/navigation/Tabs.swift"));
         }
-        if development && app == "apple-navigation" {
+        if navigation_acceptance {
             sources.push(root().join("apple/tool/tests/navigation/Checks.swift"));
         }
         alerts |= crate::selection::alerts(&plan);
@@ -889,10 +891,7 @@ fn build_at(
             (document_head, "DOCUMENT_HEAD"),
             (landmarks, "LANDMARKS"),
             (colour_scopes, "COLOUR_SCOPES"),
-            (
-                development && app == "apple-navigation",
-                "NAVIGATION_ACCEPTANCE",
-            ),
+            (navigation_acceptance, "NAVIGATION_ACCEPTANCE"),
             (appearance_acceptance, "APPEARANCE_ACCEPTANCE"),
             (development && app == "apple-tabs", "TABS_ACCEPTANCE"),
             (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
