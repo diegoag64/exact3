@@ -256,7 +256,10 @@ fn nested(
         .map_err(Clone::clone)?;
     let prefix = census.fragment_mode.as_deref().unwrap_or("--exact-mode-");
     let ink = &format!("{prefix}c");
-    let outlet = outlet_key(plan).map_or(Ok(String::new()), |code| expr(plan, code))?;
+    let outlet_code = outlet_key(plan);
+    let outlet_literal =
+        outlet_code.and_then(|code| crate::routes::split::literal_value(plan, code));
+    let outlet = outlet_code.map_or(Ok(String::new()), |code| expr(plan, code))?;
     for (id, node) in plan.nodes_at(parent, arm) {
         let shape = plan
             .facts
@@ -304,6 +307,7 @@ fn nested(
         let (mut attrs, mut styles, mut text, mut press, mut inert) =
             (vec![], vec![], None, "null".to_string(), String::new());
         let mut split_key = None;
+        let mut always_shown = false;
         let split_modal = split && crate::routes::split::modal(plan, id);
         if census.pointer.marks(id as u32) {
             let marker =
@@ -548,6 +552,9 @@ fn nested(
                         }
                         let value = keep(census, value)?;
                         inert = format!(",inert:{value}!=={outlet}");
+                        always_shown = outlet_literal.is_some_and(|key| {
+                            crate::routes::split::literal_value(plan, b.expr) == Some(key)
+                        });
                         if split {
                             attrs.push(format!("'data-route-top':{value}==={outlet}"));
                             if split_modal {
@@ -867,7 +874,7 @@ fn nested(
                                 plan,
                                 id,
                                 scope,
-                                &inert,
+                                if always_shown { "" } else { &inert },
                                 split_key.is_some(),
                                 children,
                                 census,

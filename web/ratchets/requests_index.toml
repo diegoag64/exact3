@@ -13,5 +13,5 @@
 # Visit ids and redo under the recorded id add 589 raw and 181 Brotli bytes.
 # Enforcing the sensitive-field rule on every entry write removes 36 raw and 8 Brotli bytes.
 # The joined publication uses the declared root index and omits unused instance helpers.
-raw = 39936
-brotli = 10828
+raw = 40355
+brotli = 10985

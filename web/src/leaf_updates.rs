@@ -201,6 +201,13 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
         &region,
         &format!("{region}leafLinks('r|'+identity,value);"),
     )?;
+    Ok(script)
+}
+
+pub(crate) fn runtime(plan: &Plan, bindings: String) -> Result<String, String> {
+    if !enabled(plan) {
+        return Ok(bindings);
+    }
     let inputs = slots(plan)
         .iter()
         .map(|id| {
@@ -246,14 +253,71 @@ pub(crate) fn wire(plan: &Plan, mut script: String) -> Result<String, String> {
     } else {
         helper
     };
+    let helper = if plan.facts.covered_regions.get() {
+        journal(&helper)?
+    } else {
+        helper
+    };
+    let caches = crate::bindings::cache_declarations(plan);
     crate::active::events::replace_once(
-        &script,
-        "const bindingCache=new Map(),regionCache=new Map();",
-        &format!(
-            "const bindingCache=new Map(),regionCache=new Map();const leafInputs=[{inputs}];{}",
-            helper
-        ),
+        &bindings,
+        caches,
+        &format!("{caches}const leafInputs=[{inputs}];{helper}"),
     )
+}
+
+fn journal(source: &str) -> Result<String, String> {
+    const HOOKS: &[(&str, &str)] = &[
+        (
+            "let leafParents=new WeakMap(),leafRows=new WeakMap();",
+            "const leafParents=cacheTrack(new WeakMap()),leafRows=cacheTrack(new WeakMap());",
+        ),
+        (
+            "const leafOwners=new Map(),leafNodes=new Map(),leafSlots=new Map();",
+            "const leafOwners=cacheTrack(new Map()),leafNodes=cacheTrack(new Map()),leafSlots=cacheTrack(new Map());",
+        ),
+        (
+            "leafParents.get(value)||new Map()",
+            "leafParents.get(value)||cacheTrack(new Map())",
+        ),
+        (
+            "link.rows[link.at]=value;link.value=value;",
+            "cacheUndo?.push([leafRestore,link,old]);leafRestore(link,value);",
+        ),
+        (
+            "readers.add(identity);",
+            "if(!readers.has(identity)){cacheUndo?.push([leafRemove,readers,identity]);readers.add(identity);}",
+        ),
+        (
+            "function leafClear(){leafParents=new WeakMap();leafRows=new WeakMap();leafOwners.clear();leafNodes.clear();leafSlots.clear();leafPaint.clear();}",
+            "function leafClear(){leafPaint.clear();}",
+        ),
+    ];
+    let source = HOOKS
+        .iter()
+        .try_fold(source.to_owned(), |runtime, (from, to)| {
+            crate::active::events::replace_once(&runtime, from, to)
+        })?;
+    let source = crate::active::events::replace_once(
+        &source,
+        "if(old&&old.value!==value)",
+        "if(old?.value===value)return value;if(old)",
+    )?;
+    // Every view produces a fresh outer array. Only cached child arrays need links.
+    let source = crate::active::events::replace_once(&source, "leafLinks('root',rows);", "")?;
+    let source = crate::active::events::replace_once(
+        &source,
+        "if(!value?.tag)continue;",
+        "if(!leafRows.has(value))continue;",
+    )?;
+    let source = crate::active::events::replace_once(
+        &source,
+        "leafOwners.set(owner,links);",
+        "if(links.length)leafOwners.set(owner,links);else leafOwners.delete(owner);",
+    )?;
+    Ok(format!(
+        "function leafRestore(link,value){{link.rows[link.at]=link.value=value;}}function leafRemove(readers,identity){{readers.delete(identity);}}{source}"
+    ))
 }
 #[cfg(test)]
 #[path = "leaf_updates_tests.rs"]

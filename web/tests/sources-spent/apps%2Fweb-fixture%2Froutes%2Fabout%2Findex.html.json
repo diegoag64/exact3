@@ -1,10 +1,10 @@
 {
   "apps/web-fixture/routes/about/index.html": {
-    "after_brotli": 9452,
-    "after_raw": 35317,
+    "after_brotli": 9486,
+    "after_raw": 35421,
     "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.\nVisit ids and redo under the recorded id add 577 raw and 149 Brotli bytes.\nEnforcing the sensitive-field rule on every entry write removes 36 raw and 19 Brotli bytes.\nThe route publication omits instance helpers and routing branches the plan cannot use.",
-    "after_script": 33408,
-    "after_script_brotli": 9114,
+    "after_script": 33512,
+    "after_script_brotli": 9158,
     "before_brotli": 7362,
     "before_raw": 26856,
     "bindings_brotli": 381,

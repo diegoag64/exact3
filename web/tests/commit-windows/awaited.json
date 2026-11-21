@@ -1,12 +1,6 @@
 {
-  "currententrychange re-entrant preparation/development": ["count", "history", "recovery", "synchronousWrite"],
-  "currententrychange re-entrant preparation/release": ["count", "history", "recovery", "synchronousWrite"],
   "drawing commitView wrapper/development": ["count", "draftNode", "focus", "paneNode", "recovery", "scroll", "selection", "unhandledError", "value"],
   "drawing commitView wrapper/release": ["count", "draftNode", "focus", "paneNode", "recovery", "scroll", "selection", "unhandledError", "value"],
-  "failedTurn delivery/development": ["recovery", "unpublishedCache"],
-  "failedTurn delivery/release": ["recovery", "unpublishedCache"],
-  "failedTurn scalar-delivery/development": ["deliveryVerdict", "recovery", "unpublishedCache"],
-  "failedTurn scalar-delivery/release": ["deliveryVerdict", "recovery", "unpublishedCache"],
   "handoff install stamp/development": ["address", "detail", "draftNode", "focus", "history", "paneNode", "scroll", "selection", "value"],
   "handoff install stamp/release": ["history"],
   "patch invalid attribute/development": ["count"],

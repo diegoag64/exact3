@@ -12,7 +12,11 @@ pub(crate) fn pane(plan: &Plan, site: usize) -> bool {
 
 fn literal<'a>(plan: &'a Plan, site: usize, property: PropId) -> Option<&'a str> {
     let binding = props::binding(plan, site, property)?;
-    let mut code = exact_runner::vm::instructions(plan.code(binding.expr));
+    literal_value(plan, binding.expr)
+}
+
+pub(crate) fn literal_value<'a>(plan: &'a Plan, value: exact_plan::Code) -> Option<&'a str> {
+    let mut code = exact_runner::vm::instructions(plan.code(value));
     let value = code.next()?.ok()?;
     let end = code.next()?.ok()?;
     (value.op == Opcode::Str && end.op == Opcode::Return && code.next().is_none())

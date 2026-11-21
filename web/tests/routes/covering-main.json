@@ -21,11 +21,11 @@
       }
     },
     "script": [
-      52081,
-      13638
+      52747,
+      13828
     ]
   },
-  "stack-0 release /": "88210ab0f110110ef234cd788b32aa65f7f38645bb570adfe1c47142555cd8c8",
+  "stack-0 release /": "5d6eeb1cd4edbb36d3b6ecca25694cde6066f0e1bc3ab08baec4eec7eb5e7069",
   "stack-2 release /detail/a/more": {
     "style": {
       "visit-home": {
@@ -54,8 +54,8 @@
       }
     },
     "script": [
-      56364,
-      14383
+      57030,
+      14607
     ]
   },
   "stack-0 development /detail/a/more": {
@@ -80,11 +80,11 @@
       }
     },
     "script": [
-      56504,
-      14760
+      57135,
+      14959
     ]
   },
-  "stack-0 development /": "c2e2f84e3ae6468b0bb53b80c49dfe0931dffd08c6ce8d44064a28c85e81c438",
+  "stack-0 development /": "de904a88ae36da7b9cb065cbacae1e6629eabf1f0a52b9fc1933be87946a2138",
   "stack-2 development /detail/a/more": {
     "style": {
       "visit-home": {
@@ -113,8 +113,8 @@
       }
     },
     "script": [
-      60613,
-      15479
+      61244,
+      15657
     ]
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",

@@ -1,0 +1,15 @@
+check = "CARGO_INCREMENTAL=0 bun test web/tests/commit-windows/browser.test.mjs"
+
+builds = "The suite builds its publisher and the drawing fixture through Cargo."
+
+exclusive = ["build-directory", "browser"]
+
+gate = false
+
+package = "exact-static-web"
+
+paths = ["web/tests/commit-windows", "web/tests/commit-window-drawing.rs", "web/src", "tools/browser", "package.json", "bun.lock"]
+
+requires = ["command -v bun"]
+
+reason = "Real browser faults check publication boundaries and recovery in development and release."

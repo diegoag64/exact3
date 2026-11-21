@@ -395,6 +395,7 @@ pub(crate) fn hidden(
     if !plan.facts.binding_graph.get() || inert.is_empty() {
         return Ok(body);
     }
+    plan.facts.covered_regions.set(true);
     let node = plan.node(NodesId(id as u32));
     let (codes, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     let mut deps = inputs(plan, codes, scope)?;
@@ -576,6 +577,74 @@ pub(crate) fn rollback(source: &str, cold: bool) -> Result<String, String> {
     };
     crate::active::events::replace_once(source, anchor, &format!("{anchor}cacheRefuse();"))
 }
+
+pub(crate) fn cache_turn(plan: &Plan, source: &str, instances: bool) -> Result<String, String> {
+    let journal = plan.facts.covered_regions.get();
+    hooks(
+        source,
+        &[
+            (
+                "function turn(body){",
+                &format!(
+                    "function turn(body){{{}{}",
+                    cache_reentry(plan),
+                    if journal && instances {
+                        "routeSeen=scopeNew();"
+                    } else {
+                        ""
+                    },
+                ),
+            ),
+            (
+                "/*cache.begin*/",
+                if journal { "cacheUndo=[];" } else { "" },
+            ),
+            (
+                "/*cache.accept*/",
+                if journal { "cacheUndo=null;" } else { "" },
+            ),
+        ],
+    )
+}
+
+fn cache_reentry(plan: &Plan) -> &'static str {
+    // A platform notification can synchronously submit input during preparation.
+    // Run that input against the settled view, with its own rollback boundary.
+    if plan.facts.covered_regions.get() {
+        "if(cacheUndo){queueMicrotask(()=>turn(body));return;}"
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn cache_declarations(plan: &Plan) -> &'static str {
+    if plan.facts.covered_regions.get() {
+        "const bindingCache=cacheTrack(new Map()),regionCache=cacheTrack(new Map());"
+    } else {
+        "const bindingCache=new Map(),regionCache=new Map();"
+    }
+}
+
+pub(crate) fn cache_runtime(plan: &Plan, runtime: String) -> Result<String, String> {
+    if !plan.facts.covered_regions.get() {
+        return Ok(runtime);
+    }
+    let runtime = hooks(
+        &runtime,
+        &[
+            (
+                "const bindingCache=new Map(),regionCache=new Map();",
+                cache_declarations(plan),
+            ),
+            (
+                "function cacheRefuse(){bindingCache.clear();regionCache.clear();if(typeof deriveCache!=='undefined')deriveCache.clear();}",
+                "",
+            ),
+        ],
+    )?;
+    // Preparation may replace cache records still owned by the accepted view.
+    Ok(format!("{}{runtime}", include_str!("binding-journal.js")))
+}
 pub(crate) fn dom(source: &str, sheet: bool, pins: &str, scans: bool) -> Result<String, String> {
     let mut source = source.to_owned();
     let has_input = source.contains("input(node);");
@@ -636,13 +705,10 @@ mod tests {
             &mut Default::default(),
         )
         .unwrap();
-        for seed in ["", "stale", "excess", "cold-empty", "cold-unfilled"] {
-            let view = if seed == "cold-empty" {
-                assert_eq!(view.matches("visible||!old||!old.value.length").count(), 1);
-                view.replace("visible||!old||!old.value.length", "visible")
-            } else if seed == "cold-unfilled" {
-                assert_eq!(view.matches("||!old.value.length").count(), 1);
-                view.replace("||!old.value.length", "")
+        for seed in ["", "stale", "excess", "cold-mount"] {
+            let view = if seed == "cold-mount" {
+                crate::events::replace_once(&view, "visible||", "visible||!regionCache.size||")
+                    .unwrap()
             } else {
                 view.clone()
             };
@@ -676,7 +742,8 @@ function hostAdvance(){{hostApplied++;}}
 function sample(){{return Array.from({{length:n}},(_,id)=>{{visits++;return {{id,text:'row '+id,attrs:{{'data-site':0,style:'!'}}}};}});}}
 const view=()=>{{s0=n;return {view};}};
 for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingCache.clear();regionCache.clear();hostStyles[0]='blue';visits=0;covered=phase!=='warm';
- n=phase==='delayed'?0:size;if(view().length!==n)process.exit(3);n=size;
+ n=phase==='delayed'?0:size;if(view().length!==(covered?0:n))process.exit(3);
+ n=size;if(covered&&view().length)process.exit(3);covered=false;
  if(view().length!==n)process.exit(3);covered=true;
  const rows=view();nodes=rows.map(row=>{{
    const node={{isConnected:true,dataset:{{site:'0'}},style:'',getAttribute(){{return this.style}},setAttribute(_,value){{this.style=value;writes++}}}};
@@ -732,7 +799,8 @@ for(const size of [8,64])for(const phase of ['warm','cold','delayed']){{bindingC
         )
         .unwrap();
         for seed in ["", "stale-read", "excess"] {
-            let hook = "||(typeof hostReading!=='undefined'&&hostReading)";
+            let hook =
+                "||(typeof hostReading!=='undefined'&&hostReading&&regionCache.has(id+'|'+key))";
             assert_eq!(view.matches(hook).count(), 1);
             let view = if seed == "stale-read" {
                 view.replace(hook, "")
@@ -862,10 +930,6 @@ const SCOPE_INSTANCE_HOOKS:&[(&str,&str)]=&[
 ];
 const SCOPE_COMMIT_HOOKS: &[(&str, &str)] = &[
     (
-        "function turn(body){",
-        "function turn(body){routeSeen=scopeNew();",
-    ),
-    (
         "for(const key of routeLocals.keys())if(!routeSeen.has(key))routeLocals.delete(key);",
         "scopeRetire(acceptedScope,routeSeen);acceptedScope=routeSeen;",
     ),
@@ -902,7 +966,7 @@ fn membership_reader(source: &str, flat: bool, narrow: bool) -> Result<String, S
         _ => "inputs.every((v,i)=>cacheEqual(v,old.memberInputs[old.memberInputs.length-inputs.length+i]))",
     };
     let accept = if narrow {
-        "{old.memberInputs=inputs;return old;}"
+        "{cacheMembership(old,inputs);return old;}"
     } else {
         "return old;"
     };
@@ -940,11 +1004,18 @@ pub(crate) fn scope_runtime(
 ) -> Result<String, String> {
     let mut membership = String::new();
     if covered {
+        let narrow = plan.facts.member_version.get();
         membership = membership_reader(
             include_str!("binding-members.js"),
             plan.facts.flat_view.get(),
-            plan.facts.member_version.get(),
+            narrow,
         )?;
+        if narrow {
+            membership.push_str(concat!(
+                "function cacheMembership(entry,inputs){const previous=entry.memberInputs;if(previous.length===inputs.length&&inputs.every((v,i)=>v===previous[i]))return;",
+                "cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);entry.memberInputs=inputs;}"
+            ));
+        }
         if plan.facts.member_collection.get() && crate::viewport_list::enabled(plan) {
             membership = viewport_members(&membership)?;
         }
@@ -960,8 +1031,17 @@ pub(crate) fn scope_runtime(
         hooks(runtime, SCOPE_INSTANCE_HOOKS)?
     ))
 }
-pub(crate) fn scope_wire(script: &str) -> Result<String, String> {
-    hooks(script, SCOPE_COMMIT_HOOKS)
+pub(crate) fn scope_wire(plan: &Plan, script: &str) -> Result<String, String> {
+    if plan.facts.covered_regions.get() {
+        hooks(script, SCOPE_COMMIT_HOOKS)
+    } else {
+        let script = crate::active::events::replace_once(
+            script,
+            "function turn(body){",
+            "function turn(body){routeSeen=scopeNew();",
+        )?;
+        hooks(&script, SCOPE_COMMIT_HOOKS)
+    }
 }
 
 const PRUNED_CHILD: &str = "if(id.startsWith('n'))next.entries.delete('b|'+id);else{const entry=regionCache.get(id);if(entry)regionCache.set(id,{...entry,scope:kept,invalid:true});}";

@@ -386,12 +386,12 @@ fn seeded_sources_decoders_are_refused() {
 fn seeded_sources_internal_turn_is_spent_without_retry() {
     let html = build(&source());
     let body = rows().to_string();
-    let hook = "scan(true);schedule();release();";
-    assert!(html.contains(hook));
-    let broken=html.replace(hook,"globalThis.scans=(globalThis.scans||0)+1;if(globalThis.scans>1)throw Error('source scheduling failed');scan(true);schedule();release();");
+    let hook = "scan(true);schedule();";
+    assert_eq!(html.matches(hook).count(), 1);
+    let broken=html.replace(hook,"globalThis.scans=(globalThis.scans||0)+1;if(globalThis.scans>1)throw Error('source scheduling failed');scan(true);schedule();");
     assert_eq!(page(&broken, &body)["failure"], "source scheduling failed");
     let hook = "failedTurn(entry,turn.error)";
-    assert!(broken.contains(hook));
+    assert_eq!(broken.matches(hook).count(), 1);
     let retried = broken.replace(
         hook,
         "turn(apply({failure:['error',turn.error.message,'']}))",

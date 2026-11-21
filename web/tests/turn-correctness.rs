@@ -164,6 +164,129 @@ fn covered_publications(name: &str, source: &str) {
 }
 
 #[test]
+fn covered_members_cache_miss_fixture_publishes() {
+    let source = replace_fixture(
+        include_str!("fixtures/covered-routed.contract"),
+        "  state detailGate = true",
+        "  state detailGate = true\n  state opened = false\n  action openPane\n    opened = true",
+    );
+    let source = replace_fixture(
+        &source,
+        r#"      text `${count}` testId="count""#,
+        r#"      button press=openPane testId="open-pane"
+        text "Open pane"
+      text `${range(limit).length}`
+      text `${count}` testId="count""#,
+    );
+    let source = replace_fixture(
+        &source,
+        "          if visit.name != \"\"\n            column navigationKey=`${visit.id}`",
+        r#"          if visit.name != "detail" or opened
+            column navigationKey=`${visit.id}` testId=`pane-${visit.name}`"#,
+    );
+    let source = replace_fixture(
+        &source,
+        "                text `${count}`\n                Detail(",
+        "                Detail(",
+    );
+    let source = replace_fixture(
+        &source,
+        r#"    input value=draft input=edit testId=`draft-${id}` aria-label="Row draft""#,
+        r#"    column height=76 overflow-y="auto" testId=`draft-scroll-${id}`
+      column height=176 flex-shrink=0
+        input value=draft input=edit testId=`draft-${id}` aria-label="Row draft"
+        input testId=`draft-local-${id}` aria-label="Local draft"
+        input type="checkbox" testId=`draft-check-${id}` aria-label="Mark draft""#,
+    );
+    let failing = replace_fixture(
+        &source,
+        "  state opened = false",
+        "  state opened = false
+  state checkFailure = true
+  derive resourceState = failed(rows) ? \"failed\" : \"ready\"
+  action recover
+    checkFailure = false",
+    );
+    let failing = replace_fixture(
+        &failing,
+        "                column testId=\"home-list\"",
+        "                text resourceState testId=\"resource-state\"
+                column testId=\"home-list\"",
+    );
+    let failing = replace_fixture(
+        &failing,
+        "                Detail(gate=detailGate, limit=limit)
+",
+        "                Detail(gate=detailGate, limit=limit)
+      button press=recover testId=\"recover\"
+        text \"Recover\"
+      text `${range((checkFailure and (failed(rows) or rows.length > 8)) ? -1 : 0).length}`
+",
+    );
+    for (development, mode) in [(false, "release"), (true, "dev")] {
+        publish(
+            &format!("member-routed-cache-miss-{mode}"),
+            &source,
+            development,
+        );
+        publish(
+            &format!("member-routed-failed-{mode}"),
+            &failing,
+            development,
+        );
+    }
+}
+
+#[test]
+fn covered_members_literal_outlet_needs_no_journal() {
+    let source = r#"routes nav
+  tab home "/"
+  tab other "/other"
+  notfound
+
+source feed(request: number) as shape number[]
+  url "https://covered.example/rows/{request}"
+
+component App
+  resource rows = feed(0) as shape number[] else empty()
+  state count = 0
+  action increment
+    count = count + 1
+  action other
+    nav = select(nav, "other")
+  view
+    main navigationKey="one" navigationBack="back"
+      column navigationKey="one"
+        button press=other
+          text "Other"
+        button press=increment
+          text `${count}`
+        for row in rows key=row
+          text `${row}`
+"#;
+    let mismatched = replace_fixture(
+        source,
+        r#"column navigationKey="one""#,
+        r#"column navigationKey="two""#,
+    );
+    for development in [false, true] {
+        for (name, source, covered) in [
+            ("literal-outlet", source, false),
+            ("covered-literal-outlet", mismatched.as_str(), true),
+        ] {
+            publish_with(name, source, development, |out| {
+                let document = std::fs::read_to_string(out.join("index.html")).unwrap();
+                assert!(
+                    document.contains("function kept("),
+                    "the binding graph must be selected"
+                );
+                assert_eq!(document.contains("function cacheTrack("), covered, "{name}");
+            });
+        }
+    }
+}
+
+#[test]
 fn covered_members_fixture_publishes() {
     let source = include_str!("fixtures/covered-members.contract");
     let viewport = window_members(&stack_members(source));
@@ -282,6 +405,28 @@ fn covered_members_fixture_publishes() {
         "column testId=\"rows\"",
         "column height=240 overflow-y=\"auto\" testId=\"rows\"",
     );
+    let draft_controls = |source: &str| {
+        let source = replace_fixture(
+            source,
+            r#"    input value=draft input=edit testId=`draft-${id}` aria-label="Row draft""#,
+            r#"    column height=76 overflow-y="auto" testId=`draft-scroll-${id}`
+      column height=176 flex-shrink=0
+        input value=draft input=edit testId=`draft-${id}` aria-label="Row draft"
+        input testId=`draft-local-${id}` aria-label="Local draft"
+        input type="checkbox" testId=`draft-check-${id}` aria-label="Mark draft""#,
+        );
+        let source = replace_fixture(
+            &source,
+            "text \"version(site,key,true)\"",
+            "text \"/*cache.accept*/\"",
+        );
+        replace_fixture(
+            &source,
+            "      text `${count}` testId=\"count\"",
+            "      text `${range(limit).length}`
+      text `${count}` testId=\"count\"",
+        )
+    };
     let shared_equal = replace_fixture(
         shared,
         "for row in members key=",
@@ -313,6 +458,45 @@ fn covered_members_fixture_publishes() {
     };
     for development in [false, true] {
         let mode = if development { "dev" } else { "release" };
+        if std::env::var_os("EXACT_TURN_CASES").is_some() {
+            for (name, fixture) in [
+                ("routed", routed.to_owned()),
+                ("shared", shared.to_owned()),
+                ("deep-tab", deep(routed, &["if shown"])),
+                ("deep-stack", stack.clone()),
+                (
+                    "deep-tabs-twice",
+                    deep(routed, &["for copy in [0] key=copy", "if shown"]),
+                ),
+                ("shared-scroller", shared_scroller.clone()),
+                ("shared-window", shared_window.clone()),
+            ] {
+                publish(
+                    &format!("member-draft-{name}-{mode}"),
+                    &draft_controls(&fixture),
+                    development,
+                );
+            }
+            let leaf = replace_fixture(
+                &replace_fixture(
+                    routed,
+                    "                if draft == \"hint\"\n                  text \"Hint\"\n",
+                    "",
+                ),
+                "  action refuse\n    limit = -1",
+                "  action refuse\n    draft = \"refused text\"",
+            );
+            let leaf = replace_fixture(
+                &leaf,
+                "              if visit.name == \"collection\"\n                text draft",
+                "              if visit.name == \"collection\"\n                text draft testId=\"pane-draft\"",
+            );
+            publish(
+                &format!("member-draft-leaf-{mode}"),
+                &draft_controls(&leaf),
+                development,
+            );
+        }
         for (name, fixture) in [
             ("member-deep-tab", deep(routed, &["if shown"])),
             ("member-deep-stack", stack.clone()),
@@ -359,28 +543,33 @@ fn covered_members_fixture_publishes() {
         }
         // Brotli document ceilings for each selected route runtime.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 12382, 20450),
-            ("member-shared-window", &shared_window, 14363, 22713),
-            ("member-shared-scroller", &shared_scroller, 13405, 21433),
-            ("member-shared-equal", &shared_equal, 12358, 20484),
+            ("member-shared", shared, 12566, 20450),
+            ("member-shared-window", &shared_window, 14531, 22713),
+            ("member-shared-scroller", &shared_scroller, 13560, 21433),
+            ("member-shared-equal", &shared_equal, 12546, 20484),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),
-                12492, // Visit slots retain their accepted values and roll back edited cells.
+                12658, // Visit slots retain their accepted values and roll back edited cells.
                 20598,
             ),
             ("member-selector-3", &small_selector, 10367, 17753),
             ("member-selector-12", &large_selector, 11081, 19032),
         ] {
             let site = publish(&format!("{name}-{mode}"), source, development);
-            let actual = site.result["files"]
+            let document = site.result["files"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|file| file["file"] == "index.html")
-                .unwrap()["brotli"]
-                .as_u64()
                 .unwrap();
+            if name == "member-routed" && !development {
+                let raw = document["raw"].as_u64().unwrap();
+                if raw > 52_591 {
+                    document_failures.push(format!("{name}-{mode}: {raw} raw B exceeds 52591 B"));
+                }
+            }
+            let actual = document["brotli"].as_u64().unwrap();
             let ceiling = if development { dev } else { release };
             if actual > ceiling {
                 document_failures.push(format!(

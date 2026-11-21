@@ -1253,7 +1253,7 @@ pub(crate) fn instances(
     );
     *tail = kept::wire(std::mem::take(tail), &commit, own)?;
     let scope = if plan.facts.binding_graph.get() {
-        *tail = crate::bindings::scope_wire(tail)?;
+        *tail = crate::bindings::scope_wire(plan, tail)?;
         "scopeNew()"
     } else {
         "new Set()"

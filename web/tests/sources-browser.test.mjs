@@ -114,8 +114,8 @@ test('a fetched list checks each enum once at both sizes', async () => {
 });
 
 test('a failed internal turn is spent once, with a seed that retries it',async()=>{
-  const hook="scan(true);schedule();release();";
-  expect(data.html).toContain(hook);
+  const hook="scan(true);schedule();";
+  expect(data.html.split(hook)).toHaveLength(2);
   const broken=data.html.replace(hook,"globalThis.scans=(globalThis.scans||0)+1;if(globalThis.scans>1)throw Error('source scheduling failed');"+hook);
   const found=await show(broken);
   expect(found.failure).toBe('source scheduling failed');

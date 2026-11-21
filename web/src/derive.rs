@@ -10,12 +10,21 @@ pub(crate) fn equality() -> &'static str {
 
 pub(crate) const RUNTIME: &str = include_str!("derive.js");
 
-pub(crate) fn runtime(scoped: bool) -> Result<String, String> {
+pub(crate) fn runtime(scoped: bool, journal: bool) -> Result<String, String> {
+    let runtime = if journal {
+        crate::active::events::replace_once(
+            RUNTIME,
+            "const deriveCache=new Map();",
+            "const deriveCache=cacheTrack(new Map());",
+        )?
+    } else {
+        RUNTIME.into()
+    };
     if !scoped {
-        return Ok(RUNTIME.into());
+        return Ok(runtime);
     }
     crate::active::events::replace_once(
-        RUNTIME,
+        &runtime,
         "const identity=id+'|'+key,old=deriveCache.get(identity);",
         "const identity=id+'|'+key;scopeUse('d',identity);const old=deriveCache.get(identity);",
     )

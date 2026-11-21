@@ -12,7 +12,7 @@ pub(crate) fn retained(flat: bool) -> String {
         ("", "")
     };
     format!(
-        "function{name}(id,key,visible,version,compute,members{site}){{\nconst old=regionCache.get(id+'|'+key);\nreturn region(id,key,visible||!old||!old.value.length||(typeof hostReading!=='undefined'&&hostReading),version,compute,members{site});\n}}"
+        "function{name}(id,key,visible,version,compute,members{site}){{\nreturn region(id,key,visible||(typeof hostReading!=='undefined'&&hostReading&&regionCache.has(id+'|'+key)),version,compute,members{site});\n}}"
     )
 }
 

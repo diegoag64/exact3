@@ -30,6 +30,7 @@ pub(crate) struct Facts {
     pub(crate) route_inputs: BTreeSet<usize>,
     pub(crate) visit_restored_slots: RefCell<Vec<u32>>,
     pub(crate) view_each: Cell<bool>,
+    pub(crate) covered_regions: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,
     pub(crate) visit_resource_inputs: Cell<bool>,

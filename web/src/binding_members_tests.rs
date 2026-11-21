@@ -51,3 +51,28 @@ fn seeded_scope_hooks_refuse_missing_and_duplicate_anchors() {
         assert!(scoped_runtime(&missing).is_err());
     }
 }
+
+#[test]
+fn cache_turn_hooks_are_selected_and_each_has_one_anchor() {
+    let compiled = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
+    let plan = Plan::new(&compiled);
+    for template in [include_str!("mutation.js"), include_str!("region-turn.js")] {
+        plan.facts.covered_regions.set(false);
+        assert!(!cache_turn(&plan, template, false)
+            .unwrap()
+            .contains("cacheUndo"));
+        plan.facts.covered_regions.set(true);
+        let journal = cache_turn(&plan, template, false).unwrap();
+        assert_eq!(journal.matches("cacheUndo=[];").count(), 1);
+        assert_eq!(journal.matches("cacheUndo=null;").count(), 1);
+        for marker in [
+            "function turn(body){",
+            "/*cache.begin*/",
+            "/*cache.accept*/",
+        ] {
+            for replacement in [String::new(), marker.repeat(2)] {
+                assert!(cache_turn(&plan, &template.replace(marker, &replacement), false).is_err());
+            }
+        }
+    }
+}

@@ -319,6 +319,7 @@ pub(crate) fn script(
         js.push_str("];const k='';");
     }
     plan.facts.view_each.set(false);
+    plan.facts.covered_regions.set(false);
     plan.facts.member_collection.set(false);
     plan.facts.member_version.set(false);
     plan.facts.visit_resource_inputs.set(false);
@@ -366,6 +367,7 @@ pub(crate) fn script(
                 .map(|runtime| (runtime, crate::viewport_list::enabled(plan))),
         )?
     };
+    let runtime = crate::bindings::cache_turn(plan, &runtime, instances)?;
     let runtime = crate::control_emission::parts(
         &runtime,
         &[
@@ -459,7 +461,10 @@ pub(crate) fn script(
         format!(
             "{}{}{}",
             crate::derive::equality(),
-            crate::derive::runtime(crate::bindings::scoped(plan))?,
+            crate::derive::runtime(
+                crate::bindings::scoped(plan),
+                plan.facts.covered_regions.get()
+            )?,
             plan.facts
                 .derive_functions
                 .borrow()
@@ -476,7 +481,8 @@ pub(crate) fn script(
         }
         let scoped = crate::bindings::scoped(plan);
         let bindings = crate::shapes::kept(plan, crate::bindings::runtime(scoped)?, scoped)?;
-        js.push_str(&bindings);
+        let bindings = crate::bindings::cache_runtime(plan, bindings)?;
+        js.push_str(&crate::leaf_updates::runtime(plan, bindings)?);
     }
     let runtime = if plan.facts.binding_graph.get() {
         crate::bindings::rollback(&runtime, plan.facts.cold_region.is_some())?

@@ -375,9 +375,9 @@
           "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
         },
         "index.html": {
-          "raw": 49862,
-          "brotli": 12875,
-          "sha256": "1fed66534ceb23fee158a728cec14e88d2b6e2ab924d8aedfb7da50f4d891e09"
+          "raw": 50180,
+          "brotli": 12934,
+          "sha256": "6749bbe89ccb9e84d7ef180ad42f0b864b947089c8b52986778f97f21b833c65"
         },
         "provenance.json": {
           "raw": 1363,
@@ -392,9 +392,9 @@
           "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
         },
         "index.html": {
-          "raw": 50954,
-          "brotli": 13254,
-          "sha256": "cb31e323f4cdad4c7376b72d508872c28e193ae591feb47952588127f930f5b2"
+          "raw": 51272,
+          "brotli": 13324,
+          "sha256": "d88f3cd9e33d735942f08a3fa2fc5933b2cb676763411b78e3b2469a909fd994"
         },
         "provenance.json": {
           "raw": 1545,
@@ -409,9 +409,9 @@
           "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
         },
         "index.html": {
-          "raw": 48713,
-          "brotli": 12920,
-          "sha256": "f11630ccb6f79c0dd429674654f95201de1d1304462805cf840f9465aa59b8c0"
+          "raw": 49031,
+          "brotli": 12978,
+          "sha256": "bdf29e97e538da2438b53a256ce4b24772f128b8cbac4440c9d6020818401c9a"
         },
         "provenance.json": {
           "raw": 1277,
@@ -421,9 +421,9 @@
       },
       "editor-cold-route": {
         "index.html": {
-          "raw": 174078,
-          "brotli": 34066,
-          "sha256": "790902d53257d209ad84a6e45b34c10bb5a0f6b581ac96fdafc62fae3d611ba0"
+          "raw": 173813,
+          "brotli": 33959,
+          "sha256": "5f32fcaea42b14e777c43078864d6e28a6dd56e38a4773c83e8c9cfa6792ebf6"
         }
       }
     }

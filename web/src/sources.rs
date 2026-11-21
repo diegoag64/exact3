@@ -163,23 +163,35 @@ pub(crate) fn helpers(plan: &Plan) -> String {
     format!("{decode}{requests}")
 }
 
-const APPLY_FAILURE: &str = "function failedTurn(apply){apply({failure:['error',turn.error.message,'']})();sync();try{gates();prepared=view();commitView();release()}catch(cause){console.error(cause)}return verdict='Accepted'}";
+const APPLY_FAILURE: &str =
+    "function failedTurn(apply){apply({failure:['error',turn.error.message,'']})();";
+const MARK_FAILURE: &str = "function failedTurn(entry,error){const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation];if(entry.mutation===undefined){row.active=null;row.failed=true}else row.active=row.active.filter(e=>e!==entry);row.pending=!!row.active?.length;row.failure=['error',error.message,''];";
 
 /// Hooks must still name the runtime they extend; a missing hook refuses the build.
 fn spent(plan: &Plan, mut runtime: String, reuse: bool) -> Checked<String> {
-    let release = if crate::admission::clock::enabled(plan) && reuse {
-        (
-            "/*clock.release*/release();scan(true);verdict='Accepted';",
-            "scan(true);schedule();/*clock.release*/release();verdict='Accepted';",
-        )
+    let recovery = plan.facts.covered_regions.get() && !plan.fetches.is_empty();
+    let clock = if crate::admission::clock::enabled(plan) && reuse {
+        "/*clock.release*/"
     } else {
-        (
-            "release();scan(true);verdict='Accepted';",
-            "scan(true);schedule();release();verdict='Accepted';",
-        )
+        ""
     };
+    let release = if !recovery {
+        format!("scan(true);schedule();{clock}release();verdict='Accepted';")
+    } else if reuse {
+        format!("if(!retry){{scan(true);schedule();{clock}}}release();verdict='Accepted';")
+    } else {
+        format!("if(!retry){{scan(true);schedule();{clock}release();}}verdict='Accepted';")
+    };
+    if recovery {
+        runtime = crate::active::events::replace_once(
+            &runtime,
+            "function turn(body){",
+            "function turn(body,retry){",
+        )?;
+    }
+    let normal_release = format!("{clock}release();scan(true);verdict='Accepted';");
     for (from, to) in [
-        release,
+        (normal_release.as_str(), release.as_str()),
         (
             "forced.clear();scan(false);verdict=",
             if plan
@@ -209,7 +221,34 @@ fn spent(plan: &Plan, mut runtime: String, reuse: bool) -> Checked<String> {
         }
         runtime = runtime.replace(from, to);
     }
-    runtime.push_str(if reuse {APPLY_FAILURE}else{"function failedTurn(entry,error){const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation];if(entry.mutation===undefined){row.active=null;row.failed=true}else row.active=row.active.filter(e=>e!==entry);row.pending=!!row.active?.length;row.failure=['error',error.message,''];try{prepared=view();commitView()}catch(cause){console.error(cause)}return verdict='CommitRefused'}"});
+    // The failed mark is the starting state for the recovery turn.
+    runtime.push_str(if reuse { APPLY_FAILURE } else { MARK_FAILURE });
+    if recovery {
+        runtime.push_str(if reuse {
+            "return turn(()=>{},true)"
+        } else {
+            "turn(()=>{},true);return verdict='CommitRefused'"
+        });
+    } else {
+        let (boundary, clear, rollback) = if plan.fetches.is_empty() {
+            ("", "", "")
+        } else {
+            (
+                "let saved=snapshot();",
+                "saved=null;",
+                ";if(saved){putBack(saved);forced.clear();return verdict='CommitRefused'}",
+            )
+        };
+        let (prepare, release, verdict) = if reuse {
+            ("sync();try{gates();", ";release()", "Accepted")
+        } else {
+            ("try{", "", "CommitRefused")
+        };
+        runtime.push_str(&format!(
+            "{boundary}{prepare}prepared=view();{clear}commitView(){release}}}catch(cause){{console.error(cause){rollback}}}return verdict='{verdict}'"
+        ));
+    }
+    runtime.push('}');
     Ok(runtime)
 }
 

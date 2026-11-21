@@ -330,19 +330,20 @@ for (const api of ['pushState', 'updateCurrentEntry']) {
 }
 
 add('scopeRetire before releaseDialogs', 'route', async (page, url, mode) => {
-  await ready(page, url);
-  await showPopover(page);
-  const before = await draft(page);
-  await page.evaluate(() => {
-    probe.retired = [];
+  await page.addInitScript(() => {
     const remove = Map.prototype.delete;
     Map.prototype.delete = function (key) {
-      if (String(key).startsWith('binding:') && this.get(key)?.value === 'typed draft') {
-        probe.retired.push(String(key));
+      const retired = globalThis.probe?.retired;
+      if (retired && String(key).startsWith('binding:') && this.get(key)?.value === 'typed draft') {
+        retired.push(String(key));
       }
       return remove.call(this, key);
     };
   });
+  await ready(page, url);
+  await showPopover(page);
+  const before = await draft(page);
+  await page.evaluate(() => {probe.retired = [];});
   const verdict = await press(page, 'retire');
   developmentVerdict(mode, verdict, 'CommitRefused');
   const {faults, retired} = await page.evaluate(() => ({faults: probe.faults, retired: probe.retired}));
@@ -356,20 +357,27 @@ add('scopeRetire before releaseDialogs', 'route', async (page, url, mode) => {
 add('currententrychange re-entrant preparation', 'route', async (page, url, mode) => {
   await ready(page, url);
   const before = await draft(page);
-  const {verdict, nested} = await page.evaluate(() => {
+  const {verdict, nested, capturedHistory} = await page.evaluate(() => {
     const nested = [];
+    let capturedHistory;
     navigation.addEventListener('currententrychange', () => {
+      capturedHistory = probe.snapshot().history;
       const count = probe.by('count').textContent;
       const verdict = probe.press('advance');
       nested.push([count, probe.by('count').textContent, verdict]);
     }, {once: true});
     const verdict = probe.press('refuse-move');
-    return {verdict, nested};
+    return {verdict, nested, capturedHistory};
   });
   expect(nested).toHaveLength(1);
   developmentVerdict(mode, verdict, 'CommitRefused');
+  expect(nested[0][0]).toBe(before.count);
+  expect(capturedHistory.slice(0, 3)).toEqual(before.history.slice(0, 3));
+  // The listener runs after departure captures focus and scroll for the current entry.
+  before.history = capturedHistory;
+  before.count = String(Number(before.count) + 1);
   const after = await page.evaluate(() => probe.snapshot());
-  const recovery = await recover(page, {...before, count: '1'});
+  const recovery = await recover(page, before);
   return {before, after, extra: {recovery: recovery.fromSavedCount, synchronousWrite: nested[0][0] === nested[0][1]},
     detail: {verdict, nested, recovery}};
 });
@@ -432,10 +440,13 @@ for (const fixture of ['delivery', 'scalar-delivery']) {
     expect(['CommitRefused', 'Accepted']).toContain(outcome.verdict);
     developmentVerdict(mode, outcome.exposedVerdict, outcome.verdict);
     const after = await page.evaluate(() => probe.snapshot());
-    const recovery = await recover(page, before.snapshot);
+    const blocked = await recover(page, before.snapshot);
+    developmentVerdict(mode, blocked.verdict, 'CommitRefused');
+    expect(blocked.count).toBe(before.snapshot.count);
     const reset = await press(page, 'reset');
     developmentVerdict(mode, reset, 'Accepted');
     expect(await page.getByTestId('pending').textContent()).toBe('false');
+    const recovery = await recover(page, before.snapshot);
     return {before: before.snapshot, after, extra: {unpublishedCache: !outcome.unpublished,
       recovery: recovery.fromSavedCount, deliveryVerdict: outcome.verdict === 'CommitRefused'}, detail: {outcome, recovery}};
   });

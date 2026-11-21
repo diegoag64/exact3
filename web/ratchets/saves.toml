@@ -10,7 +10,8 @@
 # Named view functions reduce repeated source traversal during activation.
 [saves]
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
-raw = 30242
-brotli = 6886
-script = 27141
-script_brotli = 6442
+# Resource and mutation recovery restore the prepared state on refusal.
+raw = 30346
+brotli = 6921
+script = 27245
+script_brotli = 6479

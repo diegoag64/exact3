@@ -1,8 +1,7 @@
 {
   "routes/1.html": {
-    "brotli": 10825,
+    "brotli": 10972,
     "file": "routes/1.html",
-    "raw": 38673,
-    "reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet. Cold route frames share parameter binding and pathname construction with URL matching. Save checks ownership of the title before sending a rename. Cold ancestors bind their declared captures and literal tables omit capture helpers. The routed publisher selects reachable URL and history helpers. The route session releases refused requests and consumes superseded receipts. The entry scope carries the route publication fingerprint. Scoped entry reads retain unrelated state and reset incompatible scroller positions. A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw, +27 Brotli bytes. Scoped redo and corrective receipts compose with document-owned roots. The address guard leaves the current entry intact after a refused pop.\nThe route publication omits instance helpers and routing branches the plan cannot use."
+    "raw": 39092
   }
 }

@@ -423,9 +423,9 @@ fn seeded_requests_scalar_failed_turn_is_spent_once() {
     let (result, out, _dir) = publication(source);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(out.join("index.html")).unwrap();
-    let hook = "scan(true);schedule();release();";
+    let hook = "scan(true);schedule();";
     assert_eq!(html.matches(hook).count(), 1);
-    let broken=html.replace(hook,"globalThis.scans=(globalThis.scans||0)+1;if(globalThis.scans>1)throw Error('source scheduling failed');scan(true);schedule();release();");
+    let broken=html.replace(hook,"globalThis.scans=(globalThis.scans||0)+1;if(globalThis.scans>1)throw Error('source scheduling failed');scan(true);schedule();");
     let input = |html: &str| json!({"html":html,"steps":[{"reply":"rows"}],"replyBody":"[]"});
     let seen = page_input(&input(&broken));
     assert_eq!(seen["scans"], 2);

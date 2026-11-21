@@ -36,7 +36,7 @@ test('omitting the multiple-listener repair is refused by the control outcome ch
  expect(await page('controls',controls,s=>once(s,"&&repair(n)",''))).not.toEqual(wantedControls);
 });
 
-function cacheProbe(s){return once(s,'const bindingCache=new Map(),regionCache=new Map();',`const bindingCache=new Map(),regionCache=new Map();r.cacheCounts=()=>({bindings:bindingCache.size,regions:regionCache.size,derives:typeof deriveCache==='undefined'?0:deriveCache.size});`)}
+function cacheProbe(s){return once(s,'function kept(',`r.cacheCounts=()=>({bindings:bindingCache.size,regions:regionCache.size,derives:typeof deriveCache==='undefined'?0:deriveCache.size});function kept(`)}
 async function churn(evaluate,n){
  return evaluate(`(()=>{const start=performance.now();for(let i=0;i<${n};i++){click('next');document.body.routeCheck.move('push','/detail');document.body.routeCheck.move('back','');}const counts=document.body.cacheCounts();return {n:${n},mounted:document.querySelectorAll('[data-testid=row]').length,text:get('row').textContent,ms:performance.now()-start,...counts};})()`);
 }
@@ -61,7 +61,7 @@ async function enclosed(evaluate,send){
  }
  return {states,last:await read()};
 }
-const wantedEnclosed={states:[[[false,'visible','0'],[true,'hidden','0']],[[true,'hidden','0'],[false,'visible','0']],[[false,'visible','1'],[true,'hidden','1']]],last:[[false,'visible','2'],[true,'hidden','1']]};
+const wantedEnclosed={states:[[[false,'visible','0'],null],[[true,'hidden','0'],[false,'visible','0']],[[false,'visible','1'],[true,'hidden','1']]],last:[[false,'visible','2'],[true,'hidden','1']]};
 test('navigation dependencies cross enclosing tab containers in both directions',async()=>{
  expect(await page('enclosed',enclosed)).toEqual(wantedEnclosed);
 });
@@ -77,7 +77,7 @@ test('a refused local preparation cannot supply a later accepted version',async(
  expect(await page('refusal',refusal)).toEqual(wantedRefusal);
 });
 test('keeping speculative entries is refused by the same retry outcome check',async()=>{
- expect(await page('refusal',refusal,s=>once(s,'function putBack(saved){cacheRefuse();','function putBack(saved){'))).not.toEqual(wantedRefusal);
+ expect(await page('refusal',refusal,s=>once(s,'function putBack(saved){cacheRefuse();',"function putBack(saved){if(typeof cacheUndo!=='undefined')cacheUndo=null;"))).not.toEqual(wantedRefusal);
 });
 
 async function covered(evaluate){return evaluate(`(()=>{for(const id of [0,1]){const n=get('draft-'+id);n.value='edited'+id;n.dispatchEvent(new InputEvent('input',{bubbles:true,data:n.value}));}click('other');click('remove');click('restore');click('home');return [0,1].map(id=>get('draft-'+id).value);})()`)}

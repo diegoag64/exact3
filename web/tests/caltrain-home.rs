@@ -498,10 +498,10 @@ fn seeded_drawing_byte_ceilings_refuse_one_more_byte() {
     assert!(drawing_byte_failures(2048, 1400, 1000, &limits).is_empty());
     assert!(drawing_byte_failures(1500, 999, 1000, &limits).is_empty());
     assert_eq!(
-        drawing_byte_failures(2049, 1401, 1000, &limits),
+        drawing_byte_failures(2049, 1411, 1000, &limits),
         [
             "drawer Brotli: 2049 exceeds 2048 B",
-            "Home Brotli growth: 401 exceeds 400 B"
+            "Home Brotli growth: 411 exceeds 410 B"
         ]
     );
 }

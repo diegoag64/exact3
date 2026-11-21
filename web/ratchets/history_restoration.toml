@@ -4,6 +4,7 @@
 # Public fixture script marginals are measured with native window reset in history and keyed presentation identity in focus.
 # Named view functions reduce repeated source traversal during activation.
 [history_restoration]
+# A refused turn restores the cache entries of accepted covered panes.
 # Scoped redo and corrective receipts compose with document-owned roots.
 # Scoped entry reads retain unrelated state and reset incompatible scroller positions.
 # The scope's publication check keeps incompatible history records out of the session.
@@ -16,7 +17,8 @@
 # Tab focus is scoped to lists whose keys are available.
 # The route session releases refused requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +209 raw bytes.
-raw = 67529
+# A failed request prepares its recovery view through the turn without repeating its schedule.
+raw = 68270
 # The entry writer removes retired value fields on departure. The shorter script adds 3 Brotli bytes.
 # The route templates omit helpers and branches the plan cannot use.
-brotli = 14014
+brotli = 14220

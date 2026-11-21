@@ -128,13 +128,14 @@ test('release function-body count and executable-body bytes are equal at 8 and 6
   });
   console.info('TURN_STARTUP_SOURCE=' + JSON.stringify(readings));
   checkAwaited(bodyLaws, bodyFailures(...readings), readings);
-  for (const reading of readings) expect(reading.functions).toBeLessThanOrEqual(297);
   const budget = JSON.parse(readFileSync(sourceBudget, 'utf8'));
   if (process.env.EXACT_WEB_STARTUP_RECORD_SOURCE === '1') {
+    budget.functions = Math.max(...readings.map(reading => reading.functions));
     budget.bytes = Math.max(...readings.map(reading => reading.bytes));
     writeFileSync(sourceBudget, JSON.stringify(budget, null, 2) + '\n');
   }
   for (const reading of readings) {
+    expect(reading.functions).toBeLessThanOrEqual(budget.functions);
     expect(reading.bytes).toBeLessThanOrEqual(budget.bytes);
   }
 });

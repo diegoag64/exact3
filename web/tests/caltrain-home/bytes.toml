@@ -1,36 +1,38 @@
 # Counted from the merged release and development publications.
 # Literal paths omit the parameter arguments when the session creates a visit.
 # The route publication omits the instance helpers because the plan has no owned slots.
+# Covered panes restore cached entries on refusal.
 
 [release."404.html"]
-raw = 285001
-brotli = 25891
+raw = 285742
+brotli = 26104
 
 [release."index.html"]
-raw = 284964
-brotli = 25868
+raw = 285705
+brotli = 26096
 
 [release."stations/index.html"]
-raw = 307906
-brotli = 26418
+raw = 308647
+brotli = 26682
 
 [development."404.html"]
-raw = 585372
-brotli = 39035
+raw = 586078
+brotli = 39172
 
 [development."index.html"]
-raw = 585335
-brotli = 38881
+raw = 586041
+brotli = 39146
 
 [development."stations/index.html"]
-raw = 608277
-brotli = 39538
+raw = 608983
+brotli = 39878
 
 [release-scripts]
-"404.html" = [201, 23687]
-"index.html" = [201, 23687]
-"stations/index.html" = [201, 23687]
+"404.html" = [201, 23834]
+"index.html" = [201, 23834]
+"stations/index.html" = [201, 23834]
 
 [drawer]
 brotli = 2048
-home_growth = 400
+# Development Home measures 39146 B with the drawer and 38736 B without it.
+home_growth = 410

@@ -16,25 +16,23 @@
         "style": {
           "bytes": 795
         }
-      },
-      "reason": "The development host is common to both fixtures. Raw bytes cancel that shared cost. Split templates emit compact statements in both profiles."
+      }
     },
     "release": {
       "delta": {
         "document": {
           "bytes": 4631,
-          "brotli": 1039
+          "brotli": 1096
         },
         "script": {
           "bytes": 3775,
-          "brotli": 885
+          "brotli": 902
         },
         "style": {
           "bytes": 795,
           "brotli": 182
         }
-      },
-      "reason": "Brotli prices the complete release publications. The split template omits indentation, and the activation ships only the instance helpers used by its plan."
+      }
     }
   }
 }

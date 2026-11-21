@@ -2,14 +2,14 @@
   "apps/web-fixture/turn-shop": {
     "exit": 0,
     "files": {
-      "404.html": "fcca13bfffef634b7edd2822f68f78dc495b9529ac6f510e1c4dac79f8d8c8ea",
-      "cart/index.html": "9b5ab7e4805055bb1a63c6c6406cc93ac0e475daf1ba9c5d200f018bfbcecb67",
-      "index.html": "19dfa0d279650e8e1f81b782b2dd471664dab13df42fe298a0b1c66f40630c24",
-      "other/index.html": "2f9f424efc82c5704c4b3722b9bdb4e0815179a79f13697165555523e7b6978d",
+      "404.html": "cb8e423483bc3d459ed780cc7f3429c9c339f822362bd113a5e24235ff0550f0",
+      "cart/index.html": "246733d659c276be37eb2cc2358a4fcae827c8df7fe5203a391cb2a65c7a4b8a",
+      "index.html": "0dafeb418596a642b53f290d40009d2e3db8cfa82c6791a32906891ca13d1953",
+      "other/index.html": "c2ae64327baa9ccbc60df5a8c44016e991ee0eaaa068d56e8453e0fa558685d9",
       "routes.json": "2b6e6d4e6d7fbaca6f0dcae96dde410a4ab233a6a7e61c6cc35dfb94b9cc1634",
-      "routes/1.html": "62b0c233455ab8f55b0b0fc22bc5a9f78058d8beea7b843d4ba90dc7880f9b3f",
-      "routes/2.html": "db8d958fb40ffcc0edbe7cb6b59a00766b2ece669dbcd254cdabc154e9f488ae",
-      "search/index.html": "2487186b60a3056282418593297c732c05d83718abdc4b3316d313744d466b75"
+      "routes/1.html": "58d33f9cb8a3daf3891e86ebd4a3e9574f7884acf93ba01323f7952b96e37016",
+      "routes/2.html": "7dee30443cabb0df032f65f07af785fccd89a8d5775d4f143ed8c7c62c889647",
+      "search/index.html": "87e5e54a48e8a8677415f7b8a061df01274731718e8c8cc9bfb5a04302583011"
     },
     "inputs_sha256": "d5b09c723fb0e04678e9ca15eaa3d6e39df619a83e52f111e4c0cf27d3b5dc99"
   }

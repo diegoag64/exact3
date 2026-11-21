@@ -19,7 +19,7 @@ function instrument(source, eager, detail, perVisit) {
   } else if (eager === 'no-members') {
     source = once(source, scopeCovered, scopeCovered + 'return old;');
   } else if (eager) {
-    const check = 'if(shapeSameInputs(inputs,old.memberInputs.slice(old.memberInputs.length-inputs.length))){old.memberInputs=inputs;return old;}';
+    const check = 'if(shapeSameInputs(inputs,old.memberInputs.slice(old.memberInputs.length-inputs.length))){cacheMembership(old,inputs);return old;}';
     source = once(source, check, '');
   }
   const visit = flat ? 'const id=JSON.stringify(key(v,site)),ordinal=' : 'const id=JSON.stringify(key(v)),ordinal=';
@@ -58,7 +58,7 @@ describe('covered collection membership', () => {
   beforeAll(async () => {
     if (!process.env.EXACT_TURN_CASES) {
       temp = mkdtempSync(join(tmpdir(), 'exact-covered-'));
-      const build = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'turn-correctness', 'covered_members_fixture_publishes'], {
+      const build = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'turn-correctness', 'covered_members'], {
         env: { ...process.env, CARGO_INCREMENTAL: '0', EXACT_TURN_CASES: temp },
         stdout: 'inherit', stderr: 'inherit',
       });
@@ -106,7 +106,7 @@ describe('covered collection membership', () => {
     requestSite = withChunks ? { root: join(temp ?? process.env.EXACT_TURN_CASES, name), seed: requestSeed, probe: source => counted && source.includes('function scopeCovered(') ? instrument(source, eager, false, perVisit) : source } : null;
     served = readFileSync(join(temp ?? process.env.EXACT_TURN_CASES, name + '.html'), 'utf8');
     if (hasResource) served = once(served, 'https://covered.example/rows/', new URL('/rows/', server.url).href);
-    const shared = /^member-(shared|routed|deep-)/.test(fixture);
+    const shared = /^member-(?:draft-)?(shared|routed|deep-|leaf)/.test(fixture);
     if (counted && !withChunks) served = instrument(served, eager, shared, perVisit);
     served = mutate(served);
     const { targetId, sessionId } = await browser.page();
@@ -141,7 +141,7 @@ describe('covered collection membership', () => {
           globalThis.get=id=>document.querySelector('[data-testid="'+id+'"]');
           globalThis.click=id=>get(id).click();`,
       });
-      if (fixture.endsWith('window') || fixture === 'member-deep-stack') await resize(send, 700);
+      if (fixture.endsWith('window') || fixture.endsWith('deep-stack')) await resize(send, 700);
       await send('Page.navigate', { url: server.url.href });
       const loaded = hasResource ? `get('loaded')?.textContent==='${size}'` : 'true';
       const ready = replacing ? "get('open')?.onclick" : withChunks ? "get('detail')" : selector ? "get('increment')?.onclick" : owned ? "get('first')?.onclick"
@@ -164,6 +164,202 @@ describe('covered collection membership', () => {
       await browser.cdp.send('Target.closeTarget', { targetId });
     }
   }
+
+  const missFixture = 'member-routed-cache-miss';
+  const detailNodes = `(()=>{
+    const root=get('pane-detail'), walker=document.createTreeWalker(root,NodeFilter.SHOW_ALL);
+    const nodes=[root];
+    while(walker.nextNode())nodes.push(walker.currentNode);
+    return nodes;
+  })()`;
+  const draftState = `(()=>{
+    const nodes=${detailNodes};
+    return [nodes.length===draftNodes.length&&nodes.every((node,i)=>node===draftNodes[i]),
+      get('draft-local--1')===field,get('draft-local--1')?.value??null,field.selectionStart,field.selectionEnd,
+      field.selectionDirection,scroller.scrollTop,check.checked];
+  })()`;
+  const nativeDraft = [true, true, 'covered draft', 2, 8, 'backward', 24, true];
+
+  async function afterRefusals(mode) {
+    return page(mode, 8, async (evaluate, send) => {
+      await evaluate("click('open-pane');click('detail')");
+      await fixtureReady({ evaluate }, 'draft field', "!!get('draft-local--1')?.getClientRects().length");
+      await evaluate(frames);
+      await evaluate(`globalThis.field=get('draft-local--1');globalThis.check=get('draft-check--1');
+        globalThis.scroller=get('draft-scroll--1');globalThis.draftNodes=${detailNodes};
+        check.click();field.focus();`);
+      await send('Input.insertText', { text: 'covered draft' });
+      await evaluate("field.setSelectionRange(2,8,'backward');scroller.scrollTop=24;click('home')");
+      await evaluate(frames);
+      expect(await evaluate("!!field.closest('[inert]')")).toBe(true);
+      const focus = "navigation.entries().findLast(e=>new URL(e.url).pathname==='/detail').getState().focus";
+      const savedFocus = await evaluate(focus);
+      expect(savedFocus?.length).toBeGreaterThan(0);
+      const refusals = await evaluate('globalThis.refusals??0');
+      for (let i = 1; i <= 2; i++) {
+        await evaluate("click('refuse')");
+        expect(await evaluate('globalThis.refusals')).toBe(refusals + i);
+        expect(await evaluate(draftState)).toEqual(nativeDraft);
+      }
+      await evaluate("click('increment');click('increment')");
+      expect(await evaluate("[location.pathname,get('count').textContent]")).toEqual(['/', '2']);
+      const covered = await evaluate(draftState);
+      expect(await evaluate(focus)).toEqual(savedFocus);
+      await evaluate("click('detail')");
+      await fixtureReady({ evaluate }, 'revealed draft', "location.pathname==='/detail' && !!get('draft-local--1')");
+      return { covered, revealed: await evaluate(draftState) };
+    }, { fixture: missFixture, mutate: source => once(source, 'function cacheRefuse(){',
+      'function cacheRefuse(){globalThis.refusals=(globalThis.refusals??0)+1;') });
+  }
+
+  for (const mode of modes) {
+    test(mode + ' leaves a never-shown covered editor absent until reveal', async () => {
+      await page(mode, 8, async evaluate => {
+        expect(await evaluate("!!get('pane-detail')")).toBe(false);
+        await evaluate("click('open-pane');click('increment');click('increment')");
+        expect(await evaluate("[location.pathname,get('count').textContent,!!get('pane-detail').closest('[inert]'),!!get('draft-local--1')]"))
+          .toEqual(['/', '2', true, false]);
+        if (mode === 'dev') {
+          expect(await evaluate("document.body.sessionHost.texts('pane-detail')")).toEqual([]);
+          await evaluate("click('increment')");
+          expect(await evaluate("!!get('draft-local--1')")).toBe(false);
+        }
+        await evaluate("click('detail')");
+        expect(await evaluate("[location.pathname,!!get('draft-local--1')]")).toEqual(['/detail', true]);
+      }, { fixture: missFixture });
+    }, 30000);
+
+    test(mode + ' preserves a mounted covered editor through two refused and two accepted turns', async () => {
+      expect(await afterRefusals(mode)).toEqual({ covered: nativeDraft, revealed: nativeDraft });
+    }, 30000);
+  }
+
+  async function nestedClick(mode, seed = false) {
+    return page(mode, 8, async evaluate => {
+      await evaluate("click('open-pane');click('detail');globalThis.field=get('draft-local--1');field.value='draft';click('home')");
+      await evaluate(`get('query').focus();
+        navigation.addEventListener('currententrychange',()=>click('increment'),{once:true});
+        globalThis.refuseOuter=true;click('detail');`);
+      await fixtureReady({ evaluate }, 'nested counter', "globalThis.outerRefused&&get('count').textContent==='1'");
+      expect(await evaluate("[location.pathname,get('draft-local--1')===field,field.value]")).toEqual(['/', true, 'draft']);
+      await evaluate("click('increment');click('detail')");
+      return evaluate("[location.pathname,get('count').textContent,get('draft-local--1')===field,field.value]");
+    }, {
+      fixture: missFixture,
+      mutate: source => {
+        if (seed) source = once(source, "if(cacheUndo){queueMicrotask(()=>turn(body));return;}", '');
+        return once(source, 'prepared=view();cacheUndo=null;',
+          `prepared=view();if(globalThis.refuseOuter&&routeTop()[2]==='/detail'){
+            globalThis.refuseOuter=false;
+            const detail=[...regionCache].find(([,entry])=>entry.value.some(row=>row.attrs?.['data-testid']==='detail-panel'));
+            if(!detail)throw Error('Expected the prepared detail record');
+            globalThis.outerRefused=true;regionCache.delete(detail[0]);
+            throw Error('Refuse outer route preparation');
+          }cacheUndo=null;`);
+      },
+    });
+  }
+
+  for (const mode of modes) {
+    test(mode + ' keeps the nested click and rolls back the outer covered preparation', async () => {
+      const settled = ['/detail', '2', true, 'draft'];
+      expect(await nestedClick(mode)).toEqual(settled);
+      const seeded = await nestedClick(mode, true);
+      expect(seeded[1]).toBe('1');
+      expect(seeded).not.toEqual(settled);
+    }, 30000);
+
+    test(mode + ' rolls back a failed-resource view that also throws', async () => {
+      const run = seed => page(mode, 8, async evaluate => {
+        await evaluate("click('open-pane');click('detail');globalThis.field=get('draft-local--1');field.value='draft';click('home')");
+        rows = [...rows, 8];
+        await evaluate("globalThis.rejectReply=true;click('reload')");
+        await fixtureReady({ evaluate }, 'failed-resource verdict', 'globalThis.replyVerdict!==undefined');
+        const reading = await evaluate("[replyVerdict,failedMark,failedCacheRestored,location.pathname,get('draft-local--1')===field]");
+        if (!seed) {
+          await evaluate("click('recover')");
+          expect(await evaluate("[get('resource-state').textContent,get('loaded').textContent]")).toEqual(['failed', '8']);
+          await evaluate("click('increment');click('detail')");
+          expect(await evaluate("[location.pathname,get('draft-local--1')===field,field.value]")).toEqual(['/detail', true, 'draft']);
+        }
+        return reading;
+      }, { fixture: 'member-routed-failed', mutate: source => failedResourceProbe(source, seed) });
+      expect(await run(false)).toEqual(['CommitRefused', true, true, '/', true]);
+      expect(await run(true)).toEqual(['CommitRefused', true, false, '/', true]);
+    }, 30000);
+  }
+
+  function failedResourceProbe(source, seed) {
+    source = once(source, 'const result=turn(apply(decodeReply(entry,reply)));',
+      `if(globalThis.rejectReply)globalThis.failureBefore=[...regionCache];
+       const result=turn(apply(decodeReply(entry,reply)));`);
+    const delivery = /return result==='CommitRefused'\?(failedTurn\([^)]*\)):/.exec(source);
+    if (!delivery) throw Error('Expected failed resource delivery');
+    source = once(source, delivery[0], `return result==='CommitRefused'?(()=>{
+      const result=${delivery[1]};globalThis.replyVerdict=result;
+      globalThis.failedMark=resources[0].failed;globalThis.failedCacheRestored=
+        failureBefore.length===regionCache.size&&failureBefore.every(([key,value])=>regionCache.get(key)===value);
+      return result;})():`);
+    return seed ? once(source, 'prepared=view();cacheUndo=null;',
+      'if(globalThis.rejectReply&&resources[0].failed)cacheUndo=null;prepared=view();cacheUndo=null;') : source;
+  }
+
+  async function acceptedJournalReadings(seed = false) {
+    const readings = [];
+    for (const size of [8, 64]) for (const leaves of [false, true]) {
+      readings.push(await page('dev', size, async evaluate => {
+        await evaluate("click('detail');click('collection');click('home')");
+        expect(await evaluate("get('rows').children.length")).toBe(size);
+        return { size, leaves, ...await evaluate(`(()=>{
+          coveredVisits=0;globalThis.journalReading=undefined;
+          const start=performance.now();click('increment');
+          return { ...journalReading, rows:coveredVisits, ms:performance.now()-start, count:get('count').textContent };
+        })()`) };
+      }, {
+        fixture: leaves ? 'member-draft-leaf' : 'member-draft-routed',
+        counted: true,
+        mutate: source => acceptedJournalProbe(source, seed),
+      }));
+    }
+    return readings;
+  }
+
+  function acceptedJournalProbe(source, seed) {
+    source = once(source, 'cacheUndo=null;commitView();',
+      "globalThis.journalReading={entries:cacheUndo.length,replaced:globalThis.replaced};cacheUndo=null;commitView();");
+    source = once(source, 'cacheUndo=[];', 'cacheUndo=[];globalThis.replaced=0;');
+    source = once(source, 'function save(key,value){',
+      'function save(key,value){if(cacheUndo&&!Object.is(cache.get(key),value))globalThis.replaced++;');
+    source = once(source, 'const previous=entry.memberInputs;',
+      'const previous=entry.memberInputs;if(cacheUndo&&(inputs.length!==previous.length||inputs.some((value,i)=>!Object.is(value,previous[i]))))globalThis.replaced++;');
+    if (source.includes('function leafLinks(')) {
+      const row = 'const value=rows[at];';
+      source = once(source, row, row + "if(value?.attrs?.['data-testid']?.startsWith('row-'))coveredVisits++;");
+    }
+    if (seed) source = once(source, 'const previous=entry.memberInputs;',  'const previous=entry.memberInputs;cacheUndo?.push(()=>{});');
+    return source;
+  }
+
+  function acceptedJournalBound(row) {
+    expect(row.count).toBe('1');
+    expect(row.entries).toBe(row.replaced);
+    expect(row.rows).toBe(0);
+  }
+
+  test('an unrelated accepted turn journals only replacements at 8 and 64 covered rows', async () => {
+    const rows = await acceptedJournalReadings();
+    console.info('COVERED_ACCEPTED_JOURNAL=' + JSON.stringify(rows));
+    rows.forEach(acceptedJournalBound);
+  }, 30000);
+
+  test('the accepted journal bound refuses a redundant membership write', async () => {
+    const rows = await acceptedJournalReadings(true);
+    console.info('COVERED_ACCEPTED_JOURNAL_SEED=' + JSON.stringify(rows));
+    for (const row of rows) {
+      expect(row.entries).toBeGreaterThan(row.replaced);
+      expect(() => acceptedJournalBound(row)).toThrow();
+    }
+  }, 30000);
 
   for (const mode of modes) for (const fixture of ['member-request', 'member-request-group']) {
     test(mode + ' request chunks keep covered rows current across a gate flip (' + fixture + ')', async () => {
@@ -426,7 +622,7 @@ describe('covered collection membership', () => {
   }, 30000);
 
   test('retaining the old equal payload fails the bound on every counter turn', async () => {
-    const equal = '{old.memberInputs=inputs;return old;}';
+    const equal = '{cacheMembership(old,inputs);return old;}';
     const readings = await equalReplyReadings(source => once(source, equal, 'return old;'));
     console.info('COVERED_EQUAL_REPLY_SEED=' + JSON.stringify(readings));
     expect(readings.map(({ size, turns }) => turns.filter(({ reads }) => reads >= size).length))
@@ -460,14 +656,14 @@ describe('covered collection membership', () => {
   test('a visible cache miss reads each membership gate once per publication attempt', async () => {
     const readings = await visibleReadings();
     console.info('VISIBLE_GATE_READS=' + JSON.stringify(readings));
-    expect(readings.map(({ reads }) => reads)).toEqual([2, 32, 1, 16]);
+    expect(readings.map(({ reads }) => reads)).toEqual([1, 16, 1, 16]);
   }, 30000);
 
   test('reading the narrow version separately exceeds the main visible gate counts', async () => {
     const readings = await visibleReadings(source => once(source, 'memberInputs:inputs,members:members?',
       'memberInputs:version(site,key,true),members:members?'));
     console.info('VISIBLE_GATE_READS_SEED=' + JSON.stringify(readings));
-    expect(readings.map(({ reads }) => reads)).toEqual([4, 64, 2, 32]);
+    expect(readings.map(({ reads }) => reads)).toEqual([2, 32, 2, 32]);
   }, 30000);
 
   async function retirementReadings(seed = s => s) {
@@ -859,6 +1055,67 @@ describe('covered collection membership', () => {
     }
   }, 30000);
 
+  async function refusedEqualReply(mode, seed = false) {
+    return page(mode, 8, async evaluate => {
+      await evaluate("click('search');globalThis.rejectEqual=true;click('reload')");
+      await fixtureReady({ evaluate }, 'refused decoded reply', 'globalThis.equalIdentity!==undefined');
+      return await evaluate('globalThis.equalIdentity');
+    }, { fixture: 'member-equal', mutate: source => {
+      source = once(source, 'entry.memberInputs=inputs;',
+        `entry.memberInputs=inputs;
+        if(globalThis.rejectEqual&&previous.includes(resources[0].value)===false&&inputs.includes(resources[0].value)){
+          globalThis.rejectEqual=false;globalThis.rejectedMembership={entry,previous,inputs};
+          throw Error('Refuse the equal decoded reply');
+        }`);
+      source = once(source, 'putBack(saved);forced.clear();', `putBack(saved);
+        if(globalThis.rejectedMembership){
+          const {entry,previous,inputs}=globalThis.rejectedMembership;
+          globalThis.equalIdentity=[entry.memberInputs===previous,entry.memberInputs===inputs];
+        }forced.clear();`);
+      const undo = source.includes('cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);')
+        ? 'cacheUndo?.push([Object.assign,entry,{memberInputs:previous}]);'
+        : 'cacheUndo?.push(()=>entry.memberInputs=previous);';
+      return seed ? once(source, undo, '') : source;
+    } });
+  }
+
+  const collectionProjection = "Array.from(get('rows').children,n=>[n.dataset.testid,n.textContent])";
+
+  async function changedCoveredInput(mode, seed = false) {
+    return page(mode, 8, async evaluate => {
+      await evaluate("click('detail');click('collection');globalThis.survivor=get('draft-local-1');survivor.value='retained';click('home')");
+      await evaluate("click('refuse');click('guard')");
+      const covered = await evaluate("get('draft-local-1')===survivor");
+      await evaluate("click('collection')");
+      return {
+        state: [covered, ...await evaluate("[get('draft-local-1')===survivor,get('draft-local-1').value,!!get('row-0'),get('rows').children.length]")],
+        projection: await evaluate(collectionProjection),
+      };
+    }, { fixture: 'member-draft-routed', mutate: source => seed ? once(source,
+      'if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);',
+      'if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);regionCache.clear();') : source });
+  }
+
+  for (const mode of modes) {
+    test(mode + ' reveals the accepted guard change on the same surviving input after refusal', async () => {
+      const retained = await changedCoveredInput(mode);
+      expect(retained.state).toEqual([true, true, 'retained', false, 7]);
+      expect((await changedCoveredInput(mode, true)).state).toEqual([false, false, '', false, 7]);
+      await page(mode, 8, async evaluate => {
+        expect(await evaluate("!!get('rows')")).toBe(false);
+        await evaluate("click('guard');click('collection')");
+        expect(await evaluate(collectionProjection)).toEqual(retained.projection);
+      }, { fixture: 'member-draft-routed' });
+    }, 30000);
+  }
+
+  for (const mode of modes) {
+    test(mode + ' restores the accepted reference after refusing an equal decoded reply', async () => {
+      expect(await refusedEqualReply(mode)).toEqual([true, false]);
+      expect(await refusedEqualReply(mode, true)).toEqual([false, true]);
+    }, 30000);
+  }
+
   test('a shared collection reads zero payload elements on ten turns after an equal reply', async () => {
     const readings = await equalReplyReadings(s => s, 'member-shared-equal');
     console.info('SHARED_EQUAL_REPLY=' + JSON.stringify(readings));
@@ -867,7 +1124,7 @@ describe('covered collection membership', () => {
   }, 30000);
 
   test('holding the old equal payload makes the shared collection reread it', async () => {
-    const equal = '{old.memberInputs=inputs;return old;}';
+    const equal = '{cacheMembership(old,inputs);return old;}';
     const readings = await equalReplyReadings(source => once(source, equal, 'return old;'), 'member-shared-equal');
     expect(readings.map(({ size, turns }) => turns.filter(({ reads }) => reads >= size).length))
       .toEqual([10, 10, 10, 10]);
@@ -908,28 +1165,165 @@ describe('covered collection membership', () => {
     expect(drafts).toEqual(Array(4).fill('pending draft'));
   }, 30000);
 
+  async function refusedDetail(mode, mutate) {
+    return page(mode, 8, async (evaluate, send) => {
+      await evaluate("click('detail');globalThis.field=get('draft--1');field.focus()");
+      await send('Input.insertText', { text: 'covered draft' });
+      expect(await evaluate("get('draft--1').value")).toBe('covered draft');
+      await evaluate("click('home');click('refuse')");
+      if (mode === 'dev') expect(await evaluate('document.body.exact.verdict')).toBe('CommitRefused');
+      expect(await evaluate("get('draft--1').value")).toBe('covered draft');
+      await evaluate("click('increment')");
+      expect(await evaluate("get('count').textContent")).toBe('1');
+      const [covered, sameCovered] = await evaluate("[get('draft--1')?.value ?? null,get('draft--1')===field]");
+      await evaluate("click('detail')");
+      const [path, draft, sameReopened] = await evaluate("[location.pathname,get('draft--1')?.value,get('draft--1')===field]");
+      return { draft: [covered, [path, draft]], nodes: [sameCovered, sameReopened] };
+    }, { fixture: 'member-routed', mutate });
+  }
+
+  const retainedDraft = { draft: ['covered draft', ['/detail', 'covered draft']], nodes: [true, true] };
   for (const mode of modes) {
-    test(mode + ' awaits draft retention across refusal and a later covered publication', async () => {
-      await page(mode, 8, async (evaluate, send) => {
-        await evaluate("click('detail');get('draft--1').focus()");
-        await send('Input.insertText', { text: 'covered draft' });
-        expect(await evaluate("get('draft--1').value")).toBe('covered draft');
-        await evaluate("click('home');click('refuse')");
-        if (mode === 'dev') expect(await evaluate('document.body.exact.verdict')).toBe('CommitRefused');
-        expect(await evaluate("get('draft--1').value")).toBe('covered draft');
-        await evaluate("click('increment')");
-        expect(await evaluate("get('count').textContent")).toBe('1');
-        const covered = await evaluate("get('draft--1')?.value ?? null");
-        await evaluate("click('detail')");
-        const reopened = await evaluate("[location.pathname,get('draft--1')?.value]");
-        // cacheRefuse clears the region cache, so the next accepted covered
-        // publication has no retained subtree to return.
-        console.info('COVERED_REFUSAL_AWAITED=' + JSON.stringify({ mode, covered, reopened }));
-        expect([covered, reopened]).toEqual(mode === 'dev'
-          ? ['covered draft', ['/detail', 'covered draft']]
-          : [null, ['/detail', '']]);
-      }, { fixture: 'member-routed' });
+    test(mode + ' retains the draft across refusal and later covered publication', async () => {
+      expect(await refusedDetail(mode)).toEqual(retainedDraft);
     }, 30000);
+  }
+  test('clearing retained regions on refusal fails the same draft and node check', async () => {
+    const rollback = 'if(cacheUndo)for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);';
+    const result = await refusedDetail('release', source => once(source, rollback, rollback + 'regionCache.clear();'));
+    console.info('COVERED_REFUSAL_SEED=' + JSON.stringify(result));
+    expect(result).toEqual({ draft: [null, ['/detail', '']], nodes: [false, false] });
+  }, 30000);
+
+  async function rollbackReadings(seed) {
+    const readings = [];
+    const fixtures = seed ? ['member-routed'] :
+      ['member-routed', 'member-shared-scroller', 'member-shared-window', 'member-deep-stack'];
+    for (const fixture of fixtures) for (const size of [8, 64]) {
+      readings.push(await page('dev', size, async evaluate => {
+        const tabs = fixture === 'member-routed' || fixture === 'member-shared-scroller';
+        await evaluate(`click('collection');click('detail');${tabs ? "click('home');" : ''}coveredVisits=0;click('refuse')`);
+        expect(await evaluate('document.body.exact.verdict')).toBe('CommitRefused');
+        const work = await evaluate('rollbackWork');
+        return { fixture, size, ...work };
+      }, {
+        fixture,
+        counted: true,
+        mutate: source => once(source, 'for(const [undo,key,value]of cacheUndo.reverse())undo(key,value);',
+          `{const start=performance.now(),writes=cacheUndo.length,preparedRows=coveredVisits;let work=0;
+           ${seed ? 'for(const _ of bindingCache)work++;' : ''}
+           for(const [undo,key,value]of cacheUndo.reverse()){work++;undo(key,value);}
+           globalThis.rollbackWork={writes,work,preparedRows,retainedRows:coveredVisits-preparedRows,
+             ms:performance.now()-start};}`),
+      }));
+    }
+    return readings;
+  }
+  function excessRollback(readings) {
+    return readings.filter(({ writes, work, retainedRows }) => work !== writes || retainedRows !== 0);
+  }
+  test('refusal undoes only prepared cache writes and visits zero retained rows', async () => {
+    const readings = await rollbackReadings(false);
+    console.info('COVERED_REFUSAL_WORK=' + JSON.stringify(readings));
+    expect(excessRollback(readings)).toEqual([]);
+  }, 30000);
+  test('the same refusal bound rejects a scan of the retained binding cache', async () => {
+    const readings = excessRollback(await rollbackReadings(true));
+    console.info('COVERED_REFUSAL_WORK_SEED=' + JSON.stringify(readings));
+    expect(readings.map(({ size }) => size)).toEqual([8, 64]);
+    expect(readings.every(({ writes, work }) => work > writes)).toBe(true);
+  }, 30000);
+
+  for (const mode of modes) {
+    for (const shape of ['routed', 'shared', 'deep-tab', 'deep-stack', 'deep-tabs-twice', 'shared-scroller', 'shared-window']) {
+      test(mode + ' preserves native draft state after two refusals in ' + shape, async () => {
+        const stack = shape === 'deep-stack' || shape === 'shared-window';
+        await page(mode, 8, async (evaluate, send) => {
+          await evaluate("click('collection')");
+          await fixtureReady({ evaluate }, 'draft field', "!!get('draft-local-0')?.getClientRects().length");
+          await evaluate(frames);
+          await evaluate(`globalThis.field=get('draft-local-0');globalThis.check=get('draft-check-0');
+            globalThis.scroller=get('draft-scroll-0');check.click();field.focus();`);
+          await send('Input.insertText', { text: 'covered draft' });
+          await evaluate("field.setSelectionRange(2,8,'backward');scroller.scrollTop=24");
+          const draft = `[get('draft-local-0')===field, get('draft-check-0')===check,
+            get('draft-scroll-0')===scroller,field.value,field.selectionStart,field.selectionEnd,
+            field.selectionDirection,scroller.scrollTop,check.checked]`;
+          const wanted = [true, true, true, 'covered draft', 2, 8, 'backward', 24, true];
+          expect(await evaluate(draft)).toEqual(wanted);
+          await evaluate(`click('${stack ? 'detail' : 'home'}')`);
+          await evaluate(frames);
+          expect(await evaluate("!!field.closest('[inert]')")).toBe(true);
+          const focus = await evaluate("navigation.entries().findLast(e=>new URL(e.url).pathname==='/collection').getState().focus");
+          expect(focus?.length).toBeGreaterThan(0);
+          for (let i = 0; i < 2; i++) {
+            await evaluate("click('refuse')");
+            if (mode === 'dev') expect(await evaluate('document.body.exact.verdict')).toBe('CommitRefused');
+            expect(await evaluate(draft)).toEqual(wanted);
+          }
+          await evaluate("click('increment');click('increment')");
+          expect(await evaluate("[get('count').textContent,!!field.closest('[inert]')]")).toEqual(['2', true]);
+          expect(await evaluate(draft)).toEqual(wanted);
+          expect(await evaluate("navigation.entries().findLast(e=>new URL(e.url).pathname==='/collection').getState().focus")).toEqual(focus);
+          await evaluate(`click('${stack ? 'home' : 'collection'}')`);
+          await fixtureReady({ evaluate }, 'revealed draft', "location.pathname==='/collection' && !field.closest('[inert]')");
+          expect(await evaluate(draft)).toEqual(wanted);
+          expect(await evaluate("get('literal').textContent")).toBe('/*cache.accept*/');
+        }, { fixture: 'member-draft-' + shape });
+      }, 30000);
+    }
+
+    test(mode + ' lands a held reply after refusal and preserves an uncontrolled field', async () => {
+      await page(mode, 8, async (evaluate, send, aborted) => {
+        await evaluate("click('collection');globalThis.field=get('draft-local-1');field.focus()");
+        await send('Input.insertText', { text: 'uncontrolled draft' });
+        const held = delayed = { requested: Promise.withResolvers(), reply: Promise.withResolvers() };
+        await evaluate("click('home');click('reload')");
+        await held.requested.promise;
+        await evaluate("click('refuse')");
+        if (mode === 'dev') expect(await evaluate('document.body.exact.verdict')).toBe('CommitRefused');
+        expect(await evaluate("[get('status').textContent,get('draft-local-1')===field,field.value]"))
+          .toEqual(['pending', true, 'uncontrolled draft']);
+        held.reply.resolve([...rows, 8]);
+        await fixtureReady({ evaluate }, 'reply after refusal', "get('loaded').textContent==='9'");
+        expect(requests).toBe(2);
+        expect(aborted).toEqual([]);
+        expect(await evaluate("[!!field.closest('[inert]'),get('draft-local-1')===field,field.value]"))
+          .toEqual([true, true, 'uncontrolled draft']);
+        await evaluate("click('collection')");
+        expect(await evaluate("[location.pathname,!!get('row-8'),get('draft-local-1')===field,field.value]"))
+          .toEqual(['/collection', true, true, 'uncontrolled draft']);
+        await evaluate("click('home');click('refuse');click('remove')");
+        expect(await evaluate("[location.pathname,!!field.closest('[inert]'),get('draft-local-1')===field,field.value]"))
+          .toEqual(['/', true, true, 'uncontrolled draft']);
+        await evaluate("click('collection')");
+        expect(await evaluate("[location.pathname,!!get('row-0'),!!get('row-8'),get('draft-local-1')===field,field.value]"))
+          .toEqual(['/collection', false, true, true, 'uncontrolled draft']);
+      }, { fixture: 'member-draft-routed' });
+    }, 30000);
+
+    test(mode + ' restores prepared scalar leaves on refusal under cover', async () => {
+      await page(mode, 8, async (evaluate, send) => {
+        await evaluate("click('detail');click('collection');get('query').focus()");
+        await send('Input.insertText', { text: 'accepted' });
+        expect(await evaluate("get('pane-draft').textContent")).toBe('accepted');
+        await evaluate("globalThis.leaf=get('pane-draft');click('home');globalThis.refuseLeaf=true;click('refuse')");
+        if (mode === 'dev') expect(await evaluate('document.body.exact.verdict')).toBe('CommitRefused');
+        expect(await evaluate("[get('query').value,get('pane-draft')===leaf,leaf.textContent]"))
+          .toEqual(['accepted', true, 'accepted']);
+        await evaluate("click('increment');click('collection')");
+        expect(await evaluate("[get('pane-draft')===leaf,leaf.textContent]")).toEqual([true, 'accepted']);
+        await evaluate("get('query').focus();get('query').select()");
+        await send('Input.insertText', { text: 'later' });
+        expect(await evaluate("[get('pane-draft')===leaf,leaf.textContent]")).toEqual([true, 'later']);
+      }, { fixture: 'member-draft-leaf', mutate: source => {
+        expect(source).toContain('function leafPrepare(');
+        const prepare = 'prepared=leafPrepare(saved.slots,view);';
+        return once(source, prepare, prepare +
+          "if(globalThis.refuseLeaf){globalThis.refuseLeaf=false;throw Error('Refuse after scalar preparation');}");
+      } });
+    }, 30000);
+
     for (const shape of ['tab', 'stack', 'tabs-twice', 'second-test']) {
       test(mode + ' retires rows under a deeper route-name test (' + shape + ')', async () => {
         await page(mode, 8, async (evaluate, send) => {

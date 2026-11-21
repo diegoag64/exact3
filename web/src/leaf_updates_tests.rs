@@ -23,10 +23,7 @@ fn leaf_updates_require_direct_leaf_reads_and_refuse_every_missing_hook() {
     for flat in [false, true] {
         plan.facts.flat_view.set(flat);
         let region = crate::bindings::region_store(flat);
-        let anchors = HOOKS.iter().map(|(from, _)| *from).chain([
-            "const bindingCache=new Map(),regionCache=new Map();",
-            region.as_str(),
-        ]);
+        let anchors = HOOKS.iter().map(|(from, _)| *from).chain([region.as_str()]);
         let source = anchors.clone().collect::<Vec<_>>().join("\n");
         assert!(wire(&plan, source.clone()).is_ok());
         for from in anchors {
@@ -35,6 +32,10 @@ fn leaf_updates_require_direct_leaf_reads_and_refuse_every_missing_hook() {
             }
         }
     }
+    let caches = crate::bindings::cache_declarations(&plan);
+    assert!(runtime(&plan, caches.into()).is_ok());
+    assert!(runtime(&plan, String::new()).is_err());
+    assert!(runtime(&plan, caches.repeat(2)).is_err());
     for expression in ["quantity.trim()", "quantity + \"x\""] {
         let source = include_str!("../../apps/web-fixture/turn-shop/app.contract").replace(
             "text quantity testId=",
