@@ -599,7 +599,7 @@ describe('cold shell', () => {
 
     for (const move of ['keyboard', 'scrollbar', 'fragment', 'unchanged']) {
       test(`${engine} ${mode} gap keeps saved-entry ${move === 'scrollbar' ? 'scroller' : move} scroll`, () =>
-        probe({}, [{scrollbar:'nodeScroll', unchanged:'skipSavedScroll'}[move] ?? 'windowScroll'], async ({page, wait, frames, seed}) => {
+        probe({}, {scrollbar:['nodeScroll', 'scrollReset'], unchanged:['skipSavedScroll']}[move] ?? ['windowScroll'], async ({page, wait, frames, seed}) => {
           await page.evaluate('startup.resume()');
           await wait('live route', `!!${read('mark')}?.onclick`);
           await page.evaluate(`scrollTo({top:50,behavior:'instant'});${read('scroller')}.scrollTop=22`);
@@ -658,6 +658,7 @@ describe('cold shell', () => {
             const axis = move === 'scrollbar' ? 1 : 0;
             checkOrSeed(() => expect(after[axis], 'adoption keeps the moved saved-entry position').toBe(before[axis]),
               seed, 'adoption keeps the moved saved-entry position');
+            if (seed === 'scrollReset') expect(after[axis]).toBe(22);
           }
         }), 30000);
     }
@@ -864,7 +865,7 @@ describe('cold shell', () => {
     }
 
     test(`${engine} ${mode} keeps platform input during held adoption`, async () => {
-      for (const seed of [undefined, 'earlyKeys', 'scrollReset']) {
+      for (const seed of [undefined, 'earlyKeys']) {
         await platformJourney(engine, mode, {seed, dropKeys:seed === 'earlyKeys'}, async ({page, wait, frames}) => {
           await page.getByTestId('tab-first').focus();
           await page.keyboard.press('ArrowRight');
@@ -888,9 +889,8 @@ describe('cold shell', () => {
           await page.evaluate('startup.resume()');
           await wait('settled reply', `!!${read('row-2')}`);
           await frames();
-          const settled = await scroller.evaluate(node => [node.clientWidth, node.scrollTop]);
-          checkOrSeed(() => expect(settled, 'adoption retains native scroll and size').toEqual([width, position]),
-            seed === 'scrollReset', 'adoption retains native scroll and size');
+          expect(await scroller.evaluate(node => [node.clientWidth, node.scrollTop]), 'adoption retains native scroll and size')
+            .toEqual([width, position]);
           expect(await page.getByTestId('authored-marker').textContent()).toBe('startupBoundary(activate)');
           expect(await page.getByTestId('marked').textContent()).toBe('0');
           await page.getByTestId('key').focus();

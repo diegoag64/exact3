@@ -85,7 +85,7 @@ export function publicationScopeTests({ test, tab, afterAll }) {
       const reloadSeed = process.env.EXACT_ROUTE_RELOAD_SEED === '1' && variant === 'first';
       const scopeSeed = process.env.EXACT_ROUTE_SCOPE_SEED === '1' && changes.includes(variant);
       const body = windowSeed
-        ? once(readFileSync(file.name, 'utf8'), 'routeScrollRestore(!published&&!foreign)', 'routeScrollRestore(!published)')
+        ? once(readFileSync(file.name, 'utf8'), "routeScrollRestore(!published&&!foreign)", "routeScrollRestore(!published)")
         : scopeSeed ? once(readFileSync(file.name, 'utf8'), "typeof state.scope==='string'&&state.scope.startsWith(scopeKey)", "typeof state.scope==='string'")
         : renameSeed ? once(readFileSync(file.name, 'utf8'), /const scopeKey="[0-9a-f]{16}";/, 'const scopeKey="renamed-router-scope";')
         : reloadSeed ? once(readFileSync(file.name, 'utf8'), 'if(start.scope){', "if(start.scope&&performance.getEntriesByType('navigation')[0].type!=='reload'){") : file;

@@ -8,7 +8,7 @@
 }/*}else{*//*}native-pop*/
 function routeCommit(){publishing++;try{if(publishing>1)return;
   /*saved-router{*/if(published&&nav.next<published.next){const next=published.next;nav=/*tabs{*/routeShape({tabs:nav.tabs,tab:nav.tab,next})/*}else{*/{...nav,next}/*}tabs*/;}/*}else{*//*}saved-router*/
-  if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length/*tabs{*/&&nav.tab===published.tab/*}else{*//*}tabs*//*route.blur*/))routeFocus();const old=published?.stack||[],now=nav.stack,top=now.at(-1),prev=old.at(-1),url=top[2];
+  if(published&&published.stack.at(-1)!==routeTop()&&(traversing===true||nav.stack.length<published.stack.length/*tabs{*/&&nav.tab===published.tab/*}else{*//*}tabs*//*route.blur*/))routeFocus();const old=published?.stack||[],now=nav.stack,top=now.at(-1),prev=old.at(-1),url=top[2]/*continuation{*//*}else{*//*route-scroll{*/,place=published||current()!==fresh/*}else{*//*}route-scroll*//*}continuation*/;
   const /*tabs{*/tabChanged=published?.tab!==nav.tab,/*}else{*//*}tabs*/changed=/*tabs{*/tabChanged||/*}else{*//*}tabs*/prev?.[0]!==top[0]||prev?.[2]!==url;
   /*native-pop{*/const target=!traversing&&/*tabs{*/!tabChanged&&/*}else{*//*}tabs*/changed&&now.length<old.length&&(pending||routeTarget(top));
   if(target||pending&&!traversing&&!changed&&prev===top){

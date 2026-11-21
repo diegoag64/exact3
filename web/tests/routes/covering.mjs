@@ -346,8 +346,9 @@ ${rowPane}`)});
     const html = readFileSync(join(dir,location(dir,path).document),'utf8');
     const key = [fixture,mode,path].join(' ');
     const current = digest(publicationText(html,mode,seed));
-    if (recording) recorded[key] = current;
-    else assert.equal(current,baseline[key],key+' document bytes');
+    const previous = baseline[key];
+    if (recording) recorded[key] = typeof previous === 'string' ? current : {...previous,digest:current};
+    else assert.equal(current,typeof previous === 'string' ? previous : previous.digest,key+' document bytes');
   }
   function documentSeeds(fixture, mode, path) {
     assert.throws(()=>sameDocument(fixture,mode,path,'route'),error=>error.code==='ERR_ASSERTION' &&

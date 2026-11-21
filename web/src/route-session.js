@@ -61,10 +61,10 @@ function routeMove(op,live,raw,d,arrival){
 /*tabs{*/let nav=routeShape({tabs:[],tab:'',next:0});/*}else{*/let nav={stack:[],next:0};/*}tabs*/
 let published,traversing,publishing=0/*native-pop{*/,entry,pending;const requests=new Map()/*}else{*//*}native-pop*/;
 let record,writing/*route-scroll{*/,foreign/*}else{*//*}route-scroll*/;
-const historyEntry=()=>navigation.currentEntry,current=()=>record??=readRecord();
+const historyEntry=()=>navigation.currentEntry,current=()=>record??=readRecord()/*continuation{*//*}else{*//*route-scroll{*/,fresh={}/*}else{*//*}route-scroll*//*}continuation*/;
 function readRecord(){
   const state=historyEntry().getState();
-  if(!state)return {};
+  if(!state)return /*continuation{*/{}/*}else{*//*route-scroll{*/state===void 0?fresh:{}/*}else{*/{}/*}route-scroll*//*}continuation*/;
   if(typeof state.scope==='string'&&state.scope.startsWith(scopeKey))return state;
   /*route-scroll{*/if(!published&&!location.hash)foreign=true;/*}else{*//*}route-scroll*/
   const {scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}=state;

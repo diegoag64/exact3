@@ -7,8 +7,76 @@ import {documentFor} from '../routes-publication.mjs';
 import {once} from '../support/differential.mjs';
 
 function source(variant) {
-  const tab = variant === 'tabs';
+  const control = variant.endsWith('-control');
+  if (control) variant = variant.slice(0, -'-control'.length);
+  const tab = variant === 'tabs' || variant.startsWith('pane-tabs');
   const render = variant === 'cold' ? 'request' : 'build';
+  const panes = variant.startsWith('pane') ? (variant.endsWith('8') ? 8 : 1) : 0;
+  const pane = control ? 'column height=160' : 'scroll height=160 overflow="auto"';
+  const scrollers = Array.from({length:panes}, (_, i) => `      ${pane} testId="pane${i || ''}"
+        text "Pane space" height=900 min-height=900
+        text "${i ? 'Another target' : 'Pane target'}" id="pane-target${i || ''}"
+        text "Pane tail" height=500 min-height=500
+`).join('');
+  if (variant.startsWith('pane-frame')) return `routes nav
+  home "/" render=build
+component FrameOnly
+  state count = 0
+  action increment
+    count = count + 1
+  view
+    main
+      text top(nav).name testId="screen"
+      button press=increment
+        text count.toString()
+${scrollers}`;
+  if (variant === 'pane-shared') return `routes nav
+  home "/" render=build
+    side "/side" render=build
+  notfound render=build
+component SharedPane
+  state count = 0
+  action increment
+    count = count + 1
+  action follow(url: string)
+    nav = go(nav, url)
+  view
+    main navigationKey="shared" navigate=follow
+      text top(nav).name testId="screen"
+      button press=increment
+        text count.toString()
+${scrollers}      text "Space" height=1800
+      text "Target" id="x"
+      text "Tail" height=1200
+`;
+  if (variant.startsWith('pane-retained') || variant.startsWith('pane-split')) {
+    const split = variant.startsWith('pane-split') ? ' navigationSplit=280' : '';
+    return `routes nav
+  tab home "/" render=build
+    detail "/detail" render=build
+  tab other "/other" render=build
+  notfound render=build
+component PaneEntry
+  action pick(tab: string)
+    nav = select(nav, tab)
+  view
+    main navigationKey=\`\${top(nav).id}\`
+      text top(nav).name testId="screen"
+      row role="tablist"
+        button role="tab" aria-controls="panel-home" press=pick("home")
+          text "Home"
+        button role="tab" aria-controls="panel-other" press=pick("other")
+          text "Other"
+      for tab in nav.tabs key=tab.name
+        column role="tabpanel" id=\`panel-\${tab.name}\`
+          for visit in tab.stack key=visit.id
+            if visit.name == "home"
+              column navigationKey=\`\${visit.id}\`${split}
+${scrollers.replace(/^./gm, '          $&')}            else
+              column navigationKey=\`\${visit.id}\`
+                text visit.name
+`;
+  }
   return `routes nav
   ${tab ? 'tab ' : ''}home "/" render=build
     detail "/detail" render=${render}
@@ -36,11 +104,7 @@ component FragmentEntry
           text "Side"
         button press=previous testId="back"
           text "Back"
-${variant === 'pane' ? `      scroll height=160 overflow="auto" testId="pane"
-        text "Pane space" height=900 min-height=900
-        text "Pane target" id="pane-target"
-        text "Pane tail" height=500 min-height=500
-` : ''}      text "Space" height=1800
+${scrollers}      text "Space" height=1800
       text "Target" id="x"
       text "Tail" height=1200
       text "/*continuation{*/" testId="authored-marker"
@@ -58,6 +122,12 @@ function publish(root, variant, profile) {
       EXACT_ROUTE_LOADING_BUILD:JSON.stringify([app, dir, profile === 'development', false])},
   });
   assert.equal(result.exitCode, 0, result.stdout.toString() + result.stderr.toString());
+  if (/^pane-(retained|split)/.test(variant) && !variant.endsWith('-control')) {
+    const html = readFileSync(join(dir, 'index.html'), 'utf8');
+    assert.match(html, /function routeScrollConfirm\(/, 'the fixture selects retained-scroll');
+    assert.equal(html.includes('function routeScrollFinishList('), variant.startsWith('pane-split'),
+      'only the declared split selects split-top');
+  }
   return dir;
 }
 
@@ -66,9 +136,11 @@ function documentHost(dir, seed, cache) {
   const home = readFileSync(join(dir, 'index.html'), 'utf8');
   const side = seed?.side && seed.side(readFileSync(join(dir, documentFor(rows, '/side').document), 'utf8'));
   const seeded = typeof seed === 'function' && seed(home);
-  return Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
+  let blocked = false;
+  const server = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
     const url = new URL(request.url);
     const headers = {'content-type':'text/html', 'cache-control':cache ? 'max-age=60' : 'no-store'};
+    if (blocked) headers['content-security-policy'] = "script-src 'none'";
     if (url.pathname === '/outside') return new Response('<p>Outside</p>', {headers});
     const row = documentFor(rows, url.pathname + url.search);
     if (row.redirect) return Response.redirect(new URL(row.redirect, url), row.status);
@@ -76,18 +148,22 @@ function documentHost(dir, seed, cache) {
       ? side : readFileSync(join(dir, row.document), 'utf8');
     return new Response(html, {headers, status:row.status ?? 200});
   }});
+  return {server, block: value => { blocked = value; }};
 }
 
 async function snapshot(page) {
   return page.evaluate(async () => {
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const frame = window.scrollOpenFrame || requestAnimationFrame;
+    await new Promise(resolve => frame(() => frame(resolve)));
     const entry = navigation.currentEntry, target = document.getElementById('x');
     const pane = document.querySelector('[data-testid=pane]'), paneTarget = document.getElementById('pane-target');
+    const clip = pane?.getBoundingClientRect(), bounds = paneTarget?.getBoundingClientRect();
     const state = entry.getState();
     return {
       persisted:window.fragmentPersisted, stack:state?.router?.stack.map(visit => visit.slice(0,3)), savedOffset:state?.scroll?.window?.[1],
-      pane:pane?.scrollTop, paneVisible:pane && paneTarget.getBoundingClientRect().top >= pane.getBoundingClientRect().top &&
-        paneTarget.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom,
+      savedPanes:state?.scroll?.nodes.map(row => row[2]),
+      pane:pane?.scrollTop, paneVisible:clip && bounds && bounds.top >= Math.max(0,clip.top) &&
+        bounds.bottom <= Math.min(innerHeight,clip.bottom),
       screen:document.querySelector('[data-testid=screen]:not([inert] *)')?.textContent ?? document.body.innerText.trim(),
       address:location.pathname+location.search+location.hash,
       key:entry.key, startKey:window.startKey, status:document.body.routeCheck?.entry?.status,
@@ -255,18 +331,141 @@ async function refusedOpen({page, open}) {
   at(native, 'home', '/#late', native.key);
   assert.notEqual(native.key, refused.key);
   assert.equal(native.visit, undefined, 'the native fragment move writes no router');
+  const pane = page.getByTestId('pane');
+  await pane.evaluate(node => { window.refusedPane = node; node.scrollTop = 320; });
+  assert.deepEqual(await pane.evaluate(node => [node.scrollTop, navigation.currentEntry.getState()]), [320,undefined]);
   assert.equal(await page.evaluate(() => window.fragmentOpen('/side')), 'Accepted');
-  at(await snapshot(page), 'side', '/side', native.key);
+  const accepted = await snapshot(page);
+  assert.equal(accepted.screen, 'side');
+  assert.equal(accepted.key, native.key);
+  assert.equal(await pane.evaluate(node => node === window.refusedPane), true, 'the pane stays mounted');
+  assert.equal(accepted.pane, 320, 'awaited: the first accepted route retains the shared pane offset');
+  at(accepted, 'side', '/side', native.key);
 }
 
-async function paneFragment({context, origin, open}) {
-  const cold = await noScripts(context, origin, '/#pane-target');
+async function paneFragment({context, origin, open, engine, profile}, address = '/#pane-target') {
+  const cold = await noScripts(context, origin, address);
   assert.ok(cold.pane > 0 && cold.paneVisible, 'cold HTML scrolls the pane to its target');
-  const active = await open('/#pane-target');
-  at(active, 'home', '/#pane-target');
+  const active = await open(address);
+  at(active, 'home', cold.address);
+  assert.equal(cold.visit, undefined);
+  assert.ok(active.visit, 'the session stamps the entry');
+  console.info('PANE_OPEN_TARGET', JSON.stringify({engine,profile,address,cold:cold.pane,live:active.pane}));
   assert.deepEqual([active.pane,active.paneVisible], [cold.pane,cold.paneVisible],
     'the opening turn preserves the pane target and offset');
 }
+
+async function paneReload({page, open}) {
+  const address = '/#pane-target', initial = await open(address);
+  await page.getByTestId('pane').evaluate(pane => { pane.scrollTop = 320; });
+  assert.equal((await snapshot(page)).pane, 320);
+  const loaded = page.waitForEvent('load');
+  await page.evaluate(() => setTimeout(() => navigation.reload(),0));
+  await loaded;
+  const reloaded = await snapshot(page);
+  at(reloaded, 'home', address, initial.key);
+  assert.deepEqual(reloaded.savedPanes, [320], 'reload has a compatible captured record');
+  assert.deepEqual([reloaded.pane,reloaded.paneVisible], [320,false], 'the record places the pane on reload');
+}
+
+async function paneEntryCases({page, context, origin, open, profile, engine, block}) {
+  const pane = page => page.getByTestId('pane');
+  const move = page => pane(page).evaluate(node => {
+    node.scrollTop = 320;
+    scrollTo(0, 30);
+  });
+  await open('/');
+  await move(page);
+  const loaded = page.waitForEvent('load');
+  await page.evaluate(() => setTimeout(() => navigation.reload(),0));
+  await loaded;
+  const saved = await page.evaluate(() => navigation.currentEntry.getState());
+  assert.deepEqual(saved.scroll.window, [0,30]);
+  assert.deepEqual(saved.scroll.nodes.map(row => row[2]), [320]);
+  const {scroll, ...stamped} = saved;
+  const foreign = {...saved, scope:'foreign'};
+  const cases = [
+    ['no state', '', undefined],
+    ['compatible', '', saved],
+    ['stamped without scroll', '', stamped],
+    ['foreign', '', foreign],
+    ['foreign fragment', '#pane-target', foreign],
+    ['embedder', '#pane-target', {}],
+  ];
+  for (const back of [false,true]) for (const [kind, hash, state] of cases) {
+    const results = [];
+    for (const blocked of [true,false]) {
+      const target = await context.newPage();
+      try {
+        // Firefox can cache a no-store page. An unload listener forces a document return.
+        if (engine === 'firefox') await target.addInitScript(() => addEventListener('unload', () => {}));
+        block(true);
+        await target.goto(origin+'/'+hash);
+        await move(target);
+        assert.equal(await pane(target).evaluate(node => node.scrollTop), 320);
+        if (state !== undefined) await target.evaluate(value => navigation.updateCurrentEntry({state:value}), state);
+        assert.deepEqual(await target.evaluate(() => navigation.currentEntry.getState()), state);
+        if (back) await target.goto(origin+'/outside');
+        block(blocked);
+        if (back) await target.goBack({waitUntil:'load'});
+        else await target.reload();
+        const restored = await snapshot(target);
+        if (back) assert.equal(restored.persisted, false, 'Back loads a document outside the back-forward cache');
+        if (blocked) assert.deepEqual(restored.visit, state?.router?.stack.at(-1), 'blocked scripts leave the entry intact');
+        else assert.ok(restored.visit, 'the session stamps the entry');
+        results.push([restored.pane,restored.offset]);
+      } finally { await target.close(); }
+    }
+    const [cold, live] = results;
+    const opening = back ? 'Back' : 'reload';
+    console.info('PANE_OPEN_ENTRY', JSON.stringify({engine,profile,opening,kind,cold,live}));
+    if (kind === 'no state') {
+      assert.equal(cold[0], engine === 'firefox' ? 320 : 0, `${engine} native pane on uncached ${opening}`);
+      assert.deepEqual(live, cold, 'an entry with no state keeps the browser positions');
+    } else {
+      const expected = kind === 'compatible' ? [320,30] : [0, kind === 'foreign' ? 0 : cold[1]];
+      assert.deepEqual(live, expected, `${kind} on ${opening} uses the ordinary restore`);
+    }
+  }
+}
+
+function observeScrollOpen() {
+  const work = window.scrollOpenWork = {writes:0, methods:0, frames:0, start:performance.now()};
+  for (const key of ['scrollLeft','scrollTop']) {
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, key);
+    Object.defineProperty(Element.prototype, key, {...descriptor, set(value) {
+      if (this.dataset?.testid?.startsWith('pane')) work.writes++;
+      descriptor.set.call(this,value);
+    }});
+  }
+  for (const key of ['scrollTo','scroll','scrollBy','scrollIntoView']) {
+    const scroll = Element.prototype[key];
+    Element.prototype[key] = function (...args) {
+      work.methods++;
+      return scroll.apply(this, args);
+    };
+  }
+  const frame = window.scrollOpenFrame = requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = callback => {
+    work.frames++;
+    return frame(callback);
+  };
+}
+
+async function paneOpenWork({context, page, open}, panes) {
+  await context.addInitScript(observeScrollOpen);
+  const active = await open('/');
+  at(active, 'home', '/');
+  assert.ok(active.visit, 'the session stamps the unrecorded entry');
+  assert.equal(await page.locator('[data-testid^=pane]').count(), panes);
+  return page.evaluate(() => {
+    const {writes,methods,frames,start} = window.scrollOpenWork;
+    return {writes,methods,frames,ms:performance.now()-start};
+  });
+}
+
+const resetUnrecordedPane = html => once(html, '&&place)routeScrollRestore(!published&&!foreign)',
+  ')routeScrollRestore(!published&&!foreign)');
 
 async function cacheReturn({page, open}) {
   const initial = await open('/#x');
@@ -282,22 +481,23 @@ async function cacheReturn({page, open}) {
 
 
 export function fragmentOpenTests({test, afterAll}) {
-  let root, browser, cacheBrowser;
-  const sites = new Map();
+  let root, cacheBrowser;
+  const sites = new Map(), browsers = new Map();
   afterAll(async () => {
-    try { await browser?.close(); await cacheBrowser?.close(); }
+    try { for (const browser of browsers.values()) await (await browser).close(); await cacheBrowser?.close(); }
     finally { if (root) rmSync(root, {recursive:true, force:true}); }
   });
 
-  async function run(variant, profile, journey, seed, cache = false) {
+  async function run(variant, profile, journey, seed, cache = false, engine = 'chromium') {
     root ??= mkdtempSync(join(tmpdir(), 'exact-fragment-open-'));
     const name = variant+'/'+profile;
     if (!sites.has(name)) sites.set(name, publish(root, variant, profile));
-    const server = documentHost(sites.get(name), seed, cache);
+    const {server, block} = documentHost(sites.get(name), seed, cache);
     try {
+      if (!cache && !browsers.has(engine)) browsers.set(engine, suiteBrowser(engine));
       const launcher = cache
         ? cacheBrowser ??= await suiteBrowser('chromium', {needs:['bfcache'], ignoreDefaultArgs:['--disable-back-forward-cache']})
-        : browser ??= await suiteBrowser('chromium');
+        : await browsers.get(engine);
       const context = await launcher.newContext({viewport:{width:1100, height:850}});
       try {
         await context.addInitScript(() => {
@@ -316,7 +516,7 @@ export function fragmentOpenTests({test, afterAll}) {
           assert.equal((await page.goto(origin+path)).status(), status, 'document status for '+path);
           return snapshot(page);
         };
-        await journey({page, context, origin, open, profile});
+        await journey({page, context, origin, open, profile, engine, block});
         assert.deepEqual(errors, [], 'no page exceptions');
       } finally { await context.close(); }
     } finally { server.stop(true); }
@@ -338,15 +538,25 @@ export function fragmentOpenTests({test, afterAll}) {
       const refuse = html => once(html, turn,
         "window.fragmentOpen=raw=>turn(()=>{nav=routeMove('open',nav,raw);});"+turn+
         "if(!window.fragmentRefused){window.fragmentRefused=true;body=()=>{throw Error('first turn refused');};}");
-      await assert.rejects(() => run('whole', profile, refusedOpen, refuse),
+      await assert.rejects(() => run('pane-shared', profile, refusedOpen, refuse),
         error => error.code === 'ERR_ASSERTION' && error.message.startsWith('fragment open address') &&
           error.actual === '/side#late' && error.expected === '/side');
     }, 60000);
-    test(`fragment open awaited pane target placement/${profile}`, async () => {
-      await assert.rejects(() => run('pane', profile, paneFragment),
+    for (const engine of ['chromium','firefox',...(process.platform === 'darwin' ? ['webkit'] : [])]) {
+      test(`fragment open pane target placement/${engine}/${profile}`,
+        () => run('pane', profile, paneFragment, undefined, false, engine), 60000);
+      test(`fragment open pane text directive/${engine}/${profile}`,
+        () => run('pane', profile, env => paneFragment(env, '/#:~:text=Pane%20target'), undefined, false, engine), 60000);
+      test(`fragment open pane reload/${engine}/${profile}`,
+        () => run('pane', profile, paneReload, undefined, false, engine), 60000);
+      test(`fragment open entry matrix/${engine}/${profile}`,
+        () => run('pane', profile, paneEntryCases, undefined, false, engine), 60000);
+    }
+    test(`fragment open rejects resetting an unrecorded pane/${profile}`, async () => {
+      await assert.rejects(() => run('pane', profile, paneFragment, resetUnrecordedPane),
         error => error.code === 'ERR_ASSERTION' &&
           error.message.startsWith('the opening turn preserves the pane target and offset') &&
-          error.actual[0] === 0 && error.actual[1] === false);
+          error.actual[0] === 0 && error.actual[1] === false && error.expected[1] === true);
     }, 60000);
     test(`fragment open rejects comparing the full entry address/${profile}`, async () => {
       const seed = html => once(html, "e.url?.split('#',1)[0]===url", 'e.url===url');
@@ -374,6 +584,25 @@ export function fragmentOpenTests({test, afterAll}) {
       await assert.rejects(() => run('whole', profile, journeys.canonical, seed),
         error => error.code === 'ERR_ASSERTION' && error.message.startsWith('fragment open address') &&
           error.expected === '/#x' && error.actual === '/');
+    }, 60000);
+  }
+  for (const variant of ['pane','pane-frame','pane-tabs','pane-retained','pane-split']) for (const panes of [1,8]) {
+    test(`fragment open unrecorded work/${variant}/${panes}`, async () => {
+      const fixture = panes === 1 ? variant : variant + panes;
+      let control;
+      await run(fixture+'-control', 'development', async env => { control = await paneOpenWork(env, panes); });
+      assert.deepEqual([control.writes,control.methods], [0,0], 'the control has no element scroll work');
+      const journey = async env => {
+        const work = await paneOpenWork(env, panes);
+        console.info('PANE_OPEN_WORK', JSON.stringify({fixture,panes,control,...work}));
+        assert.deepEqual([work.writes,work.methods,work.frames-control.frames], [0,0,0],
+          'an unrecorded open queues no scroll placement');
+      };
+      await run(fixture, 'development', journey);
+      await assert.rejects(() => run(fixture, 'development', journey, resetUnrecordedPane),
+        error => error.code === 'ERR_ASSERTION' &&
+          error.message.startsWith('an unrecorded open queues no scroll placement') &&
+          error.actual[0] === 2 * panes && error.actual[1] === 0 && error.actual[2] === 1);
     }, 60000);
   }
 }

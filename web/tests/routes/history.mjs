@@ -425,7 +425,7 @@ export function historyTests({test,tab}){
    }
    for(const mode of ['dev','release']){
     await run(supersedingTab,s=>s,mode);
-    await assert.rejects(()=>run(supersedingTab,s=>once(s,'if(!traversing)routeScrollRestore(!published&&!foreign);','if(!traversing&&!published)routeScrollRestore(!foreign);'),mode),
+    await assert.rejects(()=>run(supersedingTab,s=>once(s,"if(!traversing&&place)routeScrollRestore(!published&&!foreign)","if(!traversing&&place&&!published)routeScrollRestore(!foreign)"),mode),
      e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]==='the superseding tab settles at the top');
    }
    console.info('HISTORY_SEED_REFUSED=scroll restoration and superseding tab');
