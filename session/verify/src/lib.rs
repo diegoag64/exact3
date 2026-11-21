@@ -120,6 +120,8 @@ pub enum Seed {
     #[cfg(test)]
     ResultExtraArrival,
     #[cfg(test)]
+    ResultRedirectsRetiredCall,
+    #[cfg(test)]
     RequestExtraFailure,
     #[cfg(test)]
     RequestExtraWitness,

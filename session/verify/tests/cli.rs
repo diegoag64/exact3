@@ -677,34 +677,75 @@ fn hourly_seeded_app_call_without_a_presentation_check_is_refused() {
     println!("{why}");
 }
 
-fn app_ordering(held: &Value, stale: &Value) -> Result<(), String> {
-    let held_detail = held["detail"].as_str().unwrap_or_default();
-    let stale_detail = stale["detail"].as_str().unwrap_or_default();
-    if held["verdict"] == "held"
-        && held["evidence"]["kind"] == "tested"
-        && held_detail.contains("app-call schedules")
-        && held_detail.contains("1 superseded")
-        && stale["verdict"] == "unknown"
-        && stale_detail.contains("a retired app-call reply landed after engine restore")
-        && stale_detail.contains(r#"item = ["old"]"#)
-        && stale["obligation"].as_str().unwrap_or_default().contains("Contract completion step")
+fn app_ordering(claim: &Value, coverage: &str) -> Result<(), String> {
+    let detail = claim["detail"].as_str().unwrap_or_default();
+    if claim["verdict"] == "held"
+        && claim["evidence"]["kind"] == "tested"
+        && detail.contains("app-call schedules")
+        && detail.contains(coverage)
     {
         Ok(())
     } else {
-        Err(format!("ordering-world receipts: held={held}; stale={stale}"))
+        Err(format!("app-call ordering did not hold with {coverage}: {claim}"))
     }
+}
+
+fn assert_retired_call_refused(app: &Path) {
+    use exact_engine_api::{Calls, Engine, Verdict};
+    use exact_engine_calls::AppSources;
+    use exact_engine_interim::{Calling, Compiled};
+    use exact_session_verify::{Answers, Process};
+
+    let compiled = Compiled::new(&app.join("app.contract")).unwrap();
+    let start = exact_session::built_carrier()(app).unwrap();
+    let mut carrier = Process::start(start()).unwrap();
+    let open = |url| {
+        let mut engine = Calling::<AppSources>::compiled(&compiled, 1).unwrap();
+        engine.open(url).unwrap();
+        let [call]: [_; 1] = engine.take_calls().try_into().unwrap();
+        (engine, call)
+    };
+    let (_older, retired) = open("/");
+    let (mut restored, current) = open("/next");
+    let old = Calling::<AppSources>::info(&retired.capability);
+    let new = Calling::<AppSources>::info(&current.capability);
+    assert_eq!((old.session, old.ticket), (new.session, new.ticket));
+    assert_ne!(old.generation, new.generation);
+    assert_ne!(retired.args, current.args);
+
+    let before = restored.screen().unwrap();
+    assert!(before.is_empty(), "{before:?}");
+    let turn = restored.turns(0).len() as u64;
+    let reply = carrier.answer(&retired.source, &retired.args);
+    let mut admissions = 0;
+    let verdict = restored.deliver_recorded(&retired.capability, reply, |_| admissions += 1);
+    let after = restored.screen().unwrap();
+    let new_turns = restored.turns(turn);
+    println!(
+        "retired app call: {verdict:?}, item {before:?} -> {after:?}, {} new turns",
+        new_turns.len()
+    );
+    assert_eq!(verdict, Err(Verdict::StaleGeneration));
+    assert_eq!(after, before);
+    assert_eq!(admissions, 0);
+    assert!(new_turns.is_empty(), "{new_turns:?}");
+
+    let reply = carrier.answer(&current.source, &current.args);
+    assert_eq!(restored.deliver(&current.capability, reply), Verdict::Accepted);
+    assert_eq!(restored.screen().unwrap(), ["next"]);
+    assert_eq!(restored.turns(turn).len(), 1);
 }
 
 #[test]
 #[ignore = "hourly: builds the fixture carriers"]
 fn hourly_app_call_ordering_uses_retired_capabilities() {
     let good = call_app("call-once", "call-once");
-    let bad = call_app("call-stale", "call-stale");
+    let restored = call_app("call-stale", "call-stale");
     let held = run(&good.0, &["verify", "--depth", "1"]);
-    let stale = run(&bad.0, &["verify", "--depth", "1"]);
-    let (held, stale) = (fact(&held, "single-results"), fact(&stale, "single-results"));
-    println!("held={held}\nstale={stale}");
-    app_ordering(held, stale).unwrap();
+    let stale = run(&restored.0, &["verify", "--depth", "1"]);
+    assert_retired_call_refused(&restored.0);
+    app_ordering(fact(&held, "single-results"), "1 superseded").unwrap();
+    app_ordering(fact(&stale, "single-results"), "1 restore pairs").unwrap();
     assert_eq!(run_any(&good.0, &["open", "/"])["exit_code"], 0);
     assert_eq!(run_any(&good.0, &["press", "replace"])["exit_code"], 0);
     let waited = run_any(&good.0, &["wait", "item", "--shows", "Replacement", "--within", "5000"]);
@@ -730,7 +771,7 @@ fn hourly_seeded_app_call_duplicate_sent_to_a_live_call_is_refused() {
     let seeded =
         run_seeded(&app.0, &["verify", "--depth", "1"], Some("result-redirects-duplicate"));
     let seeded = fact(&seeded, "single-results");
-    let why = app_ordering(seeded, seeded).unwrap_err();
+    let why = app_ordering(seeded, "1 superseded").unwrap_err();
     assert!(why.contains("duplicate app-call reply changed the state"), "{why}");
     assert!(why.contains("(Accepted)"), "{why}");
     println!("{why}");

@@ -161,16 +161,18 @@ fn carrier_comparison() -> Result<(), String> {
         "no-bound",
         "redirect",
         "twice-boot-reply",
+        "split-generation",
     ] {
         let result = std::panic::catch_unwind(|| schedules::run(seed, &device));
         let wanted = match seed {
-            "late" => "retired request",
-            "no-cancel" => "server did not see client abort",
-            "twice" => "deliveries",
-            "off-turn" => "engine-turn",
-            "no-bound" => "body-ceiling",
-            "redirect" => "redirect-admission",
+            "late" => "retired request delivered",
+            "no-cancel" => "server did not see client abort:",
+            "twice" => "engine comparison deliveries",
+            "off-turn" => "engine-turn: delegate completion must be posted",
+            "no-bound" => "body-ceiling: excess retained",
+            "redirect" => "redirect-admission: server received an unadmitted hop",
             "twice-boot-reply" => "duplicate carrier boot reply",
+            "split-generation" => "native release 2 changed its construction generation",
             _ => "",
         };
         match result {
@@ -194,7 +196,7 @@ fn carrier_comparison() -> Result<(), String> {
                 if seed.is_empty() || !message.contains(wanted) {
                     failures.push(format!("seed {seed:?}: wrong refusal: {message}"));
                 } else {
-                    eprintln!("carrier seed {seed:?}: refused");
+                    eprintln!("carrier seed {seed:?}: refused ({wanted})");
                 }
             }
         }

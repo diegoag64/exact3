@@ -142,7 +142,21 @@ impl Checks {
                         "app-call restore for ticket {ticket} from {} to {}",
                         oldest.0, seen.observed.url
                     );
+                    #[cfg(not(test))]
                     let run = || restore(&oldest.0, &oldest.1, seen, ticket, call, make, world);
+                    #[cfg(test)]
+                    let run = || {
+                        restore(
+                            &oldest.0,
+                            &oldest.1,
+                            seen,
+                            ticket,
+                            call,
+                            make,
+                            world,
+                            options.seed == Some(Seed::ResultRedirectsRetiredCall),
+                        )
+                    };
                     match ctx.probe(&name, run).and_then(|result| result) {
                         Ok(violation) => self.restore = violation,
                         Err(why) => {
@@ -238,6 +252,7 @@ fn restore<E, M>(
     call: &Call<E::Capability>,
     make: &M,
     world: &mut World,
+    #[cfg(test)] redirect_retired: bool,
 ) -> Result<Option<String>, String>
 where
     E: Engine + Carries + Provenance,
@@ -265,7 +280,17 @@ where
     }
     let reply = world.answer(captured)?;
     let before = newer.turns(0).len() as u64;
+    #[cfg(not(test))]
     let verdict = newer.deliver(&captured.capability, reply);
+    #[cfg(test)]
+    let verdict = {
+        let capability = if redirect_retired {
+            &new.calls.all[&ticket].capability
+        } else {
+            &captured.capability
+        };
+        newer.deliver(capability, reply)
+    };
     let turns = newer.turns(before);
     if verdict == Verdict::Accepted
         || turns

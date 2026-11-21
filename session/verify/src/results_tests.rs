@@ -3,6 +3,32 @@ use crate::{child::Journal, urls::Projection};
 use exact_engine_interim::{Compiled, Interim};
 use std::time::Instant;
 
+#[path = "../tests/apps/call-data/src/lib.rs"]
+mod call_data;
+
+#[test]
+#[ignore = "hourly: seeds the app-call restore probe"]
+fn hourly_seeded_retired_app_call_landing_is_reported() {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/apps/call-stale");
+    let mut data = exact_engine_carrier::Adapter(call_data::Data);
+    let answer = move |source: &str, args: &[u8]| data.answer(source, args);
+    let options =
+        Options { depth: 1, seed: Some(Seed::ResultRedirectsRetiredCall), ..Options::default() };
+    let receipt =
+        crate::verify(&app, &options, exact_session::built_carrier(), Some(Box::new(answer)))
+            .unwrap();
+    let claim = serde_json::to_value(receipt.claim(Fact::SingleResults)).unwrap();
+    assert_eq!(claim["verdict"], "unknown", "{claim}");
+    let detail = claim["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("a retired app-call reply landed after engine restore from / to /next")
+            && detail.contains(r#"was Accepted; writes: item = ["old"]"#),
+        "{claim}"
+    );
+    assert!(claim["obligation"].as_str().unwrap().contains("Contract completion step"), "{claim}");
+    println!("retired app-call seed: unknown; Accepted; item = [\"old\"]");
+}
+
 fn arrivals_law(seed: Option<Seed>) -> Result<(), String> {
     let mut errors = vec![];
     for requests in [1, 8] {
