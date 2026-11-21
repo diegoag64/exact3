@@ -393,6 +393,7 @@ grow = [
   [31, "Report the first sensitive field once when a publication would otherwise keep a visit's own slot."],
   [27, "Select shown scrollers natively, exclude an accepted split pane, keep per-pass child keys and guard unchanged offsets. The web piece counts 28225 source lines."],
   [12, "Preserve generated scroller membership and choose shared key maps for data-dependent paths."],
+  [12, "Select the full cold router for reachable raw reads while retaining the top projection for other entries."],
 ]
 
 [[piece]]

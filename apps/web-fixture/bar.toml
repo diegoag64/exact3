@@ -72,7 +72,7 @@ first_record = "Run the full bar with --record --first-record to qualify a new h
 ceiling = "Add the greater of the full sample spread and the margin floor to the median. Zero script readings retain zero. On later records take the lesser of this value and the retained ceiling."
 margin_floor = { lcp = 32, inp = 16.667, cls = 0, parse_ms = 2, evaluation_ms = 2 }
 
-[measures.evaluation.107ea2342932df91]
+[measures.evaluation."107ea2342932df91"]
 # Eleven interleaved pairs against 0eeddbaa on the mobile lab profile.
 # Add the wider span of possible five-sample medians to the current median
 # and round up to 0.1 ms. Each span drops the two extremes at either end.

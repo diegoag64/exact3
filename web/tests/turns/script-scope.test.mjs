@@ -311,6 +311,111 @@ test('publication matrices resolve every emitted identifier', async () => {
   }
 }, 600000);
 
+test('covered request direct entries agree with live navigation', async () => {
+  const root = Bun.env.EXACT_SCRIPT_SCOPE_OUT
+    ? join(resolve(Bun.env.EXACT_SCRIPT_SCOPE_OUT), 'cold-router')
+    : await mkdtemp(join(tmpdir(), 'exact-cold-router-'));
+  let browser;
+  try {
+    await cargo('turn-correctness', ['covered_request_direct_entries_publish', '--', '--ignored', '--exact'],
+      {EXACT_TURN_CASES: root});
+    const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
+    const { documentFor } = await import('../routes-publication.mjs');
+    browser = await suiteBrowser('chromium');
+    const failures = [];
+    for (const mode of ['release', 'dev']) {
+      const site = join(root, 'member-request-' + mode);
+      const routes = await Bun.file(join(site, 'routes.json')).json();
+      const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
+        const path = new URL(request.url).pathname;
+        const asset = Bun.file(join(site, path));
+        if (path !== '/' && await asset.exists()) return new Response(asset);
+        const row = documentFor(routes, path);
+        return new Response(Bun.file(join(site, row.document)), {
+          status: row.status ?? 200, headers: {'content-type': 'text/html; charset=utf-8'},
+        });
+      }});
+      const cold = await browser.newPage({javaScriptEnabled: false});
+      try {
+        expect(await Bun.file(join(site, '404.html')).exists()).toBe(true);
+        const entries = [...new Set([
+          '/missing',
+          ...routes.filter(row => !row.redirect && !row.notfound).map(row => row.url ?? row.pattern),
+        ])].sort();
+        expect(entries).toEqual(['/', '/away', '/detail', '/home', '/missing']);
+        const frame = (page, settle = true) => page.evaluate(async settle => {
+          if (settle)
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return [...document.querySelectorAll('[data-testid]')]
+            .filter(node => !node.closest('[hidden],[inert]'))
+            .map(node => [node.dataset.testid, node.value ?? node.textContent.trim()]);
+        }, settle);
+        for (const path of entries) {
+          const page = await browser.newPage();
+          page.setDefaultTimeout(3000);
+          const errors = [];
+          page.on('pageerror', error => errors.push(error));
+          const checkErrors = () => {
+            if (errors.length) throw errors[0];
+          };
+          const open = address => page.goto(new URL(address, server.url).href);
+          const directFrame = async () => {
+            await open(path);
+            const direct = await frame(page);
+            checkErrors();
+            return direct;
+          };
+          try {
+            const direct = await directFrame();
+            await cold.goto(new URL(path, server.url).href);
+            expect(await frame(cold, false)).toEqual(expect.arrayContaining(direct));
+            expect(direct).toContainEqual(['route', path === '/' ? 'start' : path === '/missing' ? 'notfound' : path.slice(1)]);
+            await open(path === '/away' ? '/' : path === '/detail' ? '/home' : '/away');
+            const from = path === '/away' ? 'away' : path === '/detail' ? 'detail' : 'home';
+            const link = page.getByTestId(from);
+            if (path === '/' || path === '/missing')
+              await link.evaluate((node, href) => node.setAttribute('href', href), path);
+            const document = await page.evaluateHandle(() => window.document);
+            await link.click();
+            await page.waitForURL(new URL(path, server.url).href);
+            const live = await frame(page);
+            checkErrors();
+            expect(await document.evaluate(before => before === window.document)).toBe(true);
+            expect(direct).toEqual(live);
+            if (path === '/away') {
+              for (const directLoad of [false, true]) {
+                if (directLoad) await open(path);
+                await page.getByTestId('draft').fill('a draft');
+                expect(await page.getByTestId('edited').textContent()).toBe('a draft');
+                checkErrors();
+              }
+              if (mode === 'release') {
+                await page.route(new URL(path, server.url).href, async route => {
+                  const response = await route.fetch();
+                  const html = await response.text();
+                  const read = 'each(nav[1],';
+                  expect(html.split(read)).toHaveLength(2);
+                  await route.fulfill({response, body: html.replace(read, 'each((void 0)[1],')});
+                }, {times: 1});
+                await expect(directFrame()).rejects.toThrow(/Cannot read properties of undefined \(reading '1'\)/);
+                expect(errors[0].stack).toContain('at view');
+              }
+            }
+          } catch (error) { failures.push(`${mode} ${path}: ${error.message}`); }
+          finally { await page.close(); }
+        }
+      } finally {
+        await cold.close();
+        server.stop(true);
+      }
+    }
+    expect(failures).toEqual([]);
+  } finally {
+    await browser?.close();
+    if (!Bun.env.EXACT_SCRIPT_SCOPE_OUT) await rm(root, {recursive: true, force: true});
+  }
+}, 180000);
+
 test('both helpers activate their published documents in Chromium', async () => {
   const root = await mkdtemp(join(tmpdir(), 'exact-helper-witnesses-'));
   let browser;

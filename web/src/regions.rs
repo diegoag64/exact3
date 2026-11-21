@@ -205,15 +205,29 @@ fn needs_router(plan: &Plan, timers: &[usize]) -> bool {
             .flat_map(|&i| timer_codes(plan, &plan.timers[i])),
     );
     let ops = active::walk(plan, codes);
-    let routed = |op: &vm::Instruction| router_operation(plan, op);
-    if ops.iter().any(routed) {
+    if uses_router_value(plan, &ops) {
         return true;
     }
     let writes = written_slots(&ops);
     plan.derives.iter().filter(|d| d.owner.is_none()).any(|d| {
         crate::derive::validation_candidate(plan, d.body)
             && !active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(&writes)
-            && active::walk(plan, vec![d.body]).iter().any(routed)
+            && uses_router_value(plan, &active::walk(plan, vec![d.body]))
+    })
+}
+
+fn uses_router_value(plan: &Plan, ops: &[vm::Instruction]) -> bool {
+    ops.iter().enumerate().any(|(index, op)| {
+        router_operation(plan, op)
+            || op.op == Opcode::LoadSlot
+                && plan.router.is_some_and(|id| u64::from(id.0) == op.args[0])
+                // The emitter lowers a direct top(nav) to the cold projection.
+                // The walk starts each new body at offset zero.
+                && !ops.get(index + 1).is_some_and(|next| {
+                    next.pc > op.pc
+                        && next.op == Opcode::Call
+                        && next.args[0] == Stdlib::Top as u64
+                })
     })
 }
 

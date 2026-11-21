@@ -9,6 +9,47 @@ fn navigate(r: &mut Runner<Answers>, url: &str) {
 }
 
 #[test]
+#[ignore = "requires Bun"]
+fn web_bar_toml_agrees_with_bun() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    for name in ["bar.toml", "bar-readings.toml"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../web-fixture")
+            .join(name);
+        let source = std::fs::read_to_string(&path).unwrap();
+        let rust: toml::Value = toml::from_str(&source).unwrap();
+        let mut bun = Command::new("bun")
+            .args([
+                "-e",
+                "import { deepStrictEqual } from 'node:assert/strict';
+                 deepStrictEqual(Bun.TOML.parse(await Bun.file(process.argv[1]).text()),
+                                 JSON.parse(await Bun.stdin.text()));",
+            ])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let written = bun
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&rust).unwrap());
+        let bun = bun.wait_with_output().unwrap();
+        assert!(
+            bun.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&bun.stderr)
+        );
+        written.unwrap();
+    }
+}
+
+#[test]
 fn every_bar_target_exists_on_the_route_open_at_that_step() {
     let bar = manifest("web-fixture", "bar.toml");
     let full = web_plan();

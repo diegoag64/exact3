@@ -1,8 +1,12 @@
 use exact_static_web::{build, Build};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+const FIXTURE_ORIGIN: &str = "https://requests.example";
+const DETAIL_DOCUMENT: &str = "routes/1.html";
 
 #[test]
 fn publish_route_requests() {
@@ -11,8 +15,9 @@ fn publish_route_requests() {
         .map(PathBuf::from)
         .unwrap_or_else(|| temp.path().join("site"));
     let control = std::env::var_os("EXACT_ROUTE_REQUESTS_MAIN_OUT").map(PathBuf::from);
-    let origin = std::env::var("EXACT_ROUTE_REQUESTS_ORIGIN")
-        .unwrap_or_else(|_| "https://requests.example".to_owned());
+    let ordinary_control = std::env::var_os("EXACT_ROUTE_REQUESTS_MAIN_SRC").is_none();
+    let origin =
+        std::env::var("EXACT_ROUTE_REQUESTS_ORIGIN").unwrap_or_else(|_| FIXTURE_ORIGIN.to_owned());
     let app = temp.path().join("fixture");
     fs::create_dir(&app).unwrap();
     fs::write(
@@ -146,7 +151,7 @@ component App
         toml::from_str(include_str!("../ratchets/route_requests.toml")).unwrap();
     let empty = toml::Table::new();
     for (name, source) in fixtures {
-        let source = source.replace("https://requests.example", &origin);
+        let source = source.replace(FIXTURE_ORIGIN, &origin);
         fs::write(app.join("app.contract"), source).unwrap();
         for (mode, development) in [("release", false), ("development", true)] {
             let site = out.join(&name).join(mode);
@@ -170,19 +175,34 @@ component App
                 &site,
                 &result.result["files"],
                 docs,
-                origin == "https://requests.example",
+                origin == FIXTURE_ORIGIN,
                 &mut size_failures,
             );
             if let Some(control) = &control {
+                let control = control.join(&name).join(mode);
+                let launch = if ordinary_control && !development {
+                    limits["route_requests"]["ordinary_launch_differences"].get(&name)
+                } else {
+                    None
+                };
                 compared += compare_publication(
-                    &control.join(&name).join(mode),
+                    &control,
                     &site,
                     |file| docs.contains_key(file),
+                    launch.map(|digests| (origin.as_str(), digests)),
                     &mut differences,
                 );
-            }
-            if name == "owners8" && !development {
-                seeded_ordinary_document_differs(&temp.path().join("seed"), &site, docs);
+                if let ("owners8", Some(digests)) = (name.as_str(), launch) {
+                    seeded_document_differs(
+                        &temp.path().join("launch-seed"),
+                        &control,
+                        &site,
+                        docs,
+                        Some((&origin, digests)),
+                    );
+                }
+            } else if name == "owners8" && !development {
+                seeded_document_differs(&temp.path().join("seed"), &site, &site, docs, None);
             }
         }
     }
@@ -196,7 +216,7 @@ component App
             "{compared} files compared with the control publication:\n{}",
             differences.join("\n")
         );
-        println!("{compared} files match the control publication byte for byte");
+        println!("{compared} files checked against the control publication");
     }
     assert!(size_failures.is_empty(), "{}", size_failures.join("\n"));
 }
@@ -205,6 +225,7 @@ fn compare_publication(
     control: &Path,
     site: &Path,
     selected: impl Fn(&str) -> bool,
+    launch: Option<(&str, &toml::Value)>,
     differences: &mut Vec<String>,
 ) -> usize {
     let files = |path: &Path| {
@@ -226,15 +247,51 @@ fn compare_publication(
     );
     let mut compared = 0;
     for name in actual {
-        if selected(&name) {
+        let agrees = if let (DETAIL_DOCUMENT, Some((origin, digests))) = (name.as_str(), launch) {
+            let expected = digests.as_array().unwrap();
+            assert_eq!(expected.len(), 2, "ordinary and early document digests");
+            launch_digests(&control.join(&name), &site.join(&name), origin).is_some_and(|pair| {
+                pair.iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| Some(actual.as_str()) == expected.as_str())
+            })
+        } else if selected(&name) {
             continue;
-        }
+        } else {
+            fs::read(site.join(&name)).unwrap() == fs::read(control.join(&name)).unwrap()
+        };
         compared += 1;
-        if fs::read(site.join(&name)).unwrap() != fs::read(control.join(&name)).unwrap() {
+        if !agrees {
             differences.push(site.join(name).display().to_string());
         }
     }
     compared
+}
+
+fn launch_digests(control: &Path, site: &Path, origin: &str) -> Option<[String; 2]> {
+    let html = [control, site].map(|path| fs::read_to_string(path).unwrap());
+    if origin != FIXTURE_ORIGIN && html.iter().any(|html| html.contains(FIXTURE_ORIGIN)) {
+        return None;
+    }
+    // The browser fixture supplies a fresh loopback port for each run.
+    let normalized = html.map(|html| html.replace(origin, FIXTURE_ORIGIN));
+    let [ordinary, early] = normalized.each_ref().map(|html| html.as_bytes());
+    let prefix = ordinary
+        .iter()
+        .zip(early)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let [ordinary, early] = [ordinary, early].map(|bytes| &bytes[prefix..]);
+    let suffix = ordinary
+        .iter()
+        .rev()
+        .zip(early.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some(
+        [ordinary, early]
+            .map(|bytes| format!("{:x}", Sha256::digest(&bytes[..bytes.len() - suffix]))),
+    )
 }
 
 fn check_bytes(
@@ -279,28 +336,37 @@ fn check_bytes(
     );
 }
 
-fn seeded_ordinary_document_differs(control: &Path, site: &Path, limits: &toml::Table) {
-    let detail = "routes/1.html";
-    let receipt = site.with_extension("json");
+fn seeded_document_differs(
+    seed: &Path,
+    control: &Path,
+    site: &Path,
+    limits: &toml::Table,
+    launch: Option<(&str, &toml::Value)>,
+) {
+    let receipt = control.with_extension("json");
     let publication: serde_json::Value =
         serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
-    fs::copy(receipt, control.with_extension("json")).unwrap();
+    fs::copy(receipt, seed.with_extension("json")).unwrap();
     for row in publication["files"].as_array().unwrap() {
         let name = row["file"].as_str().unwrap();
-        let file = control.join(name);
+        let file = seed.join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let mut bytes = fs::read(site.join(name)).unwrap();
-        if name == detail {
-            bytes.extend_from_slice(b"<!-- Different release detail -->");
+        let mut bytes = fs::read(control.join(name)).unwrap();
+        if name == DETAIL_DOCUMENT {
+            bytes.push(b' ');
         }
         fs::write(file, bytes).unwrap();
     }
     let mut differences = Vec::new();
     compare_publication(
-        control,
+        seed,
         site,
         |file| limits.contains_key(file),
+        launch,
         &mut differences,
     );
-    assert_eq!(differences, [site.join(detail).display().to_string()]);
+    assert_eq!(
+        differences,
+        [site.join(DETAIL_DOCUMENT).display().to_string()]
+    );
 }

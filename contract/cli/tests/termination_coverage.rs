@@ -410,13 +410,13 @@ fn constant_outer_loop_keeps_the_inner_region_obligation() {
 fn entry_build_collapses_repeated_render_warnings_at_the_authored_loop() {
     use std::{fs, process::Command};
 
-    let app = std::env::temp_dir().join(format!("exact-entry-warning-site-{}", std::process::id()));
+    let directory = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("exact-entry-warning-site-{}", std::process::id()));
+    let app = directory.join("app");
     fs::create_dir_all(&app).unwrap();
-    let source = app.join("app.contract");
-    let output = app.join("app.plan");
-    fs::write(
-        &source,
-        r#"shape Props
+    let fixture = r#"shape Props
   items: number[]
 component App
   state items: number[] = [1, 2]
@@ -436,44 +436,75 @@ component Rows
     column
       for value, i in values.map(n => n) key=i
         text value.toString()
-"#,
-    )
-    .unwrap();
+"#;
     fs::write(
         app.join("app.json"),
         r#"{"app":{"id":"example.bounds","name":"Bounds"},"widgets":[{"kind":"bounds","title":"Bounds","description":"Bounds","component":"Widget","props":"Props","refresh":"read","families":["systemSmall"],"preview":{"items":[1,2]}}]}"#,
     )
     .unwrap();
-    let build = |flags: &[&str]| {
-        let run = Command::new(env!("CARGO_BIN_EXE_contract"))
-            .args(["build", "--json", "-o"])
-            .arg(&output)
-            .arg(&source)
-            .args(flags)
-            .output()
-            .unwrap();
-        assert!(run.status.success(), "{run:?}");
-        let warnings: Vec<serde_json::Value> = serde_json::from_slice(&run.stdout).unwrap();
-        (fs::read(&output).unwrap(), warnings)
+    #[cfg(unix)]
+    let roots = {
+        let alias = directory.join("alias");
+        std::os::unix::fs::symlink("app", &alias).unwrap();
+        [app, alias]
     };
-    let (_, main) = build(&[]);
-    let (entry, warnings) = build(&["--entry", "bounds"]);
-    let quiet = build(&["--entry", "bounds", "--errors-only"]);
-    fs::remove_dir_all(&app).unwrap();
+    #[cfg(not(unix))]
+    let roots = [app];
 
-    assert_eq!(main.len(), 1, "{main:?}");
-    assert_eq!(main[0]["line"], 19);
-    let [warning] = warnings.as_slice() else {
-        panic!("expected one widget warning: {warnings:?}")
-    };
-    for field in ["id", "file", "line", "col", "end_col"] {
-        assert_eq!(warning[field], main[0][field], "{field}: {warning}");
+    for root in roots {
+        let source = root.join("app.contract");
+        let output = root.join("app.plan");
+        fs::write(&source, fixture).unwrap();
+        let build = |flags: &[&str], success| {
+            let run = Command::new(env!("CARGO_BIN_EXE_contract"))
+                .args(["build", "--json", "-o"])
+                .arg(&output)
+                .arg(&source)
+                .args(flags)
+                .output()
+                .unwrap();
+            assert_eq!(run.status.success(), success, "{run:?}");
+            serde_json::from_slice::<Vec<serde_json::Value>>(&run.stdout).unwrap()
+        };
+        let main = build(&[], true);
+        let warnings = build(&["--entry", "bounds"], true);
+        let entry = fs::read(&output).unwrap();
+        assert!(build(&["--entry", "bounds", "--errors-only"], true).is_empty());
+        assert_eq!(fs::read(&output).unwrap(), entry);
+        assert_eq!(main.len(), 1, "{main:?}");
+        assert_eq!(main[0]["line"], 19);
+        assert_eq!(main[0]["file"], source.to_str().unwrap());
+        let [warning] = warnings.as_slice() else {
+            panic!("expected one widget warning: {warnings:?}")
+        };
+        for field in ["id", "file", "line", "col", "end_col"] {
+            assert_eq!(warning[field], main[0][field], "{field}: {warning}");
+        }
+        assert!(warning["message"]
+            .as_str()
+            .unwrap()
+            .contains("entry `bounds`"));
+
+        for expression in ["values.map(n => )", "values.map(n => missing)"] {
+            fs::write(&source, fixture.replace("values.map(n => n)", expression)).unwrap();
+            let ordinary = build(&["--errors-only"], false);
+            let errors = build(&["--entry", "bounds", "--errors-only"], false);
+            assert!(!errors.is_empty());
+            for error in errors {
+                assert_eq!(error["file"], source.to_str().unwrap(), "{error}");
+                assert!(
+                    ordinary.iter().any(|item| {
+                        ["id", "file", "line", "col", "end_col"]
+                            .into_iter()
+                            .all(|field| error[field] == item[field])
+                    }),
+                    "{error} absent from {ordinary:?}"
+                );
+            }
+            assert_eq!(fs::read(&output).unwrap(), entry);
+        }
     }
-    assert!(warning["message"]
-        .as_str()
-        .unwrap()
-        .contains("entry `bounds`"));
-    assert_eq!(quiet, (entry, vec![]));
+    fs::remove_dir_all(&directory).unwrap();
 }
 
 #[test]

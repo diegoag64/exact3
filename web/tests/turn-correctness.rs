@@ -54,6 +54,19 @@ fn controlled_event_paths_publish() {
 }
 
 #[test]
+#[ignore = "driven by the Chromium publication scope check"]
+fn covered_request_direct_entries_publish() {
+    assert!(std::env::var_os("EXACT_TURN_CASES").is_some());
+    for (mode, development) in [("release", false), ("dev", true)] {
+        publish(
+            &format!("member-request-{mode}"),
+            include_str!("fixtures/covered-request.contract"),
+            development,
+        );
+    }
+}
+
+#[test]
 fn native_controls_admit_publication() {
     for node in [
         "select value=draft input=edit aria-label=\"Choice\"\n      option \"A\" value=\"a\"\n      option \"B\" value=\"b\"",

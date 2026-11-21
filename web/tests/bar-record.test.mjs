@@ -229,6 +229,18 @@ function labReceipt(host, lcp = 232) {
       samples: [lcp, lcp, lcp, lcp - 4, lcp + 4].map(lcp => ({ ...sample, lcp })), repeats: Array(5).fill(repeat) })) };
 }
 
+test('a digit-leading hardware key survives a new record and an update', () => {
+  const host = { ...linux, hardware: 'Test machine 7' };
+  const key = lab.labHostKey(host);
+  expect(key).toMatch(/^\d[a-f]/);
+  const path = freshBar('digit-leading-host');
+  recordLab(path, labReceipt(host), 'first', { firstRecord: true });
+  recordLab(path, labReceipt(host, 228), 'second');
+  const written = readFileSync(path, 'utf8');
+  expect(written.match(new RegExp(`\\[lab\\."${key}"\\.record\\]`, 'g'))).toHaveLength(1);
+  expect(lab.selectLabHost(Bun.TOML.parse(written), host).record.revision).toBe('second');
+});
+
 test('a first lab record requires an explicit flag and a known host cannot reset its ceilings', () => {
   const path = freshBar('first-lab');
   expect(() => recordLab(path, labReceipt(mac), 'first')).toThrow('--first-record');

@@ -30,10 +30,10 @@ export function replaceReadingTables(path, changes) {
     const source = readFileSync(path, 'utf8');
     const replacements = typeof changes === 'function' ? changes(Bun.TOML.parse(source)) : changes;
     const pending = new Map(replacements);
-    const header = /^\[\[?([\w.]+)\]\]?$/;
-    const blocks = source.split(/(?=^\[\[?[\w.]+\]\]?$)/m);
+    const header = /^\[\[?\w+(?:\.(?:\w+|"[0-9a-f]{16}"))*\]\]?$/;
+    const blocks = source.split(new RegExp(`(?=${header.source})`, 'm'));
     const next = blocks.map((block, index) => {
-      const name = header.exec(block.split('\n', 1)[0])?.[1];
+      const name = header.exec(block.split('\n', 1)[0])?.[0].replaceAll(/[[\]"]/g, '');
       if (!replacements.has(name)) return block;
       const replacement = pending.get(name);
       pending.delete(name);
@@ -136,7 +136,9 @@ function labRow(table, row, retained, floors) {
 
 export function recordLab(path, receipt, revision, { firstRecord = false, measures = readBar().measures } = {}) {
   if (receipt.failures.length) throw Error('Cannot record a lab run with failures');
-  const table = `lab.${labHostKey(receipt)}`;
+  const key = labHostKey(receipt);
+  const table = `lab.${key}`;
+  const header = `lab.${JSON.stringify(key)}`;
   const { date, browser, os, hardware, build_digest, samples_per_route_profile, documents, code, app_closure, readings } = receipt;
   replaceReadingTables(path, source => {
     const previous = selectLabHost(source, receipt, { firstRecord });
@@ -146,7 +148,7 @@ export function recordLab(path, receipt, revision, { firstRecord = false, measur
     const labRows = readings.map(row => {
       const retained = previous?.reading?.find(old => sameRow(old, row));
       if (previous) failures.push(...timingFailures(row, retained, measures, receipt));
-      return labRow(table, row, retained, measures.lab_record.margin_floor);
+      return labRow(header, row, retained, measures.lab_record.margin_floor);
     });
     if (failures.length) throw Error(failures.join('\n'));
     const meta = { ...previous?.record, date, browser, os, hardware, build_digest, revision, samples_per_route_profile,
@@ -157,11 +159,11 @@ export function recordLab(path, receipt, revision, { firstRecord = false, measur
         `${readings.reduce((n, row) => n + row.repeats.length, 0)} repeat/Back pairs pass the lab bar.`,
     };
     const bytes = ({ raw, brotli, script, script_brotli }) => ({ raw, brotli, script, script_brotli });
-    const byteRows = [`[${table}.byte_reading]`, 'app = ' + toml(bytes(app_closure)), 'documents = [',
+    const byteRows = [`[${header}.byte_reading]`, 'app = ' + toml(bytes(app_closure)), 'documents = [',
       ...documents.map(row => '  ' + toml({ document: row.document, ...bytes(row) }) + ','), ']', 'code = [',
       ...code.map(row => '  ' + toml({ name: row.name, ...bytes(row) }) + ','), ']'].join('\n');
     return new Map([
-      [`${table}.record`, [`[${table}.record]`, ...lines(meta)].join('\n')],
+      [`${table}.record`, [`[${header}.record]`, ...lines(meta)].join('\n')],
       [`${table}.reading`, labRows.join('\n\n')],
       [`${table}.byte_reading`, byteRows],
     ]);

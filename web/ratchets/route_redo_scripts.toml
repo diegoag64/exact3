@@ -142,10 +142,11 @@
 "member-owned-version-64-release" = [10747]
 "member-owned-version-8-release" = [10753]
 "member-replace-release" = [9910]
-"member-request-distinct-release" = [1339] # The fragment-free continuation changes the loader's content address.
-"member-request-extra-release" = [1341] # The fragment-free continuation changes the loader's content address.
-"member-request-group-release" = [1334] # The fragment-free continuation changes the loader's content address.
-"member-request-release" = [1348] # The cold loader checks a factory before handoff. The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,942 Brotli bytes.
+# These entries read nav.tabs during adoption and start with the full router.
+"member-request-distinct-release" = [9115]
+"member-request-extra-release" = [9146]
+"member-request-group-release" = [9071]
+"member-request-release" = [9030]
 "member-retire-resource-release" = [11134]
 "member-retire-window-release" = [294, 13012]
 "member-routed-count-release" = [12259]

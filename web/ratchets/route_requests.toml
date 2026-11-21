@@ -173,3 +173,17 @@
 "filler-7/index.html" = [58315, 15845]
 "index.html" = [58315, 15845]
 "routes/1.html" = [58698, 15913]
+
+# Each release detail starts requests in its first script. The ordinary control
+# carries its own route URL, formatter and transport instead of borrowing them.
+# SHA-256 of the differing span, ordinary then early, at the fixture origin.
+[route_requests.ordinary_launch_differences]
+controls = ["f3570dcffc8d24a1528b5ee236c53a7faa01272ad6c98b013726f3c3b1790853", "3ff4c3e500778df009fc1ba51ac60716889a4ef9682db42aa13fc31af052066e"]
+legacy = ["85e7c29d97b86abf5fd03521f601405b2118589b8fc18f286a9e0d555ad26ffa", "8f32089f132297dceb91889184a91f46984b30c8bfdd5e23aa624e3ffe7bfcc9"]
+owners64 = ["f2f7e9a5fefe39f666e5325a8fe97a1df17bcfe502ca01a6e7c9fd94c9f2cbcf", "bf4391b8fcf335ead01b0887f5fa8822ece9192c2005e0080c0ffbd70d1b8c0e"]
+owners8 = ["a600b4900bf95a720268cb269c02f9b8ec53c63c133df94ca48e1efaca4517e2", "fd75a3c11dfc1ebd994540bd3be23215929c1b574e7296c061003f667ebb5997"]
+preparation = ["e6fd9adbca9b0ee35eab9f538746187ed3ce9d9529e03cc9ce8178320c6dee1e", "8a7dc9136c621f40bd54f82e88ff77278ec709ac1738e86bf042172c5b7f9047"]
+route-gate = ["78d7c07b4a70f56a6755611f038f28cb62cf04c22b076add67bd07a8bd0f15e8", "a5e89a87bf99456ad74da4efb41cba1197823169d476c35864ec0db212f8bd52"]
+route-gate-reversed = ["ad865e0de1123b4b6109d5baa0b09e5f04d154f7bf6834e1d5413fcc7930a780", "074e97ce9d68cfa1d8bbf18d4fa5d2f69e385ea8aedd079b67cd59e3baefc0bb"]
+shared16 = ["5f54e1365ae175eb1af6b074c7db6838792e1ce23d48ea7b44a4ce2f1cdd9702", "e077de9a7e7396a714ef13aaa55d24082d0b9e6eb34b3d7c9bd2ad9e525f86af"]
+shared2 = ["c6a7c34486b91739dcc6209ee0dee93baf816b735e1f1e1162564ac586161a08", "8dec2fa816a2f70c3a77c897970b8eb717a924c16ca032d838ae6ef326925691"]

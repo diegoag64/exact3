@@ -40,7 +40,7 @@ routes = [
   ["notfound", [276,268,284], 0, "5/5", "0/5 (HTTPStatusNotOK)", [0,0], "native link", [13,0,12], [], "pass"],
 ]
 
-[lab.107ea2342932df91.record]
+[lab."107ea2342932df91".record]
 "date" = "2026-11-21T03:18:55.644Z"
 "browser" = "Chrome/156.0.8078.4"
 "os" = "Ubuntu 24.04.4 LTS"
@@ -58,7 +58,7 @@ routes = [
 "revision" = "34f1e58fb5b67ce0ae68d6ccfea4768bcd6abfcd"
 "byte_file" = "The release byte receipt below records the observed eager closure and deferred files beside their separate ceilings."
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "marketing"
 "profile" = "linux_epyc_9454"
 "lcp" = { "median" = 28, "min" = 24, "max" = 36, "spread" = 12, "samples" = [36, 36, 28, 24, 28], "ceiling" = 56 }
@@ -69,7 +69,7 @@ routes = [
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "marketing"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 204, "min" = 192, "max" = 208, "spread" = 16, "samples" = [204, 200, 208, 192, 208], "ceiling" = 228 }
@@ -80,7 +80,7 @@ routes = [
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "docs"
 "profile" = "linux_epyc_9454"
 "lcp" = { "median" = 32, "min" = 28, "max" = 36, "spread" = 8, "samples" = [32, 32, 28, 36, 28], "ceiling" = 60 }
@@ -91,7 +91,7 @@ routes = [
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "docs"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 204, "min" = 196, "max" = 228, "spread" = 32, "samples" = [204, 196, 200, 208, 228], "ceiling" = 228 }
@@ -102,7 +102,7 @@ routes = [
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "counter"
 "profile" = "linux_epyc_9454"
 "lcp" = { "median" = 28, "min" = 24, "max" = 52, "spread" = 28, "samples" = [36, 52, 24, 24, 28], "ceiling" = 56 }
@@ -117,7 +117,7 @@ routes = [
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "counter"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 196, "min" = 196, "max" = 200, "spread" = 4, "samples" = [196, 196, 196, 200, 196], "ceiling" = 228 }
@@ -132,7 +132,7 @@ routes = [
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "products"
 "profile" = "linux_epyc_9454"
 "lcp" = { "median" = 28, "min" = 24, "max" = 32, "spread" = 8, "samples" = [24, 28, 28, 32, 24], "ceiling" = 60 }
@@ -147,7 +147,7 @@ routes = [
 "declared_checks" = [4, 4, 4, 4, 4]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "products"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 196, "min" = 192, "max" = 324, "spread" = 132, "samples" = [324, 192, 192, 204, 196], "ceiling" = 228 }
@@ -162,7 +162,7 @@ routes = [
 "declared_checks" = [4, 4, 4, 4, 4]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "product"
 "profile" = "linux_epyc_9454"
 "lcp" = { "median" = 32, "min" = 24, "max" = 32, "spread" = 8, "samples" = [24, 32, 32, 32, 28], "ceiling" = 56 }
@@ -177,7 +177,7 @@ routes = [
 "declared_checks" = [11, 11, 11, 11, 11]
 "route_code_requests" = [4, 4, 4, 4, 4]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "product"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 204, "min" = 200, "max" = 212, "spread" = 12, "samples" = [200, 204, 200, 204, 212], "ceiling" = 228 }
@@ -192,7 +192,7 @@ routes = [
 "declared_checks" = [11, 11, 11, 11, 11]
 "route_code_requests" = [4, 4, 4, 4, 4]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "form"
 "profile" = "linux_epyc_9454"
 "lcp" = { "median" = 32, "min" = 24, "max" = 36, "spread" = 12, "samples" = [24, 32, 24, 32, 36], "ceiling" = 60 }
@@ -207,7 +207,7 @@ routes = [
 "declared_checks" = [2, 2, 2, 2, 2]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "form"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 204, "min" = 196, "max" = 204, "spread" = 8, "samples" = [204, 204, 196, 204, 204], "ceiling" = 232 }
@@ -222,7 +222,7 @@ routes = [
 "declared_checks" = [2, 2, 2, 2, 2]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "live"
 "profile" = "linux_epyc_9454"
 "lcp" = { "median" = 24, "min" = 20, "max" = 32, "spread" = 12, "samples" = [20, 28, 32, 24, 24], "ceiling" = 56 }
@@ -237,7 +237,7 @@ routes = [
 "declared_checks" = [8, 8, 8, 8, 8]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "live"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 200, "min" = 200, "max" = 216, "spread" = 16, "samples" = [200, 200, 216, 200, 208], "ceiling" = 232 }
@@ -252,7 +252,7 @@ routes = [
 "declared_checks" = [8, 8, 8, 8, 8]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "notfound"
 "profile" = "linux_epyc_9454"
 "lcp" = { "median" = 28, "min" = 24, "max" = 36, "spread" = 12, "samples" = [28, 24, 32, 36, 24], "ceiling" = 60 }
@@ -263,7 +263,7 @@ routes = [
 "declared_checks" = [2, 2, 2, 2, 2]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.107ea2342932df91.reading]]
+[[lab."107ea2342932df91".reading]]
 "route" = "notfound"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 204, "min" = 200, "max" = 212, "spread" = 12, "samples" = [204, 212, 204, 212, 200], "ceiling" = 236 }
@@ -274,7 +274,7 @@ routes = [
 "declared_checks" = [2, 2, 2, 2, 2]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[lab.107ea2342932df91.byte_reading]
+[lab."107ea2342932df91".byte_reading]
 app = { "raw" = 340498, "brotli" = 92075, "script" = 264848, "script_brotli" = 73131 }
 documents = [
   { "document" = "products/index.html", "raw" = 3042, "brotli" = 642, "script" = 0, "script_brotli" = 0 },
@@ -1112,7 +1112,7 @@ publication = "development"
 inputs_per_sample = 31
 max_counts = [328, 1519, 1, 130, 744, 160, 992, 32]
 max_presented_ms = 38.144
-[lab.282e1453c6fb76a1.record]
+[lab."282e1453c6fb76a1".record]
 "date" = "2026-11-21T00:17:19.931Z"
 "browser" = "Chrome/156.0.8078.4"
 "os" = "macOS 27.2.1"
@@ -1125,7 +1125,7 @@ max_presented_ms = 38.144
 "timing_margin" = "See the lab timing ceiling rule in bar.toml."
 "hourly_validation" = "80 lab samples, 200 input readings and 80 repeat/Back pairs pass the lab bar."
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "marketing"
 "profile" = "mac"
 "lcp" = { "median" = 28, "min" = 16, "max" = 32, "spread" = 16, "samples" = [32, 28, 16, 24, 28], "ceiling" = 60 }
@@ -1136,7 +1136,7 @@ max_presented_ms = 38.144
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "marketing"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 212, "min" = 204, "max" = 228, "spread" = 24, "samples" = [208, 220, 204, 228, 212], "ceiling" = 244 }
@@ -1147,7 +1147,7 @@ max_presented_ms = 38.144
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "docs"
 "profile" = "mac"
 "lcp" = { "median" = 28, "min" = 20, "max" = 32, "spread" = 12, "samples" = [20, 28, 32, 28, 28], "ceiling" = 60 }
@@ -1158,7 +1158,7 @@ max_presented_ms = 38.144
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "docs"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 228, "min" = 224, "max" = 236, "spread" = 12, "samples" = [232, 228, 224, 236, 224], "ceiling" = 260 }
@@ -1169,7 +1169,7 @@ max_presented_ms = 38.144
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "counter"
 "profile" = "mac"
 "lcp" = { "median" = 28, "min" = 20, "max" = 32, "spread" = 12, "samples" = [28, 32, 28, 20, 28], "ceiling" = 60 }
@@ -1184,7 +1184,7 @@ max_presented_ms = 38.144
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "counter"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 236, "min" = 220, "max" = 252, "spread" = 32, "samples" = [220, 236, 236, 220, 252], "ceiling" = 268 }
@@ -1199,7 +1199,7 @@ max_presented_ms = 38.144
 "declared_checks" = [3, 3, 3, 3, 3]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "products"
 "profile" = "mac"
 "lcp" = { "median" = 24, "min" = 24, "max" = 32, "spread" = 8, "samples" = [24, 24, 24, 24, 32], "ceiling" = 56 }
@@ -1214,7 +1214,7 @@ max_presented_ms = 38.144
 "declared_checks" = [4, 4, 4, 4, 4]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "products"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 224, "min" = 212, "max" = 236, "spread" = 24, "samples" = [220, 212, 236, 232, 224], "ceiling" = 256 }
@@ -1229,7 +1229,7 @@ max_presented_ms = 38.144
 "declared_checks" = [4, 4, 4, 4, 4]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "product"
 "profile" = "mac"
 "lcp" = { "median" = 28, "min" = 24, "max" = 32, "spread" = 8, "samples" = [28, 24, 28, 32, 28], "ceiling" = 60 }
@@ -1244,7 +1244,7 @@ max_presented_ms = 38.144
 "declared_checks" = [11, 11, 11, 11, 11]
 "route_code_requests" = [4, 4, 4, 4, 4]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "product"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 228, "min" = 220, "max" = 232, "spread" = 12, "samples" = [232, 220, 232, 228, 224], "ceiling" = 260 }
@@ -1259,7 +1259,7 @@ max_presented_ms = 38.144
 "declared_checks" = [11, 11, 11, 11, 11]
 "route_code_requests" = [4, 4, 4, 4, 4]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "form"
 "profile" = "mac"
 "lcp" = { "median" = 28, "min" = 16, "max" = 32, "spread" = 16, "samples" = [16, 32, 28, 32, 20], "ceiling" = 60 }
@@ -1274,7 +1274,7 @@ max_presented_ms = 38.144
 "declared_checks" = [2, 2, 2, 2, 2]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "form"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 224, "min" = 216, "max" = 232, "spread" = 16, "samples" = [228, 216, 224, 232, 224], "ceiling" = 256 }
@@ -1289,7 +1289,7 @@ max_presented_ms = 38.144
 "declared_checks" = [2, 2, 2, 2, 2]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "live"
 "profile" = "mac"
 "lcp" = { "median" = 28, "min" = 24, "max" = 36, "spread" = 12, "samples" = [36, 24, 28, 28, 32], "ceiling" = 60 }
@@ -1304,7 +1304,7 @@ max_presented_ms = 38.144
 "declared_checks" = [8, 8, 8, 8, 8]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "live"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 224, "min" = 224, "max" = 228, "spread" = 4, "samples" = [224, 224, 228, 224, 228], "ceiling" = 256 }
@@ -1319,7 +1319,7 @@ max_presented_ms = 38.144
 "declared_checks" = [8, 8, 8, 8, 8]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "notfound"
 "profile" = "mac"
 "lcp" = { "median" = 28, "min" = 12, "max" = 28, "spread" = 16, "samples" = [12, 28, 12, 28, 28], "ceiling" = 60 }
@@ -1330,7 +1330,7 @@ max_presented_ms = 38.144
 "declared_checks" = [2, 2, 2, 2, 2]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[[lab.282e1453c6fb76a1.reading]]
+[[lab."282e1453c6fb76a1".reading]]
 "route" = "notfound"
 "profile" = "mobile_lab"
 "lcp" = { "median" = 228, "min" = 220, "max" = 236, "spread" = 16, "samples" = [220, 228, 224, 236, 228], "ceiling" = 260 }
@@ -1341,7 +1341,7 @@ max_presented_ms = 38.144
 "declared_checks" = [2, 2, 2, 2, 2]
 "route_code_requests" = [0, 0, 0, 0, 0]
 
-[lab.282e1453c6fb76a1.byte_reading]
+[lab."282e1453c6fb76a1".byte_reading]
 app = { "raw" = 340381, "brotli" = 92023, "script" = 264731, "script_brotli" = 73078 }
 documents = [
   { "document" = "products/index.html", "raw" = 3042, "brotli" = 642, "script" = 0, "script_brotli" = 0 },

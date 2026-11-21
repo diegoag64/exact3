@@ -140,20 +140,19 @@ pub(crate) fn inspect_entries<T>(
     if widgets.is_empty() && activities.is_empty() && watch.is_none() {
         return Ok(BTreeMap::new());
     }
-    let app = app
+    let root = app
         .canonicalize()
         .map_err(|e| refusal("snapshot-app", e.to_string(), Span::default()))?;
-    let app = app.as_path();
     let path = app.join("app.contract");
     let src = crate::read_source(&path)?;
-    let (file, sources) = crate::sources::load(&path, &src, app)?;
+    let (file, sources) = crate::sources::load(&path, &src, &root)?;
     let mut entries = BTreeMap::new();
     let mut errors = Vec::new();
     for widget in widgets
         .into_iter()
         .filter(|w| only.is_none_or(|name| name == w.kind))
     {
-        match compile_widget(file.clone(), &widget, Some(app), capture) {
+        match compile_widget(file.clone(), &widget, Some(&root), capture) {
             Ok((mut plan, sites)) => {
                 plan.app_id.clone_from(&manifest.id);
                 let kind = widget.kind.clone();
@@ -171,7 +170,7 @@ pub(crate) fn inspect_entries<T>(
         .into_iter()
         .filter(|a| only.is_none_or(|name| name == a.kind))
     {
-        match super::activities::compile_file(file.clone(), &activity, Some(app), capture) {
+        match super::activities::compile_file(file.clone(), &activity, Some(&root), capture) {
             Ok((mut plan, sites)) => {
                 plan.app_id.clone_from(&manifest.id);
                 let kind = activity.kind.clone();
