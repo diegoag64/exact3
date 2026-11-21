@@ -212,6 +212,7 @@ fn locked_packages(
 #[derive(Default)]
 pub(super) struct Snapshot {
     files: BTreeMap<PathBuf, Option<FileState>>,
+    library_directories: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     listing: Option<(Vec<String>, String)>,
     manifests: BTreeSet<String>,
 }
@@ -253,7 +254,26 @@ impl Snapshot {
                 return Err("the archive source list changed; rerun its publisher".into());
             }
         }
+        self.verify_library_directories(self.library_directories.keys())?;
         self.verify_files(self.files.keys())
+    }
+
+    fn verify_library_directories<'a>(
+        &self,
+        directories: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Result<()> {
+        for directory in directories {
+            let after = library_paths(directory)
+                .map_err(|error| format!("{error}; rerun its publisher"))?;
+            if after != self.library_directories[directory] {
+                return Err(format!(
+                    "Rust library directory {} changed; rerun its publisher",
+                    directory.display()
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 
     fn verify_manifests(&self, listing: &str) -> Result<()> {
@@ -304,7 +324,8 @@ pub(super) struct Inputs {
     common_files: BTreeSet<PathBuf>,
     shared_watch: Vec<PathBuf>,
     exempt: Vec<PathBuf>,
-    targets: BTreeMap<String, (Hash, Vec<PathBuf>)>,
+    host_library_directory: Option<PathBuf>,
+    targets: BTreeMap<String, (Hash, Option<PathBuf>)>,
     source_roots: BTreeSet<PathBuf>,
     source_owners: BTreeSet<PathBuf>,
 }
@@ -368,7 +389,7 @@ impl Inputs {
         inputs
             .packages
             .insert(package.into(), ArchiveInputs::default());
-        inputs.targets.insert(target.into(), ([0; 32], Vec::new()));
+        inputs.targets.insert(target.into(), ([0; 32], None));
         inputs
     }
 
@@ -455,6 +476,7 @@ impl Inputs {
                 common_files,
                 shared_watch,
                 exempt,
+                host_library_directory: None,
                 targets: BTreeMap::new(),
                 source_roots: BTreeSet::new(),
                 source_owners: BTreeSet::new(),
@@ -694,23 +716,17 @@ impl Inputs {
             let path = sysroot.join("lib/rustlib").join(target).join("lib");
             let hash = target_libraries(&path, snapshot)
                 .map_err(|error| format!("read Rust libraries for {target}: {error}"))?;
-            let files = snapshot
-                .files
-                .keys()
-                .filter(|file| file.starts_with(&path))
-                .cloned()
-                .collect::<Vec<_>>();
-            Ok::<_, Failure>((hash, files))
+            Ok::<_, Failure>((hash, path))
         };
-        let (host_libraries, host_watch) = libraries(&host, &mut snapshot)?;
-        shared_watch.extend(host_watch);
+        let (host_libraries, host_library_directory) = libraries(&host, &mut snapshot)?;
         let targets = targets
             .iter()
             .map(|&target| {
                 let digest = if target == host {
-                    (host_libraries, Vec::new())
+                    (host_libraries, None)
                 } else {
-                    libraries(target, &mut snapshot)?
+                    let (hash, directory) = libraries(target, &mut snapshot)?;
+                    (hash, Some(directory))
                 };
                 Ok((target.into(), digest))
             })
@@ -729,6 +745,7 @@ impl Inputs {
             common_files,
             shared_watch,
             exempt,
+            host_library_directory: Some(host_library_directory),
             targets,
             source_roots: roots,
             source_owners: owners,
@@ -772,10 +789,18 @@ impl Inputs {
                 return Err("the archive source list changed; rerun its publisher".into());
             }
         }
+        let libraries = self
+            .host_library_directory
+            .iter()
+            .chain(self.targets[target].1.iter());
+        self.snapshot
+            .verify_library_directories(libraries.clone())?;
         self.snapshot.verify_files(
             self.shared_watch
                 .iter()
-                .chain(&self.targets[target].1)
+                .chain(
+                    libraries.flat_map(|directory| &self.snapshot.library_directories[directory]),
+                )
                 .chain(&package.watch),
         )
     }
@@ -1349,15 +1374,31 @@ fn build_environment(name: &OsStr) -> bool {
         || matches!(name, "RUSTC" | "CC" | "AR" | "CXX" | "CARGO_INCREMENTAL")
 }
 
+fn library_paths(directory: &Path) -> io::Result<BTreeSet<PathBuf>> {
+    directory
+        .read_dir()
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect()
+        })
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "list Rust library directory {}: {error}",
+                    directory.display()
+                ),
+            )
+        })
+}
+
 pub(super) fn target_libraries(directory: &Path, snapshot: &mut Snapshot) -> io::Result<Hash> {
-    snapshot.watch(directory)?;
-    let files = fs::read_dir(directory)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<io::Result<BTreeSet<_>>>()?;
+    let files = library_paths(directory)?;
     let mut hash = Sha256::new();
-    for file in files {
-        snapshot.watch(&file)?;
-        let state = snapshot.files[&file]
+    for file in &files {
+        snapshot.watch(file)?;
+        let state = snapshot.files[file]
             .as_ref()
             .ok_or_else(|| io::Error::other(format!("{} disappeared", file.display())))?;
         frame(&mut hash, file.file_name().unwrap().as_encoded_bytes());
@@ -1365,6 +1406,9 @@ pub(super) fn target_libraries(directory: &Path, snapshot: &mut Snapshot) -> io:
         hash.update(state.modified.0.to_le_bytes());
         hash.update(state.modified.1.to_le_bytes());
     }
+    snapshot
+        .library_directories
+        .insert(directory.to_owned(), files);
     Ok(hash.finalize().into())
 }
 
