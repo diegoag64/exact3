@@ -53,6 +53,7 @@ impl FileInventory for Volume {
 
 impl FileLayer for Volume {
     fn len(&mut self, file: FileNumber) -> Result<u64, FileRefusal> {
+        let _part = span(Part::Files);
         self.count(|calls| calls.lengths += 1);
         self.bytes
             .borrow()
@@ -62,6 +63,7 @@ impl FileLayer for Volume {
     }
 
     fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileRefusal> {
+        let _part = span(Part::Files);
         if let Some(trace) = self.read_trace.borrow_mut().as_mut() {
             trace.push((file, at, out.len()));
         }
@@ -81,6 +83,7 @@ impl FileLayer for Volume {
     }
 
     fn write(&mut self, file: FileNumber, at: u64, data: &[u8]) -> Result<(), FileRefusal> {
+        let _part = span(Part::Files);
         self.count(|calls| {
             calls.writes += 1;
             calls.written_bytes += data.len() as u64;
@@ -111,6 +114,7 @@ impl FileLayer for Volume {
     }
 
     fn flush(&mut self, file: FileNumber) -> Result<(), FileRefusal> {
+        let _part = span(Part::Files);
         self.count(|calls| calls.flushes += 1);
         if !self.bytes.borrow().contains_key(&file) {
             return Err(FileRefusal::NotFound);
@@ -416,7 +420,7 @@ fn interleaved_freeze(
             let written = after.written_bytes - before.written_bytes;
             let flushes = after.flushes - before.flushes;
             let budget = store.options.slice_bytes as u64;
-            assert!(file_calls <= 4 + 4 * (budget / (format::UNIT - 4)) + 11);
+            assert!(file_calls <= 4 + 3 * (budget / (format::UNIT - 4)) + 11);
             assert!(written <= budget && flushes <= 3);
             if first_busy.is_none() {
                 println!(

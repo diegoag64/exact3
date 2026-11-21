@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::checks::Defect;
-use super::format::{boundary, damage, file_error, header, ENTRY_HEADER, UNIT};
+use super::format::{boundary, damage, file_error, header, Wide, ENTRY_HEADER, UNIT};
 use super::manifest::FORMAT_RUNS;
 use super::run::{self, BlockBuilder, Cursor, Path, Run, Tree};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
@@ -62,14 +62,21 @@ pub(crate) struct Rewrite {
     /// block was full and is on its way out. A delete is asked once.
     kept: bool,
     cursors: [Cursor; FORMAT_RUNS],
+    /// The checksum's sixteen tables, 16 KiB built when the job begins and dropped with
+    /// it: the job checks each block it reads and writes sixteen bytes a step.
+    wide: Option<std::rc::Rc<Wide>>,
     block: BlockBuilder,
     tree: Tree,
     pending: Vec<u8>,
     written: usize,
+    /// What a slice puts in the file, gathered for its one write: a slice at most, kept
+    /// for the job.
+    out: Vec<u8>,
 }
 
 impl Rewrite {
-    pub(crate) fn new(file: FileNumber, last: u64, job: Job) -> Self {
+    pub(crate) fn new(file: FileNumber, last: u64, job: Job, wide: bool, ahead: usize) -> Self {
+        let wide = wide.then(|| std::rc::Rc::new(Wide::new()));
         Self {
             file,
             job,
@@ -87,16 +94,19 @@ impl Rewrite {
             stage: Stage::Rows,
             after: Vec::new(),
             kept: false,
-            cursors: std::array::from_fn(|_| Cursor::new(false, false)),
+            cursors: std::array::from_fn(|_| Cursor::new(false, false, wide.clone(), ahead)),
+            wide,
             block: BlockBuilder::default(),
             tree: Tree::default(),
             pending: header(3),
             written: 0,
+            out: Vec::new(),
         }
     }
 
     fn queue_block(&mut self) -> Result<(), Refusal> {
-        self.pending = std::mem::take(&mut self.block).finish(self.offset, &mut self.tree)?;
+        let wide = self.wide.as_deref();
+        self.pending = std::mem::take(&mut self.block).finish(self.offset, &mut self.tree, wide)?;
         Ok(())
     }
 
@@ -110,6 +120,8 @@ impl Rewrite {
         budget: usize,
         #[cfg(test)] defect: super::checks::Defect,
     ) -> Result<(), Refusal> {
+        #[cfg(test)]
+        let _part = crate::checks::span(crate::checks::Part::Merge);
         #[cfg(test)]
         let budget = if defect == super::checks::Defect::OversizeSlice {
             budget.saturating_mul(4)
@@ -132,6 +144,8 @@ impl Rewrite {
         };
         let mut output = budget.min(flush_bytes - (self.offset - self.flushed) as usize);
         let mut input = budget;
+        self.out.clear();
+        self.out.reserve(output);
         let after = self.after.clone();
         let mut edits = frozen
             .range(Excluded(after.as_slice()), Unbounded)
@@ -147,9 +161,7 @@ impl Rewrite {
                 let left = &self.pending[self.written..];
                 let count = output.min(left.len());
                 let next = self.offset.checked_add(count as u64).ok_or(Refusal::Full)?;
-                files
-                    .write(self.file, self.offset, &left[..count])
-                    .map_err(file_error)?;
+                self.out.extend_from_slice(&left[..count]);
                 self.offset = next;
                 self.written += count;
                 output = output.saturating_sub(count);
@@ -246,7 +258,7 @@ impl Rewrite {
                             self.queue_block()?;
                             continue;
                         }
-                        self.block.push(key, value);
+                        self.block.push(key, value, self.wide.as_deref());
                         self.max_key = self.max_key.max(key.len());
                         self.rows = self.rows.checked_add(1).ok_or(Refusal::Full)?;
                         self.deletes += u64::from(value.is_none());
@@ -295,6 +307,15 @@ impl Rewrite {
                 },
                 Stage::Ready { .. } => break,
             }
+        }
+        // The slice's bytes follow one another in the file, so they are one write.
+        let mut at = self.offset - self.out.len() as u64;
+        let pieces = self.out.len().max(1);
+        #[cfg(test)]
+        let pieces = [pieces, run::BLOCK_BYTES][usize::from(defect == Defect::WritesByBlock)];
+        for piece in self.out.chunks(pieces) {
+            files.write(self.file, at, piece).map_err(file_error)?;
+            at += piece.len() as u64;
         }
         if self.offset - self.flushed == flush_bytes as u64 && self.ready().is_none() {
             files.flush(self.file).map_err(file_error)?;
@@ -445,15 +466,16 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         if self.rewrite.is_some() {
             return self.job_step(true);
         }
-        // The host is asked once, before the call is routed, where a freeze or a merge
-        // may begin in it, and both are chosen and admitted on the figure it states now:
-        // a merge it no longer holds is not begun, so it does not stand ahead of the
-        // freeze that is owed.
+        // The host is asked once, where a freeze or a merge may begin in the call, and
+        // both are chosen and admitted on the figure it states now: a merge it no longer
+        // holds is not begun, so it does not stand ahead of the freeze that is owed. A
+        // call in which neither may begin is routed once and asks nothing.
         let stale = self.routed(owed);
-        if stale.0.is_some() || stale.1.is_some() {
+        let asked = stale.0.is_some() || stale.1.is_some();
+        if asked {
             self.begins()?;
         }
-        let (flush, merge) = self.routed(owed);
+        let (flush, merge) = if asked { self.routed(owed) } else { stale };
         #[cfg(test)]
         let flush = [flush, stale.0]
             [usize::from(self.defect == super::checks::Defect::RoutesOnStaleFigure)];
@@ -497,8 +519,6 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     /// the merge it begins where there is no such flush. A freeze with no place in the
     /// list waits for the merge in flight or for the merge that is due. A commit
     /// refused for room owes a merge of every run, which gives up a merge of fewer.
-    /// `step` begins what this states and `left` states its bound, so the pace's
-    /// figures are of the jobs that run.
     fn routed(&self, owed: bool) -> (Option<Job>, Option<Job>) {
         let all = Job {
             frozen: false,
@@ -679,10 +699,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     /// first. The stretch bounds what a range passes and the count bounds the rows the
     /// oldest run keeps under deletes that lie apart. A run the flush holds is left. Two
     /// runs of the newest level are not such a pair: the leading runs of that level are
-    /// joined in one merge once they are `JOIN`, or two where one of them owes for its
-    /// deletes, whichever it is: the join writes less than the merge down, a newer run
-    /// may undo the deletes of one under it, and the newest run's deletes go down only
-    /// through the runs under it. An older pair that is due goes first.
+    /// joined in one merge, all of them, once they are `JOIN`, or once they are two or
+    /// more and one of them owes for its deletes, whichever it is: the join writes less
+    /// than the merge down, a newer run may undo the deletes of one under it, and the
+    /// newest run's deletes go down only through the runs under it. An older pair that
+    /// is due goes first.
     pub(crate) fn merge_job(&self) -> Option<Job> {
         #[cfg(test)]
         if let Some(job) = self.plan.filter(|job| !job.frozen) {
@@ -751,74 +772,6 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         self.holds(self.job_bound(job, 0)).then_some(job)
     }
 
-    /// The most bytes a job has still to write (`Pace`): the bound of the job the next
-    /// call begins, by the routing that begins it; else, of a job in flight, the bound
-    /// on its output's length less what the output holds, and a slice at least; else
-    /// the bound of a run of the live log's records where a freeze is owed and waits
-    /// for a place, or of the merge that is due behind a flush.
-    pub(crate) fn left(&self, flush: bool) -> u64 {
-        let slice = self.options.slice_bytes as u64;
-        let (job, log) = if flush {
-            (&self.rewrite, self.frozen_records)
-        } else {
-            (&self.merge, 0)
-        };
-        let (owed, live) = (self.owed(), self.log.record_bytes * u64::from(flush));
-        #[cfg(test)]
-        let (log, whole, owed) = match self.defect {
-            super::checks::Defect::PaceForgetsLog => (0, false, owed),
-            super::checks::Defect::PaceForgetsPressed => (log, false, self.freeze_due()),
-            defect => (log, defect == super::checks::Defect::PaceKeepsWhole, owed),
-        };
-        let (flushes, merges) = match self.rewrite {
-            Some(_) => (None, None),
-            None => self.routed(owed),
-        };
-        let begins = if flush {
-            flushes
-        } else {
-            merges.filter(|_| flushes.is_none())
-        };
-        let alone = Job {
-            frozen: true,
-            from: 0,
-            to: 0,
-        };
-        match (begins, job) {
-            (Some(job), _) => self.job_bound(job, live),
-            #[cfg(test)]
-            (None, Some(job)) if whole => self.job_bound(job.job, log),
-            (None, Some(job)) => (self.job_bound(job.job, log))
-                .saturating_sub(job.offset)
-                .max(slice),
-            (None, None) if !flush => self.merge_job().map_or(0, |job| self.job_bound(job, 0)),
-            #[cfg(test)]
-            (None, None) if self.defect == Defect::PaceWaitsByRecords && owed => live,
-            (None, None) if owed && self.log.end > UNIT => self.job_bound(alone, live),
-            (None, None) => 0,
-        }
-    }
-
-    /// The bytes of runs the list can still take before a freeze has no place (`Pace`).
-    pub(crate) fn list_room(&self) -> u64 {
-        let held = self
-            .merge
-            .as_ref()
-            .map_or(self.runs.len(), |merge| merge.job.from);
-        let small = self.small(held);
-        #[cfg(test)]
-        let small = match self.defect {
-            super::checks::Defect::PaceRoomOfFreePlaces => 0,
-            _ => small,
-        };
-        let bytes = self.runs[..small]
-            .iter()
-            .map(|run| run.file.length)
-            .sum::<u64>();
-        let places = self.options.list_runs.saturating_sub(self.runs.len()) + small;
-        (places as u64 * self.options.level_bytes).saturating_sub(bytes)
-    }
-
     /// The most bytes the output of `job` takes: the blocks of its input runs and, with
     /// the frozen memtable, `log` bytes of records, under their longest key.
     fn job_bound(&self, job: Job, log: u64) -> u64 {
@@ -874,7 +827,13 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 
     /// Starts `job` on the next file number, with `last` its output's last commit.
     pub(crate) fn begin(&mut self, last: u64, job: Job) {
-        let mut rewrite = Rewrite::new(self.ahead, last, job);
+        let wide = true;
+        #[cfg(test)]
+        let wide = wide && self.defect != Defect::BlocksByteAStep;
+        let ahead = self.options.slice_bytes.min(RUN_FLUSH_BYTES);
+        #[cfg(test)]
+        let ahead = [ahead, 0][usize::from(self.defect == Defect::ReadsByBlock)];
+        let mut rewrite = Rewrite::new(self.ahead, last, job, wide, ahead);
         if job.from != 0 || job.to != self.runs.len() {
             rewrite.reserve = self.job_bound(job, self.frozen_extent.saturating_sub(UNIT));
         }

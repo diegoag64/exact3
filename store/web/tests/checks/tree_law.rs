@@ -555,14 +555,14 @@ fn shape_written(rows: u32, key: usize, value: usize) -> (usize, usize, u64) {
         name[..4].copy_from_slice(&row.to_be_bytes());
         if !block.fits(&name, Some(&value)) {
             at += std::mem::take(&mut block)
-                .finish(at, &mut tree)
+                .finish(at, &mut tree, None)
                 .unwrap()
                 .len() as u64;
             blocks += 1;
         }
-        block.push(&name, Some(&value));
+        block.push(&name, Some(&value), None);
     }
-    at += block.finish(at, &mut tree).unwrap().len() as u64;
+    at += block.finish(at, &mut tree, None).unwrap().len() as u64;
     while let Some(page) = tree.page(at) {
         assert!(
             page.len() <= 4_096 || tree.index_at == at,

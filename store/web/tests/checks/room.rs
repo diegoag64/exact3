@@ -708,3 +708,51 @@ fn seeded_store_that_asks_at_each_reserve_of_a_commit_is_refused() {
         assert!(refused.starts_with("3 allowance calls"), "{refused}");
     }
 }
+
+const UNOWED: &str = "a commit refused for room left no work owed";
+const UNBEGUN: &str = "the call after a commit refused for room began no freeze";
+
+/// A commit refused for room leaves work owed, and the next call begins it (LLP
+/// 1172.026.004 §5). No bound of the logs owes a freeze here and the host states 1 MiB:
+/// batches of 100 rows are admitted with nothing owed until one is answered busy for
+/// room. The store's pace then says work is owed, which is what a host's debt reads,
+/// and one maintenance call freezes the log and begins the flush of every run.
+fn refused_for_room(defect: Defect) -> Result<u32, &'static str> {
+    let mut driver = directory(TestHost::default(), defect);
+    driver.inner.options = never_frozen();
+    driver.host.allowance.set(Some(1 << 20));
+    let disk = driver.prepare(Path::new(DIR));
+    let mut store = driver.open(Path::new(DIR), 1).unwrap();
+    let mut admitted = 0;
+    let refusal = loop {
+        assert!(!store.written().owes && store.rewrite.is_none());
+        match store.commit(&rows(100 * admitted, 100), Durability::Strict) {
+            Ok(()) => admitted += 1,
+            Err(refusal) => break refusal,
+        }
+    };
+    assert!(
+        admitted >= 4 && refusal == Refusal::Busy,
+        "{admitted} commits, then {refusal}"
+    );
+    if !store.written().owes {
+        return Err(UNOWED);
+    }
+    serve(&disk, &mut store, true);
+    assert_eq!(store.maintain(), Ok(true));
+    if store.state.frozen.is_none() || store.rewrite.is_none() {
+        return Err(UNBEGUN);
+    }
+    Ok(admitted)
+}
+
+#[test]
+fn a_commit_refused_for_room_leaves_work_owed_and_the_next_call_begins_it() {
+    refused_for_room(Defect::None).unwrap();
+}
+
+/// A store that forgets the refusal says nothing is owed, so no host would call it.
+#[test]
+fn seeded_commit_refused_for_room_that_owes_nothing_is_refused() {
+    assert_eq!(refused_for_room(Defect::NoPressure), Err(UNOWED));
+}

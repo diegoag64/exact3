@@ -1,6 +1,6 @@
 use crate::format::{
-    checksum, damage, decode_entry, encode_entry, file_error, kind, u32_at, u64_at, word,
-    ENTRY_HEADER,
+    checksum, checksum_by, damage, decode_entry, encode_entry, file_error, kind, u32_at, u64_at,
+    word, Wide, ENTRY_HEADER,
 };
 use exact_store_api::{validate_key, Bound, Refusal, MAX_BATCH_BYTES, MAX_KEY_BYTES};
 use exact_store_files::{FileLayer, FileNumber};
@@ -79,14 +79,14 @@ pub(crate) struct Entry<'a> {
 }
 
 /// The six bits a key sets in its block's filter (LLP 1172.026.004.000 §7).
-fn bits(key: &[u8]) -> impl Iterator<Item = usize> {
-    let hash = checksum(&[key]);
+fn bits(key: &[u8], wide: Option<&Wide>) -> impl Iterator<Item = usize> {
+    let hash = checksum_by(wide, key);
     (0..6).map(move |probe| ((hash & 0xffff) + probe * (hash >> 16 | 1)) as usize % 128)
 }
 
 /// Whether a filter has every bit of a key.
 fn admits(filter: &[u8], key: &[u8]) -> bool {
-    bits(key).all(|bit| {
+    bits(key, None).all(|bit| {
         filter
             .get(bit / 8)
             .is_some_and(|byte| byte >> (bit % 8) & 1 != 0)
@@ -138,7 +138,7 @@ fn verify(
         Defect::LooseBracket => (true, first, None),
         _ => (true, first, next),
     };
-    let entries = payload(page, checked)
+    let entries = payload(page, checked, None)
         .filter(|entries| !checked || u32_at(page, entries.len()) == Some(sum))
         .ok_or_else(|| damage("run index page checksum failed"))?;
     // A page of one entry under a one-byte key: a leaf page below level 2, or a page above.
@@ -178,6 +178,10 @@ fn verify(
     }
     Ok((longest, named))
 }
+
+/// What a block is read with: the first key of the block after it, a job's tables and
+/// what its cursor has read ahead.
+type Source<'a> = (Option<&'a [u8]>, Option<&'a Wide>, Option<&'a mut Ahead>);
 
 /// Which leaf entry a path is stood on: the first, the last, or the last whose first key
 /// is at or below a key.
@@ -278,6 +282,8 @@ struct Cache {
 
 impl Cache {
     fn get(&mut self, offset: u64) -> Option<Page> {
+        #[cfg(test)]
+        let _part = crate::checks::span(crate::checks::Part::Cache);
         let at = self
             .pages
             .binary_search_by_key(&offset, |(_, page)| page.offset);
@@ -287,6 +293,8 @@ impl Cache {
     }
 
     fn put(&mut self, page: Page, #[cfg(test)] defect: Defect) {
+        #[cfg(test)]
+        let _part = crate::checks::span(crate::checks::Part::Cache);
         let size = page.entries.len() + CHECKSUM;
         let limit = self.limit;
         #[cfg(test)]
@@ -750,7 +758,7 @@ impl Run {
         &self,
         files: &mut impl FileLayer,
         block: &Entry<'_>,
-        next: Option<&[u8]>,
+        source: Source<'_>,
         #[cfg(test)] defect: Defect,
     ) -> Result<DataBlock, Refusal> {
         let mut bytes = vec![0; block.length as usize];
@@ -758,7 +766,7 @@ impl Run {
         self.read_entries(
             files,
             block,
-            next,
+            source,
             &mut bytes,
             &mut |at, key, value| {
                 entries.push((at, key.len(), value.map(<[u8]>::len)));
@@ -792,7 +800,7 @@ impl Run {
         self.read_entries(
             files,
             block,
-            next,
+            (next, None, None),
             bytes,
             &mut |at, candidate, value| {
                 while let Some((key, position)) = group.get_mut(asked) {
@@ -844,18 +852,32 @@ impl Run {
         &self,
         files: &mut impl FileLayer,
         block: &Entry<'_>,
-        next: Option<&[u8]>,
+        (next, wide, ahead): Source<'_>,
         bytes: &mut [u8],
         visit: &mut dyn FnMut(usize, &[u8], Option<&[u8]>),
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
-        files
-            .read(self.file.number, block.offset, bytes)
-            .map_err(file_error)?;
+        let (file, at) = (self.file.number, block.offset);
+        match ahead {
+            None => files.read(file, at, bytes).map_err(file_error)?,
+            // A block that is not all in what was read ahead begins the next read, which
+            // ends with the blocks, where the index begins.
+            Some(Ahead(start, held, most)) => {
+                if at < *start || at + bytes.len() as u64 > *start + held.len() as u64 {
+                    let length = (self.index_at - at).min((*most).max(bytes.len()) as u64);
+                    held.resize(length as usize, 0);
+                    files.read(file, at, held).map_err(file_error)?;
+                    *start = at;
+                }
+                let from = (at - *start) as usize;
+                bytes.copy_from_slice(&held[from..from + bytes.len()]);
+            }
+        }
         let verify = true;
         #[cfg(test)]
         let verify = verify && defect != Defect::UncheckedRunBlock;
-        let mut left = payload(bytes, verify).ok_or_else(|| damage("run block checksum failed"))?;
+        let mut left =
+            payload(bytes, verify, wide).ok_or_else(|| damage("run block checksum failed"))?;
         let (mut previous, mut filter) = (None, [0; FILTER]);
         while !left.is_empty() {
             let at = bytes.len() - CHECKSUM - left.len() + ENTRY_HEADER;
@@ -872,7 +894,7 @@ impl Run {
             {
                 return Err(damage("run block entries are out of bounds"));
             }
-            bits(key).for_each(|bit| filter[bit / 8] |= 1 << (bit % 8));
+            bits(key, wide).for_each(|bit| filter[bit / 8] |= 1 << (bit % 8));
             visit(at, key, value);
             previous = Some(key);
         }
@@ -917,10 +939,12 @@ impl Run {
     }
 }
 
-fn payload(bytes: &[u8], verify: bool) -> Option<&[u8]> {
+fn payload<'a>(bytes: &'a [u8], verify: bool, wide: Option<&Wide>) -> Option<&'a [u8]> {
+    #[cfg(test)]
+    let _part = crate::checks::span(crate::checks::Part::Checksum);
     let end = bytes.len().checked_sub(CHECKSUM)?;
     let (data, _) = bytes.split_at(end);
-    (!verify || checksum(&[data]) == u32_at(bytes, end)?).then_some(data)
+    (!verify || checksum_by(wide, data) == u32_at(bytes, end)?).then_some(data)
 }
 
 /// An entry of a page: a leaf's with its block's filter, or one above with its page's
@@ -959,6 +983,8 @@ pub(crate) struct Tree {
 
 impl Tree {
     fn push(&mut self, first: &[u8], offset: u64, length: usize, filter: &[u8]) {
+        #[cfg(test)]
+        let _part = crate::checks::span(crate::checks::Part::Index);
         if self.leaves.len() - self.open + LEAF + first.len() + CHECKSUM > BLOCK_BYTES {
             self.seal();
         }
@@ -982,6 +1008,8 @@ impl Tree {
     /// The next bytes of the index, which the writer puts at `offset`: the leaf level
     /// first, then one page of a level above. None once the root is written.
     pub(crate) fn page(&mut self, offset: u64) -> Option<Vec<u8>> {
+        #[cfg(test)]
+        let _part = crate::checks::span(crate::checks::Part::Index);
         let leaves = self.depth == 0;
         if leaves {
             self.seal();
@@ -1047,7 +1075,7 @@ impl Tree {
         bytes.extend(shape.to_le_bytes());
         bytes.extend(deletes.to_le_bytes());
         bytes.extend(last.to_le_bytes());
-        let crc = append_checksum(&mut bytes);
+        let crc = append_checksum(&mut bytes, None);
         Some((bytes, crc))
     }
 
@@ -1110,25 +1138,39 @@ impl BlockBuilder {
         self.bytes.is_empty() || self.bytes.len() + entry + CHECKSUM <= BLOCK_BYTES
     }
 
-    pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) {
+    pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>, wide: Option<&Wide>) {
+        #[cfg(test)]
+        let _part = crate::checks::span(crate::checks::Part::Blocks);
         encode_entry(&mut self.bytes, key, value);
-        bits(key).for_each(|bit| self.filter[bit / 8] |= 1 << (bit % 8));
+        bits(key, wide).for_each(|bit| self.filter[bit / 8] |= 1 << (bit % 8));
     }
 
-    pub(crate) fn finish(mut self, offset: u64, tree: &mut Tree) -> Result<Vec<u8>, Refusal> {
-        append_checksum(&mut self.bytes);
+    pub(crate) fn finish(
+        mut self,
+        at: u64,
+        tree: &mut Tree,
+        wide: Option<&Wide>,
+    ) -> Result<Vec<u8>, Refusal> {
+        append_checksum(&mut self.bytes, wide);
         let (first, _) = decode_entry(&mut self.bytes.as_slice())
             .ok_or_else(|| damage("missing first run block entry"))?;
-        tree.push(first, offset, self.bytes.len(), &self.filter);
+        tree.push(first, at, self.bytes.len(), &self.filter);
         Ok(self.bytes)
     }
 }
 
-pub(crate) fn append_checksum(bytes: &mut Vec<u8>) -> u32 {
-    let crc = checksum(&[bytes]);
+pub(crate) fn append_checksum(bytes: &mut Vec<u8>, wide: Option<&Wide>) -> u32 {
+    #[cfg(test)]
+    let _part = crate::checks::span(crate::checks::Part::Checksum);
+    let crc = checksum_by(wide, bytes);
     bytes.extend(crc.to_le_bytes());
     crc
 }
+
+/// Where the bytes of a run's blocks that a job's cursor holds begin, those bytes, and
+/// the most it reads at once: the blocks follow one another in the file, so a job reads
+/// a slice of them in one call.
+pub(crate) struct Ahead(u64, Vec<u8>, usize);
 
 /// A walk over a run's blocks in key order, either way.
 pub(crate) struct Cursor {
@@ -1136,17 +1178,23 @@ pub(crate) struct Cursor {
     reverse: bool,
     /// A range reads pages through the cache. A rewrite reads them from the file.
     cached: bool,
+    /// A job's tables, by which it checks the blocks it reads sixteen bytes a step.
+    wide: Option<Rc<Wide>>,
+    /// What a job has read ahead of its run's blocks, a slice at most.
+    ahead: Ahead,
     started: bool,
     done: bool,
     current: Option<(DataBlock, usize)>,
 }
 
 impl Cursor {
-    pub(crate) fn new(reverse: bool, cached: bool) -> Self {
+    pub(crate) fn new(reverse: bool, cached: bool, wide: Option<Rc<Wide>>, most: usize) -> Self {
         Self {
             path: Path::default(),
             reverse,
             cached,
+            wide,
+            ahead: Ahead(0, Vec::new(), most),
             started: false,
             done: false,
             current: None,
@@ -1166,6 +1214,8 @@ impl Cursor {
         if self.current.is_some() || self.done {
             return Ok(());
         }
+        #[cfg(test)]
+        let _part = crate::checks::span(crate::checks::Part::Load);
         let key = |bound| match bound {
             Bound::Included(key) | Bound::Excluded(key) => Some(key),
             Bound::Unbounded => None,
@@ -1222,12 +1272,13 @@ impl Cursor {
         self.done = reverse && key(lo).is_some_and(|key| block.first <= key);
         #[cfg(test)]
         if defect == Defect::ExtraRangeBlock {
-            run.read_block(files, &block, next, defect)?;
+            run.read_block(files, &block, (next, None, None), defect)?;
         }
+        let ahead = Some(&mut self.ahead).filter(|ahead| ahead.2 > 0);
         let data = run.read_block(
             files,
             &block,
-            next,
+            (next, self.wide.as_deref(), ahead),
             #[cfg(test)]
             defect,
         )?;

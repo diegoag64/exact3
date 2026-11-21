@@ -14,6 +14,8 @@ mod levels;
 mod maintenance;
 mod open_law;
 mod owed;
+mod parts;
+pub(crate) use parts::{span, summed, Part};
 mod reads;
 mod replay_law;
 mod reserved;
@@ -125,18 +127,14 @@ pub(super) enum Defect {
     /// A writer asks again for a delete whose block it wrote before the delete went in.
     AsksAtEachFit,
     UnorderedList,
+    /// A slice writes its output a block's length at a time.
+    WritesByBlock,
+    /// A job checks the blocks it reads and writes a byte a step.
+    BlocksByteAStep,
+    /// A job reads each block of its inputs in a call of its own.
+    ReadsByBlock,
     FreezeByRun,
     FlushIntoSealed,
-    /// The pace's figure of a flush leaves out the frozen log's records.
-    PaceForgetsLog,
-    /// The pace's figure of a job in flight is not reduced by what its output holds.
-    PaceKeepsWhole,
-    /// The pace's room counts the list's free places and no leading run.
-    PaceRoomOfFreePlaces,
-    /// The pace's figure of a freeze that waits for a place is its log's bytes of records.
-    PaceWaitsByRecords,
-    /// The pace's figures leave out a commit refused for room.
-    PaceForgetsPressed,
     /// No merge is ever due and every flush takes the newest run with it: one run of
     /// the newest level at any length, which each flush writes again.
     NeverMergesDown,

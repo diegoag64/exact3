@@ -53,8 +53,8 @@ fn crc_byte(crc: u32, byte: u8) -> u32 {
 }
 
 /// Sixteen tables that take a checksum sixteen bytes a step. A replay builds them from
-/// the one table at its first record, so they cost a store that ships no byte, and an
-/// open whose log holds no record no time.
+/// the one table at its first record and a job when it begins, so they cost a store that
+/// ships no byte, and an open whose log holds no record no time.
 pub(crate) struct Wide(pub(crate) Box<[[u32; 256]; 16]>);
 
 impl Wide {
@@ -110,6 +110,19 @@ impl Checksum {
     pub(crate) fn finish(&self) -> u32 {
         !self.0
     }
+}
+
+/// The checksum of a block or of a key for its filter: sixteen bytes a step where a job
+/// has built the tables, and a byte a step otherwise.
+pub(crate) fn checksum_by(wide: Option<&Wide>, bytes: &[u8]) -> u32 {
+    #[cfg(test)]
+    crate::checks::summed(wide.is_some(), bytes.len());
+    let mut sum = Checksum::default();
+    match wide {
+        Some(wide) => wide.update(&mut sum, bytes),
+        None => sum.update(bytes),
+    }
+    sum.finish()
 }
 
 pub(crate) fn checksum(parts: &[&[u8]]) -> u32 {

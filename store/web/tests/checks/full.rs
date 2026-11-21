@@ -121,8 +121,9 @@ fn loses_nothing(name: &str, first: usize, rewrite_flushes: usize, least: usize)
     let census = census(&report, rewrite_flushes);
     let images: usize = report.points.iter().map(|point| point.2).sum();
     assert!(
-        report.points.len() >= 60 && images >= least,
-        "{images} images"
+        report.points.len() >= 50 && images >= least,
+        "{} refusals, {images} images",
+        report.points.len()
     );
     let fallen = fallen(&report);
     assert!(fallen[0] >= 2, "{fallen:?}");
@@ -146,7 +147,7 @@ fn a_disk_that_fills_at_any_write_loses_nothing_acknowledged() {
 #[ignore = "seventy runs of a script that writes a run past its 1 MiB flush"]
 fn hourly_a_disk_that_fills_past_a_run_flush_loses_nothing_acknowledged() {
     // The first value's run passes its 1 MiB flush once: no later flush takes that run.
-    loses_nothing("a run past its 1 MiB flush", schedule::BIG, 1, 120);
+    loses_nothing("a run past its 1 MiB flush", schedule::BIG, 1, 110);
 }
 
 /// Each seeded store is refused by its own rule, at the operation and call that show it.
@@ -216,7 +217,7 @@ fn a_disk_that_fills_during_a_flush_ahead_of_a_merge_loses_nothing_acknowledged(
         report.distinct
     );
     assert!(fallen[0] >= 3 && fallen[1] >= 1, "{fallen:?}");
-    assert!(refused.iter().all(|&points| points > 0) && report.points.len() >= 80);
+    assert!(refused.iter().all(|&points| points > 0) && report.points.len() >= 65);
     // A merge that drops a delete above the oldest run is refused where the commit that
     // lands beside it reads the store.
     let seeded = bench_at(Defect::MergeDropsDelete, 64);

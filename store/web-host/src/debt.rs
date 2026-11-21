@@ -5,11 +5,14 @@ use exact_store_web::{Options, Pace};
 
 /// The bytes of maintenance a commit is charged for each byte it took of the bounds of
 /// the logs: `BASE`, and one more for each `PER` bytes the store's files held when it
-/// last left its rest. `BASE` is the flush: at most 10 MiB, the 2 MiB of records at two
-/// thirds of their bound and a newest run of 8 MiB, written in the 1 MiB that is left,
-/// which is 1 MiB of extent where a commit's records are all of its extent. `PER` is a
-/// merge into the oldest run, which is the size of the store and must fit in the log the
-/// list and the bounds leave it.
+/// last left its rest. `BASE` is the work of the newest level. A flush with a place in
+/// the list writes its records alone, at most the 2 MiB at two thirds of their bound; a
+/// flush from a full list takes the leading runs of that level with it; and three such
+/// runs, each under 8 MiB, are joined behind it, under 24 MiB written in the log the
+/// list's places and the bounds leave. The 10 is kept for them: it is what a flush that
+/// wrote 10 MiB in the 1 MiB of log past two thirds needed. `PER` is a merge into the
+/// oldest run, which is the size of the store and must fit in the log the list and the
+/// bounds leave it.
 pub(crate) const BASE: u64 = 10;
 pub(crate) const PER: u64 = 11 << 20;
 
@@ -114,8 +117,9 @@ pub(crate) enum Seed {
 pub(crate) struct Debt {
     owed: u64,
     /// The last maintenance call owed nothing and the logs have not neared a bound since:
-    /// commits are charged nothing, so a burst's flushes are few, each rewriting the
-    /// newest run. A store just opened is not at rest: a recovery may have left work.
+    /// commits are charged nothing, so a burst's first flush is of a whole log, and the
+    /// newest level has fewer runs to join. A store just opened is not at rest: a
+    /// recovery may have left work.
     resting: bool,
     /// The charge for a byte, read at the first commit and at each one of a store at rest.
     rate: u64,

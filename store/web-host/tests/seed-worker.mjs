@@ -239,8 +239,15 @@ function imports(files, view) {
       thrown = true;
       throw new DOMException('the file call threw', 'InvalidStateError');
     }
+    // A module that writes a slice a block at a time: each block is a call of its own.
+    if (defect === 'write-blocks' && name === 'write' && args[3] > 4096) {
+      let code = 0;
+      for (let done = 0; done < args[3] && !code; done += 4096) code = counted.write(args[0], args[1] + BigInt(done), args[2] + done, Math.min(4096, args[3] - done));
+      return code;
+    }
     if (name !== 'files' && name !== 'allowance') fileCalls++;
     if (name === 'write') wrote += args[3];
+    if (counts && name === 'write') counts.wrote = (counts.wrote ?? 0) + args[3];
     // A pool step is a truncate, or a unit written at a pool file's start.
     if (name === 'truncate' || (name === 'write' && args[1] === 0n && args[3] === 4096)) steps++;
     if (counts) counts.calls[name] = (counts.calls[name] ?? 0) + 1;

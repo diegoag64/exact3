@@ -606,6 +606,40 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     } finally { store.stop(); }
   }
 
+  // A slice of a rewrite is one write (LLP 1172.026.004 §5, the slice's law). Twenty
+  // batches of 100 rows are a log of 700 KB, which a freeze at 64 KiB owes flushes for.
+  // The worker makes the calls each commit is charged, and the page then makes every call
+  // until none is owed, counting its own: one that puts a whole slice of 32 KiB in a
+  // run's file makes one write for it, beside the unit a pool step may write, and five
+  // such calls at least are the page's. The seed is a module that writes a slice a block
+  // at a time: eight writes.
+  async function sliceWrites(name, seed) {
+    const store = worker(seed), slice = 32768;
+    try {
+      await store.call('rest', {ms: 0});
+      await open(store, name, 1n, {sliceBytes: slice, freezeBytes: 1n << 16n, levelRatio: 8n, backpressureBytes: 8n << 20n});
+      for (let at = 0; at < 2000; at += 100) {
+        const reply = await store.send('commit', {bytes: batch(edits(at, 100, contents(3))), strict: false});
+        if (!reply.ok) throw Error(`a commit under the bounds of the logs was refused at ${at}`);
+      }
+      let slices = 0;
+      for (let calls = 0, more = true; more; calls++) {
+        if (calls > 2000) throw Error('maintenance never settled');
+        const reply = await store.send('maintain', {count: true});
+        if (!reply.ok) throw Error(`maintenance was refused: ${reply.refusal.kind}`);
+        const {calls: made, units = 0, wrote = 0} = reply.counts, writes = (made.write ?? 0) - units;
+        if (wrote - units * 4096 >= slice) {
+          if (writes !== 1) throw Error(`a maintenance slice made ${writes} writes for its ${wrote - units * 4096} bytes`);
+          slices++;
+        }
+        more = reply.value;
+      }
+      if (slices < 5) throw Error(`the flushes of 2,000 rows left the page ${slices} whole slices`);
+      await store.call('close');
+      return slices;
+    } finally { store.stop(); }
+  }
+
   // The two cases above with their seeds, run from here: `browser-cases.mjs` is at its
   // limit of lines. A worker that arms no timer behind a refused pool step is caught, one
   // that keeps a step's refusal across a step that was accepted, one whose commit goes
@@ -620,7 +654,9 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     const kept = [await stepBehindRefused('step-behind-refused', 'debt-pool', true), await stepBehindRefused('step-behind-refused-own', 'debt-step', false)];
     faults.push(await seeded(() => stepBehindRefused('step-swallowed', 'debt-pool-swallows', true), 'a refused request swallowed a pool step\'s refusal: the replies behind it were Busy,ok'));
     faults.push(await seeded(() => stepBehindRefused('step-swallowed-own', 'debt-step-swallows', false), 'a refused request swallowed a pool step\'s refusal: the replies behind it were ok,HostFailure,ok'));
-    return {step, behind, kept, ranged: await ranged('ranged', seeded, faults)};
+    const slices = await sliceWrites('slice-writes', 'none');
+    faults.push(await seeded(() => sliceWrites('slice-writes-seed', 'write-blocks'), 'a maintenance slice made 8 writes'));
+    return {step, behind, kept, slices, ranged: await ranged('ranged', seeded, faults)};
   }
 
   // A range that leaves a run owing starts its merge (INTERFACE.md, "Work in flight"). One

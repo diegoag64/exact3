@@ -252,7 +252,11 @@ for (const engine of engines) {
         // whole charge of the commit before it. A worker that arms no retry there, one
         // that keeps a refusal across an accepted step and one whose commit goes ahead
         // behind any open are caught.
-        const {step, behind, kept, ranged} = result.checks[build].pace.later;
+        const {step, behind, kept, ranged, slices} = result.checks[build].pace.later;
+        // Each whole slice of a flush was one write of the run's file; a module that writes
+        // a slice a block at a time is caught at eight.
+        expect(slices).toBeGreaterThanOrEqual(5);
+        expect(result.checks[build].faults).toContain('a maintenance slice made 8 writes');
         // One range over a run an earlier worker left unmerged began the worker's calls
         // with no request, on its own timers and with its rest held, and they wrote the
         // merge down; a module that never says work is in flight left them to the rest.
@@ -430,9 +434,9 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // the merge it left owed, raise the share to 58 KiB: the range's part, with a run's
   // figure held to the deletes it holds and the pace's word that maintenance owes work,
   // costs 166 more, in the module (LLP 1172.026.004 §5). A list of up to six runs, a
-  // flush that writes a run of its own, the join of the newest level's runs and the three
-  // figures the pace states of that work cost 874 more, in the module, which raises the
-  // share to 59 KiB (LLP 1172.026.004 §5).
+  // flush that writes a run of its own and the join of the newest level's runs, with a
+  // slice's one write and the tables a job checks its blocks by, cost 582 more, in the
+  // module, which raises the share to 59 KiB (LLP 1172.026.004 §5).
   const lean = ({wasmBrotli, jsBrotli}) => {
     if (wasmBrotli + jsBrotli > 60416) throw Error('store publication exceeds its 59 KiB share');
   };

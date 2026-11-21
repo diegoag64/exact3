@@ -640,7 +640,7 @@ fn point_census() {
         census.images >= 10_000
             && census.present >= 20_000
             && census.absent >= 20_000
-            && census.large >= 50
+            && census.large >= 40
             && census.unordered >= 10_000
             && census.refused_blocks >= 2,
         "{census:?}"

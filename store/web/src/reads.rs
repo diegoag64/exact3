@@ -101,7 +101,7 @@ impl<F: FileLayer> WebStore<F> {
         let mut live = edits(&self.rows, range).peekable();
         let mut frozen = edits(&self.frozen, range).peekable();
         let mut disk: [Option<Cursor>; FORMAT_RUNS] = std::array::from_fn(|at| {
-            Some(Cursor::new(range.reverse, true)).filter(|_| at < self.runs.len())
+            Some(Cursor::new(range.reverse, true, None, 0)).filter(|_| at < self.runs.len())
         });
         let bounds = (range.lo, range.hi);
         // The deletes of each run passed since the last row returned.

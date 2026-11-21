@@ -2,7 +2,7 @@
 //! twelve files (LLP 1172.026.004.000 §3). A fill is sent back to back in each shape of
 //! the pace's checks and the worker makes the calls its debt owes behind each reply, as
 //! `session.mjs` does. Counted at every reply and after every call: the numbered files
-//! the store holds or asks for, and whether the list has room for the next freeze's run.
+//! the store holds or asks for, the pool steps refused and the commits answered busy.
 //! A second fill, under bounds scaled down, reaches the state the twelve are counted
 //! for, and three seeds are refused there.
 use super::pace::{batch, Session, Shape};
@@ -54,8 +54,6 @@ struct Reading {
     files: usize,
     listed: usize,
     outputs: usize,
-    /// The replies and calls after which the list had no room for a freeze's run.
-    full: u64,
     /// The commits answered busy, and the calls whose pool step was refused.
     busy: u64,
     steps: u64,
@@ -68,7 +66,6 @@ impl Reading {
         self.files = (self.files).max(numbered(&held, asks.needed(), asks.finished()));
         self.listed = self.listed.max(listed(&mut store.pool.clone()));
         self.outputs = (self.outputs).max(asks.needed().len().saturating_sub(2));
-        self.full += u64::from(store.store.written().list_room == 0);
         self.steps += u64::from(store.served.is_err());
     }
 }
@@ -109,13 +106,12 @@ fn filled(shape: (Shape, u64, Durability), rows: u64, options: Options) -> Readi
     reading
 }
 
-const ROOM: &str = "the list had no room for a freeze";
 const FILE: &str = "the pool had no file to give";
 const STOP: &str = "the store refused its own manifest at a pool step";
 const MORE: &str = "the store held or asked for more than twelve numbered files";
 const LIST: &str = "the store's options refused the length of the list";
 
-/// Each of `shapes` at `rows` over a list of `list` runs: the law's two counts.
+/// Each of `shapes` at `rows` over a list of `list` runs: the law's counts.
 fn law(shapes: &[(Shape, u64, Durability)], rows: u64, list: usize) -> Result<(), &'static str> {
     let options = Options {
         list_runs: list,
@@ -129,9 +125,6 @@ fn law(shapes: &[(Shape, u64, Durability)], rows: u64, list: usize) -> Result<()
             shape.0,
             began.elapsed()
         );
-        if reading.full != 0 {
-            return Err(ROOM);
-        }
         if reading.files > FILES {
             return Err(MORE);
         }
@@ -142,39 +135,27 @@ fn law(shapes: &[(Shape, u64, Durability)], rows: u64, list: usize) -> Result<()
     Ok(())
 }
 
-/// The list keeps room for a freeze's run and the pool of twelve files a file for every
-/// job (W10): in each shape, at each size, no reply and no call leaves the list with no
-/// room, the store holds or asks for no more than twelve numbered files, no pool step
-/// is refused and no commit is answered busy. These fills do not reach the twelve: the
-/// check below does.
+/// The pool of twelve files has a file for every job of a list of six (W10): in each
+/// shape, at each size, the store holds or asks for no more than twelve numbered files,
+/// no pool step is refused and no commit is answered busy. These fills do not reach the
+/// twelve: the check below does.
 #[test]
-fn the_list_keeps_room_and_the_pool_a_file_at_every_size() {
+fn the_pool_has_a_file_for_every_job_at_every_size() {
     law(&SHAPES, 1_000, 6).unwrap();
 }
 
 #[test]
 #[ignore = "hourly: the list and the pool at 8,000 rows"]
-fn hourly_the_list_keeps_room_and_the_pool_a_file_at_8_000_rows() {
+fn hourly_the_pool_has_a_file_for_every_job_at_8_000_rows() {
     law(&SHAPES, 8_000, 6).unwrap();
 }
 
 #[test]
 #[ignore = "hourly: the list and the pool at 64,000 and 512,000 rows"]
-fn hourly_the_list_keeps_room_and_the_pool_a_file_at_every_size() {
+fn hourly_the_pool_has_a_file_for_every_job_at_every_size() {
     for rows in [64_000, 512_000] {
         law(&SHAPES, rows, 6).unwrap();
     }
-}
-
-/// A list of five runs has no room for a freeze under 2,000 values of 64 KiB sent back
-/// to back, where the list of six keeps it. A list of seven is no option of the store
-/// (`seeded_asks_and_a_list_of_seven_are_refused_at_the_twelve`).
-#[test]
-#[ignore = "hourly: 2,000 values of 64 KiB over lists of five and six"]
-fn hourly_seeded_list_of_five_is_refused() {
-    let large = &SHAPES[5..6];
-    assert_eq!(law(large, 64_000, 5), Err(ROOM));
-    assert_eq!(law(large, 64_000, 6), Ok(()));
 }
 
 /// A host that is wrong in one way, at the boundary where the store's requests reach

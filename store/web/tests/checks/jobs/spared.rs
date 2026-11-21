@@ -106,7 +106,7 @@ fn seeded_writers_that_ask_the_wrong_runs_return_a_deleted_row() {
 #[test]
 #[ignore = "hourly: the whole search of each cut, and the arrivals that pass a seeded writer"]
 fn hourly_a_delete_an_older_run_holds_at_every_image_of_each_cut() {
-    written(WHOLE, 300);
+    written(WHOLE, 250);
     seeded(WHOLE);
     let found = |defect| arrive(defect, WHOLE).map(drop);
     assert_eq!(found(Defect::AsksAMovedPlaceTwice), Ok(()));

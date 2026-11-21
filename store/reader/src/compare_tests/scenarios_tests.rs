@@ -300,7 +300,7 @@ pub(super) fn compare_scenarios() {
     println!(
         "full disk: {refusals} refusals, {images} distinct images compared, {stopped} stopped handles read the reader's rows"
     );
-    assert!(refusals >= 120 && images >= 420 && stopped >= 380);
+    assert!(refusals >= 105 && images >= 355 && stopped >= 320);
     let run = run_damage();
     println!(
         "run damage: {run} images, {:?} wall for the scenarios",

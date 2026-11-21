@@ -207,7 +207,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // arrived for `rest` milliseconds the worker makes the same calls, whatever the debt,
   // until one owes nothing more or is refused, and a request that arrives ends them. The
   // rest is longer than the pause between two commits of a burst, which would otherwise
-  // flush a memtable a third the size and write the newest run that much more often.
+  // flush a memtable a third the size and give the newest level that many more runs to join.
   // An open over logs past two thirds of a bound owes the calls too: they begin behind its
   // reply, after the request posted with it, `ahead`, which an open that was refused has
   // not. `retry` is 1 behind a refused call and 2 once one more was tried. Where the module

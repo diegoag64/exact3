@@ -55,23 +55,6 @@ pub struct Pace {
     /// Whether a maintenance call would find work owed. A range can make it so: one that
     /// passes more of a run's deletes than the run may keep leaves its merge down owed.
     pub owes: bool,
-    /// The most bytes the flush in flight has still to write: the bound on a run of the
-    /// frozen log's records and its input runs' entries, less what its output holds,
-    /// and a slice at least until it is published. With no flush in flight and a freeze
-    /// owed, by a bound of the live log or by a commit refused for room, the same bound
-    /// of the live log's records and the runs the flush the next call begins takes, and
-    /// of those records alone where the freeze waits for a place. Zero otherwise. Never
-    /// less than the flush goes on to write.
-    pub flush_left: u64,
-    /// The same of the merge in flight, by its input runs' entries, or of the merge the
-    /// next call begins: the one that is due, or the merge of every run behind a commit
-    /// refused for room. Zero where none is. Where `owes` is true one of the two is
-    /// above zero, unless all that is owed is to hand back a publication's files.
-    pub merge_left: u64,
-    /// The bytes of runs the list can still take before a freeze has no place: the
-    /// newest level's target for each free place of the list and for each leading run
-    /// of the newest level that no merge holds, less what those runs hold.
-    pub list_room: u64,
 }
 
 impl Pace {
@@ -768,9 +751,6 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             maintained: self.written.1,
             held,
             owes: self.owes_work(),
-            flush_left: self.left(true),
-            merge_left: self.left(false),
-            list_room: self.list_room(),
         }
     }
 

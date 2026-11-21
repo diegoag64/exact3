@@ -120,7 +120,7 @@ fn spaced(files: &Files, cache: usize, slice: usize, defect: Defect) -> Asked {
         slices: slices.slices,
         calls: slices.peak_calls,
         read: slices.peak_read,
-        law: 4 * (slice as u64 / (format::UNIT - 4)) + 11,
+        law: 3 * (slice as u64 / (format::UNIT - 4)) + 11,
         term,
     }
 }
@@ -273,7 +273,7 @@ fn first_slice(inputs: u32, (flush, asks): (bool, bool), defect: Defect) -> [u64
 }
 
 fn first_law(inputs: u32, kind: (bool, bool), defect: Defect) -> Result<[u64; 4], &'static str> {
-    let law = 4 * (manifest::MAX_BYTES as u64 / (format::UNIT - 4)) + 11;
+    let law = 3 * (manifest::MAX_BYTES as u64 / (format::UNIT - 4)) + 11;
     let found = first_slice(inputs, kind, defect);
     let [calls, descents, term, pages] = found;
     println!(

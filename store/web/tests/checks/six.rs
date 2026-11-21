@@ -1,16 +1,10 @@
 //! The list of six runs (LLP 1172.026.004 §5): what a rest leaves listed, what a flush
-//! writes, the join of the newest level's runs, an open's reads for each run, and the
-//! three figures the store's pace states of its work, each beside a count this check
-//! makes from the files.
+//! writes, the join of the newest level's runs and an open's reads for each run.
 use super::{churn::Volume, jobs::layered, run_law::key_bytes, *};
 use exact_store_api::Operation;
 
 const DIR: &str = "";
-/// What a bound on a run's length allows beside an eighth of its entries.
-const FRAMES: u64 = 16 << 10;
 const REST: &str = "a rest left more runs listed than one of each level and one beside the newest";
-const FIGURE: &str = "a figure of the pace is not what the files count";
-const OWED: &str = "maintenance owes work and the pace states none to write";
 const FLUSH: &str = "a flush with a place in the list wrote more than its frozen log";
 const OPEN: &str = "an open read more for a run than its footer, its root and its filter";
 const FIRST: &str = "a run that owes for its deletes was merged down ahead of the join above it";
@@ -37,16 +31,6 @@ struct Rig {
 impl Rig {
     fn new(options: Options, defect: Defect) -> Self {
         let volume = Volume::new();
-        let mut directory = WebDirectory::with_options(volume.clone(), options).unwrap();
-        directory.defect = defect;
-        let store = directory.open(Path::new(DIR), 1).unwrap();
-        Self { volume, store }
-    }
-
-    /// A new handle over the same files, as after a close.
-    fn reopen(self, options: Options, defect: Defect) -> Self {
-        let Self { volume, store } = self;
-        drop(store);
         let mut directory = WebDirectory::with_options(volume.clone(), options).unwrap();
         directory.defect = defect;
         let store = directory.open(Path::new(DIR), 1).unwrap();
@@ -157,342 +141,113 @@ fn seeded_join_at_four_is_refused_by_the_rest() {
     assert_eq!(rests(2_000, Defect::JoinsAtFour), Err(REST));
 }
 
-/// The lengths the manifest on the files states, newest first.
-fn stated(rig: &Rig) -> Vec<u64> {
-    let mut files = rig.volume.clone();
-    let (_, state) = manifest::latest(&mut files, Defect::None).unwrap().unwrap();
-    state.runs().map(|run| run.length).collect()
-}
-
-#[derive(Debug, Default)]
-struct Figures {
-    /// Calls at which a flush and a merge in flight were read, and merges that began at
-    /// the figure stated while they were due.
-    flushes: u32,
-    merges: u32,
-    due: u32,
-    rooms: u32,
-    /// Calls read with nothing owed, with a freeze owed that had no place, with a commit
-    /// refused for room, with both jobs in flight, behind a commit answered busy, first
-    /// behind an open and with only a publication's files to hand back; and the jobs that
-    /// began in a call, held to the figure read before it.
-    idle: u32,
-    waiting: u32,
-    pressed: u32,
-    both: u32,
-    busy: u32,
-    opened: u32,
-    handed: u32,
-    begun: u32,
-}
-
-/// A history of the figures' check: the list's length, the calls after a commit (three
-/// to five where 0), and the commits between two refusals for room, two opens and two
-/// rests.
-#[derive(Clone, Copy)]
-struct History {
-    list: usize,
-    calls: u32,
-    press: u32,
-    open: u32,
-    rest: u32,
-    /// The bound on what an open replays, where it is not the default's.
-    replay: u64,
-}
-
-const HISTORIES: [History; 3] = [
-    History {
-        list: 6,
-        calls: 0,
-        press: 0,
-        open: 0,
-        rest: 0,
-        replay: 0,
-    },
-    History {
-        list: 5,
-        calls: 2,
-        press: 0,
-        open: 13,
-        rest: 0,
-        replay: 0,
-    },
-    History {
-        list: 6,
-        calls: 1,
-        press: 17,
-        open: 0,
-        rest: 11,
-        replay: 48 << 10,
-    },
-];
-
-struct Watch {
-    options: Options,
-    found: Figures,
-    /// The output file of each job read: its figure, its length then, and the lengths
-    /// of its inputs.
-    read: Vec<(FileNumber, u64, u64, u64, &'static str)>,
-    /// The flush's figures read since the log or the refusal last changed, with a
-    /// freeze owed and no flush in flight.
-    owed: Vec<u64>,
-    opened: bool,
-    /// Each law that failed, and what was printed of it, once for each kind of reading.
-    failed: BTreeSet<&'static str>,
-    printed: BTreeSet<&'static str>,
-}
-
-impl Watch {
-    fn fail(&mut self, law: &'static str, kind: &'static str, line: String) {
-        self.failed.insert(law);
-        if self.printed.insert(kind) {
-            println!("{line}");
+/// A slice's one write puts the bytes in the file that a write for each block put there
+/// (format 1 is frozen): a fill of 2,000 rows and its rest, through flushes, joins and
+/// merges between levels, leaves every file the same under both writers.
+#[test]
+fn one_write_a_slice_leaves_the_files_a_write_a_block_leaves() {
+    let files = |defect| {
+        let mut rig = Rig::new(options(), defect);
+        for from in (0..2_000).step_by(25) {
+            rig.commit(from..from + 25, 41);
+            (0..4).for_each(|_| _ = rig.call());
         }
-    }
-
-    /// The pace, which states work wherever it says work is owed.
-    fn states(&mut self, rig: &Rig) -> Pace {
-        let pace = rig.store.written();
-        if pace.owes && pace.flush_left == 0 && pace.merge_left == 0 {
-            if rig.store.retired.is_none() {
-                let pressed = rig.store.pressed;
-                let line = format!("work is owed, refused for room {pressed}: {pace:?}");
-                self.fail(OWED, "owed", line);
-            }
-            self.found.handed += u32::from(rig.store.retired.is_some());
-        }
-        pace
-    }
-
-    /// A strict batch of these rows, sent again after a call where it is answered busy.
-    fn commit(&mut self, rig: &mut Rig, rows: std::ops::Range<u32>, byte: u8) {
-        let put = |row| Operation::Put(key_bytes(row).to_vec(), vec![byte; 300]);
-        let batch = Batch::new(rows.map(put)).unwrap();
-        while let Err(refusal) = rig.store.commit(&batch, Durability::Strict) {
-            assert_eq!(refusal, Refusal::Busy);
-            self.found.busy += 1;
-            self.call(rig);
-        }
-        self.owed.clear();
-        self.states(rig);
-    }
-
-    /// One maintenance call, with the figures read before it held to the files after.
-    fn call(&mut self, rig: &mut Rig) -> bool {
-        let (options, slice) = (self.options, self.options.slice_bytes as u64);
-        let before = self.states(rig);
-        let store = &rig.store;
-        let pressed = store.pressed;
-        let due = (store.merge.is_none() && !pressed).then(|| store.merge_job());
-        let lengths = stated(rig);
-        // The room, from the manifest: the merge in flight holds its runs.
-        let held = (store.merge.as_ref()).map_or(lengths.len(), |merge| merge.job.from);
-        let small = |length: &&u64| **length < options.level_bytes;
-        let small = lengths[..held].iter().take_while(small).count();
-        let places = (options.list_runs - lengths.len() + small) as u64;
-        let room = places * options.level_bytes - lengths[..small].iter().sum::<u64>();
-        self.found.rooms += 1;
-        if before.list_room != room {
-            let line = format!("room {} where the files count {room}", before.list_room);
-            self.fail(FIGURE, "room", line);
-        }
-        let freeze = store.rewrite.is_none() && store.log.end > format::UNIT;
-        if freeze && (store.freeze_due() || pressed) {
-            self.owed.push(before.flush_left);
-            self.found.waiting += u32::from(store.flush_job().is_none());
-        }
-        self.found.pressed += u32::from(pressed && before.owes);
-        self.found.idle += u32::from(!before.owes);
-        self.found.both += u32::from(store.rewrite.is_some() && store.merge.is_some());
-        self.found.opened += u32::from(std::mem::take(&mut self.opened));
-        let frozen = |rig: &Rig| rig.store.state.frozen.map_or(0, |log| rig.length(log));
-        let mut flew = [None; 2];
-        for (flush, job) in [(true, &store.rewrite), (false, &store.merge)] {
-            let Some(job) = job else { continue };
-            let inputs = lengths[job.job.from..job.job.to].iter().sum::<u64>();
-            let inputs = inputs + [0, frozen(rig)][usize::from(flush)];
-            let figure = [before.merge_left, before.flush_left][usize::from(flush)];
-            let kind = ["a merge in flight", "a flush in flight"][usize::from(flush)];
-            self.read
-                .push((job.file, figure, rig.length(job.file), inputs, kind));
-            *[&mut self.found.merges, &mut self.found.flushes][usize::from(flush)] += 1;
-            flew[usize::from(flush)] = Some(job.file);
-        }
-        let more = rig.call();
-        if let (Some(Some(job)), Some(merge)) = (due, &rig.store.merge) {
-            // The merge that was due began: its inputs are what the figure said.
-            let inputs = lengths[job.from..job.to].iter().sum::<u64>();
-            self.found.due += 1;
-            let same = (merge.job.from, merge.job.to) == (job.from, job.to);
-            let stated = before.merge_left;
-            let near = stated >= inputs * 7 / 8 && stated <= inputs * 9 / 8 + FRAMES;
-            if !same || !near {
-                let line = format!("a due merge stated {stated}, its runs hold {inputs}");
-                self.fail(FIGURE, "due", line);
-            }
-        }
-        // A job that began in this call: the figure read before it, and for a flush the
-        // least read since its log last changed.
-        for (flush, job) in [(true, &rig.store.rewrite), (false, &rig.store.merge)] {
-            let Some(job) = job
-                .as_ref()
-                .filter(|job| flew[usize::from(flush)] != Some(job.file))
-            else {
-                continue;
-            };
-            let inputs = lengths[job.job.from..job.job.to].iter().sum::<u64>();
-            let inputs = inputs + [0, frozen(rig)][usize::from(flush)];
-            let figure = [before.merge_left, before.flush_left][usize::from(flush)];
-            let kind = ["a merge that began", "a flush that began"][usize::from(flush)];
-            self.read.push((job.file, figure, 0, inputs, kind));
-            self.found.begun += 1;
-            if flush {
-                let least = self.owed.drain(..).min().unwrap_or(figure);
-                self.read
-                    .push((job.file, least, 0, inputs, "a flush that waited"));
-            }
-        }
-        // A job that published: what each reading of it went on to write.
-        let listed = rig.store.listed();
-        for (file, figure, length, inputs, kind) in std::mem::take(&mut self.read) {
-            if !listed.contains(&file) {
-                let flying = [&rig.store.rewrite, &rig.store.merge];
-                if flying
-                    .iter()
-                    .any(|job| job.as_ref().is_some_and(|job| job.file == file))
-                {
-                    self.read.push((file, figure, length, inputs, kind));
-                }
-                continue;
-            }
-            let wrote = rig.length(file) - length;
-            let most = inputs.saturating_sub(length) + inputs / 8 + FRAMES + slice;
-            if wrote > figure || figure > most {
-                let line = format!("{kind} stated {figure} with {length} written of inputs of {inputs}, and wrote {wrote} more");
-                self.fail(FIGURE, kind, line);
-            }
-        }
-        more
-    }
-}
-
-/// The three figures against the files, at every call of three histories of a fill of
-/// `rows` and its churn (`Pace`): the calls after each commit, those a commit answered
-/// busy waits for, and those of a rest; with nothing owed, a freeze owed and waiting
-/// for a place, a commit refused for room, a job due and not begun, both jobs in flight,
-/// and behind an open. A job goes on to write no more than its figure, counted as the
-/// length its output file reaches: the figure read at each call it was in flight, the
-/// one read before the call it began in, and for a flush the least read since its log
-/// or the refusal for room last changed. A figure is no more than its job's inputs'
-/// lengths on the files and the frozen log's, less what the output holds, with an eighth
-/// of them, 16 KiB and a slice for the frames a bound allows. A merge that is due
-/// states its input runs' lengths as the manifest on the files states them, within that
-/// eighth, and begins on them. Where work is owed a figure is above zero, in every
-/// state but one: a publication's files are all that is left to hand back, which
-/// writes nothing. A commit over a bound of the logs begins the freeze in its own
-/// slice; the figures before it state nothing, rightly, since nothing was owed until
-/// its batch came, and the figure read behind it holds what that flush writes. The
-/// list's room is the newest level's target for each free place and each leading run
-/// of that level no merge holds, less those runs' lengths, counted from the manifest
-/// on the files.
-fn figures(rows: u32, histories: &[History], defect: Defect) -> Result<Figures, Vec<&'static str>> {
-    let mut watch = Watch {
-        options: options(),
-        found: Figures::default(),
-        read: Vec::new(),
-        owed: Vec::new(),
-        opened: false,
-        failed: BTreeSet::new(),
-        printed: BTreeSet::new(),
+        while rig.call() {}
+        assert!(rig.store.runs.len() >= 2 && rig.levels()[2] == 1);
+        rig.volume.bytes.take()
     };
-    for &history in histories {
-        let began = std::time::Instant::now();
-        let options = Options {
-            list_runs: history.list,
-            replay_bytes: [history.replay, 3 << 20][usize::from(history.replay == 0)],
-            ..options()
-        };
-        watch.options = options;
-        let mut rig = Rig::new(options, defect);
-        let every = |commit: u32, each: u32| each != 0 && commit % each == each - 1;
-        for commit in 0..2 * rows / 25 {
-            let (from, pass) = (25 * commit % rows, 25 * commit / rows);
-            watch.commit(&mut rig, from..from + 25, 41 + pass as u8);
-            if every(commit, history.press) {
-                // As a commit refused for room leaves the store.
-                rig.store.pressed = true;
-                watch.owed.clear();
-            }
-            if every(commit, history.open) {
-                rig = rig.reopen(options, defect);
-                (watch.opened, watch.owed) = (true, Vec::new());
-            }
-            let calls =
-                [history.calls + commit % 2, 3 + commit % 3][usize::from(history.calls == 0)];
-            for _ in 0..calls {
-                watch.call(&mut rig);
-            }
-            while every(commit, history.rest) && watch.call(&mut rig) {}
-        }
-        let (list, took) = (history.list, began.elapsed());
-        println!("{rows} rows, a list of {list}: {:?}, {took:?}", watch.found);
+    let (one, blocks) = (files(Defect::None), files(Defect::WritesByBlock));
+    assert!(one.values().map(Vec::len).sum::<usize>() > 600_000 && one == blocks);
+}
+
+const AHEAD: &str = "a job read its inputs' blocks in more calls than a slice a read";
+
+/// A job reads its inputs' blocks a slice a call (W10). The join of three runs of `each`
+/// rows reads the D bytes of their blocks in at most D / (B - 4,096) reads and one for
+/// each run, B the slice: a read begins at a block and ends inside one block at most,
+/// which the next read begins at. Returns the reads and D.
+fn read_ahead(each: u32, defect: Defect) -> Result<(u64, u64), &'static str> {
+    let options = super::tree_law::options();
+    let (volume, mut store) = layered(3, each, options, defect);
+    let blocks = |run: &crate::run::Run| (run.file.number, 16 + run.data_bytes());
+    let inputs: Vec<(FileNumber, u64)> = store.runs.iter().map(blocks).collect();
+    let data: u64 = store.runs.iter().map(|run| run.data_bytes()).sum();
+    assert!(store.choose_job(Chosen::Join(3)));
+    volume.read_trace.replace(Some(Vec::new()));
+    while {
+        volume.serve(&store);
+        store.maintain().unwrap()
+    } {}
+    let read = |read: &&(FileNumber, u64, usize)| {
+        let block = |(file, index): &(FileNumber, u64)| read.0 == *file && read.1 < *index;
+        inputs.iter().any(block)
+    };
+    let reads = volume
+        .read_trace
+        .take()
+        .unwrap()
+        .iter()
+        .filter(read)
+        .count() as u64;
+    let slice = options.slice_bytes as u64;
+    println!("three runs of {each} rows: {reads} reads of {data} B of blocks, a slice {slice} B");
+    if reads > data / (slice - 4_096) + 3 {
+        return Err(AHEAD);
     }
-    match watch.failed.is_empty() {
-        true => Ok(watch.found),
-        false => Err(watch.failed.into_iter().collect()),
-    }
+    Ok((reads, data))
 }
 
 #[test]
-fn the_paces_figures_are_what_the_files_count() {
-    figures_law(2_000);
-}
-
-#[test]
-#[ignore = "hourly: the pace's figures at 16,000 rows"]
-fn hourly_the_paces_figures_are_what_the_files_count() {
-    figures_law(16_000);
-}
-
-fn figures_law(rows: u32) {
-    let found = figures(rows, &HISTORIES, Defect::None).unwrap();
-    assert!(
-        found.flushes >= 20 && found.merges >= 20 && found.due >= 5,
-        "{found:?}"
+fn a_job_reads_its_inputs_blocks_a_slice_a_call() {
+    let (small, large) = (
+        read_ahead(250, Defect::None),
+        read_ahead(2_000, Defect::None),
     );
-    // Each state the histories are for was read, and jobs began at a figure.
-    let states = [found.idle, found.waiting, found.pressed, found.both];
-    let floors = [10, 100, 15, 40];
-    assert!(states
-        .iter()
-        .zip(floors)
-        .all(|(read, floor)| *read >= floor));
-    let states = [found.busy, found.opened, found.handed, found.begun];
-    let floors = [80, 6, 10, 50];
-    assert!(states
-        .iter()
-        .zip(floors)
-        .all(|(read, floor)| *read >= floor));
+    let ((small, _), (large, data)) = (small.unwrap(), large.unwrap());
+    assert!(
+        data > 2_000_000 && large >= 4 * small,
+        "{small} and {large} reads"
+    );
 }
 
-/// A figure that leaves out the frozen log is less than its flush goes on to write, one
-/// that is not reduced by what its output holds is more than its inputs have left, and a
-/// room that counts free places alone is not what a full list can still take. A freeze
-/// that waits for a place and states its log's bytes of records states less than the
-/// run its flush writes, and figures that leave out a commit refused for room state
-/// nothing where the next call flushes every run.
 #[test]
-fn seeded_figures_of_the_pace_are_refused() {
-    for (defect, history, refusal) in [
-        (Defect::PaceForgetsLog, 0, vec![FIGURE]),
-        (Defect::PaceKeepsWhole, 0, vec![FIGURE]),
-        (Defect::PaceRoomOfFreePlaces, 0, vec![FIGURE]),
-        (Defect::PaceWaitsByRecords, 0, vec![FIGURE]),
-        (Defect::PaceForgetsPressed, 2, vec![FIGURE, OWED]),
-    ] {
-        let found = figures(2_000, &HISTORIES[history..=history], defect);
-        assert_eq!(found.map(drop), Err(refusal), "{defect:?}");
+fn seeded_job_that_reads_each_block_in_a_call_is_refused() {
+    assert_eq!(read_ahead(250, Defect::ReadsByBlock), Err(AHEAD));
+}
+
+const STEPS: &str = "a job checksummed its blocks or hashed its keys a byte a step";
+
+/// A job takes each block it reads and writes, and each key for its filter, through the
+/// checksum's sixteen tables (W10): over a fill of `rows` and its rest, the bytes taken
+/// sixteen a step are at least the runs' the rest leaves, and those taken a byte a step,
+/// which are the index pages a job's cursors read, are under a sixteenth of them.
+/// Returns both counts.
+fn stepped(rows: u32, defect: Defect) -> Result<[u64; 2], &'static str> {
+    let mut rig = Rig::new(options(), defect);
+    super::parts::taken();
+    for from in (0..rows).step_by(25) {
+        rig.commit(from..from + 25, 41);
+        (0..4).for_each(|_| _ = rig.call());
     }
+    while rig.call() {}
+    let [plain, wide] = super::parts::taken();
+    let held: u64 = rig.store.runs.iter().map(|run| run.file.length).sum();
+    println!("{rows} rows: {plain} B a byte a step and {wide} B sixteen, runs of {held} B");
+    if wide < held || 16 * plain > wide {
+        return Err(STEPS);
+    }
+    Ok([plain, wide])
+}
+
+#[test]
+fn a_job_takes_its_blocks_and_keys_sixteen_bytes_a_step() {
+    let (small, large) = (stepped(1_000, Defect::None), stepped(8_000, Defect::None));
+    assert!(large.unwrap()[1] >= 8 * small.unwrap()[1]);
+}
+
+#[test]
+fn seeded_job_that_takes_its_blocks_a_byte_a_step_is_refused() {
+    assert_eq!(stepped(1_000, Defect::BlocksByteAStep), Err(STEPS));
 }
 
 /// A flush with a place in the list writes its frozen log and no run (W10): over a store

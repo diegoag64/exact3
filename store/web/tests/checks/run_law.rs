@@ -16,6 +16,7 @@ const COMMIT: &str = "strict commit below pressure exceeded six file calls";
 const OPEN: &str = "open exceeded its manifest, run metadata and log reads";
 const FLUSH: &str = "maintenance exceeded its flush budget";
 const SLICE_CALLS: &str = "maintenance exceeded its file call budget";
+const SLICE_WRITES: &str = "a maintenance slice made more than one write";
 pub(super) const SLICE: &str = "maintenance wrote past its slice";
 const AMPLIFICATION: &str = "churn exceeded 16 bytes written per logical byte";
 
@@ -64,17 +65,23 @@ impl Slices {
             let more = store.maintain().unwrap();
             self.peak_time = self.peak_time.max(start.elapsed());
             let freeze = store.state.frozen != frozen && store.state.frozen.is_some();
-            let (flush_limit, write_limit, call_limit) = if freeze {
+            // A freeze writes the new log's header and the manifest. Any other call makes
+            // one write: a slice's output, or a publication's manifest.
+            let (flush_limit, write_limit, call_limit, writes) = if freeze {
                 (
                     flushes,
                     format::UNIT + manifest::MAX_BYTES as u64,
                     7 + flushes,
+                    2,
                 )
             } else {
-                let calls = 4 * (budget / (format::UNIT - 4)) + 11;
-                (1, budget, calls.saturating_add(self.asks))
+                let calls = 3 * (budget / (format::UNIT - 4)) + 11;
+                (1, budget, calls.saturating_add(self.asks), 1)
             };
             let after = volume.counts.get();
+            if after.writes - before.writes > writes {
+                return Err(SLICE_WRITES);
+            }
             let flushes = after.flushes - before.flushes;
             let written = after.written_bytes - before.written_bytes;
             let calls = after.total() - before.total();
@@ -442,6 +449,7 @@ fn seeded_run_work(rows: u32) {
         (Defect::BelowBoundMaintenance, COMMIT),
         (Defect::ExtraRunReadOnOpen, OPEN),
         (Defect::OversizeSlice, SLICE),
+        (Defect::WritesByBlock, SLICE_WRITES),
         (Defect::TwoFlushSlice, FLUSH),
         (Defect::ExtraTakeoverFlush, OPEN),
         (Defect::RewriteTooSoon, AMPLIFICATION),
