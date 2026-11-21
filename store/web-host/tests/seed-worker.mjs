@@ -193,6 +193,9 @@ function imports(files, view) {
   // Armed, the origin has no room for a pool file's unit: every hand-out is refused, or
   // as many as the page said, after which it has room.
   if (defect?.startsWith('debt-pool')) host.write = (file, at, ptr, count) => armed && file > 1 && at === 0n && count === 4096 ? (--room || (armed = false), -3) : write(file, at, ptr, count);
+  // Armed, the origin answers as many reads of the store's files as the page said and
+  // refuses the next, until the range that met it returns.
+  if (defect?.startsWith('debt-idle')) host.read = (file, at, ptr, count) => armed && file > 1 && --room < 0 ? -4 : readFile(file, at, ptr, count);
   if (defect === 'quota-own-held') {
     // A worker that answers the store the figure of its open for ever.
     const figure = host.allowance;
@@ -314,6 +317,14 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
     };
     return {instance: {exports: {...wasm, commit: logged('c', wasm.commit), maintain: logged('m', wasm.maintain),
       get: logged('g', wasm.get),
+      // A range ends the fault the page armed for it. A seeded module tells the debt only
+      // of a range it answered: behind one it refused it says nothing is owed.
+      range: (...args) => {
+        const tag = wasm.range(...args);
+        armed = false;
+        untold ||= tag !== 0 && defect === 'debt-idle-untold';
+        return tag;
+      },
       // The pool step of the worker's first call of its own is refused as full, once. A
       // seeded worker does not see the refused step of a call made since a rest passed,
       // and one does not see that of a call made behind a request.
@@ -332,7 +343,7 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       },
       // A seeded module owes nothing at an open, whatever its logs hold, until a commit.
       // One never says work is in flight, so its worker waits for its rest.
-      debt: session => (last = 'd', owes = defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
+      debt: session => (last = 'd', owes = untold || defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {
@@ -367,7 +378,7 @@ let stepped = false, stepRefused = false, committed = false;
 // whether a maintenance call was refused with no reply posted since: a call of the worker's own.
 let last, unanswered = false;
 // The refusal a seeded worker keeps, and the commits that arrived next behind an open.
-let kept = 0, prior, swallows = false;
+let kept = 0, prior, swallows = false, untold = false;
 const behind = new WeakSet();
 // A worker that lets no message arrive between two maintenance calls of its own.
 if (defect === 'debt-no-yield') {

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use super::checks::Defect;
 use super::format::{boundary, damage, file_error, header, ENTRY_HEADER, UNIT};
 use super::manifest::MAX_RUNS;
 use super::run::{self, BlockBuilder, Cursor, Path, Run, Tree};
@@ -56,6 +58,9 @@ pub(crate) struct Rewrite {
     flushed: u64,
     stage: Stage,
     after: Vec<u8>,
+    /// Whether the key after `after` is known to be written: one asked, or a put, whose
+    /// block was full and is on its way out. A delete is asked once.
+    kept: bool,
     cursors: [Cursor; MAX_RUNS],
     block: BlockBuilder,
     tree: Tree,
@@ -81,6 +86,7 @@ impl Rewrite {
             offset: 0,
             stage: Stage::Rows,
             after: Vec::new(),
+            kept: false,
             cursors: std::array::from_fn(|_| Cursor::new(false, false)),
             block: BlockBuilder::default(),
             tree: Tree::default(),
@@ -200,13 +206,17 @@ impl Rewrite {
                     // A delete hides an older put. It is written only where a run older
                     // than the output may hold its key, by that run's filter, which is
                     // never no for a key the run holds: where none may, it hides nothing.
-                    let mut kept = value.is_some();
+                    // A page an ask reads is input of the slice, at the most a page holds,
+                    // so the asks of a slice read a page for each `BLOCK_BYTES` of its
+                    // budget and no more than one key's beyond that.
+                    let mut kept = std::mem::take(&mut self.kept) || value.is_some();
                     for (run, path) in behind.iter().zip(&mut paths) {
                         if kept {
                             break;
                         }
                         #[cfg(test)]
                         (self.spared[2] += 1);
+                        let held = run.fetched.get();
                         kept = run.may_hold(
                             files,
                             path,
@@ -214,6 +224,10 @@ impl Rewrite {
                             #[cfg(test)]
                             defect,
                         )?;
+                        let read = (run.fetched.get() - held) as usize * run::BLOCK_BYTES;
+                        #[cfg(test)]
+                        let read = [read, 0][usize::from(defect == Defect::AsksUncharged)];
+                        input = input.saturating_sub(read);
                     }
                     #[cfg(test)]
                     let kept = match defect {
@@ -224,13 +238,11 @@ impl Rewrite {
                         }
                         _ => kept,
                     };
-                    #[cfg(test)]
-                    if value.is_none() && !behind.is_empty() {
-                        self.spared[0] += 1;
-                        self.spared[1] += u64::from(!kept);
-                    }
                     if kept {
                         if !self.block.fits(key, value) {
+                            self.kept = true;
+                            #[cfg(test)]
+                            (self.kept = defect != Defect::AsksAtEachFit);
                             self.queue_block()?;
                             continue;
                         }
@@ -240,6 +252,11 @@ impl Rewrite {
                         self.deletes += u64::from(value.is_none());
                         self.stretch = value.map_or(self.stretch + 1, |_| 0);
                         self.adjacent = self.adjacent.max(self.stretch);
+                    }
+                    #[cfg(test)]
+                    if value.is_none() && !behind.is_empty() {
+                        self.spared[0] += 1;
+                        self.spared[1] += u64::from(!kept);
                     }
                     let charge = ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len) + dead;
                     input = input.saturating_sub(charge);

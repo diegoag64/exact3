@@ -88,6 +88,19 @@ fn edited(rows: u64, at: u64, version: u32, edit: u64) -> Vec<Operation> {
 /// the last 198 rows, the outbox entry and the source entry: between the last row and
 /// the outbox entry it passes every outbox key that is stored as a delete.
 pub(super) fn arrive(files: &Files, rows: u64, edits: u64, options: Options, rule: Rule) -> Cost {
+    arrive_behind(files, rows, edits, options, rule, u64::MAX)
+}
+
+/// That arrival with the handle closed and opened again behind each `open` edits, so
+/// that its runs hold their roots alone.
+fn arrive_behind(
+    files: &Files,
+    rows: u64,
+    edits: u64,
+    options: Options,
+    rule: Rule,
+    open: u64,
+) -> Cost {
     let mut rig = Rig::new(files, options, rule);
     rig.cost.retained = rig.store.runs.iter().map(|run| run.file.length).sum();
     rig.cost.rows = rig.store.runs.iter().map(|run| run.rows).sum();
@@ -98,6 +111,9 @@ pub(super) fn arrive(files: &Files, rows: u64, edits: u64, options: Options, rul
         let version = &mut versions[at as usize];
         rig.commit(edited(rows, at, *version, edit));
         *version += 1;
+        if (edit + 1) % open == 0 {
+            rig.reopen();
+        }
         keys[1..].clone_from_slice(&[outbox(rows + edit - 1), outbox(rows + edit)]);
         if rig.commits % 1_000 == 0 {
             rig.sample(&keys);
@@ -201,26 +217,34 @@ fn asks(files: &Files, rows: u64, defect: Defect) -> Result<[u64; 6], &'static s
     ])
 }
 
+/// The asks' law at one size, with the seed that reads a page twice.
+fn asked(files: &Files, rows: u64) {
+    let [each, cold, warm, rows_yes, outbox_yes, index_yes] =
+        asks(files, rows, Defect::None).unwrap();
+    println!(
+        "{rows} rows: {each} keys of each kind asked of one run read {cold} index pages \
+         with none held and {warm} with all held; of the keys it does not hold it \
+         answered yes for {rows_yes} beside rows, {outbox_yes} in the outbox and \
+         {index_yes} among index entries"
+    );
+    assert!(each >= rows / 7 && rows_yes * 50 <= each, "{rows_yes}");
+    assert!(cold <= rows / 100 + 2, "{cold} pages");
+    let twice = asks(files, rows, Defect::PageTwice);
+    assert_eq!(
+        twice,
+        Err("an ask read a block, a page twice or a page the run held")
+    );
+}
+
 #[test]
 fn a_writers_asks_read_each_index_page_once_and_no_block() {
-    let tiny = filled(1_000);
-    for (files, rows) in [(&tiny, 1_000), (small(), 8_000)] {
-        let [each, cold, warm, rows_yes, outbox_yes, index_yes] =
-            asks(files, rows, Defect::None).unwrap();
-        println!(
-            "{rows} rows: {each} keys of each kind asked of one run read {cold} index pages \
-             with none held and {warm} with all held; of the keys it does not hold it \
-             answered yes for {rows_yes} beside rows, {outbox_yes} in the outbox and \
-             {index_yes} among index entries"
-        );
-        assert!(each >= rows / 7 && rows_yes * 50 <= each, "{rows_yes}");
-        assert!(cold <= rows / 100 + 2, "{cold} pages");
-        let twice = asks(files, rows, Defect::PageTwice);
-        assert_eq!(
-            twice,
-            Err("an ask read a block, a page twice or a page the run held")
-        );
-    }
+    asked(&filled(1_000), 1_000);
+}
+
+#[test]
+#[ignore = "hourly: the asks' law at 8,000 rows"]
+fn hourly_a_writers_asks_read_each_index_page_once_and_no_block() {
+    asked(small(), 8_000);
 }
 
 /// One size of the table: each arrival under the writer that keeps every delete while a
@@ -379,4 +403,64 @@ fn hourly_a_delete_no_older_run_can_hold_on_each_arrival_at_512_000_rows() {
 #[ignore = "hourly: the harness's edit before the rule and under it at 1,000,000 rows"]
 fn hourly_the_harness_edit_at_1_000_000_rows() {
     read_at(1_000_000);
+}
+
+/// What the charge of a slice's asks costs the harness's edit, as a reading: 30,000 edits
+/// with the pages held and with the handle opened again behind each 500, under a writer
+/// whose slices are charged nothing for the pages its asks read and under the engine's.
+fn charged(rows: u64) {
+    let (options, files) = (Options::default(), filled(rows));
+    let cases = [
+        (u64::MAX, false),
+        (u64::MAX, true),
+        (500, false),
+        (500, true),
+    ];
+    let lines = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for (at, (open, charged)) in cases.into_iter().enumerate() {
+            let (files, lines) = (&files, &lines);
+            scope.spawn(move || {
+                let defect = [Defect::AsksUncharged, Defect::None][usize::from(charged)];
+                let cost = arrive_behind(files, rows, 30_000, options, rule(defect, options), open);
+                lines.lock().unwrap().push((at, open, charged, cost));
+            });
+        }
+    });
+    let mut lines = lines.into_inner().unwrap();
+    lines.sort_by_key(|line| line.0);
+    for (_, open, charged, cost) in &lines {
+        println!(
+            "{rows} rows, 30,000 edits of the harness, {}, asks {}: {} maintenance calls in \
+             {:?}, {} B written by maintenance, the oldest run written {} times",
+            ["the pages held", "an open behind each 500"][usize::from(*open != u64::MAX)],
+            ["uncharged", "charged"][usize::from(*charged)],
+            cost.calls,
+            cost.spent,
+            cost.written,
+            cost.oldest
+        );
+    }
+    // The charge changes no byte written. A run holds no page of its index when it is
+    // published or found, so the asks behind a publication are charged the pages they
+    // read once: under 1 call in 1,000 more with the handle kept, and under 2 in 100
+    // behind an open at each 500 edits.
+    for (at, most) in [(0, 1_001), (2, 1_020)] {
+        let (uncharged, charged) = (&lines[at].3, &lines[at + 1].3);
+        assert_eq!(uncharged.written, charged.written);
+        assert!(charged.calls >= uncharged.calls);
+        assert!(charged.calls * 1_000 <= uncharged.calls * most);
+    }
+}
+
+#[test]
+#[ignore = "hourly: what the charge of a slice's asks costs the harness's edit at 64,000 rows"]
+fn hourly_the_charge_of_asks_on_the_harness_edit_at_64_000_rows() {
+    charged(64_000);
+}
+
+#[test]
+#[ignore = "hourly: what the charge of a slice's asks costs the harness's edit at 512,000 rows"]
+fn hourly_the_charge_of_asks_on_the_harness_edit_at_512_000_rows() {
+    charged(512_000);
 }

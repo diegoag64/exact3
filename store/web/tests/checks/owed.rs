@@ -108,6 +108,8 @@ struct Cost {
     /// them they did not write and the runs they asked; and the time in maintenance.
     spared: [u64; 3],
     spent: std::time::Duration,
+    /// The maintenance calls made.
+    calls: u64,
     /// The file reads of the arrival and their bytes, the instrument's ranges included.
     read: (u64, u64),
 }
@@ -149,6 +151,7 @@ impl Rig {
         let began = std::time::Instant::now();
         let more = self.store.maintain().unwrap();
         self.cost.spent += began.elapsed();
+        self.cost.calls += 1;
         let last = self.store.runs.last();
         let (oldest, length) = last.map_or((0, 0), |run| (run.file.number, run.file.length));
         if oldest != self.oldest {
@@ -261,6 +264,7 @@ impl Rig {
         cost.written += self.store.written().maintained;
         (cost.oldest, cost.down) = (cost.oldest + self.cost.oldest, cost.down + self.cost.down);
         (cost.spared, cost.spent) = (self.store.spared, cost.spent + self.cost.spent);
+        cost.calls += self.cost.calls;
         let calls = self.volume.counts.get();
         cost.read = (calls.reads, calls.read_bytes);
         let mut live = 0;
@@ -915,6 +919,18 @@ fn a_stretch_mostly_undone_owes_nothing_for_the_deletes_that_are_left() {
     let (oldest, runs) = undone(Defect::InheritsCount, 3_000, 10, false);
     println!("seeded, the writer's count inherited: {oldest} times, runs {runs:?}");
     assert!(oldest >= 1 && runs[runs.len() - 1].2 == 23_900, "{runs:?}");
+}
+
+/// That stretch behind an open (LLP 1172.026.004 §5). A run a handle finds has no
+/// writer's count, so the figure the first range raises on it is all a range's: the run
+/// written from it inherits the figure, and owes one merge into the oldest run for 300
+/// deletes that lie apart, where the handle that wrote the run owes none. Format 1 has no
+/// place for the count.
+#[test]
+fn a_stretch_mostly_undone_behind_an_open_owes_one_merge_into_the_oldest_run() {
+    let (oldest, runs) = undone(Defect::None, 3_000, 10, true);
+    println!("a stretch of 3,000 undone but for 300, three times, each behind an open: the oldest run written {oldest} times, runs {runs:?}");
+    assert_eq!((oldest, runs[runs.len() - 1].2), (1, 23_900), "{runs:?}");
 }
 
 /// A returned row over its own delete in an older run: a run of 100 rows, a run above it

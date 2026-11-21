@@ -258,6 +258,11 @@ for (const engine of engines) {
         // merge down; a module that never says work is in flight left them to the rest.
         expect(Math.min(ranged.platform, ranged.held)).toBeGreaterThan(0);
         expect(result.checks[build].faults).toContain('a range over a found run was followed by 0 calls of the worker\'s own before its rest');
+        // A range whose read the origin refused midway, through the module's own export,
+        // began those calls too, behind reads the origin had answered; a module that tells
+        // the debt only of a range it answered began none until a range was answered whole.
+        expect(Math.min(ranged.refused, ranged.answered)).toBeGreaterThan(0);
+        expect(result.checks[build].faults).toContain('no range refused midway was followed by a call of the worker\'s own');
         expect([step[1], step[0] > 2, behind >= 100]).toEqual([2, true, true]);
         // A pool step refused in a call of the worker's own was carried by the next accepted
         // reply behind a request that was itself refused: a `space` behind a second open, on

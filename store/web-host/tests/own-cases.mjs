@@ -659,10 +659,8 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
         await store.call('close');
       } finally { store.stop(); }
     };
-    const over = async (seed, holds) => {
-      const store = worker(seed);
-      // The module's calls until three polls a few milliseconds apart see none and no debt.
-      const quiet = async () => {
+    // The module's calls until three polls a few milliseconds apart see none and no debt.
+    const quiet = async store => {
         let log = '';
         for (let polls = 0, still = 0; still < 3; polls++) {
           if (polls > 20000) throw Error(`the worker's calls behind a range did not end: ${summary(log)}`);
@@ -672,28 +670,70 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
           await new Promise(resolve => setTimeout(resolve, 2));
         }
         return log.replace(/e/g, '');
-      };
+    };
+    const over = async (seed, holds) => {
+      const store = worker(seed);
       try {
         if (holds) await store.call('rest', {ms: 0});
         await open(store, name);
         if (holds) await store.call('clock', {add: 0});
         await store.call('pace');
         const before = await held(store), rows = (await range(store, 4000)).length;
-        const log = await quiet(), calls = count(log, 'f');
+        const log = await quiet(store), calls = count(log, 'f');
         if (!calls || log[0] !== 'f') throw Error(`a range over a found run was followed by ${calls} calls of the worker's own before its rest: ${summary(log)}`);
         if (holds && (log.length !== calls || (await store.call('rest', {ms: 0})).ran)) throw Error(`the calls behind a range were a rest's or a charge's: ${summary(log)}`);
-        const after = await held(store), again = (await range(store, 4000)).length, then = await quiet();
+        const after = await held(store), again = (await range(store, 4000)).length, then = await quiet(store);
         if (before - after < STRETCH * value.length) throw Error(`the deletes a range passed are still above the oldest run: the files held ${before} bytes and hold ${after}`);
         if (rows !== 4000 || again !== rows || then) throw Error(`a second range returned ${again} rows for ${rows} and began the calls ${summary(then)}`);
         await store.call('close');
         return calls;
       } finally { store.stop(); }
     };
+    // A range the origin refuses midway, through the module's own `range`. The worker
+    // opens over a found run with its rest held and is sent a range of 200 rows from 100
+    // rows below the stretch at `from`, and the origin refuses a read of that range: the
+    // first, then one read later each time, so that some refused range has passed more
+    // of the run's deletes than the run may keep. The module tells the debt
+    // of a range whatever it returned, so that range starts the merge: the worker's calls
+    // follow it with no request, and the range after them is answered and begins none. A
+    // seeded module that tells the debt only of a range it answered is refused every
+    // range until the origin answers one whole, and no call follows any of them.
+    const refused = async (seed, from) => {
+      const store = worker(seed);
+      try {
+        await store.call('rest', {ms: 0});
+        await open(store, name);
+        await store.call('clock', {add: 0});
+        await store.call('pace');
+        for (let after = 0; ; after++) {
+          await store.call('arm', {after});
+          // The range's packet: its first key, no bound above, and 200 rows.
+          const bytes = new Uint8Array(50), view = new DataView(bytes.buffer);
+          bytes.set(keyFor(from - 100), 5);
+          [[0, 1], [1, 40], [46, 200]].forEach(([at, value]) => view.setUint32(at, value, true));
+          const reply = await store.send('range', {bytes, reverse: false});
+          if (reply.ok) throw Error(`no range refused midway was followed by a call of the worker's own: the origin answered ${after} reads and the range`);
+          if (reply.refusal.kind !== 'HostFailure') throw Error(`a range whose read the origin refused was answered ${reply.refusal.kind}`);
+          const log = await quiet(store), calls = count(log, 'f');
+          if (!log) continue;
+          if (log.length !== calls || (await store.call('rest', {ms: 0})).ran) throw Error(`the calls behind a refused range were a rest's or a charge's: ${summary(log)}`);
+          const rows = (await range(store, 4000)).length, then = await quiet(store);
+          if (rows !== 4000 || then) throw Error(`a range behind a refused one returned ${rows} rows and began the calls ${summary(then)}`);
+          await store.call('close');
+          return {after, calls};
+        }
+      } finally { store.stop(); }
+    };
     await leave(1000);
     const platform = await over('debt-idle', false);
     await leave(4000);
     faults.push(await seeded(() => over('debt-idle-waits', true), 'a range over a found run was followed by 0 calls of the worker\'s own before its rest'));
-    return {platform, held: await over('debt-idle', true)};
+    const rested = await over('debt-idle', true);
+    await leave(7000);
+    const midway = await refused('debt-idle', 7000);
+    await leave(10000);
+    faults.push(await seeded(() => refused('debt-idle-untold', 10000), 'no range refused midway was followed by a call of the worker\'s own'));
+    return {platform, held: rested, refused: midway.calls, answered: midway.after};
   }
 
   // Work in flight is done when no request waits (INTERFACE.md). With the rest held and a

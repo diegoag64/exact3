@@ -51,6 +51,8 @@ pub(crate) struct Run {
     /// what a range raised above that.
     pub(crate) adjacent: Cell<u64>,
     pub(crate) counted: u64,
+    /// The index pages the run's reads through its cache took from the file.
+    pub(crate) fetched: Cell<u64>,
     /// Where the data blocks end and the index's pages begin.
     index_at: u64,
     root: Page,
@@ -363,6 +365,7 @@ impl Run {
             rows,
             adjacent: Cell::new(0),
             counted: 0,
+            fetched: Cell::new(0),
             index_at,
             root,
             cache: RefCell::new(cache),
@@ -509,6 +512,7 @@ impl Run {
             if let Some(page) = self.cache.borrow_mut().get(child.offset) {
                 return Ok(page);
             }
+            self.fetched.set(self.fetched.get() + 1);
         }
         let mut buffer = [0; BLOCK_BYTES];
         let bytes = buffer

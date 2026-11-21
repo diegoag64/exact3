@@ -35,11 +35,15 @@ pub(super) fn batch(keys: std::ops::Range<u32>, byte: u8) -> Batch {
 #[derive(Default)]
 pub(super) struct Slices {
     pub(super) publications: usize,
-    slices: usize,
+    pub(super) slices: usize,
     peak_bytes: u64,
-    peak_calls: u64,
+    pub(super) peak_calls: u64,
+    /// The most bytes one call read.
+    pub(super) peak_read: u64,
     peak_flushes: u64,
     peak_time: Duration,
+    /// The pages one delete's asks may read beside the law's calls (LLP 1172.026.004 §5).
+    pub(super) asks: u64,
 }
 
 impl Slices {
@@ -61,7 +65,8 @@ impl Slices {
                     7 + flushes,
                 )
             } else {
-                (1, budget, 4 * (budget / (format::UNIT - 4)) + 11)
+                let calls = 4 * (budget / (format::UNIT - 4)) + 11;
+                (1, budget, calls.saturating_add(self.asks))
             };
             let before = volume.counts.get();
             let start = Instant::now();
@@ -74,6 +79,7 @@ impl Slices {
             self.slices += 1;
             self.peak_bytes = self.peak_bytes.max(written);
             self.peak_calls = self.peak_calls.max(calls);
+            self.peak_read = (self.peak_read).max(after.read_bytes - before.read_bytes);
             self.peak_flushes = self.peak_flushes.max(flushes);
             if flushes > flush_limit {
                 return Err(FLUSH);

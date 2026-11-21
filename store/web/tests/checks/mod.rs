@@ -1,3 +1,4 @@
+mod asks;
 mod churn;
 mod conformance;
 mod crash_schedules;
@@ -116,6 +117,12 @@ pub(super) enum Defect {
     /// A merge asks as that seed does once a flush has published above it: it takes the
     /// place of the older runs from the list as it was and moves it again.
     AsksAMovedPlaceTwice,
+    /// A writer asks the oldest run alone, and none between it and its output.
+    AsksTheOldestAlone,
+    /// A slice is charged nothing for the index pages its asks read.
+    AsksUncharged,
+    /// A writer asks again for a delete whose block it wrote before the delete went in.
+    AsksAtEachFit,
     UnorderedList,
     FreezeByRun,
     FlushIntoSealed,
@@ -500,6 +507,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 /// `moved` is whether a run was published above the job since it began.
 pub(super) fn asked(defect: Defect, older: &[crate::run::Run], moved: bool) -> &[crate::run::Run] {
     let past = match defect {
+        Defect::AsksTheOldestAlone => return &older[older.len().saturating_sub(1)..],
         Defect::AsksPastTheRunBehind => true,
         Defect::AsksAMovedPlaceTwice => moved,
         _ => false,
