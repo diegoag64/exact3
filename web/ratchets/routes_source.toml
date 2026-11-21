@@ -57,4 +57,5 @@
 # Sharing task and frame placement adds three route source lines.
 # Split-list frame selection and the router-store fact add three source lines.
 # The combined release heading spelling uses four lines to share the scroll selection.
-lines = 3047
+# The split-list position selected at acceptance passes through the placement call.
+lines = 3058

@@ -986,12 +986,13 @@ pub(crate) fn session(
     let fallback = plan.routes.iter().any(|r| r.notfound);
     let redo = plan.routes.len() > 1 || fallback || parameterized || !plan.query_params.is_empty();
     // The development route door can invoke these operations without an authored call.
-    let [mut back, mut replace, mut native, mut select] = [plan.facts.development; 4];
+    let [mut back, mut replace, mut select] = [plan.facts.development; 3];
+    let mut authored_shorten = false;
     let shrinking = [Stdlib::Back, Stdlib::Go, Stdlib::Open, Stdlib::Select].map(|op| op as u64);
     let router = plan.router.map(|id| u64::from(id.0));
     let (mut saved_router, mut router_store) = (false, false);
     plan.each_code(&mut |code| {
-        if back && replace && select && native && saved_router && router_store {
+        if back && replace && select && authored_shorten && saved_router && router_store {
             return;
         }
         let instructions = exact_runner::vm::instructions(plan.code(code))
@@ -1002,7 +1003,7 @@ pub(crate) fn session(
                 back |= op.args[0] == Stdlib::Back as u64;
                 replace |= op.args[0] == Stdlib::Replace as u64;
                 select |= op.args[0] == Stdlib::Select as u64;
-                native |= shrinking.contains(&op.args[0]);
+                authored_shorten |= shrinking.contains(&op.args[0]);
             }
         }
         if let Some(router) = router.filter(|router| {
@@ -1011,18 +1012,21 @@ pub(crate) fn session(
                 .any(|op| op.op == Opcode::StoreSlot && op.args[0] == *router)
         }) {
             router_store = true;
-            native |= !native && moves::stores_live(plan, &instructions, router, false).is_none();
+            authored_shorten |= !authored_shorten
+                && moves::stores_live(plan, &instructions, router, false).is_none();
             saved_router |=
                 !saved_router && moves::stores_live(plan, &instructions, router, true).is_none();
         }
     });
     let kinds = scroll_kinds(plan);
-    let place_scroll_in_task = redo || input(plan) || router_store;
+    let routed_input = input(plan);
+    let place_scroll_in_task = redo || routed_input || router_store;
     let mut source = scroll_session(
         plan,
         &kinds,
         crate::route_scroll::enabled(plan),
         place_scroll_in_task,
+        routed_input || router_store && authored_shorten,
         include_str!("route-focus.js"),
     )?;
     if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
@@ -1087,6 +1091,7 @@ pub(crate) fn session(
     let source = select_template(&source, "redo", redo);
     let source = select_template(&source, "saved-router", redo && saved_router);
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
+    let native = authored_shorten || plan.facts.development;
     let source = select_template(&source, "native-pop", native);
     let source = select_template(&source, "stack-prefix", native);
     // Boot opens an empty stack. Later live writes on a single stack preserve its root.

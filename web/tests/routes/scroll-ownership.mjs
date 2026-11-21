@@ -706,60 +706,96 @@ async function detachedPublication(page) {
   });
 }
 
-async function fallbackBack(page, raced = false) {
-  await page.setViewportSize({width:900, height:850});
-  const trace = await page.evaluate(async raced => {
-    const {click, node, read, hold, release, settle} = scrollProbe;
-    const pane = node('list-scroll');
-    const offsets = () => [scrollY, pane.scrollTop];
-    pane.scrollTop = 500;
-    const before = [location.pathname, pane.scrollTop, navigation.entries().length];
+async function splitList(page, {step, race, width = 900, rows, count}) {
+  await page.setViewportSize({width, height:850});
+  if (race?.startsWith('resize')) {
+    const path = new URL(page.url()).pathname;
+    await page.evaluate(async path => {
+      const frame = document.createElement('iframe');
+      Object.assign(frame, {name:'resize-split', width:'900', height:'850', src:path});
+      frame.style.cssText = 'position:fixed;top:0;left:0;border:0';
+      const loaded = new Promise(resolve => frame.addEventListener('load', resolve, {once:true}));
+      document.body.append(frame);
+      await loaded;
+      await frame.contentWindow.scrollProbe.settle();
+    }, path);
+    page = page.frame({name:'resize-split'});
+  }
+  return page.evaluate(async ({step, race, rows, count}) => {
+    const {click, node, finished, hold, release, settle, set} = scrollProbe;
+    const list = document.querySelector('[data-testid="list-scroll"]');
+    const snapshot = () => [scrollY, list.scrollTop, node('shared-scroll').scrollTop,
+      node('detail-scroll')?.scrollTop ?? null];
+    if (rows === 64) click('load-rows');
+    if (['link', 'toolbar-back', 'toolbar-forward'].includes(step)) {
+      set(310);
+      node('shared-scroll').scrollTop = 210;
+      click('first');
+      await settle();
+      if (step === 'toolbar-forward') {
+        const linked = finished('/');
+        click('list-link');
+        await linked;
+        await settle();
+        await navigation.back().finished;
+        await settle();
+      }
+    }
+    set(600);
+    list.scrollTop = 500;
+    node('shared-scroll').scrollTop = 320;
+    const detail = node('detail-scroll');
+    if (detail) detail.scrollTop = 420;
+    const before = snapshot(), shown = getComputedStyle(list).visibility === 'visible';
+    const source = location.pathname, history = navigation.entries().length;
     const key = navigation.currentEntry.key;
+    const visits = {capture:0, task:0, frame:0, queries:0};
+    let phase = 'task';
+    if (count) {
+      const query = matchMedia.bind(window);
+      window.matchMedia = media => { visits.queries++; return query(media); };
+      const children = Object.getOwnPropertyDescriptor(Element.prototype, 'children');
+      Object.defineProperty(Element.prototype, 'children', {...children, get() {
+        if (this.dataset.testid?.startsWith('list-row-')) {
+          const stack = new Error().stack;
+          if (stack.includes('routeScrollers')) {
+            visits[stack.includes('routeCapture') ? 'capture' : phase]++;
+          }
+        }
+        return children.get.call(this);
+      }});
+    }
+    const narrow = () => {
+      frameElement.width = '899';
+      frameElement.getBoundingClientRect();
+      return [innerWidth, getComputedStyle(list).visibility];
+    };
+    const start = performance.now();
     hold();
-    click('back');
-    const fallback = read().slice(0,2);
-    const replaced = navigation.currentEntry.key === key;
-    if (raced) click('list-next');
-    const task = offsets();
-    release();
-    await settle();
-    return {before, fallback, route:read().slice(0,2), replaced, task,
-      samePane:node('list-scroll') === pane, settled:offsets()};
-  }, raced);
-  assert.deepEqual(trace.before, ['/first',500,1], 'the cold detail has a shown list and no Back entry');
-  assert.deepEqual(trace.fallback, ['/','/'], 'app Back replaces the address with the list');
-  assert.ok(trace.replaced && trace.samePane, 'the fallback keeps the entry key and mounted list');
-  if (!raced) return trace.settled[1];
-  assert.deepEqual(trace.route, ['/second','/second'], 'the second navigation reaches its own detail');
-  return [trace.task, trace.settled];
-}
-
-async function splitListLink(page, race) {
-  await page.setViewportSize({width:900, height:850});
-  const trace = await page.evaluate(async race => {
-    const {click, node, read, finished, hold, release, settle} = scrollProbe;
-    click('first');
-    await settle();
-    const pane = node('list-scroll');
-    pane.scrollTop = 500;
-    const before = [location.pathname, pane.scrollTop, navigation.entries().length];
-    hold();
-    const linked = finished('/');
-    click('list-link');
-    await linked;
-    const linkedOffset = pane.scrollTop;
-    if (race === 'wheel') pane.dispatchEvent(new WheelEvent('wheel', {bubbles:true}));
+    const narrowedBefore = race === 'resize-before' ? narrow() : null;
+    if (step.startsWith('toolbar-')) await navigation[step.slice(8)]().finished;
+    else if (['link', 'handler-go', 'handler-back'].includes(step)) {
+      const linked = finished('/');
+      click(step === 'handler-back' ? 'handler-back' : 'list-link');
+      await linked;
+    } else click(step);
+    const task = snapshot();
+    const destination = location.pathname+location.search;
+    const sameKey = key === navigation.currentEntry.key;
+    const narrowed = race === 'resize-after' ? narrow() : narrowedBefore;
+    if (race === 'wheel' || race === 'resize-before') {
+      list.dispatchEvent(new WheelEvent('wheel', {bubbles:true}));
+    }
     if (race === 'push') click('list-next');
+    phase = 'frame';
     release();
     await settle();
-    return {before, linkedOffset, route:read().slice(0,2), samePane:node('list-scroll') === pane,
-      settled:pane.scrollTop};
-  }, race);
-  assert.deepEqual(trace.before, ['/first',500,2], 'the split list stays shown alongside the pushed detail');
-  const path = race === 'push' ? '/second' : '/';
-  assert.deepEqual(trace.route, [path,path], 'the raced view settles at its own address');
-  assert.ok(trace.samePane, 'the list pane stays mounted throughout');
-  return [trace.linkedOffset, trace.settled];
+    return {before, shown, task, settled:snapshot(), source, destination, history, sameKey, narrowed,
+      path:location.pathname+location.search, view:node('route').textContent,
+      samePane:list.isConnected && document.querySelector('[data-testid="list-scroll"]') === list,
+      marker:node('split-marker').textContent, rows:list.querySelectorAll('[data-testid^="list-row-"]').length,
+      visits, elapsed:performance.now()-start};
+  }, {step, race, rows, count});
 }
 
 async function literalRoute(page, fixture, mode) {
@@ -1021,9 +1057,6 @@ const placementChecks = [
   // Name, fixture, journey, intended result, assertion, observed result.
   ['depart-before-restore', departures, departBeforeRestore, [600,320], 'Back restores the saved window and shared scroller after an early departure', [0,0]],
   ['keyboard-no-departure', keyboard, page => keyboardBeforeReset(page, false, false), [true,true], 'the reset leaves the tabbed-to control in view', [true,false]],
-  ['fallback-back', 'fallback-back', page => fallbackBack(page), 500, 'a fallback Back keeps a list that stays shown', 0, '/first'],
-  ['fallback-back-raced', 'fallback-back', page => fallbackBack(page, true), [[0,500],[0,500]],
-    'a fallback Back followed by another navigation keeps the shown list', undefined, '/first'],
   ...[false,true].map(wheel => [
     'post-write-refusal' + (wheel ? '-wheel' : ''), 'post-write-refusal',
     (page, mode) => postWriteRefusal(page, mode, wheel), [[600,320],[600,320]],
@@ -1063,6 +1096,8 @@ export function scrollOwnershipTests({test, afterAll}) {
     fixtures.add('receipt');
     fixtures.add('receipt-window-only');
     fixtures.add('deferred-refusal');
+    fixtures.add('fallback-back');
+    fixtures.add('split-handler');
     for (const fixture of ['apple-appearance', 'literal-store', 'literal-link']) fixtures.add(fixture);
     for (const fixture of fixtures) {
       const deferred = fixture === 'deferred-refusal' || fixture === 'cold-link-placement';
@@ -1077,6 +1112,33 @@ export function scrollOwnershipTests({test, afterAll}) {
           writeFileSync(contract, fixture === 'receipt' ? history : once(once(history,
             'scroll height=180 overflow="auto"', 'column height=180'),
             'scroll height=120 overflow="auto"', 'column height=120'));
+        } else if (fixture === 'split-handler') {
+          const split = readFileSync(join(import.meta.dir, 'scroll-ownership', 'fallback-back.contract'), 'utf8');
+          const source = once(once(once(once(split,
+            '  home "/"', '  tab home "/"'),
+            'component FallbackBack', '  tab other "/other" render=build\ncomponent FallbackBack'),
+            '  view\n    main', `  action other
+    nav = select(nav, "other")
+  action follow(url: string)
+    if url == "/second"
+      nav = back(nav)
+    else
+      nav = go(nav, url)
+  view
+    main navigate=follow`), '      button press=previous', `      row role="tablist"
+        button role="tab" aria-controls="panel-home" testId="home-tab"
+          text "Home"
+        button role="tab" aria-controls="panel-other" press=other testId="other-tab"
+          text "Other"
+      button press=previous`);
+          const stack = '      for visit in stack(nav) key=visit.id\n';
+          const rows = source.slice(source.indexOf(stack) + stack.length).trimEnd().split('\n');
+          writeFileSync(contract, once(source, stack + rows.join('\n'), [
+            '      for tab in nav.tabs key=tab.name',
+            '        column role="tabpanel" id=`panel-${tab.name}` position="absolute" inset=0',
+            '          for visit in tab.stack key=visit.id',
+            ...rows.map(row => '    ' + row),
+          ].join('\n')));
         } else copyFileSync(join(import.meta.dir, 'scroll-ownership', fixture + '.contract'), contract);
       }
       for (const mode of modes) {
@@ -1129,8 +1191,15 @@ export function scrollOwnershipTests({test, afterAll}) {
     '}finally{traversing=false;routeScrollRestore(false);',
     '}finally{traversing=false;' + earlyReset + 'routeScrollRestore(false);');
   const seedDetachedReset = html => once(html, taskGuard, 'if(published&&traversing!==true){');
-  const seedSplitListTask = html => once(html,
-    '&&!(routeSplitRetained&&now.length<old.length&&!tabChanged)', '');
+  const seedSplitTask = html => once(html, '&&r.isConnected&&!routeScrollKeep)', '&&r.isConnected)');
+  const seedSplitCarry = html => once(html, ',skip=routeScrollKeep){', ',skip){');
+  const seedReplacedRoot = html => once(html, '&&old[0][2]===now[0][2]', '');
+  const seedOldWidth = html => once(html, 'matchMedia(routeSplitMedia.media).matches&&routeSplitRetained',
+    'routeSplitRetained');
+  const seedSplitReread = html => once(html, 'const listPath=saved?.nodes?.length',
+    'if(skip&&!matchMedia(routeSplitMedia.media).matches)skip=undefined;const listPath=saved?.nodes?.length');
+  const seedSplitWork = html => once(html, 'const listPath=saved?.nodes?.length',
+    'if(!task&&!restore&&skip)routeScrollers();const listPath=saved?.nodes?.length');
   const seedLiteralTask = html => once(html, 'function routeScrollRestore(restore)',
     'function routeScrollRestore(restore,task)');
   const seedMissingTaskCall = html => once(html, 'routeScrollRestore(false,true);', '');
@@ -1189,6 +1258,24 @@ export function scrollOwnershipTests({test, afterAll}) {
   }
 
   const deferredCheck = 'a failed deferred link leaves the window and pane in place';
+  for (const rows of [8, 64]) for (const step of ['back', 'link', 'handler-go', 'handler-back']) {
+    const fixture = step.startsWith('handler') ? 'split-handler' : 'fallback-back';
+    const entry = step === 'link' ? '/' : '/first';
+    const law = 'one shortening captures R list rows and checks the breakpoint once without visiting list rows for placement';
+    const expected = {capture:rows, task:0, frame:0, queries:1};
+    const name = 'split-work-' + step + '-' + rows;
+    const check = async mutate => {
+      const trace = await observe(fixture, entry, page => splitList(page, {step, rows, count:true}),
+        'chromium', 'development', false, mutate);
+      assert.equal(trace.rows, rows, 'the list contains all offered rows');
+      console.info(name, trace.visits, Math.round(trace.elapsed) + ' ms');
+      assert.deepEqual(trace.visits, expected, law);
+    };
+    test(label(name, 'chromium', 'development'), () => check(), 30_000);
+    test(label('seed-' + name, 'chromium', 'development'), () =>
+      seededFailure(() => check(seedSplitWork), law, {...expected, frame:rows}, expected), 30_000);
+  }
+
   const checkDeferred = async seed => {
     const trace = await observe('deferred-refusal', '/', page => deferredRefusal(page, deliveries.get('deferred-refusal'), seed),
       'chromium', 'release');
@@ -1264,15 +1351,84 @@ export function scrollOwnershipTests({test, afterAll}) {
     test(label('detached-publication', engine, mode), () => checkDetached(), 30_000);
     test(label('seed-detached-publication', engine, mode), () =>
       seededFailure(() => checkDetached(seedDetachedReset), detached, detachedResult(0), detachedResult(420)), 30_000);
-    for (const race of ['wheel', 'push', null]) {
-      const expected = [500, race ? 500 : 0];
-      const assertion = 'the shown split list places only in the frame after the link';
-      const name = 'split-list-link-' + (race ?? 'settled');
-      const check = async mutate => assert.deepEqual(await observe('fallback-back', '/',
-        page => splitListLink(page, race), engine, mode, false, mutate), expected, assertion);
-      test(label(name, engine, mode), () => check(), 30_000);
-      if (race) test(label('seed-' + name, engine, mode), () =>
-        seededFailure(() => check(seedSplitListTask), assertion, [0,0], expected), 30_000);
+    for (const step of ['back', 'link', 'handler-go', 'handler-back']) {
+      const fixture = step.startsWith('handler') ? 'split-handler' : 'fallback-back';
+      const entry = step === 'link' ? '/' : '/first';
+      for (const race of [null, 'wheel', 'push']) {
+        const name = (step === 'back' ? 'fallback-back' : 'split-list-' + step) + (race ? '-' + race : '');
+        const assertion = 'an authored shortening keeps the shown split list at 500 px';
+        const taskAssertion = 'shortening leaves placement to the frame';
+        const check = async mutate => {
+          const trace = await observe(fixture, entry, page => splitList(page, {step, race}), engine, mode, false, mutate);
+          const path = race === 'push' ? '/second' : '/';
+          assert.deepEqual([trace.source, trace.destination, trace.path, trace.view], ['/first','/',path,path]);
+          assert.equal(trace.history, step === 'link' ? 2 : 1);
+          assert.equal(trace.sameKey, step === 'back');
+          assert.ok(trace.shown && trace.samePane);
+          assert.equal(trace.marker, '/*split-top{*/');
+          assert.deepEqual(trace.before, [600,500,320,420]);
+          assert.deepEqual(trace.task, [600,500,320,null], taskAssertion);
+          assert.deepEqual([trace.settled[0],trace.settled[2],trace.settled[3]],
+            race === 'wheel' ? [600,320,null] : [0,0,race === 'push' ? 0 : null]);
+          assert.equal(trace.settled[1], 500, assertion);
+        };
+        test(label(name, engine, mode), () => check(), 30_000);
+        if (!race) test(label('seed-' + name, engine, mode), () =>
+          seededFailure(() => check(seedSplitCarry), assertion, 0, 500), 30_000);
+        if (race && (step === 'back' || step === 'link')) test(label('seed-' + name, engine, mode), () =>
+          seededFailure(() => check(seedSplitTask), taskAssertion, [0,500,0,null], [600,500,320,null]), 30_000);
+      }
+    }
+    const compound = 'shortening onto a replaced root resets the connected list';
+    const checkCompound = async mutate => {
+      const trace = await observe('fallback-back', '/first', page => splitList(page, {step:'replace-after-back'}),
+        engine, mode, false, mutate);
+      assert.deepEqual([trace.destination, trace.path, trace.view], Array(3).fill('/?q=next'));
+      assert.ok(trace.shown && trace.samePane);
+      assert.equal(trace.before[1], 500);
+      assert.equal(trace.settled[1], 0, compound);
+    };
+    test(label('split-control-replace-after-back', engine, mode), () => checkCompound(), 30_000);
+    test(label('seed-split-replaced-root', engine, mode), () =>
+      seededFailure(() => checkCompound(seedReplacedRoot), compound, 500, 0), 30_000);
+    for (const race of ['resize-before', 'resize-after']) {
+      const before = race === 'resize-before';
+      const assertion = 'the list keeps its offset when shown at acceptance';
+      const taskAssertion = 'a covered list places in the acceptance task';
+      const check = async mutate => {
+        const trace = await observe('fallback-back', '/first', page => splitList(page, {step:'back', race}),
+          engine, mode, false, mutate);
+        assert.deepEqual([trace.path, trace.view], ['/', '/']);
+        assert.ok(trace.shown && trace.samePane);
+        assert.deepEqual(trace.narrowed, [899, before ? 'hidden' : 'visible']);
+        assert.deepEqual(trace.task, before ? [0,0,0,null] : [600,500,320,null], taskAssertion);
+        assert.deepEqual([trace.settled[0], trace.settled[2]], [0,0]);
+        assert.equal(trace.settled[1], before ? 0 : 500, assertion);
+      };
+      test(label('split-' + race, engine, mode), () => check(), 30_000);
+      test(label('seed-split-' + race, engine, mode), () => before
+        ? seededFailure(() => check(seedOldWidth), taskAssertion, [600,500,320,null], [0,0,0,null])
+        : seededFailure(() => check(seedSplitReread), assertion, 0, 500), 30_000);
+    }
+    for (const [step, width, path, fixture, entry, expected] of [
+      ['back', 500, '/', 'fallback-back', '/first', [0,0,0,null]],
+      ['replace-root', 900, '/?q=next', 'fallback-back', '/', [0,0,0,null]],
+      ['first', 900, '/first', 'fallback-back', '/', [0,500,0,0]],
+      ['other-tab', 900, '/other', 'split-handler', '/first', [0,500,0,null]],
+      ['toolbar-back', 900, '/', 'fallback-back', '/', [310,500,210,null]],
+      ['toolbar-forward', 900, '/', 'fallback-back', '/', [0,500,0,null]],
+    ]) {
+      test(label('split-control-' + step, engine, mode), async () => {
+        const trace = await observe(fixture, entry, page => splitList(page, {step, width}), engine, mode);
+        assert.deepEqual([trace.path,trace.view], [path,path]);
+        if (width < 900) assert.equal(trace.shown, false, 'the list was covered before Back');
+        if (step === 'other-tab') {
+          assert.ok(trace.shown && trace.samePane, 'switching tabs keeps the outgoing list connected');
+          assert.equal(trace.before[1], 500);
+          assert.deepEqual([trace.task[0], trace.task[2]], [0,0], 'the selected tab places in the task');
+        }
+        assert.deepEqual(trace.settled, expected, 'the control keeps its original placement');
+      }, 30_000);
     }
     const receiptTask = 'the tab selected inside Back resets the window in the publication task';
     const receiptFinal = 'the tab selected inside Back settles at the origin';
