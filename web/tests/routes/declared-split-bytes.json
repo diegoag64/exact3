@@ -8,31 +8,33 @@
     "development": {
       "delta": {
         "document": {
-          "bytes": 4841
+          "bytes": 4783
         },
         "script": {
-          "bytes": 3985
+          "bytes": 3927
         },
         "style": {
           "bytes": 795
         }
-      }
+      },
+      "reason": "The development host is common to both fixtures. Raw bytes cancel that shared cost. Split templates emit compact statements in both profiles. The split-list shortening guard adds 59 raw bytes to the paired document and script deltas."
     },
     "release": {
       "delta": {
         "document": {
-          "bytes": 4631,
-          "brotli": 1096
+          "bytes": 4573,
+          "brotli": 1044
         },
         "script": {
-          "bytes": 3775,
-          "brotli": 902
+          "bytes": 3717,
+          "brotli": 920
         },
         "style": {
           "bytes": 795,
           "brotli": 182
         }
-      }
+      },
+      "reason": "Brotli prices the complete release publications. The split-list shortening guard adds 59 raw bytes to the paired document and script deltas. The Brotli deltas move by -13 document bytes and +13 script bytes."
     }
   }
 }

@@ -21,12 +21,12 @@
       }
     },
     "script": [
-      52747,
-      13828
+      52861,
+      13880
     ],
-    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation."
+    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 52 Brotli bytes."
   },
-  "stack-0 release /": "5d6eeb1cd4edbb36d3b6ecca25694cde6066f0e1bc3ab08baec4eec7eb5e7069",
+  "stack-0 release /": "90098f1aa6c38c48a7f05927c4d23473efc7dd31a3b3d6a2ae5ec6fbdd5f1846",
   "stack-2 release /detail/a/more": {
     "style": {
       "visit-home": {
@@ -55,10 +55,10 @@
       }
     },
     "script": [
-      57030,
-      14607
+      57144,
+      14640
     ],
-    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation."
+    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 33 Brotli bytes."
   },
   "stack-0 development /detail/a/more": {
     "style": {
@@ -82,12 +82,12 @@
       }
     },
     "script": [
-      57135,
-      14959
+      57249,
+      14972
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 13 Brotli bytes."
   },
-  "stack-0 development /": "de904a88ae36da7b9cb065cbacae1e6629eabf1f0a52b9fc1933be87946a2138",
+  "stack-0 development /": "9436eed0411a9b99e21d7d718066dba7ce55480830da4bb0fa37954eada48a2c",
   "stack-2 development /detail/a/more": {
     "style": {
       "visit-home": {
@@ -116,10 +116,10 @@
       }
     },
     "script": [
-      61244,
-      15657
+      61358,
+      15692
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 35 Brotli bytes."
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",

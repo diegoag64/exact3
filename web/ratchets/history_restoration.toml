@@ -18,7 +18,8 @@
 # The route session releases refused requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +209 raw bytes.
 # A failed request prepares its recovery view through the turn without repeating its schedule.
-raw = 68270
+# Shared task and frame placement changes the document by +114 raw and +27 Brotli bytes.
+raw = 68384
 # The entry writer removes retired value fields on departure. The shorter script adds 3 Brotli bytes.
 # The route templates omit helpers and branches the plan cannot use.
-brotli = 14220
+brotli = 14247

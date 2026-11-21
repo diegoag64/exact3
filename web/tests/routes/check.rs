@@ -488,11 +488,17 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/same-address-focus.mjs",
         "web/tests/routes/scroll-ownership.mjs",
         "web/tests/routes/scroll-ownership/blur-two-tabs.contract",
+        "web/tests/routes/scroll-ownership/cold-link-placement.contract",
+        "web/tests/routes/scroll-ownership/deferred-refusal.contract",
         "web/tests/routes/scroll-ownership/departures-before-placement.contract",
+        "web/tests/routes/scroll-ownership/fallback-back.contract",
         "web/tests/routes/scroll-ownership/jump-before-restore.contract",
         "web/tests/routes/scroll-ownership/keyboard-before-reset.contract",
         "web/tests/routes/scroll-ownership/link-before-reset.contract",
+        "web/tests/routes/scroll-ownership/literal-link.contract",
+        "web/tests/routes/scroll-ownership/literal-store.contract",
         "web/tests/routes/scroll-ownership/manual-window-back.contract",
+        "web/tests/routes/scroll-ownership/post-write-refusal.contract",
         "web/tests/routes/scroll-ownership/saved-same-address.contract",
         "web/tests/routes/scroll-ownership/split-narrow-before-restore.contract",
         "web/tests/routes/scroll-ownership/tab-owned.contract",
@@ -555,7 +561,10 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Finite fields, departure cleanup and slot ownership extend the integrated browser checks.
 // Held placement journeys, named seeds and awaited offsets extend the browser matrix.
 // Driven deadlines, an aborted handoff and the work seed extend the cold timer matrix.
-const ROUTES_CHECK_CEILING: usize = 18260; // Declared split and kept-note checks add 216 lines.
+// Scroll ownership journeys, seeds and the route test joins bring the check to 18,644 lines.
+// The route check counts all scroll ownership fixtures and the three additional journeys.
+// Split-list races, literal-route selections and their seeds add 143 lines.
+const ROUTES_CHECK_CEILING: usize = 19016;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

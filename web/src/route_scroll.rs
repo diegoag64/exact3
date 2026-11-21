@@ -118,12 +118,14 @@ fn seeded_scroller_lifecycle_hooks_require_one_anchor() {
 }
 
 // Only the active tree is walked; retained rows behind an inert tab are never visited.
+// Task placement leaves the frame epoch and retry state alone. Each pass captures
+// the covered pane before it places or queues the reset.
 pub(crate) const SCROLL_RUNTIME: &str = r#"
-let routeScrollEpoch=0,routeScrollWaiting=null;/*split-top{*/let routeScrollPreserved,routeScrollWaitingOutsideList;/*}else{*//*}split-top*/const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===historyEntry().key)routeScrollRestore(true);});
+let routeScrollEpoch=0,routeScrollWaiting=null;/*split-top{*/let routeScrollPreserved,scrollOutside;/*}else{*//*}split-top*/const routeScrollObserver=new MutationObserver(()=>{if(routeScrollWaiting===historyEntry().key)routeScrollRestore(true);});
 /*split-top{*/function routeScrollFinishList(pane){
   if(routeScrollWaiting!==historyEntry().key)return;
-  if(routeScrollWaitingOutsideList)routeScrollPreserved=pane;
-  else routeScrollCancel();
+  if(scrollOutside)routeScrollPreserved=pane;
+  else /*scroll-task{*/scrollCancel/*}else{*/routeScrollCancel/*}scroll-task*/();
 }
 function routeScrollResize(publish){
   const earlier=routeScrollObserver.takeRecords();
@@ -133,12 +135,13 @@ function routeScrollResize(publish){
   }
 }/*}else{*//*}split-top*/
 function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){const rows=[];function visit(node){if(/*split-top{*/node===skip||routeSplitHidden(node)/*}else{*/node.inert||node.hidden/*}split-top*/)return;if(routeScrollKinds.includes(parseInt(node.dataset.k?.slice(1))))rows.push(node);for(const child of node.children)visit(child);}visit(r);return rows;}
-function routeScrollRestore(restore){/*retained-scroll{*/const selection=routeScrollSelection;routeScrollSelection=undefined;/*}else{*//*}retained-scroll*/routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;/*native-pop{*/entry=historyEntry();/*}else{*//*}native-pop*/const epoch=++routeScrollEpoch,/*native-pop{*//*}else{*/key=historyEntry().key,/*}native-pop*/saved=restore?current().scroll:null;/*split-top{*/const keep=restore?(routeScrollWaiting===historyEntry().key?routeScrollPreserved:routeSplitRetained):undefined,skip=restore?keep:routeSplitPane?.dataset.routeTop==='false'?routeSplitPane:undefined;/*}else{*//*}split-top*/requestAnimationFrame(()=>{if(epoch!==routeScrollEpoch||/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/!==historyEntry().key||!r.isConnected)return;let waiting=false;/*split-top{*/let outsideList=false;
+function routeScrollRestore(restore/*scroll-task{*/,task/*}else{*//*}scroll-task*/){/*retained-scroll{*/const selection=routeScrollSelection;/*scroll-task{*//*}else{*/routeScrollSelection=undefined;/*}scroll-task*//*}else{*//*}retained-scroll*//*scroll-task{*/if(!task){/*}else{*//*}scroll-task*//*retained-scroll{*/routeScrollSelection=undefined;/*}else{*//*}retained-scroll*/routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;/*native-pop{*/entry=historyEntry();/*}else{*//*}native-pop*//*scroll-task{*/}/*}else{*//*}scroll-task*/const epoch=/*scroll-task{*/task||/*}else{*//*}scroll-task*/++routeScrollEpoch,/*native-pop{*//*}else{*/key=/*scroll-task{*/task||/*}else{*//*}scroll-task*/historyEntry().key,/*}native-pop*/saved=restore?current().scroll:null;/*split-top{*/const skip=restore?(routeScrollWaiting===historyEntry().key?routeScrollPreserved:routeSplitRetained):routeSplitPane?.dataset.routeTop==='false'?routeSplitPane:undefined;/*}else{*//*}split-top*/
+/*scroll-task{*/(task?apply=>apply():requestAnimationFrame)/*}else{*/requestAnimationFrame/*}scroll-task*/(()=>{if(/*scroll-task{*/!task&&(/*}else{*//*}scroll-task*/epoch!==routeScrollEpoch||/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/!==historyEntry().key||!r.isConnected/*scroll-task{*/)/*}else{*//*}scroll-task*/)return;let waiting/*scroll-task{*//*}else{*/=false/*}scroll-task*//*split-top{*/,outside=false;
 const listPath=saved?.nodes?.length&&routeSplitShown?routePath(routeSplitPane):null;
-const waitAt=path=>{waiting=true;outsideList||=!listPath?.length||!listPath.every((key,i)=>key===path[i]);};
-/*}else{*//*}split-top*/for(const node of /*retained-scroll{*/selection&&!restore?routeScrollReset(selection/*split-top{*/,skip/*}else{*//*}split-top*/):/*}else{*//*}retained-scroll*/routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/)){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y/*frame-record{*/,frame/*}else{*//*}frame-record*/]of saved?.nodes||[]){const node=routeNode(path/*frame-record{*/,saved.visit,frame/*}else{*//*}frame-record*//*split-top{*/,keep||true/*}else{*//*}split-top*/);/*split-top{*/if(node===false)continue;/*}else{*//*}split-top*/if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)/*split-top{*/waitAt(path)/*}else{*/waiting=true/*}split-top*/;}else /*split-top{*/waitAt(path)/*}else{*/waiting=true/*}split-top*/;}const [left,top]=saved?.window||[0,0];if((saved||!restore)&&(scrollX!==left||scrollY!==top))scrollTo({left,top,behavior:'instant'});if(saved&&(scrollX!==saved.window[0]||scrollY!==saved.window[1]))/*split-top{*/waiting=outsideList=true/*}else{*/waiting=true/*}split-top*/;/*split-top{*/routeScrollWaitingOutsideList=outsideList;routeScrollPreserved=waiting?keep:undefined;/*}else{*//*}split-top*/routeScrollWaiting=waiting?/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
-function routeScrollCancel(){routeScrollWaiting=null;/*split-top{*/routeScrollPreserved=undefined;routeScrollWaitingOutsideList=false;/*}else{*//*}split-top*/routeScrollEpoch++;routeScrollObserver.disconnect();}
-addEventListener('wheel',routeScrollCancel,{passive:true});addEventListener('touchmove',routeScrollCancel,{passive:true});
+const waitAt=path=>{waiting=true;outside||=!listPath?.length||!listPath.every((key,i)=>key===path[i]);};
+/*}else{*/;/*}split-top*/for(const node of /*retained-scroll{*/selection&&!restore?routeScrollReset(selection/*split-top{*/,skip/*}else{*//*}split-top*/):/*}else{*//*}retained-scroll*/routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/)){node.scrollLeft=0;node.scrollTop=0;}for(const [path,x,y/*frame-record{*/,frame/*}else{*//*}frame-record*/]of saved?.nodes||[]){const node=routeNode(path/*frame-record{*/,saved.visit,frame/*}else{*//*}frame-record*//*split-top{*/,skip||true/*}else{*//*}split-top*/);/*split-top{*/if(node===false)continue;/*}else{*//*}split-top*/if(routeVisible(node)){node.scrollLeft=x;node.scrollTop=y;if(node.scrollLeft!==x||node.scrollTop!==y)/*split-top{*/waitAt(path)/*}else{*/waiting=true/*}split-top*/;}else /*split-top{*/waitAt(path)/*}else{*/waiting=true/*}split-top*/;}const [left,top]=saved?.window||[0,0];if(/*scroll-task{*/task||/*}else{*//*}scroll-task*/(saved||!restore)&&(scrollX!==left||scrollY!==top))scrollTo({left,top,behavior:'instant'});/*scroll-task{*/if(task)return;/*}else{*//*}scroll-task*/if(saved&&(scrollX!==/*scroll-task{*/left||scrollY!==top/*}else{*/saved.window[0]||scrollY!==saved.window[1]/*}scroll-task*/))/*split-top{*/waiting=outside=true/*}else{*/waiting=true/*}split-top*/;/*split-top{*/scrollOutside=outside;routeScrollPreserved=waiting?skip:undefined;/*}else{*//*}split-top*/routeScrollWaiting=waiting?/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/:null;if(waiting)routeScrollObserver.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});});}
+function /*scroll-task{*/scrollCancel/*}else{*/routeScrollCancel/*}scroll-task*/(){routeScrollWaiting=null;/*split-top{*/routeScrollPreserved=undefined;scrollOutside=false;/*}else{*//*}split-top*/routeScrollEpoch++;routeScrollObserver.disconnect();}
+addEventListener('wheel',/*scroll-task{*/scrollCancel/*}else{*/routeScrollCancel/*}scroll-task*/,{passive:true});addEventListener('touchmove',/*scroll-task{*/scrollCancel/*}else{*/routeScrollCancel/*}scroll-task*/,{passive:true});
 r.addEventListener('load',()=>{if(routeScrollWaiting)routeScrollRestore(true);},true);
 "#;
 
@@ -163,6 +166,7 @@ pub(crate) fn scroll_session(
     plan: &Plan,
     kinds: &[usize],
     retained: bool,
+    task: bool,
     landing: &str,
 ) -> Result<String, String> {
     use crate::routes::select_template;
@@ -181,10 +185,15 @@ pub(crate) fn scroll_session(
             format!("const routeScrollKinds={};{SCROLL_RUNTIME}", json!(kinds)),
             format!("let fields=focus.length?{FOCUS}:null;{SCROLL}if(fields)writeRecord(fields);"),
             "routeScrollRestore(true);",
-            "if(changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)routeScrollRestore(!published&&!foreign);",
+            if task {
+                "if(changed/*native-pop{*/&&!target/*}else{*//*}native-pop*/){if(published&&traversing!==true&&r.isConnected/*split-top{*/&&!(routeSplitRetained&&now.length<old.length/*tabs{*/&&!tabChanged/*}else{*//*}tabs*/)/*}else{*//*}split-top*/){routeScrollRestore(false,true);}if(!traversing)routeScrollRestore(!published&&!foreign);}"
+            } else {
+                "if(changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)routeScrollRestore(!published&&!foreign);"
+            },
         )
     };
     let split = crate::routes::split::selected(plan);
+    let runtime = select_template(&runtime, "scroll-task", task);
     let runtime = select_template(&runtime, "split-top", split);
     let mut runtime = select_template(&runtime, "retained-scroll", retained);
     if retained {
@@ -209,7 +218,7 @@ function routeRestore(record=current()){let node=routeNode(record.focus/*frame-r
         include_str!("route-commit.js"),
         "  ",
         if retained { "/*native-pop{*/if(!target)/*}else{*//*}native-pop*/routeScrollConfirm(tabChanged,top);" } else { "" },
-        commit,
+        &select_template(commit, "tabs", crate::routes::expanded(plan)),
         &select_template(include_str!("route-receipt.js"), "route-scroll", !kinds.is_empty()),
     ]
     .concat();

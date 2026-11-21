@@ -30,6 +30,8 @@ component LinkBeforeReset
         text "Replace detail"
       link href="/other" testId="other"
         text "Follow link to Other"
+      link href="/" testId="same"
+        text "Follow link to Home"
       text top(nav).url testId="route"
       scroll height=160 overflow="auto" testId="shared-scroll"
         text "Pane extent" height=1200 min-height=1200

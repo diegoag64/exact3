@@ -19,23 +19,17 @@ import {emittedTests} from '../routes-publication.mjs';import {keyboardTests} fr
 
 const awaiting = {
   ...scrollOwnershipAwaited([
-    // Before a reset's frame, the departure captures the previous screen's offsets.
-    [42, 'back-to-detail'],
-    [48, 'push-then-link-window'],
-    [54, 'push-then-link-pane'],
-    [60, 'tab-then-tab-window'],
-    [66, 'tab-then-tab-pane'],
-    [72, 'tab-then-push-window'],
-    [78, 'tab-then-push-pane'],
-    [84, 'replace-then-link-window'],
-    [90, 'replace-then-link-pane'],
-    [96, 'two-pushes-window'],
-    [102, 'two-pushes-pane'],
     // Before a restore's frame, the departure overwrites saved offsets with live ones.
     [108, 'depart-before-restore'],
     // The reset runs after Tab has scrolled the focused control into view.
     [114, 'keyboard-no-departure'],
+    [122, 'fallback-back'],
+    [134, 'post-write-refusal'],
+    [140, 'post-write-refusal-wheel'],
+    [146, 'cold-link-placement'],
   ]),
+  "scroll ownership tab-inside-back-window-only/chromium/development": [120, "the tab selected inside Back settles at the origin"],
+  "scroll ownership tab-inside-back-window-only/chromium/release": [121, "the tab selected inside Back settles at the origin"],
   "foreign route reload settles at the cold window offset/chromium/development/window-only": [38, "foreign reload restores the cold window and element positions"],
   "foreign route reload settles at the cold window offset/chromium/release/window-only": [39, "foreign reload restores the cold window and element positions"],
   "foreign route reload settles at the cold window offset/firefox/development/window-only": [40, "foreign reload restores the cold window and element positions"],

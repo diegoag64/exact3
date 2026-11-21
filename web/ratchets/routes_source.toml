@@ -51,4 +51,6 @@
 # Locating the first sensitive field for the build note adds 28 lines.
 # The fixed focus template drops its frame walk on plans without visit frames and checks its four anchors.
 # Three test lines assemble the publisher's actual focus source before seeding its hooks.
-lines = 2927
+# Sharing task and frame placement adds three route source lines.
+# Split-list frame selection and the router-store fact add three source lines.
+lines = 2933

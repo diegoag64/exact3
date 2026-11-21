@@ -2,4 +2,6 @@
 [turn_history]
 # Scope-helper compression changes the measured marginal compressed cost.
 raw = 88
-brotli = 66
+# Shared task and frame scroll placement changes the history guard margin from 21 to 18 Brotli bytes.
+# On the joined tree, the Brotli delta is -7 bytes before task placement and +19 with it.
+brotli = 19

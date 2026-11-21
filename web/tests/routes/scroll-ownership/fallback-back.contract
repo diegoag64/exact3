@@ -1,0 +1,33 @@
+routes nav
+  home "/" render=build
+    first "/first" render=build
+    second "/second" render=build
+component FallbackBack
+  action first
+    nav = push(nav, "/first")
+  action next
+    nav = push(nav, "/second")
+  action previous
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` position="relative" min-height=400
+      button press=previous testId="back"
+        text "Back"
+      link href="/" testId="list-link"
+        text "List"
+      text top(nav).url testId="route"
+      for visit in stack(nav) key=visit.id
+        if visit.name == "home"
+          column navigationKey=`${visit.id}` navigationSplit=280 position="absolute" inset=0 testId="list"
+            button press=first testId="first"
+              text "Open first"
+            button press=next testId="list-next"
+              text "Open second"
+            scroll height=160 overflow="auto" testId="list-scroll"
+              text "List extent" height=900 min-height=900
+        if visit.name == "first"
+          column navigationKey=`${visit.id}` position="absolute" inset=0
+            text "First"
+        if visit.name == "second"
+          column navigationKey=`${visit.id}` position="absolute" inset=0
+            text "Second"

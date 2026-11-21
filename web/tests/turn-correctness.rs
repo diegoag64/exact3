@@ -545,7 +545,7 @@ fn covered_members_fixture_publishes() {
         for (name, source, release, dev) in [
             ("member-shared", shared, 12566, 20450),
             ("member-shared-window", &shared_window, 14531, 22713),
-            ("member-shared-scroller", &shared_scroller, 13560, 21433),
+            ("member-shared-scroller", &shared_scroller, 13572, 21433), // Task placement adds 12 Brotli bytes.
             ("member-shared-equal", &shared_equal, 12546, 20484),
             (
                 "member-routed",

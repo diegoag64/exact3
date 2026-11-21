@@ -4,28 +4,34 @@
 # Covered panes restore cached entries on refusal.
 
 [release."404.html"]
-raw = 285742
-brotli = 26104
+# Shared task and frame placement changes raw by +114 B and Brotli by +79 B.
+raw = 285856
+brotli = 26183
 
 [release."index.html"]
-raw = 285705
-brotli = 26096
+# Shared task and frame placement changes raw by +114 B and Brotli by +75 B.
+raw = 285819
+brotli = 26171
 
 [release."stations/index.html"]
-raw = 308647
-brotli = 26682
+# Shared task and frame placement changes raw by +114 B and Brotli by +29 B.
+raw = 308761
+brotli = 26711
 
 [development."404.html"]
-raw = 586078
-brotli = 39172
+# Shared task and frame placement changes raw by +114 B and Brotli by +35 B.
+raw = 586192
+brotli = 39207
 
 [development."index.html"]
-raw = 586041
-brotli = 39146
+# Shared task and frame placement changes raw by +114 B and Brotli by +101 B.
+raw = 586155
+brotli = 39247
 
 [development."stations/index.html"]
-raw = 608983
-brotli = 39878
+# Shared task and frame placement changes raw by +114 B and Brotli by -111 B.
+raw = 609097
+brotli = 39767
 
 [release-scripts]
 "404.html" = [201, 23834]

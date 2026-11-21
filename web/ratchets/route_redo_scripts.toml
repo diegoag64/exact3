@@ -105,7 +105,7 @@
 "member-retire-window-dev" = [294, 20631]
 "member-routed-count-dev" = [20053]
 "member-routed-dev" = [19896]
-"member-scroller-dev" = [19328]
+"member-scroller-dev" = [19370] # Shared task and frame placement changes script 1 by +42 Brotli bytes.
 "member-selector-12-dev" = [18396]
 "member-selector-3-dev" = [17149]
 "member-selector-array-dev" = [17398]
@@ -113,17 +113,17 @@
 "member-selector-distinct-2-dev" = [17061]
 "member-shared-dev" = [19818]
 "member-shared-equal-dev" = [19761]
-"member-shared-scroller-dev" = [20795]
+"member-shared-scroller-dev" = [20840] # Shared task and frame placement changes script 1 by +45 Brotli bytes.
 "member-shared-window-dev" = [294, 21816]
 "member-window-dev" = [294, 20299]
 "members-dev" = [18303]
 "notes/404.html-dev" = [18066]
 "notes/routes/1.html-dev" = [18066]
-"web-fixture/turn-startup/8/404.html-dev" = [100, 20447]
-"web-fixture/turn-startup/8/cart/index.html-dev" = [100, 20447]
-"web-fixture/turn-startup/8/collection/index.html-dev" = [100, 20447]
-"web-fixture/turn-startup/8/index.html-dev" = [100, 20447]
-"web-fixture/turn-startup/8/search/index.html-dev" = [100, 20447]
+"web-fixture/turn-startup/8/404.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
+"web-fixture/turn-startup/8/cart/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
+"web-fixture/turn-startup/8/collection/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
+"web-fixture/turn-startup/8/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
+"web-fixture/turn-startup/8/search/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
 
 # Routed release scripts include scoped redo and corrective receipts. Eligible visit slots add kept rows and turn rollback.
 # The resource and member publications carry the shared writer, with no kept-row helper.
@@ -149,7 +149,7 @@
 "member-retire-window-release" = [294, 13012]
 "member-routed-count-release" = [12297]
 "member-routed-release" = [12139]
-"member-scroller-release" = [11872]
+"member-scroller-release" = [11912] # Shared task and frame placement changes script 1 by +40 Brotli bytes.
 "member-selector-12-release" = [10711]
 "member-selector-3-release" = [10035]
 "member-selector-array-release" = [10298]
@@ -157,14 +157,14 @@
 "member-selector-distinct-2-release" = [9946]
 "member-shared-equal-release" = [12044]
 "member-shared-release" = [12053]
-"member-shared-scroller-release" = [13040]
+"member-shared-scroller-release" = [13091] # Shared task and frame placement changes script 1 by +51 Brotli bytes.
 "member-shared-window-release" = [294, 13937]
 "member-window-release" = [294, 12758]
 "members-release" = [10866]
 "notes/404.html-release" = [10700]
 "notes/routes/1.html-release" = [10700]
-"web-fixture/turn-startup/8/404.html-release" = [100, 12494]
-"web-fixture/turn-startup/8/cart/index.html-release" = [100, 12494]
-"web-fixture/turn-startup/8/collection/index.html-release" = [100, 12494]
-"web-fixture/turn-startup/8/index.html-release" = [100, 12494]
-"web-fixture/turn-startup/8/search/index.html-release" = [100, 12494]
+"web-fixture/turn-startup/8/404.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
+"web-fixture/turn-startup/8/cart/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
+"web-fixture/turn-startup/8/collection/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
+"web-fixture/turn-startup/8/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
+"web-fixture/turn-startup/8/search/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.

@@ -989,41 +989,16 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
         .iter()
         .find(|row| !row.notfound && row.parent.is_none())
         .is_some_and(parameters);
-    let mut source = scroll_session(
-        plan,
-        &scroll_kinds(plan),
-        crate::route_scroll::enabled(plan),
-        include_str!("route-focus.js"),
-    )?;
-    if frames.is_empty() && !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
-        source = checked_route_hooks(source, PLAIN_HEADING)?;
-    }
-    let continuation = crate::regions::eligible(plan);
-    let source = select_template(&source, "cold-continuation", continuation);
-    let viewport = crate::resource::sources::platforms(plan);
-    let source = select_template(&source, "platform-gates", viewport);
-    let source = select_template(
-        &source,
-        "route-gates",
-        viewport || !plan.resources.is_empty(),
-    );
-    let source = select_template(&source, "route-delivery", !deferred_local);
-    let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
     let parameterized = plan.routes.iter().any(parameters);
-    // Cold documents carry the continuation address, which affects their compression.
-    let visit_params = parameterized || continuation && crate::regions::can_defer(plan);
-    let source = select_template(&source, "path-params", parameterized);
-    let source = select_template(&source, "visit-params", visit_params);
-    let source = select_template(&source, "ancestor", captured_parent || captured_root);
     let fallback = plan.routes.iter().any(|r| r.notfound);
-    let source = select_template(&source, "fallback", fallback);
+    let redo = plan.routes.len() > 1 || fallback || parameterized || !plan.query_params.is_empty();
     // The development route door can invoke these operations without an authored call.
     let [mut back, mut replace, mut native, mut select] = [plan.facts.development; 4];
     let shrinking = [Stdlib::Back, Stdlib::Go, Stdlib::Open, Stdlib::Select].map(|op| op as u64);
     let router = plan.router.map(|id| u64::from(id.0));
-    let mut saved_router = false;
+    let (mut saved_router, mut router_store) = (false, false);
     plan.each_code(&mut |code| {
-        if back && replace && select && native && saved_router {
+        if back && replace && select && native && saved_router && router_store {
             return;
         }
         let instructions = exact_runner::vm::instructions(plan.code(code))
@@ -1042,11 +1017,39 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
                 .iter()
                 .any(|op| op.op == Opcode::StoreSlot && op.args[0] == *router)
         }) {
+            router_store = true;
             native |= !native && moves::stores_live(plan, &instructions, router, false).is_none();
             saved_router |=
                 !saved_router && moves::stores_live(plan, &instructions, router, true).is_none();
         }
     });
+    let mut source = scroll_session(
+        plan,
+        &scroll_kinds(plan),
+        crate::route_scroll::enabled(plan),
+        redo || input(plan) || router_store,
+        include_str!("route-focus.js"),
+    )?;
+    if frames.is_empty() && !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
+        source = checked_route_hooks(source, PLAIN_HEADING)?;
+    }
+    let continuation = crate::regions::eligible(plan);
+    let source = select_template(&source, "cold-continuation", continuation);
+    let viewport = crate::resource::sources::platforms(plan);
+    let source = select_template(&source, "platform-gates", viewport);
+    let source = select_template(
+        &source,
+        "route-gates",
+        viewport || !plan.resources.is_empty(),
+    );
+    let source = select_template(&source, "route-delivery", !deferred_local);
+    let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
+    // Cold documents carry the continuation address, which affects their compression.
+    let visit_params = parameterized || continuation && crate::regions::can_defer(plan);
+    let source = select_template(&source, "path-params", parameterized);
+    let source = select_template(&source, "visit-params", visit_params);
+    let source = select_template(&source, "ancestor", captured_parent || captured_root);
+    let source = select_template(&source, "fallback", fallback);
     let source = select_template(&source, "back", back);
     let source = select_template(&source, "replace", replace);
     let source = select_template(&source, "select", select);
@@ -1077,12 +1080,6 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
     let query: Vec<_> = plan.query_params.iter().map(|q| text(q.name)).collect();
     let key = json!([routes, query, expanded, null]);
     let source = kept::session(plan, &source, key, plan.facts.development)?;
-    let redo = plan.routes.len() > 1
-        || plan
-            .routes
-            .iter()
-            .any(|row| row.notfound || parameters(row))
-        || !plan.query_params.is_empty();
     let source = select_template(&source, "redo", redo);
     let source = select_template(&source, "saved-router", redo && saved_router);
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
@@ -1369,7 +1366,7 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     let plan = Plan::new(&plan);
     let retained = crate::route_scroll::enabled(&plan);
     let focus = include_str!("route-focus.js");
-    let source = scroll_session(&plan, &scroll_kinds(&plan), retained, focus).unwrap();
+    let source = scroll_session(&plan, &scroll_kinds(&plan), retained, true, focus).unwrap();
     let emitted = session(&plan, false).unwrap();
     assert!(emitted.contains("function routeHeading(node)"));
     for &(anchor, _) in PLAIN_HEADING {

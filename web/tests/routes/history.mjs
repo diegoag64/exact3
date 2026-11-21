@@ -295,10 +295,12 @@ export function historyTests({test,tab}){
  test('routed history restores a real back-forward cache entry',async()=>{
   try{await run(async(p,origin)=>{
    await click(p,'tab-search');
-  await p.evaluate('self.historyDocument=crypto.randomUUID();self.restored=false;addEventListener("pageshow",e=>{if(e.persisted)self.restored=true});');
+  await p.evaluate(`self.historyDocument=crypto.randomUUID();self.restored=false;const native=window.scrollTo.bind(window);
+    native({top:420,behavior:'instant'});window.cacheWindowWrites=0;window.scrollTo=(...args)=>{cacheWindowWrites++;native(...args)};
+    addEventListener('pageshow',e=>{if(e.persisted)self.restored={taskWrites:cacheWindowWrites,offset:scrollY}});`);
   const token=await p.evaluate('historyDocument');await p.navigate(origin+'/__outside');await traverse(p,-1);
   assert.equal(await p.evaluate('self.historyDocument'),token,'back-forward cache retains document');
-  assert.equal(await p.evaluate('self.restored'),true,'real persisted pageshow');
+  assert.deepEqual(await p.evaluate('self.restored'),{taskWrites:0,offset:420},'real persisted pageshow keeps the live window in its task');
    assert.deepEqual(await read(p),{url:'/search',tab:'search',heading:'search',entries:3});
   },s=>s,'dev',true)}finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);
@@ -402,24 +404,28 @@ export function historyTests({test,tab}){
  acceptance('late-scroll-release',lateScroll,'release');
  test('routed history scroll restoration rejects lost offsets and late stale restores',async()=>{
   try{
-   await assert.rejects(()=>run(lateScroll,s=>once(s,'function routeScrollRestore(restore){','function routeScrollRestore(restore){return;')),
+   await assert.rejects(()=>run(lateScroll,s=>once(s,'function routeScrollRestore(restore,task){','function routeScrollRestore(restore,task){return;')),
     e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]==='restore once later content has its extent');
    await run(scroll,s=>s,'release');
    async function supersedingTab(p){
-    await p.evaluate('scrollTo(0,420)');await click(p,'push-product');
+    await dom(p,"scrollTo(0,420);node('scroller').scrollTop=340;self.backEntry=navigation.currentEntry.key");
+    await click(p,'push-product');
+    assert.equal(await p.evaluate('navigation.entries().find(e=>e.key===backEntry).getState().scroll.nodes[0][2]'),340,
+      'the traversed entry has a nonzero pane position');
     await p.evaluate(`const native=window.scrollTo;window.resetWrites=[];window.scrollTo=options=>{resetWrites.push([options.left,options.top]);native.call(window,options);};
       const after=e=>{if(e.navigationType==='traverse'){navigation.removeEventListener('currententrychange',after);document.querySelector('[data-testid=tab-cart]').click()}};
       navigation.addEventListener('currententrychange',after);history.back();`);
     await settle(p);
-    assert.equal(await p.evaluate('location.pathname'),'/cart','the authored tab supersedes the traversal');
+    const {url,tab,heading}=await read(p);
+    assert.deepEqual([url,tab,heading],['/cart','cart','cart'],'Cart is shown after it supersedes the traversal');
     assert.equal(await p.evaluate('scrollY'),0,'the superseding tab settles at the top');
-    assert.deepEqual(await p.evaluate('[location.pathname,resetWrites]'),['/cart',[[0,0]]],
-      'only the later navigation writes the window while the browser restores the traversal');
+    assert.deepEqual(await p.evaluate('[location.pathname,resetWrites]'),['/cart',[[0,0],[0,0]]],
+      'the tab writes in the task and corrects Chromium’s later restoration in the frame');
+    assert.equal((await offsets(p)).own[1],0,'Cart’s visible pane settles at its own origin');
    }
    for(const mode of ['dev','release']){
     await run(supersedingTab,s=>s,mode);
-    await assert.rejects(()=>run(supersedingTab,s=>once(s,'if(changed&&!traversing&&!target)routeScrollRestore(!published&&!foreign);',
-     "if(changed&&!traversing&&!target){if(published)scrollTo({left:0,top:0,behavior:'instant'});else routeScrollRestore(true);}"),mode),
+    await assert.rejects(()=>run(supersedingTab,s=>once(s,'if(!traversing)routeScrollRestore(!published&&!foreign);','if(!traversing&&!published)routeScrollRestore(!foreign);'),mode),
      e=>e.code==='ERR_ASSERTION'&&e.message.split('\n',1)[0]==='the superseding tab settles at the top');
    }
    console.info('HISTORY_SEED_REFUSED=scroll restoration and superseding tab');
