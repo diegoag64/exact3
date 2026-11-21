@@ -10,5 +10,7 @@
 # Authored traversal and the shared entry record add 1,177 raw and 328 Brotli bytes.
 # Publication-scoped entry reads add 91 raw and 16 Brotli bytes.
 # The corrective history receipt adds 176 raw and 39 Brotli bytes.
-raw = 39965
-brotli = 10824
+# Visit ids and redo under the recorded id add 589 raw and 181 Brotli bytes.
+# Enforcing the sensitive-field rule on every entry write removes 36 raw and 8 Brotli bytes.
+raw = 40518
+brotli = 10997

@@ -1,10 +1,10 @@
 {
   "apps/web-fixture/routes/about/index.html": {
-    "after_brotli": 9417,
-    "after_raw": 35119,
-    "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.",
-    "after_script": 33210,
-    "after_script_brotli": 9070,
+    "after_brotli": 9547,
+    "after_raw": 35660,
+    "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.\nVisit ids and redo under the recorded id add 577 raw and 149 Brotli bytes.\nEnforcing the sensitive-field rule on every entry write removes 36 raw and 19 Brotli bytes.",
+    "after_script": 33751,
+    "after_script_brotli": 9221,
     "before_brotli": 7362,
     "before_raw": 26856,
     "bindings_brotli": 381,
@@ -13,7 +13,7 @@
     "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
     "turn_cost_brotli": 433,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 1005,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record. The corrective history receipt carries pending arrivals (+39 Brotli bytes)."
+    "turn_fixes_brotli": 1122,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record. The corrective history receipt carries pending arrivals (+39 Brotli bytes).\nThe history changes above need 117 Brotli bytes beyond the previous allowance."
   }
 }

@@ -1,17 +1,17 @@
 {
   "apps/web-fixture/clock/404.html": {
-    "after_brotli": 7555,
-    "after_raw": 23514,
-    "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.",
-    "after_script": 23166,
-    "after_script_brotli": 7447,
+    "after_brotli": 7694,
+    "after_raw": 24034,
+    "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.\nVisit ids and redo under the recorded id add 556 raw and 147 Brotli bytes.\nEnforcing the sensitive-field rule on every entry write removes 36 raw and 8 Brotli bytes.",
+    "after_script": 23686,
+    "after_script_brotli": 7588,
     "before_brotli": 6732,
     "before_raw": 20962,
     "bindings_brotli": 0,
     "derive_brotli": 0,
     "turn_cost_brotli": 181,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 718,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record. The corrective history receipt carries pending arrivals (+42 Brotli bytes)."
+    "turn_fixes_brotli": 722,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record. The corrective history receipt carries pending arrivals (+42 Brotli bytes).\nThe history changes above need 4 Brotli bytes beyond the previous allowance."
   }
 }
