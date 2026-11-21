@@ -1,7 +1,7 @@
 //! Numeric edits observed on UIKit, with the compiler's authored origin beside the value.
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget, vocab::codec};
 use exact_session::{
-    api::{Answer as Said, Op, Why},
+    api::{Answer as Said, Code, Op, Why},
     client::Client,
 };
 use exact_session_host::{
@@ -622,9 +622,11 @@ fn seeded_stale_capability_after_typed_replay_cannot_move_the_checkpoint() {
     let refused = reopen();
     fs::remove_dir(&design).unwrap();
     fs::rename(&saved, &design).unwrap();
-    assert!(
-        matches!(&refused, Err(error) if error.message.contains("did not relaunch")),
-        "{refused:?}"
+    let error = refused.unwrap_err();
+    assert_eq!(error.code, Code::NotReproduced, "{error:?}");
+    assert_eq!(
+        error.message,
+        "captured compiler input app.forma: expected a file; restore it or close and reopen the iOS host"
     );
     assert_eq!(
         session.client.checkpoint(),
