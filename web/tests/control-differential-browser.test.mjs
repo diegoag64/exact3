@@ -50,6 +50,18 @@ const cargo = async root => {
   });
   if (await child.exited) throw Error('The Rust fixture publication or runner replay failed');
 };
+const publish = async root => {
+  const receipt = resolve(root, 'publication-refusals.json');
+  await Bun.write(receipt, '[]');
+  await cargo(root);
+  return Bun.file(receipt).json();
+};
+const refused = (rows, id, mode) => rows.some(row => row.startsWith(`${id}/${mode}:`));
+
+function forbidCoveredPaneRuntime(html) {
+  const identifiers = html.match(/\b(?:cacheUndo|cacheTrack|cacheMembership|retainedRegion|leafRestore|leafRemove)\b/g);
+  if (identifiers) throw Error(`Covered pane runtime on a control page without an outlet: ${[...new Set(identifiers)].join(', ')}`);
+}
 
 const publicationFixtures = ['editor-input', 'editor-select', 'editor-checkbox-input', 'editor-cold-route'];
 const headMarker = 'for(const node of old.values())node.remove();';
@@ -123,10 +135,7 @@ test('native editor findings at activation, delivery and publication', async () 
       '          input value=email aria-label="Draft" testId="target"\n' + match);
     const generated = editorCases(host.answer, coldSource);
     await Bun.write(resolve(root,'fixtures.json'), JSON.stringify(generated.map(f => ({...f, source:f.source ?? contract(f)}))));
-    const receipt = resolve(root,'editor-receipt.json');
-    await Bun.write(receipt, '[]');
-    await cargo(root);
-    const refusals = await Bun.file(receipt).json();
+    const refusals = await publish(root);
     expect(generated.length * modes.length - refusals.length).toBeGreaterThanOrEqual(20);
     browser = await cdpBrowser();
     for (const scenario of editorSchedules) for (const mode of modes) {
@@ -308,9 +317,10 @@ async function rebuild(root, host, browser, fixtures, main, answers) {
     }
   }
   await Bun.write(resolve(root, 'rebuild.json'), JSON.stringify([...variants.values()].map(v => v.f)));
-  await cargo(root);
+  const refusals = await publish(root);
   const jobs = [];
   for (const [key, {f, route}] of variants) for (const mode of modes) for (const cold of [true,false]) {
+    if (refused(refusals, f.id, mode)) continue;
     jobs.push({f, mode, cold, observed:false, key, schedules:[['rebuild',[]]],
       url:host.url(f, mode, null, false, cold, route)});
   }
@@ -329,7 +339,7 @@ async function rebuild(root, host, browser, fixtures, main, answers) {
       }
     }
   }
-  return {rows, problems:traceProblems(traces), count:variants.size};
+  return {rows, problems:traceProblems(traces), count:variants.size, refusals};
 }
 
 function checkRegressions(traces, answers, problems) {
@@ -379,17 +389,28 @@ test('generated native controls agree with the runner except the awaited prefixe
   await mkdir(resolve(results, '..'), {recursive:true});
   let host, browser;
   const problems = [];
+  const digests = [];
   try {
     await Bun.write(resolve(root,'fixtures.json'), JSON.stringify(generated.map(f => ({...f, source:contract(f)}))));
-    await cargo(root);
+    const refusals = await publish(root);
     const changeResults = new Set(generated.filter(f => f.reader === 'change').map(f => f.changeResult ?? 'accept'));
     expect([...changeResults].sort()).toEqual(['accept','refuse','rewrite']);
     for (const mode of modes) {
-      const actual = await controlPublications(root, generated, mode);
+      const actual = await controlPublications(root, generated.filter(f => !refused(refusals, f.id, mode)), mode);
       const expected = editorMain.controls[mode];
       const ids = new Set([...Object.keys(actual), ...Object.keys(expected)]);
-      for (const id of ids) if (!identical(actual[id], expected[id])) {
-        problems.push(`Unchanged control publication ${id} in ${mode} has different bytes or files`);
+      for (const id of ids) if (!refused(refusals, id, mode) && !identical(actual[id], expected[id])) {
+        digests.push(`Unchanged control publication ${id} in ${mode} has different bytes or files`);
+      }
+      const id = 'checkbox-conditional-disabled-both';
+      if (!refused(refusals, id, mode)) {
+        const html = await Bun.file(resolve(root, 'sites', id, mode, 'index.html')).text();
+        forbidCoveredPaneRuntime(html);
+        if (mode === 'development') {
+          const journal = await Bun.file(new URL('../src/binding-journal.js', import.meta.url)).text();
+          const seeded = once(html, '</script>', () => journal + '</script>');
+          expect(() => forbidCoveredPaneRuntime(seeded)).toThrow('cacheUndo, cacheTrack');
+        }
       }
     }
     const published = performance.now();
@@ -397,6 +418,7 @@ test('generated native controls agree with the runner except the awaited prefixe
     browser = await cdpBrowser({args:['--disable-background-timer-throttling', '--disable-renderer-backgrounding']});
     const jobs = [];
     for (const f of generated) for (const mode of modes) {
+      if (refused(refusals, f.id, mode)) continue;
       const schedule = [...sequences(f, extra)];
       const add = (mutation, observed, cold, schedules) => {
         jobs.push({f, mode, mutation, cold, observed, schedules, url:host.url(f, mode, mutation, observed, cold)});
@@ -477,23 +499,35 @@ test('generated native controls agree with the runner except the awaited prefixe
     const summary = `${generated.length} generated fixtures, ${normal.length} sequences, ${scheduled} steps, ${extra} additional seeds per fixture and mode`;
     const seconds = (end, begin) => ((end - begin) / 1000).toFixed(2);
     const timings = `Wall ${seconds(performance.now(), start)} s. Publish ${seconds(published, start)} s, browser ${seconds(driven, published)} s, replay ${seconds(replayed, driven)} s, and rebuild and report ${seconds(performance.now(), replayed)} s.`;
-    problems.push(...audit(signatures, expectedPrefixes, 'control'));
+    const prefixes = audit(signatures, expectedPrefixes.filter(([, id, mode]) => !refused(refusals, id, mode)), 'control');
+    const unexpected = prefixes.filter(problem => problem.startsWith('Unexpected control prefix ')).length;
+    const publicationRefusals = [...refusals, ...rebuilt.refusals];
+    const failures = [
+      `${digests.length} publication digest mismatches`,
+      `${publicationRefusals.length} publication refusals`,
+      `${unexpected} unexpected trace prefixes`,
+      `${prefixes.length - unexpected} other prefix ledger failures`,
+      `${problems.length} other check failures`,
+    ].join(', ');
     const kinds = Object.fromEntries([...new Set(generated.map(f => f.kind))].map(kind =>
       [kind, generated.filter(f => f.kind === kind).length]));
     const lengths = Array.from({length:6}, (_, i) => normal.filter(t => t.steps.length === i + 1).length);
-    const report = [summary, timings, `${seen.length} differences before shortest-prefix reduction.`,
+    const report = [summary, timings, failures, `${seen.length} differences before shortest-prefix reduction.`,
       `Fixture kinds ${JSON.stringify(kinds)}. Sequences of lengths 1–6 ${JSON.stringify(lengths)}.`,
       `${rebuilt.count} post-step states rebuilt independently. Trusted browser events ${JSON.stringify(signals)}.`,
       '', '## Main', '', table([...rows, ...surfaces].sort((a,b) => findingKey(a).localeCompare(findingKey(b)))),
       '', '## Fixed regressions and seeds', '', ...Object.keys(mutations).flatMap(name =>
         [name, '', table(fixed.filter(row => row.name === name)), '']),
       '## Development work counts', '', ...work.map(r => `${r.fixture} ${r.seed} ${JSON.stringify(r.counts)} over ${JSON.stringify(r.ms)} ms`),
-      '', '## Incomplete traces and page errors', '', ...[...new Set(problems)].sort()].join('\n') + '\n';
+      '', '## Publication digest mismatches', '', ...digests,
+      '', '## Publication refusals', '', ...publicationRefusals,
+      '', '## Prefix ledger failures', '', ...prefixes,
+      '', '## Other check failures', '', ...[...new Set(problems)].sort()].join('\n') + '\n';
     await Bun.write(results, report);
     await Bun.write(results + '.json', JSON.stringify({pinned:signatures, rows, fixed,
       surfaceRows:surfaces, inventory:groupedFindings([...rows,...surfaces],awaited), summary, timings, rebuilt:rebuilt.count, signals, work, kinds, lengths}, null, 2) + '\n');
-    console.info(`${summary}. ${timings} ${rows.length} main rows, ${surfaces.length} publication rows. Report ${results}`);
-    expect(problems.length, `${results} lists every refusal or unexpected prefix`).toBe(0);
+    console.info(`${summary}. ${timings} ${rows.length} main rows, ${surfaces.length} publication rows. ${failures}. Report ${results}`);
+    expect(digests.length + publicationRefusals.length + prefixes.length + problems.length, failures).toBe(0);
   } finally {
     await browser?.close();
     host?.close();

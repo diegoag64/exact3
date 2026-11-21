@@ -108,7 +108,7 @@ fn publish(root: &Path, fixtures: &[Fixture]) {
         "{}/{total} fixture publications accepted",
         total - refused.len()
     );
-    let receipt = root.join("editor-receipt.json");
+    let receipt = root.join("publication-refusals.json");
     if receipt.is_file() {
         fs::write(receipt, serde_json::to_vec(&refused).unwrap()).unwrap();
     } else {
