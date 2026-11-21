@@ -117,6 +117,20 @@ function developmentVerdict(mode, observed, expected) {
   if (mode === 'development') expect(observed).toBe(expected);
 }
 
+function expectFields(failures, entry = []) {
+  if (Array.isArray(entry)) expect(failures).toEqual(entry);
+  else expect(failures.filter(field => !Object.hasOwn(entry.either, field))).toEqual(entry.required);
+}
+
+test('awaited fields reject a newly passing case or a different change', () => {
+  const entry = awaited['handoff install stamp/release'];
+  expectFields(['history'], entry);
+  expectFields(['focus', 'history'], entry);
+  for (const failures of [[], ['focus'], ['focus', 'history', 'value']]) {
+    expect(() => expectFields(failures, entry)).toThrow('expect(received).toEqual(expected)');
+  }
+});
+
 function add(name, fixture, run, selectedModes = modes) {
   for (const mode of selectedModes) {
     const id = name + '/' + mode;
@@ -132,7 +146,7 @@ function add(name, fixture, run, selectedModes = modes) {
         for (const [key, agrees] of Object.entries(extra)) if (!agrees) failures.push(key);
         failures.sort();
         console.info('COMMIT_WINDOW ' + id + ' ' + JSON.stringify({failures, ...detail}));
-        expect(failures).toEqual(process.env.EXACT_WEB_COMMIT_WINDOWS_STRICT === '1' ? [] : awaited[id] ?? []);
+        expectFields(failures, process.env.EXACT_WEB_COMMIT_WINDOWS_STRICT === '1' ? [] : awaited[id]);
       } finally {
         await page.context().close();
       }
@@ -323,6 +337,8 @@ for (const api of ['pushState', 'updateCurrentEntry']) {
     const verdict = await press(page, 'move');
     developmentVerdict(mode, verdict, 'CommitRefused');
     expect(await page.evaluate(() => probe.faults)).toEqual([api === 'pushState' ? 'SecurityError' : 'DataCloneError']);
+    // Chromium clears focus from the covered draft after updating layout.
+    await settled(page);
     const after = await page.evaluate(() => probe.snapshot());
     const recovery = await recover(page, before);
     return {before, after, extra: {recovery: recovery.fromSavedCount}, detail: {verdict, recovery}};
@@ -538,6 +554,7 @@ add('handoff install stamp', 'handoff', async (page, url, mode) => {
     () => 'finished', error => error.name));
   expect(await page.evaluate(() => probe.faults)).toEqual(['DataCloneError']);
   if (mode === 'release') expect(result).toBe('DataCloneError');
+  await settled(page);
   const after = await page.evaluate(() => probe.snapshot());
   const recovery = await recover(page, before);
   return {before, after, extra: {recovery: recovery.fromSavedCount}, detail: {result, recovery}};

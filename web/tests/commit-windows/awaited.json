@@ -2,7 +2,12 @@
   "drawing commitView wrapper/development": ["count", "draftNode", "focus", "paneNode", "recovery", "scroll", "selection", "unhandledError", "value"],
   "drawing commitView wrapper/release": ["count", "draftNode", "focus", "paneNode", "recovery", "scroll", "selection", "unhandledError", "value"],
   "handoff install stamp/development": ["address", "detail", "draftNode", "focus", "history", "paneNode", "scroll", "selection", "value"],
-  "handoff install stamp/release": ["history"],
+  "handoff install stamp/release": {
+    "required": ["history"],
+    "either": {
+      "focus": "The failed precommit leaves the draft mounted. It was active on macOS and inactive in one Linux run."
+    }
+  },
   "patch invalid attribute/development": ["count"],
   "patch invalid attribute/release": ["count"],
   "patch invalid tag/development": ["count"],
@@ -13,10 +18,10 @@
   "releaseDialogs/release": ["count", "draftNode", "focus", "paneNode", "scroll", "selection", "value"],
   "scopeRetire before releaseDialogs/development": ["draftNode", "focus", "paneNode", "retired", "scroll", "selection", "value"],
   "scopeRetire before releaseDialogs/release": ["draftNode", "focus", "paneNode", "retired", "scroll", "selection", "value"],
-  "stamp pushState/development": ["detail", "history", "inert", "route"],
-  "stamp pushState/release": ["detail", "history", "inert", "route"],
-  "stamp updateCurrentEntry/development": ["address", "detail", "history", "inert", "route"],
-  "stamp updateCurrentEntry/release": ["address", "detail", "history", "inert", "route"],
+  "stamp pushState/development": ["detail", "focus", "history", "inert", "route"],
+  "stamp pushState/release": ["detail", "focus", "history", "inert", "route"],
+  "stamp updateCurrentEntry/development": ["address", "detail", "focus", "history", "inert", "route"],
+  "stamp updateCurrentEntry/release": ["address", "detail", "focus", "history", "inert", "route"],
   "startup route stamp/development": ["draftNode", "focus", "paneNode", "scroll", "selection", "value"],
   "startup route stamp/release": ["draftNode", "focus", "paneNode", "scroll", "selection", "value"],
   "tick clock release/development": ["count", "deadline"],
