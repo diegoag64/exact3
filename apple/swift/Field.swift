@@ -17,7 +17,7 @@ extension SessionView: UITextFieldDelegate {
         field.addTarget(self, action: #selector(edit(_:)), for: .editingChanged)
     }
     func retireField(_ id: UInt32, _ field: UITextField) {
-        fieldValues[id] = nil; dirtyFields[id] = nil; postponedFields.remove(id)
+        fieldValues[id] = nil; dirtyFields[id] = nil; composingFields[id] = nil
         if field.isSecureTextEntry { field.text = nil }
     }
     private func readField(_ id: UInt32, _ field: UITextField) -> String {
@@ -42,9 +42,9 @@ extension SessionView: UITextFieldDelegate {
         }
 #endif
         for (id, delivered) in dirtyFields { settleField(id, delivered) }
-        for id in postponedFields where dirtyFields[id] == nil { settleField(id, nil) }
     }
     private func settleField(_ id: UInt32, _ delivered: String?) {
+        dirtyFields[id] = nil
         if seeded("field-keeps-rejected") { return }
         worked("field-settle", id)
         guard let field = views[id] as? UITextField, field.markedTextRange == nil,
@@ -52,15 +52,20 @@ extension SessionView: UITextFieldDelegate {
         let live = readField(id, field)
         guard delivered?.utf8.elementsEqual(live.utf8) != false
                 || seeded("field-erases-newer") else { return }
-        dirtyFields[id] = nil; postponedFields.remove(id)
         writeField(id, field, live, value)
     }
     func textFieldDidChangeSelection(_ field: UITextField) {
         let id = UInt32(clamping: field.tag)
-        guard dirtyFields[id] != nil || postponedFields.contains(id), views[id] === field, field.markedTextRange == nil else { return }
-        // UIKit can send editingChanged after updating the selection for the committed candidate.
-        if seeded("field-writes-during-selection") { settleFields(); return }
-        DispatchQueue.main.async { [weak self] in self?.settleFields() }
+        guard composingFields[id] != nil, views[id] === field, field.markedTextRange == nil else { return }
+        // Let UIKit finish sending the candidate before applying a held write.
+        let finish = { [weak self] in
+            guard let self, self.views[id] === field, field.markedTextRange == nil,
+                  let delivered = self.composingFields.removeValue(forKey: id) else { return }
+            self.dirtyFields[id] = .some(delivered)
+            self.settleFields()
+        }
+        if seeded("field-writes-during-selection") { finish(); return }
+        DispatchQueue.main.async { finish() }
     }
     func fieldFace(_ id: UInt32) {
         guard let snapshot = snapshot, snapshot.node(id) != nil, let field = views[id] as? UITextField else { return }
@@ -106,10 +111,9 @@ extension SessionView: UITextFieldDelegate {
         if previous?.utf8.elementsEqual(value.utf8) != true && !(previous != nil && seeded("field-skips-bound-change")) {
             fieldValues[id] = value
             if field.markedTextRange == nil {
-                postponedFields.remove(id)
                 if writeField(id, field, readField(id, field), value) { dirtyFields[id] = nil }
-            } else if !seeded("field-drops-postponed") {
-                postponedFields.insert(id)
+            } else if composingFields[id] == nil && !seeded("field-drops-postponed") {
+                composingFields[id] = .some(nil)
             }
         }
         if seeded("field-resets-selection") { field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.beginningOfDocument) }
@@ -117,43 +121,32 @@ extension SessionView: UITextFieldDelegate {
     }
     @objc func edit(_ field: UITextField) {
         let id = UInt32(clamping: field.tag)
-#if DEVELOPMENT
-        guard let snapshot = snapshot, views[id] === field, let n = snapshot.node(id) else { return }
-#else
-        guard let session = session, let snapshot = snapshot, views[id] === field, let n = snapshot.node(id) else { return }
-#endif
+        guard let snapshot, views[id] === field, let n = snapshot.node(id) else { return }
         let allowed = !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0 && n.flags & SceneFlag.editable != 0
-        if !allowed && seeded("field-ignores-disabled") { return }
+        var target = ExactSceneTarget(revision: snapshot.header.revision, node: id,
+                                      generation: seeded("field-target-generation-zero") ? 0 : n.generation)
+        guard let session else {
 #if DEVELOPMENT
-        let attached = session != nil
-        let delivered: String
-        if attached {
-            worked("field-edit-read", id)
-            delivered = field.text ?? ""
-            dirtyFields[id] = delivered
-            if !allowed {
-                if postedRuns == 0, acknowledgement == nil { settleField(id, delivered) }
-                return
-            }
-        } else {
-            guard allowed, !seeded("field-receipt-needs-session") else { return }
-            delivered = ""
-        }
-        let generation = seeded("field-target-generation-zero") ? 0 : n.generation
-#else
-        worked("field-edit-read", id)
-        let delivered = field.text ?? ""
-        dirtyFields[id] = delivered
-        guard allowed else {
-            if postedRuns == 0, acknowledgement == nil { settleField(id, delivered) }
+            if allowed && !seeded("field-receipt-needs-session") { textSink?(target) }
+#endif
             return
         }
-        let generation = n.generation
-#endif
-        var target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: generation)
+        if !allowed && seeded("field-ignores-disabled") { return }
+        worked("field-edit-read", id)
+        let delivered = field.text ?? ""
+        let marked = field.markedTextRange != nil
+        if marked || composingFields[id] != nil {
+            let previous = composingFields[id] ?? nil
+            let repeated = previous?.utf8.elementsEqual(delivered.utf8) == true
+            if !repeated { composingFields[id] = delivered }
+            if !marked { textFieldDidChangeSelection(field) }
+            if repeated && !seeded("field-repeats-composition-end") { return }
+        } else {
+            dirtyFields[id] = delivered
+        }
+        guard allowed else { settleFields(); return }
 #if DEVELOPMENT
         textSink?(target)
-        guard let session = session else { return }
 #if RESIDENT
         hostWitness.delivered()
 #endif

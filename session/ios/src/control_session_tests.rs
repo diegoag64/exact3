@@ -114,15 +114,19 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
 #[ignore = "drives both native publications with XCTest on a pooled simulator"]
 fn native_control_sequences() {
     let (census, mut observed) = observe().unwrap_or_else(|error| panic!("{error}"));
-    let seed = observed
-        .extract_if(.., |row| row["flavor"] == "seed")
+    let seeds = observed
+        .extract_if(.., |row| {
+            row["flavor"] != "release" && row["flavor"] != "development"
+        })
         .collect::<Vec<_>>();
-    let [seed] = seed.as_slice() else {
-        panic!(
-            "the rejected edit seed produced {} observations",
-            seed.len()
-        );
+    if let Some(path) = std::env::var_os("EXACT_NATIVE_CONTROL_CENSUS") {
+        let report = json!({ "classification": census, "observations": observed, "seeds": seeds });
+        fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+    }
+    let [seed, composition] = seeds.as_slice() else {
+        panic!("the two seeds produced {} observations", seeds.len());
     };
+    assert_eq!(seed["flavor"], "field-keeps-rejected");
     let seed_steps = seed["steps"].as_array().unwrap();
     let (edit, preceding) = seed_steps.split_last().unwrap();
     assert!(
@@ -136,6 +140,24 @@ fn native_control_sequences() {
         "the seed must leave a rejected edit in the editor: {seed}"
     );
     eprintln!("rejected edit seed refused at type: {}", edit["host"]);
+
+    assert_eq!(composition["flavor"], "field-repeats-composition-end");
+    assert_eq!(composition["id"], "ime-cancel-heard");
+    let steps = composition["steps"].as_array().unwrap();
+    let (end, preceding) = steps.split_last().unwrap();
+    assert!(
+        preceding.iter().all(|step| step["agrees"] == true),
+        "{composition}"
+    );
+    assert!(
+        end["kind"] == "abandon"
+            && end["agrees"] == false
+            && end["host"] == end["expectedHost"]
+            && end["expectedApp"] == "Read | t=A | n=0 | t_input_n=2 | t_input_v=A"
+            && end["app"] == "Read | t=A | n=0 | t_input_n=3 | t_input_v=A",
+        "the composition seed must repeat the cancellation: {composition}"
+    );
+    eprintln!("composition seed refused at cancellation: {}", end["app"]);
 
     let driven = census
         .as_array()
@@ -168,9 +190,6 @@ fn native_control_sequences() {
             | "door-removed-draft"
             | "door-removed-change" => {
                 Some("UIKit needs the field's change reader and a typed change delivery")
-            }
-            "ime-commit-once" | "ime-cancel-heard" | "ime-unrelated" | "ime-blur-commits" => {
-                Some("UIKit repeats the input method's final value")
             }
             _ => None,
         };
@@ -228,10 +247,6 @@ fn native_control_sequences() {
         "{matched}/{expected} sequence and publication pairs agree across {checkpoints} checkpoints; {} unexpected mismatches",
         failures.len()
     );
-    if let Some(path) = std::env::var_os("EXACT_NATIVE_CONTROL_CENSUS") {
-        let report = json!({ "classification": census, "observations": observed, "seed": seed });
-        fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -299,11 +314,12 @@ fn unrelated_turns_skip_pending_fields() {
                     Device::lease(holder, &product.identifier, false, |_| Ok(())).unwrap();
                 device.install(&product).unwrap();
                 let documents = device.documents(&product).unwrap();
-                for seed in if development {
-                    &["", "field-extra-work"][..]
-                } else {
-                    &[""][..]
-                } {
+                let seeds: &[&str] = match (development, tabs, count) {
+                    (true, false, 8) => &["", "field-extra-work", "field-drops-postponed"],
+                    (true, _, _) => &["", "field-extra-work"],
+                    _ => &[""],
+                };
+                for &seed in seeds {
                     let name = format!("work-{count}-{tabs}-{development}-{seed}.json");
                     let pid = device
                         .start(
@@ -349,8 +365,7 @@ fn unrelated_turns_skip_pending_fields() {
                     }
                     device.stop(pid).unwrap();
                     let walk = last["walk"].as_array().unwrap();
-                    let shown = |index: usize, value: &str| {
-                        let label = format!("Model: {value}");
+                    let shown = |index: usize, label: &str| {
                         walk[index]["labels"]
                             .as_array()
                             .unwrap()
@@ -360,24 +375,46 @@ fn unrelated_turns_skip_pending_fields() {
                     let prefix = format!(
                         "{count} fields tabs={tabs} development={development} seed={seed:?}"
                     );
+                    if seed == "field-drops-postponed" {
+                        assert_eq!(walk[2]["edit"]["marked"], true, "{walk:?}");
+                        assert_eq!(walk[3]["edit"]["marked"], false, "{walk:?}");
+                        assert_eq!(walk[3]["edit"]["text"], walk[2]["edit"]["text"]);
+                        assert_ne!(walk[3]["edit"]["text"], "App");
+                        assert!(shown(3, "Model: App"));
+                        eprintln!("{prefix}: deferred write seed refused at composition end");
+                        continue;
+                    }
                     let setup = walk[1]["edit"]["marked"] == true
                         && walk[2]["edit"]["marked"] == true
                         && walk[2]["edit"]["text"] == walk[1]["edit"]["text"]
-                        && shown(2, "App")
+                        && shown(2, "Model: App")
+                        && shown(2, "Tick: 1")
                         && walk[3]["edit"]["text"] == "App"
                         && walk[3]["edit"]["marked"] == false
                         && walk[3]["ackBeforeBuffer"] == true
                         && walk[4]["edit"]["text"] == "ab"
-                        && shown(4, "a")
+                        && shown(4, "Model: a")
                         && walk[5]["edit"]["text"] == "ab"
-                        && shown(5, "a")
+                        && shown(5, "Model: a")
+                        && shown(5, "Tick: 2")
                         && walk[6]["edit"]["text"] == "ab"
-                        && shown(6, "ab");
+                        && shown(6, "Model: ab");
                     if !setup {
                         let values: Vec<_> = walk.iter().map(|row| &row["edit"]).collect();
                         failures.push(format!(
                             "{prefix}: the deferred write or newer edit disagrees: {values:?}"
                         ));
+                    }
+                    if development && seed.is_empty() {
+                        let writes = &walk[3]["work"]["field-write"];
+                        eprintln!(
+                            "{prefix} composition end: {writes} writes; {} ms",
+                            walk[3]["milliseconds"]
+                        );
+                        if writes != 1 {
+                            failures
+                                .push(format!("{prefix}: the deferred write ran {writes} times"));
+                        }
                     }
                     for index in [2, 5] {
                         if !development {
@@ -395,15 +432,9 @@ fn unrelated_turns_skip_pending_fields() {
                         let turns = read_count("input-turn");
                         let attempts = read_count("publication-attempt");
                         eprintln!("{prefix} checkpoint {index}: reads, input reads, writes, settlements {counts:?}; turns {turns}; attempts {attempts}; {} ms", walk[index]["milliseconds"]);
-                        // The unrelated turn still revisits the held field and rereads the later buffer.
-                        let awaited = if index == 2 {
-                            [0, 0, 0, 1]
-                        } else {
-                            [1, 0, 0, 1]
-                        };
                         if turns != 1
                             || !(1..=4).contains(&attempts)
-                            || (seed.is_empty() && counts != awaited)
+                            || (seed.is_empty() && counts != [0; 4])
                             || (!seed.is_empty() && counts[0] < count as u64)
                         {
                             failures.push(format!("{prefix} checkpoint {index}: refuses work {counts:?}, {turns} turns, {attempts} publication attempts"));

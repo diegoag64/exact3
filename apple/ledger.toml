@@ -103,13 +103,15 @@
 # 2831c737 resolves CSS logical insets from inherited direction and carries that direction to UIKit text.
 # Notes gains 4,152 kernel bytes at the landing and crosses one 16,384-byte text page.
 # Later scene and field changes leave the executable and bundle totals at this measured page count.
+# Field composition coalesces repeated UIKit input and releases held writes once.
+# Notes spends 896 Swift bytes, 24 unwind bytes and 6 archive-attributed bytes on this change.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 79049
-"linker-synthesized" = 39529
+"headers-alignment-and-linkedit" = 78007
+"linker-synthesized" = 39553
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4669 # The save guard checks resource status, note identity and draft ownership before sending a rename.
-"rust-unnamed-data" = 560903
+"rust-unnamed-data" = 560909
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 316100
@@ -159,8 +161,8 @@
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1460
-"swift:ExactHello" = 129286
-"system-imports" = 5768 # UIKit editing delegates add text input imports.
+"swift:ExactHello" = 130182
+"system-imports" = 5748 # UIKit editing delegates add text input imports.
 [images]
 # 2831c737 resolves CSS logical insets from inherited direction and carries that direction to UIKit text.
 # Images gains 4,768 kernel bytes at the landing and crosses one 16,384-byte text page.

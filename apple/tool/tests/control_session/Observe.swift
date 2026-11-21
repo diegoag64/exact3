@@ -31,15 +31,25 @@ final class ControlSession: XCTestCase {
             }
             app.terminate()
         }
-        let index = try XCTUnwrap(cases.firstIndex { $0.id == "own-refused" })
-        let seeded = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.development")
-        seeded.launchArguments = ["--applier-seed", "field-keeps-rejected"]
-        seeded.launch()
-        let next = seeded.buttons["Next case"]
-        XCTAssertTrue(next.waitForExistence(timeout: 10), seeded.debugDescription)
-        for _ in 0..<index { next.tap() }
-        try observe(cases[index], in: seeded, flavor: "seed")
-        seeded.terminate()
+        for (id, seed) in [
+            ("own-refused", "field-keeps-rejected"),
+            ("ime-cancel-heard", "field-repeats-composition-end"),
+        ] {
+            let index = try XCTUnwrap(cases.firstIndex { $0.id == id })
+            let seeded = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.development")
+            seeded.launchArguments = ["--applier-seed", seed]
+            seeded.launch()
+            let next = seeded.buttons["Next case"]
+            XCTAssertTrue(next.waitForExistence(timeout: 10), seeded.debugDescription)
+            for _ in 0..<index { next.tap() }
+            if let keyboard = cases[index].keyboard {
+                let setup = seeded.textFields["Blur field"]
+                setup.tap()
+                selectKeyboard(keyboard, in: seeded, field: setup)
+            }
+            try observe(cases[index], in: seeded, flavor: seed)
+            seeded.terminate()
+        }
     }
 
     private func observe(_ sequence: ControlCase, in app: XCUIApplication, flavor: String) throws {
@@ -116,6 +126,12 @@ final class ControlSession: XCTestCase {
             let item = settings.cells.containing(.staticText, identifier: name).firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 8), settings.debugDescription)
             item.tap()
+            let general = settings.navigationBars["General"]
+            if name == "General" && !general.waitForExistence(timeout: 3) {
+                settings.navigationBars.firstMatch.buttons["BackButton"].tap()
+                item.tap()
+                XCTAssertTrue(general.waitForExistence(timeout: 3), settings.debugDescription)
+            }
         }
         settings.cells["AddNewKeyboard"].tap()
         let search = settings.searchFields.firstMatch

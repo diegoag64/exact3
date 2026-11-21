@@ -51,8 +51,8 @@ final class SessionView: UIView {
     var acknowledgement: CFRunLoopObserver?
 #if FIELD
     var fieldValues: [UInt32: String] = [:]
-    var dirtyFields: [UInt32: String] = [:]
-    var postponedFields: Set<UInt32> = []
+    var dirtyFields: [UInt32: String?] = [:]
+    var composingFields: [UInt32: String?] = [:]
     var postedRuns = 0
 #endif
 #if REPORTS
