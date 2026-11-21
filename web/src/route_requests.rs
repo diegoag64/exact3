@@ -12,6 +12,24 @@ pub(crate) struct Launch {
     pub sources: BTreeSet<usize>,
 }
 
+pub(crate) fn initial_read(plan: &Plan, runner: &Runner<()>) -> bool {
+    if plan.resources.is_empty() || !super::stateful(plan) {
+        return false;
+    }
+    let Ok(Value::Record(entry)) = regions::top(plan, runner) else {
+        return false;
+    };
+    let Some(name) = entry.get(1).and_then(Value::as_str) else {
+        return false;
+    };
+    plan.resources.iter().any(|row| {
+        row.gate
+            .iter()
+            .next()
+            .is_none_or(|arg| route_gate(plan, name, plan.arg(arg).expr) != Some(false))
+    })
+}
+
 pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, String> {
     // The paired lab check publishes the same fixture through the ordinary request path.
     #[cfg(debug_assertions)]
@@ -127,7 +145,7 @@ pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, Strin
         ""
     };
     let definitions = super::url_prelude(plan);
-    let transport = transport(include_str!("request-transport.js"), true, true)?;
+    let transport = transport(include_str!("request-transport.js"), true, true, false)?;
     let formatters = formatters.join(",");
     let name = quote(name);
     let html = format!(
@@ -215,6 +233,7 @@ impl<'a> GateProof<'a> {
                 Opcode::LoadSlot if self.plan.router.is_some_and(|slot| slot.0 as usize == id) => {
                     Router
                 }
+                Opcode::LoadSlot => Unknown,
                 Opcode::LoadDerive => self.code(self.plan.derives[id].body)?,
                 Opcode::Field => match (stack.pop()?, id) {
                     (Entry, 1) => Text(self.name),
@@ -360,9 +379,49 @@ fn launch_template(template: &str, development: bool) -> Result<String, String> 
         .collect())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Startup {
+    pub development: bool,
+    pub mutations: bool,
+}
+
+const TRACE_REQUEST: &str = "const {request}=entry,forced=entry.forced||false;work.push({ticket,forced,method:request.method,url:request.url,body:request.body,headers:request.headers});";
+// Claim before yielding so the launch script's retirement preserves the reply.
+const LAUNCH_TAKE: &str = "const {request,forced=false}=entry,held=launch?.take(entry.resource,request,forced,routeTop()[2]);if(held)entry.controller=held.controller;";
+
+const STARTUP_BOUNDARY: &str = concat!(
+    "let cold;function startupBoundary(){",
+    "if(document.visibilityState!=='visible'||document.prerendering)return;",
+    "return new Promise(resume=>{const timer=setTimeout(open);",
+    "function open(event){",
+    "if(event&&(document.visibilityState!=='visible'||event.type==='pageshow'&&!event.persisted))return;",
+    "clearTimeout(timer);document.removeEventListener('visibilitychange',open);removeEventListener('pageshow',open);resume();}",
+    "document.addEventListener('visibilitychange',open);addEventListener('pageshow',open);});}",
+    "function startupAccepts(entry){if(entry.status!=='Pending')return false;",
+    "const row=resources[entry.resource];if(row?.active===entry&&row.enabled)return true;",
+    "entry.status='Cancelled';cancelled.push(entry.capability.ticket);entry.controller?.abort();return false;}",
+);
+
+fn startup_carrier(sender: &str, launch: bool, mutations: bool) -> String {
+    let claim = if launch { LAUNCH_TAKE } else { "" };
+    let held = if launch { ",held" } else { "" };
+    let mutation = if mutations {
+        "||entry.mutation!==undefined"
+    } else {
+        ""
+    };
+    format!(
+        "{STARTUP_BOUNDARY}{sender}function carry(entry){{{claim}\
+         if(!cold{mutation})return sendRequest(entry,undefined{held});\
+         const referrer=location.href;cold.then(()=>{{if(!startupAccepts(entry))return;\
+         try{{sendRequest(entry,referrer{held});}}catch(error){{complete(entry.capability,{{kind:'Network',message:error.message}});}}}});}}"
+    )
+}
+
 pub(crate) fn wire_transport(
     source: &str,
     launch: bool,
+    startup: Option<Startup>,
     normalized: bool,
 ) -> Result<String, String> {
     let prepare = if launch {
@@ -370,28 +429,74 @@ pub(crate) fn wire_transport(
     } else {
         "const requestFor=(source,args)=>sources[source](args);"
     };
-    let carrier = if launch {
-        "function carry(capability,request,controller,forced){const e=book.get(capability),held=launch?.take(e.resource,request,forced,routeTop()[2]);if(held)e.controller=held.controller;(held?held.reply:fetchRequest(request,controller,forced)).then(reply=>complete(capability,reply));}".to_owned()
-    } else {
-        transport(include_str!("request-transport.js"), false, normalized)?
-    };
     let encode = if launch {
         ""
     } else {
         "const encode=value=>encodeURIComponent(String(value)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());"
     };
+    let template = include_str!("request-transport.js");
+    let carrier = match (startup, launch) {
+        (Some(startup), true) => startup_carrier(
+            "function sendRequest(entry,referrer,held){const {capability,request,forced=false}=entry;(held?.reply??fetchRequest(request,entry.controller=new AbortController(),forced,referrer)).then(reply=>complete(capability,reply));}",
+            true,
+            startup.mutations,
+        ),
+        (Some(startup), false) => startup_carrier(
+            &transport(template, false, normalized, true)?,
+            false,
+            startup.mutations,
+        ),
+        (None, true) => "function carry(capability,request,controller,forced){const e=book.get(capability),held=launch?.take(e.resource,request,forced,routeTop()[2]);if(held)e.controller=held.controller;(held?held.reply:fetchRequest(request,controller,forced)).then(reply=>complete(capability,reply));}".to_owned(),
+        (None, false) => transport(template, false, normalized, false)?,
+    };
+    let grant = if startup.is_some() {
+        ";book.set(capability,Object.assign(entry,{capability,status:'Pending'}));"
+    } else {
+        ",controller=new AbortController();Object.assign(entry,{capability,controller,status:'Pending'});book.set(capability,entry);"
+    };
+    let send = match startup {
+        Some(Startup {
+            development: true, ..
+        }) => format!("{TRACE_REQUEST}carry(entry);"),
+        Some(_) => "carry(entry);".into(),
+        None => format!("{TRACE_REQUEST}carry(capability,request,controller,forced);"),
+    };
+    let decode = if startup.is_some_and(|startup| !startup.mutations) {
+        "const row=resources[entry.resource],{source,origin}=row;"
+    } else {
+        "const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation],source=entry.mutation===undefined?row.source:sourceNames[entry.source],origin=entry.mutation===undefined?row.origin:origins[entry.source];"
+    };
+    let carrier = carrier + "\n";
+    let (direct, deferred, retirement) = if startup.is_some() {
+        ("", carrier.as_str(), "entry.controller?.abort();")
+    } else {
+        (carrier.as_str(), "", "entry.controller.abort();")
+    };
     let mut source = source.to_owned();
     for (anchor, content) in [
         ("/*request.factory*/", prepare),
         ("/*request.encode*/", encode),
-        ("/*request.transport*/", &carrier),
+        ("/*request.transport*/", direct),
+        ("/*request.startup*/", deferred),
+        ("/*request.grant*/", grant),
+        ("/*request.send*/", &send),
+        ("/*request.decode*/", decode),
     ] {
         source = active::events::replace_once(&source, anchor, content)?;
     }
-    Ok(source)
+    const RETIRE: &str = "entry.controller/*request.retire*/.abort();";
+    if source.matches(RETIRE).count() != 2 {
+        return Err("Restore both request retirement hooks".into());
+    }
+    Ok(source.replace(RETIRE, retirement))
 }
 
-fn transport(template: &str, shared: bool, normalized: bool) -> Result<String, String> {
+fn transport(
+    template: &str,
+    shared: bool,
+    normalized: bool,
+    startup: bool,
+) -> Result<String, String> {
     for marker in ["/*reply{*/", "/*}else{*/", "/*}reply*/"] {
         if template.matches(marker).count() != 4 {
             return Err(format!(
@@ -401,12 +506,18 @@ fn transport(template: &str, shared: bool, normalized: bool) -> Result<String, S
     }
     let (signature, referrer, send) = if shared {
         (
-            "fetchRequest(request,controller,forced,referrer)",
+            "function fetchRequest(request,controller,forced,referrer)",
             ",referrer",
             "return ",
         )
+    } else if startup {
+        ("function sendRequest(entry,referrer)", ",referrer", "")
     } else {
-        ("carry(capability,request,controller,forced)", "", "")
+        (
+            "function carry(capability,request,controller,forced)",
+            "",
+            "",
+        )
     };
     // Delivery failures belong to the delivery door, outside the fetch rejection path.
     let finish = if normalized && !shared {
@@ -414,11 +525,17 @@ fn transport(template: &str, shared: bool, normalized: bool) -> Result<String, S
     } else {
         ""
     };
+    let options = format!("const options={{method:request.method,headers:request.headers,body:request.body||undefined,signal:controller.signal,redirect:'error',credentials:'omit'{referrer}}};if(request.method==='GET')options.cache=forced?'reload':'default';");
     let body = super::select_template(template.trim_end(), "reply", !normalized);
-    let body = active::events::replace_once(&body, "/*request.referrer*/", referrer)?;
+    let body = active::events::replace_once(&body, "/*request.options*/", &options)?;
     let body = active::events::replace_once(&body, "/*request.dispatch*/", send)?;
     let body = active::events::replace_once(&body, "/*request.finish*/", finish)?;
-    Ok(format!("function {signature}{{{body}}}"))
+    let prepare = if startup {
+        "const {capability,request,forced=false}=entry,controller=entry.controller=new AbortController();"
+    } else {
+        ""
+    };
+    Ok(format!("{signature}{{{prepare}{body}}}"))
 }
 
 #[test]
@@ -428,24 +545,97 @@ fn seeded_route_request_templates_refuse_missing_and_duplicate_hooks() {
         "/*request.factory*/",
         "/*request.encode*/",
         "/*request.transport*/",
+        "/*request.startup*/",
+        "/*request.grant*/",
+        "/*request.send*/",
+        "/*request.decode*/",
+        "/*request.retire*/",
     ] {
         for seed in ["".to_owned(), anchor.repeat(2)] {
-            assert!(wire_transport(&template.replacen(anchor, &seed, 1), true, true).is_err());
+            assert!(
+                wire_transport(&template.replacen(anchor, &seed, 1), true, None, true).is_err()
+            );
         }
     }
     let template = include_str!("request-transport.js");
     for anchor in [
-        "/*request.referrer*/",
+        "/*request.options*/",
         "/*request.dispatch*/",
         "/*request.finish*/",
         "/*reply{*/",
     ] {
         for seed in ["".to_owned(), anchor.repeat(2)] {
-            assert!(transport(&template.replacen(anchor, &seed, 1), true, true).is_err());
+            assert!(transport(&template.replacen(anchor, &seed, 1), true, true, false).is_err());
         }
     }
     let template = include_str!("route-request-launch.js");
     for seed in ["", "/*work{*//*work{*/"] {
         assert!(launch_template(&template.replacen("/*work{*/", seed, 1), true).is_err());
+    }
+}
+
+#[test]
+fn either_order_of_a_state_and_route_gate_proves_the_other_document_closed() {
+    let source = include_str!("../tests/route-requests/route-gate.contract");
+    let original = r#"route.name == "detail" and query != "mute""#;
+    assert_eq!(source.matches(original).count(), 1);
+    for gate in [
+        r#"enabled and route.name == "detail""#,
+        r#"route.name == "detail" and enabled"#,
+    ] {
+        let source = source
+            .replace(
+                "  derive query = searchParam(route, \"q\")",
+                "  state enabled = true",
+            )
+            .replace(original, gate);
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app.contract");
+        std::fs::write(&app, source).unwrap();
+        let (plan, _) = contract::compile_path_mapped(&app).unwrap();
+        let resource = &plan.resources[0];
+        let code = plan.arg(resource.gate.iter().next().unwrap()).expr;
+        assert_eq!(route_gate(&plan, "archive", code), Some(false), "{gate}");
+        assert_eq!(route_gate(&plan, "detail", code), None, "{gate}");
+    }
+}
+
+#[test]
+#[ignore = "Publishes both modes and both request entry paths around the cold selection boundary"]
+fn cold_transport_selection_agrees_across_publication_modes_at_the_boundary() {
+    const SOURCE: &str = include_str!("../../apps/web-fixture/delivery-turn/startup/app.contract");
+    let split = SOURCE
+        .find("            if visit.name == \"other\" and marks != 0\n")
+        .unwrap();
+    let (shell, panels) = SOURCE.split_at(split);
+    let sections: Vec<_> = panels.split_inclusive(" : `Marked ${marks}`)\n").collect();
+    assert_eq!(sections.len(), 128);
+    for (count, size, expected) in [(62, 1193, false), (63, 1211, true)] {
+        let source = format!("{shell}{}", sections[..count].concat());
+        let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+        let (plan, _) = contract::compile_path_mapped(&request.app.join("app.contract")).unwrap();
+        assert_eq!(
+            plan.nodes.len() + plan.bindings.len() + plan.regions.len() + plan.arms.len(),
+            size
+        );
+        let selected = [false, true].map(|development| {
+            request.development = development;
+            request.out = request
+                .out
+                .with_file_name(if development { "dev" } else { "release" });
+            let result = crate::build(&request);
+            assert_eq!(result.exit_code, 0, "{development}: {:?}", result.findings);
+            ["index.html", "routes/1.html", "other/index.html"].map(|file| {
+                std::fs::read_to_string(request.out.join(file))
+                    .unwrap()
+                    .contains("let cold;")
+            })
+        });
+        eprintln!("{count} panels, {size} rows: {selected:?}");
+        assert_eq!(
+            selected,
+            [[expected, expected, false]; 2],
+            "{size} authored view rows"
+        );
     }
 }

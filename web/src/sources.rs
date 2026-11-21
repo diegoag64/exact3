@@ -294,6 +294,8 @@ fn spent(
     Ok(runtime)
 }
 
+pub(crate) const GATES_END: &str = "/*resource.gates.end*/";
+
 pub(crate) fn wire(
     plan: &Plan,
     mut runtime: String,
@@ -301,21 +303,22 @@ pub(crate) fn wire(
     late: bool,
 ) -> Checked<String> {
     if keyed(plan) {
-        let start = runtime
-            .find("function gates(){")
-            .ok_or("keyed resource gates hook absent")?;
-        let end = runtime
-            .find("function commitView(){")
-            .ok_or("keyed resource commit hook absent")?;
-        for hook in ["function gates(){", "function commitView(){"] {
+        let head = "function gates(){";
+        for hook in [head, GATES_END] {
             if runtime.matches(hook).count() != 1 {
                 return Err(format!(
                     "keyed resource hook must match exactly once: {hook}"
                 ));
             }
         }
+        let start = runtime.find(head).unwrap();
+        let end = runtime.find(GATES_END).unwrap();
+        if start >= end {
+            return Err("Keep the end of the resource gates after their declaration".into());
+        }
         runtime.replace_range(start..end, include_str!("sources-keyed.js"));
     }
+    runtime = crate::active::events::replace_once(&runtime, GATES_END, "")?;
     runtime = platform_wire(plan, runtime)?;
     if !extended(plan) {
         return spent(plan, runtime, true, instances, late);
@@ -370,7 +373,7 @@ mod tests {
         let runtime = crate::mutation::full_transaction();
         let wire = |runtime| super::wire(&plan, runtime, &Default::default(), false);
         assert!(wire(runtime.clone()).is_ok());
-        for anchor in ["function gates(){", "function commitView(){"] {
+        for anchor in ["function gates(){", super::GATES_END] {
             for replacement in [String::new(), anchor.repeat(2)] {
                 assert!(wire(runtime.replace(anchor, &replacement)).is_err());
             }

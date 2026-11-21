@@ -37,6 +37,7 @@ pub(crate) struct Page {
     pub edit_activation: Option<String>,
     pub region_edits: Vec<crate::regions::Edit>,
     pub request_head: crate::routes::requests::Launch,
+    pub initial_read: bool,
     pub shape_data: String,
     pub control_needs: crate::control::Needs,
     pub control_hooks: Option<crate::control::Hooks>,
@@ -364,6 +365,7 @@ pub(crate) fn project(
         if context.census.route_launch {
             page.request_head =
                 crate::routes::requests::document(plan, runner).map_err(unsupported)?;
+            page.initial_read = crate::routes::requests::initial_read(plan, runner);
         }
         if !context.census.emitted_live || context.census.refusals.is_empty() {
             context.census.emitted_live = true;

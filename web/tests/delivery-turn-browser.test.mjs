@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
 import {functionEntries, installProbes, readCounts} from './turn-journey-probe.mjs';
+import './delivery-startup-browser.mjs';
 
 const modes = ['release', 'development'];
 const sizes = [0, 8, 64];

@@ -1,0 +1,27 @@
+{
+  "apps/web-fixture/delivery-turn/startup": {
+    "files": {
+      "404.html": {
+        "raw": 244216,
+        "sha256": "ce6cca4623cc2a40e31fd3cd2e725eb49d38199d8e4b8e5d530ce7477178e2d5"
+      },
+      "index.html": {
+        "raw": 244811,
+        "sha256": "c400875445bdef6a065f3053bea97c6645d33b1c35a35a82f6a99be2c41e7731"
+      },
+      "other/index.html": {
+        "raw": 244119,
+        "sha256": "5dc6388e7871e545222d4c89c0d81c659f4cc4533c83d69fe2bb8625c62d3efe"
+      },
+      "routes.json": {
+        "raw": 241,
+        "sha256": "c4112e5d94ef5d0a7c684fa6003125f8a305dbbbd94308a5cd50caab07627db4"
+      },
+      "routes/1.html": {
+        "raw": 247205,
+        "sha256": "112e8876ebef649911653ebe6c89dba362bfff6313dce11042b515b3fd17fe32"
+      }
+    },
+    "inputs_sha256": "82de7d993a0dec8bf953ad6de659d64a33b26e358446cec1cdc70ffc9232ef19"
+  }
+}

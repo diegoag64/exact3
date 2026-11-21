@@ -11,6 +11,109 @@ fn delivery_publications() {
 }
 
 #[test]
+fn delivery_startup_publications() {
+    let output = "EXACT_DELIVERY_STARTUP_OUTPUT";
+    publish("delivery-turn/startup", output);
+
+    let source = include_str!("../../apps/web-fixture/delivery-turn/startup/app.contract");
+    let component = "component App\n";
+    let shell = "      text `${range(marks).length}` testId=\"marked\"";
+    let loaded = "resource loaded = inventory() when atCatalogue";
+    let other = "      link href=\"/other\" testId=\"away\"";
+    let keyed = edit(source, &[
+        (component, concat!(
+            "source supplement(id: string) as shape Catalogue\n",
+            "  url \"https://delivery.example/supplement/{id}\"\n\ncomponent App\n",
+            "  state supplements = [\"one\", \"two\", \"three\", \"four\", \"five\", \"six\", \"seven\"]\n",
+            "  resource added = supplement(id) for id in supplements as shape Catalogue\n",
+        )),
+        (shell, &format!("{shell}\n      text \"/*resource.gates.end*/\" testId=\"authored-marker\"")),
+    ]);
+    let pending = edit(source, &[(shell, &format!(
+        "{shell}\n      text `${{(pending(loaded) or pending(incoming)) ? \"Pending\" : \"Settled\"}} ${{marks}}` testId=\"load-state\"",
+    ))]);
+    let gate = edit(&pending, &[
+        ("  rows: Row[]", "  rows: Row[]\n  ok: bool"),
+        (loaded,
+            "resource blocker = arrival(\"blocker\") when marks > 0 as shape Catalogue else empty()\n  resource loaded = inventory() when atCatalogue and not failed(blocker)"),
+        (shell, &format!(
+            "{shell}\n      text `${{failed(blocker) ? \"Failed\" : \"Open\"}}` testId=\"gate-state\"",
+        )),
+        ("              column testId=\"collection\"", concat!(
+            "              column testId=\"collection\"\n",
+            "                text `${range(blocker.rows.length > 0 ? -1 : 0).length}`",
+        )),
+    ]);
+    let first_panel = "            if visit.name == \"other\" and marks != 0\n";
+    assert_eq!(gate.matches(first_panel).count(), 1);
+    let gate_small = gate.split_once(first_panel).unwrap().0.to_owned();
+    let replace = edit(&pending, &[(other, &format!(
+        "      link href=\"/arrivals/8\" testId=\"replace-request\"\n        text \"New arrival\"\n{other}",
+    ))]);
+    let referrer = edit(&pending, &[(loaded, "resource loaded = inventory()")]);
+    let arguments = edit(&pending, &[
+        ("source inventory()", "source inventory(id: string)"),
+        ("delivery.example/inventory", "delivery.example/inventory/{id}"),
+        (loaded, "resource loaded = inventory(marks == 0 ? \"original\" : \"replacement\") when atCatalogue"),
+    ]);
+    let mutation = edit(
+        &pending,
+        &[
+            (
+                component,
+                concat!(
+                    "source update() as shape Catalogue\n",
+                    "  url \"https://delivery.example/update\"\n",
+                    "  method \"POST\"\n\ncomponent App\n",
+                ),
+            ),
+            (
+                "  action mark",
+                concat!(
+                    "  mutation saved as shape Catalogue refreshes loaded\n",
+                    "  action save\n",
+                    "    send saved = update()\n",
+                    "  action mark",
+                ),
+            ),
+            (
+                other,
+                &format!("      button press=save testId=\"save\"\n        text \"Save\"\n{other}"),
+            ),
+        ],
+    );
+    for (name, source) in [
+        ("keyed", keyed),
+        ("pending", pending),
+        ("gate", gate),
+        ("gate-small", gate_small),
+        ("replace", replace),
+        ("arguments", arguments),
+        ("mutation", mutation),
+        ("referrer", referrer),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        std::fs::write(app.path().join("app.contract"), source).unwrap();
+        std::fs::write(
+            app.path().join("app.json"),
+            include_str!("../../apps/web-fixture/delivery-turn/startup/app.json"),
+        )
+        .unwrap();
+        let out = std::env::var_os(output).map(|dir| PathBuf::from(dir).join(name));
+        publish_to(app.path(), out);
+    }
+}
+
+fn edit(source: &str, changes: &[(&str, &str)]) -> String {
+    changes
+        .iter()
+        .fold(source.to_owned(), |source, (anchor, replacement)| {
+            assert_eq!(source.matches(anchor).count(), 1, "{anchor}");
+            source.replacen(anchor, replacement, 1)
+        })
+}
+
+#[test]
 fn delivery_outlet_publications() {
     let source = include_str!("../../apps/web-fixture/delivery-turn/app.contract");
     let key = "main navigationKey=`${top(nav).id}`";
@@ -47,10 +150,12 @@ fn publish(fixture: &str, output: &str) {
 }
 
 fn publish_app(app: &Path, output: &str) {
+    publish_to(app, std::env::var_os(output).map(PathBuf::from));
+}
+
+fn publish_to(app: &Path, output: Option<PathBuf>) {
     let temp = tempfile::tempdir().unwrap();
-    let out = std::env::var_os(output)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| temp.path().into());
+    let out = output.unwrap_or_else(|| temp.path().into());
     for (mode, development) in [("release", false), ("development", true)] {
         let dest = out.join(mode);
         let result = exact_static_web::build(&exact_static_web::Build {

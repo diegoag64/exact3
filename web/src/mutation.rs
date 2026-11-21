@@ -9,6 +9,9 @@ use crate::{
 use exact_plan::{Opcode, TypeKind};
 use exact_runner::vm::instructions;
 type Checked<T> = Result<T, String>;
+
+const COLD_TRANSPORT_MIN_VIEW_ROWS: usize = 1200;
+
 pub(crate) fn script(
     plan: &Plan,
     page: &mut Page,
@@ -321,19 +324,29 @@ pub(crate) fn script(
     let view_functions = census.view_functions.take();
     let mut view = view?;
     let mut head = std::mem::take(&mut js);
-    js.push_str(&format!(
-        "const sourceNames=[{}],origins=[{}];",
-        plan.fetches
-            .iter()
-            .map(|f| quote(plan.str(plan.sources[f.source.0 as usize].name)))
-            .collect::<Vec<_>>()
-            .join(","),
-        plan.fetches
-            .iter()
-            .map(|f| quote(plan.str(f.origin)))
-            .collect::<Vec<_>>()
-            .join(",")
-    ));
+    // Every authored view row contributes to preparing or laying out the shell.
+    // The authored plan precedes both launch sharing and mode-specific lowering.
+    let shell = authored.unwrap_or(plan);
+    let yield_transport = routed
+        && page.initial_read
+        && !crate::resource::sources::platforms(plan)
+        && shell.nodes.len() + shell.regions.len() + shell.arms.len() + shell.bindings.len()
+            >= COLD_TRANSPORT_MIN_VIEW_ROWS;
+    if !yield_transport || !plan.mutations.is_empty() {
+        js.push_str(&format!(
+            "const sourceNames=[{}],origins=[{}];",
+            plan.fetches
+                .iter()
+                .map(|f| quote(plan.str(plan.sources[f.source.0 as usize].name)))
+                .collect::<Vec<_>>()
+                .join(","),
+            plan.fetches
+                .iter()
+                .map(|f| quote(plan.str(f.origin)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
     let derive_validation = if plan.facts.derive_cache.get() {
         crate::derive::validation(plan)?
     } else {
@@ -347,6 +360,10 @@ pub(crate) fn script(
             &template,
             local,
             launch,
+            yield_transport.then_some(crate::routes::requests::Startup {
+                development,
+                mutations: !plan.mutations.is_empty(),
+            }),
             crate::resource::sources::extended(plan),
             plan.facts
                 .drawings
@@ -782,14 +799,25 @@ pub(crate) fn script(
     }
     let adopt = js.len();
     js.push_str("adopt(r,view());");
-    if development {
-        js.push_str("if(!globalThis.exactSessionCold)");
-    }
-    js.push_str(if platform {
-        "platformFirst();r._viewportReveal?.();})();</script>"
+    if yield_transport {
+        if development {
+            js.push_str("if(!globalThis.exactSessionCold){");
+        }
+        js.push_str("cold=startupBoundary();turn(()=>{});cold=null;");
+        if development {
+            js.push('}');
+        }
+        js.push_str("})();</script>");
     } else {
-        "turn(()=>{});})();</script>"
-    });
+        if development {
+            js.push_str("if(!globalThis.exactSessionCold)");
+        }
+        js.push_str(if platform {
+            "platformFirst();r._viewportReveal?.();})();</script>"
+        } else {
+            "turn(()=>{});})();</script>"
+        });
+    }
     let tail_length = js.len();
     page.viewport_activation = platform;
     census.handler_count(plan, census.emitted_handlers - emitted_start)?;
@@ -1155,13 +1183,14 @@ fn unread_router(plan: &Plan, router: exact_plan::SlotsId) -> bool {
 const DELIVERY_MARKERS: [&str; 3] = ["/*delivery{*/", "/*}else{*/", "/*}delivery*/"];
 #[cfg(test)]
 pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String> {
-    transaction_with_requests(source, local, false, false, None)
+    transaction_with_requests(source, local, false, None, false, None)
 }
 
 fn transaction_with_requests(
     source: &str,
     local: bool,
     launch: bool,
+    startup: Option<crate::routes::requests::Startup>,
     normalized: bool,
     drawing_runtime: Option<(&str, bool)>,
 ) -> Checked<String> {
@@ -1172,7 +1201,12 @@ fn transaction_with_requests(
         return Err("Restore the delivery alternatives in the transaction template".into());
     }
     let source = crate::drawing::turn(source, drawing_runtime)?;
-    let source = crate::routes::requests::wire_transport(&source, launch, normalized)?;
+    let source = crate::routes::requests::wire_transport(&source, launch, startup, normalized)?;
+    let source = if local {
+        crate::active::events::replace_once(&source, crate::resource::sources::GATES_END, "")?
+    } else {
+        source
+    };
     Ok(crate::routes::select_template(&source, "delivery", !local))
 }
 
