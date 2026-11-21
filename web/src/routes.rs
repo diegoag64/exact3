@@ -465,17 +465,6 @@ fn navigation_helpers(plan: &Plan, scroll: bool, deferred: bool) -> Result<Strin
     }
     Ok(js)
 }
-#[test]
-fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
-    let original = include_str!("route-links.js");
-    for anchor in ["/*action*/", "/*owner*/", "/*listener*/"] {
-        for replacement in [String::new(), anchor.repeat(2)] {
-            let source = original.replacen(anchor, &replacement, 1);
-            assert!(checked_route_hooks(source, &[(anchor, "")]).is_err());
-        }
-    }
-}
-
 pub(crate) fn enabled(plan: &Plan) -> bool {
     plan.router.is_some()
         && (plan
@@ -935,17 +924,21 @@ pub(crate) fn select_template(source: &str, choice: &str, selected: bool) -> Str
 }
 
 // These hooks apply to the fixed focus template before authored code enters.
+const HEADING_CHILD: &str = "const heading=routeHeading(child,within);if(heading)return heading;";
 const PLAIN_HEADING: &[(&str, &str)] = &[
     ("function routeHeading(node=r,within=false)", "function routeHeading(node)"),
     (
         "node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))",
         "node.hidden||node.inert)return;if(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading')",
     ),
-    ("const heading=routeHeading(child,within);if(heading)return heading;", "const first=routeHeading(child);if(first)return first;"),
     ("routeHeading()||routeHeading(r,true)", "routeHeading(r)"),
 ];
 
-pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, String> {
+pub(crate) fn session(
+    plan: &Plan,
+    deferred_local: bool,
+    has_continuation: bool,
+) -> Result<String, String> {
     use exact_kernel::PropId;
     use exact_plan::{BindingKind, EventKind, Opcode, RoutesRow, Stdlib};
     let (root, _) = plan
@@ -1023,18 +1016,30 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
                 !saved_router && moves::stores_live(plan, &instructions, router, true).is_none();
         }
     });
+    let kinds = scroll_kinds(plan);
+    let place_scroll_in_task = redo || input(plan) || router_store;
     let mut source = scroll_session(
         plan,
-        &scroll_kinds(plan),
+        &kinds,
         crate::route_scroll::enabled(plan),
-        redo || input(plan) || router_store,
+        place_scroll_in_task,
         include_str!("route-focus.js"),
     )?;
-    if frames.is_empty() && !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
+    if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
         source = checked_route_hooks(source, PLAIN_HEADING)?;
+        // Preserve the shorter Brotli spelling for each existing pane selection.
+        let recurse = if frames.is_empty() {
+            "const first=routeHeading(child);if(first)return first;"
+        } else if !plan.facts.development && place_scroll_in_task && !kinds.is_empty() {
+            "const h=routeHeading(child);if(h)return h;"
+        } else {
+            "const heading=routeHeading(child);if(heading)return heading;"
+        };
+        source = checked_route_hooks(source, &[(HEADING_CHILD, recurse)])?;
     }
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "cold-continuation", continuation);
+    let source = select_template(&source, "continuation", has_continuation);
     let viewport = crate::resource::sources::platforms(plan);
     let source = select_template(&source, "platform-gates", viewport);
     let source = select_template(
@@ -1044,8 +1049,7 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
     );
     let source = select_template(&source, "route-delivery", !deferred_local);
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
-    // Cold documents carry the continuation address, which affects their compression.
-    let visit_params = parameterized || continuation && crate::regions::can_defer(plan);
+    let visit_params = parameterized || has_continuation;
     let source = select_template(&source, "path-params", parameterized);
     let source = select_template(&source, "visit-params", visit_params);
     let source = select_template(&source, "ancestor", captured_parent || captured_root);
@@ -1084,6 +1088,9 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
     let source = select_template(&source, "saved-router", redo && saved_router);
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
     let source = select_template(&source, "native-pop", native);
+    let source = select_template(&source, "stack-prefix", native);
+    // Boot opens an empty stack. Later live writes on a single stack preserve its root.
+    let source = select_template(&source, "empty-stack", expanded || native);
     let source = select_template(&source, "development", plan.facts.development);
     let source = select_template(
         &source,
@@ -1349,147 +1356,13 @@ fn checked_route_hooks(script: String, hooks: &[(&str, &str)]) -> Result<String,
         .iter()
         .try_fold(script, |body, &(from, to)| replace_once(&body, from, to))
 }
-#[cfg(test)]
-fn assert_route_hook_seeds(source: &str, anchor: &str, hooks: &[(&str, &str)]) {
-    assert!(checked_route_hooks(source.into(), hooks).is_ok());
-    for replacement in [String::new(), anchor.repeat(2)] {
-        let changed = source.replace(anchor, &replacement);
-        let refusal = checked_route_hooks(changed, hooks).unwrap_err();
-        assert!(refusal.contains(anchor), "{refusal}");
-        eprintln!("{refusal}");
-    }
-}
-#[test]
-fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
-    let plan =
-        contract::compile(include_str!("../../apps/web-fixture/routes/app.contract")).unwrap();
-    let plan = Plan::new(&plan);
-    let retained = crate::route_scroll::enabled(&plan);
-    let focus = include_str!("route-focus.js");
-    let source = scroll_session(&plan, &scroll_kinds(&plan), retained, true, focus).unwrap();
-    let emitted = session(&plan, false).unwrap();
-    assert!(emitted.contains("function routeHeading(node)"));
-    for &(anchor, _) in PLAIN_HEADING {
-        assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
-    }
-}
-#[test]
-fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
-    use std::io::Write;
-    let links = contract::compile(include_str!(
-        "../../apps/web-fixture/routes/links/app.contract"
-    ))
-    .unwrap();
-    let navigate = contract::compile(include_str!(
-        "../../apps/web-fixture/routes/navigate/app.contract"
-    ))
-    .unwrap();
-    let (links, navigate) = (Plan::new(&links), Plan::new(&navigate));
-    let view = crate::resource::children(&links, None, None, &mut Census::default()).unwrap();
-    let ink = view
-        .split_once("((v)=>{if(v==='inherit')")
-        .map(|(_, tail)| {
-            [
-                "((v)=>{if(v==='inherit')",
-                tail.split_once("})(").unwrap().0,
-                "})",
-            ]
-            .concat()
-        })
-        .unwrap_or_default();
-    let helpers = [
-        ("routed_link_ink", ink),
-        (
-            "routed_link_input",
-            navigation_helpers(&links, false, false).unwrap(),
-        ),
-        (
-            "navigate_input",
-            navigation_helpers(&navigate, false, false).unwrap(),
-        ),
-        (
-            "navigate_attachment",
-            crate::active::events::runtime(&navigate, false),
-        ),
-        ("routed_href", include_str!("route-href.js").into()),
-        (
-            "fragment_href",
-            fragment_href(include_str!("route-href.js")).unwrap(),
-        ),
-    ];
-    let limits: toml::Value = crate::recorded::ratchets();
-    let mut failures = vec![];
-    for (name, source) in helpers {
-        let mut compressed = vec![];
-        {
-            let mut encoder = brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22);
-            encoder.write_all(source.as_bytes()).unwrap();
-        }
-        println!(
-            "HELPER_BYTES {name} {}/{} raw/Brotli",
-            source.len(),
-            compressed.len()
-        );
-        for (key, size) in [("raw", source.len()), ("brotli", compressed.len())] {
-            let limit = limits[name][key].as_integer().unwrap() as usize;
-            let accepts = |size| size <= limit;
-            if !accepts(size) {
-                failures.push(format!("{name}.{key}: {size}/{limit}"));
-            }
-            assert!(!accepts(limit + 1), "growth seed");
-            assert!(accepts(0), "shrinkage");
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn seeded_initializer_hooks_refuse_missing_and_duplicate_anchors() {
-    for own in [false, true] {
-        let runtime = select_template(include_str!("route-instances.js"), "mixed-kept", own);
-        let runtime = select_template(&runtime, "owner-kept", own);
-        for (from, to) in [
-            (
-                "function routeLocal(slot,key){",
-                "function routeLocal(slot,key,init){",
-            ),
-            ("{value:read()[slot]}", "{value:init?init():read()[slot]}"),
-        ] {
-            assert_route_hook_seeds(&runtime, from, &[(from, to)]);
-        }
-    }
-}
-
-#[test]
-fn seeded_fallback_root_hook_refuses_missing_and_duplicate_anchors() {
-    let anchor = "/*fallback.root*/";
-    for expanded in [false, true] {
-        let source = select_template(include_str!("route-session.js"), "fallback", true);
-        let source = select_template(&source, "tabs", expanded);
-        assert_route_hook_seeds(&source, anchor, &[(anchor, "routeRows[0]")]);
-    }
-}
-
-#[test]
-fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
-    let source = include_str!("route-href.js");
-    let anchor = "function routeHref(";
-    assert!(fragment_href(source).is_ok());
-    for replacement in [String::new(), anchor.repeat(2)] {
-        assert!(fragment_href(&source.replace(anchor, &replacement)).is_err());
-    }
-}
-
 // A declared visit frame distinguishes route keys from equal-valued global row keys.
 fn route_frame(view: String, id: usize) -> Result<String, String> {
     let anchor = format!("key:'n{id}'+k,attrs:{{");
     let replacement = format!("{anchor}'data-route-frame':k,");
     checked_route_hooks(view, &[(&anchor, &replacement)])
 }
-#[test]
-fn seeded_route_frame_requires_one_node() {
-    let source = "key:'n7'+k,attrs:{";
-    assert!(route_frame(source.into(), 7).is_ok());
-    assert!(route_frame(String::new(), 7).is_err());
-    assert!(route_frame(source.repeat(2), 7).is_err());
-}
+
+#[cfg(test)]
+#[path = "routes_tests.rs"]
+mod tests;

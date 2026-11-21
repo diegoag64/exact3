@@ -3,6 +3,7 @@
 # The base carries scoped startup and resolves traversal by URL.
 # Kept scripts include row recovery when traversal resolves a fresh visit.
 # Shorter route scripts change the Brotli token stream of some inline chunks.
+# Shorter route scripts change the Brotli token stream of some inline chunks.
 # Route publications omit unused instance and visit-frame code.
 [route_redo_scripts.base]
 "member-deep-second-test-dev" = [19094]
@@ -85,26 +86,26 @@
 # Covered panes restore cached entries on refusal.
 # Development also measures the copy and read counters.
 [route_redo_scripts.development_ceilings]
-"member-deep-second-test-dev" = [19861]
-"member-deep-stack-dev" = [294, 21895]
-"member-deep-tab-dev" = [19856]
-"member-deep-tabs-twice-dev" = [19881]
+"member-deep-second-test-dev" = [19822]
+"member-deep-stack-dev" = [294, 21866]
+"member-deep-tab-dev" = [19833]
+"member-deep-tabs-twice-dev" = [19861]
 "member-equal-dev" = [18302]
 "member-gates-1-dev" = [16437]
 "member-gates-16-dev" = [18063]
-"member-ordinary-panels-dev" = [19214]
+"member-ordinary-panels-dev" = [19219]
 "member-owned-version-64-dev" = [17874]
 "member-owned-version-8-dev" = [17845]
 "member-replace-dev" = [16902]
 # Development retains frame records in these request publications.
-"member-request-dev" = [18229]
-"member-request-distinct-dev" = [18378]
-"member-request-extra-dev" = [18467]
-"member-request-group-dev" = [18255]
+"member-request-dev" = [18204]
+"member-request-distinct-dev" = [18355]
+"member-request-extra-dev" = [18444]
+"member-request-group-dev" = [18221]
 "member-retire-resource-dev" = [18629]
 "member-retire-window-dev" = [294, 20631]
-"member-routed-count-dev" = [20053]
-"member-routed-dev" = [19896]
+"member-routed-count-dev" = [20014]
+"member-routed-dev" = [19915]
 "member-scroller-dev" = [19370] # Shared task and frame placement changes script 1 by +42 Brotli bytes.
 "member-selector-12-dev" = [18396]
 "member-selector-3-dev" = [17149]
@@ -117,8 +118,8 @@
 "member-shared-window-dev" = [294, 21816]
 "member-window-dev" = [294, 20299]
 "members-dev" = [18303]
-"notes/404.html-dev" = [18066]
-"notes/routes/1.html-dev" = [18066]
+"notes/404.html-dev" = [18059]
+"notes/routes/1.html-dev" = [18059]
 "web-fixture/turn-startup/8/404.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
 "web-fixture/turn-startup/8/cart/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
 "web-fixture/turn-startup/8/collection/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
@@ -130,14 +131,14 @@
 # Request loaders include the content address of the emitted region.
 [route_redo_scripts.release_ceilings]
 # Scoped resource inputs keep independent retained visits outside reply evaluation.
-"member-deep-second-test-release" = [12120]
-"member-deep-stack-release" = [294, 14029]
-"member-deep-tab-release" = [12105]
-"member-deep-tabs-twice-release" = [12137]
+"member-deep-second-test-release" = [12092]
+"member-deep-stack-release" = [294, 13994]
+"member-deep-tab-release" = [12083]
+"member-deep-tabs-twice-release" = [12108]
 "member-equal-release" = [10854]
-"member-gates-1-release" = [9160]
-"member-gates-16-release" = [10134]
-"member-ordinary-panels-release" = [11523]
+"member-gates-1-release" = [9145]
+"member-gates-16-release" = [10115]
+"member-ordinary-panels-release" = [11492]
 "member-owned-version-64-release" = [10747]
 "member-owned-version-8-release" = [10753]
 "member-replace-release" = [9910]
@@ -147,8 +148,8 @@
 "member-request-release" = [1348] # The cold loader checks a factory before handoff. The shorter continuation (2f6dceb5) changes the counted startup address. The delivered publication drops 1,942 Brotli bytes.
 "member-retire-resource-release" = [11134]
 "member-retire-window-release" = [294, 13012]
-"member-routed-count-release" = [12297]
-"member-routed-release" = [12139]
+"member-routed-count-release" = [12259]
+"member-routed-release" = [12121]
 "member-scroller-release" = [11912] # Shared task and frame placement changes script 1 by +40 Brotli bytes.
 "member-selector-12-release" = [10711]
 "member-selector-3-release" = [10035]
@@ -161,8 +162,8 @@
 "member-shared-window-release" = [294, 13937]
 "member-window-release" = [294, 12758]
 "members-release" = [10866]
-"notes/404.html-release" = [10700]
-"notes/routes/1.html-release" = [10700]
+"notes/404.html-release" = [10659]
+"notes/routes/1.html-release" = [10659]
 "web-fixture/turn-startup/8/404.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
 "web-fixture/turn-startup/8/cart/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
 "web-fixture/turn-startup/8/collection/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.

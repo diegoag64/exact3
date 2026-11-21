@@ -11,7 +11,7 @@ published=nav;}finally{publishing--;}
     (result?.finished??result)?.catch?.(()=>{});
   }catch{release();}
 }/*}else{*//*}native-pop*/
-navigation.addEventListener('currententrychange',({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
+/*continuation{*/regionListen(navigation,'currententrychange',/*}else{*/navigation.addEventListener('currententrychange',/*}continuation*/({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
   if(writing){writing=false;return;}
   record=null;
   if(navigationType!=='traverse'){

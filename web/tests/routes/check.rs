@@ -564,7 +564,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Scroll ownership journeys, seeds and the route test joins bring the check to 18,644 lines.
 // The route check counts all scroll ownership fixtures and the three additional journeys.
 // Split-list races, literal-route selections and their seeds add 143 lines.
-const ROUTES_CHECK_CEILING: usize = 19016;
+const ROUTES_CHECK_CEILING: usize = 19017; // Count the extracted route test module in the source ratchet.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

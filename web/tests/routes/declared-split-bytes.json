@@ -23,11 +23,11 @@
       "delta": {
         "document": {
           "bytes": 4573,
-          "brotli": 1044
+          "brotli": 1042
         },
         "script": {
           "bytes": 3717,
-          "brotli": 920
+          "brotli": 866
         },
         "style": {
           "bytes": 795,

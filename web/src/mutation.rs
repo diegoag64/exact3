@@ -190,28 +190,11 @@ pub(crate) fn script(
         } else {
             js.push_str(&crate::routes::prelude(plan, page.covered));
         }
-        let session = crate::routes::session(plan, deferred_local)?;
+        let session = crate::routes::session(plan, deferred_local, false)?;
         if census.split_regions {
-            page.region_edits.push(Edit::template(
-                js.len(),
-                &session,
-                "routeURL(location.pathname+location.search+location.hash,true)",
-                "routeURL(regionState.entry||location.pathname+location.search+location.hash,true)",
-            )?);
-            for (from, to) in [
-                ("navigation.addEventListener('navigate',routeCapture);", ""),
-                (
-                    "navigation.addEventListener('currententrychange',",
-                    "regionListen(navigation,'currententrychange',",
-                ),
-                (
-                    "r.textContent=JSON.stringify(refusal);return;",
-                    "throw refusal;",
-                ),
-            ] {
-                page.region_edits
-                    .push(Edit::template(js.len(), &session, from, to)?);
-            }
+            let continuation = crate::routes::session(plan, deferred_local, true)?;
+            page.region_edits
+                .push(Edit::at(js.len(), &session, Some(continuation)));
         }
         js.push_str(&session);
     }

@@ -1,4 +1,4 @@
-navigation.addEventListener('navigate',routeCapture);
+/*continuation{*//*}else{*/navigation.addEventListener('navigate',routeCapture);/*}continuation*/
 /*native-pop{*/function routeTarget([id,,path]){
   const at=historyEntry().index,url=location.origin+path;
   return navigation.entries().findLast(e=>{
@@ -15,4 +15,4 @@ function routeCommit(){publishing++;try{if(publishing>1)return;
     if(!pending)routePop(target);
   }else /*}else{*//*}native-pop*/{stamp(
     (changed/*native-pop{*/||pending&&prev!==top/*}else{*//*}native-pop*/)&&(published&&!traversing||routeAddress()!==url)&&url,
-    published&&!traversing&&/*tabs{*/(tabChanged||/*}else{*//*}tabs*/now.length>old.length&&old.every((e,i)=>e[0]===now[i][0])/*tabs{*/)/*}else{*//*}tabs*/);/*native-pop{*/pending=null;/*}else{*//*}native-pop*/}
+    published&&!traversing&&/*tabs{*/(tabChanged||/*}else{*//*}tabs*//*stack-prefix{*/now.length>old.length&&old.every((e,i)=>e[0]===now[i][0])/*}else{*/old.length<now.length/*}stack-prefix*//*tabs{*/)/*}else{*//*}tabs*/);/*native-pop{*/pending=null;/*}else{*//*}native-pop*/}

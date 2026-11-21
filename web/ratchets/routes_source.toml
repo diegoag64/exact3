@@ -51,6 +51,10 @@
 # Locating the first sensitive field for the build note adds 28 lines.
 # The fixed focus template drops its frame walk on plans without visit frames and checks its four anchors.
 # Three test lines assemble the publisher's actual focus source before seeding its hooks.
+# The route source includes the extracted test module.
+# The route source includes the nested-key, continuation and live-stack selection checks.
+# The pinned formatter expands the single-stack witness by two lines.
 # Sharing task and frame placement adds three route source lines.
 # Split-list frame selection and the router-store fact add three source lines.
-lines = 2933
+# The combined release heading spelling uses four lines to share the scroll selection.
+lines = 3047

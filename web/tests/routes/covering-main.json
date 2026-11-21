@@ -127,7 +127,7 @@
   "empty release /detail": "28cd9a5b6945b1ef864f9bea8b44f2ad52dfcab068c7f07ae93eab67eda89293",
   "scalar release /detail": "a1384fe32a1fa0e7ee4901b45eb29419a96afd3b5013c2d4e785478b8f932d4f",
   "literal development /detail": "de4efeac1d49a96ff49f635d2eb3978645d6b31c2f61320137e4f88c58228179",
-  "navigate development /detail": "d978b67e94917071c1355d45174cf0417ae0fa38415ce09c2260d3864066152d",
+  "navigate development /detail": "713b0db5ea836a30798dab10558d237bb478a35bb0c7a48c70f3c78e5775d965",
   "awaited release /detail/a/more": {
     "cold": {
       "inert": true,

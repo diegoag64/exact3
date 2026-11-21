@@ -1,42 +1,43 @@
 # Counted from the merged release and development publications.
+# The heading uses one walk when markup has no visit frame.
 # Literal paths omit the parameter arguments when the session creates a visit.
 # The route publication omits the instance helpers because the plan has no owned slots.
 # Covered panes restore cached entries on refusal.
 
 [release."404.html"]
 # Shared task and frame placement changes raw by +114 B and Brotli by +79 B.
-raw = 285856
-brotli = 26183
+raw = 285736
+brotli = 26053
 
 [release."index.html"]
 # Shared task and frame placement changes raw by +114 B and Brotli by +75 B.
-raw = 285819
-brotli = 26171
+raw = 285699
+brotli = 26072
 
 [release."stations/index.html"]
 # Shared task and frame placement changes raw by +114 B and Brotli by +29 B.
-raw = 308761
-brotli = 26711
+raw = 308641
+brotli = 26685
 
 [development."404.html"]
 # Shared task and frame placement changes raw by +114 B and Brotli by +35 B.
-raw = 586192
-brotli = 39207
+raw = 586090
+brotli = 39234
 
 [development."index.html"]
 # Shared task and frame placement changes raw by +114 B and Brotli by +101 B.
-raw = 586155
-brotli = 39247
+raw = 586053
+brotli = 39265
 
 [development."stations/index.html"]
 # Shared task and frame placement changes raw by +114 B and Brotli by -111 B.
-raw = 609097
-brotli = 39767
+raw = 608995
+brotli = 39688
 
 [release-scripts]
-"404.html" = [201, 23834]
-"index.html" = [201, 23834]
-"stations/index.html" = [201, 23834]
+"404.html" = [201, 23847]
+"index.html" = [201, 23847]
+"stations/index.html" = [201, 23847]
 
 [drawer]
 brotli = 2048

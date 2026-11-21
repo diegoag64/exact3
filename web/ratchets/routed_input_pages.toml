@@ -7,5 +7,5 @@
 # Stateless link rows own caches and native publication counts nested focus commits (LLP 1172.011 E16).
 # Scalar links restore a surviving visit using the same lookup as the traversal key.
 # The route templates omit helpers and branches the plan cannot use.
-raw = 32563
-brotli = 9361
+raw = 32512
+brotli = 9347

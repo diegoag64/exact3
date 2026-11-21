@@ -155,6 +155,20 @@ export function coveringTests({ test, tab, afterAll }) {
     const pushOnly = once(once(html, '  action back\n    nav = back(nav)\n', ''),
       '      button press=back testId="back"\n        text "Back"\n', '');
     sources.push({...sources[0],id:'push-only',source:pushOnly});
+    sources.push({id:'push-depth',entries:['/','/detail'],source:`routes nav
+  home "/"
+    detail "/detail"
+component App
+  state count = 0
+  action open
+    nav = push(nav, top(nav).name == "home" ? "/detail" : "/")
+  view
+    main
+      button press=open testId="push"
+        text "Push"
+      text top(nav).url testId="address"
+      text \`\${count}\`
+`});
     const privateVisit = readFileSync(new URL('./history-commits-private.contract',import.meta.url),'utf8');
     sources.push({id:'private-visit',entries:['/','/items/a'],source:privateVisit});
     const scalarVisit = readFileSync(new URL('./history-commits-scalar.contract',import.meta.url),'utf8');
@@ -546,6 +560,63 @@ ${rowPane}`)});
       await page.evaluate('navigation.forward().finished');
       await shown(page,'visit-homeDetail',['visit-home','visit-homeDetail'],'browser Forward');
     }});
+  },180_000);
+
+  test('a push-only route reads a fixed number of entries at commit', async () => {
+    const growth = 'old.length<now.length';
+    function instrument(html, seed) {
+      if (seed) html = once(html,growth,growth+'&&old.every((e,i)=>e[0]===now[i][0])');
+      html = once(html,'function routeCommit(){',`function routeCommit(){
+        const count = stack => new Proxy(stack,{get(target,key,receiver){
+          if(typeof key==='string' && /^[0-9]+$/.test(key))window.pushCommitReads++;
+          return Reflect.get(target,key,receiver);
+        }});`);
+      html = once(html,'published.stack.at(-1)!==routeTop()',
+        'count(published.stack).at(-1)!==count(nav.stack).at(-1)');
+      return once(html,'const old=published?.stack||[],now=nav.stack,',
+        'const old=count(published?.stack||[]),now=count(nav.stack),');
+    }
+    const journey = async (mode, mutate) => observe('push-depth',mode,'/',{mutate,check:async page=>{
+      const readings = await page.evaluate(`(()=>{
+        const samples=[];
+        for(let depth=1;depth<=64;depth++){
+          window.pushCommitReads=0;
+          const start=performance.now();
+          ${node('push')}.click();
+          const record=navigation.currentEntry.getState();
+          if(record.router.stack.length!==depth+1 || record.router.stack.at(-1)[2]!==location.pathname ||
+              ${node('address')}.textContent!==location.pathname)throw Error('push did not publish depth '+depth);
+          if(depth===8||depth===64)samples.push([depth,window.pushCommitReads,performance.now()-start]);
+        }
+        return samples;
+      })()`);
+      await page.evaluate('navigation.back().finished');
+      await fixtureReady(page,'Back restores depth 64',`location.pathname==='/detail'&&${node('address')}.textContent==='/detail'`);
+      await page.evaluate('navigation.forward().finished');
+      await fixtureReady(page,'Forward restores depth 65',`location.pathname==='/'&&${node('address')}.textContent==='/'`);
+      return readings;
+    }});
+    const checkBound = readings => {
+      assert.deepEqual(readings.map(([depth])=>depth),[8,64]);
+      const excess = readings.filter(([,reads])=>reads>4).map(([depth,reads])=>[depth,reads]);
+      assert.deepEqual(excess,[],'push commit entry reads');
+    };
+    await (ready ??= publish());
+    for (const [fixture, keepsGuard] of [['push-depth',false],['stack-0',true]]) {
+      const dir = join(root,'sites',fixture,'release');
+      const script = scriptText(readFileSync(join(dir,location(dir,'/').document),'utf8'));
+      assert.equal(script.includes("op==='open'||!stack.length"),keepsGuard,fixture+' empty stack guard');
+    }
+    const actual = await journey('release',html=>instrument(html,false));
+    console.info('ROUTE_PUSH_COMMIT',JSON.stringify(actual));
+    checkBound(actual);
+    const seeded = await journey('release',html=>instrument(html,true));
+    console.info('ROUTE_PUSH_COMMIT_SEED',JSON.stringify(seeded));
+    assert.throws(()=>checkBound(seeded),error=>error.code==='ERR_ASSERTION' &&
+      error.message.startsWith('push commit entry reads') &&
+      JSON.stringify(error.actual)===JSON.stringify([[8,20],[64,132]]));
+    await journey('release');
+    await journey('development');
   },180_000);
 
   test('a private-only route carries no visit values', async () => {

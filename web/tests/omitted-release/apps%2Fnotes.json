@@ -2,20 +2,20 @@
   "apps/notes": {
     "files": {
       "404.html": {
-        "raw": 39339,
-        "sha256": "879bcab11c11f633f180f48ca4b85768df57ed760ffe5673f214a2478eb5a1e8"
+        "raw": 39237,
+        "sha256": "32fe82ca17c84ed073d544b3738ab7ac65accb3f3e90976e33973b0d55284430"
       },
       "index.html": {
-        "raw": 38784,
-        "sha256": "ed7192eee0000c52e94b8d7af5a3a16182937186ae9676f21c8629d634bc810f"
+        "raw": 38682,
+        "sha256": "503c82529f01e8e6f811e18f6dd86b4dbcb306088e7d901e8ff390ee3f11d1cb"
       },
       "routes.json": {
         "raw": 93,
         "sha256": "6245e74a9b66704fa1d908488b520305ef7b5e4636217bdded1a487b440ac627"
       },
       "routes/1.html": {
-        "raw": 39092,
-        "sha256": "eb54ce41c223f3df5f9a2d135e16f2022aeabe4418d2438d9913fbae7e97470f"
+        "raw": 38990,
+        "sha256": "f0423070f6424bc08251c2ef413daef9e437d340be5e9071bb187b55d5e105a7"
       }
     },
     "inputs_sha256": "38ebfe8f088f0b2155f6cc05d336ea966f14b69e042dac7a0d2f222c06f23bc0"

@@ -26,7 +26,7 @@ function routeMove(op,live,raw,d,arrival){
   /*tabs{*/if(!out.tabs.length)for(const row of routeRows.filter(r=>!r.notfound&&r.parent===null)){/*visit-params{*/const selected=d.row===row;/*}else{*/const url=d.row===row?d.url:routePathname(row);/*}visit-params*/out.tabs.push([row.name,[mint(row,/*visit-params{*/selected?d.url:routePathname(row),selected?d.params:null/*}else{*/url/*}visit-params*/,row.name)]]);}/*}else{*//*}tabs*/
   const stack=out.stack,found=op==='go'?stack.findLastIndex(e=>e[2]===d.url):-1;
   /*other-tabs{*/if(op==='go'&&found<0){const tab=out.tabs.find(t=>t[0]!==out.tab&&t[1].at(-1)?.[2]===d.url);if(tab){out.tab=tab[0];return out;}}/*}else{*//*}other-tabs*/
-  if(op==='open'||!stack.length){
+  if(op==='open'/*empty-stack{*/||!stack.length/*}else{*//*}empty-stack*/){
     const chain=[d];
     for(let row=/*fallback{*/d.row.notfound?/*}else{*//*}fallback*/
       /*tabs{*//*fallback{*//*fallback.root*/:/*}else{*//*}fallback*/
@@ -93,7 +93,7 @@ function stamp(url,push){
   /*development{*/routeRetire(nav);
   /*}else{*//*}development*/}
 try{
-  const d=routeURL(/*cold-continuation{*/location.pathname+location.search+location.hash/*}else{*/routeAddress()+location.hash/*}cold-continuation*/,true),router=start.router;
+  const d=routeURL(/*continuation{*/regionState.entry||location.pathname+location.search+location.hash/*}else{*//*cold-continuation{*/location.pathname+location.search+location.hash/*}else{*/routeAddress()+location.hash/*}cold-continuation*//*}continuation*/,true),router=start.router;
   /*development{*/routeEntry={status:d.row.notfound?404:200,url:d.url};/*}else{*//*}development*/
   if(router?.stack.at(-1)[2]===d.url)nav=/*tabs{*/routeShape(router)/*}else{*/router/*}tabs*/;
   /*redo{*/if(start.scope){
@@ -107,8 +107,7 @@ try{
   /*}else{*//*}redo*/if(!nav.stack.length)nav=routeMove('open',nav,d.url,d);
 }catch(refusal){
   /*development{*/r.routeCheck={entry:{status:refusal.reason==='UnknownRoute'?404:400,refusal}};/*}else{*//*}development*/
-  r.textContent=JSON.stringify(refusal);
-  return;
+  /*continuation{*/throw refusal;/*}else{*/r.textContent=JSON.stringify(refusal);return;/*}continuation*/
 }
 function routeFocus(){document.activeElement?.blur();}
 function routePath(node){const path=[];for(;node&&node!==r;node=node.parentElement){if(!node.dataset?.k)return [];path.unshift(node.dataset.k);}return path;}
