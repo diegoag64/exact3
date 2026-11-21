@@ -1267,11 +1267,7 @@ fn dispatch(
                                 .iter()
                                 .any(|resource| resource == "build-directory");
                             guard.simulator = simulator;
-                            guard.native_cache = unit.is_some_and(|u| {
-                                u.exclusive
-                                    .iter()
-                                    .any(|r| r.starts_with("cache:apple-") || r == "cache:carrier")
-                            });
+                            guard.reserve_caches(unit, &command.resources);
                             guard.prebuilt = unit.map_or_else(Vec::new, |u| u.prebuilt.clone());
                             guard.publishes = unit.and_then(|u| u.publishes.clone());
                             if let Some(target) = &target {

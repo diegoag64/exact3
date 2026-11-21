@@ -553,6 +553,7 @@ owns_output() {
  resolved=$(resolve_output "$1") || return 1
  # An override inside an owned directory keeps this row's writes isolated.
  case "$resolved" in "$private_root"*) return 0;; esac
+ [ "$resolved" = "${carrier_output-}" ] && return 0
  [ "${EXACT_HOURLY_NATIVE_CACHE-}" = 1 ] || return 1
  case "$resolved" in
   "$guard_root/target/skelios/"?*|"$guard_root/target/carrier/host/"*|\
@@ -597,7 +598,12 @@ checkout_release_config() {
  [ -f "$1" ] && [ ! -L "$1" ] || return 1
  case "$1" in */*) parent=${1%/*};; *) parent=.;; esac
  directory=$(resolve_output "$parent") || return 1
- [ "$directory${1##*/}" = "$guard_root/apple/tool/release.toml" ]
+ [ "$directory${1##*/}" = "$guard_root/apple/tool/release.toml" ] && return 0
+ # A checkout with an explicitly owned target can use an identical copy.
+ checkout=$(pwd -P) || return 1
+ [ "$private_root" = "$checkout/target/" ] &&
+  [ "$directory${1##*/}" = "$checkout/apple/tool/release.toml" ] &&
+  cmp -s "$1" "$guard_root/apple/tool/release.toml"
 }
 
 config_names_path() {
@@ -682,8 +688,30 @@ record_manifest_path() {
  case "$1" in */*) record_checkout_path "${1%/*}";; esac
 }
 
+record_carrier_output() {
+ case "$1" in */Cargo.toml) ;; *) return 0;; esac
+ [ -f "$1" ] && [ ! -L "$1" ] || return 0
+ directory=$(resolve_output "${1%/*}") || return 1
+ generation=${directory%/}
+ key=${generation##*/}
+ carrier=${generation%/*}
+ case "$carrier" in */.exact/carrier|*/.exact/drawing) ;; *) return 0;; esac
+ case "$key" in ''|*[!0-9a-f]*) return 0;; esac
+ [ "${#key}" -eq 16 ] || return 0
+ {
+  IFS= read -r header && IFS= read -r package &&
+   [ "$header" = '[package]' ] && [ "$package" = 'name = "exact-carrier"' ]
+ } < "$1" || return 0
+ carrier_output=$carrier/target/
+}
+
 validate_private() {
  private_root=$(resolve_output "$EXACT_HOURLY_PRIVATE_TARGET") || return 1
+ carrier_output=
+ if [ "${EXACT_HOURLY_CARRIER_CACHE-}" = 1 ]; then
+  # A generated carrier manifest owns its sibling target, including in staged apps.
+  inspect_cargo_args : : record_carrier_output "$@" || return 1
+ fi
  if [ "${CARGO_TARGET_DIR-}" != "$EXACT_HOURLY_PRIVATE_TARGET" ]; then
   owns_output "${CARGO_TARGET_DIR-}" || return 1
  fi
@@ -718,6 +746,7 @@ pub(super) struct Guard {
     tools: Option<String>,
     pub shared_build_directory: bool,
     pub native_cache: bool,
+    carrier_cache: bool,
     pub prebuilt: Vec<String>,
     pub publishes: Option<String>,
     pub shared_products: Vec<String>,
@@ -841,6 +870,7 @@ exec xcrun "$@"
             tools: None,
             shared_build_directory: false,
             native_cache: false,
+            carrier_cache: false,
             prebuilt: vec![],
             publishes: None,
             shared_products: vec![],
@@ -852,6 +882,12 @@ exec xcrun "$@"
     }
     pub fn own_target(&mut self, target: &Path) {
         self.target = Some(target.into());
+    }
+    pub fn reserve_caches(&mut self, unit: Option<&crate::units::Unit>, resources: &[String]) {
+        self.native_cache = unit.is_some_and(|unit| {
+            unit.exclusive.iter().any(|r| r.starts_with("cache:apple-") || r == "cache:carrier")
+        });
+        self.carrier_cache = resources.iter().any(|r| r == "cache:carrier");
     }
     pub fn prepare(&mut self, text: &str, deadline: Instant) -> Result<Output, PhaseError> {
         if parse(text).is_some_and(|c| c.words[1] == "build") {
@@ -880,6 +916,7 @@ exec xcrun "$@"
             command.env_remove("CARGO_TARGET_DIR").env_remove("EXACT_HOURLY_PRIVATE_TARGET");
         }
         command.env("EXACT_HOURLY_NATIVE_CACHE", u8::from(self.native_cache).to_string());
+        command.env("EXACT_HOURLY_CARRIER_CACHE", u8::from(self.carrier_cache).to_string());
         command.env(
             "EXACT_HOURLY_SHARED_BUILD_DIRECTORY",
             u8::from(self.shared_build_directory).to_string(),

@@ -6,6 +6,7 @@ use exact_session_host::{
 use publication::{Output, Publication};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 include!("../../../link_table.rs");
 
@@ -410,6 +411,27 @@ struct BuilderIdentity {
 }
 
 impl BuilderIdentity {
+    fn still_running(&self) -> Result<bool> {
+        // An unreaped process still has a start time but can no longer own a lock.
+        let output = std::process::Command::new("ps")
+            .args(["-p", &self.pid.to_string(), "-o", "stat=", "-o", "lstart="])
+            .output()
+            .map_err(|e| format!("cannot inspect the host builder: {e}; restore ps"))?;
+        if output.status.code() == Some(1) {
+            return Ok(false);
+        }
+        let unreadable = "cannot inspect the host builder; check ps";
+        if !output.status.success() {
+            return Err(unreadable.into());
+        }
+        let record = std::str::from_utf8(&output.stdout).map_err(|_| unreadable)?;
+        let (state, start) = record
+            .trim()
+            .split_once(char::is_whitespace)
+            .ok_or(unreadable)?;
+        Ok(!state.starts_with('Z') && start.trim() == self.process)
+    }
+
     fn work_path(&self, tree: &Path, key: &str) -> PathBuf {
         let start = digest(self.process.as_bytes());
         tree.join(format!("target/skelios/host-{key}-{}-{start}", self.pid))
@@ -453,7 +475,19 @@ impl HostBuild {
 }
 
 fn claim_host_build(host: &Path, key: &str) -> Result<Option<HostBuild>> {
-    claim_host_build_with(host, key, open_builder_lock)
+    claim_host_build_with(
+        host,
+        key,
+        open_builder_lock,
+        HOST_BUILD_WAIT,
+        builder_wait_notice,
+    )
+}
+
+const HOST_BUILD_WAIT: Duration = Duration::from_secs(30 * 60);
+
+fn builder_wait_notice(key: &str) {
+    eprintln!("prebuilt host {key} is being built by another process. Waiting.");
 }
 
 fn open_builder_lock(path: &Path) -> std::io::Result<fs::File> {
@@ -468,19 +502,39 @@ fn claim_host_build_with(
     host: &Path,
     key: &str,
     open_lock: impl FnOnce(&Path) -> std::io::Result<fs::File>,
+    wait: Duration,
+    notice: impl FnOnce(&str),
 ) -> Result<Option<HostBuild>> {
     let pending = host.with_extension(HOST_BUILD_MARKER);
     let unavailable = |e| {
         format!("prebuilt host {key} rebuild unavailable: {e}; check the host cache directory and retry")
     };
-    let waiting = || format!("prebuilt host {key} rebuild unavailable; wait for its builder");
-    let lock = open_lock(&host.with_extension("lock")).map_err(unavailable)?;
-    let lock = match lock.try_lock() {
-        Ok(()) => BuilderLock(lock),
-        Err(fs::TryLockError::WouldBlock) if host.exists() => return Ok(None),
-        Err(fs::TryLockError::WouldBlock) => return Err(waiting().into()),
-        Err(fs::TryLockError::Error(e)) => return Err(unavailable(e).into()),
+    let lock_path = host.with_extension("lock");
+    let waiting = || {
+        format!(
+            "prebuilt host {key} rebuild unavailable; wait for its builder (lock: {})",
+            lock_path.display()
+        )
     };
+    let lock = open_lock(&lock_path).map_err(unavailable)?;
+    let deadline = Instant::now() + wait;
+    let mut notice = Some(notice);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::Error(e)) => return Err(unavailable(e).into()),
+            Err(fs::TryLockError::WouldBlock) => {}
+        }
+        if let Some(notice) = notice.take() {
+            notice(key);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(waiting().into());
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(100)));
+    }
+    let lock = BuilderLock(lock);
     if host.exists() {
         return Ok(None);
     }
@@ -490,7 +544,7 @@ fn claim_host_build_with(
             let owner: BuilderIdentity = serde_json::from_slice(&record).map_err(|e| {
                 format!("prebuilt host {key} has an unreadable builder identity: {e}; check its .{HOST_BUILD_MARKER} entry")
             })?;
-            if process_identity(owner.pid)?.as_ref() == Some(&owner.process) {
+            if owner.still_running()? {
                 return Err(waiting().into());
             }
         }

@@ -622,6 +622,59 @@ fn private_rows_keep_only_declared_native_cache_outputs() {
 }
 
 #[test]
+fn catalogue_release_config_follows_an_isolated_checkout_with_its_own_target() {
+    let repo = Repo::new();
+    let isolated = Repo::new();
+    let checkout = isolated.directory.path().canonicalize().unwrap();
+    let target = checkout.join("target");
+    let release = "[profile.release]\nopt-level = 1\n";
+    repo.write("apple/tool/release.toml", release);
+    isolated.write("apple/tool/other.toml", release);
+    let outside = checkout.join("outside-row");
+    let redirect = format!("{release}\n[build]\nbuild-dir = {:?}\n", outside.display().to_string());
+    let mut guard =
+        super::artifacts::Guard::new(repo.directory.path(), repo.cache.path(), true, 1).unwrap();
+    guard.own_target(&repo.directory.path().join("target/hourly/catalogue"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut failures = Vec::new();
+    for (native, config, contents, admitted) in [
+        (1, "apple/tool/release.toml", release, true),
+        (1, "apple/tool/release.toml", redirect.as_str(), false),
+        (1, "apple/tool/other.toml", release, false),
+        (0, "apple/tool/release.toml", release, false),
+    ] {
+        isolated.write("apple/tool/release.toml", contents);
+        let output = guard
+            .shell(
+                &format!(
+                    "cd '{}' && CARGO_TARGET_DIR='{}' EXACT_HOURLY_PRIVATE_TARGET='{}' \
+                     EXACT_HOURLY_NATIVE_CACHE={native} cargo rustc --offline --release -p leaf \
+                     --target-dir target/skelios/catalogue-build/device/key/rust --config {config}",
+                    checkout.display(),
+                    target.display(),
+                    target.display(),
+                ),
+                deadline,
+            )
+            .unwrap();
+        if if admitted {
+            !output.success
+        } else {
+            output.code != Some(125) || !output.log.contains("private-target-override")
+        } {
+            failures.push(format!(
+                "{native} {config} {contents:?}: exit {:?}, {}",
+                output.code, output.log
+            ));
+        }
+    }
+    if outside.exists() {
+        failures.push("release config redirected build output outside the row".into());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn native_cargo_outputs_stay_in_this_checkout() {
     let repo = Repo::new();
     let foreign = Repo::new();
@@ -1313,3 +1366,6 @@ fn dispatch_linking_rows_own_their_outputs() {
     assert_eq!(shell.status, "awaited");
     assert!(shell.log_tail.as_deref().unwrap().contains("copied code reached"));
 }
+
+#[path = "cargo_admission_tests.rs"]
+mod cargo_admission;
