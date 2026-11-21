@@ -29,7 +29,13 @@ fn publish(work: &Path, prepare: &str) {
                 fragment: None,
             });
             publications += 1;
-            if result.exit_code != 0 || !result.findings.is_empty() {
+            let expected_note = matches!(name.as_ref(), "kept-25" | "kept-26");
+            let findings_match = match result.findings.as_slice() {
+                [] => !expected_note,
+                [finding] => expected_note && finding.id == "web.kept-values-disabled",
+                _ => false,
+            };
+            if result.exit_code != 0 || !findings_match {
                 refusals.push(format!("{app:?}/{profile}: {:?}", result.findings));
             }
         }

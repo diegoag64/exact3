@@ -27,14 +27,14 @@ pub(crate) fn indices(
 
 pub(crate) type Excluded = OnceCell<Result<Vec<bool>, String>>;
 
-pub(crate) fn has_sensitive_field(plan: &Plan) -> bool {
+pub(crate) fn first_sensitive_field(plan: &Plan) -> Option<usize> {
     // Classification may lower expressions, but it must not select page helpers.
     let probe = Plan::new(plan);
     probe
         .nodes
         .iter()
         .enumerate()
-        .any(|(site, node)| sensitive(&probe, site, &node))
+        .find_map(|(site, node)| sensitive(&probe, site, &node).then_some(site))
 }
 
 fn sensitive(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {

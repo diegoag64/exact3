@@ -48,4 +48,5 @@
 # Seven lines retain development frame records and full-tree helpers where release defers activation.
 # Request delivery selection adds one line. Waiting for a deferred template before capturing the entry adds 21.
 # Literal hint resolution and precommit demand share the existing route session.
-lines = 2865
+# Locating the first sensitive field for the build note adds 28 lines.
+lines = 2893

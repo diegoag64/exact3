@@ -389,6 +389,8 @@ grow = [
   [140, "Keep candidate rules, layout markers and authored declaration ranges reversible through the named browser decision, with streamed comparison of imported edits."],
   [118, "Scope layout writes, restore colour in order and select scheme and inspection support by use."],
   [24, "Use the selected design preimage for development publication and join its guard to the ranged edit and captured source constructor."],
+  # The route byte cuts leave 27776 counted lines. The build note brings the merged count to 27807.
+  [31, "Report the first sensitive field once when a publication would otherwise keep a visit's own slot."],
 ]
 
 [[piece]]

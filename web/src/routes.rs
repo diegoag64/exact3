@@ -11,6 +11,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "route_kept.rs"]
 mod kept;
+pub(crate) use kept::build_note as kept_values_note;
 #[path = "route_moves.rs"]
 mod moves;
 #[path = "route_requests.rs"]

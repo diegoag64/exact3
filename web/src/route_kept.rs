@@ -3,7 +3,7 @@ use exact_plan::{ArmsId, Opcode, RegionKind, RegionsId, SlotsId, StrId, TypesId}
 use exact_runner::vm::instructions;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
 type SlotKey<'p> = (Vec<&'p str>, &'p str, [u8; 32]);
 type OwnSlot<'p> = (usize, SlotKey<'p>);
@@ -123,7 +123,7 @@ fn type_key(
     Ok(key)
 }
 
-fn eligible<'p>(plan: &'p Plan) -> Result<Vec<OwnSlot<'p>>, String> {
+fn eligible<'p>(plan: &'p Plan, check_sensitive: bool) -> Result<Vec<OwnSlot<'p>>, String> {
     if plan.router.is_none() {
         return Ok(Vec::new());
     }
@@ -133,7 +133,7 @@ fn eligible<'p>(plan: &'p Plan) -> Result<Vec<OwnSlot<'p>>, String> {
         .enumerate()
         .filter_map(|(i, &id)| frame(plan, SlotsId(id)).map(|stack| (i, SlotsId(id), stack)))
         .collect();
-    if slots.is_empty() || visit_writes::has_sensitive_field(plan) {
+    if slots.is_empty() || check_sensitive && visit_writes::first_sensitive_field(plan).is_some() {
         return Ok(Vec::new());
     }
     let mut keys = BTreeMap::new();
@@ -158,6 +158,33 @@ fn eligible<'p>(plan: &'p Plan) -> Result<Vec<OwnSlot<'p>>, String> {
         .into_iter()
         .filter_map(|(key, index)| Some((index?, key)))
         .collect())
+}
+
+pub(crate) fn build_note(
+    plan: &Plan,
+    map: &contract::SourceMap,
+    app: &Path,
+) -> Option<exact_diag::Diagnostic> {
+    if plan.router.is_none() || !plan.slots.iter().any(|slot| slot.owner.is_some()) {
+        return None;
+    }
+    let site = visit_writes::first_sensitive_field(plan)?;
+    if eligible(plan, false).ok()?.is_empty() {
+        return None;
+    }
+    let id = exact_diag::Id {
+        name: "web.kept-values-disabled",
+        class: exact_diag::Class::Finding,
+        severity: exact_diag::Severity::Warning,
+        title: "Kept values are off",
+    };
+    let mut note = exact_diag::Diagnostic::new(
+        id,
+        "Kept values are off for this publication because it contains a sensitive field (LLP 1172.007.000 D1).",
+    );
+    note.range = crate::provenance::range(map, site, app).ok();
+    note.doc = "llp/1172.007.000-the-web-route-session.spec.md#9-decisions".into();
+    Some(note)
 }
 
 fn restore_bounds(plan: &Plan, slots: &[OwnSlot<'_>]) -> String {
@@ -185,7 +212,7 @@ pub(super) fn session(
     mut key: serde_json::Value,
     dev: bool,
 ) -> Result<String, String> {
-    let slots = eligible(plan)?;
+    let slots = eligible(plan, true)?;
     let own = !slots.is_empty();
     if own {
         key.as_array_mut()
@@ -204,7 +231,7 @@ pub(super) fn session(
 
 pub(super) fn instances(plan: &Plan, dev: bool) -> Result<(String, bool, bool), String> {
     let slots = if dev || super::enabled(plan) {
-        eligible(plan)?
+        eligible(plan, true)?
     } else {
         Vec::new()
     };

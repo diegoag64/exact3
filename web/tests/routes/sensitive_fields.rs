@@ -33,9 +33,158 @@ component Draft
         let node = plan.node(exact_plan::NodesId(site as u32));
         assert!(crate::projection::nodes::plan_element(&plan, &node).is_err());
         assert_eq!(
-            has_sensitive_field(&plan),
-            expected,
+            first_sensitive_field(&plan),
+            expected.then_some(site),
             "unresolved field with a {alternative} arm"
         );
+    }
+}
+
+const KEPT_NOTE: &str = "web.kept-values-disabled";
+const PASSWORD: &str = r#"            input type="password" aria-label="Password""#;
+const PUBLICATION: &str = r#"routes nav
+  tab home "/" render=build
+    detail "/detail" render=build
+  notfound render=build
+component App
+  state root = "Root value"
+  action next
+    nav = push(nav, "/detail")
+  action back
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}`
+      for visit in stack(nav) key=visit.id
+        if visit.name == "home"
+          column navigationKey=`${visit.id}`
+            text root
+            Draft()
+            button press=next
+              text "Next"
+        if visit.name == "detail"
+          column navigationKey=`${visit.id}`
+            button press=back
+              text "Back"
+            input type="password" aria-label="Password"
+            input autocomplete="one-time-code" aria-label="Code"
+        if visit.name == "notfound"
+          text "Missing"
+"#;
+const DRAFT_COMPONENT: &str = r#"component Draft
+  state draft = "Draft value"
+  action edit(value: string)
+    draft = value
+  view
+    column
+      input value=draft input=edit aria-label="Draft"
+      text draft
+"#;
+
+fn kept_note(source: &str, development: bool, expect_kept: bool, expect_note: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let out = temp.path().join("site");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(app.join("app.json"), include_str!("history-app.json")).unwrap();
+    let source = format!("{source}{DRAFT_COMPONENT}");
+    std::fs::write(app.join("app.contract"), &source).unwrap();
+    let built = crate::build(&crate::Build {
+        app,
+        out: out.clone(),
+        development,
+        fragment: None,
+    });
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let detail = std::fs::read_to_string(out.join("detail/index.html")).unwrap();
+    assert_eq!(home.contains("keptLoad"), expect_kept);
+    assert!(!home.contains(KEPT_NOTE) && !detail.contains(KEPT_NOTE));
+    let notes: Vec<_> = built
+        .findings
+        .iter()
+        .filter(|d| d.id == KEPT_NOTE)
+        .collect();
+    assert_eq!(
+        notes.len(),
+        usize::from(expect_note),
+        "{:?}",
+        built.findings
+    );
+    if let Some(note) = notes.first() {
+        assert_eq!(note.severity, exact_diag::Severity::Warning);
+        assert_eq!(
+            note.message,
+            "Kept values are off for this publication because it contains a sensitive field (LLP 1172.007.000 D1)."
+        );
+        let range = note
+            .range
+            .as_ref()
+            .expect("the sensitive field source range");
+        assert_eq!(range.file, "app/app.contract");
+        assert_eq!(&source[range.start..range.end], PASSWORD.trim_start());
+    }
+}
+
+#[test]
+fn a_sensitive_publication_reports_the_first_field_once() {
+    let same_route = PUBLICATION
+        .replace("            Draft()\n", "")
+        .replace(PASSWORD, &format!("            Draft()\n{PASSWORD}"));
+    for source in [PUBLICATION, &same_route] {
+        for development in [false, true] {
+            kept_note(source, development, false, true);
+        }
+    }
+}
+
+#[test]
+fn a_draft_without_a_sensitive_field_has_no_kept_note() {
+    let source = PUBLICATION.replace(&format!("{PASSWORD}\n"), "").replace(
+        "            input autocomplete=\"one-time-code\" aria-label=\"Code\"\n",
+        "",
+    );
+    for development in [false, true] {
+        kept_note(&source, development, true, false);
+    }
+}
+
+#[test]
+fn a_sensitive_field_without_a_visit_slot_has_no_kept_note() {
+    let source = PUBLICATION.replace("            Draft()\n", "");
+    for development in [false, true] {
+        kept_note(&source, development, false, false);
+    }
+}
+
+#[test]
+fn kept_note_requires_route_session_support_in_the_selected_profile() {
+    let source = r#"routes nav
+  home "/" render=build
+    detail "/detail" render=build
+  notfound render=build
+component App
+  state label = "Root value"
+  action hovered(over: bool)
+    label = "Hovered"
+  view
+    main
+      for visit in stack(nav) key=visit.id
+        if visit.name == "home"
+          column
+            text label
+            Draft()
+            button hover=hovered
+              text "Hover"
+        if visit.name == "detail"
+          column
+            text "Detail"
+            input type="password" aria-label="Password"
+        if visit.name == "notfound"
+          text "Missing"
+"#;
+    let ordinary = source.replace(&format!("{PASSWORD}\n"), "");
+    for development in [false, true] {
+        kept_note(&ordinary, development, development, false);
+        kept_note(source, development, false, development);
     }
 }

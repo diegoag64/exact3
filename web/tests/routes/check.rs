@@ -555,7 +555,7 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Finite fields, departure cleanup and slot ownership extend the integrated browser checks.
 // Held placement journeys, named seeds and awaited offsets extend the browser matrix.
 // Driven deadlines, an aborted handoff and the work seed extend the cold timer matrix.
-const ROUTES_CHECK_CEILING: usize = 18043;
+const ROUTES_CHECK_CEILING: usize = 18260; // Declared split and kept-note checks add 216 lines.
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

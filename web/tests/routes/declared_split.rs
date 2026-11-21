@@ -401,3 +401,70 @@ component App
         assert!(html.contains("@media (min-width:900px)"));
     }
 }
+
+const PUSHING_LIST: &str = r#"routes nav
+  tab home "/" render=build
+    detail "/detail" render=build
+  notfound render=build
+component App
+  action next
+    nav = push(nav, "/detail")
+  action back
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` position="relative" min-height=300
+      for visit in stack(nav) key=visit.id
+        if visit.name == "home"
+          list virtualized=true height=240 navigationKey=`${visit.id}` testId="list"
+            for item in range(3) key=item
+              button press=next height=40
+                text `Open detail ${item}`
+        if visit.name == "detail"
+          column navigationKey=`${visit.id}` testId="detail"
+            button press=back
+              text "Back"
+        if visit.name == "notfound"
+          text "Missing"
+"#;
+
+fn has_published_split(html: &str) -> (bool, bool) {
+    (
+        html.contains("data-route-list"),
+        html.contains("@media (min-width:900px)"),
+    )
+}
+
+#[test]
+fn published_pushing_list_requires_a_declared_split() {
+    let temp = tempfile::tempdir().unwrap();
+    for declaration in ["", " navigationSplit=320"] {
+        let app = temp.path().join(if declaration.is_empty() {
+            "plain"
+        } else {
+            "seed"
+        });
+        fs::create_dir(&app).unwrap();
+        fs::write(app.join("app.json"), MANIFEST).unwrap();
+        let anchor = " testId=\"list\"";
+        assert_eq!(PUSHING_LIST.matches(anchor).count(), 1);
+        fs::write(
+            app.join("app.contract"),
+            PUSHING_LIST.replacen(anchor, &format!("{declaration}{anchor}"), 1),
+        )
+        .unwrap();
+        for development in [false, true] {
+            let out = publish(&app, development);
+            let html = fs::read_to_string(out.join("detail/index.html")).unwrap();
+            let split = has_published_split(&html);
+            if declaration.is_empty() {
+                assert_eq!(split, (false, false), "undeclared split support");
+            } else {
+                assert_eq!(
+                    split,
+                    (true, true),
+                    "inferred-width seed emits split support"
+                );
+            }
+        }
+    }
+}
