@@ -1,34 +1,35 @@
 # Counted from the merged release and development publications.
+# Literal paths omit the parameter arguments when the session creates a visit.
 # The route publication omits the instance helpers because the plan has no owned slots.
 
 [release."404.html"]
-raw = 285100
-brotli = 25906
+raw = 285001
+brotli = 25891
 
 [release."index.html"]
-raw = 285063
-brotli = 25926
+raw = 284964
+brotli = 25868
 
 [release."stations/index.html"]
-raw = 308005
-brotli = 26435
+raw = 307906
+brotli = 26418
 
 [development."404.html"]
-raw = 585471
-brotli = 39056
+raw = 585372
+brotli = 39035
 
 [development."index.html"]
-raw = 585434
-brotli = 38971
+raw = 585335
+brotli = 38881
 
 [development."stations/index.html"]
-raw = 608376
-brotli = 39568
+raw = 608277
+brotli = 39538
 
 [release-scripts]
-"404.html" = [201, 23745]
-"index.html" = [201, 23745]
-"stations/index.html" = [201, 23745]
+"404.html" = [201, 23687]
+"index.html" = [201, 23687]
+"stations/index.html" = [201, 23687]
 
 [drawer]
 brotli = 2048

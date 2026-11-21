@@ -2,10 +2,10 @@
   "apps/web-fixture/delivery-turn": {
     "exit": 0,
     "files": {
-      "404.html": "85e685921e4dd620f3a610418317644bed78519e07741eed1d5ca3f0c4b1f230",
-      "detail/index.html": "5874052e52b99dec2d74a5627a89c9a0b37674769e96c9c59784a7b3ec082929",
-      "index.html": "70189590bd56d82d9c40283ae514dba1050bd0298a43bd12961e9de3da577cbb",
-      "other/index.html": "9b447e4ce028e45073a5701642d1000b886732e7df1a51150ce256243fee6819",
+      "404.html": "a03413b379fb98aeb05c8c97498b7abf3c5343f38adc90939a07b3923ae2a944",
+      "detail/index.html": "067b67b33286bb0315c9927a77dc0038ab3ac1b0a19aa413a38a0a15e8ac2784",
+      "index.html": "4eeda9e294cf5b38302bad453c7b68a2d49332a084f43936e222a0ff0feedb84",
+      "other/index.html": "bab22d3507c945f774dc8e70e23bc620eeffbbb517668b4393a8f30802573af8",
       "routes.json": "b3faffe184cbb2da8ff03fb8645ae144c579c3542c51b6229a6050a6de6df527"
     },
     "inputs_sha256": "1e9f204badbfeb1171accecfebb5d9ec6a83cdec807d481f79cbd2b4c52450c8"

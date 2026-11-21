@@ -1,5 +1,5 @@
 {
-  "bytes": 46514,
+  "bytes": 46380,
   "reasons": [
     "Publication-scoped entry records add 134 executable-body bytes.",
     "Late Back receipt reconciliation adds 209 executable-body bytes.",

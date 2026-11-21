@@ -18,5 +18,5 @@
 # A fresh visit restores the arriving matching row. +136 raw and +36 Brotli bytes.
 # The authored layout fingerprint saves 9 Brotli bytes in the same script.
 # The draft uses only kept rows, so the script omits the ordinary instance fallback.
-script = 40163
-script_brotli = 11095
+script = 40082
+script_brotli = 11081

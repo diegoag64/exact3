@@ -229,28 +229,15 @@ pub(super) fn session(
     ))
 }
 
-pub(super) fn instances(plan: &Plan, dev: bool) -> Result<(String, bool, bool), String> {
+pub(super) fn instances(
+    plan: &Plan,
+    dev: bool,
+    delayed: bool,
+) -> Result<(String, bool, bool), String> {
     let slots = if dev || super::enabled(plan) {
         eligible(plan, true)?
     } else {
         Vec::new()
-    };
-    let source = super::select_template(
-        include_str!("route-instances.js"),
-        "owner-kept",
-        !slots.is_empty(),
-    );
-    if slots.is_empty() {
-        return Ok((source, false, true));
-    }
-    let runtime = super::select_template(include_str!("route-kept.js"), "kept-work", dev);
-    let runtime = super::select_template(&runtime, "kept-bindings", plan.facts.binding_graph.get());
-    let bounds = restore_bounds(plan, &slots);
-    let runtime = super::select_template(&runtime, "kept-bounds", !bounds.is_empty());
-    let bounds = if bounds.is_empty() {
-        String::new()
-    } else {
-        format!("function keptBounds(row){{{bounds}return row;}}")
     };
     let positions = slots
         .iter()
@@ -263,6 +250,21 @@ pub(super) fn instances(plan: &Plan, dev: bool) -> Result<(String, bool, bool), 
         .any(|(index, &id)| {
             plan.slots[id as usize].owner.is_some() && !positions.contains_key(&index)
         });
+    let source = super::select_template(include_str!("route-instances.js"), "mixed-kept", ordinary);
+    let source = super::select_template(&source, "owner-kept", !slots.is_empty());
+    if slots.is_empty() {
+        return Ok((source, false, true));
+    }
+    let runtime = super::select_template(include_str!("route-kept.js"), "kept-work", dev);
+    let runtime = super::select_template(&runtime, "kept-initializer", delayed);
+    let runtime = super::select_template(&runtime, "kept-bindings", plan.facts.binding_graph.get());
+    let bounds = restore_bounds(plan, &slots);
+    let runtime = super::select_template(&runtime, "kept-bounds", !bounds.is_empty());
+    let bounds = if bounds.is_empty() {
+        String::new()
+    } else {
+        format!("function keptBounds(row){{{bounds}return row;}}")
+    };
     Ok((
         format!(
             "{}const routeOwn={},keptWidth={};{bounds}{}",

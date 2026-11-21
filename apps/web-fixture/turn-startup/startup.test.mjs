@@ -128,7 +128,7 @@ test('release function-body count and executable-body bytes are equal at 8 and 6
   });
   console.info('TURN_STARTUP_SOURCE=' + JSON.stringify(readings));
   checkAwaited(bodyLaws, bodyFailures(...readings), readings);
-  for (const reading of readings) expect(reading.functions).toBeLessThanOrEqual(298);
+  for (const reading of readings) expect(reading.functions).toBeLessThanOrEqual(297);
   const budget = JSON.parse(readFileSync(sourceBudget, 'utf8'));
   if (process.env.EXACT_WEB_STARTUP_RECORD_SOURCE === '1') {
     budget.bytes = Math.max(...readings.map(reading => reading.bytes));

@@ -1,10 +1,10 @@
 {
   "apps/notes/index.html": {
-    "after_brotli": 10824,
-    "after_raw": 38479,
+    "after_brotli": 10788,
+    "after_raw": 38365,
     "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.\nVisit ids and redo under the recorded id add 589 raw and 147 Brotli bytes.\nEnforcing the sensitive-field rule on every entry write removes 36 raw and 15 Brotli bytes.\nThe route publication omits instance helpers and routing branches the plan cannot use.",
-    "after_script": 37827,
-    "after_script_brotli": 10630,
+    "after_script": 37713,
+    "after_script_brotli": 10595,
     "before_brotli": 7233,
     "before_raw": 24337,
     "bindings_brotli": 399,

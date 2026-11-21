@@ -49,4 +49,5 @@
 # Request delivery selection adds one line. Waiting for a deferred template before capturing the entry adds 21.
 # Literal hint resolution and precommit demand share the existing route session.
 # Locating the first sensitive field for the build note adds 28 lines.
-lines = 2893
+# The fixed focus template drops its frame walk on plans without visit frames and checks its four anchors.
+lines = 2924

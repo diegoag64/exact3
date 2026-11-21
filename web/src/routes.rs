@@ -933,6 +933,18 @@ pub(crate) fn select_template(source: &str, choice: &str, selected: bool) -> Str
     out.push_str(rest);
     out
 }
+
+// These hooks apply to the fixed focus template before authored code enters.
+const PLAIN_HEADING: &[(&str, &str)] = &[
+    ("function routeHeading(node=r,within=false)", "function routeHeading(node)"),
+    (
+        "node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))",
+        "node.hidden||node.inert)return;if(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading')",
+    ),
+    ("const heading=routeHeading(child,within);if(heading)return heading;", "const first=routeHeading(child);if(first)return first;"),
+    ("routeHeading()||routeHeading(r,true)", "routeHeading(r)"),
+];
+
 pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, String> {
     use exact_kernel::PropId;
     use exact_plan::{BindingKind, EventKind, Opcode, RoutesRow, Stdlib};
@@ -977,13 +989,17 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
         .iter()
         .find(|row| !row.notfound && row.parent.is_none())
         .is_some_and(parameters);
-    let source = scroll_session(
+    let mut source = scroll_session(
         plan,
         &scroll_kinds(plan),
         crate::route_scroll::enabled(plan),
         include_str!("route-focus.js"),
     )?;
-    let source = select_template(&source, "cold-continuation", crate::regions::eligible(plan));
+    if frames.is_empty() && !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
+        source = checked_route_hooks(source, PLAIN_HEADING)?;
+    }
+    let continuation = crate::regions::eligible(plan);
+    let source = select_template(&source, "cold-continuation", continuation);
     let viewport = crate::resource::sources::platforms(plan);
     let source = select_template(&source, "platform-gates", viewport);
     let source = select_template(
@@ -993,7 +1009,11 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
     );
     let source = select_template(&source, "route-delivery", !deferred_local);
     let source = select_template(&source, "tab-focus", plan.routes.iter().any(|r| r.tab));
-    let source = select_template(&source, "path-params", plan.routes.iter().any(parameters));
+    let parameterized = plan.routes.iter().any(parameters);
+    // Cold documents carry the continuation address, which affects their compression.
+    let visit_params = parameterized || continuation && crate::regions::can_defer(plan);
+    let source = select_template(&source, "path-params", parameterized);
+    let source = select_template(&source, "visit-params", visit_params);
     let source = select_template(&source, "ancestor", captured_parent || captured_root);
     let fallback = plan.routes.iter().any(|r| r.notfound);
     let source = select_template(&source, "fallback", fallback);
@@ -1038,13 +1058,13 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
         .routes
         .iter()
         .position(|row| !row.notfound && row.parent.is_none());
-    let fixed_root = fallback && !other_tabs && !plan.routes.iter().any(parameters);
+    let fixed_root = fallback && !other_tabs && !parameterized;
     let source = select_template(&source, "fixed-root", fixed_root && root.is_some());
     let source = if fallback || !expanded {
-        let root = root.filter(|_| !expanded || fixed_root).map_or_else(
-            || "routeRows.find(r=>!r.notfound&&r.parent===null)".to_owned(),
-            |root| format!("routeRows[{root}]"),
-        );
+        let root = match root {
+            Some(root) if !expanded || fixed_root || !visit_params => format!("routeRows[{root}]"),
+            _ => "routeRows.find(r=>!r.notfound&&r.parent===null)".into(),
+        };
         checked_route_hooks(source, &[("/*fallback.root*/", &root)])?
     } else {
         source
@@ -1184,17 +1204,17 @@ pub(crate) fn instances(
             }
         }
     }
-    let (runtime, own, ordinary) = kept::instances(plan, census.development)?;
+    let delayed = plan
+        .slots
+        .iter()
+        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s));
+    let (runtime, own, ordinary) = kept::instances(plan, census.development, delayed)?;
     let runtime = if plan.facts.binding_graph.get() {
         crate::bindings::scope_runtime(plan, &runtime, reached.len(), plan.router.is_some())?
     } else {
         runtime
     };
-    let runtime = if plan
-        .slots
-        .iter()
-        .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s))
-    {
+    let runtime = if delayed {
         let runtime = if own {
             checked_route_hooks(
                 runtime,
@@ -1216,10 +1236,9 @@ pub(crate) fn instances(
     } else {
         runtime
     };
-    let routed = plan.router.is_some() && (census.development || enabled(plan));
-    // Development still mounts the whole route tree when release defers it.
-    let locals = !routed
-        || census.development && census.defer_cover
+    let route_enabled = enabled(plan);
+    let routed = plan.router.is_some() && (census.development || route_enabled);
+    let locals = !route_enabled
         || reached
             .iter()
             .any(|&id| plan.slots[id as usize].owner.is_some());
@@ -1333,6 +1352,27 @@ fn checked_route_hooks(script: String, hooks: &[(&str, &str)]) -> Result<String,
         .iter()
         .try_fold(script, |body, &(from, to)| replace_once(&body, from, to))
 }
+#[cfg(test)]
+fn assert_route_hook_seeds(source: &str, anchor: &str, hooks: &[(&str, &str)]) {
+    assert!(checked_route_hooks(source.into(), hooks).is_ok());
+    for replacement in [String::new(), anchor.repeat(2)] {
+        let changed = source.replace(anchor, &replacement);
+        assert!(checked_route_hooks(changed, hooks)
+            .unwrap_err()
+            .contains(anchor));
+    }
+}
+#[test]
+fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
+    let source = PLAIN_HEADING
+        .iter()
+        .map(|&(from, _)| from)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for &(anchor, _) in PLAIN_HEADING {
+        assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
+    }
+}
 #[test]
 fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
     use std::io::Write;
@@ -1406,7 +1446,8 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
 #[test]
 fn seeded_initializer_hooks_refuse_missing_and_duplicate_anchors() {
     for own in [false, true] {
-        let runtime = select_template(include_str!("route-instances.js"), "owner-kept", own);
+        let runtime = select_template(include_str!("route-instances.js"), "mixed-kept", own);
+        let runtime = select_template(&runtime, "owner-kept", own);
         for (from, to) in [
             (
                 "function routeLocal(slot,key){",
@@ -1414,15 +1455,7 @@ fn seeded_initializer_hooks_refuse_missing_and_duplicate_anchors() {
             ),
             ("{value:read()[slot]}", "{value:init?init():read()[slot]}"),
         ] {
-            assert!(checked_route_hooks(runtime.clone(), &[(from, to)]).is_ok());
-            for changed in [
-                runtime.replace(from, ""),
-                runtime.replace(from, &from.repeat(2)),
-            ] {
-                assert!(checked_route_hooks(changed, &[(from, to)])
-                    .unwrap_err()
-                    .contains(from));
-            }
+            assert_route_hook_seeds(&runtime, from, &[(from, to)]);
         }
     }
 }
@@ -1433,11 +1466,7 @@ fn seeded_fallback_root_hook_refuses_missing_and_duplicate_anchors() {
     for expanded in [false, true] {
         let source = select_template(include_str!("route-session.js"), "fallback", true);
         let source = select_template(&source, "tabs", expanded);
-        assert!(checked_route_hooks(source.clone(), &[(anchor, "routeRows[0]")]).is_ok());
-        for replacement in [String::new(), anchor.repeat(2)] {
-            let source = source.replace(anchor, &replacement);
-            assert!(checked_route_hooks(source, &[(anchor, "routeRows[0]")]).is_err());
-        }
+        assert_route_hook_seeds(&source, anchor, &[(anchor, "routeRows[0]")]);
     }
 }
 

@@ -39,7 +39,7 @@ function keptValue(slot,key,init,value){
   const writing=arguments.length===4,had=position in row;
   if(!writing){
     if(had)return row[position];
-    value=init?init():read()[slot];
+    value=/*kept-initializer{*/init?init():/*}else{*//*}kept-initializer*/read()[slot];
   }
   if(!had||!Object.is(row[position],value)){
     const next=row.slice();next[position]=value;

@@ -15,11 +15,11 @@
 # This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
 # The route session releases refused requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
-raw = 28702
+raw = 28480
 # A guarded corrective receipt carries pending arrival work through one shared entry. +49 Brotli bytes.
 # The route templates omit helpers and branches the plan cannot use.
-brotli = 8381
+brotli = 8309
 # A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
-script = 27520
+script = 27298
 # A guarded corrective receipt carries pending arrival work through one shared entry. +48 Brotli bytes.
-script_brotli = 8143
+script_brotli = 8074

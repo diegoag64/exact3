@@ -5,7 +5,7 @@ function routeMove(op,live,raw,d,arrival){
   routeCapture();
   const out=/*tabs{*/routeShape({tabs:live.tabs.map(t=>[...t]),tab:live.tab,next:live.next})/*}else{*/{...live}/*}tabs*/;
   /*saved-router{*/out.next=Math.max(live.next,nav.next);/*}else{*//*}saved-router*/
-  const mint=(row,url,params/*tabs{*/,tab=out.tab/*}else{*//*}tabs*//*redo{*/,id=out.next++/*}else{*//*}redo*/)=>[/*redo{*/id/*}else{*/out.next++/*}redo*/,row.name,url,/*tabs{*/tab/*}else{*/routeRoot.name/*}tabs*/,/*path-params{*/paramNames.map(n=>params?.[n]||'')/*}else{*/[]/*}path-params*/,''];
+  const mint=(row,url/*visit-params{*/,params/*}else{*//*}visit-params*//*tabs{*/,tab=out.tab/*}else{*//*}tabs*//*redo{*/,id=out.next++/*}else{*//*}redo*/)=>[/*redo{*/id/*}else{*/out.next++/*}redo*/,row.name,url,/*tabs{*/tab/*}else{*/routeRoot.name/*}tabs*/,/*path-params{*/paramNames.map(n=>params?.[n]||'')/*}else{*/[]/*}path-params*/,''];
   /*redo{*/if(arrival){
     /*other-tabs{*/const tab=out.tabs.find(t=>t[0]===arrival.tab);if(tab)out.tab=tab[0];/*}else{*//*}other-tabs*/
     const saved=arrival.stack,stack=out.stack,top=saved.at(-1),id=top?.[0],index=stack.findLastIndex(e=>e[0]===id);
@@ -13,7 +13,7 @@ function routeMove(op,live,raw,d,arrival){
     if(id!=null&&index<0&&saved.length===stack.length+1&&current().scope===routeScope&&top[2]===raw
       &&stack.every((e,i)=>{const v=saved[i];return v?.[0]===e[0]&&v?.[2]===e[2];})
       /*other-tabs{*/&&!out.tabs.some(([,rows])=>rows.some(visit=>visit[0]===id))/*}else{*//*}other-tabs*/)
-      {d??=routeURL(raw);out.stack=[...stack,mint(d.row,d.url,d.params/*tabs{*/,out.tab/*}else{*//*}tabs*/,id)];out.next=Math.max(out.next,id+1);/*owner-kept{*/keptLoad(id);/*}else{*//*}owner-kept*/return out;}
+      {d??=routeURL(raw);out.stack=[...stack,mint(d.row,d.url/*visit-params{*/,d.params/*}else{*//*}visit-params*//*tabs{*/,out.tab/*}else{*//*}tabs*/,id)];out.next=Math.max(out.next,id+1);/*owner-kept{*/keptLoad(id);/*}else{*//*}owner-kept*/return out;}
   }
   /*}else{*/if(arrival){
     const id=arrival.stack.at(-1)?.[0],index=out.stack.findLastIndex(e=>e[0]===id&&e[2]===raw);
@@ -23,7 +23,7 @@ function routeMove(op,live,raw,d,arrival){
   /*select{*/if(op==='select'){const tab=out.tabs.find(t=>t[0]===raw);if(!tab)throw Error('select needs a declared tab');if(out.tab===raw)tab[1]=tab[1].slice(0,1);out.tab=raw;return out;}/*}else{*//*}select*/
   /*back{*/if(op==='back'){out.stack=out.stack.slice(0,Math.max(1,out.stack.length-1));return out;}/*}else{*//*}back*/
   /*}else{*//*}tabs*/d??=routeURL(raw);
-  /*tabs{*/if(!out.tabs.length)for(const row of routeRows.filter(r=>!r.notfound&&r.parent===null)){const selected=d.row===row;out.tabs.push([row.name,[mint(row,selected?d.url:routePathname(row),selected?d.params:null,row.name)]]);}/*}else{*//*}tabs*/
+  /*tabs{*/if(!out.tabs.length)for(const row of routeRows.filter(r=>!r.notfound&&r.parent===null)){/*visit-params{*/const selected=d.row===row;/*}else{*/const url=d.row===row?d.url:routePathname(row);/*}visit-params*/out.tabs.push([row.name,[mint(row,/*visit-params{*/selected?d.url:routePathname(row),selected?d.params:null/*}else{*/url/*}visit-params*/,row.name)]]);}/*}else{*//*}tabs*/
   const stack=out.stack,found=op==='go'?stack.findLastIndex(e=>e[2]===d.url):-1;
   /*other-tabs{*/if(op==='go'&&found<0){const tab=out.tabs.find(t=>t[0]!==out.tab&&t[1].at(-1)?.[2]===d.url);if(tab){out.tab=tab[0];return out;}}/*}else{*//*}other-tabs*/
   if(op==='open'||!stack.length){
@@ -31,10 +31,10 @@ function routeMove(op,live,raw,d,arrival){
     for(let row=/*fallback{*/d.row.notfound?/*}else{*//*}fallback*/
       /*tabs{*//*fallback{*//*fallback.root*/:/*}else{*//*}fallback*/
       /*}else{*//*fallback{*/routeRoot:/*}else{*//*}fallback*//*}tabs*/routeRows[d.row.parent];row;row=routeRows[row.parent])
-      chain.push(/*ancestor{*/routeAncestor(row,d.params)/*}else{*/{row,params:Object.create(null),url:routePathname(row)}/*}ancestor*/);
+      chain.push(/*ancestor{*/routeAncestor(row,d.params)/*}else{*/{row,/*visit-params{*/params:Object.create(null),/*}else{*//*}visit-params*/url:routePathname(row)}/*}ancestor*/);
     /*tabs{*/chain.reverse();if(op==='open')out.tab=chain[0].row.name;const previous=out.stack;/*}else{*//*}tabs*/
-    out.stack=chain/*tabs{*//*}else{*/.reverse()/*}tabs*/.map(({row,params,url},i)=>
-      /*tabs{*/previous/*}else{*/stack/*}tabs*/[i]?.[2]===url?/*tabs{*/previous/*}else{*/stack/*}tabs*/[i]:mint(row,url,params));
+    out.stack=chain/*tabs{*//*}else{*/.reverse()/*}tabs*/.map(({row,/*visit-params{*/params,/*}else{*//*}visit-params*/url},i)=>
+      /*tabs{*/previous/*}else{*/stack/*}tabs*/[i]?.[2]===url?/*tabs{*/previous/*}else{*/stack/*}tabs*/[i]:mint(row,url/*visit-params{*/,params/*}else{*//*}visit-params*/));
   }
   /*replace{*/else if(op==='replace'){
     const last=stack.length-1,old=stack[last];
@@ -43,10 +43,10 @@ function routeMove(op,live,raw,d,arrival){
   }/*}else{*//*}replace*/
   else if(found>=0)out.stack=stack.slice(0,found+1);
   else if(stack.at(-1)[2]!==d.url)/*owner-kept{*/{
-    const visit=mint(d.row,d.url,d.params),saved=arrival?.stack.at(-1);
+    const visit=mint(d.row,d.url/*visit-params{*/,d.params/*}else{*//*}visit-params*/),saved=arrival?.stack.at(-1);
     if(saved?.[2]===raw&&current().scope===routeScope)keptLoad(visit[0],saved[0]);
     out.stack=[...stack,visit];
-  }/*}else{*/out.stack=[...stack,mint(d.row,d.url,d.params)];/*}owner-kept*/
+  }/*}else{*/out.stack=[...stack,mint(d.row,d.url/*visit-params{*/,d.params/*}else{*//*}visit-params*/)];/*}owner-kept*/
   return out;}
 /*ancestor{*/function routeAncestor(row,leaf){
   const params=Object.create(null);

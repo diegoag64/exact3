@@ -11,7 +11,7 @@
 # visit ID reservation and Forward restoration (01304884) and entry cleanup (049ceb3e).
 # Omit route instance and frame code that the plan cannot reach.
 # The continuation carries timer deadlines and waits for each template before committing the entry.
-"@continuation" = { raw = 30236, brotli = 9365 }
+"@continuation" = { raw = 30128, brotli = 9337 }
 "counter" = { raw = 8531, brotli = 1673 }
 "docs" = { raw = 49320, brotli = 11262 }
 "form" = { raw = 9344, brotli = 1884 }
