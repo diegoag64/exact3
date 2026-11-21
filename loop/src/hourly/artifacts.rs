@@ -764,10 +764,13 @@ impl Guard {
     ) -> Result<Self, String> {
         let physical = root.canonicalize().map_err(|e| e.to_string())?;
         let directory = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
+        let inherited_path = std::env::var_os("PATH").unwrap_or_default();
+        #[cfg(test)]
+        let inherited_path = fixture_search_path(&inherited_path)?;
         let real = capture(
             root,
             &["sh", "-c", "command -v cargo"],
-            &[],
+            &[("PATH", Path::new(&inherited_path))],
             Some(Instant::now() + HELPER_LIMIT),
         )?;
         let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -834,7 +837,7 @@ exec {} "$@"
         {
             use std::os::unix::fs::PermissionsExt;
             let xcrun = directory.path().join("xcrun");
-            let path = quote(&std::env::var("PATH").map_err(|e| e.to_string())?);
+            let path = quote(inherited_path.to_str().ok_or("PATH is not UTF-8")?);
             let script = format!(
                 r#"#!/bin/sh
 case "${{1-}}:${{2-}}" in
@@ -858,7 +861,7 @@ exec xcrun "$@"
                 .map_err(|e| e.to_string())?;
         }
         let mut paths = vec![directory.path().to_path_buf()];
-        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        paths.extend(std::env::split_paths(&inherited_path));
         let path = std::env::join_paths(paths).map_err(|e| e.to_string())?;
         Ok(Self {
             directory,
@@ -950,9 +953,24 @@ exec xcrun "$@"
         )
     }
     pub fn shell(&self, text: &str, deadline: Instant) -> Result<Output, String> {
+        program(self.shell_command(text), deadline)
+    }
+    pub(super) fn shell_command(&self, text: &str) -> Command {
         let mut command = Command::new("sh");
         command.args(["-c", text]).current_dir(&self.root);
         self.environment(&mut command);
-        program(command, deadline)
+        command
     }
+}
+
+#[cfg(test)]
+fn fixture_search_path(path: &std::ffi::OsStr) -> Result<std::ffi::OsString, String> {
+    // Fixture commands already clear inherited exports but retain PATH for tool discovery.
+    let parent_cargo =
+        std::env::var_os("EXACT_HOURLY_GUARD_ROOT").and_then(|_| std::env::var_os("CARGO"));
+    let parent_guard = parent_cargo.as_deref().and_then(|cargo| Path::new(cargo).parent());
+    std::env::join_paths(
+        std::env::split_paths(path).filter(|entry| Some(entry.as_path()) != parent_guard),
+    )
+    .map_err(|error| error.to_string())
 }

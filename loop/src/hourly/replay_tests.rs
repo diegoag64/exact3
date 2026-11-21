@@ -210,13 +210,15 @@ fn print_critical_paths(jobs: &[schedule::Job], runs: &[Run], durations: &[f64],
 pub(super) fn acceptance() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
-    check_replay(&units, RECORDED, CEILINGS);
+    let readings = std::env::args().any(|arg| arg == "--nocapture" || arg == "--no-capture");
+    check_replay(&units, RECORDED, CEILINGS, readings);
 }
 
 fn check_replay(
     units: &Units,
     records: &str,
     ceilings: &str,
+    readings: bool,
 ) -> BTreeSet<(String, Option<String>)> {
     let commands: Vec<Command> = hourly::commands_for(units, crate::units::Platform::Macos);
     let collisions = hourly::timings::collisions(units, &commands);
@@ -238,20 +240,30 @@ fn check_replay(
         .filter(|t| t.evidence == Evidence::Apportioned)
         .map(|t| (t.command.clone(), t.build_prepare.clone()))
         .collect();
-    println!("APPORTIONED_ROWS {}", serde_json::to_string(&provisional).unwrap());
     let (early, [full, measured_only]) = Projection::from_record(units, &commands, &timings, &rows);
     let jobs = &full.jobs;
     assert!(jobs.iter().any(|j| !j.reads.is_empty()), "the real replay must protect readers");
     let shared_writers: Vec<_> = full.shared_writers().map(|j| &j.command).collect();
-    assert!(shared_writers.len() <= writers);
-    println!("SHARED_WRITERS {}", serde_json::to_string(&shared_writers).unwrap());
-    println!(
-        "SHARED_READERS {}",
-        serde_json::to_string(
-            &jobs.iter().filter(|j| !j.reads.is_empty()).map(|j| &j.command).collect::<Vec<_>>()
-        )
-        .unwrap()
+    assert!(
+        shared_writers.len() <= writers,
+        "{} shared writers exceed the ceiling of {writers}",
+        shared_writers.len()
     );
+    if readings {
+        println!("APPORTIONED_ROWS {}", serde_json::to_string(&provisional).unwrap());
+        println!("SHARED_WRITERS {}", serde_json::to_string(&shared_writers).unwrap());
+        println!(
+            "SHARED_READERS {}",
+            serde_json::to_string(
+                &jobs
+                    .iter()
+                    .filter(|j| !j.reads.is_empty())
+                    .map(|j| &j.command)
+                    .collect::<Vec<_>>()
+            )
+            .unwrap()
+        );
+    }
     for cold in [false, true] {
         let durations = full.durations(cold);
         let compile = durations[rows.len()];
@@ -267,8 +279,14 @@ fn check_replay(
             finish(&measured_runs),
             provisional.len()
         );
-        assert!(accepts(jobs, &durations, &runs, &early, ceiling));
-        assert!(accepts(measured_jobs, &measured, &measured_runs, &early, measured_ceiling));
+        assert!(
+            accepts(jobs, &durations, &runs, &early, ceiling),
+            "{temperature} replay must satisfy resource admission and the {ceiling:.3}s ceiling"
+        );
+        assert!(
+            accepts(measured_jobs, &measured, &measured_runs, &early, measured_ceiling),
+            "measured {temperature} replay must satisfy resource admission and the {measured_ceiling:.3}s ceiling"
+        );
         accepts_simulator_chain(measured_jobs, &measured).unwrap();
         let makespan = finish(&runs);
         if ceiling - makespan > FOLD_MARGIN_SECONDS {
@@ -285,7 +303,9 @@ fn check_replay(
         }
         let refusal = accepts_simulator_chain(&restored, &measured).unwrap_err();
         assert!(refusal.contains("exceeds 55%"), "restoring serial build ownership: {refusal}");
-        print_critical_paths(jobs, &runs, &durations, cold);
+        if readings {
+            print_critical_paths(jobs, &runs, &durations, cold);
+        }
         println!("REAL_REPLAY {} rows={} readers={} shared-writers={} early={} compile={compile:.3}s makespan={makespan:.3}s",
             if cold { "cold" } else { "warm" }, rows.len(), jobs.iter().filter(|j| !j.reads.is_empty()).count(),
             shared_writers.len(), early.iter().filter(|&&e| e).count());
@@ -500,7 +520,6 @@ fn merge_records(legacy: bool) {
                     result.log
                 );
             }
-            println!("{}", result.log);
         }
         return;
     }
@@ -524,7 +543,7 @@ fn merge_records(legacy: bool) {
     let [seconds, writers, _] = crate::pieces::replay_bounds(&ceilings).unwrap();
     assert_eq!((seconds, writers), (base_seconds + 25, base_writers + 4));
     let provisional =
-        check_replay(&actual, &fs::read_to_string(root.join(timing)).unwrap(), &ceilings);
+        check_replay(&actual, &fs::read_to_string(root.join(timing)).unwrap(), &ceilings, false);
     let fixture_rows: Vec<_> = provisional
         .into_iter()
         .filter(|(command, _)| command.starts_with("cargo test -p leaf --lib merge_"))
@@ -588,5 +607,5 @@ fn replay_refuses_distinct_jobs_with_one_reading() {
          [[copy]]\ncheck = 'true # duplicate'\nrequires = ['true']\ngate = false\npaths = ['leaf']\n",
     );
     let units = Units::load(repo.directory.path(), None).unwrap();
-    check_replay(&units, "", CEILINGS);
+    check_replay(&units, "", CEILINGS, false);
 }

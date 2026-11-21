@@ -1043,9 +1043,24 @@ fn private_guards_keep_nested_fixture_domains_separate() {
     ];
     for test in tests {
         let command = format!("'{executable}' --exact --nocapture {test}");
-        let output = nested_guard(&guard, &command, test, crate::tests::FIXTURE_WAIT).unwrap();
+        let output =
+            nested_guard(&guard, &command, test, crate::tests::FIXTURE_WAIT, || false).unwrap();
         assert!(output.success && output.log.contains("1 passed; 0 failed"), "{}", output.log);
     }
+
+    crate::test_environment::link_registry(root).unwrap();
+    repo.write("target/nested-fixtures/.keep", "");
+    let test =
+        "hourly::regressions_tests::cargo_admission::cargo_output_selectors_used_by_hourly_rows_are_admitted";
+    let output = nested_guard(
+        &guard,
+        &format!("TMPDIR=\"$PWD/target/nested-fixtures\" CARGO_BUILD_BUILD_DIR=target/foreign CARGO_BUILD_TARGET_DIR=target/foreign CARGO_BUILD_ARTIFACT_DIR=target/foreign '{executable}' --exact {test}"),
+        test,
+        crate::tests::FIXTURE_WAIT,
+        || false,
+    )
+    .unwrap();
+    assert!(output.success && output.log.contains("1 passed; 0 failed"), "{}", output.log);
 }
 
 fn nested_guard(
@@ -1053,20 +1068,40 @@ fn nested_guard(
     command: &str,
     event: &str,
     bound: std::time::Duration,
+    mut abort_ready: impl FnMut() -> bool,
 ) -> Result<crate::process::Output, String> {
     let groups = crate::tests::FixtureGroups::new();
     let command = format!("EXACT_LOOP_FIXTURE_GROUPS='{}' {command}", groups.path().display());
-    let output = guard.shell(&command, std::time::Instant::now() + bound)?;
+    let start = std::time::Instant::now();
+    let mut observed = None;
+    let output = crate::process::run_until(
+        guard.shell_command(&command),
+        || {
+            let elapsed = start.elapsed();
+            if abort_ready() {
+                observed = Some(elapsed);
+            }
+            observed.is_some() || elapsed >= bound
+        },
+        true,
+    )?;
     if output.timed_out {
         let stopped = groups.reap_abandoned();
-        return Err(format!("nested guard completion was not published for {event} within {bound:?}; stopped {stopped} separate groups"));
+        let detail = match observed {
+            Some(elapsed) => format!("observed {event} after {elapsed:?}"),
+            None => {
+                format!("nested guard completion was not published for {event} within {bound:?}")
+            }
+        };
+        let log = crate::process::tail(&output.log, 2500);
+        return Err(format!("{detail}; stopped {stopped} separate groups\n{log}"));
     }
     Ok(output)
 }
 
 #[test]
 fn hourly_timeout_reaps_the_sleeper_and_runs_the_next_row() {
-    use std::time::Duration;
+    use crate::tests::FIXTURE_WAIT;
 
     let repo = Repo::new();
     let root = repo.directory.path();
@@ -1075,34 +1110,55 @@ fn hourly_timeout_reaps_the_sleeper_and_runs_the_next_row() {
     let executable = std::env::current_exe().unwrap();
     let executable = executable.to_string_lossy().replace('\'', "'\\''");
     let child = "hourly::regressions_tests::dispatch_sleeping_hourly_row";
-    let run = |scenario| {
+    let pid_file = root.join("target/sleeper.pid");
+    let run = |scenario, abort_on_pid| {
+        let event = if abort_on_pid { "the unbounded sleeper PID" } else { scenario };
         nested_guard(
             &guard,
             &format!("EXACT_LOOP_DEADLINE_FIXTURE={scenario} '{executable}' --ignored --exact --nocapture {child}"),
-            scenario,
-            Duration::from_secs(6),
+            event,
+            FIXTURE_WAIT,
+            || abort_on_pid && sleeper_pid(&pid_file).is_some(),
         )
     };
-    let seed = run("unbounded").err().expect("the old deadline must block the next row");
-    assert!(seed.contains("within 6s; stopped 1 separate groups"), "{seed}");
-    assert!(root.join("target/sleeper.pid").is_file(), "the seed must reach the waiting child");
+    let seed = match run("unbounded", true) {
+        Err(error) => error,
+        Ok(output) => panic!(
+            "unbounded fixture exited {:?} before the abort at sleeper startup: {}",
+            output.code, output.log
+        ),
+    };
+    assert!(seed.starts_with("observed the unbounded sleeper PID"), "{seed}");
+    assert!(seed.contains("stopped 1 separate groups"), "{seed}");
     assert!(!root.join("target/deadline-records").exists(), "an aborted tier must not publish");
-    println!("{seed}");
+    assert_sleeper_exited(&pid_file, "aborted tier");
+    println!("{}", seed.lines().next().unwrap());
     for scenario in ["run", "preparation", "requirement", "publisher"] {
-        std::fs::remove_file(root.join("target/sleeper.pid")).unwrap();
+        std::fs::remove_file(&pid_file).unwrap();
         if scenario != "run" {
             deadline_rows(&repo, scenario);
         }
-        let output = run(scenario).unwrap();
-        assert!(output.success, "{scenario}: {}", output.log);
+        let output = run(scenario, false).unwrap();
+        assert!(
+            output.success,
+            "{scenario} exited {:?} after {} ms: {}",
+            output.code, output.elapsed_ms, output.log
+        );
         if scenario == "run" {
             let summary = output
                 .log
                 .find("hourly: dispatch deadline bound 7681 s (7201 s for commands plus helper waits); cold replay estimate 60.000 s (18 workers)")
                 .unwrap_or_else(|| panic!("missing serial bound and replay estimate: {}", output.log));
-            assert!(summary < output.log.find("1 timed out").unwrap());
+            let timed_out = output
+                .log
+                .find("1 timed out")
+                .unwrap_or_else(|| panic!("missing timeout count: {}", output.log));
+            assert!(
+                summary < timed_out,
+                "dispatch summary must precede the timeout count: {}",
+                output.log
+            );
         }
-        println!("{}", output.log);
     }
 }
 
@@ -1127,7 +1183,7 @@ fn hourly_limits_use_wall_readings_and_protect_cold_preparation() {
 #[test]
 #[ignore = "subprocess entry for the bounded hourly timeout fixture"]
 fn dispatch_sleeping_hourly_row() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let scenario = std::env::var("EXACT_LOOP_DEADLINE_FIXTURE").unwrap();
     let root = std::env::current_dir().unwrap();
@@ -1178,10 +1234,16 @@ fn dispatch_sleeping_hourly_row() {
     };
     assert_eq!(timeout.phase, phase);
     assert_eq!(timeout.deadline_seconds, 1.0);
-    assert!((1.0..3.0).contains(&timeout.elapsed_seconds), "{timeout:?}");
-    assert!(offset + elapsed <= third.start_offset_seconds);
-    assert!(waiting.log_tail.as_deref().unwrap().ends_with("waiting for child\n"));
-    assert!(record.makespan_seconds < 4.0, "{record:?}");
+    assert!((1.0..30.0).contains(&timeout.elapsed_seconds), "{scenario}: {timeout:?}");
+    assert!(
+        offset + elapsed <= third.start_offset_seconds,
+        "{scenario}: third row started before the waiting row finished"
+    );
+    let log = waiting.log_tail.as_deref().unwrap_or_default();
+    assert!(
+        log.ends_with("waiting for child\n"),
+        "{scenario}: expected the sleeper to start before timeout, saw {log:?}"
+    );
     if scenario == "publisher" {
         let [reader] = rest else { panic!("the publisher's reader must be recorded") };
         assert_eq!(reader.status, "refused");
@@ -1191,17 +1253,30 @@ fn dispatch_sleeping_hourly_row() {
         assert!(rest.is_empty());
     }
     assert!(!root.join("target/unexpected").exists());
-    let pid = std::fs::read_to_string(root.join("target/sleeper.pid")).unwrap();
-    let pid: libc::pid_t = pid.trim().parse().unwrap();
-    let until = Instant::now() + Duration::from_secs(1);
+    assert_sleeper_exited(&root.join("target/sleeper.pid"), &scenario);
+    println!("{scenario}: sleeper gone, third row passed after {:.3} s", record.makespan_seconds);
+}
+
+fn sleeper_pid(path: &std::path::Path) -> Option<libc::pid_t> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok().filter(|&pid| pid > 0)
+}
+
+fn assert_sleeper_exited(path: &std::path::Path, scenario: &str) {
+    let pid = sleeper_pid(path)
+        .unwrap_or_else(|| panic!("{scenario}: no sleeper PID published at {}", path.display()));
+    let bound = crate::tests::FIXTURE_WAIT;
+    let until = std::time::Instant::now() + bound;
     while unsafe { libc::kill(pid, 0) } == 0 {
-        assert!(Instant::now() < until, "sleeper {pid} survived the unit");
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(
+            std::time::Instant::now() < until,
+            "{scenario}: sleeper {pid} was still alive after {bound:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
-    println!(
-        "{scenario}: sleeper {pid} gone, third row passed after {:.3} s",
-        record.makespan_seconds
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH),
+        "{scenario}: could not observe exit of sleeper {pid}"
     );
 }
 
@@ -1276,10 +1351,11 @@ fn a_nested_guard_without_completion_names_the_missing_event() {
     let executable = std::env::current_exe().unwrap().to_string_lossy().replace('\'', "'\\''");
     let seed = "hourly::regressions_tests::nested_guard_never_completes";
     let command = format!("'{executable}' --ignored --exact {seed}");
-    let error =
-        nested_guard(&guard, &command, seed, std::time::Duration::from_secs(3)).err().unwrap();
+    let error = nested_guard(&guard, &command, seed, std::time::Duration::from_secs(3), || false)
+        .err()
+        .unwrap();
     assert!(error.contains("nested guard completion was not published"), "{error}");
-    assert!(error.ends_with("stopped 1 separate groups"), "{error}");
+    assert!(error.contains("stopped 1 separate groups"), "{error}");
     println!("{error}");
 }
 

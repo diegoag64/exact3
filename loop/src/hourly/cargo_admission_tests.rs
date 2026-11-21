@@ -313,46 +313,72 @@ fn cargo_output_selectors_used_by_hourly_rows_are_admitted() {
             0,
         ),
     ];
-    let deadline = Instant::now() + Duration::from_secs(45);
     let mut failures = Vec::new();
     let mut checked = 0;
     for &(rows, invocation, expected) in cases {
         for &row in rows {
+            checked += 1;
             let Some((command, job, target)) = schedules.iter().find_map(|(commands, layout)| {
                 let i =
                     commands.iter().position(|command| command.units.iter().any(|id| id == row))?;
                 Some((&commands[i], &layout.jobs[i], &layout.targets[i]))
             }) else {
-                failures.push(format!("{row}: missing hourly row"));
+                failures.push((row, "missing hourly row".into()));
                 continue;
             };
             let unit = unit_for(&units, command).unwrap();
             let declared = unit.builds.is_some() && !artifacts::undeclared(unit);
             let root = repo.directory.path();
-            let mut guard = Guard::new(root, repo.cache.path(), declared, 1).unwrap();
-            if let Some(target) = target {
-                guard.own_target(&root.join("target/hourly").join(target));
-            }
-            guard.shared_build_directory = job.exclusive.iter().any(|r| r == "build-directory");
-            guard.reserve_caches(Some(unit), &job.exclusive);
-            let output = guard
-                .shell(&format!("fixture='{}'; {invocation}", external_root.display()), deadline)
-                .unwrap();
-            checked += 1;
-            println!(
-                "{row}\t{:?}\t{:?}\tprivate={}\t{:?}\t{invocation}",
-                job.exclusive,
-                unit.prebuilt,
-                target.is_some(),
-                output.code
-            );
-            if output.code != Some(expected)
-                || (expected == 125 && !output.log.contains("private-target-override"))
-            {
-                failures.push(format!("{row}: expected {expected}: {invocation}\n{}", output.log));
-            }
+            let output = Guard::new(root, repo.cache.path(), declared, 1).and_then(|mut guard| {
+                if let Some(target) = target {
+                    guard.own_target(&root.join("target/hourly").join(target));
+                }
+                guard.shared_build_directory = job.exclusive.iter().any(|r| r == "build-directory");
+                guard.reserve_caches(Some(unit), &job.exclusive);
+                guard.shell(
+                    &format!("fixture='{}'; {invocation}", external_root.display()),
+                    Instant::now() + Duration::from_secs(30),
+                )
+            });
+            let problem = match output {
+                Ok(output) if output.timed_out => "command timed out after 30 s".into(),
+                Ok(output)
+                    if output.code == Some(expected)
+                        && (expected != 125 || output.log.contains("private-target-override")) =>
+                {
+                    continue;
+                }
+                Ok(output) if output.code == Some(expected) => {
+                    "exit 125 did not report private-target-override".into()
+                }
+                Ok(output) => {
+                    let mut problem = format!("expected exit {expected}, got {:?}", output.code);
+                    if !output.success {
+                        if let Some(line) = output.log.lines().find(|line| !line.is_empty()) {
+                            problem.push_str(": ");
+                            problem.push_str(line);
+                        }
+                    }
+                    problem
+                }
+                Err(error) => error,
+            };
+            failures.push((row, format!("{problem}\n  {invocation}")));
         }
     }
+    if !failures.is_empty() {
+        let details = failures
+            .iter()
+            .map(|(row, problem)| format!("{row}: {problem}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let details = if details.chars().count() > 6000 {
+            let rows = failures.iter().map(|&(row, _)| row).collect::<Vec<_>>().join(", ");
+            format!("Failing rows: {rows}\n{}", crate::process::tail(&details, 1500))
+        } else {
+            details
+        };
+        panic!("{} of {checked} Cargo admissions failed\n{details}", failures.len());
+    }
     println!("{checked} resolved Cargo admissions");
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
