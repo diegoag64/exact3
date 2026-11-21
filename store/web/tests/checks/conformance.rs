@@ -896,6 +896,11 @@ fn seeded_jobs_differ_from_the_reference() {
             "a merge drops a delete",
             "get_many",
         ),
+        (
+            Defect::AsksPastTheRunBehind,
+            "a writer asks past the run behind its output",
+            "get_many",
+        ),
         (Defect::ReadPastDelete, "a get passes a delete", "get_many"),
         (Defect::RangePastDelete, "a range passes a delete", "range"),
     ] {

@@ -1,6 +1,6 @@
 use super::format::{boundary, damage, file_error, header, ENTRY_HEADER, UNIT};
 use super::manifest::MAX_RUNS;
-use super::run::{self, BlockBuilder, Cursor, Run, Tree};
+use super::run::{self, BlockBuilder, Cursor, Path, Run, Tree};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
 use exact_store_api::{Bound, Refusal};
 use exact_store_files::{FileInventory, FileLayer, FileNumber};
@@ -42,8 +42,10 @@ pub(crate) struct Rewrite {
     /// What the output may take beyond the standing reservation: nothing for a job of
     /// every run, which that reservation holds, and the bound of any other output.
     pub(crate) reserve: u64,
-    /// The output is the oldest run of the list it leaves, so it keeps no delete.
-    oldest: bool,
+    /// The deletes the writer met with a run behind its output, those of them it did
+    /// not write, and the runs it asked.
+    #[cfg(test)]
+    pub(crate) spared: [u64; 3],
     last: u64,
     rows: u64,
     deletes: u64,
@@ -62,12 +64,13 @@ pub(crate) struct Rewrite {
 }
 
 impl Rewrite {
-    pub(crate) fn new(file: FileNumber, last: u64, job: Job, oldest: bool) -> Self {
+    pub(crate) fn new(file: FileNumber, last: u64, job: Job) -> Self {
         Self {
             file,
             job,
             reserve: 0,
-            oldest,
+            #[cfg(test)]
+            spared: [0; 3],
             last,
             rows: 0,
             deletes: 0,
@@ -91,10 +94,12 @@ impl Rewrite {
         Ok(())
     }
 
+    /// One slice of the output, from `runs` and `frozen`. `behind` are the listed runs
+    /// older than the output, newest first.
     fn slice(
         &mut self,
         files: &mut impl FileLayer,
-        runs: &[Run],
+        (runs, behind): (&[Run], &[Run]),
         frozen: &Rows,
         budget: usize,
         #[cfg(test)] defect: super::checks::Defect,
@@ -125,6 +130,7 @@ impl Rewrite {
         let mut edits = frozen
             .range(Excluded(after.as_slice()), Unbounded)
             .peekable();
+        let mut paths: [Path; MAX_RUNS] = Default::default();
         while output > 0 {
             #[cfg(test)]
             if defect == super::checks::Defect::LevelInOneCall && matches!(self.stage, Stage::Index)
@@ -191,14 +197,38 @@ impl Rewrite {
                         (super::checks::Defect::DropFrozen, Some((_, Some(_))), None) => None,
                         _ => value,
                     };
-                    // A delete is kept while an older run may hold its key.
-                    let kept = value.is_some() || !self.oldest;
+                    // A delete hides an older put. It is written only where a run older
+                    // than the output may hold its key, by that run's filter, which is
+                    // never no for a key the run holds: where none may, it hides nothing.
+                    let mut kept = value.is_some();
+                    for (run, path) in behind.iter().zip(&mut paths) {
+                        if kept {
+                            break;
+                        }
+                        #[cfg(test)]
+                        (self.spared[2] += 1);
+                        kept = run.may_hold(
+                            files,
+                            path,
+                            key,
+                            #[cfg(test)]
+                            defect,
+                        )?;
+                    }
                     #[cfg(test)]
                     let kept = match defect {
                         super::checks::Defect::DropFrozen => value.is_some() || frozen.is_none(),
                         super::checks::Defect::MergeDropsDelete => value.is_some(),
+                        super::checks::Defect::DeletesKeptToOldest => {
+                            value.is_some() || !behind.is_empty()
+                        }
                         _ => kept,
                     };
+                    #[cfg(test)]
+                    if value.is_none() && !behind.is_empty() {
+                        self.spared[0] += 1;
+                        self.spared[1] += u64::from(!kept);
+                    }
                     if kept {
                         if !self.block.fits(key, value) {
                             self.queue_block()?;
@@ -486,9 +516,19 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             self.defect,
         )?;
         let before = rewrite.offset;
+        // The runs older than the output are those behind its inputs in the list as it
+        // is now: a flush's publication moves a merge's place with its inputs', a merge
+        // publishes while no flush is in flight, and no run is ever listed behind an
+        // older one, so no key enters that set while the job runs.
+        let (inputs, older) =
+            self.runs[rewrite.job.from..].split_at(rewrite.job.to - rewrite.job.from);
+        #[cfg(test)]
+        let moved = (self.runs.first()).is_some_and(|run| run.file.number > rewrite.file);
+        #[cfg(test)]
+        let older = super::checks::asked(self.defect, older, moved);
         rewrite.slice(
             files,
-            &self.runs[rewrite.job.from..rewrite.job.to],
+            (inputs, older),
             if flush { &self.frozen } else { &none },
             self.options.slice_bytes,
             #[cfg(test)]
@@ -679,9 +719,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 
     /// Starts `job` on the next file number, with `last` its output's last commit.
     pub(crate) fn begin(&mut self, last: u64, job: Job) {
-        let oldest = job.to == self.runs.len();
-        let mut rewrite = Rewrite::new(self.ahead, last, job, oldest);
-        if job.from != 0 || !oldest {
+        let mut rewrite = Rewrite::new(self.ahead, last, job);
+        if job.from != 0 || job.to != self.runs.len() {
             rewrite.reserve = self.job_bound(job, self.frozen_extent.saturating_sub(UNIT));
         }
         self.ahead = self.ahead.saturating_add(1);
@@ -878,6 +917,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             other.job.from = other.job.from + 1 - (job.to - job.from);
             other.job.to = other.job.to + 1 - (job.to - job.from);
         }
+        #[cfg(test)]
+        (0..3).for_each(|at| self.spared[at] += rewrite.spared[at]);
         let shape = (rewrite.max_key, rewrite.last, rewrite.deletes, rewrite.rows);
         let deletes = rewrite.deletes;
         let mut run = rewrite

@@ -15,6 +15,8 @@ use super::*;
 use exact_store_api::{Bound, Operation};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod harness;
+
 const DIR: &str = "";
 /// The maintenance calls behind a commit, the rows a range returns and a queue holds.
 const CALLS: usize = 8;
@@ -102,6 +104,12 @@ struct Cost {
     worst: (Window, u64),
     /// At rest, each listed run's deletes, the most it knows to be adjacent and its entries.
     runs: Vec<(u64, u64, u64)>,
+    /// The deletes the last handle's jobs met with a run behind their output, those of
+    /// them they did not write and the runs they asked; and the time in maintenance.
+    spared: [u64; 3],
+    spent: std::time::Duration,
+    /// The file reads of the arrival and their bytes, the instrument's ranges included.
+    read: (u64, u64),
 }
 
 struct Rig {
@@ -138,7 +146,9 @@ impl Rig {
 
     fn call(&mut self) -> bool {
         self.volume.serve(&self.store);
+        let began = std::time::Instant::now();
         let more = self.store.maintain().unwrap();
+        self.cost.spent += began.elapsed();
         let last = self.store.runs.last();
         let (oldest, length) = last.map_or((0, 0), |run| (run.file.number, run.file.length));
         if oldest != self.oldest {
@@ -250,6 +260,9 @@ impl Rig {
         // What the rest behind the measuring range wrote is the arrival's.
         cost.written += self.store.written().maintained;
         (cost.oldest, cost.down) = (cost.oldest + self.cost.oldest, cost.down + self.cost.down);
+        (cost.spared, cost.spent) = (self.store.spared, cost.spent + self.cost.spent);
+        let calls = self.volume.counts.get();
+        cost.read = (calls.reads, calls.read_bytes);
         let mut live = 0;
         let mut count =
             |key: &[u8], value: &[u8]| (live += (key.len() + value.len()) as u64, true).1;
@@ -829,8 +842,13 @@ fn undone(defect: Defect, stretch: u64, kept: u64, found: bool) -> (u64, Vec<(u6
         let deleted = rows.clone().map(|at| Operation::Delete(name('r', at)));
         let batch = Batch::new(deleted).unwrap();
         rig.store.commit(&batch, Durability::Relaxed).unwrap();
-        // The flush publishes a run of the deletes, and no call follows it.
-        let held = |rig: &Rig| rig.store.runs.len() == 2 && rig.store.runs[0].deletes == stretch;
+        // The flush publishes a run of the deletes, and no call follows it. It holds
+        // the delete of each row an older run may still hold, which is every row unless
+        // a seeded rule merged an earlier turn's deletes down.
+        let held = |rig: &Rig| {
+            let run = &rig.store.runs[0];
+            rig.store.runs.len() == 2 && run.deletes > 0 && run.deletes == run.rows
+        };
         for _ in 0..64 {
             if !held(&rig) {
                 rig.call();
@@ -843,7 +861,8 @@ fn undone(defect: Defect, stretch: u64, kept: u64, found: bool) -> (u64, Vec<(u6
             let keys = [rows.start, rows.start, rows.end].map(|at| name('r', at));
             rig.window(&keys[0], &keys[1], &keys[2]);
         }
-        assert_eq!(unchecked(&rig.store)[0].1, stretch);
+        let top = unchecked(&rig.store)[0];
+        assert_eq!(top.1, top.0, "turn {turn}");
         let put = (rows.clone().filter(|at| kept == 0 || at % kept != 0))
             .map(|at| Operation::Put(name('r', at), vec![7; 30]));
         let batch = Batch::new(put).unwrap();
@@ -891,10 +910,11 @@ fn a_stretch_mostly_undone_owes_nothing_for_the_deletes_that_are_left() {
         (0, &[(300, 1, 3_000), (0, 0, 24_200)][..])
     );
     // A run that takes its inputs' figure whatever its writer counted owes the merge
-    // down each time, for 300 deletes that form no stretch.
+    // down for 300 deletes that form no stretch, and the oldest run is written. No run
+    // holds those rows after it, so a later turn writes few of their deletes.
     let (oldest, runs) = undone(Defect::InheritsCount, 3_000, 10, false);
     println!("seeded, the writer's count inherited: {oldest} times, runs {runs:?}");
-    assert_eq!((oldest, runs.len()), (3, 1), "{runs:?}");
+    assert!(oldest >= 1 && runs[runs.len() - 1].2 == 23_900, "{runs:?}");
 }
 
 /// A returned row over its own delete in an older run: a run of 100 rows, a run above it

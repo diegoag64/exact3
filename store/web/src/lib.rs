@@ -185,6 +185,10 @@ pub struct WebStore<F> {
     /// The entries the ranges have stepped over, returned or not.
     #[cfg(test)]
     stepped: std::cell::Cell<usize>,
+    /// The deletes the published jobs met with a run behind their output, those of
+    /// them they did not write, and the runs they asked.
+    #[cfg(test)]
+    spared: [u64; 3],
     /// The flush: the job that takes the frozen memtable.
     rewrite: Option<Rewrite>,
     /// The merge between levels, which a flush runs ahead of.
@@ -534,6 +538,8 @@ impl<H: Host> WebDirectory<H> {
             prepared_cut: None,
             #[cfg(test)]
             stepped: std::cell::Cell::new(0),
+            #[cfg(test)]
+            spared: [0; 3],
             #[cfg(test)]
             plan: None,
             #[cfg(test)]

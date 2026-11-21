@@ -8,6 +8,8 @@ use exact_store_api::{Bound, Operation};
 use exact_store_faults::Image;
 use exact_store_reader::{read, Outcome};
 
+mod spared;
+
 const DIR: &str = "";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,7 +150,12 @@ fn verify(
     if !same || reader.runs != listed {
         return Err(What::Reader);
     }
-    if defect == Defect::MergeDropsDelete {
+    let job = [
+        Defect::MergeDropsDelete,
+        Defect::AsksPastTheRunBehind,
+        Defect::AsksAMovedPlaceTwice,
+    ];
+    if job.contains(&defect) {
         // That seed is judged on the job the schedule chose, not on those settling starts.
         store.defect = Defect::None;
     }

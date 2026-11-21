@@ -1258,17 +1258,16 @@ fn the_least_allowance_that_admits_a_put_is_the_texts_figure_over_a_list() {
 }
 
 /// Both jobs' outputs on disk under a full allowance (LLP 1172.026.004 §5). Runs above
-/// the oldest hold deletes of keys no run holds, which the bound of the job of every run
-/// does not count, since that job drops them. A merge of the two newest has written most
+/// the oldest hold deletes of keys the oldest run holds under no value: a writer keeps
+/// those, and the bound of the job of every run does not count them, since that job
+/// drops them. A merge of the two newest has written most
 /// of its output and a flush on top of it has begun when puts fill the allowance.
 /// Maintenance then writes both outputs: the host refuses no write and holds no more than
 /// the allowance. Returns the puts admitted and the two outputs' reservations.
 fn both_outputs(allowance: u64, defect: Defect) -> Result<[u64; 3], &'static str> {
     const DELETES: u32 = 2_000;
-    let absent = |part: u32| {
-        let rows = (part + 1) * 1_000_000..(part + 1) * 1_000_000 + DELETES;
-        Batch::new(rows.map(|row| Operation::Delete(key(row)))).unwrap()
-    };
+    let part = |part: u32| (part + 1) * 1_000_000..(part + 1) * 1_000_000 + DELETES;
+    let absent = |at: u32| Batch::new(part(at).map(|row| Operation::Delete(key(row)))).unwrap();
     let volume = Tight::new(allowance);
     let mut directory = WebDirectory::new(volume.clone());
     directory.options = never_frozen();
@@ -1278,6 +1277,11 @@ fn both_outputs(allowance: u64, defect: Defect) -> Result<[u64; 3], &'static str
         assert!(store.choose_job(Chosen::Flush(0)));
         settle(store, &volume).unwrap();
     };
+    for at in 0..3 {
+        store
+            .commit(&puts(part(at), 0), Durability::Relaxed)
+            .unwrap();
+    }
     flushed(&mut store, &puts(0..1, 300));
     flushed(&mut store, &absent(0));
     flushed(&mut store, &absent(1));
@@ -1313,7 +1317,7 @@ fn both_outputs(allowance: u64, defect: Defect) -> Result<[u64; 3], &'static str
 
 #[test]
 fn a_flush_and_a_merge_in_flight_both_have_their_room() {
-    for allowance in [1_000_000, 8_000_000] {
+    for allowance in [2_000_000, 8_000_000] {
         let [admitted, flush, merge] = both_outputs(allowance, Defect::None).unwrap();
         println!("both jobs in flight under {allowance} B: {admitted} puts admitted beside reservations of {flush} and {merge} B");
         assert!(admitted > 0);
@@ -1323,7 +1327,7 @@ fn a_flush_and_a_merge_in_flight_both_have_their_room() {
 /// A put that reserves its log record alone is admitted past the room the outputs need.
 #[test]
 fn seeded_put_that_reserves_no_rewrite_meets_the_host_with_both_jobs_in_flight() {
-    for allowance in [1_000_000, 8_000_000] {
+    for allowance in [2_000_000, 8_000_000] {
         assert_eq!(both_outputs(allowance, Defect::LogOnlyPut), Err(HOST));
     }
 }

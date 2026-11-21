@@ -108,6 +108,14 @@ pub(super) enum Defect {
     ReadPastDelete,
     RangePastDelete,
     MergeDropsDelete,
+    /// A writer keeps every delete while a run is listed behind its output, as before the
+    /// rule of a delete no older run can hold.
+    DeletesKeptToOldest,
+    /// A writer asks the runs older than the run behind its output, and not that run.
+    AsksPastTheRunBehind,
+    /// A merge asks as that seed does once a flush has published above it: it takes the
+    /// place of the older runs from the list as it was and moves it again.
+    AsksAMovedPlaceTwice,
     UnorderedList,
     FreezeByRun,
     FlushIntoSealed,
@@ -486,6 +494,17 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     pub(super) fn listed(&self) -> Vec<FileNumber> {
         self.runs.iter().map(|run| run.file.number).collect()
     }
+}
+
+/// The runs a seeded writer asks for a delete's key, of those older than its output.
+/// `moved` is whether a run was published above the job since it began.
+pub(super) fn asked(defect: Defect, older: &[crate::run::Run], moved: bool) -> &[crate::run::Run] {
+    let past = match defect {
+        Defect::AsksPastTheRunBehind => true,
+        Defect::AsksAMovedPlaceTwice => moved,
+        _ => false,
+    };
+    &older[usize::from(past && !older.is_empty())..]
 }
 
 /// Options under which a store keeps one run at any size and refuses no commit as busy,

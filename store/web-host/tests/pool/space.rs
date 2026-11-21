@@ -26,10 +26,55 @@ fn scattered(row: u64, version: u32) -> Vec<u8> {
     format!("s{hash:020}{row:019}").into_bytes()
 }
 
-/// A strict batch of 100 new rows in order, each with its two index entries.
-fn filled(from: u64) -> Batch {
+/// The edit a mark's reading commits: the row put again with an outbox change that
+/// stays, the same with the row's scattered entry moved, or the harness's edit.
+#[derive(Clone, Copy, PartialEq)]
+enum Edit {
+    Stands,
+    Moves,
+    Harness,
+}
+
+/// The harness's keys, each a tuple as fixed-width text: the row `m(thread, time, id)`,
+/// 40 bytes under 300; its lookup entry `k(id)`, 16 bytes under the row's key; the index
+/// entries `a(bucket, thread, time, id)`, `b` and `c`, 40 bytes and no value; the source
+/// entry `s("trial")`; and the outbox entry `o(sequence)`, 16 bytes under the row's key.
+fn harness(at: u64, version: u32) -> Vec<Operation> {
+    let key = format!("m{:08}{at:016}{at:015}", at / 100).into_bytes();
+    let index = |name: char| {
+        let hash = (at << 8 | name as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        Operation::Put(format!("{name}{hash:020}{at:019}").into_bytes(), Vec::new())
+    };
+    vec![
+        Operation::Put(key.clone(), vec![at as u8; 300]),
+        Operation::Put(format!("k{at:015}").into_bytes(), key),
+        Operation::Put(bucket(at, version), Vec::new()),
+        index('b'),
+        index('c'),
+    ]
+}
+
+fn bucket(at: u64, version: u32) -> Vec<u8> {
+    let bucket = (at + u64::from(version)) % 10;
+    format!("a{bucket}{:07}{at:016}{at:015}", at / 100).into_bytes()
+}
+
+/// The source entry and the outbox entry of a sequence: 14 and 56 bytes.
+fn queued(sequence: u64) -> [Operation; 2] {
+    let outbox = format!("o{sequence:015}").into_bytes();
+    [
+        Operation::Put(b"strial".to_vec(), sequence.to_be_bytes().to_vec()),
+        Operation::Put(outbox, vec![7; 40]),
+    ]
+}
+
+/// A strict batch of 100 new rows in order, each with its index entries.
+fn filled(from: u64, edit: Edit) -> Batch {
     let entries = |at: u64| {
-        [
+        if edit == Edit::Harness {
+            return harness(at, 0);
+        }
+        vec![
             Operation::Put(row(at), vec![at as u8; 300]),
             Operation::Put(format!("t{at:039}").into_bytes(), Vec::new()),
             Operation::Put(scattered(at, 0), Vec::new()),
@@ -40,8 +85,20 @@ fn filled(from: u64) -> Batch {
 
 /// One strict commit that edits one row: the row put again, its entry in the scattering
 /// index moved, which is a delete and a put, and an outbox change. Its entry in the
-/// ordered index stands.
-fn edited(at: u64, version: u32, edit: u64, moves: bool) -> Batch {
+/// ordered index stands. The harness's edit is seven puts and two deletes: the row, its
+/// lookup entry and its three index entries, of which one moves to the next bucket so
+/// that its old key is deleted, the source entry, and the outbox entry of this sequence
+/// with the delete of the one before it. Its outbox is a queue.
+fn edited(at: u64, version: u32, edit: u64, kind: Edit, rows: u64) -> Batch {
+    if kind == Edit::Harness {
+        let puts = harness(at, version + 1)
+            .into_iter()
+            .chain(queued(rows + edit));
+        let before = format!("o{:015}", rows + edit - 1).into_bytes();
+        let deletes = [bucket(at, version), before].map(Operation::Delete);
+        return Batch::new(puts.chain(deletes)).unwrap();
+    }
+    let moves = kind == Edit::Moves;
     let moved = [
         Operation::Delete(scattered(at, version)),
         Operation::Put(scattered(at, version + 1), Vec::new()),
@@ -158,39 +215,47 @@ fn rest(store: &mut Session) {
 
 /// Fills `rows` rows, rests, sends `edits` single edits back to back and rests. Returns
 /// the reading after the fill and after the edits.
-fn mark(rows: u64, edits: u64, options: Options, moves: bool) -> [Reading; 2] {
+fn mark(rows: u64, edits: u64, options: Options, kind: Edit) -> [Reading; 2] {
     let mut store = Session::open(Seed::Sound, options);
     for from in (0..rows).step_by(100) {
-        store.commit(&filled(from), Durability::Strict).unwrap();
+        store
+            .commit(&filled(from, kind), Durability::Strict)
+            .unwrap();
+        store.own();
+    }
+    // A harness's row is five entries of 516 bytes, and its queue holds one entry.
+    let harness = kind == Edit::Harness;
+    if harness {
+        let last = Batch::new(queued(rows - 1)).unwrap();
+        store.commit(&last, Durability::Strict).unwrap();
         store.own();
     }
     rest(&mut store);
     let fill = read(&store);
-    assert_eq!((fill.rows, fill.live), (3 * rows, 420 * rows));
+    let held = [(3 * rows, 420 * rows), (5 * rows + 2, 516 * rows + 70)][usize::from(harness)];
+    assert_eq!((fill.rows, fill.live), held);
     // The row an edit takes is where the golden ratio's multiples fall among the rows,
     // so the edits scatter over the keys and some rows are edited more than once.
     let mut versions = vec![0u32; rows as usize];
     for edit in 0..edits {
         let at = ((edit.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) * rows) >> 32;
         let version = &mut versions[at as usize];
-        let batch = edited(at, *version, edit, moves);
+        let batch = edited(at, *version, edit, kind, rows);
         store.commit(&batch, Durability::Strict).unwrap();
         *version += 1;
         store.own();
     }
     rest(&mut store);
     let edited = read(&store);
-    assert_eq!(
-        (edited.rows, edited.live),
-        (3 * rows + edits, 420 * rows + 56 * edits)
-    );
+    let held = [(3 * rows + edits, 420 * rows + 56 * edits), held][usize::from(harness)];
+    assert_eq!((edited.rows, edited.live), held);
     [fill, edited]
 }
 
 /// The mark, after the fill and after the edits: at rest the origin holds at most 1.5
 /// times the live bytes.
-fn law(rows: u64, edits: u64, options: Options, moves: bool) -> Result<[Reading; 2], String> {
-    let readings = mark(rows, edits, options, moves);
+fn law(rows: u64, edits: u64, options: Options, kind: Edit) -> Result<[Reading; 2], String> {
+    let readings = mark(rows, edits, options, kind);
     let when = [
         format!("after a fill of {rows} rows"),
         format!("after {edits} single edits"),
@@ -224,9 +289,11 @@ fn eighth() -> Options {
 #[test]
 fn bytes_on_disk_are_within_the_space_mark_after_single_edits() {
     let (rows, edits) = SMALL;
-    let [fill, moved] = law(rows, edits, eighth(), true).unwrap();
-    let [_, kept] = law(rows, edits, eighth(), false).unwrap();
+    let [fill, moved] = law(rows, edits, eighth(), Edit::Moves).unwrap();
+    let [_, kept] = law(rows, edits, eighth(), Edit::Stands).unwrap();
     moves_write_what_edits_do(&fill, &moved, &kept).unwrap();
+    let harness = law(rows, edits, eighth(), Edit::Harness).unwrap();
+    queue_writes_what_edits_do(&harness, [&fill, &kept], edits).unwrap();
     // The edits' run waits for its level, with the deletes of the entries it moved or
     // with none: a run of edits is left above the fill's.
     assert_eq!((fill.runs.len(), moved.runs.len()), (1, 2));
@@ -249,6 +316,29 @@ fn moves_write_what_edits_do(
     Ok(())
 }
 
+/// The same law on the harness's edit, whose outbox is a queue: for a byte committed,
+/// maintenance writes at most half as much again as for edits that move no entry and
+/// leave their outbox entries. The queue's deletes lie one after another and no older
+/// run holds their keys, so they are not written and owe no merge down. An edit commits
+/// 642 bytes of keys and values there and 396 here.
+fn queue_writes_what_edits_do(
+    harness: &[Reading; 2],
+    [fill, kept]: [&Reading; 2],
+    edits: u64,
+) -> Result<(), String> {
+    let queue = harness[1].written - harness[0].written;
+    let kept = kept.written - fill.written;
+    let (queue, kept) = (
+        queue as f64 / (642 * edits) as f64,
+        kept as f64 / (396 * edits) as f64,
+    );
+    println!("maintenance wrote {queue:.1} B for a byte of the harness's edits and {kept:.1} B for a byte of edits that move no entry");
+    if queue * 2.0 > kept * 3.0 {
+        return Err(format!("{queue:.1} B is over 1.5 times {kept:.1} B"));
+    }
+    Ok(())
+}
+
 /// A store whose rest leaves superseded versions in a newer run for ever: its newest
 /// level is one the edits never leave, and no count of deletes owes a merge down. Its
 /// rest owes nothing and it holds every version the edits replaced.
@@ -259,7 +349,7 @@ fn seeded_store_that_keeps_superseded_versions_at_rest_is_over_the_space_mark() 
         level_deletes: u64::MAX,
         ..eighth()
     };
-    let refusal = law(SMALL.0, SMALL.1, keeps, true).unwrap_err();
+    let refusal = law(SMALL.0, SMALL.1, keeps, Edit::Moves).unwrap_err();
     assert!(
         refusal.starts_with("over 1.5 times live bytes after 3750 single edits"),
         "{refusal}"
@@ -272,8 +362,14 @@ fn seeded_store_that_keeps_superseded_versions_at_rest_is_over_the_space_mark() 
 fn hourly_bytes_on_disk_are_within_the_space_mark_after_30_000_single_edits() {
     for rows in [64_000, 512_000] {
         let began = std::time::Instant::now();
-        let [fill, moved] = law(rows, 30_000, Options::default(), true).unwrap();
-        let [_, kept] = law(rows, 30_000, Options::default(), false).unwrap();
+        let [fill, moved] = law(rows, 30_000, Options::default(), Edit::Moves).unwrap();
+        let [_, kept] = law(rows, 30_000, Options::default(), Edit::Stands).unwrap();
+        let harness = law(rows, 30_000, Options::default(), Edit::Harness).unwrap();
+        // At 512,000 rows the harness's fill leaves a run of 61 MB under the oldest, and
+        // the edits fill its level, which writes the oldest run once whatever its
+        // deletes are: the figure there is a reading.
+        let queue = queue_writes_what_edits_do(&harness, [&fill, &kept], 30_000);
+        assert!(queue.is_ok() || rows == 512_000, "{queue:?}");
         for edited in [&moved, &kept] {
             assert!(edited.runs.len() <= 3, "a list at rest is under four runs");
         }
@@ -282,7 +378,7 @@ fn hourly_bytes_on_disk_are_within_the_space_mark_after_30_000_single_edits() {
     }
     // A reading with no bound: under the marks' sizes the live log a rest leaves, strict
     // commits each padded to a unit, is what the ratio is made of.
-    let small = mark(SMALL.0, SMALL.1, Options::default(), true);
+    let small = mark(SMALL.0, SMALL.1, Options::default(), Edit::Moves);
     let line = small[1].line("at the default sizes, after 3750 single edits");
     println!("{line}");
 }

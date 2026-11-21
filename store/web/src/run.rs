@@ -652,6 +652,36 @@ impl Run {
         )
     }
 
+    /// Whether the run may hold `key`, as a put or as a delete: the answer of the filter
+    /// of the block its index names for the key, which is never no for a key the run
+    /// holds, and reads no block. Keys are asked in rising order along `path`.
+    pub(crate) fn may_hold(
+        &self,
+        files: &mut impl FileLayer,
+        path: &mut Path,
+        key: &[u8],
+        #[cfg(test)] defect: Defect,
+    ) -> Result<bool, Refusal> {
+        let found = self.seek(
+            files,
+            path,
+            Seek::Key(key),
+            true,
+            #[cfg(test)]
+            defect,
+        )?;
+        if !found {
+            return Ok(false);
+        }
+        let (block, _) = path.block().ok_or_else(invalid)?;
+        // A block above 4,096 bytes holds one key, its first.
+        Ok(if block.length as usize > BLOCK_BYTES {
+            key == block.first
+        } else {
+            admits(block.filter, key)
+        })
+    }
+
     /// Answers requests in key order, each a key and the position of its answer, and
     /// marks each request whose key the run holds, as a put or a delete, with `HELD`. Each
     /// page the requests reach is read once, and each block whose filter admits one.
