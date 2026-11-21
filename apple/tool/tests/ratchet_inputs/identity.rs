@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::Path,
     process::Command,
@@ -265,12 +265,57 @@ fn symbols(map: &[u8]) -> Comparison<Vec<Symbol<'_>>> {
     Ok(symbols)
 }
 
-fn symbol_counts<'a>(symbols: &[Symbol<'a>]) -> BTreeMap<(&'a [u8], u64), usize> {
-    let mut counts = BTreeMap::new();
-    for symbol in symbols {
-        *counts.entry((symbol.name, symbol.size)).or_default() += 1;
+// In the link map (man ld, -map), the linker prints unnamed atoms as l%03u.
+fn is_anonymous_label(name: &[u8]) -> bool {
+    let Some(digits) = name.strip_prefix(b"l") else {
+        return false;
+    };
+    (3..=10).contains(&digits.len())
+        && (digits.len() == 3 || digits[0] != b'0')
+        && digits[0].is_ascii_digit()
+        && std::str::from_utf8(digits).is_ok_and(|digits| digits.parse::<u32>().is_ok())
+}
+
+#[derive(PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum SymbolIdentity<'a> {
+    Named(&'a [u8]),
+    Anonymous(u64),
+}
+
+fn symbol_differences<'a>(
+    before: impl Iterator<Item = Symbol<'a>>,
+    after: impl Iterator<Item = Symbol<'a>>,
+    content_identical: bool,
+) -> Vec<String> {
+    // Each live row contributes one update. Sort only differences for diagnostics.
+    let mut counts = HashMap::<_, isize>::new();
+    for (symbol, delta) in before.map(|row| (row, -1)).chain(after.map(|row| (row, 1))) {
+        let identity = if content_identical && is_anonymous_label(symbol.name) {
+            SymbolIdentity::Anonymous(symbol.address)
+        } else {
+            SymbolIdentity::Named(symbol.name)
+        };
+        *counts.entry((identity, symbol.size)).or_default() += delta;
     }
-    counts
+    let mut changes: Vec<_> = counts
+        .into_iter()
+        .filter(|&(_, delta)| delta != 0)
+        .collect();
+    changes.sort_unstable();
+    changes
+        .into_iter()
+        .map(|((identity, size), delta)| {
+            let kind = if delta > 0 { "added" } else { "removed" };
+            let symbol = match identity {
+                SymbolIdentity::Named(name) => format!("symbol {}", String::from_utf8_lossy(name)),
+                SymbolIdentity::Anonymous(address) => format!("anonymous label at {address:#x}"),
+            };
+            format!(
+                "{kind} {symbol} ({size} bytes, {} entries)",
+                delta.unsigned_abs()
+            )
+        })
+        .collect()
 }
 
 pub fn digest(bytes: &[u8]) -> Comparison<String> {
@@ -363,24 +408,16 @@ pub fn compare(control: Artifact<'_>, candidate: Artifact<'_>) -> Comparison<Str
             failures.push(format!("section {name} size {was:?} -> {now:?} bytes"));
         }
     }
-    let was = symbol_counts(&before_symbols);
-    let now = symbol_counts(&after_symbols);
-    for &(name, size) in was.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
-        let was = was.get(&(name, size)).copied().unwrap_or(0);
-        let now = now.get(&(name, size)).copied().unwrap_or(0);
-        if was != now {
-            let kind = if now > was { "added" } else { "removed" };
-            failures.push(format!(
-                "{kind} symbol {} ({size} bytes, {} entries)",
-                String::from_utf8_lossy(name),
-                was.abs_diff(now)
-            ));
-        }
-    }
+    let content_identical = before.bytes == after.bytes;
+    failures.extend(symbol_differences(
+        before_symbols.iter().copied(),
+        after_symbols.iter().copied(),
+        content_identical,
+    ));
     if !failures.is_empty() {
         return Err(failures.join("\n"));
     }
-    if before.bytes == after.bytes {
+    if content_identical {
         return Ok("content-identical".into());
     }
 
