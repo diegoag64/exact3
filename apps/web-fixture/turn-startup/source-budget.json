@@ -1,9 +1,10 @@
 {
-  "bytes": 46949,
+  "bytes": 46514,
   "reasons": [
     "Publication-scoped entry records add 134 executable-body bytes.",
     "Late Back receipt reconciliation adds 209 executable-body bytes.",
     "Visit identities and redo under the recorded id add 97 executable-body bytes.",
-    "Enforcing the sensitive-field rule on every entry write removes 36 executable-body bytes."
+    "Enforcing the sensitive-field rule on every entry write removes 36 executable-body bytes.",
+    "Omitting the unused instance helpers removes 435 executable-body bytes at both row counts."
   ]
 }

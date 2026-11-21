@@ -41,6 +41,11 @@
 # Declared split scroll assembly and stable kept layouts add 118 measured lines.
 # Finite field alternatives and unresolved element classification add 22 measured lines.
 # One line selects finite loop items for sensitivity classification at publication.
+# Four source lines select the instance helpers from the plan so routes without owned slots omit both.
+# 6 lines select the ordinary instance fallback only for plans that can call it.
+# The scalar session emits its declared root index.
+# The pinned formatter adds eight source lines without altering the emitted statements.
+# Seven lines retain development frame records and full-tree helpers where release defers activation.
 # Request delivery selection adds one line. Waiting for a deferred template before capturing the entry adds 21.
 # Literal hint resolution and precommit demand share the existing route session.
-lines = 2845
+lines = 2865

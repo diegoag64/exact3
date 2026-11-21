@@ -216,6 +216,6 @@ pub(crate) fn runtime(plan: &Plan, development: bool, controls: bool, scroll: bo
     ] {
         source = super::select_template(&source, choice, selected);
     }
-    js.push_str(&source);
+    js.extend(source.lines().map(str::trim));
     js
 }

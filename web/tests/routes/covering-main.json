@@ -21,12 +21,12 @@
       }
     },
     "script": [
-      52500,
-      13729
+      52162,
+      13668
     ],
     "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation."
   },
-  "stack-0 release /": "f57006df452cd332136ff880f8fb108154524e6a5b14cdc0964d10e2feee715a",
+  "stack-0 release /": "51b69608b73cdb169735dd235173207d5645a4ebedbe7e6b87832d573ce898bb",
   "stack-2 release /detail/a/more": {
     "style": {
       "visit-home": {
@@ -55,8 +55,8 @@
       }
     },
     "script": [
-      56783,
-      14474
+      56445,
+      14424
     ],
     "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation."
   },
@@ -82,12 +82,12 @@
       }
     },
     "script": [
-      56923,
-      14841
+      56585,
+      14762
     ],
     "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation."
   },
-  "stack-0 development /": "a9760d4cbf893128de83b2c30167032be27836d51192bec9222391f355687e3d",
+  "stack-0 development /": "3389a21cb3d429a64d787c65716f045adf7378e9937ee1b5b122ec88016ae147",
   "stack-2 development /detail/a/more": {
     "style": {
       "visit-home": {
@@ -116,8 +116,8 @@
       }
     },
     "script": [
-      61032,
-      15550
+      60694,
+      15486
     ],
     "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation."
   },
@@ -125,9 +125,9 @@
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "ace6284c01e09cdc7df8957ec7f471c3133fc03b276a0b887be35c5b2d1f03af",
   "empty release /detail": "28cd9a5b6945b1ef864f9bea8b44f2ad52dfcab068c7f07ae93eab67eda89293",
-  "scalar release /detail": "5e4d33dd8460f97daef5f3bd82e997e5d473ffffaf5eeceff0f8ec132a084d9d",
-  "literal development /detail": "da392681376e0c925d813d807cb2d94a8deb259fc4c38c74611a204a76f7a542",
-  "navigate development /detail": "fb3ad28d6db2b38aa1eb8a18c66b83f7cf66033bfa74b0620b14a7c7efb1407a",
+  "scalar release /detail": "37a2d4c17cb0fb9129069a18fb29ac99eb0633e9f55ab796f99551cd0da88920",
+  "literal development /detail": "1e391c923d4c9b252b728b168ceed669ced4b3bcd21843811463ac6bec89f806",
+  "navigate development /detail": "5eae4d062e6a21950709ac4c60a148740a72be70fd53d238fd72a4c3cb6581f5",
   "awaited release /detail/a/more": {
     "cold": {
       "inert": true,

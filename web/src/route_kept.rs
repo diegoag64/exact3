@@ -202,7 +202,7 @@ pub(super) fn session(
     ))
 }
 
-pub(super) fn instances(plan: &Plan, dev: bool) -> Result<(String, bool), String> {
+pub(super) fn instances(plan: &Plan, dev: bool) -> Result<(String, bool, bool), String> {
     let slots = if dev || super::enabled(plan) {
         eligible(plan)?
     } else {
@@ -214,7 +214,7 @@ pub(super) fn instances(plan: &Plan, dev: bool) -> Result<(String, bool), String
         !slots.is_empty(),
     );
     if slots.is_empty() {
-        return Ok((source, false));
+        return Ok((source, false, true));
     }
     let runtime = super::select_template(include_str!("route-kept.js"), "kept-work", dev);
     let runtime = super::select_template(&runtime, "kept-bindings", plan.facts.binding_graph.get());
@@ -230,6 +230,12 @@ pub(super) fn instances(plan: &Plan, dev: bool) -> Result<(String, bool), String
         .enumerate()
         .map(|(position, slot)| (slot.0, position))
         .collect::<BTreeMap<_, _>>();
+    let ordinary = crate::resource::slots(plan)
+        .iter()
+        .enumerate()
+        .any(|(index, &id)| {
+            plan.slots[id as usize].owner.is_some() && !positions.contains_key(&index)
+        });
     Ok((
         format!(
             "{}const routeOwn={},keptWidth={};{bounds}{}",
@@ -239,6 +245,7 @@ pub(super) fn instances(plan: &Plan, dev: bool) -> Result<(String, bool), String
             runtime.lines().map(str::trim).collect::<String>()
         ),
         true,
+        ordinary,
     ))
 }
 

@@ -1033,16 +1033,14 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
     let source = select_template(&source, "tabs", expanded);
     let other_tabs = multiple_roots(plan);
     let source = select_template(&source, "other-tabs", other_tabs);
-    let fixed_root = if fallback && !other_tabs && !plan.routes.iter().any(parameters) {
-        plan.routes
-            .iter()
-            .position(|row| !row.notfound && row.parent.is_none())
-    } else {
-        None
-    };
-    let source = select_template(&source, "fixed-root", fixed_root.is_some());
+    let root = plan
+        .routes
+        .iter()
+        .position(|row| !row.notfound && row.parent.is_none());
+    let fixed_root = fallback && !other_tabs && !plan.routes.iter().any(parameters);
+    let source = select_template(&source, "fixed-root", fixed_root && root.is_some());
     let source = if fallback || !expanded {
-        let root = fixed_root.map_or_else(
+        let root = root.filter(|_| !expanded || fixed_root).map_or_else(
             || "routeRows.find(r=>!r.notfound&&r.parent===null)".to_owned(),
             |root| format!("routeRows[{root}]"),
         );
@@ -1069,6 +1067,11 @@ pub(crate) fn session(plan: &Plan, deferred_local: bool) -> Result<String, Strin
     let source = select_template(&source, "stamp-skip", !slots.is_empty());
     let source = select_template(&source, "native-pop", native);
     let source = select_template(&source, "development", plan.facts.development);
+    let source = select_template(
+        &source,
+        "frame-record",
+        plan.facts.development || !frames.is_empty(),
+    );
     let source = select_template(&source, "visit-frame", !frames.is_empty());
     // The templates use explicit statement boundaries. Authored strings enter after this step.
     let source: String = source.lines().map(str::trim).collect();
@@ -1180,7 +1183,7 @@ pub(crate) fn instances(
             }
         }
     }
-    let (runtime, own) = kept::instances(plan, census.development)?;
+    let (runtime, own, ordinary) = kept::instances(plan, census.development)?;
     let runtime = if plan.facts.binding_graph.get() {
         crate::bindings::scope_runtime(plan, &runtime, reached.len(), plan.router.is_some())?
     } else {
@@ -1212,8 +1215,18 @@ pub(crate) fn instances(
     } else {
         runtime
     };
-    head.push_str(&format!("const routeDepth={};{runtime}", json!(depths)));
     let routed = plan.router.is_some() && (census.development || enabled(plan));
+    // Development still mounts the whole route tree when release defers it.
+    let locals = !routed
+        || census.development && census.defer_cover
+        || reached
+            .iter()
+            .any(|&id| plan.slots[id as usize].owner.is_some());
+    if locals {
+        head.push_str(&format!("const routeDepth={};", json!(depths)));
+    }
+    let runtime = select_template(&runtime, "ordinary-local", ordinary);
+    head.push_str(&select_template(&runtime, "route-locals", locals));
     let commit = format!(
         "patch(r,prepared);{}",
         commit_call(routed, visit_state(plan))

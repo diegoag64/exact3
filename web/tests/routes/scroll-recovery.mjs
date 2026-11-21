@@ -95,8 +95,8 @@ function stackDigest(site, mode, seed) {
 
 export function assertStackPublication(site, mode) {
   const expected = {
-    dev: 'dd889bb06a97ff2b375656b4651dec97ddc2dbe7ce58fdafaf962e183e8a4b6f',
-    release: '167023ccc17962266b1c13ca913954da964c41562544083c9b699ed887aa6739',
+    dev: '52c7ef94df560d95c1377bdccb31816db34ed7ded13ad93b12467b7aa195a351',
+    release: '237656af746b187e62eba5f4716e7adc63aa32c150a1883653463d3db61bb1a8',
   };
   const message = 'stack-only publication matches its recorded artifacts';
   const check = seed => assert.equal(stackDigest(site,mode,seed),expected[mode],message);

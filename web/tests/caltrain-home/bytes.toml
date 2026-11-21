@@ -1,33 +1,34 @@
 # Counted from the merged release and development publications.
+# The route publication omits the instance helpers because the plan has no owned slots.
 
 [release."404.html"]
-raw = 285558
-brotli = 26011
+raw = 285100
+brotli = 25906
 
 [release."index.html"]
-raw = 285521
-brotli = 25999
+raw = 285063
+brotli = 25926
 
 [release."stations/index.html"]
-raw = 308463
-brotli = 26620
+raw = 308005
+brotli = 26435
 
 [development."404.html"]
-raw = 587865
-brotli = 39562
+raw = 585471
+brotli = 39056
 
 [development."index.html"]
-raw = 587828
-brotli = 39573
+raw = 585434
+brotli = 38971
 
 [development."stations/index.html"]
-raw = 610770
-brotli = 40144
+raw = 608376
+brotli = 39568
 
 [release-scripts]
-"404.html" = [201, 23779]
-"index.html" = [201, 23779]
-"stations/index.html" = [201, 23779]
+"404.html" = [201, 23745]
+"index.html" = [201, 23745]
+"stations/index.html" = [201, 23745]
 
 [drawer]
 brotli = 2048

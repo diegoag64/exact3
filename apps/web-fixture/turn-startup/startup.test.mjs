@@ -16,7 +16,6 @@ const awaited = JSON.parse(readFileSync(new URL('./awaited.json', import.meta.ur
 const sourceBudget = new URL('./source-budget.json', import.meta.url);
 const strict = process.env.EXACT_WEB_STARTUP_STRICT === '1';
 const bodyLaws = ['function-body-count', 'executable-body-bytes'];
-const sourceHeadroom = 500;
 const taskLaw = 'cold-task-over-50ms';
 const browserCaseDeadlineMs = fixtureDeadlineMs * 3;
 const pages = new Map();
@@ -129,14 +128,14 @@ test('release function-body count and executable-body bytes are equal at 8 and 6
   });
   console.info('TURN_STARTUP_SOURCE=' + JSON.stringify(readings));
   checkAwaited(bodyLaws, bodyFailures(...readings), readings);
-  for (const reading of readings) expect(reading.functions).toBeLessThanOrEqual(327);
+  for (const reading of readings) expect(reading.functions).toBeLessThanOrEqual(298);
+  const budget = JSON.parse(readFileSync(sourceBudget, 'utf8'));
   if (process.env.EXACT_WEB_STARTUP_RECORD_SOURCE === '1') {
-    const bytes = Math.max(...readings.map(reading => reading.bytes)) + sourceHeadroom;
-    writeFileSync(sourceBudget, JSON.stringify({ bytes }, null, 2) + '\n');
+    budget.bytes = Math.max(...readings.map(reading => reading.bytes));
+    writeFileSync(sourceBudget, JSON.stringify(budget, null, 2) + '\n');
   }
-  const { bytes } = JSON.parse(readFileSync(sourceBudget, 'utf8'));
   for (const reading of readings) {
-    expect(reading.bytes).toBeLessThanOrEqual(bytes);
+    expect(reading.bytes).toBeLessThanOrEqual(budget.bytes);
   }
 });
 

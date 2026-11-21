@@ -6,5 +6,6 @@
 # Cold route frames share parameter binding and pathname construction with URL matching.
 # Stateless link rows own caches and native publication counts nested focus commits (LLP 1172.011 E16).
 # Scalar links restore a surviving visit using the same lookup as the traversal key.
-raw = 35058
-brotli = 10014
+# The route templates omit helpers and branches the plan cannot use.
+raw = 32772
+brotli = 9430
