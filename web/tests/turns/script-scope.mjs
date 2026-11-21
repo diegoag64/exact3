@@ -132,25 +132,33 @@ export function inspect(html, readRegion) {
     }
   }
 
+  function regionTransfer(call) {
+    if (call?.type !== 'CallExpression' || !['get', 'read'].includes(call.callee.name)) return;
+    const arg = call.arguments[0];
+    const path = (arg?.type === 'ArrayExpression' ? arg.elements[1] : arg)?.value;
+    if (typeof path === 'string' && regionPath.test(path)) return path;
+  }
+
   function regionBindings(id, init, current) {
     let paths;
     if (id.name === 'regionPaths' && init?.type === 'ObjectExpression') {
       paths = init.properties.map(property => property.value?.value);
-    } else if (id.name === 'regionRows' && init?.type === 'ArrayExpression') {
+    } else if (['regionRows', 'rows'].includes(id.name) && init?.type === 'ArrayExpression') {
       paths = init.elements.map(row => {
         const [pattern, path] = row?.elements ?? [];
         if (pattern?.type === 'ArrayExpression' || pattern?.value === null) return path?.value;
       });
+      if (id.name === 'rows') paths = paths.filter((path, index) =>
+        !(Number.isSafeInteger(path) && path >= 0 && path < index && typeof paths[path] === 'string'));
     }
     if (paths?.length && paths.every(path => typeof path === 'string' && regionPath.test(path)))
       current.regionPaths = paths;
+    if (id.name === 'continuation') current.regionTransfer = regionTransfer(init) ?? null;
     if (id.type !== 'ArrayPattern' || id.elements[0]?.name !== 'kernel' || init?.type !== 'AwaitExpression') return;
     const call = init.argument;
     if (call.callee?.object?.name !== 'Promise' || call.callee?.property?.name !== 'all') return;
-    const get = call.arguments[0]?.elements?.[0];
-    const path = get?.arguments?.[0]?.value;
-    if (get?.callee?.name === 'get' && typeof path === 'string' && regionPath.test(path))
-      current.regionKernel = path;
+    const first = call.arguments[0]?.elements?.[0];
+    current.regionKernel = first?.name === 'continuation' ? lookup(current, 'regionTransfer') : regionTransfer(first);
   }
 
   function declare(current, name, kind) {

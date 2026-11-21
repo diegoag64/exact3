@@ -67,6 +67,31 @@ test('region files use their actual eval scopes', () => {
   expect(check()).toContain(`${template}: missing region file`);
 });
 
+test('press and redirect loaders check their fetched continuation and templates', () => {
+  const template = '/regions/' + 'a'.repeat(64) + '.js';
+  const continuation = '/regions/' + 'b'.repeat(64) + '.js';
+  for (const [setup, transfer] of [
+    ['', `read("${continuation}")`],
+    ['', `get([,"${continuation}"])`],
+    [`const continuation=get("${continuation}");`, 'continuation'],
+  ]) {
+    const html = `<script>async function load(){
+      const rows=[[['',''],"${template}"],[['','alias'],0]];${setup}
+      const [kernel,...initial]=await Promise.all([${transfer}]);eval(kernel)(initial);
+    }const get=fetch,read=fetch;</script>`;
+    const assets = new Map([
+      [continuation, '(function(regionInitial){const scope=1;return eval(regionInitial[0]);})'],
+      [template, '(()=>scope)()'],
+    ]);
+    const loaded = new Set();
+    const check = () => inspect(html, path => { loaded.add(path); return assets.get(path); }).errors;
+    expect(check()).toEqual([]);
+    expect([...loaded]).toEqual([continuation, template]);
+    assets.set(template, '(()=>missing)()');
+    expect(check()).toEqual([`${template}: missing`]);
+  }
+});
+
 test('evaluated templates check named synchronous calls against initialization order', async () => {
   const template = '/regions/' + 'a'.repeat(64) + '.js';
   const continuation = '/regions/' + 'b'.repeat(64) + '.js';

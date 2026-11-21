@@ -373,7 +373,7 @@ pub(crate) fn script(
                 .map(|runtime| (runtime, crate::viewport_list::enabled(plan))),
         )?
     };
-    let runtime = crate::bindings::cache_turn(plan, &runtime, instances)?;
+    let runtime = crate::bindings::cache_turn(plan, &runtime, instances && !cold)?;
     let runtime = crate::control_emission::parts(
         &runtime,
         &[

@@ -412,6 +412,8 @@ fn check(
         .collect();
     cost.eager = clock.elapsed();
     let old_colour = style(&Some(cache[0].clone()));
+    // The cold missing-note page has never mounted the list.
+    let mounts_list = |name: &str| host != "web" || name != "missing";
     found.holds("cache", old_colour.is_some(), || {
         "the list presents no colour".into()
     });
@@ -622,7 +624,8 @@ fn check(
         let made = card.preview.as_ref();
         let stale = !card.current
             && made.is_some_and(|m| m.design == old)
-            && style(&card.preview) == old_colour;
+            && style(&card.preview).as_deref()
+                == old_colour.as_deref().filter(|_| mounts_list(&card.name));
         found.holds("4 stale", stale, || {
             format!("`{}` after the edit: {card:?}", card.name)
         });
@@ -651,7 +654,7 @@ fn check(
     for (card, (s, steps)) in shown.cards.iter().zip(&scenarios) {
         let made = card.preview.as_ref();
         let current = card.current && made.is_some_and(|m| m.design == new);
-        let edited = style(&card.preview).as_deref() == Some(EDITED);
+        let edited = style(&card.preview).as_deref() == mounts_list(&card.name).then_some(EDITED);
         found.holds("4 refresh", current && edited, || {
             format!("`{}` after ticking: {card:?}", card.name)
         });

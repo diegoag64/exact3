@@ -110,10 +110,10 @@ for (const mode of ['release','development']) for (const scheme of ['light','dar
 }
 
 for (const mode of ['release','development']) {
-  test(`${mode}: fixed and absent shadows leave paired backgrounds on the default side`, async () => {
+  test(`${mode}: paired backgrounds follow the scheme with fixed or absent shadows`, async () => {
     for (const kind of ['fixed','none']) await page(kind,mode,'dark',async e => {
-      expect(await e('getComputedStyle(document.documentElement).colorScheme')).toBe('normal');
-      expect(await e("getComputedStyle(document.querySelector('[data-testid=shadow]')).backgroundColor")).toBe('rgb(221, 221, 221)');
+      expect(await e('getComputedStyle(document.documentElement).colorScheme')).toBe('light dark');
+      expect(await e("getComputedStyle(document.querySelector('[data-testid=shadow]')).backgroundColor")).toBe('rgb(34, 34, 34)');
     });
   });
   test(`${mode}: the shadow-free home route has no scheme declaration`, async () => {

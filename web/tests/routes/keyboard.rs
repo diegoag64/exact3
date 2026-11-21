@@ -166,8 +166,16 @@ fn compare(browser: bool, seeds: bool) {
     let file = dir.path().join("keyboard.json");
     std::fs::write(&file, serde_json::to_vec(&json!({"cases": cases, "seeds": seeds})).unwrap()).unwrap();
     let status = if browser {
-        std::process::Command::new("bun").args(["test", "web/tests/routes/browser.test.mjs", "--test-name-pattern", "keyboard"])
-            .env("EXACT_KEYBOARD", &file).current_dir(root()).status()
+        std::process::Command::new("bun")
+            .args([
+                "test",
+                "web/tests/routes/browser.test.mjs",
+                "--test-name-pattern",
+                "^keyboard comparison in Chrome$",
+            ])
+            .env("EXACT_KEYBOARD", &file)
+            .current_dir(root())
+            .status()
     } else {
         std::process::Command::new("bun").arg("web/tests/keyboard-hostless.mjs").arg(&file).current_dir(root()).status()
     };

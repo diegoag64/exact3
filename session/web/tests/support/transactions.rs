@@ -92,6 +92,22 @@ fn transaction(case: &str, token: bool) {
         .join("../../tools/browser/launch.mjs")
         .canonicalize()
         .unwrap();
+    let transport = if matches!(seed, "back" | "back-seed") {
+        let history = root.join("history-transport.mjs");
+        fs::write(
+            &history,
+            format!(
+                "import {{chromium as select}} from {module};\n\
+                 export {{Cdp,quitBrowser}} from {module};\n\
+                 export const chromium=()=>select({{needs:['bfcache']}});\n",
+                module = json!(transport),
+            ),
+        )
+        .unwrap();
+        history
+    } else {
+        transport
+    };
     let helper_source = include_str!("../../helper.mjs");
     let helper_import = "'../../tools/browser/launch.mjs'";
     assert_eq!(helper_source.matches(helper_import).count(), 1);
