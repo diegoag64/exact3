@@ -93,6 +93,7 @@ function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeC
     self.setTimeout = (run, delay, ...args) => {
       if (countHold && run.name === 'open' && delay > 0) {
         stats.holdWork.timers++;
+        stats.holdWork.delay = delay;
         stats.holdWork.started ??= performance.now();
         return stats.holdWork.timer = nativeTimer(run, delay, ...args);
       }
@@ -383,7 +384,7 @@ describe('cold shell', () => {
 
   async function platformJourney(engine, mode, {
     variant = 'inputs', path = '/', seed, hold, historyGap, fakeClock, dropKeys, holdReply,
-    gap, cold, holdNavigation, countScroll, countAdoption, countHold,
+    gap, cold, holdNavigation, countScroll, countAdoption, countHold, observeHold,
   }, run) {
     const file = path.startsWith('/arrivals/') ? 'routes/1.html' : 'index.html';
     const product = name => readFileSync(join(output, variant, mode, name), 'utf8');
@@ -417,19 +418,20 @@ describe('cold shell', () => {
       return document;
     }});
     const options = gap && engine === 'chromium' ? {ignoreDefaultArgs:['--hide-scrollbars']} : {};
-    const using = await suiteBrowser(engine, options);
+    let using, deadline;
     try {
+      using = await suiteBrowser(engine, options);
       const page = await using.newPage({viewport:{width:500,height:700}});
       if (gap) page.setDefaultTimeout(6000);
       await page.addInitScript(observe, {
-        preAdopt:!cold && baseline !== 'trunk', hold, historyGap, fakeClock, dropKeys, countScroll, countHold,
+        preAdopt:!cold && baseline !== 'trunk', hold, historyGap, fakeClock, dropKeys, countScroll, countHold:countHold || observeHold,
       });
       if (cold) await page.addInitScript('globalThis.exactSessionCold=true');
       await page.goto(new URL(path, server.url).href);
       if (!cold) await page.waitForFunction('!!startup.resume');
       const wait = (name, signal) => fixtureReady(page, name, signal);
       const frames = () => page.evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
-      await run({page, wait, frames, address:server.url,
+      const journey = run({page, wait, frames, address:server.url,
         nativeRequest:async () => {
           await fixtureReady({evaluate:() => !!nativeRequest}, 'native navigation request', '');
           return nativeRequest;
@@ -438,14 +440,18 @@ describe('cold shell', () => {
           await fixtureReady({evaluate:() => !!departure}, 'native pagehide witness', '');
           return departure;
         }});
+      // Raw input has no Playwright timeout. Unwind here before Bun times out the test.
+      await (holdNavigation ? Promise.race([journey, new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(Error('held navigation journey stalled')), 8000);
+      })]) : journey);
       if (!holdNavigation && !['activationThrow', 'refuseFirst', 'silentFirst'].includes(seed)) {
         expect(await page.evaluate('startup.errors')).toEqual([]);
       }
     } finally {
+      clearTimeout(deadline);
       nativeRequest?.(204);
       for (const reply of replies) reply();
-      server.stop(true);
-      await using.close();
+      try { await using?.close(); } finally { server.stop(true); }
     }
   }
 
@@ -719,29 +725,38 @@ describe('cold shell', () => {
     if (engine !== 'chromium') for (const outcome of [...nativeOutcomes, 'pointer', 'key']) {
       const finishes = outcome === 'finishes';
       const input = outcome === 'pointer' || outcome === 'key';
+      const key = outcome === 'key', event = key ? 'keydown' : 'pointerdown';
+      const observeHold = engine === 'webkit' && finishes;
       const mutations = finishes && engine === 'firefox' ? ['earlyAddress', 'competingAddress']
-        : outcome === 'returns 204' && engine === 'firefox' ? ['lostDeadline'] : [];
+        : observeHold || outcome === 'returns 204' && engine === 'firefox' ? ['lostDeadline'] : [];
       test.skipIf(!!process.env.EXACT_STARTUP_BASELINE)(
         `${engine} ${mode} gap native navigation ${outcome} without adoption racing it`, () =>
-          probe({path:'/?b=2&a=1', holdNavigation:true, countAdoption:true}, mutations,
+          probe({path:'/?b=2&a=1', holdNavigation:true, countAdoption:true, observeHold}, mutations,
             async ({page, wait, nativeRequest, seed}) => {
               const {answer, identity} = await beginNavigation({page, wait, nativeRequest});
+              if (input) await page.evaluate(`addEventListener('${event}', e=>{
+                if(e.isTrusted)startup.press=[${isLive}];
+              },true)`);
               await resume(page);
               expect(await page.evaluate(isLive), 'the navigation holds adoption at first').toBe(false);
               expect(await address(page)).toEqual(['?b=2&a=1', null, []]);
               if (outcome === 'stops') await page.evaluate('window.stop()');
               if (outcome === 'returns 204') answer(204);
               if (input) {
-                await page.evaluate(`dispatchEvent(new ${outcome === 'key' ? 'KeyboardEvent' : 'PointerEvent'}(
-                  '${outcome === 'key' ? 'keydown' : 'pointerdown'}'))`);
+                await page.evaluate(`{
+                  dispatchEvent(new ${key ? 'KeyboardEvent' : 'PointerEvent'}('${event}'));
+                  addEventListener('${event}',()=>startup.press?.push(${isLive}),true);
+                }`);
                 expect(await page.evaluate(isLive), 'synthetic input leaves the document held').toBe(false);
-                if (outcome === 'key') await page.keyboard.press('Shift');
+                if (key) await page.keyboard.press('Shift');
+                // WebKit acknowledges the move when the click also sends the press.
+                else if (engine === 'webkit') await page.mouse.click(3, 3);
                 else {
                   await page.mouse.move(3, 3);
                   await page.mouse.down();
                   await page.mouse.up();
                 }
-                expect(await page.evaluate(isLive), 'trusted input adopts in the input task').toBe(true);
+                expect(await page.evaluate('startup.press'), 'trusted input adopts in the input task').toEqual([false, true]);
               }
               if (seed === 'competingAddress') {
                 await fixtureReady({evaluate:() => new URL(page.url()).search === '?a=1&b=2'},
@@ -760,7 +775,9 @@ describe('cold shell', () => {
                 expect(await page.evaluate('[startup.signal.aborted,startup.errors]')).toEqual([false, []]);
                 return;
               }
+              if (observeHold) expect(await page.evaluate('startup.holdWork.delay'), 'held timer delay').toBe(250);
               const aborted = await page.evaluate('startup.signal.aborted');
+              if (engine === 'webkit' && (finishes || input)) expect(aborted, 'native navigation stays pending').toBe(false);
               if (!finishes && !input) console.info('COLD_SHELL_NAVIGATION', {engine, mode, outcome, aborted});
               if (aborted) expect(new URL(page.url()).search).toBe('?a=1&b=2');
               else {
