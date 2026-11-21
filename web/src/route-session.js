@@ -76,9 +76,9 @@ function writeRecord(fields){
   writing=true;
   try{navigation.updateCurrentEntry({state});if(record===old)record=state;}finally{writing=false;}
 }
-const start=current(),routeScope=start.scope||scopeKey+crypto.randomUUID(),routeAddress=()=>location.pathname+location.search;
+/*startup{*/let routeScope;const routeAddress=()=>location.pathname+location.search;/*}else{*/const start=current(),routeScope=start.scope||scopeKey+crypto.randomUUID(),routeAddress=()=>location.pathname+location.search;/*}startup*/
 function stamp(url,push){
-  if(url){history[push?'pushState':'replaceState'](null,'',url);record=null;}
+  if(url){history[push?'pushState':'replaceState'](null,'',url/*startup{*/+(!published?location.hash:'')/*}else{*//*}startup*/);record=null;}
   else if(routeTop()[2]!==routeAddress())return;
   /*stamp-skip{*/if(!url&&published&&current().router===nav/*owner-kept{*/&&!keptVersion/*}else{*//*}owner-kept*/)return;
   /*}else{*//*}stamp-skip*//*owner-kept{*/const router=nav,version=keptVersion,kept=keptCopy();/*}else{*//*}owner-kept*/
@@ -92,8 +92,8 @@ function stamp(url,push){
   }/*}else{*//*}owner-kept*/
   /*development{*/routeRetire(nav);
   /*}else{*//*}development*/}
-try{
-  const d=routeURL(/*continuation{*/regionState.entry||location.pathname+location.search/*}else{*//*cold-continuation{*/location.pathname+location.search+location.hash/*}else{*/routeAddress()+location.hash/*}cold-continuation*//*}continuation*/,true),router=start.router;
+/*startup{*/function routeOpen(){const start=current();routeScope=start.scope||scopeKey+crypto.randomUUID();/*}else{*//*}startup*/try{
+  const d=routeURL(/*startup{*/routeAddress()/*}else{*//*continuation{*/regionState.entry||location.pathname+location.search/*}else{*//*cold-continuation{*/location.pathname+location.search+location.hash/*}else{*/routeAddress()+location.hash/*}cold-continuation*//*}continuation*//*}startup*/,true),router=start.router;
   /*development{*/routeEntry={status:d.row.notfound?404:200,url:d.url};/*}else{*//*}development*/
   if(router?.stack.at(-1)[2]===d.url)nav=/*tabs{*/routeShape(router)/*}else{*/router/*}tabs*/;
   /*redo{*/if(start.scope){
@@ -107,8 +107,11 @@ try{
   /*}else{*//*}redo*/if(!nav.stack.length)nav=routeMove('open',nav,d.url,d);
 }catch(refusal){
   /*development{*/r.routeCheck={entry:{status:refusal.reason==='UnknownRoute'?404:400,refusal}};/*}else{*//*}development*/
-  /*continuation{*/throw refusal;/*}else{*/r.textContent=JSON.stringify(refusal);return;/*}continuation*/
+  /*continuation{*/throw refusal;/*}else{*/r.textContent=JSON.stringify(refusal);return/*startup{*/ true/*}else{*//*}startup*/;/*}continuation*/
 }
+/*development{*//*startup{*/r.routeCheck.entry=routeEntry;/*}else{*//*}startup*//*}else{*//*}development*/
+/*owner-kept{*//*startup{*/keptOpen(start);/*}else{*//*}startup*//*}else{*//*}owner-kept*/
+/*startup{*/}/*}else{*//*}startup*/
 function routeFocus(){document.activeElement?.blur();}
 function routePath(node){const path=[];for(;node&&node!==r;node=node.parentElement){if(!node.dataset?.k)return [];path.unshift(node.dataset.k);}return path;}
 function routeNode(path/*frame-record{*/,visit,frame/*}else{*//*}frame-record*//*split-scroll-reader{*/,skipHidden/*}else{*//*}split-scroll-reader*//*scroll-index{*/,index/*}else{*//*}scroll-index*/){let node=r;for(let key of path||[]){/*visit-frame{*/if(frame!==null&&visit!==undefined&&visit!==routeTop()[0]){const match=/^(n\d+)(\[.*\])$/.exec(key);if(match){const pairs=JSON.parse(match[2]),pair=pairs.find(p=>p[0]===frame&&p[1]===visit+':0');if(pair)pair[1]=routeTop()[0]+':0';key=match[1]+JSON.stringify(pairs);}}/*}else{*//*}visit-frame*//*scroll-index{*/if(node&&index){const keys=index.get(node)||new Map(Array.from(node.children,n=>[n.dataset.k,n]).reverse());index.set(node,keys);node=keys.get(key);}else /*}else{*//*}scroll-index*/node=node&&Array.from(node.children).find(n=>n.dataset.k===key);/*split-scroll-reader{*/if(skipHidden&&node&&(node===skipHidden||(!routeSplitShown||node!==routeSplitPane)&&node.dataset.routeTop==='false'))return false;/*}else{*//*}split-scroll-reader*/}return path?.length?node:null;}

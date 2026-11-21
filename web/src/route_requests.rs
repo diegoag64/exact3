@@ -4,7 +4,16 @@ use exact_plan::{Code, Opcode, RenderPolicy, Stdlib, StrId, TypeKind, Value};
 use exact_runner::{vm, Runner};
 use std::collections::BTreeSet;
 
-pub(crate) const ACTIVATE: &str = "const launchScript=r.exactLaunchScript;delete r.exactLaunchScript;let launch=launchScript.exactLaunch;const {routeRows,paramNames,routeURL,routePathname,urlEncode,encode,formatters,fetchRequest,requestArgs}=launch;launch.attach();queueMicrotask(()=>{launch.retire();launch=null;launchScript.remove();});";
+pub(crate) fn attach_launch(startup: bool) -> String {
+    const ATTACH: &str = "const launchScript=r.exactLaunchScript;delete r.exactLaunchScript;let launch=launchScript.exactLaunch;";
+    const SHARE: &str = "const {routeRows,paramNames,routeURL,routePathname,urlEncode,encode,formatters,fetchRequest,requestArgs}=launch;";
+    const RETIRE: &str = "launch.retire();launch=null;launchScript.remove();";
+    if startup {
+        format!("{ATTACH}launchScript.remove();{SHARE}")
+    } else {
+        format!("{ATTACH}{SHARE}launch.attach();queueMicrotask(()=>{{{RETIRE}}});")
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Launch {
@@ -389,21 +398,80 @@ const TRACE_REQUEST: &str = "const {request}=entry,forced=entry.forced||false;wo
 // Claim before yielding so the launch script's retirement preserves the reply.
 const LAUNCH_TAKE: &str = "const {request,forced=false}=entry,held=launch?.take(entry.resource,request,forced,routeTop()[2]);if(held)entry.controller=held.controller;";
 
+// A waiting adoption holds true until the browser supplies a navigation signal.
 const STARTUP_BOUNDARY: &str = concat!(
-    "let cold;function startupBoundary(){",
-    "if(document.visibilityState!=='visible'||document.prerendering)return;",
-    "return new Promise(resume=>{const timer=setTimeout(open);",
-    "function open(event){",
-    "if(event&&(document.visibilityState!=='visible'||event.type==='pageshow'&&!event.persisted))return;",
-    "clearTimeout(timer);document.removeEventListener('visibilitychange',open);removeEventListener('pageshow',open);resume();}",
-    "document.addEventListener('visibilitychange',open);addEventListener('pageshow',open);});}",
+    "let adoption,cold;function startupBoundary(activate){",
+    "if(document.hidden||document.prerendering)return;",
+    "if(activate)adoption=true;",
+    "let resume=activate;let timer=setTimeout(open);",
+    "const retry=()=>queueMicrotask(open);function open(event){",
+    "if(timer===null||!hidden&&(document.hidden||event?.persisted===false))return;",
+    "if(activate&&adoption?.aborted===false&&!event?.persisted){adoption.addEventListener('abort',retry,{once:true});return;}",
+    "clearTimeout(timer);timer=null;document.removeEventListener('visibilitychange',open);removeEventListener('pageshow',open);if(!hidden)resume();}",
+    "document.addEventListener('visibilitychange',open);addEventListener('pageshow',open);",
+    "return activate||new Promise(done=>resume=done);}",
+);
+
+const STARTUP_ACCEPTS: &str = concat!(
     "function startupAccepts(entry){if(entry.status!=='Pending')return false;",
     "const row=resources[entry.resource];if(row?.active===entry&&row.enabled)return true;",
     "entry.status='Cancelled';cancelled.push(entry.capability.ticket);entry.controller?.abort();return false;}",
 );
 
+pub(crate) fn startup_activation(
+    js: &mut String,
+    launch: bool,
+    development: bool,
+    scroll: bool,
+    restore_controls: bool,
+) {
+    js.push_str(STARTUP_BOUNDARY);
+    if scroll {
+        js.push_str("let startupScroll;");
+    }
+    js.push_str("function activate(){try{if(routeOpen())return;");
+    if scroll {
+        js.push_str("startupScroll=startupScroll?.();");
+    }
+    js.push_str("adopt(r,view());adoption=undefined;");
+    if development {
+        js.push_str("if(globalThis.exactSessionCold)return;");
+    }
+    js.push_str("cold=startupBoundary();if(turn(()=>{})==='CommitRefused')throw turn.error;");
+    if restore_controls {
+        js.push_str("if(controlRestored)controlSnapshot();");
+    }
+    js.push_str("}finally{cold=null;");
+    if scroll {
+        js.push_str("startupScroll=undefined;");
+    }
+    if restore_controls {
+        js.push_str("controlRestored=undefined;");
+    }
+    if launch {
+        js.push_str("launch.retire();launch=null;");
+    }
+    js.push_str("}}if(");
+    if development {
+        js.push_str("globalThis.exactSessionCold||");
+    }
+    js.push_str("!startupBoundary(activate))activate();");
+    if scroll {
+        js.push_str(concat!(
+            "if(adoption){const x=scrollX,y=scrollY,nodes=Array.from(routeScrollers(),n=>[n,n.scrollLeft,n.scrollTop]);",
+            "startupScroll=()=>x!==scrollX||y!==scrollY||nodes.some(([n,left,top])=>n.scrollLeft!==left||n.scrollTop!==top);}",
+        ));
+    }
+    js.push_str("})();</script>");
+}
+
 fn startup_carrier(sender: &str, launch: bool, mutations: bool) -> String {
-    let claim = if launch { LAUNCH_TAKE } else { "" };
+    // The launcher compares entry objects, whose identity changes on replaceState.
+    let claim = if launch {
+        format!("launch?.attach();{LAUNCH_TAKE}")
+    } else {
+        String::new()
+    };
     let held = if launch { ",held" } else { "" };
     let mutation = if mutations {
         "||entry.mutation!==undefined"
@@ -411,7 +479,7 @@ fn startup_carrier(sender: &str, launch: bool, mutations: bool) -> String {
         ""
     };
     format!(
-        "{STARTUP_BOUNDARY}{sender}function carry(entry){{{claim}\
+        "{STARTUP_ACCEPTS}{sender}function carry(entry){{{claim}\
          if(!cold{mutation})return sendRequest(entry,undefined{held});\
          const referrer=location.href;cold.then(()=>{{if(!startupAccepts(entry))return;\
          try{{sendRequest(entry,referrer{held});}}catch(error){{complete(entry.capability,{{kind:'Network',message:error.message}});}}}});}}"
@@ -628,7 +696,7 @@ fn cold_transport_selection_agrees_across_publication_modes_at_the_boundary() {
             ["index.html", "routes/1.html", "other/index.html"].map(|file| {
                 std::fs::read_to_string(request.out.join(file))
                     .unwrap()
-                    .contains("let cold;")
+                    .contains("function startupBoundary(activate)")
             })
         });
         eprintln!("{count} panels, {size} rows: {selected:?}");

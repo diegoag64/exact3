@@ -38,6 +38,7 @@ pub(crate) struct Page {
     pub region_edits: Vec<crate::regions::Edit>,
     pub request_head: crate::routes::requests::Launch,
     pub initial_read: bool,
+    pub startup_boundary: bool,
     pub shape_data: String,
     pub control_needs: crate::control::Needs,
     pub control_hooks: Option<crate::control::Hooks>,

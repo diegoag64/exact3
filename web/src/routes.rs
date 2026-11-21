@@ -390,7 +390,12 @@ pub(crate) fn href_helper(plan: &Plan) -> Result<String, String> {
         Ok(source.into())
     }
 }
-fn navigation_helpers(plan: &Plan, scroll: bool, deferred: bool) -> Result<String, String> {
+fn navigation_helpers(
+    plan: &Plan,
+    scroll: bool,
+    deferred: bool,
+    startup: bool,
+) -> Result<String, String> {
     let authored = plan
         .handlers
         .iter()
@@ -403,6 +408,7 @@ fn navigation_helpers(plan: &Plan, scroll: bool, deferred: bool) -> Result<Strin
     let mut js = checked_route_hooks(
         include_str!("route-links.js").into(),
         &[
+            ("/*startup*/", if startup { "adoption||" } else { "" }),
             (
                 "/*listener*/",
                 if deferred {
@@ -771,9 +777,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             let end = "})();</script>";
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
             let scroll = !scroll_kinds(plan).is_empty();
-            let helpers = navigation_helpers(&selected, scroll, false)?;
+            let helpers = navigation_helpers(&selected, scroll, false, page.startup_boundary)?;
             if census.split_regions {
-                let deferred = navigation_helpers(&selected, scroll, true)?;
+                let deferred = navigation_helpers(&selected, scroll, true, false)?;
                 page.region_edits.push(crate::regions::Edit::at(
                     body.len(),
                     &helpers,
@@ -939,6 +945,7 @@ pub(crate) fn session(
     plan: &Plan,
     deferred_local: bool,
     has_continuation: bool,
+    startup: bool,
 ) -> Result<String, String> {
     use exact_kernel::PropId;
     use exact_plan::{BindingKind, EventKind, Opcode, RoutesRow, Stdlib};
@@ -1045,6 +1052,7 @@ pub(crate) fn session(
     let continuation = crate::regions::eligible(plan);
     let source = select_template(&source, "cold-continuation", continuation);
     let source = select_template(&source, "continuation", has_continuation);
+    let source = select_template(&source, "startup", startup);
     let viewport = crate::resource::sources::platforms(plan);
     let source = select_template(&source, "platform-gates", viewport);
     let source = select_template(
@@ -1147,6 +1155,7 @@ pub(crate) fn instances(
     mut view: String,
     tail: &mut String,
     census: &Census,
+    startup: bool,
     slots: &InstanceSlots<'_>,
 ) -> Result<String, String> {
     let reached = crate::resource::slots(plan);
@@ -1219,7 +1228,7 @@ pub(crate) fn instances(
         .slots
         .iter()
         .any(|s| s.owner.is_some() && crate::resource::sources::delayed(plan, s));
-    let runtime = kept::instances(plan, census.development, delayed, slots);
+    let runtime = kept::instances(plan, census.development, delayed, startup, slots);
     let own = slots.keeps();
     let runtime = if plan.facts.binding_graph.get() {
         crate::bindings::scope_runtime(plan, &runtime, reached.len(), plan.router.is_some())?

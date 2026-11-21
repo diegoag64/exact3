@@ -331,23 +331,50 @@ impl Hooks {
         )
     }
 
+    pub(crate) fn restores_at_startup(&self) -> bool {
+        self.input || self.change
+    }
+
     #[rustfmt::skip]
-    pub(crate) fn bootstrap(&self) -> Result<String, String> {
+    pub(crate) fn bootstrap(&self, startup: bool) -> Result<String, String> {
         let unread = pick(self.unread, "const controlObserve=e=>{const n=e.target;if(n._control===1&&!n._reader)controlRepair(n)};r.addEventListener('input',controlObserve,true);");
         let restore = self.input || self.change;
         let select = pick(self.select, "n.localName==='select'?n.options[n._choices?.get(n.model)??0]?.value:");
         let range = pick(self.range, "n._painted??");
         let bound = pick(self.unbound_text, "if(n._control===2&&n.model===undefined)continue;");
+        let early = startup && restore;
+        let observation = if early {
+            "const p=snapshots?snapshots.get(n):controlRead(n);if(!p)continue;"
+        } else {
+            "const p=controlRead(n);"
+        };
         let read = if restore {
-            format!("if(n._input||n._change){{{bound}const p=controlRead(n);if((p.checked??p.value)!==({select}{range}n.model)){{const item=[n,p];if(n===active)last=item;else pending.push(item);}}continue;}}")
-        } else { String::new() };
+            format!("if(n._input||n._change){{{bound}{observation}if((p.checked??p.value)!==({select}{range}n.model)){{const item=[n,p];if(n===active)last=item;else pending.push(item);}}continue;}}")
+        } else {
+            String::new()
+        };
         let deliver = if restore {
-            let input = pick(self.input, "if(n._input)controlRun(n,{type:'input',stopPropagation(){}},n._input,p);");
-            let change = pick(self.change, "if(n._change)controlRun(n,{type:'change',stopPropagation(){}},n._change,p);");
+            let input = pick(
+                self.input,
+                "if(n._input)controlRun(n,{type:'input',stopPropagation(){}},n._input,p);",
+            );
+            let change = pick(
+                self.change,
+                "if(n._change)controlRun(n,{type:'change',stopPropagation(){}},n._change,p);",
+            );
             format!("if(last)pending.push(last);for(const [n,p] of pending){{{input}{change}}}")
-        } else { String::new() };
+        } else {
+            String::new()
+        };
         let restored = self.selected.then(|| compact_parts(include_str!("control-snapshot.js"), &[
-            ("snapshot-start", pick(restore,"const active=document.activeElement,pending=[];let last;")),
+            ("snapshot-open", if early {
+                "let controlRestored;function controlSnapshot(e){"
+            } else { "addEventListener('pageshow',e=>{" }),
+            ("snapshot-event", if early { "e?.persisted" } else { "e.persisted" }),
+            ("snapshot-start", &format!("{}{}", pick(early,
+                "if(adoption){controlRestored=new Map();return;}const snapshots=controlRestored;controlRestored=undefined;"),
+                pick(restore,"const active=document.activeElement,pending=[];let last;"))),
+            ("snapshot-close", if early { "}addEventListener('pageshow',controlSnapshot);" } else { "});" }),
             ("snapshot-read", &read),
             ("snapshot-deliver", &deliver),
         ])).transpose()?.unwrap_or_default();

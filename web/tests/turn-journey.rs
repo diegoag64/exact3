@@ -82,6 +82,135 @@ fn delivery_startup_publications() {
             ),
         ],
     );
+    let input_view = concat!(
+        "      input key=remember testId=\"key\" aria-label=\"Key\"\n",
+        "      text lastKey testId=\"last-key\"\n",
+        "      text `${elapsed}` testId=\"elapsed\"\n",
+        "      row role=\"tablist\"\n",
+        "        button role=\"tab\" press=mark testId=\"tab-first\"\n",
+        "          text \"First\"\n",
+        "        button role=\"tab\" press=mark testId=\"tab-second\"\n",
+        "          text \"Second\"\n",
+        "      scroll height=64 width=\"100%\" overflow-y=\"auto\" testId=\"scroller\"\n",
+        "        box height=480 flex-shrink=0\n",
+        "      text \"startupBoundary(activate)\" testId=\"authored-marker\"\n",
+    );
+    let inputs = edit(
+        &pending,
+        &[
+            (
+                "  action mark",
+                concat!(
+                    "  state lastKey = \"none\"\n",
+                    "  state elapsed = 0\n",
+                    "  action remember(value: string)\n",
+                    "    lastKey = value\n",
+                    "  action sample\n",
+                    "    elapsed = performanceNow()\n",
+                    "  task once mount\n",
+                    "    after(300, sample)\n",
+                    "  action mark",
+                ),
+            ),
+            (other, &format!("{input_view}{other}")),
+        ],
+    );
+    let gap = edit(
+        &inputs,
+        &[
+            (
+                "    arrival \"/arrivals/:id\" render=request",
+                concat!(
+                    "    middle \"/middle\"\n",
+                    "      end \"/end\"\n",
+                    "    arrival \"/arrivals/:id\" render=request",
+                ),
+            ),
+            (
+                "  state lastKey",
+                concat!(
+                    "  derive first = searchParam(top(nav), \"a\")\n",
+                    "  derive second = searchParam(top(nav), \"b\")\n",
+                    "  state draft = \"initial\"\n",
+                    "  state restores = 0\n",
+                    "  action restore(value: string)\n",
+                    "    draft = value\n",
+                    "    restores = restores + 1\n",
+                    "  action pushMiddle\n",
+                    "    nav = push(nav, \"/middle\")\n",
+                    "  action pushEnd\n",
+                    "    nav = push(nav, \"/end\")\n",
+                    "  action pop\n",
+                    "    nav = back(nav)\n",
+                    "  state lastKey",
+                ),
+            ),
+            (
+                concat!(
+                    "      link href=\"/other\" testId=\"away\"\n",
+                    "        text \"Other\""
+                ),
+                &format!(concat!(
+                    "      text `${{first}}|${{second}}` testId=\"query\"\n",
+                    "      text top(nav).url testId=\"route-url\"\n",
+                    "      text `${{restores}}` testId=\"restores\"\n",
+                    "      for label in [\"draft\"] key=label\n",
+                    "        input value=draft input=restore testId=label aria-label=\"Draft\"\n",
+                    "        input input=restore testId=\"kept-input\" aria-label=\"Kept input\"\n",
+                    "      button press=pushMiddle testId=\"middle\"\n",
+                    "        text \"Middle\"\n",
+                    "      button press=pushEnd testId=\"end\"\n",
+                    "        text \"End\"\n",
+                    "      button press=pop testId=\"back\"\n",
+                    "        text \"Back\"\n",
+                    "      link href=\"/other\" testId=\"away\"\n",
+                    "        text \"Other\"\n",
+                    "      box height=900 flex-shrink=0\n",
+                    "      text \"Fragment target\" id=\"target\"\n",
+                    "      box height=900 flex-shrink=0",
+                )),
+            ),
+            (
+                "            if visit.name == \"other\"\n",
+                concat!(
+                    "            if visit.name == \"middle\"\n",
+                    "              Draft()\n",
+                    "            if visit.name == \"other\"\n",
+                ),
+            ),
+        ],
+    ) + concat!(
+        "\ncomponent Draft\n",
+        "  state kept = 0\n",
+        "  action remember\n",
+        "    kept = kept + 1\n",
+        "  view\n",
+        "    column\n",
+        "      button press=remember testId=\"keep\"\n",
+        "        text \"Keep\"\n",
+        "      text `${kept}` testId=\"kept\"\n",
+    );
+    let restored_control = edit(
+        &gap,
+        &[(
+            "      for label in [\"draft\"] key=label\n",
+            concat!(
+                "      input type=\"checkbox\" checked=(restores > 0) testId=\"restore-check\" aria-label=\"Restored draft\"\n",
+                "      for label in [\"draft\"] key=label\n",
+            ),
+        )],
+    );
+    let scroller = concat!(
+        "      scroll height=64 width=\"100%\" overflow-y=\"auto\" testId=\"scroller\"\n",
+        "        box height=480 flex-shrink=0\n",
+    );
+    let scrollers = |count| {
+        edit(&gap, &[(scroller, &format!(concat!(
+            "      for i in range({}) key=i\n",
+            "        scroll height=64 width=\"100%\" overflow-y=\"auto\" testId=`count-scroll-${{i}}`\n",
+            "          box height=480 flex-shrink=0\n",
+        ), count))])
+    };
     for (name, source) in [
         ("keyed", keyed),
         ("pending", pending),
@@ -91,6 +220,11 @@ fn delivery_startup_publications() {
         ("arguments", arguments),
         ("mutation", mutation),
         ("referrer", referrer),
+        ("inputs", inputs),
+        ("scrollers-8", scrollers(8)),
+        ("scrollers-64", scrollers(64)),
+        ("gap", gap),
+        ("restored-control", restored_control),
     ] {
         let app = tempfile::tempdir().unwrap();
         std::fs::write(app.path().join("app.contract"), source).unwrap();

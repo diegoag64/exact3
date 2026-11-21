@@ -49,4 +49,4 @@ function keptValue(slot,key,init,value){
   }
   return value;
 }
-if(nav===start.router)for(const [id] of keptVisits())keptLoad(id);
+/*startup{*/function keptOpen(start){/*}else{*//*}startup*/if(nav===start.router)for(const [id] of keptVisits())keptLoad(id);/*startup{*/}/*}else{*//*}startup*/

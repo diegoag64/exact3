@@ -157,8 +157,14 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire: &str) -> Checked<Str
         ),
     )
 }
-pub(crate) fn adopt_rows(plan: &Plan, development: bool) -> &'static str {
-    if enabled(plan) && development {
+pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> &'static str {
+    if startup {
+        if development {
+            "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length){hostAdoptionAgrees=false;return;}rows.forEach((row,i)=>{const node=children[i];"
+        } else {
+            "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length)return;rows.forEach((row,i)=>{const node=children[i];"
+        }
+    } else if enabled(plan) && development {
         "rows=viewportFlatten(rows);if(parent.children.length!==rows.length)hostAdoptionAgrees=false;let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node){hostAdoptionAgrees=false;return;}cursor=node.nextElementSibling;"
     } else if enabled(plan) {
         "rows=viewportFlatten(rows);let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node)return;cursor=node.nextElementSibling;"
@@ -221,7 +227,7 @@ mod tests {
             .is_err());
         }
         let source = include_str!("mutation.js");
-        let hooks = &[("adopt-rows", adopt_rows(&plan, false))];
+        let hooks = &[("adopt-rows", adopt_rows(&plan, false, false))];
         let marker = "/*control.adopt-rows*/";
         assert!(crate::control_emission::parts(source, hooks).is_ok());
         for replacement in [String::new(), marker.repeat(2)] {

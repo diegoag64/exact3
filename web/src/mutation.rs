@@ -117,13 +117,25 @@ pub(crate) fn script(
     }
     js.push_str(ROOT);
     let launch = !page.request_head.sources.is_empty();
+    let routed = plan.router.is_some()
+        && (development || crate::routes::enabled(plan))
+        && plan.facts.cold_region.is_none();
+    // Count the authored view before launch sharing and mode-specific lowering.
+    let shell = authored.unwrap_or(plan);
+    let startup = routed
+        && page.initial_read
+        && !crate::resource::sources::platforms(plan)
+        && shell.nodes.len() + shell.regions.len() + shell.arms.len() + shell.bindings.len()
+            >= COLD_TRANSPORT_MIN_VIEW_ROWS;
+    page.startup_boundary = startup;
     if launch {
-        js.push_str(crate::routes::requests::ACTIVATE);
+        js.push_str(&crate::routes::requests::attach_launch(startup));
         if development {
             js.push_str("r.routeRequestWork=launch.work;");
         }
     }
-    let bootstrap = controls.bootstrap()?;
+    let restore_controls = startup && controls.restores_at_startup();
+    let bootstrap = controls.bootstrap(startup)?;
     if census.split_regions && !controls.retire().is_empty() {
         page.region_edits.push(Edit::template(
             js.len(),
@@ -159,9 +171,6 @@ pub(crate) fn script(
         });
     }
     let maximum_start = js.len();
-    let routed = plan.router.is_some()
-        && (development || crate::routes::enabled(plan))
-        && plan.facts.cold_region.is_none();
     let visit = routed && crate::routes::visit_state(plan);
     let excluded = if visit {
         crate::visit_writes::indices(authored.unwrap_or(plan), reached, &census.visit_excluded)?
@@ -194,9 +203,9 @@ pub(crate) fn script(
         } else {
             js.push_str(&crate::routes::prelude(plan, page.covered));
         }
-        let session = crate::routes::session(plan, deferred_local, false)?;
+        let session = crate::routes::session(plan, deferred_local, false, startup)?;
         if census.split_regions {
-            let continuation = crate::routes::session(plan, deferred_local, true)?;
+            let continuation = crate::routes::session(plan, deferred_local, true, false)?;
             page.region_edits
                 .push(Edit::at(js.len(), &session, Some(continuation)));
         }
@@ -324,15 +333,7 @@ pub(crate) fn script(
     let view_functions = census.view_functions.take();
     let mut view = view?;
     let mut head = std::mem::take(&mut js);
-    // Every authored view row contributes to preparing or laying out the shell.
-    // The authored plan precedes both launch sharing and mode-specific lowering.
-    let shell = authored.unwrap_or(plan);
-    let yield_transport = routed
-        && page.initial_read
-        && !crate::resource::sources::platforms(plan)
-        && shell.nodes.len() + shell.regions.len() + shell.arms.len() + shell.bindings.len()
-            >= COLD_TRANSPORT_MIN_VIEW_ROWS;
-    if !yield_transport || !plan.mutations.is_empty() {
+    if !startup || !plan.mutations.is_empty() {
         js.push_str(&format!(
             "const sourceNames=[{}],origins=[{}];",
             plan.fetches
@@ -360,7 +361,7 @@ pub(crate) fn script(
             &template,
             local,
             launch,
-            yield_transport.then_some(crate::routes::requests::Startup {
+            startup.then_some(crate::routes::requests::Startup {
                 development,
                 mutations: !plan.mutations.is_empty(),
             }),
@@ -374,31 +375,35 @@ pub(crate) fn script(
         )?
     };
     let runtime = crate::bindings::cache_turn(plan, &runtime, instances && !cold)?;
+    let mut adopt_site = String::new();
+    if restore_controls {
+        adopt_site.push_str(
+            "if(controlRestored&&row.control)controlRestored.set(node,controlRead(node));",
+        );
+    }
+    adopt_site.push_str(if census.session_selection {
+        concat!(
+            "if(node.localName!==row.tag||node.dataset.testid!==row.attrs['data-testid'])hostAdoptionAgrees=false;",
+            "if(row.attrs['data-site']!==undefined){",
+            "if(hostAdoptionAgrees)node.dataset.site=row.attrs['data-site'];",
+            "if(node._hostStyleOwner===undefined)node._hostStyleOwner=hostStyleOwner;}"
+        )
+    } else if development {
+        concat!(
+            "if(node.localName!==row.tag||node.dataset.testid!==row.attrs['data-testid'])hostAdoptionAgrees=false;",
+            "if(hostAdoptionAgrees){if(row.attrs['data-site']!==undefined)node.dataset.site=row.attrs['data-site'];}"
+        )
+    } else {
+        ""
+    });
     let runtime = crate::control_emission::parts(
         &runtime,
         &[
             (
                 "adopt-rows",
-                crate::viewport_list::adopt_rows(plan, development),
+                crate::viewport_list::adopt_rows(plan, development, startup),
             ),
-            (
-                "adopt-site",
-                if census.session_selection {
-                    concat!(
-                        "if(node.localName!==row.tag||node.dataset.testid!==row.attrs['data-testid'])hostAdoptionAgrees=false;",
-                        "if(row.attrs['data-site']!==undefined){",
-                        "if(hostAdoptionAgrees)node.dataset.site=row.attrs['data-site'];",
-                        "if(node._hostStyleOwner===undefined)node._hostStyleOwner=hostStyleOwner;}"
-                    )
-                } else if development {
-                    concat!(
-                        "if(node.localName!==row.tag||node.dataset.testid!==row.attrs['data-testid'])hostAdoptionAgrees=false;",
-                        "if(hostAdoptionAgrees){if(row.attrs['data-site']!==undefined)node.dataset.site=row.attrs['data-site'];}"
-                    )
-                } else {
-                    ""
-                },
-            ),
+            ("adopt-site", &adopt_site),
         ],
     )?;
     let runtime = runtime.replace(
@@ -688,6 +693,7 @@ pub(crate) fn script(
             view,
             &mut js,
             census,
+            startup,
             &instance_slots,
         )?;
     }
@@ -795,17 +801,16 @@ pub(crate) fn script(
         js.push_str("document.currentScript.remove();");
     }
     let adopt = js.len();
-    js.push_str("adopt(r,view());");
-    if yield_transport {
-        if development {
-            js.push_str("if(!globalThis.exactSessionCold){");
-        }
-        js.push_str("cold=startupBoundary();turn(()=>{});cold=null;");
-        if development {
-            js.push('}');
-        }
-        js.push_str("})();</script>");
+    if startup {
+        crate::routes::requests::startup_activation(
+            &mut js,
+            launch,
+            development,
+            !crate::route_scroll::scroll_kinds(plan).is_empty(),
+            restore_controls,
+        );
     } else {
+        js.push_str("adopt(r,view());");
         if development {
             js.push_str("if(!globalThis.exactSessionCold)");
         }

@@ -262,6 +262,7 @@ pub(super) fn instances(
     plan: &Plan,
     dev: bool,
     delayed: bool,
+    startup: bool,
     slots: &InstanceSlots<'_>,
 ) -> String {
     let positions = slots
@@ -280,6 +281,7 @@ pub(super) fn instances(
         return source;
     }
     let runtime = super::select_template(include_str!("route-kept.js"), "kept-work", dev);
+    let runtime = super::select_template(&runtime, "startup", startup);
     let runtime = super::select_template(&runtime, "kept-initializer", delayed);
     let runtime = super::select_template(&runtime, "kept-bindings", plan.facts.binding_graph.get());
     let bounds = restore_bounds(plan, &slots.kept);

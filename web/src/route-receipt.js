@@ -14,6 +14,7 @@ published=nav;}finally{publishing--;}
 /*continuation{*/regionListen(navigation,'currententrychange',/*}else{*/navigation.addEventListener('currententrychange',/*}continuation*/({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
   if(writing){writing=false;return;}
   record=null;
+  /*startup{*/if(adoption)return;/*}else{*//*}startup*/
   if(navigationType!=='traverse'){
     /*native-pop{*/if(!publishing&&navigationType)pending=null;/*}else{*//*}native-pop*/
     return;
@@ -41,5 +42,5 @@ published=nav;}finally{publishing--;}
   routeRestore();
 });
 addEventListener('pageshow',({persisted})=>{
-  if(persisted){record=null;/*native-pop{*/pending=null;requests.clear();/*}else{*//*}native-pop*//*route-scroll{*/routeScrollRestore(true);/*}else{*//*}route-scroll*/}
+  if(persisted){record=null;/*startup{*/if(adoption)return;/*}else{*//*}startup*//*native-pop{*/pending=null;requests.clear();/*}else{*//*}native-pop*//*route-scroll{*/routeScrollRestore(true);/*}else{*//*}route-scroll*/}
 });

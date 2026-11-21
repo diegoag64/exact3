@@ -3,11 +3,8 @@ use super::*;
 #[test]
 fn seeded_navigation_hooks_refuse_missing_and_duplicate_anchors() {
     let original = include_str!("route-links.js");
-    for anchor in ["/*action*/", "/*owner*/", "/*listener*/"] {
-        for replacement in [String::new(), anchor.repeat(2)] {
-            let source = original.replacen(anchor, &replacement, 1);
-            assert!(checked_route_hooks(source, &[(anchor, "")]).is_err());
-        }
+    for anchor in ["/*action*/", "/*owner*/", "/*listener*/", "/*startup*/"] {
+        assert_route_hook_seeds(original, anchor, &[(anchor, "")]);
     }
 }
 
@@ -28,7 +25,7 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     let retained = crate::route_scroll::enabled(&plan);
     let focus = include_str!("route-focus.js");
     let source = scroll_session(&plan, &scroll_kinds(&plan), retained, true, false, focus).unwrap();
-    let emitted = session(&plan, false, false).unwrap();
+    let emitted = session(&plan, false, false, false).unwrap();
     assert!(emitted.contains("function routeHeading(node)"));
     for &(anchor, _) in PLAIN_HEADING {
         assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
@@ -59,16 +56,12 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
             .concat()
         })
         .unwrap_or_default();
+    let links_script = navigation_helpers(&links, false, false, false).unwrap();
+    let navigate_script = navigation_helpers(&navigate, false, false, false).unwrap();
     let helpers = [
         ("routed_link_ink", ink),
-        (
-            "routed_link_input",
-            navigation_helpers(&links, false, false).unwrap(),
-        ),
-        (
-            "navigate_input",
-            navigation_helpers(&navigate, false, false).unwrap(),
-        ),
+        ("routed_link_input", links_script),
+        ("navigate_input", navigate_script),
         (
             "navigate_attachment",
             crate::active::events::runtime(&navigate, false),
@@ -175,7 +168,7 @@ component App
     .unwrap();
     let plan = Plan::new(&plan);
     assert!(!plan.nodes.iter().any(|node| entry_frame(&plan, &node)));
-    let script = session(&plan, false, false).unwrap();
+    let script = session(&plan, false, false, false).unwrap();
     assert!(
         script.contains("function routeHeading(node)"),
         "plain heading walk"
@@ -192,20 +185,15 @@ fn visit_params_follow_the_published_continuation() {
     let compiled = contract::compile(source).unwrap();
     let mut plan = Plan::new(&compiled);
     assert!(crate::regions::eligible(&plan) && crate::regions::can_defer(&plan));
-    let params = "const mint=(row,url,params";
-    assert!(
-        !session(&plan, false, false).unwrap().contains(params),
-        "full entry"
-    );
-    assert!(
-        session(&plan, true, true).unwrap().contains(params),
-        "published continuation"
-    );
+    fn emits_params(plan: &Plan<'_>, deferred: bool, continuation: bool) -> bool {
+        session(plan, deferred, continuation, false)
+            .unwrap()
+            .contains("const mint=(row,url,params")
+    }
+    assert!(!emits_params(&plan, false, false), "full entry");
+    assert!(emits_params(&plan, true, true), "published continuation");
     plan.facts.development = true;
-    assert!(
-        !session(&plan, false, false).unwrap().contains(params),
-        "development entry"
-    );
+    assert!(!emits_params(&plan, false, false), "development entry");
     let forced = source
         .replace(
             "  view\n",
@@ -218,14 +206,8 @@ fn visit_params_follow_the_published_continuation() {
     let compiled = contract::compile(&forced).unwrap();
     let plan = Plan::new(&compiled);
     assert!(crate::regions::eligible(&plan) && !crate::regions::can_defer(&plan));
-    assert!(
-        !session(&plan, true, false).unwrap().contains(params),
-        "inline fallback"
-    );
-    assert!(
-        session(&plan, true, true).unwrap().contains(params),
-        "forced continuation"
-    );
+    assert!(!emits_params(&plan, true, false), "inline fallback");
+    assert!(emits_params(&plan, true, true), "forced continuation");
 }
 
 #[test]
@@ -236,7 +218,7 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
     .unwrap();
     let mut plan = Plan::new(&compiled);
     let guard = "op==='open'||!stack.length";
-    assert!(!session(&plan, false, false).unwrap().contains(guard));
+    assert!(!session(&plan, false, false, false).unwrap().contains(guard));
     plan.facts.development = true;
-    assert!(session(&plan, false, false).unwrap().contains(guard));
+    assert!(session(&plan, false, false, false).unwrap().contains(guard));
 }
