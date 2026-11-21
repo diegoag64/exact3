@@ -1133,7 +1133,7 @@ function attachProbe(source, anchor, code, before = false, name = 'browser probe
 const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
 const retirementAnchor = 'if(!pending)routePop(target);';
 const retirementWorkAnchor = 'function routeRetire(value){';
-const scalarLookupAnchor = 'const state=e.index<at&&e.url===url&&e.getState();';
+const scalarLookupAnchor = "const state=e.index<at&&e.url?.split('#',1)[0]===url&&e.getState();";
 const arrivalFocusAnchor = 'const node=routeVisible(heading)?heading:pane;';
 
 function reloadClamp(html,css) {

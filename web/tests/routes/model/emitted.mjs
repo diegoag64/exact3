@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path';
 import { RouteNode, routeCSS, routeMedia } from '../../routes-hostless.mjs';
 import { world, apply, run, see, topOf, TODAY, RULE, SAME, GO, FORM, SCALAR_SCHEMA } from './session.mjs';
 import { once } from '../../support/differential.mjs';
-import { privateDraft, sequences, SHOP, TABS, WORDS, TRIPS, AWAY, redoScalar, redoDraft, savedDraft, savedDraftEvents, forwardJumpEvents, draftRepublication, identicalDraft, passwordDraft, legacyDeparture, legacyStamp, legacyValue } from './sequences.mjs';
+import { privateDraft, sequences, fragmentOpens, SHOP, TABS, WORDS, TRIPS, AWAY, redoScalar, redoDraft, savedDraft, savedDraftEvents, forwardJumpEvents, draftRepublication, identicalDraft, passwordDraft, legacyDeparture, legacyStamp, legacyValue } from './sequences.mjs';
 import { delivery, deliveryFixtures } from './delivery.mjs';
 
 const here = import.meta.dirname, repo = resolve(here, '../../../..');
@@ -113,7 +113,7 @@ function fixture(rows, form, schema = SCALAR_SCHEMA, scroll = false) {
   if (!fixtures.has(key)) fixtures.set(key, { rows, form, schema, scroll, id: schema.scalarWitness ? 'scalar-witness' : schema.journey === 'scalar' ? 'scalar-route' : schema.trip ? 'trip-' + schema.trip : schema.journey === 'draft' ? 'kept-' + fixtures.size : rows.length === 1 ? 'one-route-' + fixtures.size : String(fixtures.size) });
   return fixtures.get(key);
 }
-for (const [, options, events] of comparable) {
+for (const [, options, events] of comparable.filter(sequence => !fragmentOpens.includes(sequence))) {
   const {routes, form = 'expanded', schema} = options;
   fixture(routes, form, fixtureSchema(form, schema, options));
   for (const [kind, rows, published] of events) if (kind === 'publish') fixture(rows, form, published);
@@ -129,6 +129,7 @@ fixture(SHOP, 'expanded', passwordDraft);
 const SINGLE = [['home', '/']];
 fixture(SINGLE, 'scalar');
 fixture(TABS, 'expanded', undefined, true);
+for (const [, options] of fragmentOpens) fixture(options.routes, 'expanded', options.schema);
 
 // ---- A fixture for a table. The expanded form selects tabs and Back; the scalar form has neither.
 export function contract(rows, form, schema, scroll) {
@@ -176,7 +177,7 @@ export function contract(rows, form, schema, scroll) {
     }) : []),
     '  view', (actions.length || oneAddress) ? '    main' : journey === 'scalar' ? '    column navigationKey=`${top(nav).id}` navigate=follow' : '    main navigationKey=`${top(nav).id}`',
     ...(trip ? [
-      `      text ${trip === 'live' ? 'nav.tab' : '"other"'} testId="trip-selected"`,
+      `      text ${trip === 'wrong-tab' ? '"other"' : 'nav.tab'} testId="trip-selected"`,
       '      for visit in stack(nav) key=visit.id',
       '        text visit.url testId="trip-visit"',
       ...[...tripMoves.values()].flatMap(name => [`      button press=${name} testId="${name}"`, `        text "${name}"`]),
@@ -190,6 +191,7 @@ export function contract(rows, form, schema, scroll) {
     ...(journey === 'draft' && rows.some(([name, , parent]) => name === 'other' && parent === undefined)
       ? ['      button press=pick("other") testId="tab-other"', '        text "Other"'] : []),
     '      button appearance="none" press=bump testId="bump"', '        text `${count}`', '      button press=idle testId="idle"', '        text "Idle"', '      h1 "Route"',
+    ...(schema.query ?? []).map(key => `      text searchParam(top(nav), ${JSON.stringify(key)})`),
     ...(schema.sensitiveField ? ['      input type="password" aria-label="Password" testId="publication-password"'] : []),
     ...(actions.length ? ['      text secret testId="private-model"', '      text top(nav).url testId="route"',
       '      input type="password" value=secret input=editSecret aria-label="Password"'] : []),
@@ -290,7 +292,10 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     get pathname() { return new URL(current().url, origin).pathname; },
     get search() { return new URL(current().url, origin).search; },
   };
-  const view = (e, index) => ({ index, key: e.key, id: e.id, url: origin + e.url, getState() {
+  const view = (e, index) => ({ index, key: e.key, id: e.id, get url() {
+    if (historyWork) historyWork.urls++;
+    return origin + e.url;
+  }, getState() {
     historyWork?.reads.push(e.key);
     return e.record === undefined ? undefined : structuredClone(e.record);
   } });
@@ -302,7 +307,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
       if (stopped) break;
     }
   };
-  const local = (url) => { const u = new URL(url, origin + current().url); return u.pathname + u.search; };
+  const entryAddress = (url) => { const u = new URL(url, origin + current().url); return u.pathname + u.search + u.hash; };
   const navigation = {
     get currentEntry() { return view(current(), b.at); },
     get transition() { return active?.transition ?? null; },
@@ -311,7 +316,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
       return b.entries.map(view);
     },
     updateCurrentEntry({ state }) {
-      const top = state.router?.stack.at(-1)?.[2], address = local(current().url);
+      const top = state.router?.stack.at(-1)?.[2], address = location.pathname + location.search;
       if (!hostWrite && state.scope && top !== undefined && top !== address)
         addressMismatches.push({key:current().key, address, top});
       if (!dropStamp) current().record = structuredClone(state);
@@ -335,7 +340,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
   const history = {
     get state() { return current().state ?? null; },
     pushState(state, _, raw) {
-      const url = local(raw);
+      const url = entryAddress(raw);
       fire('navigate', departure('push', url));
       b.entries.length = ++b.at;
       b.entries.push({ key: 'k' + b.keys++, id: b.keys, url, state });
@@ -343,7 +348,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     },
     replaceState(state, _, raw) {
       if (failReplace) raise();
-      const url = local(raw);
+      const url = entryAddress(raw);
       fire('navigate', departure('replace', url));
       Object.assign(current(), { url, state, id: 'r' + b.keys++, record: undefined });
       fire('currententrychange', { navigationType: 'replace' });
@@ -437,7 +442,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     await Promise.resolve();
   }
   function boot() {
-    if (historyWork) historyWork = { start: performance.now(), scans: 0, reads: [] };
+    if (historyWork) historyWork = { start: performance.now(), scans: 0, urls: 0, reads: [] };
     listeners = { navigate: [], currententrychange: [event => {
       if (blockReceipt && event.navigationType === 'traverse') event.stopImmediatePropagation();
     }] };
@@ -524,7 +529,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     else if (kind === 'tick') return tick();
     else if (kind === 'repeat' && lastReceipt) fire('currententrychange',lastReceipt);
     else if (kind === 'link') {
-      const [path] = a.split('#');
+      const path = entryAddress(a);
       let handler, prevented = false;
       fire('navigate', { ...departure('push', path), canIntercept: true, preventDefault() { prevented = true; }, intercept(options) { handler = options.handler; } });
       if (prevented) return;
@@ -589,10 +594,10 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     editValue: kind => kind === 'draft' ? shownDraft()?.value ?? null
       : Number(root.querySelector('[data-testid=bump]').textContent),
     async historyWork(eventToRun) {
-      historyWork = { start: performance.now(), scans: 0, reads: [] };
+      historyWork = { start: performance.now(), scans: 0, urls: 0, reads: [] };
       try {
         await event(eventToRun);
-        return { scans: historyWork.scans, reads: historyWork.reads.length,
+        return { scans: historyWork.scans, urls: historyWork.urls, reads: historyWork.reads.length,
           distinct: new Set(historyWork.reads).size, ms: performance.now() - historyWork.start };
       } finally { historyWork = null; }
     },
@@ -990,6 +995,23 @@ async function startupCounts(work, failures) {
   } catch (error) { failures.push({ name: 'seed: repeated live read', error: error.message }); }
 }
 
+async function fragmentBackWork(work, profile, size, mutate) {
+  const site = publication(work, WORDS, 'expanded', tripSchema, undefined, profile);
+  const page = emitted(site, false, mutate, false, true);
+  await page.event(['cold','/#x']);
+  for (let i = 1; i < size; i++) await page.event(['link','/a']);
+  assert.equal(page.see().entries.length, size, 'each link adds one accepted entry');
+  const reading = await page.historyWork(['back']);
+  assert.deepEqual([reading.scans, reading.urls], [1, size - 1],
+    'Back examines each earlier entry address at most once');
+  assert.ok(reading.reads <= 3, 'Back reads at most three copies of the reached record');
+  assert.equal(page.see().at, 0);
+  assert.equal(page.see().url, '/#x');
+  await page.event(['traverse',1]);
+  assert.equal(page.see().url, '/a');
+  return reading;
+}
+
 // Replay exactly the model's shared, reachable states through the publication. A trip must end
 // on the same tab and stack of addresses. Comparing every trip also identifies regressions that
 // a lower total could hide.
@@ -1135,6 +1157,19 @@ async function compare(work) {
       failures.push({ name: 'seed: ' + name, error: 'the rule passed as the emitted session' });
   }
   for (const profile of ['site', 'release']) {
+    if (profile === 'release') for (const [name, options, events] of fragmentOpens) {
+      const d = await differs(work, options.routes, 'expanded', events, TODAY, false, options.schema ?? tripSchema, null, options, profile);
+      if (d) failures.push({name:profile + ' ' + name, ...d});
+    }
+    try {
+      for (const size of [8, 64])
+        console.info('ROUTE_FRAGMENT_BACK_WORK', profile, size, JSON.stringify(await fragmentBackWork(work, profile, size)));
+      await assert.rejects(() => fragmentBackWork(work, profile, 8, source =>
+        once(source, 'navigation.entries().findLast(e=>{', 'navigation.entries().flatMap(e=>[e,e]).findLast(e=>{')),
+      error => error.code === 'ERR_ASSERTION' && error.message.startsWith('Back examines each earlier entry address') &&
+        isDeepStrictEqual(error.actual, [1,13]));
+      console.info('ROUTE_SEED', profile, 'fragment Back refused thirteen address reads for seven earlier entries');
+    } catch (error) { failures.push({name:profile+' fragment Back work', error:error.message}); }
     try { await compareHeldDraft(work, profile); }
     catch (error) { failures.push({ name: 'held private draft [' + profile + ']', error: error.message }); }
   }

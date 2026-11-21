@@ -128,8 +128,8 @@ async function compatibleRoute(page, wait, missing) {
 export function requestLifecycleTests(test, run, mode, {wait}, deadline) {
   stampTests(test,run,mode,wait,deadline);
   for (const [missing,fixture,anchor,replacement,assertion] of [
-    ['entry ID','scalar-pop','const state=e.index<at&&e.url===url&&e.getState();',
-      'const state=e.id!==historyEntry().id&&e.index<at&&e.url===url&&e.getState();',
+    ['entry ID','scalar-pop',"const state=e.index<at&&e.url?.split('#',1)[0]===url&&e.getState();",
+      "const state=e.id!==historyEntry().id&&e.index<at&&e.url?.split('#',1)[0]===url&&e.getState();",
       'Back preserves Forward without an entry ID'],
     ['Array.with','ready','out.stack=stack.slice();out.stack[last]=','out.stack=stack.with(-1,stack.at(-1));out.stack[last]=',
       'route commits without Array.with'],

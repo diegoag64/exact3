@@ -7,5 +7,7 @@
 # Stateless link rows own caches and native publication counts nested focus commits (LLP 1172.011 E16).
 # Scalar links restore a surviving visit using the same lookup as the traversal key.
 # The route templates omit helpers and branches the plan cannot use.
-raw = 32512
-brotli = 9347
+# The first rewrite keeps the browser fragment (+16 raw, +9 Brotli at the ceiling).
+# The fragment-aware entry comparison changes the Brotli ceiling by one byte.
+raw = 32528
+brotli = 9357

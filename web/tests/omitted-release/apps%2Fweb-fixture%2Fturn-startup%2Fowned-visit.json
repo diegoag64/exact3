@@ -2,24 +2,24 @@
   "apps/web-fixture/turn-startup/owned-visit": {
     "files": {
       "404.html": {
-        "raw": 34761,
-        "sha256": "a7fd161623a08e326a04735c7785cd914291d0a138cdb1a036e1b0edaf1e3e85"
+        "raw": 34775,
+        "sha256": "2a8a720e971791c78abb1d53c3f3289c6ff8efeebad19cc8e8f18c3da459b40d"
       },
       "away/index.html": {
-        "raw": 34640,
-        "sha256": "941de50c199d96ccb6300379682732ca41004e98caaa33ef014b3c20d8e03c3a"
+        "raw": 34654,
+        "sha256": "c7ad409ea9fcfac03ff1a4ed08ca575b487e8647cfb381cd81309d068fc80068"
       },
       "index.html": {
-        "raw": 34640,
-        "sha256": "ea80b2a9b3c3e9a6a05194b3adf0c65605db5e6ce05b224e2200c7945a91d86d"
+        "raw": 34654,
+        "sha256": "a44c37fc81ae33464d15e936d2413055ab5e9877cdbed1c10506c5ee2802f2c4"
       },
       "routes.json": {
         "raw": 232,
         "sha256": "47fc973fbec3ecfa72837a64471e858886b70c4d9ed62827184baa0940c38f88"
       },
       "routes/1.html": {
-        "raw": 35302,
-        "sha256": "3283708bc92a65427a212937ad359e3f82e15bd4004b028ef7e5c3458106e996"
+        "raw": 35316,
+        "sha256": "7ff08301462008c4feaeefc65b6538a4e7b26a3d99e53f7254a168eb53e4cfda"
       }
     },
     "inputs_sha256": "6b670bd3018e984ad95748dbea0bd9e265955b0cbf7854fcf5a76b13020a6506"

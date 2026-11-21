@@ -21,12 +21,12 @@
       }
     },
     "script": [
-      52793,
-      13870
+      52824,
+      13878
     ],
-    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 52 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and -5 Brotli bytes."
+    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 52 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and -5 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, -12 Brotli)."
   },
-  "stack-0 release /": "ac1f195742add389b8d019e57ece1e1a2f099b99177560787d90adbdd21d9d6f",
+  "stack-0 release /": "e9468cd0a559ba4011f08c3a9b551e6ccbb1e13b1e8f93975fa4799696597255",
   "stack-2 release /detail/a/more": {
     "style": {
       "visit-home": {
@@ -55,10 +55,10 @@
       }
     },
     "script": [
-      56503,
-      14527
+      56534,
+      14549
     ],
-    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 33 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -120 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by +8 bytes."
+    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 33 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -120 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by +8 bytes. The first rewrite keeps the browser fragment (+16 raw, +6 Brotli)."
   },
   "stack-0 development /detail/a/more": {
     "style": {
@@ -82,12 +82,12 @@
       }
     },
     "script": [
-      57181,
-      14965
+      57212,
+      14996
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 13 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and +8 Brotli bytes."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 13 Brotli bytes. Native scroller selection changes the script by -77 raw bytes and +8 Brotli bytes. The first rewrite keeps the browser fragment (+16 raw, +5 Brotli)."
   },
-  "stack-0 development /": "ea67839af812977b96e1c598a9e72b9f23d9860d7d45bf5f839c494e0b73acb3",
+  "stack-0 development /": "8171ae3b35719700d9751cfd0f9bd7ac4be1b3b756963672cbed3e31dd8d7d1a",
   "stack-2 development /detail/a/more": {
     "style": {
       "visit-home": {
@@ -116,18 +116,18 @@
       }
     },
     "script": [
-      60717,
-      15613
+      60748,
+      15599
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 35 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -86 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by -19 bytes."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 35 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -86 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by -19 bytes. The first rewrite keeps the browser fragment (+16 raw, +12 Brotli)."
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
   "navigate release /detail": "ace6284c01e09cdc7df8957ec7f471c3133fc03b276a0b887be35c5b2d1f03af",
   "empty release /detail": "28cd9a5b6945b1ef864f9bea8b44f2ad52dfcab068c7f07ae93eab67eda89293",
-  "scalar release /detail": "9d12602f8d700378ded3c561839b91b23b88ef7e3a42d36eb2ea8bb660fac808",
-  "literal development /detail": "de4efeac1d49a96ff49f635d2eb3978645d6b31c2f61320137e4f88c58228179",
-  "navigate development /detail": "713b0db5ea836a30798dab10558d237bb478a35bb0c7a48c70f3c78e5775d965",
+  "scalar release /detail": "4e673bcbf50a2672af47ec8454281a5cbed9f75a88a2e3be03340104f876500f",
+  "literal development /detail": "ab89d7272160b1a01446aa8bcf8eb2a789b2381a57abd204167d1e09105b1ed9",
+  "navigate development /detail": "51258ce53dbb1adaf8b7fdb1b10a5e443a431c241add346737a26e467cd4228c",
   "awaited release /detail/a/more": {
     "cold": {
       "inert": true,

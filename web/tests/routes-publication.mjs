@@ -11,6 +11,7 @@ import disagreements from './routes-disagreements.json';
 export const listed=subject=>disagreements.filter(row=>row.subject===subject);
 // LLP 1172.011 E3: a pattern's document answers 200 for every URL it matches, even one the page then refuses.
 export const served=entry=>entry.status===404?404:200;
+export const openingAddress=(url,raw)=>url+new URL(raw,'https://routes.invalid').hash;
 export const history=(entry,steps)=>[entry,...steps.map(s=>[s.op,s.url??s.ticket??s.id??s.value].filter(v=>v!==undefined).join(' '))].join(' · ');
 
 export const seeds=Object.freeze({'late-reply-applied':'return-A-old-first','back-does-not-cancel':'back-cancel','raw-url-entry':'plus','refused-address':'refused-live','double-back':'double-back','stateless-script':'stateless'});
@@ -140,7 +141,8 @@ async function compareWithReference(payload,site,tab,ref) {
         const actual=await snapshot(page);actual.painted=await page.evaluate(painted);actual.historyPosition=h.currentIndex-base;actual.historyEntries=h.entries.length-base;const keys=Object.keys(expected).filter(k=>!['plain','painted'].includes(k));
         try{compareFrame(Object.fromEntries(keys.map(k=>[k,actual[k]])),Object.fromEntries(keys.map(k=>[k,expected[k]])),`${payload.name} emitted step ${i}`);
         compareFrame(actual.address,expected.url,`${payload.name} address ${i}`,'address');
-        compareFrame(h.entries[h.currentIndex].url,origin+expected.url,`${payload.name} native URL ${i}`,'address');
+        const address=i?expected.url:openingAddress(expected.url,payload.scenario.entry);
+        compareFrame(h.entries[h.currentIndex].url,origin+address,`${payload.name} native URL ${i}`,'address');
         assert.ok(h.currentIndex>=base,`${payload.name} history leaves publication`);
         const wanted=expected.requests;
         await page.evaluate('Promise.allSettled([])');

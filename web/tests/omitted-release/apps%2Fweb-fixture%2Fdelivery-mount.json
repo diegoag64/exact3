@@ -2,20 +2,20 @@
   "apps/web-fixture/delivery-mount": {
     "files": {
       "404.html": {
-        "raw": 47536,
-        "sha256": "d0ef5020b1bbdba379bc00673abdf669f5b7c5f86dc4a8230900a2555f90aa11"
+        "raw": 47567,
+        "sha256": "35dd16e0c8d12f388411c266e786b19635300aae45e1b6364fa9ce4230afe742"
       },
       "detail/index.html": {
-        "raw": 47700,
-        "sha256": "ec5925ecd3fd250141608b8aeb53eaf11ef05dbc1dd0175022dca4d6ad50870a"
+        "raw": 47731,
+        "sha256": "b9a95535464107f0f86bcce92757180396d996f13b546bd9b23e35adf5969383"
       },
       "elsewhere/index.html": {
-        "raw": 47444,
-        "sha256": "17f4e0c22e48d1f0b624640c3c2cb2422416e993078debd66c2cb52083ca5ffb"
+        "raw": 47475,
+        "sha256": "5093f9decdaac6fc6d53736521941224b2d966c44db0bf345fe3166940b8e87b"
       },
       "index.html": {
-        "raw": 47444,
-        "sha256": "64448393a68340cadb064388ee19e13f9bee177dfcb1aebfe838d55e01e11b8f"
+        "raw": 47475,
+        "sha256": "e77f7f1462c70cff2db605f4d43fe19eceb0fd0de8393ea50cad5e658d0b89be"
       },
       "routes.json": {
         "raw": 366,

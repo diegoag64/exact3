@@ -78,7 +78,7 @@ function writeRecord(fields){
 }
 /*startup{*/let routeScope;const routeAddress=()=>location.pathname+location.search;/*}else{*/const start=current(),routeScope=start.scope||scopeKey+crypto.randomUUID(),routeAddress=()=>location.pathname+location.search;/*}startup*/
 function stamp(url,push){
-  if(url){history[push?'pushState':'replaceState'](null,'',url/*startup{*/+(!published/*continuation{*/||traversing===true/*}else{*//*}continuation*/?location.hash:'')/*}else{*//*continuation{*/+(traversing===true?location.hash:'')/*}else{*//*}continuation*//*}startup*/);record=null;}
+  if(url){history[push?'pushState':'replaceState'](null,'',/*startup{*//*continuation{*/url+(!published||traversing===true?location.hash:'')/*}else{*/published?url:url+location.hash/*}continuation*//*}else{*//*continuation{*/url+(traversing===true?location.hash:'')/*}else{*/published?url:url+location.hash/*}continuation*//*}startup*/);record=null;}
   else if(routeTop()[2]!==routeAddress())return;
   /*stamp-skip{*/if(!url&&published&&current().router===nav/*owner-kept{*/&&!keptVersion/*}else{*//*}owner-kept*/)return;
   /*}else{*//*}stamp-skip*//*owner-kept{*/const router=nav,version=keptVersion,kept=keptCopy();/*}else{*//*}owner-kept*/
@@ -93,7 +93,7 @@ function stamp(url,push){
   /*development{*/routeRetire(nav);
   /*}else{*//*}development*/}
 /*startup{*/function routeOpen(){const start=current();routeScope=start.scope||scopeKey+crypto.randomUUID();/*}else{*//*}startup*/try{
-  const d=routeURL(/*startup{*/routeAddress()/*}else{*//*continuation{*/regionState.entry||location.pathname+location.search/*}else{*//*cold-continuation{*/location.pathname+location.search+location.hash/*}else{*/routeAddress()+location.hash/*}cold-continuation*//*}continuation*//*}startup*/,true),router=start.router;
+  const d=routeURL(/*continuation{*/regionState.entry||location.pathname+location.search/*}else{*/routeAddress()/*}continuation*/,true),router=start.router;
   /*development{*/routeEntry={status:d.row.notfound?404:200,url:d.url};/*}else{*//*}development*/
   if(router?.stack.at(-1)[2]===d.url)nav=/*tabs{*/routeShape(router)/*}else{*/router/*}tabs*/;
   /*redo{*/if(start.scope){

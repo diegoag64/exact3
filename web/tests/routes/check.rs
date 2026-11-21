@@ -568,8 +568,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The shortened split stack adds pixel controls, carry seeds and counted row walks.
 // The split list checks root replacement, acceptance-time width and the connected outgoing tab.
 // Count the selector adapter, native work probes and row scrollers.
-// The cold-link journeys count canonical arrivals, restored positions and the pending-load race.
-const ROUTES_CHECK_CEILING: usize = 19663;
+// The cold-link journeys count canonical arrivals and restore races. The fragment comparison keeps full entry addresses.
+const ROUTES_CHECK_CEILING: usize = 19670;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

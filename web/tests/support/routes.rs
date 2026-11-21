@@ -221,7 +221,8 @@ fn restore_rows(
     Ok(())
 }
 pub fn admission(plan: &exact_plan::Plan, raw: &str) -> Value {
-    match exact_engine_host::web_entry_url(plan, raw) {
+    let address = raw.split_once('#').map_or(raw, |(address, _)| address);
+    match exact_engine_host::web_entry_url(plan, address) {
         Ok(url) => json!({"status":200,"url":url}),
         Err(r) => {
             json!({"status":if r.reason == exact_location::Reason::UnknownRoute {404}else{400},

@@ -99,9 +99,10 @@ function stackDigest(site, mode, seed) {
 }
 
 export function assertStackPublication(site, mode) {
+  // Authored Back matches the earlier entry through the path and query.
   const expected = {
-    dev: 'c44ff966be55c07579072bbdbfbe1a233c15fbe4f9b9f82fab16a679c3622aab',
-    release: '915a17b827a80565a4499baaa724ae50a0494253d048b62b328c05e2b60eb214',
+    dev: '52c33c8d174996104ef1fafd8cbc0999a6c8c89f99a04ae25232ef9386515409',
+    release: 'f76d8561239cc6532d1905bfd63b153bead7622fcf952fa10da3810ba2c98b94',
   };
   const message = 'stack-only publication matches its recorded artifacts';
   const check = seed => assert.equal(stackDigest(site,mode,seed),expected[mode],message);

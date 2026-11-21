@@ -17,6 +17,7 @@ export const SAME = { ...RULE, fallback: 'same' };
 
 const clone = (v) => structuredClone(v);
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o && k in o).map((k) => [k, o[k]]));
+const pathAndQuery = (address) => address.split('#', 1)[0];
 const refusal = (reason) => Object.assign(new Error(reason), { refusal: true });
 
 // ---- The routes table. A row is [name, pattern, parent]; a row without a parent is a tab root.
@@ -52,7 +53,7 @@ export const stackOf = (nav) => selected(nav)?.stack ?? [];
 export const topOf = (nav) => stackOf(nav).at(-1);
 export const visitsOf = (nav) => nav.tabs.flatMap((t) => t.stack);
 
-export function move(T, nav, op, raw) {
+export function move(T, nav, op, raw, destination) {
   const out = { tab: nav.tab, tabs: nav.tabs.map((t) => ({ name: t.name, stack: [...t.stack] })), next: nav.next };
   const mint = (route, url, tab = out.tab) => ({ id: out.next++, route, url, tab });
   if (op === 'select') {
@@ -67,7 +68,8 @@ export function move(T, nav, op, raw) {
     tab.stack = tab.stack.slice(0, Math.max(1, tab.stack.length - 1));
     return out;
   }
-  const d = T.match(raw), chain = T.chain(d);
+  const d = destination ?? T.match(raw);
+  const chain = op === 'open' ? T.chain(d) : null;
   if (!out.tabs.length) {
     for (const r of T.roots) out.tabs.push({ name: r.name, stack: [mint(r.name, r === d.route ? d.url : r.pattern, r.name)] });
   }
@@ -168,7 +170,7 @@ function keptSnapshot(w) {
 
 function stamp(w) {
   const s = w.s, e = current(w);
-  if (byOwner(w) && e.url !== topOf(s.nav).url) {
+  if (byOwner(w) && pathAndQuery(e.url) !== topOf(s.nav).url) {
     s.unaligned = s.releasedAt = e.key;
     return;
   }
@@ -206,7 +208,7 @@ function stamp(w) {
 }
 function capture(w) {
   const s = w.s, top = topOf(s.nav), e = current(w), f = w.screen.focus;
-  if (!s.published || s.awaited || (byOwner(w) && e.url !== top.url)) return;
+  if (!s.published || s.awaited || (byOwner(w) && pathAndQuery(e.url) !== top.url)) return;
   const before = e.rec;
   if (w.captureScroll && w.screen.waiting !== e.key) {
     e.rec = { ...e.rec, scroll: { visit: top.id, win: w.screen.win, own: w.screen.own[top.id] ?? 0, shared: { ...w.screen.shared } } };
@@ -254,21 +256,21 @@ function boot(w) {
   if (rec.scope && w.rules.ids === 'scope') for (const { rec: saved } of w.browser.entries) {
     if (saved?.scope === s.scope) next = Math.max(next, saved.router?.next ?? 0);
   }
-  try { s.nav = move(w.T, { ...EMPTY, next }, 'open', e.url); } catch (error) { s.refused = error.message; return; }
-  const adopted = adoptable(w, rec);
-  if (adopted) {
-    s.nav = clone(rec.router);
-    s.nav.next = Math.max(s.nav.next, next);
-  }
+  let adopted;
+  try {
+    const destination = w.T.match(pathAndQuery(e.url));
+    adopted = rec.router && topOf(rec.router)?.url === destination.url;
+    if (adopted) {
+      s.nav = clone(rec.router);
+      s.nav.next = Math.max(s.nav.next, next);
+    } else s.nav = move(w.T, { ...EMPTY, next }, 'open', destination.url, destination);
+  } catch (error) { s.refused = error.message; return; }
   if (byOwner(w) && adopted && w.ownNames.length) createOwn(w, visitsOf(s.nav), e);
   if (scalar && rec.kept) s.slots = readScalar(w, rec.kept);
   note(w, 'boot', e.key);
   commit(w, false);
   // Declared scrollers return from the record; the window and focus are the browser's.
   if (rec.scroll) placeScroll(w, rec.scroll);
-}
-function adoptable(w, rec) {
-  return rec.router && topOf(rec.router)?.url === topOf(w.s.nav).url;
 }
 
 // ---- One app turn: the body changes the draft, and an accepted draft is published at once.
@@ -309,7 +311,7 @@ function keptForTop(w, traversing) {
 const recordsVisit = (w, e, visit) => e.rec?.scope === w.s.scope && topOf(e.rec.router)?.id === visit.id;
 function targetOf(w, top) {
   const b = w.browser;
-  return b.entries.findLast((e, i) => i < b.at && e.url === top.url && recordsVisit(w, e, top));
+  return b.entries.findLast((e, i) => i < b.at && pathAndQuery(e.url) === top.url && recordsVisit(w, e, top));
 }
 
 // ---- Publication of an accepted turn's navigation into session history.
@@ -329,9 +331,12 @@ function commit(w, traversing) {
     if (scalarKept(w)) s.drafts.set(top.id, readScalar(w, s.slots));
     if (!s.awaited) request(w, target, splitList(w, pub));
   } else {
-    if ((changed || (s.awaited && replaces)) && ((pub && !traversing) || current(w).url !== top.url)) {
+    if ((changed || (s.awaited && replaces)) && ((pub && !traversing) || pathAndQuery(current(w).url) !== top.url)) {
       const grew = now.length > old.length && old.every((v, i) => v.id === now[i].id);
-      if (pub && !traversing && (tabChanged || grew)) pushState(w, top.url); else replaceState(w, top.url);
+      if (pub && !traversing && (tabChanged || grew)) pushState(w, top.url); else {
+        const hash = current(w).url.indexOf('#');
+        replaceState(w, top.url + (!pub && hash !== -1 ? current(w).url.slice(hash) : ''));
+      }
       s.unaligned = null;
     }
     s.awaited = null;
@@ -366,8 +371,8 @@ function follow(w) {
   turn(w, () => {
     let nav = s.nav;
     if (rec.router?.tab && nav.tabs.some((t) => t.name === rec.router.tab)) nav = { ...nav, tab: rec.router.tab };
-    const id = rec.router && topOf(rec.router)?.id;
-    const index = stackOf(nav).findLastIndex((v) => v.id === id && v.url === e.url);
+    const id = rec.router && topOf(rec.router)?.id, url = pathAndQuery(e.url);
+    const index = stackOf(nav).findLastIndex((v) => v.id === id && v.url === url);
     if (byOwner(w) && w.rules.seed === 'read-live-kept' && index >= 0 && w.ownKeys.length)
       readOwn(w, e, id);
     s.nav = index >= 0
@@ -388,12 +393,12 @@ function settle(w, refused) {
   s.awaited = null;
   s.unaligned = null;
   let saved = e.rec;
-  if (e.url !== top.url || !saved?.router || topOf(saved.router).id !== top.id) {
+  if (pathAndQuery(e.url) !== top.url || !saved?.router || topOf(saved.router).id !== top.id) {
     const target = targetOf(w, top);
     if (target && target.key !== refused?.key) { request(w, target, list); return; }
     saved = target?.rec;
   }
-  if (e.url !== top.url) {
+  if (pathAndQuery(e.url) !== top.url) {
     if (w.browser.failReplace && refused) { follow(w); return; }
     replaceState(w, top.url);
     e.rec = saved;
@@ -419,11 +424,12 @@ function wake(w) {
 //         its present address, is then another visit and never the one returned to
 function fallback(w, nav, e) {
   const rec = e.rec ?? {}, stack = stackOf(nav), rule = w.rules.fallback;
+  const url = pathAndQuery(e.url);
   const saved = rec.scope === w.s.scope && rec.router ? stackOf(rec.router) : [];
   const recorded = saved.at(-1);
-  const id = recorded?.url === e.url ? recorded.id : undefined;
+  const id = recorded?.url === url ? recorded.id : undefined;
   const go = () => {
-    const out = move(w.T, nav, 'go', e.url), top = topOf(out);
+    const out = move(w.T, nav, 'go', url), top = topOf(out);
     if (id !== undefined && top.id >= nav.next && byOwner(w) && w.ownKeys.length &&
         w.rules.seed !== 'omit-fresh-arrival-kept') createOwn(w, [top], e, id);
     return out;
@@ -432,7 +438,7 @@ function fallback(w, nav, e) {
   const absent = () => !visitsOf(nav).some((v) => v.id === id);
   // The visit pushed for this entry takes the id the entry recorded.
   const mint = () => {
-    const out = move(w.T, nav, 'mint', e.url);
+    const out = move(w.T, nav, 'mint', url);
     topOf(out).id = id;
     out.next = Math.max(nav.next, id + 1);
     if (byOwner(w) && w.ownNames.length) createOwn(w, [topOf(out)], e);
@@ -447,7 +453,7 @@ function fallback(w, nav, e) {
     return matches && absent() ? mint() : go();
   }
   if (!absent()) return go();
-  const at = stack.findLastIndex((v) => v.url === e.url);
+  const at = stack.findLastIndex((v) => v.url === url);
   if (at < 0) return mint();
   // A visit keeps its depth (I3), so the record is read at one row.
   w.reads++;
@@ -548,7 +554,7 @@ function receive(w, from, seedTicket) {
   else if (ticket) {
     const top = topOf(s.nav);
     if (w.rules.supersession === 'stamp') s.unaligned = current(w).key;
-    else if (current(w).url !== top.url) {
+    else if (pathAndQuery(current(w).url) !== top.url) {
       if (visitsOf(s.nav).includes(ticket.visit)) pushState(w, top.url);
       else {
         replaceState(w, top.url);
@@ -624,10 +630,10 @@ export function apply(w, [kind, a, b]) {
     entry.rec = clone({...entry.rec, ...a});
   } else if (kind === 'link') { // A routed link: the browser makes the entry, then the session follows.
     capture(w);
-    const [path, fragment] = a.split('#');
-    pushState(w, w.T.match(path).url);
+    const hash = a.indexOf('#'), path = pathAndQuery(a);
+    pushState(w, w.T.match(path).url + (hash < 0 ? '' : a.slice(hash)));
     turn(w, () => { s.nav = move(w.T, s.nav, 'go', path); }, 'link');
-    if (fragment) note(w, 'fragment', fragment);
+    if (hash >= 0) note(w, 'fragment', a.slice(hash + 1));
   } else if (kind === 'traverse') { // Toolbar Back and Forward, and history.go(n).
     if (!b0.entries[b0.at + a]) return w;
     capture(w);
@@ -720,7 +726,7 @@ export function broken(w) {
     return key === e.key && rec !== JSON.stringify({ ...JSON.parse(rec), ...pick(e.rec, ['scope', 'router', 'kept']) })
       ? 'I15: no stamp while a pop is awaited' : null;
   }
-  if (e.url !== top.url && s.unaligned !== e.key) return 'I6: the address is the top visit';
+  if (pathAndQuery(e.url) !== top.url && s.unaligned !== e.key) return 'I6: the address is the top visit';
   if (s.releasedAt === e.key) return null;
   if (e.rec?.scope !== s.scope) return 'I7: the current entry is the session\'s';
   if (JSON.stringify(e.rec.router) !== JSON.stringify(s.nav)) return 'I7: the current entry records the router';

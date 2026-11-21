@@ -13,10 +13,12 @@
 # The routed clock fixture includes the publication scope check.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
 # The route templates omit helpers and branches the plan cannot use.
-raw = 24140
+# The first rewrite keeps the browser fragment (+16 raw, +7 Brotli).
+# Back compares entry path and query (+14 raw, +3 Brotli).
+raw = 24171
 # The routed deadline fixture releases failed traversal requests and consumes superseded receipts.
 # A guarded corrective receipt carries pending arrival work through one shared entry. +46 Brotli bytes.
-brotli = 7679
+brotli = 7689
 helper_lines = 4
 helper_raw = 595
 helper_brotli = 352

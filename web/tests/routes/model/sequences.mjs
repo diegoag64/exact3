@@ -101,6 +101,15 @@ export const TRIPS = [...ALPHABET.filter((e) => e[0] !== 'draft' && e[0] !== 'co
 // A round trip: away and straight back, by one entry, by two, or by two steps of one.
 export const AWAY = [[-1, 1], [1, -1], [-2, 2], [2, -2], [-1, -1, 1, 1], [1, 1, -1, -1]];
 
+export const fragmentOpens = [
+  ['a cold open keeps the full entry address through a link and toolbar traversal', { routes: WORDS },
+    [['cold', '/#x'], ['link', '/a'], ['traverse', -1], ['traverse', 1]],
+    (w) => [see(w).entries, see(w).stack], [['/#x', '/a'], ['/', '/a']]],
+  ['a cold open resolves the query and leaves the fragment on the entry',
+    { routes: WORDS, schema: { ...SCALAR_SCHEMA, trip: 'fragment-query', query: ['q'] } },
+    [['cold', '/?q=blue#x']], (w) => [see(w).url, see(w).stack], ['/?q=blue#x', ['/?q=blue']]],
+];
+
 export const sequences = [
   // ---- A traversal to an entry whose visit is no longer live.
   ['forward to a pushed visit stays above the leaf it was pushed from', { routes: SHOP },
@@ -479,6 +488,7 @@ export const sequences = [
     [['cold', '/'], ['push', '/a'], ['push', '/a/more']], (w) => facts(w, 0), { top: false, shown: true, interactive: false }],
   ['wide: three levels show the root beside the top', { routes: SHOP, split: ['home'], width: 900 },
     [['cold', '/'], ['push', '/a'], ['push', '/a/more']], (w) => [facts(w, 0).shown, facts(w, 1).shown, facts(w, 2).shown], [true, false, true]],
+  ...fragmentOpens,
 ];
 
 const TWO_DRAFTS = [['cold', '/'], ['push', '/a'], ['draft', 'lower'], ['push', '/b'], ['draft', 'upper']];

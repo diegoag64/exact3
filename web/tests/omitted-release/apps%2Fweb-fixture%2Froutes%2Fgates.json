@@ -6,16 +6,16 @@
         "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
       },
       "index.html": {
-        "raw": 28540,
-        "sha256": "83a9cd5060e4d22f6c9ee1cbe3ab17b7ee5ca6c2cb4fc8612d117d1090ea9a41"
+        "raw": 28571,
+        "sha256": "662e9fd50f18fb2e6ed46de9ca3d4dd8de98907397295f758dd1eac6813b3181"
       },
       "routes.json": {
         "raw": 93,
         "sha256": "e3fbdaad9f88fdda90883403ae435e5fbadb078c7b1580cae4ed605cf8f32ce3"
       },
       "routes/1.html": {
-        "raw": 28557,
-        "sha256": "aab92545ca90b5d1c666808633d0f005c5528816a296297f3a64e271c36d985b"
+        "raw": 28588,
+        "sha256": "aae5346cd13f7278b1211dd911cea21eeae78a78ab391aa39c3e2ecd29978172"
       }
     },
     "inputs_sha256": "040d3501d86796aa7da89e0de707cc02463bd02bf008d4d614e31a2dc75daa2b"

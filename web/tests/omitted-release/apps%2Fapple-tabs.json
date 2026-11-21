@@ -6,24 +6,24 @@
         "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
       },
       "detail/index.html": {
-        "raw": 38558,
-        "sha256": "45967efee6072b3fa901283ced923f2a9ce9c107541f3388d3dd6430c63cbe0e"
+        "raw": 38589,
+        "sha256": "02857e36bf9d867edbe8b091619d5f78c4e3ec6cdd004e4541ef3d8749c33812"
       },
       "index.html": {
-        "raw": 38311,
-        "sha256": "5326fad4ccb68b0d566ce29df7ab38592bfc58dd1a04e613fc66937cf3869027"
+        "raw": 38342,
+        "sha256": "e81149c7392a09a988dc0694596b96a11eb1769b8a245d331ecd1a9fa517dc23"
       },
       "routes.json": {
         "raw": 490,
         "sha256": "fd60943a7dc3f906a621dc9b85b78c48e91600b3adba00661a79498634582412"
       },
       "saved/index.html": {
-        "raw": 38137,
-        "sha256": "865bbaa0870c35208bc0b46b01a0fad252d56556d5a1a8eda3ad5025af723b42"
+        "raw": 38168,
+        "sha256": "620d14e10b0a6409ac47ea54209b9aae2a5592c566500f8a806770a08e4afc43"
       },
       "search/index.html": {
-        "raw": 38140,
-        "sha256": "d765516053ce61b239eff1a3e8b50370792c29fcccf467d100efca6b7abeec99"
+        "raw": 38171,
+        "sha256": "db8703ac6fb323024db76a3f970925cc1f54d03b630b1ad7a99d3ddb63fd4d49"
       }
     },
     "inputs_sha256": "9a6bc0ec848bc894bf88aa22951d2cd4594ae4dccbda137cfeb133b0012c8226"

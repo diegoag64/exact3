@@ -2,20 +2,20 @@
   "apps/web-fixture/delivery-turn": {
     "files": {
       "404.html": {
-        "raw": 40359,
-        "sha256": "afb53efbe86b5d5c07485f8c6c74bb5de11842cc2254f48ba784552df5383ecd"
+        "raw": 40390,
+        "sha256": "9f2a6a07080d20b8ee58ad97803069a7b0e1bc9fab16c57053e87197ba9aaa38"
       },
       "detail/index.html": {
-        "raw": 40269,
-        "sha256": "82870c7541009732c3aaee3685c4ed20ec19850a9b017d8fa4ff3d1d09df5d16"
+        "raw": 40300,
+        "sha256": "2294f0cf60cd45df7f8f24352e70a89acfd8abc952ff61f1ca94e27aa9ed706d"
       },
       "index.html": {
-        "raw": 39979,
-        "sha256": "9048936374ed7af2b1e5bec92b431406011d4546089be1d7fc6ebbaed2325674"
+        "raw": 40010,
+        "sha256": "bbba57e0585fdb75c0f490398c4ea16e71b8117a9428efefd68fb88d58615aa7"
       },
       "other/index.html": {
-        "raw": 39979,
-        "sha256": "c036ead2415a556438d95d41f5f32df7a066e97efc4401a35d4a402eeddbe557"
+        "raw": 40010,
+        "sha256": "9fb6b5950ea7366e6c14bf9c5369b8e3e5d73321638ca96601bb5b4a9364d1dd"
       },
       "routes.json": {
         "raw": 338,

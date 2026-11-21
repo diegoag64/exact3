@@ -22,19 +22,19 @@
     "release": {
       "delta": {
         "document": {
-          "bytes": 4753,
-          "brotli": 1119
+          "brotli": 1140,
+          "bytes": 4753
         },
         "script": {
-          "bytes": 3897,
-          "brotli": 966
+          "brotli": 987,
+          "bytes": 3897
         },
         "style": {
-          "bytes": 795,
-          "brotli": 182
+          "brotli": 182,
+          "bytes": 795
         }
       },
-      "reason": "The document and inline script compare split and unsplit builds of the same route. Each artifact is compressed independently. The split publication includes covering styles, pane facts and selected scroll placement."
+      "reason": "The document and inline script compare split and unsplit builds of the same route. Each artifact is compressed independently. The split publication includes covering styles, pane facts and selected scroll placement. Matching the earlier entry by path and query changes the compression of both builds."
     }
   }
 }

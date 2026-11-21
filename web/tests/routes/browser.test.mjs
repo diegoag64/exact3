@@ -1,3 +1,4 @@
+import {fragmentOpenTests} from './fragment-open.mjs';
 import {deliveryOrderTests} from './delivery-order.mjs';
 import {tabStopTests} from "./tab-stops.mjs";
 import {historyCommitTests} from './history-commits.mjs';
@@ -113,6 +114,7 @@ async function tab({cache=false,viewport=false}={}) {
     close:()=>carrier.cdp.send('Target.closeTarget',{targetId}),
   };
 }
+fragmentOpenTests({test, afterAll});
 deliveryOrderTests(test);
 historyCommitTests({test,tab,afterAll});
 publicationScopeTests({test,tab,afterAll});

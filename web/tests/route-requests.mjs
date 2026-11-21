@@ -307,7 +307,7 @@ async function rejection(browser, origin, profile, kind, mode) {
 const regressions = ['controls', 'scope', 'missing-fetch', 'throwing-fetch', 'new-entry',
   'persisted', 'referer', 'kept-router', 'foreign-router', 'visit-field', 'router-field', 'formatter', 'carrier',
   'preparation', 'state-preparation', 'shared2', 'shared16', 'stamp-entry', 'route-gate', 'route-gate-reversed',
-  'referer-header', 'referer-meta', 'referer-late', 'worker-takeover', 'same-task', 'same-task-reverse'];
+  'referer-header', 'referer-meta', 'referer-late', 'fragment', 'worker-takeover', 'same-task', 'same-task-reverse'];
 const launchPath = '/items/7?q=blue';
 
 const earlyRequests = page => page.evaluate(`(() => {
@@ -317,7 +317,33 @@ const earlyRequests = page => page.evaluate(`(() => {
     .map(e=>[new URL(e.name).pathname,e.startTime-render]).sort();
 })()`);
 
+async function fragmentLaunch(browser, origin, profile, mode) {
+  current = `owners8/${mode}`;
+  for (const fragment of ['', '#x']) {
+    scenario = fragment ? 'fragment' : undefined;
+    received = [];
+    responseCounts.clear();
+    const page = await pageFor(browser, profile), began = performance.now();
+    try {
+      await page.send('Page.navigate', {url:origin+launchPath+fragment});
+      await presented(page, `${field('first')} === 'item/7#1' && ${field('second')} === 'extra/7:blue#1'`);
+      assert.equal(await page.evaluate('location.hash'), fragment);
+      assert.deepEqual(await page.evaluate('reading.error'), []);
+      assertStarts(received.filter(path => /^\/api\/(item|extra)\//.test(path)),
+        ['/api/item/7', '/api/extra/7?q=blue']);
+      const early = (await earlyRequests(page)).map(([path, relative]) => [path, relative < 0]);
+      assert.deepEqual(early, [['/api/extra/7',true], ['/api/item/7',true]],
+        'both fragment launch requests start before rendering');
+      const work = await page.evaluate('document.body.routeRequestWork ?? null');
+      assert.deepEqual(work, mode === 'development'
+        ? {prepared:2, starts:2, probes:3, promoted:2, retired:0} : null);
+      console.error(`FRAGMENT_LAUNCH ${mode}/${fragment || 'plain'} ${JSON.stringify({early,work,elapsedMs:performance.now()-began})}`);
+    } finally { await page.close(); }
+  }
+}
+
 async function regression(browser, origin, profile, mode, kind) {
+  if (kind === 'fragment') return fragmentLaunch(browser, origin, profile, mode);
   if (kind.startsWith('same-task')) {
     return heldReplies(browser, origin, profile, mode, kind.endsWith('-reverse'));
   }
@@ -656,6 +682,10 @@ const server = Bun.serve({
     // Mark entry into the published activation script without adding a DOM child.
     let tagged = false;
     let html = readFileSync(join(site, route.document), 'utf8');
+    if (seed === 'fragment-address' && scenario === 'fragment' && path === '/items/7') {
+      const address = 'address=location.pathname+location.search;';
+      html = seedOnce(html, address, 'address=location.pathname+location.search+location.hash;');
+    }
     if (seed === 'shared-work' && current === 'shared16/development' && path === '/items/7') {
       const anchor = 'try{for(const send of [';
       html = seedOnce(html, anchor, anchor + "void start(0,0,['7']),");

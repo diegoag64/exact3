@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Node} from './saves-hostless.mjs';
 import {compareFrame,comparisons,at as checkpoint} from './comparison.mjs';
-import {documentFor,seeds,replyFor,history as historyKey,listed,served,visitSeedRefusal,valueSeedRefusal} from './routes-publication.mjs';
+import {documentFor,seeds,replyFor,history as historyKey,listed,served,openingAddress,visitSeedRefusal,valueSeedRefusal} from './routes-publication.mjs';
 // Layout eligibility is exercised in browsers. The model supplies the selector surface.
 export const routeCSS = {
   escape(value) {
@@ -129,6 +129,7 @@ export async function compareRoute(p,path){
     Object.assign(f,{title:document.title,value:find('title')?.value??'',visible:f.url.startsWith('/items/')?'item':f.url.startsWith('/about')?'about':f.url.startsWith('/notes/')?'note':'home',historyPosition:at,historyEntries:entries.length});
     if(p.expected[i].list){f.list=[1,2].map(id=>find('title-'+id)?.textContent??'');f.error=find('error')?.textContent??'';}
     const expected={...p.expected[i]};delete expected.plain;delete expected.painted;compareFrame(f,expected,`${p.name} hostless step ${i}`);compareFrame(location.pathname+location.search,p.expected[i].url,`${p.name} address ${i}`,'address');
+    if(!i)compareFrame(location.pathname+location.search+location.hash,openingAddress(expected.url,p.scenario.entry),p.name+' opening address','address');
     compareFrame(fetches.map(({url,options:o},n)=>({ticket:n+1,url,method:o.method,body:o.body||'',headers:o.headers,forced:o.cache==='reload'})),p.expected[i].requests,`${p.name} fetches ${i}`,'requests sent');
     compareFrame(fetches.flatMap(({options:o},n)=>o.signal.aborted?[n+1]:[]),p.expected[i].cancelled,`${p.name} aborts ${i}`,'requests aborted');frames++;
   }catch(error){error.message=historyKey(p.scenario.entry,p.steps)+": "+error.message;throw checkpoint(i,error);}
