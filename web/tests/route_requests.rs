@@ -22,6 +22,10 @@ fn publish_route_requests() {
     .unwrap();
     let mut fixtures = vec![
         (
+            "ordering".to_owned(),
+            include_str!("route-requests/ordering.contract").to_owned(),
+        ),
+        (
             "requests".to_owned(),
             include_str!("route-requests/app.contract").to_owned(),
         ),
@@ -154,6 +158,9 @@ component App
             });
             assert_eq!(result.exit_code, 0, "{name}/{mode}: {:?}", result.findings);
             fs::write(site.with_extension("json"), result.result.to_string()).unwrap();
+            if name == "ordering" {
+                continue;
+            }
             let docs = limits["route_requests"]
                 .get(&name)
                 .and_then(|fixture| fixture.get(mode))

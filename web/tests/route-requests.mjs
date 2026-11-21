@@ -307,7 +307,7 @@ async function rejection(browser, origin, profile, kind, mode) {
 const regressions = ['controls', 'scope', 'missing-fetch', 'throwing-fetch', 'new-entry',
   'persisted', 'referer', 'kept-router', 'foreign-router', 'visit-field', 'router-field', 'formatter', 'carrier',
   'preparation', 'state-preparation', 'shared2', 'shared16', 'stamp-entry', 'route-gate', 'route-gate-reversed',
-  'referer-header', 'referer-meta', 'referer-late', 'worker-takeover'];
+  'referer-header', 'referer-meta', 'referer-late', 'worker-takeover', 'same-task', 'same-task-reverse'];
 const launchPath = '/items/7?q=blue';
 
 const earlyRequests = page => page.evaluate(`(() => {
@@ -318,6 +318,9 @@ const earlyRequests = page => page.evaluate(`(() => {
 })()`);
 
 async function regression(browser, origin, profile, mode, kind) {
+  if (kind.startsWith('same-task')) {
+    return heldReplies(browser, origin, profile, mode, kind.endsWith('-reverse'));
+  }
   scenario = kind;
   const site = {
     controls:'controls', scope:'controls', 'visit-field':'visit', 'router-field':'router-visit',
@@ -542,6 +545,51 @@ async function regression(browser, origin, profile, mode, kind) {
     await page.close();
     await isolated?.close();
   }
+}
+
+async function heldReplies(browser, origin, profile, mode, reverse) {
+  current = `ordering/${mode}`;
+  scenario = undefined;
+  received = [];
+  responseCounts.clear();
+  const page = await pageFor(browser, profile);
+  const first = '/api/item/7', second = '/api/extra/7';
+  const order = reverse ? [second, first] : [first, second];
+  try {
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `{
+      const nativeFetch = fetch;
+      const held = self.heldReplies = new Map();
+      self.releaseReplies = async () => {
+        const changes = [];
+        const observer = new MutationObserver(records => changes.push(...records.map(record => record.target.dataset.testid)));
+        for (const id of ['first', 'second']) observer.observe(document.querySelector('[data-testid="'+id+'"]'), {childList:true});
+        for (const path of ${JSON.stringify(order)}) held.get(path)();
+        return new Promise(done => setTimeout(() => {
+          observer.disconnect();
+          done({values:[${field('first')}, ${field('second')}], changes});
+        }, 0));
+      };
+      self.fetch = async (url, options) => {
+        const path = new URL(url).pathname;
+        const response = await nativeFetch(url, options);
+        if (!${JSON.stringify(order)}.includes(path)) return response;
+        const text = await response.text();
+        response.text = () => Promise.resolve(text);
+        return new Promise(done => held.set(path, () => done(response)));
+      };
+    }`});
+    await page.send('Page.navigate', {url:origin});
+    await presented(page, "!!document.querySelector('[data-testid=item-link]')");
+    await click(page, 'item-link');
+    await presented(page, "heldReplies.size === 2 && !!document.querySelector('[data-route-navigate]')");
+    assert.deepEqual(await page.evaluate(`[${field('first')}, ${field('second')}]`), ['', '']);
+    assert.deepEqual(await page.evaluate('releaseReplies()'), {
+      values:['item/7#1', 'extra/7:blue#1'],
+      changes:reverse ? ['second', 'first'] : ['first', 'second'],
+    }, 'both replies publish in delivery order before the next task');
+    assertStarts(received, [first, second + '?q=blue']);
+    assert.deepEqual(await page.evaluate('reading.error'), []);
+  } finally { await page.close(); }
 }
 
 const scratch = mkdtempSync(join(tmpdir(), 'exact-route-requests-'));

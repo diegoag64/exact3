@@ -86,14 +86,21 @@ pub(crate) fn value(
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
-    version_inputs(plan, codes, scope, false)
+    version_inputs(plan, codes, scope, Version::Full)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Version {
+    Full,
+    Membership,
+    Resource,
 }
 
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
     scope: &Scope,
-    membership: bool,
+    kind: Version,
 ) -> Result<Vec<String>, String> {
     let mut values = BTreeSet::new();
     let mut pending = codes;
@@ -107,7 +114,7 @@ fn version_inputs(
             if i.op == Opcode::LoadDerive && !crate::derive::validates(plan, id) {
                 pending.push(plan.derives[id as usize].body);
             }
-            if !membership {
+            if kind != Version::Membership {
                 for (operand, id) in i.op.operands().iter().zip(i.args) {
                     if matches!(operand, exact_plan::Operand::Idx("resources")) {
                         pending.extend(crate::active::resource_inputs(
@@ -117,17 +124,34 @@ fn version_inputs(
                     }
                 }
             }
+            if kind == Version::Resource {
+                match i.op {
+                    Opcode::LoadResource
+                    | Opcode::PendingResource
+                    | Opcode::FailedResource
+                    | Opcode::FailureResource => {}
+                    Opcode::LoadDerive
+                        if crate::derive::validates(plan, id)
+                            && crate::active::walk(plan, vec![plan.derives[id as usize].body])
+                                .iter()
+                                .any(|i| {
+                                    i.op.operands()
+                                        .contains(&exact_plan::Operand::Idx("resources"))
+                                }) => {}
+                    _ => continue,
+                }
+            }
             let value = match i.op {
                 Opcode::LoadDerive if crate::derive::validates(plan, id) => {
                     crate::derive::call(plan, id, scope)?
                 }
                 Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
                 Opcode::LoadSlot
-                    if !membership
+                    if kind == Version::Full
                         && crate::leaf_updates::enabled(plan)
                         && crate::leaf_updates::slots(plan).contains(&id) =>
                 {
-                    continue
+                    continue;
                 }
                 Opcode::LoadSlot => {
                     let index = crate::resource::slots(plan)
@@ -152,10 +176,57 @@ fn version_inputs(
             values.insert(value);
         }
     }
-    if !scope.flat {
+    if !scope.flat && kind != Version::Resource {
         values.extend(scope.values(plan));
     }
     Ok(values.into_iter().collect())
+}
+
+fn visit_inputs(
+    plan: &Plan,
+    node: NodesId,
+    scope: &Scope,
+    all: Vec<Code>,
+) -> Result<Vec<String>, String> {
+    if plan.resources.is_empty() {
+        return inputs(plan, all, scope);
+    }
+    let Some((visit, depth)) = members::visit(plan, &plan.node(node), scope) else {
+        return inputs(plan, all, scope);
+    };
+    let item = scope
+        .item(depth, crate::routes::joined(plan))
+        .ok_or("Missing visit scope")?;
+    let resources = version_inputs(plan, all.clone(), scope, Version::Resource)?;
+    let mut deps = inputs(plan, all, scope)?;
+    if resources.is_empty() {
+        return Ok(deps);
+    }
+    let mut excluded = BTreeMap::<String, Vec<String>>::new();
+    for (name, codes) in members::visit_codes(plan, node, visit) {
+        let active = version_inputs(plan, codes, scope, Version::Resource)?;
+        for input in &resources {
+            if active.binary_search(input).is_err() {
+                excluded
+                    .entry(input.clone())
+                    .or_default()
+                    .push(crate::resource::quote(name));
+            }
+        }
+    }
+    for dep in &mut deps {
+        if let Some(names) = excluded.get(dep) {
+            // Replace can change the name while keeping the visit's key.
+            let guard = names
+                .iter()
+                .map(|name| format!("{item}[1]==={name}"))
+                .collect::<Vec<_>>()
+                .join("||");
+            *dep = format!("{guard}?undefined:{dep}");
+            plan.facts.visit_resource_inputs.set(true);
+        }
+    }
+    Ok(deps)
 }
 fn node_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Code> + 'a {
     let bindings = plan.node(site).bindings;
@@ -166,12 +237,22 @@ fn node_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Co
         .map(|b| b.expr)
         .chain(crate::mode::inputs(plan, site))
         .chain(crate::drawing::codes(plan, &plan.node(site)))
+        .chain(crate::resource::pane_inputs(plan, site.0 as usize))
 }
 
 pub(crate) fn codes(
     plan: &Plan,
     parent: Option<NodesId>,
     arm: Option<ArmsId>,
+) -> (Vec<Code>, bool) {
+    codes_where(plan, parent, arm, &|_| true)
+}
+
+fn codes_where(
+    plan: &Plan,
+    parent: Option<NodesId>,
+    arm: Option<ArmsId>,
+    selected: &impl Fn(ArmsId) -> bool,
 ) -> (Vec<Code>, bool) {
     let mut all = vec![];
     let mut navigation = false;
@@ -185,7 +266,7 @@ pub(crate) fn codes(
             b.kind == exact_plan::BindingKind::Prop
                 && b.id == exact_kernel::PropId::NavigationKey as u16
         });
-        let (child, nav) = codes(plan, Some(NodesId(id as u32)), arm);
+        let (child, nav) = codes_where(plan, Some(NodesId(id as u32)), arm, selected);
         all.extend(child);
         navigation |= nav;
     }
@@ -194,8 +275,8 @@ pub(crate) fn codes(
         .filter(|(_, r)| crate::regions::included(plan, r.parent, r.arm))
     {
         all.extend([r.subject, r.key]);
-        for arm in r.arms.iter() {
-            let (child, nav) = codes(plan, None, Some(arm));
+        for arm in r.arms.iter().filter(|arm| selected(*arm)) {
+            let (child, nav) = codes_where(plan, None, Some(arm), selected);
             all.extend(child);
             navigation |= nav;
         }
@@ -244,7 +325,7 @@ pub(crate) fn row(
     let select =
         crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "select");
     let fast = crate::leaf_updates::indices(plan, if select { &all } else { &own });
-    let mut deps = inputs(plan, all, scope)?;
+    let mut deps = visit_inputs(plan, NodesId(id as u32), scope, all)?;
     for slot in &fast {
         deps.push(format!("s{slot}"));
     }
@@ -362,7 +443,7 @@ pub(crate) fn hidden(
     let version = if !membership.collection {
         None
     } else if !partitioned && !wide {
-        let narrow = version_inputs(plan, all, scope, true)?;
+        let narrow = version_inputs(plan, all, scope, Version::Membership)?;
         deps.retain(|dep| !narrow.contains(dep));
         deps.extend(narrow.iter().cloned());
         let narrow = print(narrow);
@@ -380,10 +461,15 @@ pub(crate) fn hidden(
         let item = scope
             .item(depth, crate::routes::joined(plan))
             .ok_or("membership visit is outside its shell scope")?;
-        let common = version_inputs(plan, std::mem::take(&mut membership.codes), scope, true)?;
+        let common = version_inputs(
+            plan,
+            std::mem::take(&mut membership.codes),
+            scope,
+            Version::Membership,
+        )?;
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (name, codes) in std::mem::take(&mut membership.arms) {
-            let mut inputs = version_inputs(plan, codes, scope, true)?;
+            let mut inputs = version_inputs(plan, codes, scope, Version::Membership)?;
             inputs.retain(|dep| common.binary_search(dep).is_err());
             if !inputs.is_empty() {
                 groups.entry(inputs).or_default().push(name);
@@ -431,7 +517,9 @@ pub(crate) fn hidden(
         Some(if compact {
             flags = ",m,w,n,t";
             let reads = deps.join(",");
-            let vector = format!("...(w=m?[]:[{reads}],t=m||((i,v=w[i])=>(w[i]=w.at(-1),w.pop(),v)),n={choices}[],w),...n");
+            let vector = format!(
+                "...(w=m?[]:[{reads}],t=m||((i,v=w[i])=>(w[i]=w.at(-1),w.pop(),v)),n={choices}[],w),...n"
+            );
             print(std::iter::once(vector).chain(common).collect())
         } else {
             format!("{choices}{}", pair(&[]))

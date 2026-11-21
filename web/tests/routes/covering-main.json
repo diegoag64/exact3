@@ -21,12 +21,12 @@
       }
     },
     "script": [
-      52365,
-      13712
+      52500,
+      13729
     ],
-    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression."
+    "reason": "+630 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation."
   },
-  "stack-0 release /": "6b45f9c3e2ad701888a407d121c7985bf3df8454b2bc55e40d5d9f14923b8fc1",
+  "stack-0 release /": "f57006df452cd332136ff880f8fb108154524e6a5b14cdc0964d10e2feee715a",
   "stack-2 release /detail/a/more": {
     "style": {
       "visit-home": {
@@ -55,10 +55,10 @@
       }
     },
     "script": [
-      56569,
-      14443
+      56783,
+      14474
     ],
-    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression."
+    "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation."
   },
   "stack-0 development /detail/a/more": {
     "style": {
@@ -82,12 +82,12 @@
       }
     },
     "script": [
-      56788,
-      14819
+      56923,
+      14841
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation."
   },
-  "stack-0 development /": "11ebbbdc8c0778a0bf30eead826fbfeff3dcf7a307c0ede5429d83189b76f0a2",
+  "stack-0 development /": "a9760d4cbf893128de83b2c30167032be27836d51192bec9222391f355687e3d",
   "stack-2 development /detail/a/more": {
     "style": {
       "visit-home": {
@@ -116,10 +116,10 @@
       }
     },
     "script": [
-      60818,
-      15515
+      61032,
+      15550
     ],
-    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script."
+    "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation."
   },
   "literal release /detail": "1581701c4e4dd0a0a710e7408b5d6e68f71085da3c59293d404e121a2e844b87",
   "literal release /missing": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",

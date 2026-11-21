@@ -8,6 +8,7 @@ import {fixtureReady} from './support/browser.mjs';
 import {inputFailures, journeyFailures, operations, pageSize, samples, sizes} from './turn-journey-laws.mjs';
 import {installProbes, readCounts} from './turn-journey-probe.mjs';
 import './turn-journey-laws.test.mjs';
+import './delivery-turn-browser.test.mjs';
 
 const modes = ['release', 'development'];
 const bar = Bun.TOML.parse(readFileSync(new URL('../../apps/web-fixture/bar.toml', import.meta.url), 'utf8'));
@@ -17,7 +18,7 @@ let browser, servers, output;
 
 beforeAll(async () => {
   output = mkdtempSync(resolve(tmpdir(), 'exact-turn-journey-'));
-  const cargo = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'turn-journey'],
+  const cargo = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'turn-journey', 'journey_publications', '--', '--exact'],
     {env: {...process.env, CARGO_INCREMENTAL: '0', EXACT_JOURNEY_OUTPUT: output},
       stdout: 'inherit', stderr: 'inherit'});
   expect(await cargo.exited).toBe(0);

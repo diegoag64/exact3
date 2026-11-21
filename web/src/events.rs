@@ -219,6 +219,7 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
         None,
         hover(plan),
         false,
+        false,
     )
 }
 const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
@@ -230,6 +231,7 @@ fn runtime_for(
     controls: Option<bool>,
     retire: bool,
     routed: bool,
+    retain_events: bool,
 ) -> String {
     let rows: Vec<_> = kinds
         .iter()
@@ -289,7 +291,11 @@ fn runtime_for(
         .iter()
         .any(|row| row.attachment == Attachment::Navigation)
     {
-        out.push_str("if(row.event[1]==='Navigation'){n._navigateRun=row.press;n.setAttribute('data-route-navigate','');return;}");
+        out.push_str(if retain_events {
+            "if(row.event[1]==='Navigation'){n._navigateRun=row.press;if(n.dataset.routeNavigate!=='')n.dataset.routeNavigate='';return;}"
+        } else {
+            "if(row.event[1]==='Navigation'){n._navigateRun=row.press;n.setAttribute('data-route-navigate','');return;}"
+        });
     }
     if rows.iter().any(|row| row.attachment == Attachment::Edge) {
         let edge = if retire {
@@ -376,16 +382,30 @@ pub(crate) fn retirement_turn(
 /// Keep press/input output byte-identical when a plan reaches no new mechanism.
 pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, String> {
     let multi = multiple(plan);
-    let helper = runtime_for(&kinds(plan), multi, true, false, None, hover(plan), false);
+    let helper = runtime_for(
+        &kinds(plan),
+        multi,
+        true,
+        false,
+        None,
+        hover(plan),
+        false,
+        false,
+    );
     if helper.is_empty() {
         return Ok(runtime.into());
     }
-    Ok(helper + &replace_once(runtime, anchor, &attachment(multi, anchor))?)
+    Ok(helper + &replace_once(runtime, anchor, &attachment(multi, anchor, false))?)
 }
 
-fn attachment(multi: bool, click: &str) -> String {
+fn attachment(multi: bool, click: &str, retain_events: bool) -> String {
     if multi {
-        format!("if(row.events){{for(const event of row.events)attachEvent(node,event);node.onclick=null;node._press=null;}}else if(row.event)attachEvent(node,row);else{{{click}}}")
+        let clear = if retain_events {
+            "if(node.onclick)node.onclick=null;"
+        } else {
+            "node.onclick=null;"
+        };
+        format!("if(row.events){{for(const event of row.events)attachEvent(node,event);{clear}node._press=null;}}else if(row.event)attachEvent(node,row);else{{{click}}}")
     } else {
         format!("if(row.event)attachEvent(node,row);else{{{click}}}")
     }
@@ -408,14 +428,23 @@ pub(crate) fn row_wire(
         rows.control_dispatch,
         rows.retired_events,
         routed,
+        rows.retain_events,
     );
-    let click = format!("{}node.onclick=row.press?node._door:null;", rows.click);
+    let press = "node.onclick=row.press?node._door:null;";
+    let click = if rows.retain_events {
+        format!(
+            "{}if(node.onclick!==(row.press?node._door:null)){press}",
+            rows.click
+        )
+    } else {
+        format!("{}{press}", rows.click)
+    };
     let attaches = kinds.iter().any(|kind| multi || extended(*kind));
     let (click, guard) = if !attaches {
         (click, "")
     } else {
         (
-            attachment(multi, &click),
+            attachment(multi, &click, rows.retain_events),
             if multi {
                 "&&!row.event&&!row.events"
             } else {

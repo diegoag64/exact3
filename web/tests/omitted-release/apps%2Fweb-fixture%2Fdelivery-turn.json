@@ -1,0 +1,13 @@
+{
+  "apps/web-fixture/delivery-turn": {
+    "exit": 0,
+    "files": {
+      "404.html": "f6b0b8d9f136303650b67cdaccff63e5e2147f668891a60688c5f0bcb065aa8a",
+      "detail/index.html": "c9d2e8620ebdfe0fd44c8a7a2adedc578344164790e473780cd5dd0ae5e0ddfa",
+      "index.html": "2accba01e7c23bd0b67504fce290fa5564e63a9d588fb218323d72bb1520d013",
+      "other/index.html": "e074afa1d34fbbbcc13aac1fd6de7d07ff05edfd0f99b6781a50d1de30b87c0e",
+      "routes.json": "b3faffe184cbb2da8ff03fb8645ae144c579c3542c51b6229a6050a6de6df527"
+    },
+    "inputs_sha256": "1e9f204badbfeb1171accecfebb5d9ec6a83cdec807d481f79cbd2b4c52450c8"
+  }
+}

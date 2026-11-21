@@ -3,11 +3,11 @@
     "exit": 0,
     "files": {
       "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-      "detail/index.html": "69f4ca52f241deb6ed5d4437c46000b3719d22a8dd3046f92343cb5c57c8c5b1",
-      "index.html": "c4289a55673f474cdabfddb8f9db1a1f9cae613adcf26aaabeb9b03dc683875f",
+      "detail/index.html": "26bd207919ffbb34716edd4388e79c59d319d24760fd1875f8c898434c78729e",
+      "index.html": "c9c7f9dba53d49cfb42cb280cf1f08eca72fe1892a934b1d2bff1e827a059d8a",
       "routes.json": "fd60943a7dc3f906a621dc9b85b78c48e91600b3adba00661a79498634582412",
-      "saved/index.html": "98a431e7cac853ab1f1e3b42457970715f7c02c5cf31811bd226badd32a47621",
-      "search/index.html": "d842a71a835133ca5b7bf823fdacfb4084029869221cba37ee79f39527bee967"
+      "saved/index.html": "5710842d2e382ce3aa4c525ad9af50f930365eb1801146ef0af8687f4b8f69fb",
+      "search/index.html": "0d74c405d3e73bd623aeccc66513bcab9e1cb6450c7b072885ac7649cd4ff696"
     },
     "inputs_sha256": "9a6bc0ec848bc894bf88aa22951d2cd4594ae4dccbda137cfeb133b0012c8226"
   }

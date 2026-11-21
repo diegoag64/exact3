@@ -3,7 +3,10 @@ use crate::{
     expr::{lower, Scope},
     plan::Plan,
 };
-use exact_plan::{ArmsId, BindingKind, Code, NodesId, NodesRow, Opcode, RegionKind, RegionsId};
+use exact_plan::{
+    ArmsId, BindingKind, Code, NodesId, NodesRow, Opcode, RegionKind, RegionsId, Value,
+};
+use exact_runner::vm;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -23,6 +26,97 @@ pub(super) fn visit(plan: &Plan, node: &NodesRow, scope: &Scope) -> Option<(Regi
     let depth = crate::route_scroll::entry_depth(plan, key.expr)?;
     let region = scope.frame_region(depth)?;
     crate::route_scroll::entries(plan, region, false).map(|_| (region, depth))
+}
+
+// A guard over the enclosing visit name can eliminate an arm from that
+// visit's inputs. Other guards keep both arms and their original evaluation.
+fn name_guard(plan: &Plan, code: Code, scope: &Scope, visit: RegionsId) -> Option<usize> {
+    use Opcode::{
+        BindLocal, Bool, DropLocal, Eq, Field, Jump, JumpIfFalse, LoadItem, LoadLocal, Ne, Not,
+        Pop, Return, Str,
+    };
+    let mut ops = vm::instructions(plan.code(code)).map(Result::unwrap);
+    let mut depth = None;
+    while let Some(op) = ops.next() {
+        match op.op {
+            LoadItem
+                if scope.frame_region(op.args[0]) == Some(visit)
+                    && ops
+                        .next()
+                        .is_some_and(|field| field.op == Field && field.args[0] == 1) =>
+            {
+                depth = Some(op.args[0] as usize);
+            }
+            BindLocal | DropLocal | LoadLocal | Bool | Str | Eq | Ne | Not | Jump | JumpIfFalse
+            | Pop | Return => {}
+            _ => return None,
+        }
+    }
+    depth
+}
+
+pub(super) fn visit_codes<'a>(
+    plan: &'a Plan,
+    node: NodesId,
+    visit: RegionsId,
+) -> impl Iterator<Item = (&'a str, Vec<Code>)> + 'a {
+    let strings = vm::intern(plan);
+    plan.routes.iter().map(move |route| {
+        let name = plan.str(route.name);
+        let selected = |arm| {
+            let region = plan.region(plan.arm(arm).region);
+            let answer = (|| {
+                if region.kind != RegionKind::When {
+                    return None;
+                }
+                let outer = Scope::at_arm(plan, region.arm?);
+                let depth = name_guard(plan, region.subject, &outer, visit)?;
+                visit_answer(plan, &strings, region.subject, depth, name)
+            })();
+            answer.is_none_or(|yes| yes == (region.arms.iter().next() == Some(arm)))
+        };
+        let (mut codes, _) = super::codes_where(plan, Some(node), plan.node(node).arm, &selected);
+        codes.extend(super::node_inputs(plan, node));
+        (name, codes)
+    })
+}
+
+fn visit_answer(
+    plan: &Plan,
+    strings: &vm::Strings,
+    code: Code,
+    depth: usize,
+    name: &str,
+) -> Option<bool> {
+    let mut frames = vec![vm::Frame::default(); depth + 1];
+    frames[0].item = Some(Value::record(vec![Value::Unit, Value::str(name)]));
+    let env = vm::Env {
+        demand: None,
+        plan,
+        strings,
+        frames: &frames,
+        router: None,
+        lists: None,
+        format: None,
+        geometry: None,
+        slots: &[],
+        derives: &[],
+        resources: (&[][..]).into(),
+        params: &[],
+        now_ms: 0.,
+        pending_resources: (&[][..]).into(),
+        current_resources: (&[][..]).into(),
+        failed_resources: (&[][..]).into(),
+        failed_why: (&[][..]).into(),
+        pending_mutations: &[],
+        failed_mutations: &[],
+        store_dependent_derives: &[],
+        store_dependent_resources: (&[][..]).into(),
+    };
+    match vm::eval(plan.code(code), &env, &[]).ok()?.value {
+        Value::Bool(yes) => Some(yes),
+        _ => None,
+    }
 }
 
 fn visit_name(plan: &Plan, code: Code, scope: &Scope, visit: RegionsId) -> Option<(u64, String)> {

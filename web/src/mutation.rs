@@ -289,6 +289,7 @@ pub(crate) fn script(
     plan.facts.view_each.set(false);
     plan.facts.member_collection.set(false);
     plan.facts.member_version.set(false);
+    plan.facts.visit_resource_inputs.set(false);
     let head_helpers = plan.facts.expr_helpers.take();
     census.mode_children = false;
     let view = view(plan, None, None, census, instances);
@@ -492,6 +493,8 @@ pub(crate) fn script(
     let retire_pins = if window_pins { "dropPins(node);" } else { "" };
     let drawing = plan.facts.drawings.enabled();
     let mut row_hooks = controls.rows(&format!("{retire_pins}{retire_events}"));
+    row_hooks.retain_events = plan.facts.visit_resource_inputs.get()
+        && !(development && crate::window_mode::bare(plan).is_some());
     if development {
         row_hooks.attrs.insert_str(
             0,

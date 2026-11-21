@@ -84,6 +84,7 @@ function observe(seed, sites) {
   }
   each = (rows, key, emit, site) => {
     visit('each');
+    if (active) active.iterations += rows.length;
     const item = rows[0];
     if (item?.length !== 2 || typeof item[0] !== 'number' || typeof item[1] !== 'string') {
       return native.each(rows, key, emit, site);
@@ -112,6 +113,11 @@ function observe(seed, sites) {
   }
   kept = (id, key, inputs, compute, site) => {
     visit('kept');
+    if (active && seed === 'delivery-scope' &&
+        bindingCache.get(id + '|' + key)?.value?.children?.some(row => row.attrs?.['data-testid'] === 'catalogue')) {
+      active.seededScopes++;
+      inputs = [null, ...inputs];
+    }
     return native.kept(id, key, inputs, recordBinding(id, key, inputs, compute, bindingCache), site);
   };
   region = (id, key, visible, version, compute, members, site) => {
@@ -137,21 +143,24 @@ function observe(seed, sites) {
       return result;
     });
   };
-  turn = body => {
+  turn = (body, ...args) => {
     if (active && seed === 'row') visitRow(catalogue(), 0);
-    const run = action => {
-      if (active) active.turns++;
-      return native.turn(action);
+    const run = (...args) => {
+      if (!active) return native.turn(...args);
+      active.turns++;
+      const start = performance.now();
+      try { return native.turn(...args); }
+      finally { active.turnMs += performance.now() - start; }
     };
-    const result = run(body);
+    const result = run(body, ...args);
     if (active && seed === 'turn') run(() => {});
     return result;
   };
 
   globalThis.journeyProbe = {
     begin() {
-      active = {rows: 0, copies: 0, generated: 0, writes: 0, bindings: 0, turns: 0, unchangedBindings: 0,
-        deriveSites: {}, sites: Object.fromEntries(sites.map(name => [name, 0]))};
+      active = {rows: 0, iterations: 0, copies: 0, generated: 0, writes: 0, bindings: 0, turns: 0, turnMs: 0, unchangedBindings: 0,
+        seededScopes: 0, deriveSites: {}, sites: Object.fromEntries(sites.map(name => [name, 0]))};
     },
     end() {
       const result = active;
@@ -169,7 +178,7 @@ function location(scriptId, line, column, source, offset) {
 
 // Use V8's named function range and breakable locations. Authored strings
 // cannot select where a probe attaches, and no script text is rewritten.
-export async function installProbes(page, seed) {
+export async function functionEntries(page, names) {
   const scripts = new Map();
   const listener = message => {
     if (message.sessionId === page.sessionId && message.method === 'Debugger.scriptParsed') {
@@ -183,34 +192,40 @@ export async function installProbes(page, seed) {
     await page.call('Profiler.startPreciseCoverage', {callCount: true, detailed: true});
     await page.load();
     const {result} = await page.call('Profiler.takePreciseCoverage');
-    const candidates = result.flatMap(script => script.url === page.url ? script.functions
-      .filter(fn => fn.functionName === 'turn').map(fn => [script.scriptId, fn.ranges[0]]) : []);
-    if (candidates.length !== 1) throw Error('Expected one named turn in the published document');
-    const [[scriptId, range]] = candidates;
-    const {startLine, startColumn} = scripts.get(scriptId);
-    const {scriptSource} = await page.call('Debugger.getScriptSource', {scriptId});
-    const at = offset => location(scriptId, startLine, startColumn, scriptSource, offset);
-    const {locations} = await page.call('Debugger.getPossibleBreakpoints', {
-      start: at(range.startOffset), end: at(range.endOffset), restrictToFunction: true,
-    });
-    if (!locations.length) throw Error('The published turn needs a breakable entry');
-    const args = [seed ?? null, [...scheduleSites, ...invalidationSites]].map(arg => JSON.stringify(arg)).join(',');
-    const expression = `(()=>{try{(${observe.toString()})(${args});}catch(error){globalThis.journeyProbeError=String(error);}return false;})()`;
-    const {breakpointId} = await page.call('Debugger.setBreakpoint', {location: locations[0], condition: expression});
-    try {
-      // The warm-up input runs through the regular event handler. It leaves
-      // the empty catalogue and draft unchanged.
-      await page.evaluate("document.querySelector('[data-testid=previous]').click()");
-      if (!(await page.evaluate('!!globalThis.journeyProbe'))) {
-        throw Error('The turn probe did not attach: ' + await page.evaluate('globalThis.journeyProbeError'));
-      }
-    } finally {
-      await page.call('Debugger.removeBreakpoint', {breakpointId});
-    }
-    return {scriptId, scriptSource};
+    return Object.fromEntries(await Promise.all(names.map(async name => {
+      const candidates = result.flatMap(script => script.url === page.url ? script.functions
+        .filter(fn => fn.functionName === name).map(fn => [script.scriptId, fn.ranges[0]]) : []);
+      if (candidates.length !== 1) throw Error('Expected one named ' + name + ' in the published document');
+      const [[scriptId, range]] = candidates;
+      const {startLine, startColumn} = scripts.get(scriptId);
+      const {scriptSource} = await page.call('Debugger.getScriptSource', {scriptId});
+      const at = offset => location(scriptId, startLine, startColumn, scriptSource, offset);
+      const {locations} = await page.call('Debugger.getPossibleBreakpoints', {
+        start: at(range.startOffset), end: at(range.endOffset), restrictToFunction: true,
+      });
+      if (!locations.length) throw Error('The published ' + name + ' needs a breakable entry');
+      return [name, {scriptId, scriptSource, location: locations[0]}];
+    })));
   } finally {
     page.browser.cdp.listeners.splice(page.browser.cdp.listeners.indexOf(listener), 1);
   }
+}
+
+export async function installProbes(page, seed) {
+  const {turn: {scriptId, scriptSource, location}} = await functionEntries(page, ['turn']);
+  const args = [seed ?? null, [...scheduleSites, ...invalidationSites]].map(arg => JSON.stringify(arg)).join(',');
+  const expression = `(()=>{try{(${observe.toString()})(${args});}catch(error){globalThis.journeyProbeError=String(error);}return false;})()`;
+  const {breakpointId} = await page.call('Debugger.setBreakpoint', {location, condition: expression});
+  try {
+    // The warm-up leaves the empty catalogue and draft unchanged.
+    await page.evaluate("document.querySelector('[data-testid=previous]').click()");
+    if (!(await page.evaluate('!!globalThis.journeyProbe'))) {
+      throw Error('The turn probe did not attach: ' + await page.evaluate('globalThis.journeyProbeError'));
+    }
+  } finally {
+    await page.call('Debugger.removeBreakpoint', {breakpointId});
+  }
+  return {scriptId, scriptSource};
 }
 
 const scheduleSites = ['kept', 'region', 'derived', 'each', 'patch'];
@@ -229,7 +244,7 @@ function blockCount(fn, source, statement) {
   return ranges[0].count;
 }
 
-export async function readCounts(page, {scriptId, scriptSource}) {
+export async function readCounts(page, {scriptId, scriptSource}, scopeBlocks = true) {
   const {result} = await page.call('Profiler.takePreciseCoverage');
   const script = result.find(s => s.scriptId === scriptId);
   if (!script) throw Error('No app script ran for the journey input');
@@ -245,7 +260,7 @@ export async function readCounts(page, {scriptId, scriptSource}) {
   if (sites.scopeRetire && (!walk || walk.ranges[0].count < sites.scopeRetire)) {
     throw Error('The retirement probe lost a root walk');
   }
-  if (walk) {
+  if (walk && scopeBlocks) {
     sites.walk = walk.ranges[0].count;
     for (const [name, statement] of [
       ['oldEntries', 'if(!b?.[field].has(key))'],
@@ -268,9 +283,12 @@ export async function readCounts(page, {scriptId, scriptSource}) {
     bindings: work.bindings,
     writes: work.writes + keys,
     rows: work.rows,
+    iterations: work.iterations,
     copies: work.copies,
     generated: work.generated,
     turns: work.turns,
+    turnMs: work.turnMs,
+    seededScopes: work.seededScopes,
     repeatedDerives: sum(evaluations.map(n => n - 1)),
     unchangedBindings: work.unchangedBindings,
     sites,

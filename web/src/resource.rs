@@ -225,6 +225,20 @@ pub(crate) fn outlet_key(plan: &Plan) -> Option<Code> {
         .map(|binding| binding.expr)
 }
 
+// Pane properties can read expressions declared outside the pane. Their
+// resource inputs belong to the pane even when none of its arms read them.
+pub(crate) fn pane_inputs(plan: &Plan, site: usize) -> Option<Code> {
+    if plan.resources.is_empty() || !crate::routes::split::pane(plan, site) {
+        return None;
+    }
+    outlet_key(plan).filter(|&code| {
+        active::walk(plan, vec![code]).iter().any(|i| {
+            i.op.operands()
+                .contains(&exact_plan::Operand::Idx("resources"))
+        })
+    })
+}
+
 fn nested(
     plan: &Plan,
     parent: Option<NodesId>,
@@ -487,7 +501,7 @@ fn nested(
                     let nav = matches!(prop, PropId::NavigationKey | PropId::NavigationBack);
                     let inert_key = prop == PropId::NavigationKey
                         && !outlet.is_empty()
-                        && !props::has_prop(plan, node_site, PropId::NavigationBack);
+                        && crate::routes::split::pane(plan, node_site);
                     let controlled =
                         || crate::projection::nodes::needs_control(plan, node_site, &node);
                     if head.is_none()

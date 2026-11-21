@@ -594,7 +594,7 @@ fn covered_fallback_digest(name: &str, site: &exact_op::Envelope) -> Option<Stri
         .unwrap();
     (artifact.revision != expected).then(|| {
         format!(
-            "{name}: digest {} differs from the ordinary membership publication {expected}",
+            "{name}: digest {} differs from the recorded membership publication {expected}",
             artifact.revision
         )
     })
