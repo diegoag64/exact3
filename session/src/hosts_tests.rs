@@ -13,6 +13,7 @@ struct Staged {
     work: Vec<Work<CapabilityInfo>>,
     replayed_work: Option<Vec<Work<CapabilityInfo>>>,
     work_on_wake: Option<Work<CapabilityInfo>>,
+    replay_manifest: Option<PathBuf>,
 }
 
 impl Staged {
@@ -33,6 +34,7 @@ impl Staged {
             work: vec![],
             replayed_work: None,
             work_on_wake: None,
+            replay_manifest: None,
         }
     }
 
@@ -60,6 +62,19 @@ impl Host for Staged {
                 self.answer = 0;
                 self.pending = false;
                 Answered::Relaunched
+            }
+            Record::SetStyle { .. } if self.replay_manifest.is_some() => {
+                let manifest = self.replay_manifest.as_ref().unwrap();
+                if !manifest.is_file() {
+                    return Answer {
+                        at: self.revisions(),
+                        result: Err(Box::new(Diagnostic::new(
+                            ids::SESSION_REFUSED,
+                            "app.json is missing; restore it",
+                        ))),
+                    };
+                }
+                Answered::StyleSet(exact_session_host::Applied::Replayed)
             }
             Record::Cancelled => Answered::Cancelled(vec![]),
             Record::Inspect(id) => {
@@ -280,6 +295,42 @@ fn record(running: &mut Running, record: Record) -> Answer {
         panic!("expected a host record")
     };
     serde_json::from_value(answer).unwrap()
+}
+
+#[test]
+fn failed_plain_checkpoint_replay_retains_the_accepted_edit() {
+    let root = std::env::temp_dir().join(format!("ex-host-reopen-{}", std::process::id()));
+    let manifest = root.join("app.json");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&manifest, "{}").unwrap();
+    let copy = manifest.clone();
+    let hosts = Hosts::default().carrier(
+        "staged",
+        Arc::new(move |_, _| {
+            let mut host = Staged::new();
+            host.replay_manifest = Some(copy.clone());
+            Ok(Box::new(host))
+        }),
+    );
+    let mut running = Running::new(hosts, &root, None, None);
+    let held = running.get("staged").unwrap();
+    let edit = Sent::Record(Record::SetStyle {
+        test_id: "sample".into(),
+        property: "opacity".into(),
+        value: "0.5".into(),
+    });
+    assert!(held.event(edit).unwrap().result.is_ok());
+    let point = running.checkpoint("staged");
+    std::fs::remove_file(&manifest).unwrap();
+    let refused = running.reopen("staged", &point).unwrap_err();
+    let after = running.checkpoint("staged");
+    std::fs::write(&manifest, "{}").unwrap();
+    let retried = running.reopen("staged", &point);
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(refused.code, Code::NotReproduced);
+    assert!(refused.message.contains("app.json"), "{refused:?}");
+    assert_eq!(after, point);
+    assert!(retried.is_ok(), "{retried:?}");
 }
 
 #[test]
@@ -595,4 +646,71 @@ fn selection_refusal_is_named_and_unsent() {
         serde_json::json!(["exact", "help", "select"])
     );
     assert_eq!(running.checkpoint("ios"), checkpoint);
+}
+
+#[test]
+fn engine_style_refuses_the_missing_private_design_without_moving_the_checkpoint() {
+    let root = std::env::temp_dir().join(format!("ex-engine-style-{}", std::process::id()));
+    let app = root.join("app");
+    let host_dir = root.join("hosts");
+    std::fs::create_dir_all(app.join("design")).unwrap();
+    let design = "forma fixture\n\ntheme\n  fixture.ink = #1d4ed8  scheme=fixed\n";
+    let source = "component App\n  view\n    text \"First\" testId=\"sample\" color=\"fixture.ink\" opacity=0.8\n";
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    std::fs::write(app.join("design/ink.forma"), design).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"test.engine","name":"Engine"},"forma":"design/ink.forma"}"#,
+    )
+    .unwrap();
+    let hosts = Hosts::default().carrier(
+        "engine",
+        Arc::new(|app, dir| {
+            Ok(Box::new(exact_session_host_interim::Interim::launch(
+                app, dir,
+            )?))
+        }),
+    );
+    let mut running = Running::new(hosts, &host_dir, Some(&app), None);
+    let send = |running: &mut Running, item| {
+        running
+            .record("engine", serde_json::to_value(item).unwrap())
+            .unwrap()
+    };
+    send(&mut running, Record::Open("/".into()));
+    let point = running.checkpoint("engine");
+    let captured = host_dir.join("engine/app");
+    std::fs::remove_file(captured.join("design/ink.forma")).unwrap();
+    let Said::Host(refused) = send(
+        &mut running,
+        Record::SetStyle {
+            test_id: "sample".into(),
+            property: "opacity".into(),
+            value: "0.5".into(),
+        },
+    ) else {
+        panic!("the edit must be refused")
+    };
+    let answer: Answer = serde_json::from_value(refused).unwrap();
+    let error = answer.result.unwrap_err();
+    let unchanged = running.checkpoint("engine") == point
+        && std::fs::read_to_string(app.join("app.contract")).unwrap() == source
+        && std::fs::read_to_string(captured.join("app.contract")).unwrap() == source;
+    send(&mut running, Record::Close);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(unchanged);
+    assert_eq!(error.id, ids::SESSION_REFUSED.name);
+    assert!(
+        error
+            .message
+            .contains("captured compiler input design/ink.forma"),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .message
+            .contains("restore it or close and reopen the engine host"),
+        "{error:?}"
+    );
+    assert!(!error.message.contains(root.to_str().unwrap()), "{error:?}");
 }

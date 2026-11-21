@@ -931,13 +931,16 @@ impl Host for Web {
         {
             let beginning = exact_static_web::edit_timing::start();
             let overlays = self.design.source_overlays();
-            let edit = match exact_session::edit::locate_in(
-                self.design.app(),
-                test_id,
-                property,
-                value,
-                &overlays,
-            ) {
+            let edit = self.design.with_held_design(|| {
+                exact_session::edit::locate_in(
+                    self.design.app(),
+                    test_id,
+                    property,
+                    value,
+                    &overlays,
+                )
+            });
+            let edit = match edit {
                 Ok(edit) => edit,
                 Err(r) => {
                     let id = if matches!(r, exact_session::edit::Refusal::Target(_)) {
@@ -961,7 +964,13 @@ impl Host for Web {
             let compiled = match compiled {
                 Ok(compiled) => compiled,
                 Err(error) => {
-                    return self.refused(exact_diag::ids::SESSION_REFUSED, error.to_string());
+                    let refusal =
+                        exact_session::edit::compile_refusal(error, self.design.app(), None);
+                    return self.refused_for(
+                        exact_diag::ids::SESSION_REFUSED,
+                        refusal.message().into(),
+                        "set-style",
+                    );
                 }
             };
             return self.answer_edit(

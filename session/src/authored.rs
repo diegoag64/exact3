@@ -35,7 +35,7 @@ impl File {
 impl Sources {
     pub fn read(app: &Path) -> Result<Self, String> {
         let root = app.canonicalize().map_err(|e| e.to_string())?;
-        let mut sources = Self::read_in(&root, &[], |_| true)?;
+        let mut sources = Self::read_in(&root, &[], |_| true, |error| error.to_string())?;
         if let Some(path) = contract::design_path(&root.join("app.contract")) {
             sources.design = Some(
                 sources
@@ -55,20 +55,22 @@ impl Sources {
     pub(crate) fn read_contracts(
         root: &Path,
         overlays: &[(PathBuf, String)],
+        refuse: impl Fn(contract::CompileError) -> String,
     ) -> Result<Self, String> {
-        Self::read_in(root, overlays, is_contract)
+        Self::read_in(root, overlays, is_contract, refuse)
     }
 
     fn read_in(
         root: &Path,
         overlays: &[(PathBuf, String)],
         includes: impl Fn(&Path) -> bool,
+        refuse: impl Fn(contract::CompileError) -> String,
     ) -> Result<Self, String> {
         let graph = contract::with_contract_texts(overlays.to_vec(), || {
             contract::source_graph(&root.join("app.contract"))
         });
-        if let Some(error) = graph.errors.first() {
-            return Err(error.to_string());
+        if let Some(error) = graph.errors.into_iter().next() {
+            return Err(refuse(error));
         }
         let mut files: BTreeMap<String, File> = BTreeMap::new();
         for (index, source) in graph.sources.into_iter().enumerate() {
@@ -84,8 +86,20 @@ impl Sources {
             let file = if let Some((_, text)) = overlays.iter().find(|(file, _)| *file == path) {
                 File::new(path, text.as_bytes())
             } else {
-                let bytes = std::fs::read(&path)
-                    .map_err(|e| format!("{name}: {e}; restore this source before reopening"))?;
+                let bytes = std::fs::read(&path).map_err(|error| {
+                    if is_contract(&path) {
+                        refuse(contract::CompileError {
+                            pass: "use",
+                            id: "contract-unreadable".into(),
+                            message: error.to_string(),
+                            span: Span::default(),
+                            file: Some(path.as_path().into()),
+                            related: Box::new([]),
+                        })
+                    } else {
+                        format!("{name}: {error}; restore this source before reopening")
+                    }
+                })?;
                 File::new(path, &bytes)
             };
             if let Some(previous) = files.get(&name) {

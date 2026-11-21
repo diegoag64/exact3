@@ -345,18 +345,35 @@ fn typed_replay_keeps_a_compiler_selected_design() {
     };
     assert!(matches!(colour(), Ok(Answered::Style(Some(value))) if value == "#1d4ed8ff"));
     let point = session.client.checkpoint();
-    let staged = session
+    let captured = session
         .dir
         .join("ios")
-        .join(session.dir.file_name().unwrap())
-        .join("source/design/ink.forma");
+        .join(session.dir.file_name().unwrap());
+    let staged = captured.join("source/design/ink.forma");
+    let before = fs::read(&source).unwrap();
     fs::remove_file(&staged).unwrap();
     let refused = session.answer(set_style(case.0, "16"));
+    assert!(
+        !staged.exists(),
+        "the refused edit recreated the captured design"
+    );
     fs::write(&staged, tokens).unwrap();
     assert!(
-        matches!(&refused.result, Err(error) if error.message.contains("captured compiler input design/ink.forma")),
+        matches!(&refused.result, Err(error) if error.message.contains("captured compiler input design/ink.forma")
+            && error.message.contains("restore it or close and reopen the iOS host")),
         "typed replay must name the missing compiler input: {refused:?}"
     );
+    assert_eq!(fs::read(&source).unwrap(), before);
+    assert_eq!(
+        fs::read(captured.join("source/app.contract")).unwrap(),
+        before
+    );
+    for replacement in ["replacement-edit-a", "replacement-edit-b"] {
+        assert!(
+            !captured.join(replacement).exists(),
+            "{replacement} was staged"
+        );
+    }
     assert_eq!(session.client.checkpoint(), point);
     assert_eq!(session.style("row_gap").1, "8px");
     assert!(matches!(colour(), Ok(Answered::Style(Some(value))) if value == "#1d4ed8ff"));
@@ -375,6 +392,32 @@ fn typed_replay_keeps_a_compiler_selected_design() {
     assert_eq!(session.client.checkpoint(), point);
     assert_eq!(session.style("row_gap").1, "16px");
     assert!(matches!(colour(), Ok(Answered::Style(Some(value))) if value == "#1d4ed8ff"));
+
+    let captured_manifest = captured.join("source/app.json");
+    let saved_manifest = fs::read(&captured_manifest).unwrap();
+    fs::remove_file(&captured_manifest).unwrap();
+    let refused = session.client.call(Op::ReopenHost {
+        host: "ios".into(),
+        checkpoint: point.clone(),
+    });
+    fs::write(&captured_manifest, saved_manifest).unwrap();
+    assert!(refused.unwrap_err().message.contains("app.json"));
+    assert_eq!(session.client.checkpoint(), point);
+    assert_eq!(session.style("row_gap").1, "16px");
+
+    let token = session.record(Record::SetToken {
+        name: "fixture.ink".into(),
+        value: "#15803d".into(),
+        range: None,
+    });
+    assert!(matches!(token, Ok(Said::Edited { .. })), "{token:?}");
+    assert!(matches!(colour(), Ok(Answered::Style(Some(value))) if value == "#15803dff"));
+    fs::remove_file(&staged).unwrap();
+    let edited = session.record(set_style("opacity", "0.5"));
+    assert!(matches!(edited, Ok(Said::Edited { .. })), "{edited:?}");
+    assert!(!staged.exists());
+    assert_eq!(session.style("opacity").1, "0.5");
+    assert!(matches!(colour(), Ok(Answered::Style(Some(value))) if value == "#15803dff"));
 }
 
 #[test]

@@ -538,6 +538,223 @@ fn assert_test_device_reaped(id: &str, app: &Path, dead: &str) {
 }
 
 #[test]
+fn typed_prepare_refuses_a_missing_captured_design() {
+    let scratch = caltrain::Scratch::at(
+        std::env::temp_dir().join(format!("ex-ios-typed-prepare-{}", std::process::id())),
+    );
+    let app = &scratch.0;
+    let source = app.join("app.contract");
+    let design = app.join("design/ink.forma");
+    fs::create_dir_all(design.parent().unwrap()).unwrap();
+    let before = "component App\n  view\n    column testId=\"sample\" row-gap=8\n      text \"First\" color=\"fixture.ink\"\n      text \"Second\"\n";
+    fs::write(&source, before).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"typed-prepare","name":"Typed prepare"},"forma":"design/ink.forma"}"#,
+    )
+    .unwrap();
+    fs::write(
+        &design,
+        "forma fixture\n\ntheme\n  fixture.ink = #1d4ed8  scheme=fixed\n",
+    )
+    .unwrap();
+
+    let record = Record::SetStyle {
+        test_id: "sample".into(),
+        property: "row-gap".into(),
+        value: "16".into(),
+    };
+    let prepare = || edit::prepare_style(&source, &record, None, None, None);
+    assert!(prepare().unwrap().after.contains("row-gap=16"));
+    fs::remove_file(&design).unwrap();
+    for directory in [false, true] {
+        if directory {
+            fs::create_dir(&design).unwrap();
+        }
+        let error = prepare().expect_err("captured input must refuse the edit");
+        assert_eq!(error.id, "session.refused");
+        assert!(
+            error
+                .message
+                .contains("captured compiler input design/ink.forma"),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .message
+                .contains("restore it or close and reopen the iOS host"),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(&source).unwrap(), before);
+    }
+}
+
+#[test]
+fn style_preparation_accepts_held_design_and_the_import_spelling_it_reads() {
+    let scratch = caltrain::Scratch::at(
+        std::env::temp_dir().join(format!("ex-ios-held-inputs-{}", std::process::id())),
+    );
+    let app = &scratch.0;
+    let source = app.join("app.contract");
+    let design = app.join("design.forma");
+    let alias = app.join("alias.contract");
+    let original = app.join("original.contract");
+    let icon = app.join("assets/example.svg");
+    fs::create_dir_all(icon.parent().unwrap()).unwrap();
+    fs::write(&icon, r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h10v10z"/></svg>"#).unwrap();
+    fs::write(&original, "component Part\n  view\n    text \"Part\"\n").unwrap();
+    std::os::unix::fs::symlink(&original, &alias).unwrap();
+    fs::write(&source, "use Part from \"./alias.contract\"\ncomponent App\n  view\n    column testId=\"sample\"\n      Part()\n      text \"First\" color=\"fixture.ink\"\n").unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"held-inputs","name":"Held inputs"},"forma":"design.forma"}"#,
+    )
+    .unwrap();
+    let previous = "forma fixture\n\ntheme\n  fixture.ink = #1d4ed8  scheme=fixed\n";
+    fs::write(
+        &design,
+        format!("{previous}\nicons\n  fixture.star = icon(svg \"example.svg\")\n"),
+    )
+    .unwrap();
+    let plan = contract::compile_path(&source).unwrap().encode();
+    fs::write(app.join("hello.plan"), plan).unwrap();
+    let (held, publication, _) =
+        design::prepare(app, &source, None, "fixture.ink", "#b91c1c").unwrap();
+    assert!(publication.is_some());
+    let without_icon = previous.replace("#1d4ed8", "#b91c1c");
+
+    let captured = edit::CompilerInputs::read(app).unwrap();
+    fs::remove_file(&alias).unwrap();
+    fs::copy(&original, &alias).unwrap();
+    let record = Record::SetStyle {
+        test_id: "sample".into(),
+        property: "row-gap".into(),
+        value: "16".into(),
+    };
+    assert!(captured.check(app).is_ok());
+    for (missing, held) in [
+        (&design, held.as_str()),
+        (&icon, without_icon.as_str()),
+        (&original, held.as_str()),
+    ] {
+        let before = fs::read(missing).unwrap();
+        fs::remove_file(missing).unwrap();
+        assert!(
+            captured.check(app).is_err(),
+            "the launch census included {missing:?}"
+        );
+        let edit =
+            edit::prepare_style(&source, &record, None, Some((&design, held)), None).unwrap();
+        contract::with_design_text(&design, held.into(), || {
+            exact_session::edit::mapped(&edit).unwrap();
+        });
+        assert!(edit.after.contains("row-gap=16"));
+        fs::write(missing, before).unwrap();
+    }
+    fs::remove_file(&alias).unwrap();
+    let error = edit::prepare_style(&source, &record, None, None, None).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("captured compiler input alias.contract:"),
+        "{error:?}"
+    );
+    assert!(!error.message.contains(app.to_str().unwrap()), "{error:?}");
+    fs::copy(&original, &alias).unwrap();
+    fs::remove_file(app.join("app.json")).unwrap();
+    let beside = source.with_extension("forma");
+    let edit = edit::prepare_style(&source, &record, None, Some((&beside, &held)), None).unwrap();
+    contract::with_design_text(&beside, held, || {
+        exact_session::edit::mapped(&edit).unwrap();
+    });
+}
+
+#[test]
+fn replacement_compile_refusal_leaves_no_output() {
+    let scratch = caltrain::Scratch::at(
+        std::env::temp_dir().join(format!("ex-ios-compile-replace-{}", std::process::id())),
+    );
+    let app = scratch.0.join("app");
+    fs::create_dir_all(app.join("design")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App\n  view\n    text \"First\" testId=\"sample\" color=\"fixture.ink\"\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"typed-replace","name":"Typed replace"},"forma":"design/ink.forma"}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("design/ink.forma"),
+        "forma fixture\n\ntheme\n  fixture.ink = #1d4ed8  scheme=fixed\n",
+    )
+    .unwrap();
+    let active_root = scratch.0.join("started");
+    let active = Resident::launch("started", &active_root, &app).unwrap();
+    let capture = active_root.join("source");
+    let source = capture.join("app.contract");
+    let design = capture.join("design/ink.forma");
+    let replacement = scratch.0.join("replacement-edit-a");
+    let published = fs::read(active_root.join("product.json")).unwrap();
+    let prepared = edit::prepare_style(
+        &source,
+        &Record::SetStyle {
+            test_id: "sample".into(),
+            property: "opacity".into(),
+            value: "0.5".into(),
+        },
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let candidate = || {
+        edit::replace_publication(
+            &active,
+            "edit-a",
+            &replacement,
+            &source,
+            Some(&prepared.after),
+            None,
+            None,
+        )
+    };
+    let original = fs::read(&design).unwrap();
+    fs::remove_file(&design).unwrap();
+    let result = candidate().err().expect("missing design");
+    assert!(!replacement.exists(), "a refused compile left its output");
+    assert!(
+        result.contains("captured compiler input design/ink.forma:"),
+        "{result}"
+    );
+    assert!(
+        result.contains("restore it or close and reopen the iOS host"),
+        "{result}"
+    );
+    assert!(!result.contains(scratch.0.to_str().unwrap()), "{result}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), prepared.before);
+    assert_eq!(
+        fs::read(active_root.join("product.json")).unwrap(),
+        published
+    );
+    assert!(matches!(
+        fs::File::open(&active_root).unwrap().try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    fs::write(&design, original).unwrap();
+    fs::remove_file(capture.join("app.json")).unwrap();
+    let result = candidate().err().expect("missing manifest");
+    assert!(!replacement.exists(), "a refused replay left its output");
+    assert!(result.contains("app.json"), "{result}");
+    assert_eq!(
+        fs::read(active_root.join("product.json")).unwrap(),
+        published
+    );
+}
+
+#[test]
 #[ignore = "seeds a real file reset failure on the simulator"]
 fn seeded_failed_reset_leaves_the_live_app_and_journal() {
     let name = format!("reset-{}", std::process::id());

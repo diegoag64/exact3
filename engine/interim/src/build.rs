@@ -17,7 +17,15 @@ pub struct Compiled {
 impl Compiled {
     /// Compile `app`, an app's `app.contract`, with its development source map.
     pub fn new(app: &Path) -> Result<Self, String> {
-        let (plan, map) = contract::compile_path_mapped(app).map_err(|e| e.to_string())?;
+        Self::with_refusal(app, |error| error.to_string())
+    }
+
+    /// Compile with the calling host's source diagnostic renderer.
+    pub fn with_refusal(
+        app: &Path,
+        refuse: impl FnOnce(contract::CompileError) -> String,
+    ) -> Result<Self, String> {
+        let (plan, map) = contract::compile_path_mapped(app).map_err(refuse)?;
         let directory = app
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

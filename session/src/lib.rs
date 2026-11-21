@@ -1114,11 +1114,40 @@ pub fn close(dir: &Path) -> Result<(), Refused> {
 /// and kept across its reopens, so no other session, of this app or another, accepts its
 /// completions (LLP 1172.025 A7).
 pub fn interim_for(app: &Path, dir: &Path) -> impl Fn() -> Result<Interim, String> + Send {
+    interim_for_with(app, dir, None)
+}
+
+/// An engine maker whose compile and checkpoint replay run on a private capture.
+pub fn interim_for_capture(
+    app: &Path,
+    dir: &Path,
+    host: &'static str,
+) -> impl Fn() -> Result<Interim, String> + Send {
+    interim_for_with(app, dir, Some(host))
+}
+
+fn interim_for_with(
+    app: &Path,
+    dir: &Path,
+    host: Option<&'static str>,
+) -> impl Fn() -> Result<Interim, String> + Send {
     let dir = digest(0, dir.as_os_str().as_encoded_bytes());
     let now = format!("{:?}", (std::process::id(), SystemTime::now()));
     let session = (digest(dir, now.as_bytes()) >> 1) | 1;
     let app = app.join("app.contract");
-    move || Interim::new(&app, session)
+    move || {
+        let compiled = exact_engine_interim::Compiled::with_refusal(&app, |error| {
+            if let Some(host) = host {
+                let root = app.parent().expect("an app directory");
+                edit::compile_refusal(error, root, Some(host))
+                    .message()
+                    .to_owned()
+            } else {
+                error.to_string()
+            }
+        })?;
+        Interim::compiled(&compiled, session)
+    }
 }
 
 /// The engine for an app directory with the app's own identity: two sessions of one app

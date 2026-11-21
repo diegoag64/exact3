@@ -14,15 +14,23 @@ pub fn prepare(
     let design = contract::design_path(source).ok_or_else(missing)?;
     let before = match current {
         Some(text) => text.to_owned(),
-        None => fs::read_to_string(&design).map_err(|e| {
-            format!(
-                "set-token {name} could not read {} ({e}). Restore the selected design.",
-                design.display()
-            )
+        None => fs::read_to_string(&design).map_err(|error| {
+            let app = source.parent().expect("private app directory");
+            exact_session::edit::input_refusal(app, Some("iOS"), &design, &error.to_string())
+                .message()
+                .to_owned()
         })?,
     };
     let params = contract::forma_params::params_of(source);
     if params.failed {
+        if let Err(error) = contract::compile_path(source) {
+            let app = source.parent().expect("private app directory");
+            return Err(
+                exact_session::edit::compile_refusal(error, app, Some("iOS"))
+                    .message()
+                    .to_owned(),
+            );
+        }
         return Err("restore the launched source before editing its design".into());
     }
     let vocab = contract_lower::forma_vocab();

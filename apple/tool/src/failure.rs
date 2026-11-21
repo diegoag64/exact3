@@ -34,6 +34,8 @@ pub enum Failure {
     Admission(Vec<Diagnostic>),
     /// A defect in the tool or in the sources it builds.
     Internal(String),
+    /// The compiler refused the app source for a resident product.
+    Compile(Box<contract::CompileError>),
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
@@ -57,7 +59,7 @@ impl Failure {
             Failure::Usage(..) => Class::Usage,
             Failure::Environment(_) => Class::Environment,
             Failure::Findings(_) | Failure::Admission(_) => Class::Finding,
-            Failure::Internal(_) => Class::Internal,
+            Failure::Internal(_) | Failure::Compile(_) => Class::Internal,
         }
     }
 
@@ -85,9 +87,9 @@ impl Failure {
                 "Install what the message names and run the operation again",
             ),
             Failure::Findings(findings) | Failure::Admission(findings) => findings,
-            Failure::Internal(message) => record(
+            failure @ (Failure::Internal(_) | Failure::Compile(_)) => record(
                 ids::CLI_INTERNAL,
-                message,
+                failure.to_string(),
                 "The operation stopped on a defect in the tool or its sources.",
                 "Report the defect with this command and its envelope",
             ),
@@ -110,6 +112,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Failure::Usage(_, m) | Failure::Environment(m) | Failure::Internal(m) => f.write_str(m),
+            Failure::Compile(error) => write!(f, "app compilation refused: {error:?}"),
             Failure::Findings(findings) | Failure::Admission(findings) => {
                 let separator = if matches!(self, Failure::Admission(_)) {
                     "\n"

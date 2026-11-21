@@ -1,5 +1,5 @@
 use super::*;
-use exact_session::edit::{locate_in, Refusal};
+use exact_session::edit::{compile_refusal, input_refusal, locate_in_capture, Edit, Refusal};
 #[cfg(test)]
 use exact_session_host::Verdict;
 use exact_session_host::{Applied, BuildInput, ReplayDrafts, StagedStyle, StyleAccepted};
@@ -44,6 +44,98 @@ impl CompilerInputs {
     }
 }
 
+pub(super) fn prepare_style(
+    source: &Path,
+    record: &Record,
+    held: Option<&str>,
+    design: Option<(&Path, &str)>,
+    source_digest: Option<&str>,
+) -> Result<Edit, Box<Diagnostic>> {
+    let Record::SetStyle {
+        test_id,
+        property,
+        value,
+    } = record
+    else {
+        unreachable!("this arm takes a typed style edit")
+    };
+    let app = source.parent().expect("private app directory");
+    let before = match held {
+        Some(text) => text.to_owned(),
+        None => fs::read_to_string(source).map_err(|error| {
+            let refusal = input_refusal(app, Some("iOS"), source, &error.to_string());
+            edit_refusal(ids::SESSION_REFUSED, refusal.message())
+        })?,
+    };
+    if let Some(wanted) = source_digest {
+        let held = exact_session_host::revision_of(&[], before.as_bytes());
+        if held != wanted {
+            return Err(edit_refusal(
+                    ids::SESSION_REFUSED,
+                    format!("stale source preimage. The host built {held}, and the edit expects {wanted}. Close and open the host on the current source, then retry."),
+                ));
+        }
+    }
+    let locate = || {
+        let edit = locate_in_capture(
+            app,
+            "iOS",
+            test_id,
+            property,
+            value,
+            &[(source.to_owned(), before)],
+        )?;
+        edit.entry_only()?;
+        Ok(edit)
+    };
+    let result = match design {
+        Some((path, text)) => contract::with_design_text(path, text.to_owned(), locate),
+        None => locate(),
+    };
+    result.map_err(|r| {
+        let id = if matches!(r, Refusal::Target(_)) {
+            ids::SESSION_NO_TARGET
+        } else {
+            ids::SESSION_REFUSED
+        };
+        edit_refusal(id, r.message())
+    })
+}
+
+pub(super) fn replace_publication(
+    active: &Publication,
+    session: &str,
+    out: &Path,
+    source: &Path,
+    typed: Option<&str>,
+    design: Option<(&Path, &str)>,
+    change: Option<BuildInput>,
+) -> Result<Publication, String> {
+    let overlay = typed
+        .map(|text| (source.to_owned(), text.to_owned()))
+        .into_iter()
+        .collect();
+    let app = source.parent().expect("private app directory");
+    contract::with_contract_texts(overlay, || {
+        let stamp = || {
+            active
+                .replace(session, out, source, change)
+                .map_err(|error| match error {
+                    exact_apple_tool::Failure::Compile(error) => {
+                        compile_refusal(*error, app, Some("iOS"))
+                            .message()
+                            .to_owned()
+                    }
+                    other => other.to_string(),
+                })
+        };
+        match design {
+            Some((path, text)) => contract::with_design_text(path, text.to_owned(), stamp),
+            None => stamp(),
+        }
+    })
+}
+
 fn edit_refusal(id: exact_diag::Id, reason: impl Into<String>) -> Box<Diagnostic> {
     Box::new(Diagnostic::new(id, reason).fix(Fix::command(
         "Read the edit rule",
@@ -58,8 +150,14 @@ impl Ios {
     }
 
     pub(super) fn relaunch(&mut self) -> Result<Answered, String> {
-        self.compiler_inputs
-            .check(&self.lease.with_file_name("source"))?;
+        let source = self.private_source();
+        let app = source.parent().expect("private app directory");
+        self.compiler_inputs.check(app)?;
+        if self.product.manifest().declared && !app.join("app.json").is_file() {
+            return Err(
+                "captured app.json is missing; restore it or close and reopen the iOS host".into(),
+            );
+        }
         match fs::symlink_metadata(&self.socket) {
             Ok(metadata) if metadata.is_dir() => {
                 return Err(format!(
@@ -92,51 +190,24 @@ impl Ios {
         source_digest: Option<&str>,
         accept: impl FnOnce(&mut Self, Answered, replay::Reached) -> Result<T, Box<Diagnostic>>,
     ) -> Result<T, Box<Diagnostic>> {
-        let Record::SetStyle {
-            test_id,
-            property,
-            value,
-        } = &record
-        else {
-            unreachable!("this arm takes a typed style edit")
-        };
         let source = self.private_source();
-        let before = match &self.source {
-            Some(text) => text.clone(),
-            None => fs::read_to_string(&source).map_err(refused)?,
-        };
-        if let Some(wanted) = source_digest {
-            let held = exact_session_host::revision_of(&[], before.as_bytes());
-            if held != wanted {
-                return Err(edit_refusal(
-                    ids::SESSION_REFUSED,
-                    format!("stale source preimage. The host built {held}, and the edit expects {wanted}. Close and open the host on the current source, then retry."),
-                ));
-            }
-        }
-        let result = locate_in(
-            source.parent().expect("private app directory"),
-            test_id,
-            property,
-            value,
-            &[(source.clone(), before.clone())],
-        )
-        .and_then(|edit| {
-            edit.entry_only()?;
-            Ok(edit)
-        });
-        let edit = result.map_err(|r| {
-            let id = if matches!(r, Refusal::Target(_)) {
-                ids::SESSION_NO_TARGET
-            } else {
-                ids::SESSION_REFUSED
-            };
-            edit_refusal(id, r.message())
-        })?;
+        let design = self
+            .design
+            .as_ref()
+            .map(|text| (self.design_file(&source), text));
+        let edit = prepare_style(
+            &source,
+            &record,
+            self.source.as_deref(),
+            design
+                .as_ref()
+                .map(|(path, text)| (path.as_path(), text.as_str())),
+            source_digest,
+        )?;
         let (text, at) = (edit.after, edit.at);
         #[cfg(test)]
         self.count_edit_work("builds", 1);
-        let change = (before != text).then(|| BuildInput {
+        let change = (edit.before != text).then(|| BuildInput {
             file: "app.contract".into(),
             range: Some([at.line, at.col, at.line, at.end_col]),
         });
@@ -165,10 +236,19 @@ impl Ios {
             .into_iter()
             .collect::<Vec<_>>();
         let active = self.publication();
-        let (text, publication, change) = contract::with_contract_texts(overlay, || {
-            design::prepare(&active.bundle, &source, self.design.as_deref(), name, value)
-        })
-        .map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
+        let prepare = || {
+            contract::with_contract_texts(overlay, || {
+                design::prepare(&active.bundle, &source, self.design.as_deref(), name, value)
+            })
+        };
+        let prepared = match self.design.as_deref() {
+            Some(text) => {
+                contract::with_design_text(&self.design_file(&source), text.into(), prepare)
+            }
+            None => prepare(),
+        };
+        let (text, publication, change) =
+            prepared.map_err(|e| edit_refusal(ids::SESSION_REFUSED, e))?;
         if let (Some(publication), Some(input)) = (publication, &change) {
             let revision = self.at.applied;
             #[cfg(test)]
@@ -228,6 +308,14 @@ impl Ios {
         }
     }
 
+    fn design_file(&self, source: &Path) -> PathBuf {
+        source.with_file_name(
+            self.product.manifest().json["forma"]
+                .as_str()
+                .unwrap_or("app.forma"),
+        )
+    }
+
     pub(super) fn replacement(
         &self,
         source: &Path,
@@ -235,8 +323,6 @@ impl Ios {
         design: Option<&str>,
         change: Option<BuildInput>,
     ) -> Result<Publication, String> {
-        self.compiler_inputs
-            .check(&self.lease.with_file_name("source"))?;
         let launched = &self.product.identifier;
         let active = self.publication();
         let session = if active.identifier == *launched {
@@ -252,22 +338,16 @@ impl Ios {
                 .1
         };
         let out = self.lease.with_file_name(format!("replacement-{session}"));
-        let overlay = typed
-            .map(|text| (source.to_owned(), text.to_owned()))
-            .into_iter()
-            .collect();
-        contract::with_contract_texts(overlay, || {
-            let stamp = || checked(active.replace(session, &out, source, change));
-            match design {
-                Some(text) => {
-                    let path = contract::design_path(source).ok_or(
-                        "The captured app has no design. Reopen it on the selected design.",
-                    )?;
-                    contract::with_design_text(&path, text.to_owned(), stamp)
-                }
-                None => stamp(),
-            }
-        })
+        let design_file = design.map(|_| self.design_file(source));
+        replace_publication(
+            active,
+            session,
+            &out,
+            source,
+            typed,
+            design_file.as_deref().zip(design),
+            change,
+        )
     }
 
     pub(super) fn finish_retirement(&mut self) -> Result<(), String> {

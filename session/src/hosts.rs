@@ -617,9 +617,9 @@ impl Held {
         Ok((at, Reached(url, work)))
     }
 
-    /// A typed edit: checked against the app's source before the host is asked, then sent;
-    /// the source is written once the host has taken it, and not at all when either
-    /// refuses. A host that states it refuses the verb is not asked.
+    /// Check the authored edit before offering it to the carrier.
+    /// The source is written once the host has taken it, and only if both accept.
+    /// A host that states it refuses the verb is not asked.
     fn styled(
         &mut self,
         app: Option<&Path>,
@@ -703,7 +703,11 @@ impl Held {
                                 line + error.span.end_col.saturating_sub(1) as usize,
                             )
                         });
-                        return refused(self.at, crate::edit::compile_refusal(error), range);
+                        return refused(
+                            self.at,
+                            crate::edit::compile_refusal(error, dir, None),
+                            range,
+                        );
                     }
                 };
                 let staged = match crate::edit::stage_text_for(
@@ -1140,39 +1144,51 @@ impl Running {
                 .map(Said::Url)
                 .map_err(not);
         }
-        let relaunched = held.send(Record::Relaunch).result;
-        if !matches!(relaunched, Ok(Answered::Relaunched)) {
-            return Err(not(format!("`{name}` did not relaunch: {relaunched:?}")));
+        let relaunched = held.host.send(Record::Relaunch);
+        match relaunched.result {
+            Ok(Answered::Relaunched) => {}
+            Err(diagnostic) => return Err(not(diagnostic.message)),
+            result => return Err(not(format!("`{name}` did not relaunch: {result:?}"))),
         }
-        let (events, wanted) = (held.journal.split_off(0), held.observation(n).clone());
-        held.points.truncate(1);
-        held.released.clear();
-        held.reads.retain(|r| r.0 <= n);
-        for (i, sent) in events.into_iter().take(n).enumerate() {
+        let PointReached::Observed(wanted) = &held.points[reached_at].1 else {
+            unreachable!("a checkpoint observation");
+        };
+        let mut released = Vec::new();
+        for (i, sent) in held.journal[..n].iter().enumerate() {
             if matches!(sent, Sent::Selection(_)) {
-                let reached = PointReached::Prior(held.reached_at(i));
-                held.publish(sent, reached);
                 continue;
             }
-            match held.event(sent).map_err(not)?.result {
+            let record = Held::replay_record(sent, &released).map_err(not)?;
+            match held.host.send(record).result {
                 Ok(answer) if answer.admits_event() => {}
                 Ok(answer) => return Err(not(format!("event {i} replays refused: {answer:?}"))),
                 Err(d) => return Err(not(format!("event {i} replays refused: {}", d.message))),
             }
+            let (_, reached) = Held::observe(&mut held.host).map_err(not)?;
+            remember_releases(&mut released, &reached.1);
         }
-        let (_, reached) = (held.send(Record::Cancelled), held.reached().map_err(not)?);
-        let mut differs = (reached != wanted).then(|| format!("{reached:?}, not {wanted:?}"));
-        for (_, test_id, texts) in held.reads.clone().iter().filter(|r| r.0 == n) {
-            match held.send(Record::Texts(test_id.clone())).result {
+        held.host.send(Record::Cancelled);
+        let (mut at, reached) = Held::observe(&mut held.host).map_err(not)?;
+        remember_releases(&mut released, &reached.1);
+        let mut differs = (&reached != wanted).then(|| format!("{reached:?}, not {wanted:?}"));
+        for (_, test_id, texts) in held.reads.iter().filter(|r| r.0 == n) {
+            let answer = held.host.send(Record::Texts(test_id.clone()));
+            at = answer.at;
+            match answer.result {
                 Ok(Answered::Texts(t)) if t == *texts => {}
                 now => differs = differs.or(Some(format!("`{test_id}`: {now:?}, not {texts:?}"))),
             }
         }
-        let changed = "; the app or the host changed since";
-        let differs = differs.map(|d| not(format!("the replay reaches {d}{changed}")));
-        if let Some(error) = differs {
-            return Err(error);
+        if let Some(message) = differs {
+            return Err(not(format!(
+                "the replay reaches {message}; the app or the host changed since"
+            )));
         }
+        held.at = at;
+        held.released = released;
+        held.journal.truncate(n);
+        held.points.truncate(n + 1);
+        held.reads.retain(|r| r.0 <= n);
         held.selection.retain(|(after, _)| *after <= n);
         Ok(Said::Url(reached.0))
     }

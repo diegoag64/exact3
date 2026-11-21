@@ -660,7 +660,7 @@ pub(super) fn stamp(session: &str, out: &Path, source: &Path) -> Result<Publicat
     let data_app = source.parent().ok_or("app source needs a directory")?;
     stamp_with(
         session,
-        Output::claim(out)?,
+        || Output::claim(out),
         source,
         data_app,
         |_| Ok(()),
@@ -668,9 +668,9 @@ pub(super) fn stamp(session: &str, out: &Path, source: &Path) -> Result<Publicat
         None,
     )
 }
-pub(super) fn stamp_with(
+pub(super) fn stamp_with<'a>(
     session: &str,
-    output: Output<'_>,
+    output: impl FnOnce() -> Result<Output<'a>>,
     source: &Path,
     data_app: &Path,
     mut stage: impl FnMut(&str) -> Result<()>,
@@ -678,11 +678,22 @@ pub(super) fn stamp_with(
     input: Option<BuildInput>,
 ) -> Result<Publication> {
     let app = source.parent().ok_or("app source needs a directory")?;
-    resident::Resident::check(session, app)?;
+    if previous.is_none() {
+        resident::Resident::check(session, app)?;
+    }
     let manifest = contract::Manifest::read(app)?;
-    let (plan, map) = contract::compile_path_mapped(source)
-        .map_err(|e| format!("app compilation refused: {e:?}"))?;
+    if previous.is_some_and(|publication| publication.manifest().declared) && !manifest.declared {
+        return Err(
+            "captured app.json is missing; restore it or close and reopen the iOS host".into(),
+        );
+    }
+    let (plan, map) =
+        contract::compile_path_mapped(source).map_err(|error| Failure::Compile(Box::new(error)))?;
+    if previous.is_some() {
+        resident::Resident::check(session, app)?;
+    }
     let (surfaces, vector_data) = resident::admit(&plan, &map, app, data_app)?;
+    let output = output()?;
     let drawers = surfaces.drawers;
     let bytes = plan.encode();
     let calls = !Interim::app_sources(&bytes)?.is_empty();
@@ -844,7 +855,9 @@ pub(super) fn stamp_with(
             live_plan_revision: None,
         }),
     };
-    Ok(Publication::new(product, record, output, data_app))
+    Ok(Publication::new(
+        product, record, output, data_app, manifest,
+    ))
 }
 
 fn validate(host: &Path, key: &str) -> Result<()> {

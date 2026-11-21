@@ -321,7 +321,15 @@ pub fn design_path(root: &Path) -> Option<PathBuf> {
         .and_then(|app| app.get("forma")?.as_str().map(|p| dir.join(p)));
     named.or_else(|| {
         let beside = dir.join("app.forma");
-        (root.file_name()? == "app.contract" && beside.is_file()).then_some(beside)
+        (root.file_name()? == "app.contract"
+            && (beside.is_file()
+                || DESIGN_TEXT.with(|texts| {
+                    texts
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|(path, _)| *path == design_key(&beside))
+                })))
+        .then_some(beside)
     })
 }
 
@@ -380,24 +388,31 @@ pub fn with_design_text<R>(path: &Path, text: String, f: impl FnOnce() -> R) -> 
             DESIGN_TEXT.with(|t| *t.borrow_mut() = before);
         }
     }
-    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let key = design_key(path);
     let _restore = Restore(DESIGN_TEXT.with(|t| t.replace(Some((key, text)))));
     f()
 }
 
+fn design_key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| {
+        path.parent()
+            .zip(path.file_name())
+            .and_then(|(dir, name)| dir.canonicalize().ok().map(|dir| dir.join(name)))
+            .unwrap_or_else(|| path.to_owned())
+    })
+}
+
 pub(crate) fn design_text(path: &Path) -> Option<String> {
-    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let key = design_key(path);
     DESIGN_TEXT.with(|texts| {
-        texts
-            .borrow()
-            .as_ref()
-            .filter(|(path, _)| *path == key)
-            .map(|(_, text)| text.clone())
+        let texts = texts.borrow();
+        let (held, text) = texts.as_ref()?;
+        (*held == key).then(|| text.clone())
     })
 }
 
 pub(crate) fn advance_design_text(path: &Path, text: String) {
-    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let key = design_key(path);
     DESIGN_TEXT.with(|current| {
         let mut current = current.borrow_mut();
         let (_, previous) = current

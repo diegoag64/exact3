@@ -35,6 +35,7 @@ pub struct Interim {
     /// The copy of the app it runs, and that copy's source as launched.
     copy: std::path::PathBuf,
     source: Vec<u8>,
+    declared_manifest: bool,
     /// Each record with an effect it took since launch, which a typed edit replays.
     journal: Vec<Record>,
 }
@@ -48,8 +49,10 @@ impl Interim {
         exact_session::copy_app(app, &copy)
             .map_err(|e| format!("copy {} to {}: {e}", app.display(), dir.display()))?;
         let source = std::fs::read(copy.join("app.contract")).map_err(|e| e.to_string())?;
+        let declared_manifest = copy.join("app.json").is_file();
         let session = &exact_session::default_dir(&copy).map_err(|e| e.to_string())?;
-        let started = exact_session::embed(session, exact_session::interim_for(&copy, session))?;
+        let build = exact_session::interim_for_capture(&copy, session, ENGINE);
+        let started = exact_session::embed(session, build)?;
         if !matches!(started, exact_session::Started::New(_)) {
             return Err(format!("a session already runs at {}", session.display()));
         }
@@ -72,6 +75,7 @@ impl Interim {
             scene,
             copy,
             source,
+            declared_manifest,
             journal,
         })
     }
@@ -282,6 +286,10 @@ impl Interim {
                 ))
             }
             Record::Relaunch => {
+                if self.declared_manifest && !self.copy.join("app.json").is_file() {
+                    return Err(explained(ids::SESSION_REFUSED,
+                        "captured app.json is missing; restore it or close and reopen the engine host"));
+                }
                 self.write(&self.source.clone())?;
                 self.relaunch()?;
                 self.journal.clear();
@@ -320,10 +328,7 @@ impl Interim {
         value: &exact_session_host::StyleChange,
     ) -> Done<Answered> {
         let edit =
-            exact_session::edit::check(&self.copy, test_id, property, value).and_then(|edit| {
-                edit.entry_only()?;
-                Ok(edit)
-            });
+            exact_session::edit::check_in_capture(&self.copy, ENGINE, test_id, property, value);
         let edit = edit.map_err(|r| {
             let target = matches!(r, exact_session::edit::Refusal::Target(_));
             explained(
@@ -332,7 +337,10 @@ impl Interim {
             )
         })?;
         self.write(edit.after.as_bytes())?;
-        self.relaunch()?;
+        if let Err(error) = self.relaunch() {
+            self.write(edit.before.as_bytes())?;
+            return Err(explained(ids::SESSION_REFUSED, error.message));
+        }
         for record in self.journal.clone() {
             if !matches!(record, Record::SetStyle { .. }) {
                 self.act(record)?;

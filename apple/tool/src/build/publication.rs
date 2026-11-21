@@ -12,6 +12,8 @@ pub struct Publication {
     data_app: PathBuf,
     #[serde(skip)]
     _output: fs::File,
+    #[serde(skip)]
+    manifest: contract::Manifest,
 }
 
 pub(super) struct Output<'a> {
@@ -44,17 +46,23 @@ impl Publication {
         build: BuildRecord,
         output: Output<'_>,
         data_app: &Path,
+        manifest: contract::Manifest,
     ) -> Self {
         Self {
             product,
             build,
             data_app: data_app.to_path_buf(),
             _output: output.lock,
+            manifest,
         }
     }
 
     pub fn build(&self) -> &BuildRecord {
         &self.build
+    }
+
+    pub fn manifest(&self) -> &contract::Manifest {
+        &self.manifest
     }
 
     pub fn replace(
@@ -66,7 +74,7 @@ impl Publication {
     ) -> Result<Self> {
         prebuilt::stamp_with(
             session,
-            Output::claim(out)?,
+            || Output::claim(out),
             source,
             &self.data_app,
             |_| Ok(()),

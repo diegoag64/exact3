@@ -147,6 +147,72 @@ fn an_attribute_free_header_ends_before_its_children() {
 }
 
 #[test]
+fn compile_refusal_names_the_unreadable_source_and_its_repair() {
+    let path = std::env::temp_dir().join(format!(
+        "exact-edit-missing-{}.contract",
+        std::process::id()
+    ));
+    let error = contract::compile_path(&path).unwrap_err();
+    let refusal = compile_refusal(error, path.parent().unwrap(), None);
+    let refusal = refusal.message();
+    assert!(
+        refusal.contains(path.file_name().unwrap().to_str().unwrap()),
+        "{refusal}"
+    );
+    assert!(
+        !refusal.contains(path.parent().unwrap().to_str().unwrap()),
+        "{refusal}"
+    );
+    assert!(
+        !refusal.contains("give a value the property takes"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("Restore"), "{refusal}");
+}
+
+#[test]
+fn compile_refusal_keeps_the_compilers_repair() {
+    let error =
+        contract::compile("component App\n  view\n    text \"A\" opacity=\"20px\"\n").unwrap_err();
+    let message = error.message.clone();
+    let refusal = compile_refusal(error, Path::new("."), None);
+    assert_eq!(
+        refusal.message(),
+        format!("the edited app does not compile: {message}")
+    );
+
+    let app = std::env::temp_dir().join(format!("exact-edit-companion-{}", std::process::id()));
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        "component App\n  view\n    view testId=\"x\" position=\"absolute\" wrap-flow=\"both\"\n",
+    )
+    .unwrap();
+    let removed = check(&app, "x", "position", StyleChange::Remove);
+    std::fs::remove_dir_all(app).unwrap();
+    let refusal = removed.unwrap_err();
+    assert!(
+        refusal
+            .message()
+            .contains("`wrap-flow: both` requires `position: absolute`"),
+        "{refusal:?}"
+    );
+    assert!(!refusal
+        .message()
+        .contains("give a value the property takes"));
+
+    let error = contract::compile("component App\n  view\n    view flex-basis=\"max-content\"\n")
+        .unwrap_err();
+    assert_eq!(error.id, "lower-flex-basis", "{error}");
+    let message = error.message.clone();
+    let refusal = compile_refusal(error, Path::new("."), None);
+    assert_eq!(
+        refusal.message(),
+        format!("the edited app does not compile: {message}")
+    );
+}
+
+#[test]
 fn seeded_style_lookup_resolves_the_source_graph() {
     let app = std::env::temp_dir().join(format!("exact-writer-graph-{}", std::process::id()));
     std::fs::create_dir(&app).unwrap();
@@ -165,7 +231,7 @@ fn seeded_style_lookup_resolves_the_source_graph() {
     std::fs::write(&entry, imported_twice).unwrap();
     let unique = (|| {
         let edit = locate_in(&app, "x", "opacity", "0.5", &[])?;
-        mapped(&edit).map_err(compile_refusal)?;
+        mapped(&edit).map_err(|error| compile_refusal(error, &app, None))?;
         assert_eq!(edit.path, imported.canonicalize().unwrap());
         assert_eq!(edit.before, badge);
         let staged = stage(&edit).unwrap();

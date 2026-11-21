@@ -736,9 +736,31 @@ pub fn check<'a>(
     property: &str,
     value: impl Into<StyleChange<&'a str>>,
 ) -> Result<Edit, Refusal> {
-    let edit = locate(app, test_id, property, value, false)?;
+    check_in(app, test_id, property, value, None)
+}
+
+/// Check the sources an edit's private compiler actually reads.
+pub fn check_in_capture<'a>(
+    app: &Path,
+    host: &str,
+    test_id: &str,
+    property: &str,
+    value: impl Into<StyleChange<&'a str>>,
+) -> Result<Edit, Refusal> {
+    check_in(app, test_id, property, value, Some(host))
+}
+
+fn check_in<'a>(
+    app: &Path,
+    test_id: &str,
+    property: &str,
+    value: impl Into<StyleChange<&'a str>>,
+    host: Option<&str>,
+) -> Result<Edit, Refusal> {
+    let edit = locate_in_with(app, test_id, property, value, &[], host)?;
     edit.entry_only()?;
-    compile(&edit, false, |path| contract::compile_path(path)).map_err(compile_refusal)?;
+    compile(&edit, false, |path| contract::compile_path(path))
+        .map_err(|error| compile_refusal(error, app, host))?;
     Ok(edit)
 }
 
@@ -771,6 +793,29 @@ pub fn locate_in<'a>(
     value: impl Into<StyleChange<&'a str>>,
     overlays: &[(PathBuf, String)],
 ) -> Result<Edit, Refusal> {
+    locate_in_with(app, test_id, property, value, overlays, None)
+}
+
+/// Locate a style target in a host's private source directory.
+pub fn locate_in_capture<'a>(
+    app: &Path,
+    host: &str,
+    test_id: &str,
+    property: &str,
+    value: impl Into<StyleChange<&'a str>>,
+    overlays: &[(PathBuf, String)],
+) -> Result<Edit, Refusal> {
+    locate_in_with(app, test_id, property, value, overlays, Some(host))
+}
+
+fn locate_in_with<'a>(
+    app: &Path,
+    test_id: &str,
+    property: &str,
+    value: impl Into<StyleChange<&'a str>>,
+    overlays: &[(PathBuf, String)],
+    host: Option<&str>,
+) -> Result<Edit, Refusal> {
     let app = app
         .canonicalize()
         .map_err(|e| Refusal::Compile(format!("{}: {e}", app.display())))?;
@@ -784,8 +829,11 @@ pub fn locate_in<'a>(
             )
         })
         .collect::<Vec<_>>();
-    let graph = Sources::read_contracts(&app, &overlays)
-        .map_err(|error| Refusal::Compile(format!("the source graph does not resolve: {error}")))?;
+    let compile_error = |error| compile_refusal(error, &app, host);
+    let graph = Sources::read_contracts(&app, &overlays, |error| {
+        compile_error(error).message().to_owned()
+    })
+    .map_err(Refusal::Compile)?;
     let mut files = SourceFiles::new();
     let mut targets = Targets::default();
     for (_, path, before) in graph.contracts() {
@@ -803,7 +851,7 @@ pub fn locate_in<'a>(
             .map(|(path, (text, _))| (path.clone(), text.to_string()))
             .collect();
         contract::with_contract_texts(texts, || contract::compile_path_mapped(&entry))
-            .map_err(compile_refusal)
+            .map_err(compile_error)
     };
     let mut before_build = None;
     if !targets.computed.is_empty() && targets.literal.len() <= 1 {
@@ -905,9 +953,93 @@ pub fn mapped(edit: &Edit) -> Result<exact_session_host::CompiledStyle, contract
     })
 }
 
-pub(crate) fn compile_refusal(error: contract::CompileError) -> Refusal {
-    let why = format!("the edited app does not compile: {}", error.message);
-    Refusal::Compile(format!("{why}; give a value the property takes"))
+/// Keep the compiler's repair. Only an unreadable input in a private copy
+/// gets the carrier's recovery instruction.
+pub fn compile_refusal(error: contract::CompileError, app: &Path, host: Option<&str>) -> Refusal {
+    let message = &error.message;
+    let input = match error.id.as_str() {
+        "contract-use-unreadable" | "contract-unreadable" => {
+            // An import has its range at the `use`; the read diagnostic names the target.
+            let (prefix, reason) = message.rsplit_once(": ").unwrap_or(("", message));
+            let path = prefix
+                .rsplit_once(": /")
+                .map_or(prefix, |(_, path)| &prefix[prefix.len() - path.len() - 1..]);
+            let path = Path::new(path);
+            if path.is_absolute() {
+                Some((path, reason))
+            } else {
+                error.file.as_deref().map(|path| (path, message.as_str()))
+            }
+        }
+        "forma-unreadable" => error.file.as_deref().map(|path| {
+            let reason = message
+                .rsplit_once("`: ")
+                .map_or("cannot read the design", |(_, why)| why);
+            (path, reason)
+        }),
+        "lower-font-unreadable" => message.split_once('`').and_then(|(_, quoted)| {
+            let (path, reason) = quoted.split_once('`')?;
+            Some((
+                Path::new(path),
+                reason
+                    .trim_start()
+                    .strip_prefix("is unreadable: ")
+                    .unwrap_or("cannot read the font"),
+            ))
+        }),
+        _ => None,
+    };
+    if let Some((path, reason)) = input {
+        return input_refusal(app, host, path, reason);
+    }
+    // Value and type ids also cover companion rules and compiler-supplied
+    // repairs. The diagnostic has no structured property or repair field.
+    Refusal::Compile(format!("the edited app does not compile: {message}"))
+}
+
+/// Name the input whose actual read failed, including reads needed to prepare an edit.
+pub fn input_refusal(app: &Path, host: Option<&str>, path: &Path, reason: &str) -> Refusal {
+    let root = app.canonicalize().unwrap_or_else(|_| app.to_owned());
+    let relative = if path.is_absolute() {
+        path.strip_prefix(app)
+            .or_else(|_| path.strip_prefix(&root))
+            .ok()
+    } else {
+        Some(path)
+    };
+    if let (Some(host), Some(relative)) = (host, relative) {
+        let relative = if relative.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            relative
+        };
+        return Refusal::Compile(format!(
+            "captured compiler input {}: {reason}; restore it or close and reopen the {host} host",
+            relative.display()
+        ));
+    }
+    let outside;
+    let relative = match relative {
+        Some(relative) => relative,
+        None => {
+            let shared = root
+                .components()
+                .zip(path.components())
+                .take_while(|(from, to)| from == to)
+                .count();
+            outside = root
+                .components()
+                .skip(shared)
+                .map(|_| "..")
+                .collect::<PathBuf>()
+                .join(path.components().skip(shared).collect::<PathBuf>());
+            &outside
+        }
+    };
+    Refusal::Compile(format!(
+        "the edited app does not compile: {}: {reason}. Restore the named source file or make it readable.",
+        relative.display()
+    ))
 }
 
 /// Publish the checked bytes atomically. One writer can stage beside a source at a time.
