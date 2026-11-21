@@ -43,9 +43,9 @@
   },
   "notes": {
     "executable_bytes": 4592976,
-    "sha256": "2462f39b6c79f6b2d99da24fa0e972e76831c1a560aba5c607fd988deaccd5c8",
-    "content_sha256": "0f8727fc82fbc92435bd41fe734679a7044e0cdc6bcdd0a7e004dfd71d8455b0",
-    "why": "UIKit fields deliver each composition value once and settle a held write at its end. Notes links 896 more Swift bytes and its executable shrinks by 136 bytes.",
+    "sha256": "86ab29cb7f4f91e657f6056e2c33263ef06c250166707872e0cf8407f13abf32",
+    "content_sha256": "c353a2b1694e0fd1920910d475da116f978a55a4eb96c8ed33ffb2fa3e9772a3",
+    "why": "Reordering gives String::write_str a separate compact-unwind entry and grows the section by eight bytes within the existing executable size.",
     "sections": {
       "__DATA,__bss": 936,
       "__DATA,__data": 10496,
@@ -82,7 +82,7 @@
       "__TEXT,__swift5_typeref": 1614,
       "__TEXT,__swift5_types": 88,
       "__TEXT,__text": 3979548,
-      "__TEXT,__unwind_info": 26208
+      "__TEXT,__unwind_info": 26216
     }
   },
   "images": {

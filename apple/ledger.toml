@@ -106,8 +106,8 @@
 # Field composition coalesces repeated UIKit input and releases held writes once.
 # Notes spends 896 Swift bytes, 24 unwind bytes and 6 archive-attributed bytes on this change.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 78007
-"linker-synthesized" = 39553
+"headers-alignment-and-linkedit" = 77999 # Alignment absorbs the eight bytes for String::write_str.
+"linker-synthesized" = 39561 # Reordering gives String::write_str a separate compact-unwind entry.
 "resource:Info.plist" = 1312
 "resource:fixtures.json" = 2
 "resource:hello.plan" = 4669 # The save guard checks resource status, note identity and draft ownership before sending a rename.
@@ -231,8 +231,8 @@
 [images-control]
 # 2831c737 resolves CSS logical insets from inherited direction in the shared layout kernel.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 70776
-"linker-synthesized" = 32663
+"headers-alignment-and-linkedit" = 70768 # Alignment absorbs the eight bytes for String::write_str.
+"linker-synthesized" = 32671 # Reordering gives String::write_str a separate compact-unwind entry.
 "resource:Info.plist" = 1319
 "resource:hello.plan" = 2389
 "rust-unnamed-data" = 550744
@@ -290,11 +290,11 @@
 [text-line-height]
 # 2831c737 resolves CSS logical insets from inherited direction and carries that direction to UIKit text.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 75298
+"headers-alignment-and-linkedit" = 75310 # Runner::gate_step and its outlined helpers use twelve fewer text bytes.
 "linker-synthesized" = 38680
 "resource:Info.plist" = 1317
 "resource:hello.plan" = 3506
-"rust-unnamed-data" = 523836
+"rust-unnamed-data" = 523868 # Runner::gate_step uses two 20-byte outlined helpers in place of one 8-byte helper.
 "rust:___rust" = 464
 "rust:addr2line" = 10620
 "rust:alloc" = 298548
@@ -317,7 +317,7 @@
 "rust:exact_num" = 12248
 "rust:exact_plan" = 53248
 "rust:exact_route" = 17284
-"rust:exact_runner" = 877548
+"rust:exact_runner" = 877504 # Runner::gate_step's body shrinks by 44 bytes after outlining.
 "rust:exact_scene" = 58128
 "rust:exact_textflow" = 7084
 "rust:gimli" = 28088
