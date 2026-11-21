@@ -50,4 +50,5 @@
 # Literal hint resolution and precommit demand share the existing route session.
 # Locating the first sensitive field for the build note adds 28 lines.
 # The fixed focus template drops its frame walk on plans without visit frames and checks its four anchors.
-lines = 2924
+# Three test lines assemble the publisher's actual focus source before seeding its hooks.
+lines = 2927

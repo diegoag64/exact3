@@ -181,10 +181,12 @@ fn publication_fixtures_without_omissions() {
     assert_eq!(accepted, 6);
 }
 
-/// Compare every app offered, including identical refusals, and every accepted file.
+/// Compare unchanged apps, including their refusals and every published file.
 #[test]
 fn release_publications_keep_every_byte() {
     use sha2::{Digest, Sha256};
+    const ROOT_FIXTURE: &str = "apps/web-fixture";
+    const SEED_DOCUMENT: &str = "index.html";
     fn apps(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         if dir.join("app.json").is_file() && dir.join("app.contract").is_file() {
             out.push(dir.into());
@@ -217,7 +219,8 @@ fn release_publications_keep_every_byte() {
     apps(&root().join("apps"), &mut inputs);
     inputs.sort();
     let mut results = std::collections::BTreeMap::new();
-    let mut seeded = None;
+    let mut seeds = vec![];
+    let mut seeded_unchanged = false;
     let mut accepted = 0;
     for app in &inputs {
         let temp = tempfile::tempdir().unwrap();
@@ -256,19 +259,26 @@ fn release_publications_keep_every_byte() {
             .to_string_lossy()
             .to_string();
         let row = serde_json::json!({"exit":result.exit_code,"files":hashes,"inputs_sha256":format!("{:x}",digest.finalize())});
-        results.insert(app_key.clone(), row.clone());
-        if result.exit_code == 0
-            && seeded.is_none()
-            && row["inputs_sha256"] == expected[&app_key]["inputs_sha256"]
-        {
-            let file = hashes.keys().next().unwrap();
-            let mut bytes = fs::read(out.join(file)).unwrap();
+        let unchanged = row["inputs_sha256"] == expected[&app_key]["inputs_sha256"];
+        let root_fixture = app_key == ROOT_FIXTURE;
+        if result.exit_code == 0 && (root_fixture || unchanged && !seeded_unchanged) {
+            let document = if root_fixture {
+                SEED_DOCUMENT
+            } else {
+                hashes.keys().next().unwrap()
+            };
+            let file = out.join(document);
+            let mut bytes = fs::read(&file).unwrap();
             bytes.push(b' ');
-            fs::write(out.join(file), bytes).unwrap();
+            fs::write(&file, bytes).unwrap();
             let mut changed = std::collections::BTreeMap::new();
             files(&out, &out, &mut changed);
-            seeded = Some((app_key, changed));
+            let mut seed = row.clone();
+            seed["files"] = serde_json::to_value(changed).unwrap();
+            seeds.push((app_key.clone(), document.to_string(), seed));
+            seeded_unchanged |= unchanged;
         }
+        results.insert(app_key, row);
     }
     eprintln!(
         "release publications: accepted {accepted}/{} offered",
@@ -280,23 +290,34 @@ fn release_publications_keep_every_byte() {
         fs::write(export, serde_json::to_vec_pretty(&actual).unwrap()).unwrap();
     }
     let mut compared = 0;
+    let mut skipped = vec![];
     for (app, row) in actual.as_object().unwrap() {
-        // Source edits select their own publication checks; this compares unchanged apps.
-        if row["inputs_sha256"] != expected[app]["inputs_sha256"] {
-            continue;
+        match compare_unchanged_release(row, &expected[app])
+            .unwrap_or_else(|e| panic!("{app}: {e}"))
+        {
+            true => compared += usize::from(row["exit"] == 0),
+            false => skipped.push(app.as_str()),
         }
-        same_release(row, &expected[app]).unwrap_or_else(|e| panic!("{app}: {e}"));
-        compared += usize::from(row["exit"] == 0);
     }
-    assert!(compared >= 25, "unchanged accepted publication coverage");
+    eprintln!(
+        "release byte identity: {} skipped apps: {skipped:?}",
+        skipped.len()
+    );
     eprintln!("release byte identity: {compared} unchanged accepted apps compared");
-    let (app, files) = seeded.unwrap();
-    same_release(&actual[&app], &expected[&app]).unwrap();
-    let mut seed = actual[&app].clone();
-    seed["files"] = serde_json::to_value(files).unwrap();
-    let refusal = same_release(&seed, &expected[&app]).unwrap_err();
-    eprintln!("publication byte seed refused: {refusal}");
-    assert_eq!(refusal, "release publication bytes changed");
+    assert!(compared >= 25, "unchanged accepted publication coverage");
+    assert!(
+        seeded_unchanged,
+        "an unchanged accepted publication was seeded"
+    );
+    for (app, document, seed) in seeds {
+        let outcome = compare_unchanged_release(&seed, &expected[&app]);
+        eprintln!("release byte seed {app}/{document}: {outcome:?}");
+        if skipped.contains(&app.as_str()) {
+            assert_eq!(outcome, Ok(false));
+        } else {
+            assert_eq!(outcome, Err("release publication bytes changed"));
+        }
+    }
 }
 
 fn design_app(design: &str) -> tempfile::TempDir {
@@ -659,14 +680,17 @@ fn publication_fixtures_shared_style() {
     }
 }
 
-fn same_release(
+fn compare_unchanged_release(
     actual: &serde_json::Value,
     expected: &serde_json::Value,
-) -> Result<(), &'static str> {
-    if actual != expected {
+) -> Result<bool, &'static str> {
+    // Source edits select their own publication checks.
+    if actual["inputs_sha256"] != expected["inputs_sha256"] {
+        Ok(false)
+    } else if actual != expected {
         Err("release publication bytes changed")
     } else {
-        Ok(())
+        Ok(true)
     }
 }
 

@@ -142,9 +142,10 @@ async function assertStyleSeed(check, label, change) {
 
 export function coveringTests({ test, tab, afterAll }) {
   let root, ready;
-  const recorded = {};
+  let styleMismatch = false;
   const recording = process.env.EXACT_COVERING_MAIN;
-  const baseline = recording ? {} : JSON.parse(readFileSync(baselineFile));
+  const baseline = JSON.parse(readFileSync(baselineFile));
+  const recorded = {...baseline};
   async function publish() {
     root = await mkdtemp(join(tmpdir(), 'exact-covering-'));
     const bases = (await fixtures()).filter(f => [0, 2].includes(f.tabs) && f.rows === 8 && !f.retired);
@@ -250,8 +251,8 @@ ${rowPane}`)});
       {...scalar,id:'scalar-full',entry_policy:'full'}]);
   }
   afterAll(async () => {
-    if (recording) await writeFile(recording,JSON.stringify(recorded,null,2)+'\n');
     if (root) await rm(root,{recursive:true,force:true});
+    if (recording && !styleMismatch) await writeFile(recording,JSON.stringify(recorded,null,2)+'\n');
   });
 
   function location(dir, path) {
@@ -318,15 +319,21 @@ ${rowPane}`)});
       server.stop(true);
     }
   }
-  function compare(fixture, mode, path, current, expected) {
-    const key = [fixture,mode,path].join(' ');
-    if (recording) recorded[key] = current;
-    else expected(current, baseline[key], key);
+  function checkBaselineStyles(actual, expected, label) {
+    try {
+      sameStyles(actual,expected,label);
+    } catch (error) {
+      styleMismatch = true;
+      throw error;
+    }
   }
   function sameDocument(fixture, mode, path, seed) {
     const dir = join(root,'sites',fixture,mode);
     const html = readFileSync(join(dir,location(dir,path).document),'utf8');
-    compare(fixture,mode,path,digest(publicationText(html,mode,seed)),(actual,main,key)=>assert.equal(actual,main,key+' document bytes'));
+    const key = [fixture,mode,path].join(' ');
+    const current = digest(publicationText(html,mode,seed));
+    if (recording) recorded[key] = current;
+    else assert.equal(current,baseline[key],key+' document bytes');
   }
   function documentSeeds(fixture, mode, path) {
     assert.throws(()=>sameDocument(fixture,mode,path,'route'),error=>error.code==='ERR_ASSERTION' &&
@@ -623,24 +630,25 @@ ${rowPane}`)});
       const deep = readFileSync(join(dir,location(dir,entry).document),'utf8');
       const measureScript = seed => measure(scriptText(publicationText(deep,mode,seed)));
       const script = measureScript();
-      compare(fixture,mode,entry,{style:activated,script},(current,main,key)=>{
-        sameStyles(current.style,main.style,key+' activated style');
-        assertScriptBytes(current.script,main.script,key);
-        console.info('COVERING_BYTES',JSON.stringify({key,main:main.script,script:current.script}));
-      });
+      const key = [fixture,mode,entry].join(' ');
+      const main = baseline[key];
+      const label = key+' activated style';
+      checkBaselineStyles(activated,main.style,label);
+      const displaySeed = changeDeclaration('visit-homeMore','display','flex','grid');
+      await assertStyleSeed(async()=>sameStyles(await readActivated(displaySeed),main.style,label),
+        label,{element:'visit-homeMore',property:'display',expected:'flex',actual:'grid'});
       if (recording) {
+        recorded[key] = {...main,script};
         if (!tabs) sameDocument(fixture,mode,'/');
         return;
       }
-      const key = [fixture,mode,entry].join(' ');
+      assertScriptBytes(script,main.script,key);
+      console.info('COVERING_BYTES',JSON.stringify({key,main:main.script,script}));
       const routeSeed = measureScript('route');
       assert.equal(routeSeed[0],script[0]+1,'the route seed adds one measured script byte');
       assert.throws(()=>assertScriptBytes(routeSeed,script,key),
         {code:'ERR_ASSERTION',message:key+' script bytes'});
       if (mode==='development') assert.deepEqual(measureScript('host'),script,'the host seed preserves script bytes');
-      const displaySeed = changeDeclaration('visit-homeMore','display','flex','grid');
-      await assertStyleSeed(async()=>sameStyles(await readActivated(displaySeed),baseline[key].style,key+' activated style'),
-        key+' activated style',{element:'visit-homeMore',property:'display',expected:'flex',actual:'grid'});
       await observe(fixture,mode,entry,{cold:true,check});
       await observe(fixture,mode,entry+'#covering-marker',{cold:true,check:async page=>{
         await check(page);
@@ -828,15 +836,11 @@ ${rowPane}`)});
     })()`);
     const cold = await observe('awaited',mode,entry,{cold:true,check});
     const active = await observe('awaited',mode,entry,{check});
-    if (recording) {
-      compare('awaited',mode,entry,{cold,active});
-      return;
-    }
     const main = baseline[['awaited',mode,entry].join(' ')];
     for (const [phase, actual] of Object.entries({cold,active})) {
       const expected = main[phase];
       const label = mode+' '+phase+' author and panel styles';
-      sameStyles(actual.styles,expected.styles,label);
+      checkBaselineStyles(actual.styles,expected.styles,label);
       assert.equal(actual.inert,expected.inert,phase+' author inert');
       assert.equal(actual.height,expected.height,phase+' panel height');
       const mutate = changeDeclaration('panel-other','background-color','rgb(52, 86, 120)','#654321');

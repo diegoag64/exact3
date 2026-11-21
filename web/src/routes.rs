@@ -1357,18 +1357,21 @@ fn assert_route_hook_seeds(source: &str, anchor: &str, hooks: &[(&str, &str)]) {
     assert!(checked_route_hooks(source.into(), hooks).is_ok());
     for replacement in [String::new(), anchor.repeat(2)] {
         let changed = source.replace(anchor, &replacement);
-        assert!(checked_route_hooks(changed, hooks)
-            .unwrap_err()
-            .contains(anchor));
+        let refusal = checked_route_hooks(changed, hooks).unwrap_err();
+        assert!(refusal.contains(anchor), "{refusal}");
+        eprintln!("{refusal}");
     }
 }
 #[test]
 fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
-    let source = PLAIN_HEADING
-        .iter()
-        .map(|&(from, _)| from)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let plan =
+        contract::compile(include_str!("../../apps/web-fixture/routes/app.contract")).unwrap();
+    let plan = Plan::new(&plan);
+    let retained = crate::route_scroll::enabled(&plan);
+    let focus = include_str!("route-focus.js");
+    let source = scroll_session(&plan, &scroll_kinds(&plan), retained, focus).unwrap();
+    let emitted = session(&plan, false).unwrap();
+    assert!(emitted.contains("function routeHeading(node)"));
     for &(anchor, _) in PLAIN_HEADING {
         assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
     }
