@@ -114,6 +114,97 @@ fn edit(source: &str, changes: &[(&str, &str)]) -> String {
 }
 
 #[test]
+fn delivery_mount_publications() {
+    publish("delivery-mount", "EXACT_DELIVERY_MOUNT_OUTPUT");
+}
+
+#[test]
+fn delivery_mount_split_publications() {
+    let source = tabless_mount();
+    delivery_variant(&source, "EXACT_DELIVERY_MOUNT_SPLIT_OUTPUT");
+    let notes = "                for note in range(16) key=note\n                  column\n                    text \"/*control.mount*/\"\n                    text `Entry ${note}`\n";
+    assert_eq!(source.matches(notes).count(), 1);
+    let plain = source
+        .replace(notes, "                text \"/*control.mount*/\"\n")
+        .replace(" navigationSplit=260", "")
+        .replace("  notfound\n", "  notfound render=build\n");
+    delivery_variant(&plain, "EXACT_DELIVERY_MOUNT_PLAIN_OUTPUT");
+    let strip = "                      if strips\n                        column height=20 width=100 overflow-x=\"auto\" testId=`strip-${flipped ? rows - 1 - row : row}`\n                          box height=10 width=400 flex-shrink=0\n";
+    let strip = strip
+        .lines()
+        .map(|line| &line[2..])
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_eq!(source.matches(&strip).count(), 1);
+    let fixed = plain.replace(&strip, "");
+    let parent = "              column testId=\"catalogue\"\n";
+    assert_eq!(fixed.matches(parent).count(), 1);
+    delivery_variant(&fixed, "EXACT_DELIVERY_MOUNT_SMALL_OUTPUT");
+    let sibling = format!(
+        "{parent}                scroll height=20 testId=\"peer\"\n                  box height=100 min-height=100\n"
+    );
+    delivery_variant(
+        &fixed.replace(parent, &sibling),
+        "EXACT_DELIVERY_MOUNT_SIBLING_OUTPUT",
+    );
+}
+
+#[test]
+fn delivery_scroll_membership() {
+    delivery_variant(
+        include_str!("fixtures/scroll-membership.contract"),
+        "EXACT_DELIVERY_SCROLL_MEMBERSHIP_OUTPUT",
+    );
+}
+
+#[test]
+fn delivery_virtual_scroll_membership() {
+    let source = include_str!("fixtures/scroll-membership.contract");
+    let slots = "component App\n";
+    let visit = "                  scroll height=70 testId=\"svg-scroll\"";
+    assert_eq!(source.matches(slots).count(), 1);
+    assert_eq!(source.matches(visit).count(), 1);
+    let source = source
+        .replace(slots, "shape Viewport\n  width: number\n\ncomponent App\n  resource viewport = exactViewport() as shape Viewport\n")
+        .replace(visit, concat!(
+            "                  text `${viewport.width}`\n",
+            "                  list virtualized=true estimated-item-height=40 height=40\n",
+            "                    for item in range(rows) key=item\n",
+            "                      scroll height=40 testId=\"virtual-row\"\n",
+            "                        box height=200 min-height=200\n",
+            "                  scroll height=70 testId=\"svg-scroll\"",
+        ));
+    delivery_variant(&source, "EXACT_DELIVERY_VIRTUAL_SCROLL_OUTPUT");
+}
+
+fn tabless_mount() -> String {
+    let source = include_str!("../../apps/web-fixture/delivery-mount/app.contract");
+    let tabs =
+        "      for tab in nav.tabs key=tab.name\n        for visit in tab.stack key=visit.id\n";
+    assert_eq!(source.matches(tabs).count(), 1);
+    let (before, rows) = source.split_once(tabs).unwrap();
+    let before = before
+        .replace("  tab catalogue", "  catalogue")
+        .replace("  tab elsewhere \"/elsewhere\"\n", "");
+    let rows = rows
+        .lines()
+        .map(|line| line.strip_prefix("  ").expect("an indented visit row"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pane = "column navigationKey=`${visit.id}`";
+    let wrapper = format!("        {pane}\n");
+    assert_eq!(rows.matches(&wrapper).count(), 1);
+    let mut rows = rows.replace(&wrapper, "");
+    for (name, split) in [("catalogue", " navigationSplit=260"), ("detail", "")] {
+        let arm = format!("          if visit.name == \"{name}\"");
+        assert_eq!(rows.matches(&arm).count(), 1);
+        rows = rows.replace(&arm, &format!("{}\n          {pane}{split}", &arm[2..]));
+    }
+    format!("{before}      for visit in stack(nav) key=visit.id\n{rows}\n")
+}
+
+#[test]
 fn delivery_outlet_publications() {
     let source = include_str!("../../apps/web-fixture/delivery-turn/app.contract");
     let key = "main navigationKey=`${top(nav).id}`";

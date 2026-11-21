@@ -5,11 +5,67 @@ import {join} from 'node:path';
 import {Node} from './saves-hostless.mjs';
 import {compareFrame,comparisons,at as checkpoint} from './comparison.mjs';
 import {documentFor,seeds,replyFor,history as historyKey,listed,served,visitSeedRefusal,valueSeedRefusal} from './routes-publication.mjs';
-// Layout eligibility is exercised in Chrome; this carrier supplies only the DOM surface.
+// Layout eligibility is exercised in browsers. The model supplies the selector surface.
+export const routeCSS = {
+  escape(value) {
+    return String(value).replace(/[^a-zA-Z0-9_-]/gu, c => '\\' + c.codePointAt(0).toString(16) + ' ');
+  },
+};
+export const routeMedia = media => ({media, matches: false, addEventListener() {}});
+const plainBlocked = '[hidden],[inert]';
+const splitBlocked = '[hidden],[inert]:not([data-route-top=false]),[data-route-top=false]';
+function scrollerKeys(selector) {
+  const keys = selector.split(',').map(part => /^\[data-k(\^?)="?([nm]\d+[\[-]?)"?\]$/.exec(part));
+  assert.ok(keys.every(Boolean), 'unsupported scroller selector ' + selector);
+  return keys;
+}
+function matchesScroller(node, keys) {
+  return keys.some(([, prefix, key]) => prefix ? node.dataset.k?.startsWith(key) : node.dataset.k === key);
+}
+function blockedScroller(blocked) {
+  if (blocked === plainBlocked) return node => node.hidden || node.inert ||
+    node.getAttribute('inert') !== null || node.getAttribute('hidden') !== null;
+  assert.ok(blocked.startsWith(splitBlocked), 'unsupported scroll coverage ' + blocked);
+  const rest = blocked.slice(splitBlocked.length);
+  const keys = /^(?::not\(\[data-k=([^\]]+)\]\))?(?:,\s*\[data-k=([^\]]+)\])?$/.exec(rest);
+  assert.ok(keys, 'unsupported split pane exclusion ' + rest);
+  const [, shown, skip] = keys;
+  return node => {
+    const key = routeCSS.escape(node.dataset.k);
+    if (node.hidden || node.getAttribute('hidden') !== null || key === skip) return true;
+    if (node.getAttribute('data-route-top') === 'false') return key !== shown;
+    return node.inert || node.getAttribute('inert') !== null;
+  };
+}
 export class RouteNode extends Node {
+  scrollLeft = 0;
+  scrollTop = 0;
+  get isConnected() { return this.document.body.contains(this); }
+  setAttribute(name, value) {
+    super.setAttribute(name, value);
+    if (name === 'data-route-top') this.dataset.routeTop = String(value);
+  }
+  matches(selector) {
+    if (selector === '[data-route-top=false]') return this.dataset.routeTop === 'false';
+    return matchesScroller(this, scrollerKeys(selector));
+  }
   closest(){for(let n=this;n;n=n.parentElement)if(n.inert||n.getAttribute('inert')!==null||n.getAttribute('hidden')!==null||n.getAttribute('aria-hidden')==='true')return n;return null;}
   getClientRects(){return this.closest()?[]:[{}];}
-  querySelectorAll(selector){if(!selector.startsWith('h1,'))return super.querySelectorAll(selector);const rows=[];const visit=n=>{if(/^h[1-6]$/.test(n.tagName)||n.getAttribute('role')==='heading')rows.push(n);n.children.forEach(visit)};this.children.forEach(visit);return rows;}
+  querySelectorAll(selector){
+    if (selector.startsWith(':is([data-k')) {
+      const sections = /^:is\(([^)]*)\):not\((.*),:scope :is\(\2\) \*\)$/.exec(selector);
+      assert.ok(sections, 'unsupported shown-scroller selector ' + selector);
+      const keys = scrollerKeys(sections[1]), blocked = blockedScroller(sections[2]);
+      return super.querySelectorAll('[data-k]').filter(node => {
+        if (!matchesScroller(node, keys)) return false;
+        for (let parent = node; parent && parent !== this; parent = parent.parentElement) {
+          if (blocked(parent)) return false;
+        }
+        return true;
+      });
+    }
+    if(!selector.startsWith('h1,'))return super.querySelectorAll(selector);const rows=[];const visit=n=>{if(/^h[1-6]$/.test(n.tagName)||n.getAttribute('role')==='heading')rows.push(n);n.children.forEach(visit)};this.children.forEach(visit);return rows;
+  }
 }
 const sites=new Map();
 function site(path){if(!sites.has(path)){const table=JSON.parse(readFileSync(join(path,'routes.json'))),scripts=new Map();sites.set(path,{table,html:f=>readFileSync(join(path,f),'utf8'),script(f,html){if(!scripts.has(f))scripts.set(f,new vm.Script(html.split('<script>')[1].split('</script>')[0]));return scripts.get(f);}});}return sites.get(path);}
@@ -38,7 +94,9 @@ export async function compareRoute(p,path){
   document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new RouteNode(tag,this)},activeElement:null};
   root=document.body=new RouteNode('body',document);document.currentScript={parentElement:root};
   // A browser rejects an aborted fetch with AbortError; the reply itself is scheduled by the history.
-  context=vm.createContext({document,location,history,navigation,requestAnimationFrame(){},scrollTo(){},getComputedStyle:()=>({visibility:'visible'}),console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
+  context=vm.createContext({document,location,history,navigation,Element:RouteNode,CSS:routeCSS,matchMedia:routeMedia,
+    MutationObserver:class{observe(){}disconnect(){}takeRecords(){return [];}},
+    scrollX:0,scrollY:0,requestAnimationFrame(){},scrollTo(){},getComputedStyle:()=>({visibility:'visible'}),console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
     addEventListener(name,f){if(!events.has(name))events.set(name,[]);events.get(name).push(f)},
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));},
   });

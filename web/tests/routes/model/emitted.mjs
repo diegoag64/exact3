@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { Node } from '../../saves-hostless.mjs';
+import { RouteNode, routeCSS, routeMedia } from '../../routes-hostless.mjs';
 import { world, apply, run, see, topOf, TODAY, RULE, SAME, GO, FORM, SCALAR_SCHEMA } from './session.mjs';
 import { once } from '../../support/differential.mjs';
 import { privateDraft, sequences, SHOP, TABS, WORDS, TRIPS, AWAY, redoScalar, redoDraft, savedDraft, savedDraftEvents, forwardJumpEvents, draftRepublication, identicalDraft, passwordDraft, legacyDeparture, legacyStamp, legacyValue } from './sequences.mjs';
@@ -264,7 +264,7 @@ export function site(out, prepareScript, variant = '') {
   return sites.get(key);
 }
 
-export class Pane extends Node {
+export class Pane extends RouteNode {
   get isConnected() { return true; }
   closest() { for (let n = this; n; n = n.parentElement) if (n.inert || n.getAttribute('inert') !== null || n.getAttribute('hidden') !== null) return n; return null; }
   getClientRects() { return this.closest() ? [] : [{}]; }
@@ -454,8 +454,9 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
     document.currentScript = { parentElement: root, remove() {} };
     const context = vm.createContext({
       document, location, history, navigation, console, crypto, URL, AbortController, DOMException, structuredClone, performance, setTimeout: f => timers.push(f), clearTimeout() {},
+      Element: RouteNode, CSS: routeCSS, matchMedia: routeMedia,
       requestAnimationFrame() {}, scrollTo() {}, getComputedStyle: () => ({ visibility: 'visible' }), scrollX: 0, scrollY: 0,
-      MutationObserver: class { observe() {} disconnect() {} },
+      MutationObserver: class { observe() {} disconnect() {} takeRecords() { return []; } },
       addEventListener(name, f) { (windowListeners[name] ??= []).push(f); },
       fetch: () => new Promise(() => {}),
     });

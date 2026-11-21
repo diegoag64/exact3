@@ -566,7 +566,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Split-list races, literal-route selections and their seeds add 143 lines.
 // The shortened split stack adds pixel controls, carry seeds and counted row walks.
 // The split list checks root replacement, acceptance-time width and the connected outgoing tab.
-const ROUTES_CHECK_CEILING: usize = 19201; // Count the extracted route test module in the source ratchet.
+// Count the selector adapter, native work probes and row scrollers.
+const ROUTES_CHECK_CEILING: usize = 19307;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

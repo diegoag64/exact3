@@ -3,6 +3,7 @@ import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {registerMountTests} from './delivery-mount-probe.mjs';
 import {fixtureReady} from './support/browser.mjs';
 import {functionEntries, installProbes, readCounts} from './turn-journey-probe.mjs';
 import './delivery-startup-browser.mjs';
@@ -16,11 +17,13 @@ const bar = Bun.TOML.parse(readFileSync(new URL('../../apps/web-fixture/bar.toml
 const profile = bar.profiles.mobile_lab;
 let browser, output, temp;
 
-async function withDeliveryPage(directory, run) {
-  const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch(request) {
+async function withDeliveryPage(directory, run, mutate) {
+  const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     const document = path.endsWith('/') ? path + 'index.html' : path + '/index.html';
-    return new Response(Bun.file(join(output, directory, document)), {headers: {'cache-control': 'no-store'}});
+    const file = Bun.file(join(output, directory, document));
+    if (!await file.exists()) return new Response(null, {status: 404});
+    return new Response(mutate ? mutate(await file.text()) : file, {headers: {'cache-control': 'no-store', 'content-type': 'text/html; charset=utf-8'}});
   }});
   const {targetId, sessionId} = await browser.page();
   const call = (method, params = {}) => browser.cdp.send(method, params, sessionId);
@@ -40,11 +43,10 @@ async function withDeliveryPage(directory, run) {
     await call('Page.navigate', {url});
     await fixtureReady(page, 'delivery fixture', `!!${get('previous')}?.onclick`);
   }};
-  const held = async (key = '') => {
-    await fixtureReady({
-      evaluate: () => requests.some(request => request.request.url === replyURL + key),
-    }, 'held request ' + key, '');
-    return requests.find(request => request.request.url === replyURL + key).requestId;
+  const held = async (key = '', occurrence = 0) => {
+    const matching = () => requests.filter(request => request.request.url === replyURL + key);
+    await fixtureReady({evaluate: () => matching().length > occurrence}, 'held request ' + key, '');
+    return matching()[occurrence].requestId;
   };
   const reply = (requestId, value, responseCode = 200) => call('Fetch.fulfillRequest', {
     requestId, responseCode, body: btoa(JSON.stringify({value})),
@@ -310,6 +312,13 @@ describe('resource delivery', () => {
         'delivery_'], {
         env: {...process.env, CARGO_INCREMENTAL: '0', EXACT_DELIVERY_OUTPUT: temp,
           EXACT_DELIVERY_OUTLET_OUTPUT: join(temp, 'outlet'),
+          EXACT_DELIVERY_MOUNT_OUTPUT: join(temp, 'mount'),
+          EXACT_DELIVERY_MOUNT_SPLIT_OUTPUT: join(temp, 'mount-split'),
+          EXACT_DELIVERY_MOUNT_PLAIN_OUTPUT: join(temp, 'mount-plain'),
+          EXACT_DELIVERY_MOUNT_SMALL_OUTPUT: join(temp, 'mount-small'),
+          EXACT_DELIVERY_MOUNT_SIBLING_OUTPUT: join(temp, 'mount-sibling'),
+          EXACT_DELIVERY_SCROLL_MEMBERSHIP_OUTPUT: join(temp, 'membership'),
+          EXACT_DELIVERY_VIRTUAL_SCROLL_OUTPUT: join(temp, 'virtual'),
           EXACT_DELIVERY_COVERED_OUTPUT: join(temp, 'covered')},
         stdout: 'inherit', stderr: 'inherit',
       });
@@ -331,6 +340,8 @@ describe('resource delivery', () => {
     console.log(JSON.stringify(readings));
     check(readings);
   }, 120000);
+
+  registerMountTests({test, modes, sizes, withDeliveryPage, get, frames});
 
   for (const mode of modes) {
     test(mode + ' shows the catalogue when the outlet selects it on delivery', async () => {

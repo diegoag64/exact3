@@ -198,7 +198,7 @@ pub(crate) fn stack_root(node: &NodeRef<'_>, runner: &Runner<()>) -> bool {
         })
 }
 
-pub(crate) fn runtime(plan: &Plan, development: bool, controls: bool, scroll: bool) -> String {
+pub(crate) fn runtime(plan: &Plan, development: bool, controls: bool) -> String {
     if !selected(plan) {
         return String::new();
     }
@@ -211,7 +211,6 @@ pub(crate) fn runtime(plan: &Plan, development: bool, controls: bool, scroll: bo
         ),
         ("split-scopes", crate::bindings::scoped(plan)),
         ("split-control", controls),
-        ("split-scroll", scroll),
         (
             "split-position",
             !crate::route_scroll::scroll_kinds(plan).is_empty(),

@@ -47,11 +47,16 @@ export function countResetRows(matrix, seed, development) {
           && this.getAttribute('data-testid')==='retained') matrix.resetRows++;
       return get.call(this);
     }});
-    const inert = Object.getOwnPropertyDescriptor(HTMLElement.prototype,'inert');
-    Object.defineProperty(HTMLElement.prototype,'inert',{...inert,get(){
-      if (matrix.inReset && this.getAttribute('data-testid')==='scroll') matrix.resetPanes++;
-      return inert.get.call(this);
-    }});
+    const query = Element.prototype.querySelectorAll;
+    Element.prototype.querySelectorAll = function (selector) {
+      const nodes = query.call(this, selector);
+      if (matrix.inReset) {
+        for (const node of nodes) {
+          if (node.getAttribute('data-testid') === 'scroll') matrix.resetPanes++;
+        }
+      }
+      return nodes;
+    };
   }
   matrix.resetRows = 0;
   matrix.resetPanes = 0;
@@ -95,8 +100,8 @@ function stackDigest(site, mode, seed) {
 
 export function assertStackPublication(site, mode) {
   const expected = {
-    dev: 'f1a14d03db8721cf015415657cf6b3c97a7c5bfc75f613f54ea87f0b6f1857e6',
-    release: 'c4c77404877fbb20cc0dc5ba1aa17e9e5df178032f5fd0352715979c958f491d',
+    dev: 'c44ff966be55c07579072bbdbfbe1a233c15fbe4f9b9f82fab16a679c3622aab',
+    release: '915a17b827a80565a4499baaa724ae50a0494253d048b62b328c05e2b60eb214',
   };
   const message = 'stack-only publication matches its recorded artifacts';
   const check = seed => assert.equal(stackDigest(site,mode,seed),expected[mode],message);
@@ -172,7 +177,7 @@ export async function mountedVisit(page, {target, fixture, mode, seed}, {frame,t
   assert.equal(writes.window,1,'reactivation writes the shared window once');
   if(mode==='dev'){
     assert.equal(resetRows,0,'reset visits no retained rows');
-    assert.equal(resetPanes,scroller?2:0,'reset visits only the two registered pane candidates');
+    assert.equal(resetPanes,scroller?1:0,'reset considers only the shown pane');
   }
   await toolbar(page,-1);
   assert.deepEqual([await page.evaluate('location.pathname'),await position()],['/other',other],'Back restores the other tab entry');

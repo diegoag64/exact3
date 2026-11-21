@@ -553,6 +553,9 @@ pub(crate) fn script(
     }
     row_hooks.after_patch = crate::head::patch_end(authored.unwrap_or(plan), census);
     let retained_scroll = routed && crate::route_scroll::enabled(plan);
+    if retained_scroll {
+        crate::route_scroll::wire_mount(&mut row_hooks);
+    }
     let split = routed && census.fragment.is_none() && crate::routes::split::selected(plan);
     let split_inert;
     let inert = if split {
@@ -562,8 +565,7 @@ pub(crate) fn script(
         } else {
             "if(parent===r){routeSplitCommit();documentHead();}"
         };
-        let runtime =
-            crate::routes::split::runtime(plan, development, controls.change, retained_scroll);
+        let runtime = crate::routes::split::runtime(plan, development, controls.change);
         if census.split_regions {
             page.region_edits.push(Edit::template(
                 head.len(),
@@ -580,7 +582,6 @@ pub(crate) fn script(
     } else {
         inert
     };
-    let removal = row_hooks.remove();
     let (mut event_helpers, dom) = events::row_wire(
         &kinds,
         cold,
@@ -639,12 +640,8 @@ pub(crate) fn script(
         dom
     };
     let dom = crate::viewport_list::dom(plan, dom, retire_pins)?;
-    let dom = crate::viewport_list::preserve(plan, dom, &format!("{retire_events}{retire_pins}"))?;
-    let mut dom = if retained_scroll {
-        crate::route_scroll::dom(dom, &removal, inert)?
-    } else {
-        dom
-    };
+    let mut dom =
+        crate::viewport_list::preserve(plan, dom, &format!("{retire_events}{retire_pins}"))?;
     if count_platform {
         const ROWS: &str = "for(const row of rows){";
         let hook = crate::active::events::replace_once;

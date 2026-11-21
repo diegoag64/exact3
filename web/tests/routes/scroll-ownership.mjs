@@ -754,16 +754,16 @@ async function splitList(page, {step, race, width = 900, rows, count}) {
     if (count) {
       const query = matchMedia.bind(window);
       window.matchMedia = media => { visits.queries++; return query(media); };
-      const children = Object.getOwnPropertyDescriptor(Element.prototype, 'children');
-      Object.defineProperty(Element.prototype, 'children', {...children, get() {
-        if (this.dataset.testid?.startsWith('list-row-')) {
-          const stack = new Error().stack;
-          if (stack.includes('routeScrollers')) {
-            visits[stack.includes('routeCapture') ? 'capture' : phase]++;
-          }
+      const queryAll = Element.prototype.querySelectorAll;
+      Element.prototype.querySelectorAll = function (selector) {
+        const candidates = queryAll.call(this, selector);
+        const stack = new Error().stack;
+        if (stack.includes('routeScrollers')) {
+          const pass = stack.includes('routeCapture') ? 'capture' : phase;
+          for (const candidate of candidates) if (list.contains(candidate)) visits[pass]++;
         }
-        return children.get.call(this);
-      }});
+        return candidates;
+      };
     }
     const narrow = () => {
       frameElement.width = '899';
@@ -787,6 +787,15 @@ async function splitList(page, {step, race, width = 900, rows, count}) {
       list.dispatchEvent(new WheelEvent('wheel', {bubbles:true}));
     }
     if (race === 'push') click('list-next');
+    let replacement;
+    if (race === 'remount') {
+      const pane = list.closest('[data-route-list]');
+      const copy = pane.cloneNode(true);
+      pane.replaceWith(copy);
+      replacement = copy.querySelector('[data-testid="list-scroll"]');
+      replacement.scrollTop = 500;
+      if (replacement.scrollTop !== 500 || list.isConnected) throw Error('Expected a mounted replacement at 500');
+    }
     phase = 'frame';
     release();
     await settle();
@@ -794,7 +803,7 @@ async function splitList(page, {step, race, width = 900, rows, count}) {
       path:location.pathname+location.search, view:node('route').textContent,
       samePane:list.isConnected && document.querySelector('[data-testid="list-scroll"]') === list,
       marker:node('split-marker').textContent, rows:list.querySelectorAll('[data-testid^="list-row-"]').length,
-      visits, elapsed:performance.now()-start};
+      visits, replacement:replacement && [replacement.isConnected,replacement.scrollTop], elapsed:performance.now()-start};
   }, {step, race, rows, count});
 }
 
@@ -1183,10 +1192,11 @@ export function scrollOwnershipTests({test, afterAll}) {
   const seedNoRefusal = html => once(html, "throw Error('replace cannot change the root route');", 'return out;');
   const seedQuietFrame = html => once(html, 'const tabChanged=published?.tab!==nav.tab,changed=tabChanged||prev?.[0]!==top[0]||prev?.[2]!==url;',
     'const tabChanged=published?.tab!==nav.tab,changed=tabChanged||prev?.[0]!==top[0]||prev?.[2]!==url;if(published&&!changed)routeScrollRestore(false);');
-  const seedRetainedRead = html => once(html, 'for(const [node,mount] of routeScrollNodes){',
-    'for(const [node,mount] of routeScrollNodes){void node.parentElement;');
+  const seedRetainedRead = html => once(html, 'for(const node of routeScrollers()){',
+    'for(const node of routeScrollers()){void node.parentElement;');
+  const ordinaryWalk = '(function routeScrollers(n){if(n.inert||n.hidden)return;for(const child of n.children)routeScrollers(child);})(r);';
   const seedRetainedWalk = html => once(html, 'function routeScrollRestore(restore,task){',
-    'function routeScrollRestore(restore,task){if(task)routeScrollers();');
+    'function routeScrollRestore(restore,task){if(task)' + ordinaryWalk);
   const seedEarlyLink = html => once(html,
     '}finally{traversing=false;routeScrollRestore(false);',
     '}finally{traversing=false;' + earlyReset + 'routeScrollRestore(false);');
@@ -1198,8 +1208,8 @@ export function scrollOwnershipTests({test, afterAll}) {
     'routeSplitRetained');
   const seedSplitReread = html => once(html, 'const listPath=saved?.nodes?.length',
     'if(skip&&!matchMedia(routeSplitMedia.media).matches)skip=undefined;const listPath=saved?.nodes?.length');
-  const seedSplitWork = html => once(html, 'const listPath=saved?.nodes?.length',
-    'if(!task&&!restore&&skip)routeScrollers();const listPath=saved?.nodes?.length');
+  const seedSplitIdentity = html => once(html, 'skip?.isConnected?', 'skip?');
+  const seedSplitWork = html => once(html, "+(skip?.isConnected?', [data-k='+pane(skip)+']':'')", '');
   const seedLiteralTask = html => once(html, 'function routeScrollRestore(restore)',
     'function routeScrollRestore(restore,task)');
   const seedMissingTaskCall = html => once(html, 'routeScrollRestore(false,true);', '');
@@ -1210,7 +1220,7 @@ export function scrollOwnershipTests({test, afterAll}) {
   }
 
   for (const mode of modes) for (const rows of [8, 64]) {
-    const law = 'capture and task reset each visit R rows, frame reset visits R, and a same-route turn visits none';
+    const law = 'capture, task reset and frame reset read zero ordinary rows';
     const quietLaw = 'a same-route turn schedules no placement frame';
     const count = mode === 'development';
     const check = async mutate => {
@@ -1223,7 +1233,7 @@ export function scrollOwnershipTests({test, afterAll}) {
       assert.equal(actual.arrived, 250, 'the late scroller accepts an offset before the frame');
       assert.deepEqual(actual.after, [0,0,0], 'the frame also resets a scroller that arrived after the task');
       if (count) {
-        assert.deepEqual(actual.work, {task:2*rows, frame:rows, quiet:0}, law);
+        assert.deepEqual(actual.work, {task:0, frame:0, quiet:0}, law);
         console.info('ROUTE_PLACEMENT_WORK', {rows, ...actual.work, ms:actual.elapsed});
       }
     };
@@ -1231,10 +1241,10 @@ export function scrollOwnershipTests({test, afterAll}) {
     test(label('seed-quiet-frame-' + rows, 'chromium', mode), () =>
       seededFailure(() => check(seedQuietFrame), quietLaw, 1, 0), 30_000);
     if (count) {
-      const extraWalk = html => once(html, taskGuard, taskGuard + 'routeScrollers();');
+      const extraWalk = html => once(html, taskGuard, taskGuard + ordinaryWalk);
       test(label('seed-placement-work-' + rows, 'chromium', mode), () =>
-        seededFailure(() => check(extraWalk), law, {task:3*rows, frame:rows, quiet:0},
-          {task:2*rows, frame:rows, quiet:0}), 30_000);
+        seededFailure(() => check(extraWalk), law, {task:rows, frame:0, quiet:0},
+          {task:0, frame:0, quiet:0}), 30_000);
     }
     const retainedLaw = 'a retained scroller has one ownership consideration per pass and task placement reads zero ordinary rows';
     const retainedWork = {task:1,frame:1,ordinary:0};
@@ -1261,8 +1271,8 @@ export function scrollOwnershipTests({test, afterAll}) {
   for (const rows of [8, 64]) for (const step of ['back', 'link', 'handler-go', 'handler-back']) {
     const fixture = step.startsWith('handler') ? 'split-handler' : 'fallback-back';
     const entry = step === 'link' ? '/' : '/first';
-    const law = 'one shortening captures R list rows and checks the breakpoint once without visiting list rows for placement';
-    const expected = {capture:rows, task:0, frame:0, queries:1};
+    const law = 'one shortening captures the list and its R row scrollers, checks the breakpoint once and places none of them';
+    const expected = {capture:rows+1, task:0, frame:0, queries:1};
     const name = 'split-work-' + step + '-' + rows;
     const check = async mutate => {
       const trace = await observe(fixture, entry, page => splitList(page, {step, rows, count:true}),
@@ -1273,9 +1283,20 @@ export function scrollOwnershipTests({test, afterAll}) {
     };
     test(label(name, 'chromium', 'development'), () => check(), 30_000);
     test(label('seed-' + name, 'chromium', 'development'), () =>
-      seededFailure(() => check(seedSplitWork), law, {...expected, frame:rows}, expected), 30_000);
+      seededFailure(() => check(seedSplitWork), law, {...expected, frame:rows+1}, expected), 30_000);
   }
 
+  for (const mode of modes) {
+    const assertion = 'a new pane at the same key receives frame placement';
+    const check = async mutate => {
+      const trace = await observe('fallback-back', '/first',
+        page => splitList(page, {step:'back', race:'remount', rows:8}), 'chromium', mode, false, mutate);
+      assert.deepEqual(trace.replacement, [true,0], assertion);
+    };
+    test(label('replaced-kept-split-pane', 'chromium', mode), () => check(), 30_000);
+    test(label('seed-replaced-kept-split-pane', 'chromium', mode), () => seededFailure(
+      () => check(seedSplitIdentity), assertion, [true,500], [true,0]), 30_000);
+  }
   const checkDeferred = async seed => {
     const trace = await observe('deferred-refusal', '/', page => deferredRefusal(page, deliveries.get('deferred-refusal'), seed),
       'chromium', 'release');

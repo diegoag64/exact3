@@ -47,7 +47,8 @@ component FallbackBack
             scroll height=160 overflow="auto" testId="list-scroll"
               text "List extent" height=900 min-height=900
               for row in range(rows) key=row
-                text `${row}` testId=`list-row-${row}`
+                scroll height=20 overflow="auto" testId=`list-row-${row}`
+                  text `${row}`
         if visit.name == "first"
           column navigationKey=`${visit.id}` position="absolute" inset=0
             text "First"

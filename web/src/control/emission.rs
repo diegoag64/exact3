@@ -75,6 +75,7 @@ pub(crate) struct RowHooks {
     pub retain_events: bool,
     pub control_dispatch: Option<bool>,
     pub after_patch: &'static str,
+    pub mount: &'static str,
     pub press: &'static str,
     pub click: &'static str,
 }
@@ -90,6 +91,7 @@ impl Default for RowHooks {
             retain_events: false,
             control_dispatch: None,
             after_patch: "",
+            mount: "",
             press: "node._press(e)",
             click: "if(row.tag!=='input')",
         }
@@ -114,6 +116,7 @@ impl RowHooks {
             &[
                 ("press", self.press),
                 ("input", input),
+                ("mount", self.mount),
                 ("attrs", &self.attrs),
                 ("record", &self.record),
                 ("inert", inert),

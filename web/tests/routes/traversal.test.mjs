@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
 import { afterAll, beforeAll, test } from 'bun:test';
-import { RouteNode } from '../routes-hostless.mjs';
+import { RouteNode, routeCSS, routeMedia } from '../routes-hostless.mjs';
 import { documentFor } from '../routes-publication.mjs';
 import { runner } from '../routed-turn-differential/run.mjs';
 import { once } from '../support/differential.mjs';
@@ -97,12 +97,12 @@ async function carrier(mode, fixture = 'scalar', mutate) {
       createElement(tag) { return new RouteNode(tag, this); },
     };
     body = document.body = new RouteNode('body', document);
-    body.isConnected = true;
     document.currentScript = {parentElement:body};
     const context = vm.createContext({
       document, location, navigation, history, URL, crypto, console, performance, structuredClone, setTimeout,
+      Element:RouteNode, CSS:routeCSS, matchMedia:routeMedia,
       requestAnimationFrame(){}, scrollTo(){}, addEventListener(){}, scrollX:0, scrollY:0,
-      MutationObserver: class { observe() {} disconnect() {} },
+      MutationObserver: class { observe() {} disconnect() {} takeRecords(){return [];} },
       getComputedStyle:() => ({visibility:'visible'}),
     });
     context.self = context;

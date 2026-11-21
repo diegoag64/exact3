@@ -434,11 +434,32 @@ export function historyTests({test,tab}){
  // R is retained rows on another tab. One traversal has one turn, at most 64 binding
  // visits, 64 DOM writes and 256 active-tree visits, independent of R (0 or 1,024).
  const failures=r=>r.turns!==1||r.bindings>64||r.writes>64||r.visits>256;
- const count=s=>once(once(s,'function visit(node){if(node.inert', 'function visit(node){r.historyVisits=(r.historyVisits||0)+1;if(node.inert'),'function routeHeading(node=r,within=false){','function routeHeading(node=r,within=false){r.historyVisits=(r.historyVisits||0)+1;');
- async function traversalWork(p,n){
+ async function traversalWork(p,n,scan=false){
   if(n){await click(p,'load');await click(p,'tab-cart')}
   await click(p,'tab-search');await click(p,'push-product');
   assert.equal(await p.evaluate(`document.querySelectorAll('[data-testid=retained]').length`),n,'retained rows are mounted');
+  await p.evaluate(`(() => {
+    const body = document.body;
+    const query = Element.prototype.querySelectorAll;
+    Element.prototype.querySelectorAll = function (selector) {
+      const nodes = query.call(this, selector);
+      if (new Error().stack.includes('routeScrollers')) {
+        body.historyVisits += 1 + nodes.length;
+        if (${scan}) {
+          for (const row of query.call(body, '[data-testid=retained]')) {
+            row.getAttribute('data-k');
+            body.historyVisits++;
+          }
+        }
+      }
+      return nodes;
+    };
+    const inert = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'inert');
+    Object.defineProperty(HTMLElement.prototype, 'inert', {...inert, get() {
+      if (new Error().stack.includes('routeHeading')) body.historyVisits++;
+      return inert.get.call(this);
+    }});
+  })()`);
   assert.equal(await p.evaluate(`document.body.historyVisits=0;document.querySelector('[data-testid=expand]').click();document.body.historyVisits`),0,'an unrelated action never captures route scrollers');
   await p.evaluate(`(()=>{globalThis.historyDOM=0;new MutationObserver(rows=>historyDOM+=rows.length).observe(document.body,{subtree:true,attributes:true,childList:true,characterData:true});for(const key of ['scrollTop','scrollLeft']){const d=Object.getOwnPropertyDescriptor(Element.prototype,key);Object.defineProperty(Element.prototype,key,{...d,set(v){historyDOM++;d.set.call(this,v)}})}const elementScroll=Element.prototype.scrollTo;Element.prototype.scrollTo=function(...args){historyDOM++;elementScroll.apply(this,args)};const scroll=scrollTo;globalThis.scrollTo=(...args)=>{historyDOM++;scroll(...args)};})()`);
   const start=performance.now();
@@ -447,15 +468,14 @@ export function historyTests({test,tab}){
  }
  test('routed history traversal work is independent of rows on other tabs',async()=>{
   try{
-   const results=[];for(const n of [0,1024])await run(async p=>results.push(await traversalWork(p,n)),count);
+   const results=[];for(const n of [0,1024])await run(async p=>results.push(await traversalWork(p,n)));
    console.info('HISTORY_WORK='+JSON.stringify(results));assert.deepEqual(results.filter(failures),[]);
-   const extra=s=>count(once(s,'function routeScrollers(){',`function routeScrollers(){for(const row of r.querySelectorAll('[data-testid=retained]')){row.getAttribute('data-k');$work.bindings++;}`));
-   const excess=[];for(const n of [0,1024])await run(async p=>excess.push(await traversalWork(p,n)),extra);
+   const excess=[];for(const n of [0,1024])await run(async p=>excess.push(await traversalWork(p,n,true)));
    assert.equal(excess.filter(failures).length,1,'the same law refuses visiting retained rows');
-   const repeated=[];await run(async p=>repeated.push(await traversalWork(p,0)),s=>count(once(s,
-    "traversing=true;try{turn(()=>{","traversing=true;try{turn(()=>{});turn(()=>{")));
+   const repeated=[];await run(async p=>repeated.push(await traversalWork(p,0)),s=>once(s,
+    "traversing=true;try{turn(()=>{","traversing=true;try{turn(()=>{});turn(()=>{"));
    assert.equal(repeated.filter(failures).length,1,'the same law refuses a second turn');
-   await assert.rejects(()=>run(async p=>traversalWork(p,1024),s=>count(once(s,'function turn(body){','function turn(body){routeCapture();'))),e=>e.code==='ERR_ASSERTION','capturing on an unrelated action is refused');
+   await assert.rejects(()=>run(async p=>traversalWork(p,1024),s=>once(s,'function turn(body){','function turn(body){routeCapture();')),e=>e.code==='ERR_ASSERTION','capturing on an unrelated action is refused');
    console.info('HISTORY_WORK_SEEDS='+JSON.stringify({excess,repeated}));
   }finally{if(temp){rmSync(temp,{recursive:true,force:true});temp=sites=null}}
  },120000);

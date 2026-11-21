@@ -5,39 +5,39 @@
 # Covered panes restore cached entries on refusal.
 
 [release."404.html"]
-# Shared task and frame placement changes raw by +114 B and Brotli by +79 B.
-raw = 285736
-brotli = 26053
+# Native discovery keeps the covered panes out of the scroll query.
+raw = 285716
+brotli = 26081
 
 [release."index.html"]
-# Shared task and frame placement changes raw by +114 B and Brotli by +75 B.
-raw = 285699
-brotli = 26072
+# Native discovery keeps the covered panes out of the scroll query.
+raw = 285679
+brotli = 26044
 
 [release."stations/index.html"]
-# Shared task and frame placement changes raw by +114 B and Brotli by +29 B.
-raw = 308641
-brotli = 26685
+# Native discovery keeps the covered panes out of the scroll query.
+raw = 308621
+brotli = 26721
 
 [development."404.html"]
-# Shared task and frame placement changes raw by +114 B and Brotli by +35 B.
-raw = 586090
-brotli = 39234
+# Native discovery keeps the covered panes out of the scroll query.
+raw = 586070
+brotli = 39134
 
 [development."index.html"]
-# Shared task and frame placement changes raw by +114 B and Brotli by +101 B.
-raw = 586053
-brotli = 39265
+# Native discovery keeps the covered panes out of the scroll query.
+raw = 586033
+brotli = 39151
 
 [development."stations/index.html"]
-# Shared task and frame placement changes raw by +114 B and Brotli by -111 B.
-raw = 608995
-brotli = 39688
+# Native discovery keeps the covered panes out of the scroll query.
+raw = 608975
+brotli = 39718
 
 [release-scripts]
-"404.html" = [201, 23847]
-"index.html" = [201, 23847]
-"stations/index.html" = [201, 23847]
+"404.html" = [201, 23827]
+"index.html" = [201, 23827]
+"stations/index.html" = [201, 23827]
 
 [drawer]
 brotli = 2048

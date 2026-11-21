@@ -337,7 +337,7 @@ export function declaredSplitTests({ test, afterAll }) {
     await regression(name);
     const server = serve('work-' + name + profile + seed, join(root, name, profile),
       seed ? html => once(html, 'function* routeScrollReset(selection,skip){',
-        'function* routeScrollReset(selection,skip){routeScrollers(skip);') : undefined);
+        'function* routeScrollReset(selection,skip){(function visit(node){if(node.inert||node.hidden)return;for(const child of node.children)visit(child);})(r);') : undefined);
     const page = await browser.newPage({ viewport: { width, height: 760 } });
     try {
       if (profile === 'dev') await page.addInitScript(() => {

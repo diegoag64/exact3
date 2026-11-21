@@ -59,4 +59,6 @@
 # The combined release heading spelling uses four lines to share the scroll selection.
 # The split-list position selected at acceptance passes through the placement call.
 # Recovery shares the installed instance-slot selection (+23 measured lines).
-lines = 3081
+# Plan selection of native scrollers and per-pass child lookup adds 35 source lines.
+# Frame placement and scroller membership use the plan's selected readers.
+lines = 3133

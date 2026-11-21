@@ -73,19 +73,9 @@ routeSplitMedia.addEventListener('change',({matches})=>{
     try{/*}else{*//*}split-reading*/
     patch(pane,routeSplitProject());
     /*split-reading{*/}finally{routeSplitMeasuring=false;}/*}else{*//*}split-reading*/
-    /*split-scroll{*/routeScrollMounted();/*}else{*//*}split-scroll*/
   }
   routeSplitShown=matches;
   /*split-position{*/routeSplitKeep(matches?pane:undefined);if(!matches)routeScrollFinishList(pane);/*}else{*//*}split-position*/
   routeSplitInert(pane,!matches/*split-modal{*/||routeSplitBlocked/*}else{*//*}split-modal*/);
   /*split-position{*/});/*}else{*//*}split-position*/
 });
-/*split-position{*/function routeSplitCovered(node){
-  return node.dataset.routeTop==='false'&&(node!==routeSplitPane||!routeSplitShown);
-}
-function routeSplitHidden(node){
-  if(node.hidden)return true;
-  if(node.dataset.routeTop==='false')return routeSplitCovered(node);
-  return node.inert;
-}
-/*}else{*//*}split-position*/
