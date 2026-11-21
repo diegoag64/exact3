@@ -1,11 +1,22 @@
 {
   "apps/web-fixture/clock": {
-    "exit": 0,
     "files": {
-      "404.html": "0e5c33b150fa9a06020d1ad9bae6caea2ba1d1cf369f6dfcfeed6da021ff191a",
-      "away/index.html": "2761eae26d646e65a38ae61a9c7ddf3ee3c0219c2b3cc1f6229f45bdd7035278",
-      "index.html": "e376b3ac678e0945ea47986552596ecf7d64edf4ecd509c1ebbaa6be6632f869",
-      "routes.json": "2bda412b48b8db38144cf3d6f4466b17b591fed7d68791fbcbb9ef182d3b3967"
+      "404.html": {
+        "raw": 23764,
+        "sha256": "0e5c33b150fa9a06020d1ad9bae6caea2ba1d1cf369f6dfcfeed6da021ff191a"
+      },
+      "away/index.html": {
+        "raw": 23810,
+        "sha256": "2761eae26d646e65a38ae61a9c7ddf3ee3c0219c2b3cc1f6229f45bdd7035278"
+      },
+      "index.html": {
+        "raw": 24184,
+        "sha256": "e376b3ac678e0945ea47986552596ecf7d64edf4ecd509c1ebbaa6be6632f869"
+      },
+      "routes.json": {
+        "raw": 179,
+        "sha256": "2bda412b48b8db38144cf3d6f4466b17b591fed7d68791fbcbb9ef182d3b3967"
+      }
     },
     "inputs_sha256": "d54ab86ce89e96c3a8a153e5d3ab88817519f9fa0c61e566316b7798ef99d07e"
   }

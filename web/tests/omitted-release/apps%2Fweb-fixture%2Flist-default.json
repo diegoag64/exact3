@@ -1,9 +1,14 @@
 {
   "apps/web-fixture/list-default": {
-    "exit": 0,
     "files": {
-      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-      "index.html": "6b4c29b63637cafd7d876e884a96c2d8d345bec60fb11595f6a633ed936bf2f7"
+      "404.html": {
+        "raw": 286,
+        "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
+      },
+      "index.html": {
+        "raw": 7412,
+        "sha256": "6b4c29b63637cafd7d876e884a96c2d8d345bec60fb11595f6a633ed936bf2f7"
+      }
     },
     "inputs_sha256": "0b44479728c70a86f78317028c6a8d697afe6afd248a585dc7e47ca0e4207ca8"
   }

@@ -1,9 +1,14 @@
 {
   "apps/web-fixture/dynamic-controls": {
-    "exit": 0,
     "files": {
-      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-      "index.html": "a86039260fff4462f194129288a8fddf686e3d7fc9424637917546563a79931b"
+      "404.html": {
+        "raw": 286,
+        "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
+      },
+      "index.html": {
+        "raw": 6625,
+        "sha256": "a86039260fff4462f194129288a8fddf686e3d7fc9424637917546563a79931b"
+      }
     },
     "inputs_sha256": "30c1e6d55c690c54d5903f5717c2bdf2641807afdd113887b607fa1323317f09"
   }

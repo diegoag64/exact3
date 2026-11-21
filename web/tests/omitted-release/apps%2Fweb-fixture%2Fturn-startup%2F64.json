@@ -1,13 +1,30 @@
 {
   "apps/web-fixture/turn-startup/64": {
-    "exit": 0,
     "files": {
-      "404.html": "4d917c6a688e1cde1d40cd131966cfcac929878298347e559667e28502ca0448",
-      "cart/index.html": "aa2895c1bab61fac944d144d58c475ead0365e41098067acabec2955d1af7ad7",
-      "collection/index.html": "bac08adcdcf2aa9c15b1b9376459664de6666421a263888048858b94465e2ef0",
-      "index.html": "f7737d4b44c43d15cc9a446d642efa8b4cd9e5484eb785fc7cc0662b53d00324",
-      "routes.json": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49",
-      "search/index.html": "c5aa1a8e8b924994e25c3761f2677d95fe4dba54de6e856daae8bc305b488572"
+      "404.html": {
+        "raw": 66602,
+        "sha256": "4d917c6a688e1cde1d40cd131966cfcac929878298347e559667e28502ca0448"
+      },
+      "cart/index.html": {
+        "raw": 66510,
+        "sha256": "aa2895c1bab61fac944d144d58c475ead0365e41098067acabec2955d1af7ad7"
+      },
+      "collection/index.html": {
+        "raw": 66626,
+        "sha256": "bac08adcdcf2aa9c15b1b9376459664de6666421a263888048858b94465e2ef0"
+      },
+      "index.html": {
+        "raw": 66510,
+        "sha256": "f7737d4b44c43d15cc9a446d642efa8b4cd9e5484eb785fc7cc0662b53d00324"
+      },
+      "routes.json": {
+        "raw": 511,
+        "sha256": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49"
+      },
+      "search/index.html": {
+        "raw": 66510,
+        "sha256": "c5aa1a8e8b924994e25c3761f2677d95fe4dba54de6e856daae8bc305b488572"
+      }
     },
     "inputs_sha256": "61271f4698ad0f87769d276a38be1a58819d2c29083ade24c66a146a4b90bced"
   }

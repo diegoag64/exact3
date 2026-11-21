@@ -1,13 +1,30 @@
 {
   "apps/web-fixture/turn": {
-    "exit": 0,
     "files": {
-      "404.html": "877f4ec8f1b6952f1c46af5bfa8e7270a9a263b591af55f3994a53f4157b89e7",
-      "cart/index.html": "236c3128b525914db65b4ff1f1ac3601c902d9e284249c234a1d0cb975a520a0",
-      "collection/index.html": "8f53c69b452938c8c0316bfe0449f19dc3706c62adf23aaed8b47646d5ddfbd6",
-      "index.html": "94444e59a323ebb5fbb5f012c1e5b7a54a507fc2bb0483aa494571ed9d995f16",
-      "routes.json": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49",
-      "search/index.html": "c0f089e920f262c432845ed16b88706a4314ed20f7b8f63d2a282b7e87fd853f"
+      "404.html": {
+        "raw": 47679,
+        "sha256": "877f4ec8f1b6952f1c46af5bfa8e7270a9a263b591af55f3994a53f4157b89e7"
+      },
+      "cart/index.html": {
+        "raw": 47587,
+        "sha256": "236c3128b525914db65b4ff1f1ac3601c902d9e284249c234a1d0cb975a520a0"
+      },
+      "collection/index.html": {
+        "raw": 47703,
+        "sha256": "8f53c69b452938c8c0316bfe0449f19dc3706c62adf23aaed8b47646d5ddfbd6"
+      },
+      "index.html": {
+        "raw": 47587,
+        "sha256": "94444e59a323ebb5fbb5f012c1e5b7a54a507fc2bb0483aa494571ed9d995f16"
+      },
+      "routes.json": {
+        "raw": 511,
+        "sha256": "ad3844ee6ff101ab339a2b2ecc255e4998055d95b2daf3cb049850fcb20ece49"
+      },
+      "search/index.html": {
+        "raw": 47587,
+        "sha256": "c0f089e920f262c432845ed16b88706a4314ed20f7b8f63d2a282b7e87fd853f"
+      }
     },
     "inputs_sha256": "b83d5232031015b6916ed87776bb9e01a79ac1a69fa0830cb8d642e676967209"
   }

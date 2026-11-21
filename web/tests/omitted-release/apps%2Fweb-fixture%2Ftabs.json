@@ -1,14 +1,34 @@
 {
   "apps/web-fixture/tabs": {
-    "exit": 0,
     "files": {
-      "404.html": "912db479b0c2296e5f798db97ea0fdf46a2791288a795625034ecb6ff392e135",
-      "cart/index.html": "ee76ae83d9eb5b3eabe6faa1df5482335c484515e7e7ae027b51c3c0c5562732",
-      "index.html": "2c32569c22b134f323a105359a06ddf2995e023fc957662ce7fba58213d147ec",
-      "routes.json": "4ed027aa781314d9dab2610fb5f016de9ad1abf835978b24e120dbec1a56c7f2",
-      "routes/1.html": "0242addc717bd24280dea367a3f205992304b0a28bb282d7a7beac28fd942c8d",
-      "routes/2.html": "0e0dc513d50d07b07638b4c712a1007fcb0d6c7e348111bce4bd534e47486c0c",
-      "search/index.html": "f5ca84bf3e286751c2c8e4be38bdcb97a434ae2e8b9bf900dc1daf8733c4e21d"
+      "404.html": {
+        "raw": 42883,
+        "sha256": "912db479b0c2296e5f798db97ea0fdf46a2791288a795625034ecb6ff392e135"
+      },
+      "cart/index.html": {
+        "raw": 42763,
+        "sha256": "ee76ae83d9eb5b3eabe6faa1df5482335c484515e7e7ae027b51c3c0c5562732"
+      },
+      "index.html": {
+        "raw": 42763,
+        "sha256": "2c32569c22b134f323a105359a06ddf2995e023fc957662ce7fba58213d147ec"
+      },
+      "routes.json": {
+        "raw": 444,
+        "sha256": "4ed027aa781314d9dab2610fb5f016de9ad1abf835978b24e120dbec1a56c7f2"
+      },
+      "routes/1.html": {
+        "raw": 42861,
+        "sha256": "0242addc717bd24280dea367a3f205992304b0a28bb282d7a7beac28fd942c8d"
+      },
+      "routes/2.html": {
+        "raw": 42925,
+        "sha256": "0e0dc513d50d07b07638b4c712a1007fcb0d6c7e348111bce4bd534e47486c0c"
+      },
+      "search/index.html": {
+        "raw": 42765,
+        "sha256": "f5ca84bf3e286751c2c8e4be38bdcb97a434ae2e8b9bf900dc1daf8733c4e21d"
+      }
     },
     "inputs_sha256": "f382be86159e93639690ee1799b6c680c87f581dcbc359028de36d00a3eeeccc"
   }

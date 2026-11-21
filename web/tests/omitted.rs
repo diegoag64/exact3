@@ -2,7 +2,11 @@
 use exact_engine_api::{Answered, Engine, Question};
 use exact_engine_interim::Interim;
 use exact_style::StyleRead;
-use std::{fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[allow(dead_code)]
 #[path = "support/records.rs"]
@@ -181,143 +185,414 @@ fn publication_fixtures_without_omissions() {
     assert_eq!(accepted, 6);
 }
 
-/// Compare unchanged apps, including their refusals and every published file.
-#[test]
-fn release_publications_keep_every_byte() {
+type ReleaseRows = BTreeMap<String, ReleaseRow>;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct ReleaseRow {
+    inputs_sha256: String,
+    files: BTreeMap<String, ReleaseFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct ReleaseFile {
+    sha256: String,
+    raw: u64,
+}
+
+const RELEASE_ARCHIVE: &str = "web/tests/omitted-release";
+const RELEASE_RECORD: &str = "EXACT_OMITTED_RELEASE_RECORD";
+
+fn rerecord_release(app: &str) -> String {
+    let app = app.replace('\'', "'\\''");
+    format!(
+        "{RELEASE_RECORD}='{app}' cargo test -p exact-static-web --test omitted \
+         release_publications_keep_every_byte -- --exact --nocapture"
+    )
+}
+
+fn release_input_digest(repo: &Path, app: &Path) -> String {
     use sha2::{Digest, Sha256};
-    const ROOT_FIXTURE: &str = "apps/web-fixture";
-    const SEED_DOCUMENT: &str = "index.html";
-    fn apps(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        if dir.join("app.json").is_file() && dir.join("app.contract").is_file() {
-            out.push(dir.into());
+    let names = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["ls-files", "-z", "--"])
+        .arg(app)
+        .output()
+        .unwrap();
+    assert!(
+        names.status.success(),
+        "list tracked inputs for {}",
+        app.display()
+    );
+    let mut digest = Sha256::new();
+    for name in names.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        if name == b"apps/web-fixture/bar-readings.toml" {
+            continue;
         }
-        for e in fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() && p.file_name().unwrap() != ".exact" {
-                apps(&p, out);
-            }
-        }
+        let path = repo.join(std::str::from_utf8(name).unwrap());
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{}: cannot read release input: {error}", path.display()),
+        };
+        digest.update(name);
+        digest.update([0]);
+        digest.update(bytes);
+        digest.update([0]);
     }
-    fn files(dir: &Path, prefix: &Path, out: &mut std::collections::BTreeMap<String, String>) {
-        for e in fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                files(&p, prefix, out);
+    format!("{:x}", digest.finalize())
+}
+
+fn release_files(out: &Path) -> BTreeMap<String, ReleaseFile> {
+    use sha2::{Digest, Sha256};
+    fn collect(dir: &Path, root: &Path, files: &mut BTreeMap<String, ReleaseFile>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect(&path, root, files);
             } else {
-                out.insert(
-                    p.strip_prefix(prefix).unwrap().to_string_lossy().into(),
-                    format!("{:x}", Sha256::digest(fs::read(&p).unwrap())),
+                let bytes = fs::read(&path).unwrap();
+                files.insert(
+                    path.strip_prefix(root).unwrap().to_str().unwrap().into(),
+                    ReleaseFile {
+                        sha256: format!("{:x}", Sha256::digest(&bytes)),
+                        raw: bytes.len() as u64,
+                    },
                 );
             }
         }
     }
-    let expected = std::env::var_os("EXACT_OMITTED_RELEASE_CONTROL").map_or_else(
-        || recorded::json("omitted-release"),
-        |path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap(),
-    );
-    let mut inputs = vec![];
-    apps(&root().join("apps"), &mut inputs);
-    inputs.sort();
-    let mut results = std::collections::BTreeMap::new();
-    let mut seeds = vec![];
-    let mut seeded_unchanged = false;
-    let mut accepted = 0;
-    for app in &inputs {
-        let temp = tempfile::tempdir().unwrap();
-        let out = temp.path().join("site");
-        let result = exact_static_web::build(&exact_static_web::Build {
-            app: app.clone(),
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        let mut hashes = std::collections::BTreeMap::new();
-        if result.exit_code == 0 {
-            accepted += 1;
-            files(&out, &out, &mut hashes);
-        }
-        let names = std::process::Command::new("git")
-            .current_dir(root())
-            .args(["ls-files", "-z", "--"])
-            .arg(app.strip_prefix(root()).unwrap())
-            .output()
-            .unwrap();
-        assert!(names.status.success());
-        let mut digest = Sha256::new();
-        for name in names.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-            if name == b"apps/web-fixture/bar-readings.toml" {
-                continue;
-            }
-            digest.update(name);
-            digest.update([0]);
-            digest.update(fs::read(root().join(std::str::from_utf8(name).unwrap())).unwrap());
-            digest.update([0]);
-        }
-        let app_key = app
-            .strip_prefix(root())
-            .unwrap()
-            .to_string_lossy()
-            .to_string();
-        let row = serde_json::json!({"exit":result.exit_code,"files":hashes,"inputs_sha256":format!("{:x}",digest.finalize())});
-        let unchanged = row["inputs_sha256"] == expected[&app_key]["inputs_sha256"];
-        let root_fixture = app_key == ROOT_FIXTURE;
-        if result.exit_code == 0 && (root_fixture || unchanged && !seeded_unchanged) {
-            let document = if root_fixture {
-                SEED_DOCUMENT
-            } else {
-                hashes.keys().next().unwrap()
-            };
-            let file = out.join(document);
-            let mut bytes = fs::read(&file).unwrap();
-            bytes.push(b' ');
-            fs::write(&file, bytes).unwrap();
-            let mut changed = std::collections::BTreeMap::new();
-            files(&out, &out, &mut changed);
-            let mut seed = row.clone();
-            seed["files"] = serde_json::to_value(changed).unwrap();
-            seeds.push((app_key.clone(), document.to_string(), seed));
-            seeded_unchanged |= unchanged;
-        }
-        results.insert(app_key, row);
-    }
-    eprintln!(
-        "release publications: accepted {accepted}/{} offered",
-        inputs.len()
-    );
-    assert!(accepted >= 25, "accepted publication floor");
-    let actual = serde_json::to_value(results).unwrap();
-    if let Some(export) = std::env::var_os("EXACT_OMITTED_RELEASE_EXPORT") {
-        fs::write(export, serde_json::to_vec_pretty(&actual).unwrap()).unwrap();
-    }
+    let mut files = BTreeMap::new();
+    collect(out, out, &mut files);
+    files
+}
+
+fn publish_release(
+    app: &Path,
+    out: &Path,
+    inputs_sha256: impl FnOnce() -> String,
+) -> Option<ReleaseRow> {
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: app.into(),
+        out: out.into(),
+        development: false,
+        fragment: None,
+    });
+    (result.exit_code == 0).then(|| ReleaseRow {
+        inputs_sha256: inputs_sha256(),
+        files: release_files(out),
+    })
+}
+
+fn release_file_deltas(old: Option<&ReleaseRow>, new: &ReleaseRow) -> Vec<String> {
+    let old_files = old.into_iter().flat_map(|row| row.files.keys());
+    let names: BTreeSet<_> = old_files.chain(new.files.keys()).collect();
+    names
+        .into_iter()
+        .filter_map(|file| {
+            let before = old.and_then(|row| row.files.get(file));
+            let after = new.files.get(file);
+            (before != after).then(|| {
+                let old_raw = before.map_or(0, |f| f.raw);
+                let new_raw = after.map_or(0, |f| f.raw);
+                let delta = i128::from(new_raw) - i128::from(old_raw);
+                format!("{file}: {delta:+} raw B ({old_raw} -> {new_raw})")
+            })
+        })
+        .collect()
+}
+
+fn reconcile_release_archive(
+    actual: &ReleaseRows,
+    expected: &ReleaseRows,
+    selected: &BTreeSet<&str>,
+    minimum_accepted: usize,
+    archive: &Path,
+    export: Option<&Path>,
+) -> Result<(), String> {
     let mut compared = 0;
-    let mut skipped = vec![];
-    for (app, row) in actual.as_object().unwrap() {
-        match compare_unchanged_release(row, &expected[app])
-            .unwrap_or_else(|e| panic!("{app}: {e}"))
-        {
-            true => compared += usize::from(row["exit"] == 0),
-            false => skipped.push(app.as_str()),
+    let mut updates = Vec::new();
+    let mut failures = Vec::new();
+    if actual.len() < minimum_accepted {
+        failures.push(format!(
+            "accepted publication floor: measured {}, expected at least {minimum_accepted}",
+            actual.len()
+        ));
+    }
+    for (app, row) in actual {
+        let old = expected.get(app);
+        if old == Some(row) {
+            compared += 1;
+        } else if selected.contains(app.as_str()) {
+            updates.push(app);
+        } else {
+            let reason = match old {
+                None => "missing release archive row".into(),
+                Some(old) if old.inputs_sha256 != row.inputs_sha256 => format!(
+                    "stale release inputs (recorded {}, measured {})",
+                    old.inputs_sha256.get(..8).unwrap_or(&old.inputs_sha256),
+                    row.inputs_sha256.get(..8).unwrap_or(&row.inputs_sha256),
+                ),
+                Some(_) => "release publication bytes changed".into(),
+            };
+            failures.push(format!("{app}: {reason}; run {}", rerecord_release(app)));
+        }
+    }
+    for app in expected.keys().filter(|app| !actual.contains_key(*app)) {
+        failures.push(format!(
+            "{app}: release archive row has no accepted app; remove its record from {RELEASE_ARCHIVE}"
+        ));
+    }
+    for app in selected {
+        if !actual.contains_key(*app) && !expected.contains_key(*app) {
+            failures.push(format!("{app}: {RELEASE_RECORD} must name an accepted app"));
+        }
+    }
+    let rerecorded = if failures.is_empty() {
+        if let Some(path) = export {
+            fs::write(path, serde_json::to_vec_pretty(actual).unwrap()).unwrap();
+        } else {
+            for app in &updates {
+                recorded::write_at(archive, app, &serde_json::to_value(&actual[*app]).unwrap());
+            }
+        }
+        for app in &updates {
+            let changes = release_file_deltas(expected.get(*app), &actual[*app]);
+            let changes = if changes.is_empty() {
+                "no publication files changed".into()
+            } else {
+                changes.join(", ")
+            };
+            eprintln!("re-recorded {app}: {changes}");
+        }
+        updates.len()
+    } else {
+        failures.extend(
+            updates
+                .into_iter()
+                .map(|app| format!("{app}: re-recording withheld; resolve the archive failures")),
+        );
+        0
+    };
+    eprintln!(
+        "release byte identity: {compared} compared, {rerecorded} re-recorded, {} failed",
+        failures.len()
+    );
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// Compare every accepted release publication with its archived inputs and files.
+#[test]
+fn release_publications_keep_every_byte() {
+    fn apps(dir: &Path, out: &mut Vec<PathBuf>) {
+        if dir.join("app.json").is_file() && dir.join("app.contract").is_file() {
+            out.push(dir.into());
+        }
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && path.file_name().unwrap() != ".exact" {
+                apps(&path, out);
+            }
+        }
+    }
+
+    let repo = root();
+    let archive = repo.join(RELEASE_ARCHIVE);
+    let control = std::env::var_os("EXACT_OMITTED_RELEASE_CONTROL").map(PathBuf::from);
+    let export = std::env::var_os("EXACT_OMITTED_RELEASE_EXPORT").map(PathBuf::from);
+    let selection = std::env::var_os(RELEASE_RECORD).unwrap_or_default();
+    let selection = selection
+        .to_str()
+        .expect("release recording apps must be UTF-8 paths");
+    let selected = selection.split_terminator(',').collect::<BTreeSet<_>>();
+    assert!(
+        control.is_none() || export.is_some() || selected.is_empty(),
+        "set EXACT_OMITTED_RELEASE_EXPORT to a destination when recording against a control"
+    );
+
+    let mut offered = Vec::new();
+    apps(&repo.join("apps"), &mut offered);
+    let mut actual = ReleaseRows::new();
+    for app in &offered {
+        let temp = tempfile::tempdir().unwrap();
+        let relative = app.strip_prefix(&repo).unwrap();
+        if let Some(row) = publish_release(app, &temp.path().join("site"), || {
+            release_input_digest(&repo, relative)
+        }) {
+            actual.insert(relative.to_str().unwrap().into(), row);
         }
     }
     eprintln!(
-        "release byte identity: {} skipped apps: {skipped:?}",
-        skipped.len()
+        "release publications: accepted {}/{} offered",
+        actual.len(),
+        offered.len()
     );
-    eprintln!("release byte identity: {compared} unchanged accepted apps compared");
-    assert!(compared >= 25, "unchanged accepted publication coverage");
-    assert!(
-        seeded_unchanged,
-        "an unchanged accepted publication was seeded"
-    );
-    for (app, document, seed) in seeds {
-        let outcome = compare_unchanged_release(&seed, &expected[&app]);
-        eprintln!("release byte seed {app}/{document}: {outcome:?}");
-        if skipped.contains(&app.as_str()) {
-            assert_eq!(outcome, Ok(false));
-        } else {
-            assert_eq!(outcome, Err("release publication bytes changed"));
-        }
+    let expected = if let Some(path) = control {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    } else {
+        recorded::read(&archive)
+            .into_iter()
+            .map(|(app, row)| {
+                let row = serde_json::from_value(row)
+                    .unwrap_or_else(|error| panic!("{app}: invalid release record: {error}"));
+                (app, row)
+            })
+            .collect()
+    };
+    if let Err(refusal) = reconcile_release_archive(
+        &actual,
+        &expected,
+        &selected,
+        25,
+        &archive,
+        export.as_deref(),
+    ) {
+        panic!("{refusal}");
     }
+}
+
+#[test]
+fn release_archive_rejects_stale_missing_and_orphan_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path();
+    let fixture = "apps/web-fixture";
+    let app = repo.join(fixture);
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        app.join("app.json"),
+        include_str!("../../apps/hello/app.json"),
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        include_str!("../../apps/hello/app.contract"),
+    )
+    .unwrap();
+    let input = app.join("input.txt");
+    fs::write(&input, "first").unwrap();
+    for args in [&["init", "--quiet"][..], &["add", "-f", fixture][..]] {
+        assert!(std::process::Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let publish = |name: &str| {
+        publish_release(&app, &repo.join(name), || {
+            release_input_digest(repo, Path::new(fixture))
+        })
+    };
+    let old = publish("before").unwrap();
+    fs::write(input, "changed").unwrap();
+    let measured = publish("after").unwrap();
+    assert_eq!(old.files, measured.files);
+    assert_ne!(old.inputs_sha256, measured.inputs_sha256);
+
+    let actual = ReleaseRows::from([(fixture.into(), measured.clone())]);
+    let mut expected = ReleaseRows::from([
+        (fixture.into(), old.clone()),
+        ("apps/unaccepted-seed".into(), old.clone()),
+    ]);
+    let check = |actual: &ReleaseRows, expected: &ReleaseRows| {
+        reconcile_release_archive(actual, expected, &BTreeSet::new(), 0, repo, None).unwrap_err()
+    };
+    let failures = check(&actual, &expected);
+    assert!(
+        failures.contains(&format!(
+            "{fixture}: stale release inputs (recorded {}, measured {}); run {}",
+            &old.inputs_sha256[..8],
+            &measured.inputs_sha256[..8],
+            rerecord_release(fixture),
+        )),
+        "{failures}"
+    );
+    assert!(
+        failures.contains("apps/unaccepted-seed: release archive row has no accepted app"),
+        "{failures}"
+    );
+    expected.remove(fixture).unwrap();
+    let failures = check(&actual, &expected);
+    assert!(
+        failures.contains(&format!(
+            "{fixture}: missing release archive row; run {}",
+            rerecord_release(fixture)
+        )),
+        "{failures}"
+    );
+
+    fs::write(app.join("app.contract"), "").unwrap();
+    assert!(publish("refused").is_none());
+    let failures = check(&ReleaseRows::new(), &actual);
+    assert!(failures.contains(&format!(
+        "{fixture}: release archive row has no accepted app"
+    )));
+}
+
+#[test]
+fn release_recorder_changes_only_selected_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = temp.path();
+    let fixture = "apps/web-fixture";
+    let site = archive.join("site");
+    let app = root().join(fixture);
+    let digest = || release_input_digest(&root(), Path::new(fixture));
+    let row = publish_release(&app, &site, digest).unwrap();
+    let mut changed = row.clone();
+    let document = site.join("index.html");
+    let mut bytes = fs::read(&document).unwrap();
+    bytes.push(b' ');
+    fs::write(document, bytes).unwrap();
+    changed.files = release_files(&site);
+    fs::remove_dir_all(site).unwrap();
+
+    let expected = ReleaseRows::from([(fixture.into(), row.clone())]);
+    let actual = ReleaseRows::from([(fixture.into(), changed.clone())]);
+    recorded::write_at(archive, fixture, &serde_json::to_value(&row).unwrap());
+    let export = archive.join("export.json");
+    let refusal = reconcile_release_archive(
+        &actual,
+        &expected,
+        &BTreeSet::new(),
+        1,
+        archive,
+        Some(&export),
+    )
+    .unwrap_err();
+    assert!(refusal.contains(&format!("{fixture}: release publication bytes changed")));
+    assert!(!export.exists());
+    assert_eq!(
+        recorded::read(archive)[fixture],
+        serde_json::to_value(&row).unwrap()
+    );
+
+    assert_eq!(
+        release_file_deltas(Some(&row), &changed),
+        [format!(
+            "index.html: +1 raw B ({} -> {})",
+            row.files["index.html"].raw, changed.files["index.html"].raw
+        )]
+    );
+    let selected = BTreeSet::from([fixture]);
+    let mut incomplete = actual.clone();
+    incomplete.insert("apps/unselected-seed".into(), row);
+    let refusal =
+        reconcile_release_archive(&incomplete, &expected, &selected, 1, archive, None).unwrap_err();
+    assert!(refusal.contains("apps/unselected-seed: missing release archive row"));
+    assert!(refusal.contains(&format!("{fixture}: re-recording withheld")));
+    assert_eq!(
+        recorded::read(archive)[fixture],
+        serde_json::to_value(&expected[fixture]).unwrap()
+    );
+
+    reconcile_release_archive(&actual, &expected, &selected, 1, archive, None).unwrap();
+    assert_eq!(
+        recorded::read(archive)[fixture],
+        serde_json::to_value(&changed).unwrap()
+    );
 }
 
 fn design_app(design: &str) -> tempfile::TempDir {
@@ -677,20 +952,6 @@ fn publication_fixtures_shared_style() {
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
-    }
-}
-
-fn compare_unchanged_release(
-    actual: &serde_json::Value,
-    expected: &serde_json::Value,
-) -> Result<bool, &'static str> {
-    // Source edits select their own publication checks.
-    if actual["inputs_sha256"] != expected["inputs_sha256"] {
-        Ok(false)
-    } else if actual != expected {
-        Err("release publication bytes changed")
-    } else {
-        Ok(true)
     }
 }
 

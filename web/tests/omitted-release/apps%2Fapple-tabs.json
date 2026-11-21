@@ -1,13 +1,30 @@
 {
   "apps/apple-tabs": {
-    "exit": 0,
     "files": {
-      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-      "detail/index.html": "6f3fbd96580c50c697f57c14508902cbb0438955cf5273e34cc5c88f5acc9a02",
-      "index.html": "e8c91d2d104bc2549dfc6566fe142f5021373333f59529a0300b98014f54b8b0",
-      "routes.json": "fd60943a7dc3f906a621dc9b85b78c48e91600b3adba00661a79498634582412",
-      "saved/index.html": "00cdc9afd13e1c69c5a3be446a5bf90165038f554b6c6df8f253433cb99c49ba",
-      "search/index.html": "c115867fa73b37c700022e829d6eec596bb854c704b91b432f2099b3fe19584c"
+      "404.html": {
+        "raw": 286,
+        "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
+      },
+      "detail/index.html": {
+        "raw": 38602,
+        "sha256": "6f3fbd96580c50c697f57c14508902cbb0438955cf5273e34cc5c88f5acc9a02"
+      },
+      "index.html": {
+        "raw": 38355,
+        "sha256": "e8c91d2d104bc2549dfc6566fe142f5021373333f59529a0300b98014f54b8b0"
+      },
+      "routes.json": {
+        "raw": 490,
+        "sha256": "fd60943a7dc3f906a621dc9b85b78c48e91600b3adba00661a79498634582412"
+      },
+      "saved/index.html": {
+        "raw": 38181,
+        "sha256": "00cdc9afd13e1c69c5a3be446a5bf90165038f554b6c6df8f253433cb99c49ba"
+      },
+      "search/index.html": {
+        "raw": 38184,
+        "sha256": "c115867fa73b37c700022e829d6eec596bb854c704b91b432f2099b3fe19584c"
+      }
     },
     "inputs_sha256": "9a6bc0ec848bc894bf88aa22951d2cd4594ae4dccbda137cfeb133b0012c8226"
   }

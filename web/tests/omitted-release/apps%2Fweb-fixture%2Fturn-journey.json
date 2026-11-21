@@ -1,11 +1,22 @@
 {
   "apps/web-fixture/turn-journey": {
-    "exit": 0,
     "files": {
-      "404.html": "0af80bd1e76d56da682f36b15248c5b32570e4480328886a75a7f9bb434a8c36",
-      "cart/index.html": "2c66e924faad13c57e9b67a5e755fabbbab2fbcbdfae6e5a387d0bb8c70b1c5b",
-      "index.html": "b83f911433d83d4f09af0007fbac8699b9b7aaa3d6d068a745166f7290788dd0",
-      "routes.json": "febee51fb677239c26c106c397cf1960a889dc6b5933bdcddad93ce290fcf36a"
+      "404.html": {
+        "raw": 40328,
+        "sha256": "0af80bd1e76d56da682f36b15248c5b32570e4480328886a75a7f9bb434a8c36"
+      },
+      "cart/index.html": {
+        "raw": 40236,
+        "sha256": "2c66e924faad13c57e9b67a5e755fabbbab2fbcbdfae6e5a387d0bb8c70b1c5b"
+      },
+      "index.html": {
+        "raw": 40236,
+        "sha256": "b83f911433d83d4f09af0007fbac8699b9b7aaa3d6d068a745166f7290788dd0"
+      },
+      "routes.json": {
+        "raw": 179,
+        "sha256": "febee51fb677239c26c106c397cf1960a889dc6b5933bdcddad93ce290fcf36a"
+      }
     },
     "inputs_sha256": "9008ec4267ed5aa366f8b196e520b04e6aac04292e17702c0b54a0774eb7707a"
   }

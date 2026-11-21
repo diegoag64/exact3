@@ -1,9 +1,14 @@
 {
   "apps/apple-list": {
-    "exit": 0,
     "files": {
-      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-      "index.html": "d355337dec83d6436016ef127c3283c1b9467c5bab11e07dff363c6aedce614f"
+      "404.html": {
+        "raw": 286,
+        "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
+      },
+      "index.html": {
+        "raw": 23068,
+        "sha256": "d355337dec83d6436016ef127c3283c1b9467c5bab11e07dff363c6aedce614f"
+      }
     },
     "inputs_sha256": "359694677e7a92fc049f45d13bda7a6b3211d2b2aeff84399e3dae86ed7cb13d"
   }

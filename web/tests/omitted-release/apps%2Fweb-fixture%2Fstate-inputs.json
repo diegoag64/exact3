@@ -1,9 +1,14 @@
 {
   "apps/web-fixture/state-inputs": {
-    "exit": 0,
     "files": {
-      "404.html": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265",
-      "index.html": "c6d6957abb50c0735bfff555464808ddb699db0f1034b1477b9c06a10c70ab82"
+      "404.html": {
+        "raw": 286,
+        "sha256": "eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265"
+      },
+      "index.html": {
+        "raw": 20304,
+        "sha256": "c6d6957abb50c0735bfff555464808ddb699db0f1034b1477b9c06a10c70ab82"
+      }
     },
     "inputs_sha256": "754ef0d233d4952a2a291a6439548a00ae678d3dc92029ba2338f9aef7eedd33"
   }
