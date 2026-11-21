@@ -579,7 +579,10 @@ test('cold slot handoff preserves the committed count on first navigation', asyn
         release();
         await page.unroute('**/regions/*.js', hold);
       }
+    } else {
+      await page.evaluate(async () => { await navigation.navigate('#stay').finished; });
     }
+    expect(new URL(page.url()).hash, mode).toBe('#stay');
     await page.getByTestId('shop').click();
     expect(await page.getByTestId('shop-count').textContent(), mode).toBe('Shop 7');
     expect(await page.getByTestId('one').count(), mode).toBe(1);

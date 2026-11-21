@@ -1,6 +1,7 @@
 # The complete closure includes the measured route landing.
 # Cold documents and every deferred route chunk, each file once.
 [fixture_root_app]
+# The continuation and the inline scripts that name it use the measured Brotli sizes.
 # A continuation stages demand and validates its factories before retiring the entry.
 # Recount the scoped continuation and its referring documents after the merge.
 # The continuation captures departing focus before adopting the routed view.
@@ -18,7 +19,7 @@
 # counts the visit restoration from 01304884 and entry cleanup from 049ceb3e.
 # The activation continuation ships only the instance and frame readers it uses.
 # The continuation carries timer deadlines and waits for each template before committing the entry.
-raw = 339609
+raw = 339595
 brotli = 92184
-script = 263959
-script_brotli = 73157
+script = 263945
+script_brotli = 73163

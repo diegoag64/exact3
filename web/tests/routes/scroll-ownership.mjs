@@ -7,6 +7,7 @@ import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {tool} from '../../../tools/browser/paths.mjs';
 import {site} from '../routed-turn-differential/browser.mjs';
 import {once} from '../support/differential.mjs';
+import {coldLinkPlacement, fragmentHandoff, publishUnsplit} from './scroll-ownership/cold-link.mjs';
 
 const modes = ['development', 'release'];
 const detailBackCheck = 'Detail restores to the origin after a link before its reset frame';
@@ -886,50 +887,6 @@ async function postWriteRefusal(page, mode, wheel) {
   return [trace.task, trace.settled];
 }
 
-async function coldLinkPlacement(page, {dir, regions}) {
-  assert.ok(regions?.templates.item, 'the first link needs a deferred template and continuation');
-  const transfers = new Set();
-  await page.route('**/regions/*.js', route => {
-    const path = new URL(route.request().url()).pathname;
-    transfers.add(path);
-    return route.fulfill({path:join(dir, path), contentType:'text/javascript'});
-  });
-  const trace = await page.evaluate(async () => {
-    const {click, node, set, hold, release, settle, placementFrames} = scrollProbe;
-    const pane = node('pane'), offsets = () => [scrollY, pane.scrollTop];
-    set(600);
-    pane.scrollTop = 320;
-    const before = offsets(), frames = placementFrames();
-    const finished = new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(Error('The deferred first link did not finish')), 5000);
-      navigation.addEventListener('navigatesuccess', () => {
-        clearTimeout(timeout);
-        resolve(offsets());
-      }, {once:true});
-    });
-    hold();
-    click('open');
-    const task = await finished;
-    const path = location.pathname, screen = node('item')?.textContent;
-    const beforeMount = !!node('late-pane');
-    click('increment');
-    const late = node('late-pane');
-    late.scrollTop = 250;
-    const placed = late.scrollTop;
-    release();
-    await settle();
-    return {before, task, path, screen, beforeMount, placed, settled:[...offsets(), late.scrollTop],
-      frames:placementFrames()-frames, samePane:node('pane') === pane};
-  });
-  assert.ok(transfers.has(regions.continuation) && transfers.has(regions.templates.item),
-    'the first link installs the continuation and loads its destination');
-  assert.deepEqual([trace.path,trace.screen], ['/items/one','Item']);
-  assert.deepEqual(trace.before, [600,320]);
-  assert.deepEqual(trace.task, [0,0], 'the first link places the window and shared pane in the task');
-  assert.deepEqual([trace.beforeMount,trace.placed,trace.samePane], [false,250,true]);
-  return [trace.settled, trace.frames > 0];
-}
-
 async function deferredRefusal(page, {dir, regions}, seed) {
   assert.ok(regions?.templates.other, 'the publication emits the deferred destination');
   const reply = Promise.withResolvers();
@@ -1303,6 +1260,23 @@ export function scrollOwnershipTests({test, afterAll}) {
     assert.deepEqual(trace, {task:[600,320], settled:[600,320]}, deferredCheck);
   };
   test(label('deferred-refusal', 'chromium', 'release'), () => checkDeferred(), 30_000);
+  test(label('cold-link-fragment', 'chromium', 'release'), async () => {
+    if (!host) publish();
+    const fixture = 'cold-link-placement';
+    const publication = deliveries.get(fixture);
+    const journey = (name, build, seed) => observe(name, '/',
+      page => fragmentHandoff(page, build, seed), 'chromium', 'release');
+    const full = publishUnsplit(root, fixture);
+    const unsplit = await journey(full);
+    const deferred = await journey(fixture, publication);
+    console.info('COLD_LINK_FRAGMENT', JSON.stringify({unsplit, deferred}));
+    assert.deepEqual(deferred.addresses, unsplit.addresses);
+    assert.deepEqual(deferred.screens, unsplit.screens);
+    assert.deepEqual(deferred.addresses, ['/items/one', '/#stay', '/items/one']);
+    assert.deepEqual(deferred.screens, ['Item', 'Open item', 'Item']);
+    if (unsplit.fragment === 'stay') assert.equal(deferred.fragment, 'stay');
+    assert.deepEqual(await journey(fixture, publication, true), {refusal:['Syntax', 'fragment']});
+  }, 60_000);
   test(label('seed-deferred-refusal', 'chromium', 'release'), () => seededFailure(
     () => checkDeferred(true), deferredCheck, {task:[0,0], settled:[0,0]}, {task:[600,320], settled:[600,320]}), 30_000);
 

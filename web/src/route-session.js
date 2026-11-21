@@ -93,7 +93,7 @@ function stamp(url,push){
   /*development{*/routeRetire(nav);
   /*}else{*//*}development*/}
 try{
-  const d=routeURL(/*continuation{*/regionState.entry||location.pathname+location.search+location.hash/*}else{*//*cold-continuation{*/location.pathname+location.search+location.hash/*}else{*/routeAddress()+location.hash/*}cold-continuation*//*}continuation*/,true),router=start.router;
+  const d=routeURL(/*continuation{*/regionState.entry||location.pathname+location.search/*}else{*//*cold-continuation{*/location.pathname+location.search+location.hash/*}else{*/routeAddress()+location.hash/*}cold-continuation*//*}continuation*/,true),router=start.router;
   /*development{*/routeEntry={status:d.row.notfound?404:200,url:d.url};/*}else{*//*}development*/
   if(router?.stack.at(-1)[2]===d.url)nav=/*tabs{*/routeShape(router)/*}else{*/router/*}tabs*/;
   /*redo{*/if(start.scope){
