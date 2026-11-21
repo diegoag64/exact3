@@ -10,10 +10,9 @@ origin_policy = "same-origin-only"
 m0_subject = "walking skeleton static hello; the marketing route measures the emitted fixture root"
 closure = ["entry", "eager chunks", "preloads", "CSS", "serialized state", "supporting wasm"]
 unset_ceiling_policy = "refuse qualification and request the first delivered-closure reading"
-driver_policy = "navigate opens a URL; tap follows a source testId; type replaces the field; wait-for checks its predicate before its deadline; back uses browser history; navigate loads a fresh document; repeat and interaction legs start in separate clean contexts"
+driver_policy = "navigate opens a URL; tap follows a source testId; type selects all with a CDP edit command before trusted keystrokes replace the field; wait-for checks its predicate before its deadline; back uses browser history; navigate loads a fresh document; repeat and interaction legs start in separate clean contexts"
 
 [profiles.mac]
-status = "method reference; not measured on this hardware"
 browser = "Chrome"
 cpu_slowdown = 1
 network = "unthrottled"
@@ -59,15 +58,21 @@ app_policy = "union of cold document closures and every deferred route chunk; a 
 max_ms = 2500
 samples = 5
 statistic = "median per route per profile; retain median ceiling and run spread"
-profiles = ["linux_epyc_9454", "mobile_lab", "phone"]
+profiles = ["mac", "linux_epyc_9454", "mobile_lab", "phone"]
 
 [measures.cls]
 max = 0.1
 no_client_structural_branch_max = 0
 samples = 5
-profiles = ["linux_epyc_9454", "mobile_lab", "phone"]
+profiles = ["mac", "linux_epyc_9454", "mobile_lab", "phone"]
 
-[measures.evaluation]
+[measures.lab_record]
+identity = "Each hardware and OS pair owns its record, byte receipt and both timing profiles, including mobile_lab."
+first_record = "Run the full bar with --record --first-record to qualify a new hardware and OS pair. A recorded pair must use its retained ceilings."
+ceiling = "Add the greater of the full sample spread and the margin floor to the median. Zero script readings retain zero. On later records take the lesser of this value and the retained ceiling."
+margin_floor = { lcp = 32, inp = 16.667, cls = 0, parse_ms = 2, evaluation_ms = 2 }
+
+[measures.evaluation.107ea2342932df91]
 # Eleven interleaved pairs against 0eeddbaa on the mobile lab profile.
 # Add the wider span of possible five-sample medians to the current median
 # and round up to 0.1 ms. Each span drops the two extremes at either end.
@@ -81,6 +86,7 @@ pointer_move_check = "bun web/tests/bar-moves.mjs <caltrain-home-site> <receipt>
 pointer_move_workload = "120 trusted moves at the observed display rate between two station rows in the Caltrain Home publication"
 pointer_move_method = "A trusted pointer sample is paired with the changed row and Chromium's presentation feedback for that renderer frame. The next compositor refresh after input sets the frame deadline. Application script spans in adjacent input windows are counted once."
 method = "Event Timing correlated with presented outcome, cold keyboard and pointer with delayed code delivery, then warm input"
+mac_decomposition = "Eleven unthrottled samples per route and kind. Read input delay, processing time and presentation delay from the Event Timing entry with the longest duration. Read frame intervals from consecutive compositor presentations after both inputs."
 linux_evidence = "Requires Event Timing and the visible outcome for each input. Raw durations are compared with the retained Linux ceilings."
 
 [measures.repeat]
@@ -112,6 +118,7 @@ command = "difftest explore --js-only"
 divergences_max = 0
 command_tables = "identical command membership across targets"
 status = "The explorer needs a static publication adapter that replays fixture route schedules and compares command membership."
+awaited = "explorer adapter for static publications: replay each fixture route schedule and compare command membership across targets; the three comparisons below stand until it exists"
 copied_target = { command = "cargo run -p contract-difftest --bin difftest -- explore apps/web-fixture/app.contract apps/web-fixture/counter/app.contract --js-only", cases = 2, divergences = 0 }
 counter_browser = { command = "bun test web/tests/browser.test.mjs --test-name-pattern 'counter steps match the engine definition'", compared_steps = 3, divergences = 0 }
 fixture_browser = { command = "bun test web/tests/root-browser.test.mjs --test-name-pattern 'complete root journey'", compared_steps = 35, divergences = 0 }

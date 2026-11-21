@@ -7,7 +7,8 @@ import {cpus} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {documentFor} from './routes-publication.mjs';
-import {barPath, inputKinds, loadMetrics, readBar, readingsPath, recordLab} from './bar-readings.mjs';
+import {barPath, inputKinds, loadMetrics, readBar, readingsPath, recordLab, selectLabHost, timingFailures} from './bar-readings.mjs';
+export {timingFailures} from './bar-readings.mjs';
 
 const root=resolve(import.meta.dir,'../..');
 const compress=b=>b.length ? brotliCompressSync(b,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length : 0;
@@ -64,21 +65,6 @@ function byteFailures(label,value,cap) {
 export function summarize(values) {
   if(!values.length||values.some(n=>!Number.isFinite(n)))throw Error('missing finite reading');
   const v=[...values].sort((a,b)=>a-b);return {median:v[Math.floor(v.length/2)],min:v[0],max:v.at(-1),spread:v.at(-1)-v[0]};
-}
-export function timingFailures(row, previous, measures) {
-  const label = `${row.route}/${row.profile}`;
-  if (!previous) return [`${label}: no recorded reading`];
-  const failures = [];
-  for (const metric of [...loadMetrics, ...inputKinds]) {
-    const median = row[metric]?.median;
-    if (median === undefined) continue;
-    const measured = metric === 'evaluation_ms' && row.profile === 'mobile_lab'
-      ? measures.evaluation.mobile_lab_median_ms[row.route] : undefined;
-    const ceiling = measured ?? previous[metric]?.ceiling;
-    if (!Number.isFinite(ceiling)) failures.push(`${label}/${metric}: missing ceiling`);
-    else if (median > ceiling) failures.push(`${label}/${metric}: ${median} > ${ceiling}`);
-  }
-  return failures;
 }
 export function nominalInputFindings(row, macTarget) {
   if (row.profile !== 'mac') return [];
@@ -161,8 +147,9 @@ export async function input(p,id,keyboard,typeValue) {
   const box=await p.evaluate(`(${inputPoint.toString()})(${expression}.getBoundingClientRect(),visualViewport)`);
   if(typeValue!==undefined){
     if(!keyboard)for(const type of ['mousePressed','mouseReleased'])await p.call('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...box});
-    await p.call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
-    await p.call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
+    const select={key:'a',code:'KeyA',windowsVirtualKeyCode:65};
+    await p.call('Input.dispatchKeyEvent',{...select,type:'rawKeyDown',commands:['selectAll']});
+    await p.call('Input.dispatchKeyEvent',{...select,type:'keyUp'});
     for(const ch of typeValue){await p.call('Input.dispatchKeyEvent',{type:'keyDown',key:ch,text:ch});await p.call('Input.dispatchKeyEvent',{type:'keyUp',key:ch});}
   }else if(keyboard){
     await p.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
@@ -200,6 +187,17 @@ async function interaction(p,route,keyboard,warm) {
   const duration=events.length?Math.max(...events.map(e=>e.duration)):null;
   return {kind:`${keyboard?'keyboard':'pointer'}-${warm?'warm':'cold'}`,duration,event_count:events.length,outcome:!!outcome,presented_ms:outcome.time-before.time,events};
   }finally{if(!trace)await finish();}
+}
+export async function inputPair(route, profile, base, keyboard, after = () => undefined) {
+  // A fresh document per cold modality; inline activation shares document delivery.
+  const active = await pageFor(profile);
+  try {
+    await active.call('Network.setExtraHTTPHeaders', { headers: { 'X-Bar-Code-Delay': '200' } });
+    await navigate(active, new URL(route.entry_url, base).href, route.ready);
+    const cold = await interaction(active, route, keyboard, false);
+    const warm = await interaction(active, route, keyboard, true);
+    return { interactions: [cold, warm], after: await after(active) };
+  } finally { await active.close(); }
 }
 export function inputTimings(trace,frame,since) {
   return trace.filter(e=>e.name==='EventTiming'&&e.ph==='b').map(e=>e.args?.data).filter(e=>e?.frame===frame&&e.interactionId>0&&e.timeStamp>=since&&Number.isFinite(e.duration));
@@ -308,13 +306,8 @@ async function runSample(route,profile,base,tracePath) {
       .map(({params}) => ({url:params.response.url, cached:!!params.response.fromDiskCache || cacheHits.has(params.requestId)}));
 
     if(route.measures.includes('inp'))for(const keyboard of [false,true]){
-      // A fresh document per cold modality; inline activation shares document delivery.
-      const active=await pageFor(profile);try{
-        await active.call('Network.setExtraHTTPHeaders',{headers:{'X-Bar-Code-Delay':'200'}});
-        await navigate(active,new URL(route.entry_url,base).href,route.ready);
-        sample.interactions.push(await interaction(active,route,keyboard,false));
-        sample.interactions.push(await interaction(active,route,keyboard,true));
-      }finally{await active.close();}
+      const { interactions } = await inputPair(route, profile, base, keyboard);
+      sample.interactions.push(...interactions);
     }
     return sample;
   }finally{if(finish)await finish();await p.close();}
@@ -368,12 +361,13 @@ export function servePublication(site, port=0) {
   }});
   return {files,table,requests,server};
 }
-export async function run({site=resolve(root,'target/wbar-site'),record=false,only,profile:requested,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
+export async function run({site=resolve(root,'target/wbar-site'),record=false,firstRecord=false,only,profile:requested,bytesOnly=false,repeatOnly=false,journeysOnly=false,output=resolve(root,'target/wbar-reading.json')}={}) {
+  if (firstRecord && !record) throw Error('Use --first-record with --record');
   if (record && (only || requested || bytesOnly || repeatOnly || journeysOnly)) {
     throw Error('Run the full bar on both lab profiles to use --record');
   }
   if ([barPath, readingsPath].includes(resolve(output))) throw Error('Pass a separate JSON receipt path');
-  const bar=readBar(), retained=readBar(readingsPath);
+  const bar=readBar();
   const limits=Object.assign({},...readdirSync(resolve(root,'web/ratchets')).sort().map(name=>Bun.TOML.parse(readFileSync(resolve(root,'web/ratchets',name),'utf8'))));
   const host=machine();
   const profiles={[host.profile]:host.profile==='mac'?bar.profiles.mac:{cpu_slowdown:1},mobile_lab:bar.profiles.mobile_lab};
@@ -382,10 +376,10 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
     throw Error(`Unknown profile ${requested}; choose ${Object.keys(profiles).join(' or ')}`);
   }
   const selected=requested?{[requested]:profiles[requested]}:profiles;
+  const retained=bytesOnly?undefined:selectLabHost(readBar(readingsPath),host,{firstRecord});
   const {files,table,requests,server}=servePublication(site);
   const build_digest=createHash('sha256');for(const [name,bytes] of [...files].sort(([a],[b])=>a.localeCompare(b))){build_digest.update(name);build_digest.update('\0');build_digest.update(bytes);}
   const result={date:new Date().toISOString(),...host,browser:null,samples_per_route_profile:bar.measures.lcp.samples,file_sizes:Object.fromEntries([...files].map(([name,b])=>[name,{raw:b.length,brotli:compress(b)}])),build_digest:build_digest.digest('hex'),bytes:[],readings:[],failures:[],findings:[]};
-  if(!record&&!bytesOnly&&(retained.record?.hardware!==host.hardware||retained.record?.os!==host.os))result.failures.push('Missing reading for this hardware and OS; record five samples under its own profile');
   const traceDir=resolve(root,'target/wbar-traces');mkdirSync(traceDir,{recursive:true});
   try{
     const receipt=JSON.parse(readFileSync(resolve(site,'reading.json'),'utf8'));
@@ -429,7 +423,7 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
     }
     if(!repeatOnly&&!journeysOnly)result.failures.push(...validateCoverage({...bar,route:bar.route.filter(r=>!only||r.name===only)},Object.keys(selected),result.readings));
     for(const row of result.readings){
-      const route=bar.route.find(r=>r.name===row.route),previous=retained.reading?.find(r=>r.route===row.route&&r.profile===row.profile);
+      const route=bar.route.find(r=>r.name===row.route),previous=retained?.reading?.find(r=>r.route===row.route&&r.profile===row.profile);
       if(!row.lcp)continue;
       if(row.profile==='mobile_lab'&&row.lcp.median>bar.measures.lcp.max_ms)result.findings.push(`${row.route}/${row.profile}: LCP ${row.lcp.median} > ${bar.measures.lcp.max_ms}`);
       if(row.cls.median>route.cls_max)result.findings.push(`${row.route}/${row.profile}: CLS ${row.cls.median} > ${route.cls_max}`);
@@ -438,11 +432,11 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,on
         if(!reading.back.restored)result.findings.push(`${row.route}/${row.profile}/${i}: Back not restored: ${JSON.stringify(reading.back)}`);
         if(!reading.second.cache)result.findings.push(`${row.route}/${row.profile}/${i}: second visit waits for network`);
       }
-      result.failures.push(...timingFailures(row,previous,bar.measures));
+      if(retained)result.failures.push(...timingFailures(row,previous,bar.measures,host));
     }
   }finally{server.stop(true);}
   writeFileSync(output,JSON.stringify(result,null,2));
-  if(record&&!result.failures.length)recordLab(readingsPath,result,execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim());
+  if(record&&!result.failures.length)recordLab(readingsPath,result,execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),{firstRecord,measures:bar.measures});
   console.info(JSON.stringify({output,failures:result.failures,findings:result.findings}));return result;
 }
 export async function buildPublication() {
@@ -466,7 +460,7 @@ if (import.meta.main && process.argv.includes('--record-from')) {
   const build=args.includes('--build')?await buildPublication():null;
   try{
     const result=await run({
-      record:args.includes('--record'),bytesOnly:args.includes('--bytes-only'),repeatOnly:args.includes('--repeat-only'),
+      record:args.includes('--record'),firstRecord:args.includes('--first-record'),bytesOnly:args.includes('--bytes-only'),repeatOnly:args.includes('--repeat-only'),
       journeysOnly:args.includes('--journeys-only'),only:arg('--route'),profile,site:build?.site??arg('--site'),output:arg('--output'),
     });
     process.exitCode=result.failures.length?1:0;

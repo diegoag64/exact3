@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { recordPhone } from './bar-attached.mjs';
-import { readingsPath, recordLab } from './bar-readings.mjs';
+import * as lab from './bar-readings.mjs';
+const { readingsPath, recordLab } = lab;
 
 const bar = new URL('../../apps/web-fixture/bar.toml', import.meta.url);
 const driver = new URL('./bar-driver.mjs', import.meta.url);
@@ -211,4 +212,73 @@ test('a failed lab run leaves the readings intact', () => {
   const path = freshBar('lab-failure');
   expect(() => recordLab(path, { failures: ['missing sample'] }, 'fixture')).toThrow('lab run with failures');
   expect(readFileSync(path, 'utf8')).toBe(source);
+});
+
+const mac = { hardware: 'Mac test model; Test chip', os: 'macOS fixture', profile: 'mac' };
+const linux = { hardware: 'Linux test model; Test chip', os: 'Linux fixture', profile: 'linux_test' };
+const sample = { lcp: 232, cls: 0, parse_ms: 0, evaluation_ms: 4, interactions: [], declared_checks: 1, code_requests: [] };
+const repeat = { second: { cache: true, request_ms: 0, network_requests: 0, transfer: 0 },
+  back: { restored: true, persisted: true, exact_owned_reasons: [] } };
+function labReceipt(host, lcp = 232) {
+  const reading = { median: lcp, min: lcp - 4, max: lcp + 4, spread: 8 };
+  return { ...host, date: '2026-11-20', browser: 'Chromium test', build_digest: 'test', failures: [],
+    samples_per_route_profile: 5, documents: [], code: [], app_closure: { raw: 0, brotli: 0, script: 0, script_brotli: 0 },
+    readings: [host.profile, 'mobile_lab'].map(profile => ({ route: 'marketing', profile, lcp: reading,
+      cls: { median: 0, min: 0, max: 0, spread: 0 }, parse_ms: { median: 0, min: 0, max: 0, spread: 0 },
+      evaluation_ms: { median: 4, min: 0, max: 8, spread: 8 },
+      samples: [lcp, lcp, lcp, lcp - 4, lcp + 4].map(lcp => ({ ...sample, lcp })), repeats: Array(5).fill(repeat) })) };
+}
+
+test('a first lab record requires an explicit flag and a known host cannot reset its ceilings', () => {
+  const path = freshBar('first-lab');
+  expect(() => recordLab(path, labReceipt(mac), 'first')).toThrow('--first-record');
+  expect(readFileSync(path, 'utf8')).toBe(source);
+  recordLab(path, labReceipt(mac), 'first', { firstRecord: true });
+  const before = readFileSync(path, 'utf8');
+  expect(() => recordLab(path, labReceipt(mac, 400), 'reset', { firstRecord: true })).toThrow('already recorded');
+  expect(() => recordLab(path, labReceipt(mac, 400), 'regression')).toThrow('400 > 264');
+  const missing = labReceipt(mac);
+  missing.readings.pop();
+  expect(() => recordLab(path, missing, 'incomplete')).toThrow('missing reading');
+  expect(readFileSync(path, 'utf8')).toBe(before);
+});
+
+test('each lab host keeps its own rows, margins and paired limits through another host’s records', () => {
+  const path = freshBar('lab-hosts');
+  recordLab(path, labReceipt(linux, 196), 'linux', { firstRecord: true });
+  const previous = readFileSync(path, 'utf8');
+  const { record, reading, byte_reading } = lab.selectLabHost(Bun.TOML.parse(previous), linux);
+  expect(reading.map(row => row.lcp.ceiling)).toEqual([228, 228]);
+  expect(lab.timingFailures(labReceipt(mac).readings[1], reading[1], { evaluation: {} }, mac))
+    .toEqual(['marketing/mobile_lab/lcp: 232 > 228']);
+  recordLab(path, labReceipt(mac), 'mac', { firstRecord: true });
+  recordLab(path, labReceipt(mac, 224), 'mac-again');
+  const result = readFileSync(path, 'utf8');
+  expect(result.startsWith(previous)).toBe(true);
+  expect(lab.selectLabHost(Bun.TOML.parse(result), linux)).toEqual({ record, reading, byte_reading });
+  const macRecord = lab.selectLabHost(Bun.TOML.parse(result), mac);
+  expect(macRecord.reading.map(row => [row.profile, row.lcp.ceiling, row.cls.ceiling, row.parse_ms.ceiling, row.evaluation_ms.ceiling]))
+    .toEqual([['mac', 256, 0, 0, 12], ['mobile_lab', 256, 0, 0, 12]]);
+  const paired = { evaluation: { [lab.labHostKey(linux)]: { mobile_lab_median_ms: { marketing: 3 } } } };
+  expect(lab.timingFailures(macRecord.reading[1], macRecord.reading[1], paired, mac)).toEqual([]);
+  expect(lab.timingFailures(reading[1], reading[1], paired, linux)).toEqual(['marketing/mobile_lab/evaluation_ms: 4 > 3']);
+  expect(() => lab.selectLabHost(Bun.TOML.parse(result), { ...mac, os: 'a different OS' })).toThrow('Missing reading');
+  recordLab(path, labReceipt(linux, 192), 'linux-again');
+  const final = readFileSync(path, 'utf8');
+  expect(final.endsWith(result.slice(previous.length))).toBe(true);
+  expect(lab.selectLabHost(Bun.TOML.parse(final), mac)).toEqual(macRecord);
+});
+
+test('input decomposition uses the slowest event and its own processing timestamps', () => {
+  const input = { events: [
+    { timeStamp: 1, processingStart: 9, processingEnd: 10, duration: 12 },
+    { timeStamp: 20, processingStart: 23, processingEnd: 25, duration: 16 },
+    { timeStamp: 30, processingStart: 31, processingEnd: 35, duration: 16 },
+  ] };
+  const expected = { input_delay_ms: 1, processing_ms: 4, presentation_wait_ms: 11 };
+  const phases = lab.interactionPhases(input);
+  expect(phases).toEqual(expected);
+  const [first, second, last] = input.events;
+  expect(lab.interactionPhases({ events: [first, second, { ...last, processingStart: 32 }] })).not.toEqual(expected);
+  expect(() => lab.interactionPhases({ events: [{ ...last, processingStart: undefined }] })).toThrow('Event Timing');
 });

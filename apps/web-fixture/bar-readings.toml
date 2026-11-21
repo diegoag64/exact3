@@ -40,7 +40,7 @@ routes = [
   ["notfound", [276,268,284], 0, "5/5", "0/5 (HTTPStatusNotOK)", [0,0], "native link", [13,0,12], [], "pass"],
 ]
 
-[record]
+[lab.107ea2342932df91.record]
 date = "2026-11-20T19:42:30.265Z"
 browser = "Chrome/156.0.8078.4"
 os = "Ubuntu 24.04.4 LTS"
@@ -58,7 +58,7 @@ event_duration_precision = "raw trace milliseconds; continuous values may exceed
 revision = "98d4caf84e61a6c23935c32b2daf0ab80c84fad2"
 byte_file = "The release byte receipt below records the observed eager closure and deferred files beside their separate ceilings."
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "marketing"
 profile = "linux_epyc_9454"
 lcp = { "median" = 20, "min" = 20, "max" = 56, "spread" = 36, "samples" = [20, 20, 56, 32, 20], "ceiling" = 56.0 }
@@ -69,7 +69,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [3, 3, 3, 3, 3]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "marketing"
 profile = "mobile_lab"
 lcp = { "median" = 196, "min" = 192, "max" = 204, "spread" = 12, "samples" = [192, 204, 196, 200, 196], "ceiling" = 228 }
@@ -80,7 +80,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [3, 3, 3, 3, 3]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "docs"
 profile = "linux_epyc_9454"
 lcp = { "median" = 32, "min" = 28, "max" = 44, "spread" = 16, "samples" = [32, 28, 28, 44, 32], "ceiling" = 60 }
@@ -91,7 +91,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [3, 3, 3, 3, 3]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "docs"
 profile = "mobile_lab"
 lcp = { "median" = 196, "min" = 196, "max" = 200, "spread" = 4, "samples" = [200, 196, 196, 200, 196], "ceiling" = 232.0 }
@@ -102,7 +102,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [3, 3, 3, 3, 3]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "counter"
 profile = "linux_epyc_9454"
 lcp = { "median" = 28, "min" = 20, "max" = 28, "spread" = 8, "samples" = [28, 28, 20, 28, 28], "ceiling" = 56 }
@@ -117,7 +117,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [3, 3, 3, 3, 3]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "counter"
 profile = "mobile_lab"
 lcp = { "median" = 200, "min" = 196, "max" = 208, "spread" = 12, "samples" = [196, 208, 200, 196, 204], "ceiling" = 232.0 }
@@ -132,7 +132,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [3, 3, 3, 3, 3]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "products"
 profile = "linux_epyc_9454"
 lcp = { "median" = 28, "min" = 28, "max" = 48, "spread" = 20, "samples" = [28, 40, 48, 28, 28], "ceiling" = 60 }
@@ -147,7 +147,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [4, 4, 4, 4, 4]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "products"
 profile = "mobile_lab"
 lcp = { "median" = 200, "min" = 196, "max" = 204, "spread" = 8, "samples" = [200, 200, 204, 196, 204], "ceiling" = 228.0 }
@@ -162,7 +162,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [4, 4, 4, 4, 4]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "product"
 profile = "linux_epyc_9454"
 lcp = { "median" = 36, "min" = 20, "max" = 40, "spread" = 20, "samples" = [36, 20, 36, 40, 32], "ceiling" = 60 }
@@ -177,7 +177,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [11, 11, 11, 11, 11]
 route_code_requests = [3, 3, 3, 3, 3]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "product"
 profile = "mobile_lab"
 lcp = { "median" = 200, "min" = 200, "max" = 220, "spread" = 20, "samples" = [204, 220, 200, 200, 200], "ceiling" = 228 }
@@ -192,7 +192,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [11, 11, 11, 11, 11]
 route_code_requests = [3, 3, 3, 3, 3]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "form"
 profile = "linux_epyc_9454"
 lcp = { "median" = 28, "min" = 24, "max" = 40, "spread" = 16, "samples" = [24, 28, 40, 28, 40], "ceiling" = 60.0 }
@@ -207,7 +207,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [2, 2, 2, 2, 2]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "form"
 profile = "mobile_lab"
 lcp = { "median" = 204, "min" = 200, "max" = 224, "spread" = 24, "samples" = [224, 204, 200, 204, 200], "ceiling" = 232 }
@@ -222,7 +222,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [2, 2, 2, 2, 2]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "live"
 profile = "linux_epyc_9454"
 lcp = { "median" = 32, "min" = 28, "max" = 36, "spread" = 8, "samples" = [28, 36, 32, 28, 32], "ceiling" = 64 }
@@ -237,7 +237,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [8, 8, 8, 8, 8]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "live"
 profile = "mobile_lab"
 lcp = { "median" = 204, "min" = 200, "max" = 220, "spread" = 20, "samples" = [200, 204, 204, 200, 220], "ceiling" = 232.0 }
@@ -252,7 +252,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [8, 8, 8, 8, 8]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "notfound"
 profile = "linux_epyc_9454"
 lcp = { "median" = 32, "min" = 20, "max" = 36, "spread" = 16, "samples" = [20, 36, 36, 32, 28], "ceiling" = 60.0 }
@@ -263,7 +263,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [2, 2, 2, 2, 2]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[[reading]]
+[[lab.107ea2342932df91.reading]]
 route = "notfound"
 profile = "mobile_lab"
 lcp = { "median" = 208, "min" = 204, "max" = 208, "spread" = 4, "samples" = [208, 208, 208, 204, 208], "ceiling" = 236 }
@@ -274,7 +274,7 @@ repeat = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0
 declared_checks = [2, 2, 2, 2, 2]
 route_code_requests = [0, 0, 0, 0, 0]
 
-[byte_reading]
+[lab.107ea2342932df91.byte_reading]
 app = { "raw" = 347550, "brotli" = 93962, "script" = 271900, "script_brotli" = 75027 }
 documents = [
   { "document" = "products/index.html", "raw" = 3042, "brotli" = 642, "script" = 0, "script_brotli" = 0 },
@@ -1112,3 +1112,265 @@ publication = "development"
 inputs_per_sample = 31
 max_counts = [328, 1519, 1, 130, 744, 160, 992, 32]
 max_presented_ms = 38.144
+[lab.282e1453c6fb76a1.record]
+"date" = "2026-11-21T00:17:19.931Z"
+"browser" = "Chrome/156.0.8078.4"
+"os" = "macOS 27.2.1"
+"hardware" = "Mac17,6; Apple M5 Max"
+"build_digest" = "d90a09cbe1942de57c062f6a94712828038a77a6f70a21aef6aef8de9c7f3ebe"
+"revision" = "5fd88fecf2f44234d96c1a7dffefddf686348c62"
+"samples_per_route_profile" = 5
+"byte_documents" = 18
+"repeat_samples_per_route_profile" = 5
+"timing_margin" = "See the lab timing ceiling rule in bar.toml."
+"hourly_validation" = "80 lab samples, 200 input readings and 80 repeat/Back pairs pass the lab bar."
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "marketing"
+"profile" = "mac"
+"lcp" = { "median" = 28, "min" = 16, "max" = 32, "spread" = 16, "samples" = [32, 28, 16, 24, 28], "ceiling" = 60 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"evaluation_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0.10000002384185791], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [3, 3, 3, 3, 3]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "marketing"
+"profile" = "mobile_lab"
+"lcp" = { "median" = 212, "min" = 204, "max" = 228, "spread" = 24, "samples" = [208, 220, 204, 228, 212], "ceiling" = 244 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"evaluation_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0.10000002384185791, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [3, 3, 3, 3, 3]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "docs"
+"profile" = "mac"
+"lcp" = { "median" = 28, "min" = 20, "max" = 32, "spread" = 12, "samples" = [20, 28, 32, 28, 28], "ceiling" = 60 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"evaluation_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [3, 3, 3, 3, 3]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "docs"
+"profile" = "mobile_lab"
+"lcp" = { "median" = 228, "min" = 224, "max" = 236, "spread" = 12, "samples" = [232, 228, 224, 236, 224], "ceiling" = 260 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"evaluation_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0.09999996423721313], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [3, 3, 3, 3, 3]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "counter"
+"profile" = "mac"
+"lcp" = { "median" = 28, "min" = 20, "max" = 32, "spread" = 12, "samples" = [28, 32, 28, 20, 28], "ceiling" = 60 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0.102, "min" = 0.091, "max" = 0.107, "spread" = 0.016, "samples" = [0.104, 0.091, 0.102, 0.099, 0.107], "ceiling" = 2.102 }
+"evaluation_ms" = { "median" = 0.396, "min" = 0.367, "max" = 0.405, "spread" = 0.038000000000000034, "samples" = [0.405, 0.367, 0.403, 0.39, 0.396], "ceiling" = 2.396 }
+"keyboard-cold" = { "median" = 17.247, "min" = 13.384, "max" = 20.488, "spread" = 7.103999999999999, "samples" = [20.488, 17.247, 16.95, 13.384, 17.295], "ceiling" = 33.914, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [1.261, 1.21, 1.017, 1.46, 0.877], "processing_ms" = [0.653, 0.577, 0.457, 0.606, 0.437], "presentation_wait_ms" = [18.574, 15.46, 15.476, 11.318, 15.981] }
+"pointer-cold" = { "median" = 16.757, "min" = 12.868, "max" = 18.034, "spread" = 5.165999999999999, "samples" = [12.868, 16.596, 16.909, 18.034, 16.757], "ceiling" = 33.424, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.665, 0.69, 0.602, 0.611, 0.636], "processing_ms" = [0.355, 0.53, 0.53, 0.437, 0.479], "presentation_wait_ms" = [11.848, 15.376, 15.777, 16.986, 15.642] }
+"keyboard-warm" = { "median" = 20.352, "min" = 19.014, "max" = 22.76, "spread" = 3.746000000000002, "samples" = [20.998, 22.76, 19.014, 20.352, 19.448], "ceiling" = 37.019, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.167, 0.155, 0.165, 0.146, 0.161], "processing_ms" = [0.055, 0.063, 0.061, 0.057, 0.054], "presentation_wait_ms" = [20.776, 22.542, 18.788, 20.149, 19.233] }
+"pointer-warm" = { "median" = 17.832, "min" = 13.277, "max" = 22.691, "spread" = 9.414, "samples" = [22.691, 17.832, 21.277, 13.277, 14.521], "ceiling" = 34.499, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.15, 0.153, 0.141, 0.182, 0.159], "processing_ms" = [0.038, 0.048, 0.046, 0.057, 0.042], "presentation_wait_ms" = [22.503, 17.631, 21.09, 13.038, 14.32] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0.10000002384185791, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [3, 3, 3, 3, 3]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "counter"
+"profile" = "mobile_lab"
+"lcp" = { "median" = 236, "min" = 220, "max" = 252, "spread" = 32, "samples" = [220, 236, 236, 220, 252], "ceiling" = 268 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0.87, "min" = 0.582, "max" = 0.934, "spread" = 0.3520000000000001, "samples" = [0.87, 0.679, 0.582, 0.882, 0.934], "ceiling" = 2.87 }
+"evaluation_ms" = { "median" = 2.049, "min" = 1.892, "max" = 2.486, "spread" = 0.5940000000000003, "samples" = [1.892, 2.128, 2.047, 2.049, 2.486], "ceiling" = 4.049 }
+"keyboard-cold" = { "median" = 16.385, "min" = 15.063, "max" = 16.832, "spread" = 1.7690000000000001, "samples" = [15.063, 16.51, 15.213, 16.832, 16.385], "ceiling" = 33.052, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [1.845, 1.709, 1.769, 1.28, 1.427], "processing_ms" = [0.581, 0.574, 0.538, 0.194, 0.858], "presentation_wait_ms" = [12.637, 14.227, 12.906, 15.358, 14.1] }
+"pointer-cold" = { "median" = 17.009, "min" = 15.332, "max" = 17.361, "spread" = 2.029, "samples" = [15.332, 15.772, 17.339, 17.361, 17.009], "ceiling" = 33.676, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [1.298, 1.262, 1.089, 0.806, 0.998], "processing_ms" = [0.549, 0.671, 0.531, 0.944, 1.127], "presentation_wait_ms" = [13.485, 13.839, 15.719, 15.611, 14.884] }
+"keyboard-warm" = { "median" = 23.715, "min" = 22.123, "max" = 24.601, "spread" = 2.477999999999998, "samples" = [24.601, 23.715, 24.025, 23.053, 22.123], "ceiling" = 40.382, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.129, 0.966, 1.009, 0.577, 0.662], "processing_ms" = [0.038, 0.233, 0.038, 0.04, 0.038], "presentation_wait_ms" = [24.434, 22.516, 22.978, 22.436, 21.423] }
+"pointer-warm" = { "median" = 22.182, "min" = 13.375, "max" = 22.807, "spread" = 9.431999999999999, "samples" = [13.375, 20.858, 22.182, 22.525, 22.807], "ceiling" = 38.849, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.478, 0.137, 0.561, 0.725, 0.983], "processing_ms" = [0.033, 0.034, 0.215, 0.038, 0.146], "presentation_wait_ms" = [12.864, 20.687, 21.406, 21.762, 21.678] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [3, 3, 3, 3, 3]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "products"
+"profile" = "mac"
+"lcp" = { "median" = 24, "min" = 24, "max" = 32, "spread" = 8, "samples" = [24, 24, 24, 24, 32], "ceiling" = 56 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"evaluation_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"keyboard-cold" = { "median" = 0.556, "min" = 0.476, "max" = 0.578, "spread" = 0.10199999999999998, "samples" = [0.578, 0.55, 0.556, 0.559, 0.476], "ceiling" = 17.223, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.221, 0.211, 0.218, 0.217, 0.183], "processing_ms" = [0.357, 0.339, 0.338, 0.342, 0.293], "presentation_wait_ms" = [0, 0, 0, 0, 0] }
+"pointer-cold" = { "median" = 0.416, "min" = 0.326, "max" = 0.435, "spread" = 0.10899999999999999, "samples" = [0.41, 0.435, 0.416, 0.326, 0.417], "ceiling" = 17.083, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.397, 0.408, 0.401, 0.314, 0.399], "processing_ms" = [0.013, 0.027, 0.015, 0.012, 0.018], "presentation_wait_ms" = [0, 0, 0, 0, 0] }
+"keyboard-warm" = { "median" = 0.342, "min" = 0.333, "max" = 0.361, "spread" = 0.02799999999999997, "samples" = [0.343, 0.341, 0.333, 0.342, 0.361], "ceiling" = 17.009, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.129, 0.122, 0.126, 0.129, 0.138], "processing_ms" = [0.214, 0.219, 0.207, 0.213, 0.223], "presentation_wait_ms" = [0, 0, 0, 0, 0] }
+"pointer-warm" = { "median" = 0.275, "min" = 0.251, "max" = 0.299, "spread" = 0.04799999999999999, "samples" = [0.267, 0.287, 0.275, 0.299, 0.251], "ceiling" = 16.942, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.07, 0.099, 0.096, 0.09, 0.078], "processing_ms" = [0.197, 0.188, 0.179, 0.209, 0.173], "presentation_wait_ms" = [0, 0, 0, 0, 0] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [4, 4, 4, 4, 4]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "products"
+"profile" = "mobile_lab"
+"lcp" = { "median" = 224, "min" = 212, "max" = 236, "spread" = 24, "samples" = [220, 212, 236, 232, 224], "ceiling" = 256 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"evaluation_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"keyboard-cold" = { "median" = 13.697, "min" = 12.619, "max" = 14.382, "spread" = 1.763, "samples" = [13.697, 13.174, 13.699, 14.382, 12.619], "ceiling" = 30.364, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [1.136, 0.86, 0.872, 0.593, 0.843], "processing_ms" = [0.922, 1.16, 1.011, 1.219, 0.955], "presentation_wait_ms" = [11.639, 11.154, 11.816, 12.57, 10.821] }
+"pointer-cold" = { "median" = 14.668, "min" = 11.804, "max" = 16.341, "spread" = 4.537000000000001, "samples" = [14.668, 13.994, 16.16, 11.804, 16.341], "ceiling" = 31.335, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.522, 0.849, 0.868, 0.803, 1.325], "processing_ms" = [0.012, 0.009, 0.01, 0.009, 0.01], "presentation_wait_ms" = [14.134, 13.136, 15.282, 10.992, 15.006] }
+"keyboard-warm" = { "median" = 17.505, "min" = 15.586, "max" = 20.851, "spread" = 5.264999999999999, "samples" = [15.723, 17.827, 17.505, 15.586, 20.851], "ceiling" = 34.172, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.089, 0.515, 0.448, 0.745, 0.361], "processing_ms" = [1.119, 0.575, 0.592, 0.154, 0.153], "presentation_wait_ms" = [14.515, 16.737, 16.465, 14.687, 20.337] }
+"pointer-warm" = { "median" = 21.152, "min" = 18.06, "max" = 21.907, "spread" = 3.8470000000000013, "samples" = [18.338, 21.152, 21.259, 21.907, 18.06], "ceiling" = 37.819, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.815, 0.712, 0.542, 0.763, 0.908], "processing_ms" = [0.005, 0.007, 0.006, 0.005, 0.006], "presentation_wait_ms" = [17.518, 20.433, 20.711, 21.139, 17.146] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0.09999996423721313, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [4, 4, 4, 4, 4]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "product"
+"profile" = "mac"
+"lcp" = { "median" = 28, "min" = 24, "max" = 32, "spread" = 8, "samples" = [28, 24, 28, 32, 28], "ceiling" = 60 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0.179, "min" = 0.172, "max" = 0.238, "spread" = 0.066, "samples" = [0.172, 0.174, 0.193, 0.238, 0.179], "ceiling" = 2.179 }
+"evaluation_ms" = { "median" = 0.966, "min" = 0.919, "max" = 1.039, "spread" = 0.11999999999999988, "samples" = [0.965, 0.919, 0.986, 1.039, 0.966], "ceiling" = 2.966 }
+"keyboard-cold" = { "median" = 17.441, "min" = 15.426, "max" = 20.64, "spread" = 5.214, "samples" = [17.584, 17.441, 20.64, 17.102, 15.426], "ceiling" = 34.108, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [1.138, 1.054, 0.958, 0.595, 0.965], "processing_ms" = [0.447, 0.424, 0.336, 0.282, 0.364], "presentation_wait_ms" = [15.999, 15.963, 19.346, 16.225, 14.097] }
+"pointer-cold" = { "median" = 15.822, "min" = 15.209, "max" = 19.252, "spread" = 4.042999999999999, "samples" = [15.822, 19.252, 15.209, 17.429, 15.592], "ceiling" = 32.489, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.94, 0.486, 0.812, 0.399, 0.433], "processing_ms" = [0.506, 0.441, 0.546, 0.395, 0.332], "presentation_wait_ms" = [14.376, 18.325, 13.851, 16.635, 14.827] }
+"keyboard-warm" = { "median" = 20.358, "min" = 17.443, "max" = 22.45, "spread" = 5.006999999999998, "samples" = [22.45, 17.443, 20.358, 20.596, 19.444], "ceiling" = 37.025, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.141, 0.164, 0.163, 0.155, 0.166], "processing_ms" = [0.062, 0.068, 0.057, 0.069, 0.071], "presentation_wait_ms" = [22.247, 17.211, 20.138, 20.372, 19.207] }
+"pointer-warm" = { "median" = 18.999, "min" = 17.297, "max" = 20.891, "spread" = 3.5939999999999976, "samples" = [17.297, 17.904, 18.999, 20.891, 19.457], "ceiling" = 35.666, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.137, 0.13, 0.163, 0.167, 0.158], "processing_ms" = [0.052, 0.044, 0.066, 0.058, 0.048], "presentation_wait_ms" = [17.108, 17.73, 18.77, 20.666, 19.251] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0.09999996423721313, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [11, 11, 11, 11, 11]
+"route_code_requests" = [4, 4, 4, 4, 4]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "product"
+"profile" = "mobile_lab"
+"lcp" = { "median" = 228, "min" = 220, "max" = 232, "spread" = 12, "samples" = [232, 220, 232, 228, 224], "ceiling" = 260 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 1.044, "min" = 0.896, "max" = 1.382, "spread" = 0.4859999999999999, "samples" = [1.033, 1.189, 0.896, 1.044, 1.382], "ceiling" = 3.044 }
+"evaluation_ms" = { "median" = 4.605, "min" = 4.052, "max" = 4.851, "spread" = 0.7990000000000004, "samples" = [4.833, 4.605, 4.052, 4.493, 4.851], "ceiling" = 6.605 }
+"keyboard-cold" = { "median" = 16.638, "min" = 15.867, "max" = 19.488, "spread" = 3.6209999999999987, "samples" = [19.488, 16.472, 16.702, 15.867, 16.638], "ceiling" = 33.305, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [1.416, 1.189, 1.258, 2.099, 1.815], "processing_ms" = [1.301, 0.553, 0.157, 0.831, 0.228], "presentation_wait_ms" = [16.771, 14.73, 15.287, 12.937, 14.595] }
+"pointer-cold" = { "median" = 16.915, "min" = 14.227, "max" = 18.117, "spread" = 3.8900000000000006, "samples" = [16.211, 16.915, 17.186, 14.227, 18.117], "ceiling" = 33.582, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.834, 0.566, 0.802, 1.507, 1.052], "processing_ms" = [0.894, 0.816, 1.152, 0.883, 0.689], "presentation_wait_ms" = [14.483, 15.533, 15.232, 11.837, 16.376] }
+"keyboard-warm" = { "median" = 17.255, "min" = 15.815, "max" = 18.718, "spread" = 2.9030000000000005, "samples" = [16.688, 15.815, 18.718, 17.948, 17.255], "ceiling" = 33.922, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.779, 0.112, 0.117, 0.106, 0.701], "processing_ms" = [0.052, 0.807, 0.792, 0.673, 0.04], "presentation_wait_ms" = [15.857, 14.896, 17.809, 17.169, 16.514] }
+"pointer-warm" = { "median" = 19.322, "min" = 17.219, "max" = 19.909, "spread" = 2.6899999999999977, "samples" = [19.439, 17.413, 19.322, 17.219, 19.909], "ceiling" = 35.989, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.796, 0.098, 0.732, 0.114, 0.108], "processing_ms" = [0.034, 0.035, 0.034, 0.696, 0.682], "presentation_wait_ms" = [18.609, 17.28, 18.556, 16.409, 19.119] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0.10000002384185791, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [11, 11, 11, 11, 11]
+"route_code_requests" = [4, 4, 4, 4, 4]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "form"
+"profile" = "mac"
+"lcp" = { "median" = 28, "min" = 16, "max" = 32, "spread" = 16, "samples" = [16, 32, 28, 32, 20], "ceiling" = 60 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0.235, "min" = 0.23, "max" = 0.271, "spread" = 0.04100000000000001, "samples" = [0.235, 0.231, 0.271, 0.243, 0.23], "ceiling" = 2.235 }
+"evaluation_ms" = { "median" = 1.667, "min" = 1.563, "max" = 1.719, "spread" = 0.15600000000000014, "samples" = [1.667, 1.563, 1.71, 1.598, 1.719], "ceiling" = 3.667 }
+"keyboard-cold" = { "median" = 17.218, "min" = 15.544, "max" = 19.278, "spread" = 3.733999999999998, "samples" = [15.544, 16.746, 19.278, 17.218, 18.455], "ceiling" = 33.885, "event_counts" = [32, 32, 32, 32, 32], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.442, 0.383, 0.497, 0.383, 0.442], "processing_ms" = [0.623, 0.468, 0.687, 0.456, 0.479], "presentation_wait_ms" = [14.479, 15.895, 18.094, 16.379, 17.534] }
+"pointer-cold" = { "median" = 17.206, "min" = 16.809, "max" = 17.973, "spread" = 1.163999999999998, "samples" = [17.085, 17.525, 17.206, 17.973, 16.809], "ceiling" = 33.873, "event_counts" = [35, 35, 35, 35, 35], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.813, 0.105, 0.69, 0.85, 0.352], "processing_ms" = [0.567, 0.336, 0.498, 0.606, 0.246], "presentation_wait_ms" = [15.705, 17.084, 16.018, 16.517, 16.211] }
+"keyboard-warm" = { "median" = 21.602, "min" = 18.688, "max" = 25.175, "spread" = 6.487000000000002, "samples" = [24.16, 18.688, 25.175, 21.056, 21.602], "ceiling" = 38.269, "event_counts" = [68, 68, 68, 68, 68], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.097, 0.076, 0.085, 0.081, 0.094], "processing_ms" = [0.139, 0.098, 0.117, 0.116, 0.125], "presentation_wait_ms" = [23.924, 18.514, 24.973, 20.859, 21.383] }
+"pointer-warm" = { "median" = 22.437, "min" = 17.153, "max" = 24.13, "spread" = 6.977, "samples" = [22.999, 22.437, 17.153, 24.13, 19.206], "ceiling" = 39.104, "event_counts" = [71, 71, 71, 71, 71], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.153, 0.118, 0.144, 0.125, 0.161], "processing_ms" = [0.071, 0.062, 0.072, 0.058, 0.084], "presentation_wait_ms" = [22.775, 22.257, 16.937, 23.947, 18.961] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [2, 2, 2, 2, 2]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "form"
+"profile" = "mobile_lab"
+"lcp" = { "median" = 224, "min" = 216, "max" = 232, "spread" = 16, "samples" = [228, 216, 224, 232, 224], "ceiling" = 256 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0.992, "min" = 0.606, "max" = 1.785, "spread" = 1.1789999999999998, "samples" = [1.159, 1.785, 0.992, 0.606, 0.64], "ceiling" = 2.992 }
+"evaluation_ms" = { "median" = 7.878, "min" = 6.825, "max" = 8.408, "spread" = 1.5829999999999993, "samples" = [6.825, 8.408, 7.878, 7.142, 8.326], "ceiling" = 9.878 }
+"keyboard-cold" = { "median" = 17.957, "min" = 16.425, "max" = 35.199, "spread" = 18.773999999999997, "samples" = [16.425, 17.957, 35.199, 17.041, 18.141], "ceiling" = 36.731, "event_counts" = [32, 32, 32, 32, 32], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.409, 0.805, 0.165, 0.847, 0.656], "processing_ms" = [1.01, 0.663, 1.198, 0.661, 1.076], "presentation_wait_ms" = [15.006, 16.489, 33.836, 15.533, 16.409] }
+"pointer-cold" = { "median" = 17.741, "min" = 17.4, "max" = 19.407, "spread" = 2.0070000000000014, "samples" = [17.4, 18.613, 17.711, 17.741, 19.407], "ceiling" = 34.408, "event_counts" = [35, 35, 35, 35, 35], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.073, 0.907, 0.896, 1.211, 0.852], "processing_ms" = [1.129, 0.829, 0.617, 0.541, 1.824], "presentation_wait_ms" = [16.198, 16.877, 16.198, 15.989, 16.731] }
+"keyboard-warm" = { "median" = 20.206, "min" = 18.099, "max" = 25.973, "spread" = 7.873999999999999, "samples" = [25.973, 22.94, 20.206, 18.099, 18.23], "ceiling" = 36.873, "event_counts" = [68, 68, 68, 68, 68], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.727, 0.441, 0.074, 0.029, 0.761], "processing_ms" = [0.098, 0.091, 0.748, 0.096, 0.114], "presentation_wait_ms" = [25.148, 22.408, 19.384, 17.974, 17.355] }
+"pointer-warm" = { "median" = 23.789, "min" = 19.693, "max" = 25.206, "spread" = 5.512999999999998, "samples" = [25.206, 24.859, 23.789, 23.706, 19.693], "ceiling" = 40.456, "event_counts" = [71, 71, 71, 71, 71], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.982, 0.104, 0.854, 0.099, 0.944], "processing_ms" = [0.159, 0.746, 0.045, 0.049, 0.872], "presentation_wait_ms" = [24.065, 24.009, 22.89, 23.558, 17.877] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [2, 2, 2, 2, 2]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "live"
+"profile" = "mac"
+"lcp" = { "median" = 28, "min" = 24, "max" = 36, "spread" = 12, "samples" = [36, 24, 28, 28, 32], "ceiling" = 60 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0.252, "min" = 0.25, "max" = 0.26, "spread" = 0.010000000000000009, "samples" = [0.25, 0.25, 0.252, 0.254, 0.26], "ceiling" = 2.252 }
+"evaluation_ms" = { "median" = 1.721, "min" = 1.687, "max" = 1.731, "spread" = 0.04400000000000004, "samples" = [1.687, 1.687, 1.73, 1.731, 1.721], "ceiling" = 3.721 }
+"keyboard-cold" = { "median" = 17.66, "min" = 17.397, "max" = 19.785, "spread" = 2.3880000000000017, "samples" = [17.66, 18.517, 17.544, 17.397, 19.785], "ceiling" = 34.327, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [1.016, 1.08, 1.114, 0.753, 1.533], "processing_ms" = [0.507, 0.643, 0.706, 0.396, 0.669], "presentation_wait_ms" = [16.137, 16.794, 15.724, 16.248, 17.583] }
+"pointer-cold" = { "median" = 18.558, "min" = 16.686, "max" = 22.298, "spread" = 5.611999999999998, "samples" = [16.686, 22.298, 18.558, 19.922, 17.39], "ceiling" = 35.225, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.819, 0.552, 0.647, 0.425, 0.706], "processing_ms" = [0.776, 0.431, 0.518, 0.383, 0.527], "presentation_wait_ms" = [15.091, 21.315, 17.393, 19.114, 16.157] }
+"keyboard-warm" = { "median" = 17.69, "min" = 13.808, "max" = 19.357, "spread" = 5.5489999999999995, "samples" = [13.808, 18.447, 17.213, 19.357, 17.69], "ceiling" = 34.357, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.141, 0.183, 0.175, 0.178, 0.163], "processing_ms" = [0.175, 0.225, 0.222, 0.222, 0.244], "presentation_wait_ms" = [13.492, 18.039, 16.816, 18.957, 17.283] }
+"pointer-warm" = { "median" = 19.631, "min" = 13.02, "max" = 23.155, "spread" = 10.135000000000002, "samples" = [19.631, 21.637, 13.02, 17.112, 23.155], "ceiling" = 36.298, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.193, 0.166, 0.097, 0.167, 0.15], "processing_ms" = [0.079, 0.049, 0.033, 0.061, 0.048], "presentation_wait_ms" = [19.359, 21.422, 12.89, 16.884, 22.957] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [8, 8, 8, 8, 8]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "live"
+"profile" = "mobile_lab"
+"lcp" = { "median" = 224, "min" = 224, "max" = 228, "spread" = 4, "samples" = [224, 224, 228, 224, 228], "ceiling" = 256 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 1.328, "min" = 0.98, "max" = 1.519, "spread" = 0.5389999999999999, "samples" = [1.493, 1.519, 1.328, 0.98, 1.152], "ceiling" = 3.328 }
+"evaluation_ms" = { "median" = 7.624, "min" = 6.875, "max" = 8.482, "spread" = 1.6069999999999993, "samples" = [8.482, 7.624, 8.03, 7.469, 6.875], "ceiling" = 9.624 }
+"keyboard-cold" = { "median" = 18.856, "min" = 16.537, "max" = 21.283, "spread" = 4.746000000000002, "samples" = [17.174, 21.283, 18.856, 16.537, 19.164], "ceiling" = 35.523, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [2.097, 1.797, 0.798, 1.119, 1.719], "processing_ms" = [0.925, 0.604, 1.199, 1.427, 1.007], "presentation_wait_ms" = [14.152, 18.882, 16.859, 13.991, 16.438] }
+"pointer-cold" = { "median" = 17.784, "min" = 17.614, "max" = 21.126, "spread" = 3.5120000000000005, "samples" = [17.614, 17.784, 21.126, 17.735, 18.747], "ceiling" = 34.451, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [1.404, 0.739, 1.003, 1.347, 1.122], "processing_ms" = [0.174, 1.119, 1.09, 0.852, 0.941], "presentation_wait_ms" = [16.036, 15.926, 19.033, 15.536, 16.684] }
+"keyboard-warm" = { "median" = 20.426, "min" = 18.455, "max" = 22.753, "spread" = 4.298000000000002, "samples" = [20.368, 21.986, 20.426, 22.753, 18.455], "ceiling" = 37.093, "event_counts" = [4, 4, 4, 4, 4], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.101, 0.919, 0.728, 0.634, 0.955], "processing_ms" = [1.091, 0.502, 0.132, 0.146, 0.694], "presentation_wait_ms" = [19.176, 20.565, 19.566, 21.973, 16.806] }
+"pointer-warm" = { "median" = 21.054, "min" = 19.758, "max" = 22.769, "spread" = 3.0109999999999992, "samples" = [21.054, 22.769, 19.758, 21.79, 21.011], "ceiling" = 37.721, "event_counts" = [3, 3, 3, 3, 3], "outcomes" = [true, true, true, true, true], "input_delay_ms" = [0.406, 0.802, 0.106, 1.072, 0.102], "processing_ms" = [0.036, 0.036, 0.032, 0.031, 0.03], "presentation_wait_ms" = [20.612, 21.931, 19.62, 20.687, 20.879] }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [true, true, true, true, true], "persisted" = [true, true, true, true, true], "browser_reasons" = ["", "", "", "", ""], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [8, 8, 8, 8, 8]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "notfound"
+"profile" = "mac"
+"lcp" = { "median" = 28, "min" = 12, "max" = 28, "spread" = 16, "samples" = [12, 28, 12, 28, 28], "ceiling" = 60 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"evaluation_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0.10000002384185791, 0, 0.10000002384185791, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [false, false, false, false, false], "persisted" = [false, false, false, false, false], "browser_reasons" = ["HTTPStatusNotOK BrowsingInstanceNotSwapped", "HTTPStatusNotOK BrowsingInstanceNotSwapped", "HTTPStatusNotOK BrowsingInstanceNotSwapped", "HTTPStatusNotOK BrowsingInstanceNotSwapped", "HTTPStatusNotOK BrowsingInstanceNotSwapped"], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [2, 2, 2, 2, 2]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[[lab.282e1453c6fb76a1.reading]]
+"route" = "notfound"
+"profile" = "mobile_lab"
+"lcp" = { "median" = 228, "min" = 220, "max" = 236, "spread" = 16, "samples" = [220, 228, 224, 236, 228], "ceiling" = 260 }
+"cls" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"parse_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"evaluation_ms" = { "median" = 0, "min" = 0, "max" = 0, "spread" = 0, "samples" = [0, 0, 0, 0, 0], "ceiling" = 0 }
+"repeat" = { "http_cache" = [true, true, true, true, true], "cache_lookup_ms" = [0, 0, 0, 0, 0], "network_requests" = [0, 0, 0, 0, 0], "transfer_bytes" = [0, 0, 0, 0, 0], "bfcache" = [false, false, false, false, false], "persisted" = [false, false, false, false, false], "browser_reasons" = ["HTTPStatusNotOK BrowsingInstanceNotSwapped", "HTTPStatusNotOK BrowsingInstanceNotSwapped", "HTTPStatusNotOK BrowsingInstanceNotSwapped", "HTTPStatusNotOK BrowsingInstanceNotSwapped", "HTTPStatusNotOK BrowsingInstanceNotSwapped"], "exact_owned_reasons" = ["", "", "", "", ""] }
+"declared_checks" = [2, 2, 2, 2, 2]
+"route_code_requests" = [0, 0, 0, 0, 0]
+
+[lab.282e1453c6fb76a1.byte_reading]
+app = { "raw" = 340381, "brotli" = 92023, "script" = 264731, "script_brotli" = 73078 }
+documents = [
+  { "document" = "products/index.html", "raw" = 3042, "brotli" = 642, "script" = 0, "script_brotli" = 0 },
+  { "document" = "head/16.html", "raw" = 2385, "brotli" = 579, "script" = 0, "script_brotli" = 0 },
+  { "document" = "head/15.html", "raw" = 11969, "brotli" = 4108, "script" = 8938, "script_brotli" = 3268 },
+  { "document" = "head/14.html", "raw" = 11968, "brotli" = 4100, "script" = 8938, "script_brotli" = 3268 },
+  { "document" = "head/13.html", "raw" = 11970, "brotli" = 4108, "script" = 8938, "script_brotli" = 3268 },
+  { "document" = "head/12.html", "raw" = 2854, "brotli" = 621, "script" = 0, "script_brotli" = 0 },
+  { "document" = "head/11.html", "raw" = 2622, "brotli" = 598, "script" = 0, "script_brotli" = 0 },
+  { "document" = "head/10.html", "raw" = 11955, "brotli" = 4100, "script" = 8938, "script_brotli" = 3268 },
+  { "document" = "head/9.html", "raw" = 11952, "brotli" = 4099, "script" = 8938, "script_brotli" = 3268 },
+  { "document" = "head/8.html", "raw" = 11951, "brotli" = 4091, "script" = 8938, "script_brotli" = 3268 },
+  { "document" = "index.html", "raw" = 2472, "brotli" = 815, "script" = 0, "script_brotli" = 0 },
+  { "document" = "docs/index.html", "raw" = 33625, "brotli" = 9321, "script" = 0, "script_brotli" = 0 },
+  { "document" = "counter/index.html", "raw" = 5383, "brotli" = 2024, "script" = 3505, "script_brotli" = 1544 },
+  { "document" = "routes/3.html", "raw" = 23125, "brotli" = 5988, "script" = 20066, "script_brotli" = 5527 },
+  { "document" = "routes/4.html", "raw" = 21837, "brotli" = 6103, "script" = 19973, "script_brotli" = 5762 },
+  { "document" = "form/index.html", "raw" = 16067, "brotli" = 4422, "script" = 14075, "script_brotli" = 4046 },
+  { "document" = "live/index.html", "raw" = 16225, "brotli" = 4656, "script" = 14142, "script_brotli" = 4263 },
+  { "document" = "404.html", "raw" = 1527, "brotli" = 382, "script" = 0, "script_brotli" = 0 },
+]
+code = [
+  { "name" = "@continuation", "raw" = 30052, "brotli" = 9287, "script" = 30052, "script_brotli" = 9287 },
+  { "name" = "counter", "raw" = 8531, "brotli" = 1673, "script" = 8531, "script_brotli" = 1673 },
+  { "name" = "docs", "raw" = 49320, "brotli" = 11262, "script" = 49320, "script_brotli" = 11262 },
+  { "name" = "form", "raw" = 9344, "brotli" = 1884, "script" = 9344, "script_brotli" = 1884 },
+  { "name" = "live", "raw" = 9341, "brotli" = 1830, "script" = 9341, "script_brotli" = 1830 },
+  { "name" = "marketing", "raw" = 9015, "brotli" = 1795, "script" = 9015, "script_brotli" = 1795 },
+  { "name" = "notfound", "raw" = 8470, "brotli" = 1634, "script" = 8470, "script_brotli" = 1634 },
+  { "name" = "product", "raw" = 7562, "brotli" = 1559, "script" = 7562, "script_brotli" = 1559 },
+  { "name" = "products", "raw" = 7707, "brotli" = 1404, "script" = 7707, "script_brotli" = 1404 },
+]
