@@ -50,6 +50,65 @@ async function openBrowser(engine) {
   };
 }
 
+// Safari the application over the WebDriver protocol, through the system's `safaridriver`:
+// one automation session, which is a window of Safari's own. The driver is absent off macOS
+// and refuses a session where remote automation is not allowed: the engine is then missing.
+async function openSafari() {
+  const driver = Bun.which('safaridriver');
+  if (!driver) return {missing: 'safaridriver is not on this system: Safari is driven on macOS only'};
+  const probe = Bun.listen({hostname: '127.0.0.1', port: 0, socket: {data() {}}});
+  const origin = `http://127.0.0.1:${probe.port}`;
+  probe.stop(true);
+  const child = Bun.spawn([driver, '-p', origin.split(':')[2]], {stdout: 'ignore', stderr: 'ignore'});
+  const call = async (method, path, body) => {
+    const response = await fetch(origin + path, {method, timeout: false, ...(body && {body: JSON.stringify(body)})});
+    const {value} = await response.json();
+    if (!response.ok) throw Error(`safaridriver ${method} ${path}: ${value?.error}: ${value?.message}`);
+    return value;
+  };
+  const stop = async () => {
+    child.kill();
+    await child.exited;
+  };
+  let session;
+  try {
+    for (let tries = 0; ; tries++) {
+      try {
+        await call('GET', '/status');
+        break;
+      } catch (error) {
+        if (tries === 50) throw error;
+        await Bun.sleep(100);
+      }
+    }
+    session = await call('POST', '/session', {capabilities: {alwaysMatch: {browserName: 'safari'}}});
+  } catch (error) {
+    await stop();
+    return {missing: `Safari gave no automation session (${error.message}): allow it in Safari > Settings > Developer > ` +
+      'Allow remote automation, or run `safaridriver --enable`'};
+  }
+  const path = `/session/${session.sessionId}`;
+  return {
+    browser: {version: () => session.capabilities.browserVersion},
+    async newPage() {
+      await call('POST', `${path}/timeouts`, {script: 900_000});
+      return {
+        goto: url => call('POST', `${path}/url`, {url}),
+        // The function's source applied to the argument in the page: its promise's value,
+        // as JSON, or its error's text, handed to the protocol's callback.
+        async evaluate(fn, arg) {
+          const {value, error} = await call('POST', `${path}/execute/async`, {args: [arg ?? null], script:
+            `const done = arguments[1]; Promise.resolve(arguments[0]).then(${fn})` +
+            '.then(value => done({value}), error => done({error: String(error?.stack ?? error)}));'});
+          if (error !== undefined) throw Error(`safari: ${error}`);
+          return value;
+        },
+      };
+    },
+    close: () => call('DELETE', path).finally(stop),
+  };
+}
+
 function reference() {
   const fixture = Bun.spawnSync([join(target, 'debug', 'examples', process.platform === 'win32' ? 'named.exe' : 'named')]);
   if (fixture.exitCode !== 0) throw Error(`build the named byte store reference: ${fixture.stderr.toString()}`);
@@ -58,8 +117,9 @@ function reference() {
 
 // The engines a run must have are named in `EXACT_STORE_ENGINES`, as the unit's row names
 // them: a required engine that is missing fails, with the command that installs it. An
-// engine the run does not require is skipped by name where it is missing.
-const engines = ['chromium', 'firefox', 'webkit'];
+// engine the run does not require is skipped by name where it is missing. Safari opens a
+// window on the screen, so it runs only where it is named.
+const engines = ['chromium', 'firefox', 'webkit', 'safari'];
 const required = (process.env.EXACT_STORE_ENGINES ?? '').split(',').filter(Boolean);
 for (const engine of required) {
   if (!engines.includes(engine)) throw Error(`EXACT_STORE_ENGINES names ${engine}, which is none of ${engines}`);
@@ -72,7 +132,9 @@ afterAll(() => console.log(`byte store browser unit: passed in ${passed.join(', 
 
 for (const engine of engines) {
   test(`${engine} browser byte store and seeded file faults`, async () => {
-    const missing = await browserMissing(engine);
+    const named = engine !== 'safari' || required.includes(engine);
+    const safari = named && engine === 'safari' ? await openSafari() : null;
+    const missing = !named ? 'it is not named in EXACT_STORE_ENGINES' : safari ? safari.missing : await browserMissing(engine);
     if (missing && required.includes(engine)) {
       throw Error(`${engine} is required (EXACT_STORE_ENGINES=${required}) and did not run: ${missing}`);
     }
@@ -80,13 +142,13 @@ for (const engine of engines) {
       console.log(`${engine}: skipped, ${missing}`);
       return;
     }
-    for (const profile of ['web', 'debug']) if (!await Bun.file(product(profile)).exists()) {
-      throw Error(`build the ${profile} store WebAssembly publication first`);
-    }
-    const site = server();
-    let browser;
+    let site, browser = safari;
     try {
-      browser = await openBrowser(engine);
+      for (const profile of ['web', 'debug']) if (!await Bun.file(product(profile)).exists()) {
+        throw Error(`build the ${profile} store WebAssembly publication first`);
+      }
+      site = server();
+      browser ??= await openBrowser(engine);
       const page = await browser.newPage();
       await page.goto(site.url.href);
       const started = performance.now();
@@ -257,7 +319,7 @@ for (const engine of engines) {
       passed.push(`${engine} ${browser.browser?.version() ?? await page.evaluate(() => navigator.userAgent)}`);
     } finally {
       await browser?.close();
-      site.stop(true);
+      site?.stop(true);
     }
   // Firefox on Linux syncs its name database in fourteen transactions at an open and
   // sixteen to twenty at a close (LLP 1172.026.004.000 §1), about a second for the pair,
