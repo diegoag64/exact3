@@ -620,7 +620,80 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     const kept = [await stepBehindRefused('step-behind-refused', 'debt-pool', true), await stepBehindRefused('step-behind-refused-own', 'debt-step', false)];
     faults.push(await seeded(() => stepBehindRefused('step-swallowed', 'debt-pool-swallows', true), 'a refused request swallowed a pool step\'s refusal: the replies behind it were Busy,ok'));
     faults.push(await seeded(() => stepBehindRefused('step-swallowed-own', 'debt-step-swallows', false), 'a refused request swallowed a pool step\'s refusal: the replies behind it were ok,HostFailure,ok'));
-    return {step, behind, kept};
+    return {step, behind, kept, ranged: await ranged('ranged', seeded, faults)};
+  }
+
+  // A range that leaves a run owing starts its merge (INTERFACE.md, "Work in flight"). One
+  // worker fills a store past the first level, 8 MiB, with rows of 100 bytes, so that a
+  // run's share of the oldest run is over 2,400 deletes. `leave` is a worker that deletes
+  // 2,400 rows one after another, more than a run may keep once they are known, makes 200
+  // calls of 16 KiB, which write the deletes as the newest run and begin the merge down it
+  // owes, some 500 calls, and closes: the next worker finds that run and knows no stretch in
+  // it. `over` is that worker: it opens, is sent one range across the stretch and then
+  // nothing. The module's `debt` says 2 and the worker's calls, `f`, write the merge with no
+  // request and no rest: the rows the stretch deleted are then in no file, by the bytes the
+  // files hold, so that a second range passes none of them, and it begins no call. The
+  // first leg runs on the worker's own timers and clock, the next with its rest and its
+  // clock held, where the rest's timer cannot have fired; between them a module that never
+  // says 2, as one whose range does not tell the debt, leaves the calls to the rest.
+  async function ranged(name, seeded, faults) {
+    const STRETCH = 2400, value = new Uint8Array(100).fill(7), count = (log, letter) => log.split(letter).length - 1;
+    const sliced = sliceBytes => ({sliceBytes, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n});
+    const held = async store => (({disk, reclaimable}) => Number(disk - reclaimable))(await store.call('space'));
+    const filler = worker('none');
+    try {
+      await open(filler, name, 1n, sliced(1 << 20));
+      for (let at = 0; await held(filler) < 9 << 20; at += 4000) {
+        await filler.call('commit', {bytes: batch(edits(at, 4000, value)), strict: false});
+        await settle(filler, 'a fill never settled');
+      }
+      await filler.call('close');
+    } finally { filler.stop(); }
+    const leave = async from => {
+      const store = worker('none');
+      try {
+        await store.call('rest', {ms: 0});
+        await open(store, name, 1n, sliced(16384));
+        await store.call('commit', {bytes: batch(edits(from, STRETCH, null)), strict: true});
+        for (let call = 0; call < 200; call++) await store.call('maintain');
+        await store.call('close');
+      } finally { store.stop(); }
+    };
+    const over = async (seed, holds) => {
+      const store = worker(seed);
+      // The module's calls until three polls a few milliseconds apart see none and no debt.
+      const quiet = async () => {
+        let log = '';
+        for (let polls = 0, still = 0; still < 3; polls++) {
+          if (polls > 20000) throw Error(`the worker's calls behind a range did not end: ${summary(log)}`);
+          const state = await store.call('pace');
+          log += letters(state.log);
+          still = state.owed || state.log.length ? 0 : still + 1;
+          await new Promise(resolve => setTimeout(resolve, 2));
+        }
+        return log.replace(/e/g, '');
+      };
+      try {
+        if (holds) await store.call('rest', {ms: 0});
+        await open(store, name);
+        if (holds) await store.call('clock', {add: 0});
+        await store.call('pace');
+        const before = await held(store), rows = (await range(store, 4000)).length;
+        const log = await quiet(), calls = count(log, 'f');
+        if (!calls || log[0] !== 'f') throw Error(`a range over a found run was followed by ${calls} calls of the worker's own before its rest: ${summary(log)}`);
+        if (holds && (log.length !== calls || (await store.call('rest', {ms: 0})).ran)) throw Error(`the calls behind a range were a rest's or a charge's: ${summary(log)}`);
+        const after = await held(store), again = (await range(store, 4000)).length, then = await quiet();
+        if (before - after < STRETCH * value.length) throw Error(`the deletes a range passed are still above the oldest run: the files held ${before} bytes and hold ${after}`);
+        if (rows !== 4000 || again !== rows || then) throw Error(`a second range returned ${again} rows for ${rows} and began the calls ${summary(then)}`);
+        await store.call('close');
+        return calls;
+      } finally { store.stop(); }
+    };
+    await leave(1000);
+    const platform = await over('debt-idle', false);
+    await leave(4000);
+    faults.push(await seeded(() => over('debt-idle-waits', true), 'a range over a found run was followed by 0 calls of the worker\'s own before its rest'));
+    return {platform, held: await over('debt-idle', true)};
   }
 
   // Work in flight is done when no request waits (INTERFACE.md). With the rest held and a

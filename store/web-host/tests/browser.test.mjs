@@ -252,7 +252,12 @@ for (const engine of engines) {
         // whole charge of the commit before it. A worker that arms no retry there, one
         // that keeps a refusal across an accepted step and one whose commit goes ahead
         // behind any open are caught.
-        const {step, behind, kept} = result.checks[build].pace.later;
+        const {step, behind, kept, ranged} = result.checks[build].pace.later;
+        // One range over a run an earlier worker left unmerged began the worker's calls
+        // with no request, on its own timers and with its rest held, and they wrote the
+        // merge down; a module that never says work is in flight left them to the rest.
+        expect(Math.min(ranged.platform, ranged.held)).toBeGreaterThan(0);
+        expect(result.checks[build].faults).toContain('a range over a found run was followed by 0 calls of the worker\'s own before its rest');
         expect([step[1], step[0] > 2, behind >= 100]).toEqual([2, true, true]);
         // A pool step refused in a call of the worker's own was carried by the next accepted
         // reply behind a request that was itself refused: a `space` behind a second open, on

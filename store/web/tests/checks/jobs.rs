@@ -660,13 +660,20 @@ fn seeded_reads_through_the_list_are_refused() {
     );
 }
 
-/// The seeds at four runs of 2,000 rows. A page read twice is refused in every build
-/// on the tree of six levels (`tree_law.rs`).
+/// A page read twice through four runs is refused in every build. The list's law is
+/// what refuses a page that one run's share of the cache dropped for another run's and
+/// a read then fetched again, which the tree law of one run (`tree_law.rs`) cannot; the
+/// seed reads each page twice.
+#[test]
+fn seeded_page_read_twice_through_four_runs_is_refused() {
+    assert_eq!(list_law(4, 2_000, Defect::PageTwice).map(drop), Err(READS));
+}
+
+/// The other seed at four runs of 2,000 rows.
 #[test]
 #[ignore = "hourly: the seeded reads through four runs of 2,000 rows"]
 fn hourly_seeded_reads_through_the_list_are_refused() {
     assert_eq!(list_law(4, 2_000, Defect::NoFilter).map(drop), Err(READS));
-    assert_eq!(list_law(4, 2_000, Defect::PageTwice).map(drop), Err(READS));
 }
 
 /// The selected manifest of a store of two runs, rewritten with `edit` under the next

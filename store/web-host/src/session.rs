@@ -246,7 +246,8 @@ pub extern "C" fn range(session: &mut Session, reverse: u32) -> u32 {
         let store = session.store.as_ref().ok_or_else(closed)?;
         let owed = store.written().owes;
         let result = store.range(range, &mut |key, value| emit(key, Some(value)));
-        // A range that left a merge owed starts it: no maintenance runs inside the read.
+        // A range that left a merge owed starts it, answered or refused midway: the next
+        // would find it owed already. No maintenance runs inside the read.
         session.debt.read(owed, store.written());
         result
     })();

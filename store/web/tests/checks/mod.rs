@@ -131,6 +131,10 @@ pub(super) enum Defect {
     RangeMarksNoRun,
     /// A published run takes its inputs' figure whole, whatever deletes it holds.
     FigureUncapped,
+    /// A published run takes its inputs' figure whatever its own writer counted.
+    InheritsCount,
+    /// A scan counts a returned row's own delete in an older run into the next gap.
+    GapCountsItsRow,
     /// A slot that states a reserved count of runs is read as torn, as before the
     /// reservation: the open falls back to the other slot.
     ReservedRunsTorn,

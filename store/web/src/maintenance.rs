@@ -880,17 +880,26 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         }
         let shape = (rewrite.max_key, rewrite.last, rewrite.deletes, rewrite.rows);
         let deletes = rewrite.deletes;
-        let run = rewrite
+        let mut run = rewrite
             .tree
             .run(file, shape, self.options.index_cache_bytes);
-        // A run that owed its merge down owes it until its deletes reach the oldest run,
-        // and for no more deletes than the output holds.
+        // The writer saw every entry of its output, so its count is what the output holds
+        // one after another. What a range raised above an input's own count the writer
+        // cannot see: that stays owed until those deletes reach the oldest run, and for
+        // no more deletes than the output holds.
+        let learned = |run: &Run| run.adjacent.get() * u64::from(run.adjacent.get() > run.counted);
+        #[cfg(test)]
+        let learned = |run: &Run| match self.defect {
+            super::checks::Defect::InheritsCount => run.adjacent.get(),
+            _ => learned(run),
+        };
         let inputs = self.runs[job.from..job.to].iter();
-        let owed = inputs.map(|run| run.adjacent.get()).max().unwrap_or(0);
+        let owed = inputs.map(learned).max().unwrap_or(0);
         let counted = rewrite.adjacent;
         #[cfg(test)]
         let counted =
             [counted, 0][usize::from(self.defect == super::checks::Defect::WriterCountsNoStretch)];
+        run.counted = counted;
         let figure = counted.max(owed).min(deletes);
         #[cfg(test)]
         let figure = match self.defect {

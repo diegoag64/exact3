@@ -13,7 +13,12 @@ use std::{cell::Cell, cell::RefCell, path::Path, rc::Rc};
 /// The worker's fixed names as files in memory. The crash model's disk holds 16 MiB a
 /// file, which a store of 64,000 rows passes.
 #[derive(Clone, Default)]
-pub(super) struct Names(Rc<RefCell<[Vec<u8>; FILES + 2]>>, Rc<Cell<(bool, u64)>>);
+pub(super) struct Names(
+    Rc<RefCell<[Vec<u8>; FILES + 2]>>,
+    Rc<Cell<(bool, u64)>>,
+    /// The count of file calls past which a read is refused, where it is not zero.
+    Rc<Cell<u64>>,
+);
 
 impl Names {
     /// Counts a file call, and says whether the origin has no room for a pool file's unit.
@@ -32,6 +37,9 @@ impl FileLayer for Names {
 
     fn read(&mut self, file: FileNumber, at: u64, out: &mut [u8]) -> Result<(), FileRefusal> {
         self.call();
+        if self.2.get() != 0 && self.1.get().1 > self.2.get() {
+            return Err(FileRefusal::Host("the origin refused a read".into()));
+        }
         let files = self.0.borrow();
         let bytes = files[file as usize].get(at as usize..at as usize + out.len());
         out.copy_from_slice(bytes.ok_or(FileRefusal::ShortRead)?);
@@ -112,7 +120,23 @@ impl Session {
 
     /// A store over a pool of `files` files, on an origin that states `allowance`.
     fn over(seed: Seed, options: Options, allowance: Option<u64>, files: usize) -> Self {
+        Self::opened(seed, options, allowance, files, Names::default())
+    }
+
+    /// A new worker over the bytes an earlier one left under the fixed names.
+    pub(super) fn over_names(seed: Seed, options: Options, left: &[Vec<u8>]) -> Self {
         let names = Names::default();
+        names.0.borrow_mut().clone_from_slice(left);
+        Self::opened(seed, options, None, FILES, names)
+    }
+
+    fn opened(
+        seed: Seed,
+        options: Options,
+        allowance: Option<u64>,
+        files: usize,
+        names: Names,
+    ) -> Self {
         let pool = Pool::new(names.clone(), PIECE);
         let allowance = Rc::new(Cell::new(allowance));
         let origin = Origin(pool.clone(), allowance.clone());
@@ -137,7 +161,7 @@ impl Session {
     }
 
     /// The origin has room for a pool file's unit, or none.
-    fn room(&self, room: bool) {
+    pub(super) fn room(&self, room: bool) {
         self.names.1.set((!room, self.names.1.get().1));
     }
 
@@ -150,6 +174,18 @@ impl Session {
     pub(super) fn names(&self) -> Vec<(u64, Vec<u8>)> {
         let head = |file: &Vec<u8>| (file.len() as u64, file[..file.len().min(184)].to_vec());
         self.names.0.borrow().iter().map(head).collect()
+    }
+
+    /// A close, and the bytes the worker leaves under its fixed names.
+    pub(super) fn left(self) -> Vec<Vec<u8>> {
+        self.directory.close(self.store).unwrap();
+        self.names.0.take().to_vec()
+    }
+
+    /// Reads fail from the `after`th file call from now, or never again at zero.
+    pub(super) fn fail_reads(&self, after: u64) {
+        let at = [0, self.file_calls() + after][usize::from(after != 0)];
+        self.names.2.set(at);
     }
 
     /// A close and an open of the same files, as a worker started again: a new debt.
@@ -185,11 +221,21 @@ impl Session {
 
     /// The module's `range`: the rows it returns, and the file calls it made.
     pub(super) fn range(&mut self, range: Range) -> (u64, u64) {
+        let (result, rows, calls) = self.ranged(range, true);
+        assert_eq!(result, Ok(()));
+        (rows, calls)
+    }
+
+    /// The module's `range` with its answer: the debt is told what the range left owed
+    /// whether or not it was answered. `tells` is false for a module that tells the debt
+    /// only of a range it answered.
+    pub(super) fn ranged(&mut self, range: Range, tells: bool) -> (Result<(), Refusal>, u64, u64) {
         let (owed, before, mut rows) = (self.store.written().owes, self.file_calls(), 0);
         let result = self.store.range(range, &mut |_, _| (rows += 1, true).1);
-        self.debt.read(owed, self.store.written());
-        assert_eq!(result, Ok(()));
-        (rows, self.file_calls() - before)
+        if tells || result.is_ok() {
+            self.debt.read(owed, self.store.written());
+        }
+        (result, rows, self.file_calls() - before)
     }
 
     /// The module's `maintain`.

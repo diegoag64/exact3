@@ -48,6 +48,10 @@ enum Arrival {
     Replaced(u64),
     /// This many scattered rows deleted, and nothing put.
     Deleted(u64),
+    /// This many rows of one thread deleted in key order but for each thousandth, which
+    /// is put again beside them, so that no run holds 1,000 deletes with no put of its own
+    /// between them; then each thousandth deleted, in one commit.
+    Joined(u64),
 }
 
 /// A rule under study: the engine's own or one of its switches, the deletes it allows
@@ -374,6 +378,21 @@ fn arrive(
                 }
             }
         }
+        Arrival::Joined(thread) => {
+            keys = [name('r', base), name('r', base), name('r', base + thread)];
+            let edit = |at: u64| match at % 1_000 {
+                999 => Operation::Put(name('r', at), vec![9; 300]),
+                _ => Operation::Delete(name('r', at)),
+            };
+            for from in (base..base + thread).step_by(100) {
+                rig.commit((from..from + 100).map(edit).collect());
+                if rig.commits % every == 0 {
+                    rig.sample(&keys);
+                }
+            }
+            let posts = (base..base + thread).filter(|at| at % 1_000 == 999);
+            rig.commit(posts.map(|at| Operation::Delete(name('r', at))).collect());
+        }
         Arrival::Deleted(deleted) => {
             let row = |turn: u64| name('r', turn * 2_654_435_761 % rows);
             for turn in 0..deleted {
@@ -545,22 +564,37 @@ fn space_law(cost: &Cost, options: Options) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The read law of adjacent deletes (W10), at any store size. The runs and the logs'
-/// entries are listed at rest, before the range that is measured. Between two rows it
-/// returns, a range passes at most the deletes each run above the oldest is known to
-/// hold one after another, an entry of each run below under each, the logs' entries
-/// with an entry of each run under each, and the older entries under one row. At rest a
-/// run above the oldest is known to hold at most `level_deletes` one after another. The
-/// range after the rest that follows is held to the same.
-fn read_law(cost: &Cost, options: Options) -> Result<(), &'static str> {
+/// The read law of adjacent deletes (W10), at any store size, stated from what the rule
+/// promises and from no figure a run records. Between two rows it returns, a range at
+/// rest passes at most `level_deletes` deletes of each run above the oldest that this
+/// handle wrote, an entry of each run below under each, the `freeze_entries` entries the
+/// logs may hold at rest with an entry of each run under each, and the older entries
+/// under one row. The first range over runs a handle found is held to each run's share
+/// of the run below in place of `level_deletes`, and the first over deletes that newer
+/// deletes join into one stretch is held to nothing: each passes them once and leaves
+/// the run owing. The range after the rest that follows is held to the bound itself.
+/// The recorded figures are asserted beside it: at rest no run above the oldest is known
+/// to hold more than `level_deletes` one after another.
+fn read_law(cost: &Cost, options: Options, arrival: Arrival) -> Result<(), &'static str> {
     let depth = cost.runs.len() as u64;
-    let above = cost.runs.iter().zip(0..depth - 1);
-    let known: u64 = above.clone().map(|(run, at)| run.1 * (depth - at)).sum();
-    let bound = known + cost.logged * (depth + 1) + depth + 1;
+    let logs = options.freeze_entries * (depth + 1) + depth + 1;
+    let above = 0..cost.runs.len().saturating_sub(1);
+    let sum = |may: &dyn Fn(usize) -> u64| -> u64 {
+        let passed = |at: usize| may(at).saturating_mul(depth - at as u64);
+        above.clone().map(passed).fold(logs, u64::saturating_add)
+    };
+    let bound = sum(&|_| options.level_deletes);
+    let first = match arrival {
+        Arrival::Edits { reopen, .. } if reopen != u64::MAX => {
+            sum(&|at| share(cost.runs[at + 1].2, options))
+        }
+        Arrival::Joined(_) => u64::MAX,
+        _ => bound,
+    };
     let (rest, again) = (cost.rest.most, cost.again.most);
-    println!("the read law | between two rows: bound {bound}, read {rest} and {again} after a rest | runs' (deletes, adjacent, entries) {:?}, {} entries in the logs", cost.runs, cost.logged);
-    let kept = above.map(|(run, _)| run.1).max().unwrap_or(0);
-    if rest > bound || again > bound || kept > options.level_deletes {
+    println!("the read law | between two rows: bound {first} and {bound} after a rest, read {rest} and {again} | runs' (deletes, adjacent, entries) {:?}, {} entries in the logs", cost.runs, cost.logged);
+    let kept = above.map(|at| cost.runs[at].1).max().unwrap_or(0);
+    if rest > first || again > bound || kept > options.level_deletes {
         return Err(PASSED);
     }
     Ok(())
@@ -583,7 +617,7 @@ fn edits_that_move_an_index_entry_owe_no_merge_down() {
     let cost = arrive(files, 8_000, arrival, options, own, never);
     println!("{}", line(8_000, arrival, own, &cost));
     assert_eq!(write_law(&cost, options), Ok(()));
-    assert_eq!(read_law(&cost, options), Ok(()));
+    assert_eq!(read_law(&cost, options, arrival), Ok(()));
     // Twice the bytes of the flushes are refused. The oldest run is written once, for
     // the count, and a range passes a few of the deletes, which lie apart.
     assert_eq!(write_law(&twice(&cost), options), Err(WRITTEN));
@@ -657,7 +691,7 @@ fn a_range_at_rest_passes_a_bounded_stretch_of_deleted_keys() {
     let own = rule(Defect::None, options);
     let cost = arrive(files, 8_000, arrival, options, own, never);
     println!("{}", line(8_000, arrival, own, &cost));
-    assert_eq!(read_law(&cost, options), Ok(()));
+    assert_eq!(read_law(&cost, options, arrival), Ok(()));
     assert_eq!(space_law(&cost, options), Ok(()));
 }
 
@@ -671,11 +705,11 @@ fn hourly_seeded_writer_that_counts_no_stretch_leaves_a_range_to_pass_it() {
     let (files, arrival) = (small(), Arrival::Thread(2_000));
     let own = stretch(Defect::None, options);
     let cost = arrive(files, 8_000, arrival, options, own, never);
-    assert_eq!(read_law(&cost, options), Ok(()));
+    assert_eq!(read_law(&cost, options, arrival), Ok(()));
     let reads = stretch(Defect::WriterCountsNoStretch, options);
     let cost = arrive(files, 8_000, arrival, options, reads, never);
     println!("{}", line(8_000, arrival, reads, &cost));
-    assert_eq!(read_law(&cost, options), Err(PASSED));
+    assert_eq!(read_law(&cost, options, arrival), Err(PASSED));
     assert!(cost.again.passed < cost.rest.passed / 4);
 }
 
@@ -689,7 +723,10 @@ fn deletes_that_lie_apart_hide_a_bounded_share_of_the_oldest_run() {
     let cost = arrive(files, 8_000, arrival, options, own, u64::MAX);
     println!("{}", line(8_000, arrival, own, &cost));
     assert_eq!(space_law(&cost, options), Ok(()));
-    assert_eq!((read_law(&cost, options), cost.oldest), (Ok(()), 1));
+    assert_eq!(
+        (read_law(&cost, options, arrival), cost.oldest),
+        (Ok(()), 1)
+    );
 }
 
 #[test]
@@ -776,32 +813,39 @@ fn unchecked(store: &WebStore<Volume>) -> Vec<(u64, u64, u64)> {
         .collect()
 }
 
-/// Deletes undone before their run is merged down: 1,100 rows deleted one after another
-/// and flushed as a run, which owes its merge down for the stretch; before the next
-/// maintenance call the same rows are put again, and the flush that is owed first merges
-/// the puts into that run, whose output holds no delete. Three times over. Returns the
-/// times the oldest run was written and the runs at rest.
-fn undone(defect: Defect) -> (u64, Vec<(u64, u64, u64)>) {
+/// Deletes undone before their run is merged down: `stretch` rows deleted one after
+/// another and flushed as a run, which owes its merge down for the stretch; before the
+/// next maintenance call the same rows are put again, all of them or all but each
+/// `kept`th, and the flush that is owed first merges the puts into that run. Three times
+/// over. With `found` the handle is closed behind the run's publication, and the next
+/// one learns the stretch from a range, so that the figure is a range's and not a
+/// writer's. Returns the times the oldest run was written and the runs at rest.
+fn undone(defect: Defect, stretch: u64, kept: u64, found: bool) -> (u64, Vec<(u64, u64, u64)>) {
     let options = eighth();
     let mut rig = Rig::new(small(), options, rule(defect, options));
     rig.rest();
-    let rows = 2_000..3_100;
+    let rows = 2_000..2_000 + stretch;
     for turn in 0..3 {
         let deleted = rows.clone().map(|at| Operation::Delete(name('r', at)));
         let batch = Batch::new(deleted).unwrap();
         rig.store.commit(&batch, Durability::Relaxed).unwrap();
-        // The flush publishes a run of 1,100 deletes, and no call follows it.
-        let held = |rig: &Rig| rig.store.runs.len() == 2 && rig.store.runs[0].deletes == 1_100;
+        // The flush publishes a run of the deletes, and no call follows it.
+        let held = |rig: &Rig| rig.store.runs.len() == 2 && rig.store.runs[0].deletes == stretch;
         for _ in 0..64 {
             if !held(&rig) {
                 rig.call();
             }
         }
         assert!(held(&rig), "turn {turn}: {:?}", unchecked(&rig.store));
-        assert_eq!(unchecked(&rig.store)[0].1, 1_100);
-        let put = rows
-            .clone()
-            .map(|at| Operation::Put(name('r', at), vec![7; 300]));
+        if found {
+            rig.reopen();
+            assert_eq!(unchecked(&rig.store)[0].1, 0);
+            let keys = [rows.start, rows.start, rows.end].map(|at| name('r', at));
+            rig.window(&keys[0], &keys[1], &keys[2]);
+        }
+        assert_eq!(unchecked(&rig.store)[0].1, stretch);
+        let put = (rows.clone().filter(|at| kept == 0 || at % kept != 0))
+            .map(|at| Operation::Put(name('r', at), vec![7; 30]));
         let batch = Batch::new(put).unwrap();
         rig.store.commit(&batch, Durability::Relaxed).unwrap();
         rig.rest();
@@ -810,10 +854,11 @@ fn undone(defect: Defect) -> (u64, Vec<(u64, u64, u64)>) {
 }
 
 /// A published run's figure is at most the deletes it holds: a run whose deletes were
-/// undone owes nothing for them, and the oldest run is not written.
+/// undone owes nothing for a stretch a range learned in them, and the oldest run is not
+/// written.
 #[test]
 fn deletes_undone_before_their_merge_down_leave_the_oldest_run_unwritten() {
-    let (oldest, runs) = undone(Defect::None);
+    let (oldest, runs) = undone(Defect::None, 1_100, 0, true);
     println!("deletes undone three times: the oldest run written {oldest} times, runs {runs:?}");
     assert!(
         runs.iter().all(|run| run.1 <= run.0),
@@ -827,9 +872,81 @@ fn deletes_undone_before_their_merge_down_leave_the_oldest_run_unwritten() {
 #[test]
 #[ignore = "hourly: the seeded figure that is not capped at the run's deletes"]
 fn hourly_seeded_figure_taken_whole_writes_the_oldest_run_for_each_undo() {
-    let (oldest, runs) = undone(Defect::FigureUncapped);
+    let (oldest, runs) = undone(Defect::FigureUncapped, 1_100, 0, true);
     println!("seeded, the figure not capped: {oldest} times, runs {runs:?}");
     assert_eq!((oldest, &runs[..]), (3, &[(0, 1_100, 24_200)][..]));
+}
+
+/// A run inherits what a range learned and not what an earlier writer counted (LLP
+/// 1172.026.004 §5). A stretch of 3,000 deletes, well over the 256 a run may keep, is
+/// undone but for each tenth before its merge down: the 300 deletes that are left lie
+/// nine puts apart and are under the run's share of 1,512, so the run owes nothing, and
+/// its writer, which saw every entry it wrote, counts a stretch of 1.
+#[test]
+fn a_stretch_mostly_undone_owes_nothing_for_the_deletes_that_are_left() {
+    let (oldest, runs) = undone(Defect::None, 3_000, 10, false);
+    println!("a stretch of 3,000 undone but for 300, three times: the oldest run written {oldest} times, runs {runs:?}");
+    assert_eq!(
+        (oldest, &runs[..]),
+        (0, &[(300, 1, 3_000), (0, 0, 24_200)][..])
+    );
+    // A run that takes its inputs' figure whatever its writer counted owes the merge
+    // down each time, for 300 deletes that form no stretch.
+    let (oldest, runs) = undone(Defect::InheritsCount, 3_000, 10, false);
+    println!("seeded, the writer's count inherited: {oldest} times, runs {runs:?}");
+    assert_eq!((oldest, runs.len()), (3, 1), "{runs:?}");
+}
+
+/// A returned row over its own delete in an older run: a run of 100 rows, a run above it
+/// that deletes `deleted` of them one after another, found at an open with no figure, and
+/// the first of those rows put again in the log. Under a bound of 8 and a share of 1 a
+/// range returns that row, passes the other deletes and returns the row behind them.
+/// Returns what the run then knows of its deletes and the runs at rest.
+fn behind_a_row(defect: Defect, deleted: u64) -> (u64, usize) {
+    let options = Options {
+        level_bytes: 16 << 10,
+        level_deletes: 8,
+        ..Options::default()
+    };
+    let empty = Volume::new().bytes.take();
+    let mut rig = Rig::new(&empty, never_frozen(), RULE);
+    let below = (0..100).map(|at| Operation::Put(name('r', at), vec![1; 300]));
+    let above = (10..10 + deleted).map(|at| Operation::Delete(name('r', at)));
+    for layer in [below.collect::<Vec<_>>(), above.collect()] {
+        let batch = Batch::new(layer).unwrap();
+        rig.store.commit(&batch, Durability::Strict).unwrap();
+        assert!(rig.store.choose_job(Chosen::Flush(0)));
+        rig.rest();
+    }
+    drop(rig.store);
+    let mut rig = Rig::new(&rig.volume.bytes.take(), options, stretch(defect, options));
+    rig.commit(vec![Operation::Put(name('r', 10), vec![2; 10])]);
+    rig.rest();
+    assert_eq!(unchecked(&rig.store)[0], (deleted, 0, deleted));
+    let (low, mut rows) = (name('r', 10), Vec::new());
+    let range = Range {
+        lo: Bound::Included(&low),
+        limit: 2,
+        ..ALL
+    };
+    let mut visit = |key: &[u8], _: &[u8]| (rows.push(key.to_vec()), true).1;
+    rig.store.range(range, &mut visit).unwrap();
+    assert_eq!(rows, [name('r', 10), name('r', 10 + deleted)]);
+    let known = unchecked(&rig.store)[0].1;
+    rig.rest();
+    (known, rig.store.runs.len())
+}
+
+/// A scan counts into a gap only the deletes inside it: the figure is the most deletes
+/// of a run passed between two rows a range returns, as the option's text says.
+#[test]
+fn a_delete_under_a_returned_row_is_counted_into_no_gap() {
+    // Eight deletes between two rows, behind a row the run also deletes: the bound.
+    assert_eq!(behind_a_row(Defect::None, 9), (8, 2));
+    // Nine between two rows are over it, and the run is merged down.
+    assert_eq!(behind_a_row(Defect::None, 10), (9, 1));
+    // A scan that counts the returned row's own delete into the gap behind it.
+    assert_eq!(behind_a_row(Defect::GapCountsItsRow, 9), (9, 1));
 }
 
 /// Deletes that no run holds one after another and a range passes one after another: a
@@ -900,6 +1017,13 @@ fn a_range_that_passes_a_stretch_no_run_holds_leaves_its_runs_owing() {
     assert_eq!(rest.passed, first.passed);
 }
 
+/// The two seeds of the read law and the engine they are read beside: each under a share
+/// of 1, so that the count owes nothing, and with no window before the rest, so that no
+/// range has passed a stretch before the law's own.
+const ALONE: &str = "the stretch read alone";
+const WRITER: &str = "the writer alone marks a stretch";
+const RANGE: &str = "a range alone marks a stretch";
+
 /// Every rule on every arrival at one size, a window after each 1,000 commits.
 fn table(rows: u64, threads: &[u64]) {
     let options = Options::default();
@@ -929,12 +1053,16 @@ fn table(rows: u64, threads: &[u64]) {
             ..RULE
         },
         Rule {
-            name: "the writer alone marks a stretch",
-            ..rule(Defect::RangeMarksNoRun, options)
+            name: ALONE,
+            ..stretch(Defect::None, options)
         },
         Rule {
-            name: "a range alone marks a stretch",
-            ..rule(Defect::WriterCountsNoStretch, options)
+            name: WRITER,
+            ..stretch(Defect::RangeMarksNoRun, options)
+        },
+        Rule {
+            name: RANGE,
+            ..stretch(Defect::WriterCountsNoStretch, options)
         },
         Rule {
             name: "the oldest run written once more",
@@ -952,8 +1080,19 @@ fn table(rows: u64, threads: &[u64]) {
     arrivals.push(Arrival::Queue(30_000));
     arrivals.push(Arrival::Replaced(30_000));
     arrivals.push(Arrival::Deleted(30_000));
+    arrivals.push(Arrival::Joined(30_000));
+    // The longest thread and the joined one are where the seeds are held to fail: the
+    // three rules read alone run on those, and the joined thread under them and the
+    // engine's own rule.
+    let longest = Arrival::Thread(*threads.last().unwrap());
+    let read = |rule: &Rule| [ALONE, WRITER, RANGE].contains(&rule.name);
+    let held = |arrival: Arrival, rule: &Rule| match arrival {
+        Arrival::Joined(_) => read(rule) || matches!(rule.defect, Defect::None),
+        _ => !read(rule) || arrival == longest,
+    };
     let cases: Vec<_> = (arrivals.iter())
         .flat_map(|arrival| rules.iter().map(move |rule| (*arrival, *rule)))
+        .filter(|(arrival, rule)| held(*arrival, rule))
         .collect();
     let files = fill(rows);
     let (next, lines) = (AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
@@ -966,7 +1105,8 @@ fn table(rows: u64, threads: &[u64]) {
                 };
                 let began = std::time::Instant::now();
                 // A window after each 1,000 commits, and after each 10 of a thread's.
-                let every = [1_000, 10][usize::from(matches!(arrival, Arrival::Thread(_)))];
+                let thread = matches!(arrival, Arrival::Thread(_) | Arrival::Joined(_));
+                let every = [[1_000, 10][usize::from(thread)], u64::MAX][usize::from(read(&rule))];
                 let cost = arrive(&files, rows, arrival, options, rule, every);
                 let text = format!(
                     "{} | {:?}",
@@ -983,7 +1123,7 @@ fn table(rows: u64, threads: &[u64]) {
                 } else {
                     space_law(&cost, options)
                 };
-                let laws = (written, read_law(&cost, options));
+                let laws = (written, read_law(&cost, options, arrival));
                 lines.lock().unwrap().push((at, text, laws));
             });
         }
@@ -1005,7 +1145,16 @@ fn table(rows: u64, threads: &[u64]) {
             rule.name == "the count" && matches!(arrival, Arrival::Edits { moves: true, .. });
         let alone = matches!(rule.defect, Defect::StretchAlone)
             && matches!(arrival, Arrival::Replaced(replaced) if replaced > share(3 * rows, options));
-        if (own && *laws != (Ok(()), Ok(())))
+        // Read alone, the engine keeps the read law where each seed fails it: a writer
+        // that counts no stretch on the longest thread, whose deletes a range must find,
+        // and a range that marks no run on the joined thread, whose stretch no writer sees.
+        let seeded = [(RANGE, longest), (WRITER, Arrival::Joined(30_000))];
+        let seeded = seeded.contains(&(rule.name, arrival));
+        let beside =
+            rule.name == ALONE && (arrival == longest || arrival == Arrival::Joined(30_000));
+        if (own && rule.name != ALONE && *laws != (Ok(()), Ok(())))
+            || (beside && laws.1 != Ok(()))
+            || (seeded && laws.1 != Err(PASSED))
             || (counts && laws.0 != Err(WRITTEN))
             || (more && laws.0 != Err(WRITTEN))
             || (alone && laws.0 != Err(HIDDEN))

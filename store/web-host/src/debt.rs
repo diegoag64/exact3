@@ -260,7 +260,8 @@ impl Debt {
     /// and left its merge down owed. That work is in flight, as behind a charged commit:
     /// the worker makes one call at a time while no request waits, so the ranges that
     /// follow pass those deletes only until the merge is written in the gaps between
-    /// them. Nothing is charged, so no commit waits for it.
+    /// them. Nothing is charged, so no commit waits for it. Behind a refused call the
+    /// refusal stands: `state` says 0 whatever a range leaves in flight.
     pub(crate) fn read(&mut self, owed: bool, pace: Pace) {
         self.flight |= pace.owes && !owed && !self.seeded(Seed::RangeRests);
     }

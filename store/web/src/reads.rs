@@ -151,6 +151,10 @@ impl<F: FileLayer> WebStore<F> {
             let winner = held(false);
             #[cfg(test)]
             let winner = held(self.defect == crate::checks::Defect::RangePastDelete);
+            // A delete under a returned row is in no gap: neither side counts it.
+            let returned = matches!(winner, Some((_, Some(_))));
+            #[cfg(test)]
+            let returned = returned && self.defect != crate::checks::Defect::GapCountsItsRow;
             if let Some((_, Some(value))) = winner {
                 if !visit(key, value) {
                     break;
@@ -173,7 +177,8 @@ impl<F: FileLayer> WebStore<F> {
             {
                 if *matched {
                     // A run whose deletes a range passes in a stretch owes its merge down.
-                    *passed += u64::from(cursor.entry().is_some_and(|entry| entry.1.is_none()));
+                    let delete = cursor.entry().is_some_and(|entry| entry.1.is_none());
+                    *passed += u64::from(!returned && delete);
                     #[cfg(test)]
                     let passed = &[*passed, 0]
                         [usize::from(self.defect == crate::checks::Defect::RangeMarksNoRun)];

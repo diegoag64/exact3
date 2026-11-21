@@ -47,7 +47,10 @@ pub(crate) struct Run {
     /// The most of its deletes known to be passed between two rows a range returns: its
     /// writer's longest stretch of deletes with no put of the run's own between them, in
     /// this handle, and more where a range passed more. Never more than `deletes`.
+    /// `counted` is the writer's part of it: a run written from this one inherits only
+    /// what a range raised above that.
     pub(crate) adjacent: Cell<u64>,
+    pub(crate) counted: u64,
     /// Where the data blocks end and the index's pages begin.
     index_at: u64,
     root: Page,
@@ -359,6 +362,7 @@ impl Run {
             deletes,
             rows,
             adjacent: Cell::new(0),
+            counted: 0,
             index_at,
             root,
             cache: RefCell::new(cache),
