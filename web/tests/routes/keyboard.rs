@@ -109,7 +109,8 @@ fn seeded(dir: &Path, cases: &[Value]) -> Value {
         let (site, mutant) = (Path::new(case["site"].as_str().unwrap()), dir.join(format!("seed-{seed}")));
         copy(site, &mutant);
         for (from, to) in edits {
-            assert!(rewrite(&mutant, from, to), "seed {seed} no longer touches {name}: {from}");
+            let changed = rewrite(&mutant, seed, from, to);
+            assert!(changed, "seed {seed} needs {from:?}");
         }
         out.insert(seed.into(), json!({"case": name, "site": mutant}));
     }
@@ -117,16 +118,18 @@ fn seeded(dir: &Path, cases: &[Value]) -> Value {
 }
 
 /// Replaces `from` in every document under `dir`; whether any changed.
-fn rewrite(dir: &Path, from: &str, to: &str) -> bool {
+fn rewrite(dir: &Path, seed: &str, from: &str, to: &str) -> bool {
     let mut changed = false;
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            changed |= rewrite(&path, from, to);
+            changed |= rewrite(&path, seed, from, to);
         } else if path.extension().is_some_and(|e| e == "html") {
             let text = std::fs::read_to_string(&path).unwrap();
-            changed |= text.contains(from);
-            std::fs::write(&path, text.replace(from, to)).unwrap();
+            let count = text.matches(from).count();
+            assert!(count <= 1, "seed {seed} repeats {from:?} in {path:?}");
+            changed |= count == 1;
+            std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
         }
     }
     changed

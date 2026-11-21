@@ -414,9 +414,11 @@ component Stack
                     let path = path.as_str().unwrap().strip_prefix('/').unwrap();
                     assert!(publication.join(path).is_file(), "missing region {path}");
                 }
+            }
+            if built.result["regions"]["continuation"].is_string() {
                 fs::write(
                     publication.join("matrix-regions.json"),
-                    serde_json::to_vec(regions).unwrap(),
+                    serde_json::to_vec(&built.result["regions"]).unwrap(),
                 )
                 .unwrap();
             }

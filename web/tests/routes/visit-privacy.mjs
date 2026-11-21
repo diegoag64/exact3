@@ -425,23 +425,15 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
   record(context=>coldHandoff(context, true), 'release', {fixture:'split-visit-derived'},
     'cold handoff excludes a transitive copy/release');
   test('history commits cold handoff rejects a live-value stamp seed', async () => {
-    const seed = async context => {
-      await context.page.evaluate(`(() => {
-        const fetchNative = window.fetch;
-        window.fetch = async (url, options) => {
-          const response = await fetchNative(url, options);
-          const source = await response.text();
-          if (!source.startsWith('(function(r,regionState,destination,regionInitial)')) return new Response(source);
-          const anchor = 'writing=true;';
-          const parts = source.split(anchor);
-          if (parts.length !== 2) throw Error('cold history seed needs one record projection');
-          return new Response(parts.join(anchor+'state.kept=read();'));
-        };
-      })()`);
-      return coldHandoff(context);
+    const continuationSeed = {
+      name: 'cold handoff live-value stamp seed', anchor: 'writing=true;', code: 'state.kept=read();',
     };
-    await assert.rejects(() => run(seed, 'release', {fixture:'split-visit-password'}),
-      error => error.code==='ERR_ASSERTION' && error.message.split('\n',1)[0]==='cold handoff excludes the typed value on arrival');
+    await assert.rejects(() => run(coldHandoff, 'release', {fixture:'split-visit-password', continuationSeed}), error => {
+      const message = error.message.split('\n',1)[0];
+      if (error.code !== 'ERR_ASSERTION' || message !== 'cold handoff excludes the typed value on arrival') return false;
+      console.info(`${continuationSeed.name} refused: ${message}`);
+      return true;
+    });
   }, deadline);
   const stamp = (html, code) => attachProbe(html, 'published=nav;}finally',
     `const v=[];${code}navigation.updateCurrentEntry({state:{...current(),visitState:v}});`, true);

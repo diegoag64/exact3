@@ -7,7 +7,7 @@ import awaited from './history-commits-awaited.json';
 import {awaitedPopTests} from './awaited-pop.mjs';
 import {requestLifecycleTests} from './request-lifecycle.mjs';
 import {visitPrivacyTests} from './visit-privacy.mjs';
-import {coldEntryTests} from './cold-entry.mjs';
+import {coldEntryTests, seedContinuation} from './cold-entry.mjs';
 import {assertStackPublication, countResetRows, mountedCases, mountedFallback, mountedFinding, mountedVisit, recoveryNames, retainedScrollAndFocus, scrollRecovery} from './scroll-recovery.mjs';
 const deadline = 120_000;
 const outside = '<!doctype html><title>Outside</title><p>Outside</p>';
@@ -1123,9 +1123,11 @@ const specs = [
 const compatible = new Set(['toolbar-back-twice', 'back-and-input', 'retained-back-write',
   'older-entry-newer-visit', 'listener-rejections', 'authored-back-receipt', 'asynchronous-refusal', 'supersession']);
 
-function attachProbe(source, anchor, code, before = false) {
+function attachProbe(source, anchor, code, before = false, name = 'browser probe') {
   const parts = source.split(anchor);
-  assert.equal(parts.length, 2, 'browser probe needs exactly one anchor');
+  if (parts.length !== 2) {
+    throw Error(`${name} needs exactly one anchor ${JSON.stringify(anchor)}, found ${parts.length - 1}`);
+  }
   return parts.join(before ? code + anchor : anchor + code);
 }
 const evictionAnchor = 'regionViews=new Map(),regionLoads=new Map();';
@@ -1140,7 +1142,7 @@ function reloadClamp(html,css) {
   return parts.join(`<style id="late-reload-content">${css}</style></head>`);
 }
 
-function serve(site, regions, seed, fixture) {
+function serve(site, regions, seed, fixture, continuation) {
   const table = JSON.parse(readFileSync(join(site,'routes.json'), 'utf8'));
   const pending = [];
   const state = {
@@ -1165,7 +1167,7 @@ function serve(site, regions, seed, fixture) {
         await new Promise(resolve=>pending.push(resolve));
       }
       if (pathname === '/__hold') return new Response('ready');
-      let source = readFileSync(join(site,pathname),'utf8');
+      let source = pathname === continuation?.path ? continuation.source : readFileSync(join(site,pathname),'utf8');
       if (pathname === regions?.continuation) source = attachProbe(source, evictionAnchor,
         "matrix.evictRegion=name=>{regionLoads.delete(name);return regionViews.delete(name);};");
       response = new Response(source,{headers:{'content-type':'text/javascript'}});
@@ -1264,7 +1266,8 @@ export function historyCommitTests({test, tab, afterAll}) {
       const site = join(config.root ?? root,mode,config.fixture??'ready');
       assert.ok(existsSync(join(site,'index.html')), `missing ${mode} publication for ${name}`);
       const regions = config.evict ? JSON.parse(readFileSync(join(site,'matrix-regions.json'),'utf8')) : undefined;
-      const server = serve(site,regions,config.seed,config.fixture);
+      const continuation = config.continuationSeed && seedContinuation(site,config.continuationSeed,attachProbe);
+      const server = serve(site,regions,config.seed,config.fixture,continuation);
       const page = await tab({cache:config.cache,viewport:true});
       try {
         const init = config.init ? `(${config.init})();` : '';
@@ -1487,7 +1490,8 @@ export function historyCommitTests({test, tab, afterAll}) {
     for (const anchor of [evictionAnchor, retirementAnchor, retirementWorkAnchor, scalarLookupAnchor, arrivalFocusAnchor]) {
       assert.equal(attachProbe(anchor,anchor,'seed'),anchor+'seed');
       for (const source of ['',anchor.repeat(2)]) {
-        assert.throws(()=>attachProbe(source,anchor,'seed'),/browser probe needs exactly one anchor/);
+        assert.throws(()=>attachProbe(source,anchor,'seed',false,'history seed'),
+          {message:`history seed needs exactly one anchor ${JSON.stringify(anchor)}, found ${source ? 2 : 0}`});
       }
     }
   });

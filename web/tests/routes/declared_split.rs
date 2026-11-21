@@ -319,8 +319,11 @@ fn seeded_split_covered_list_cannot_be_top() {
     let html = fs::read_to_string(out.join("first/index.html")).unwrap();
     assert_top(&html);
     let list = pane(&html, "list");
-    assert_eq!(html.matches(list).count(), 1);
-    let mutated = list.replacen("data-route-top=\"false\"", "data-route-top=\"true\"", 1);
+    let anchor = "data-route-top=\"false\"";
+    assert_eq!(html.matches(list).count(), 1, "covered list seed: {list:?}");
+    let count = list.matches(anchor).count();
+    assert_eq!(count, 1, "covered list seed: {anchor:?}");
+    let mutated = list.replacen(anchor, "data-route-top=\"true\"", 1);
     assert_top(&html.replacen(list, &mutated, 1));
 }
 

@@ -623,11 +623,11 @@ fn seeded_url_lowering_compares_every_engine_url_row() {
         let refusals = if plan.query_params.is_empty() {
             vec![]
         } else {
-            let seeded = source.replace(
-                "urlDecode(pair.slice(equal+1))",
-                "urlDecode(pair.slice(equal+1).replaceAll('+','%20'))",
-            );
-            assert_ne!(source, seeded);
+            let anchor = "urlDecode(pair.slice(equal+1))";
+            let count = source.matches(anchor).count();
+            assert_eq!(count, 1, "URL plus seed needs {anchor:?}");
+            let replacement = "urlDecode(pair.slice(equal+1).replaceAll('+','%20'))";
+            let seeded = source.replacen(anchor, replacement, 1);
             let refusals = compare(&seeded, &rows);
             assert!(
                 !refusals.is_empty(),
@@ -791,8 +791,8 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
             ),
             (
                 "notes-back-request",
-                "row.active=null;",
-                "row.active=row.active;",
+                "row.failure=null;row.active=null;",
+                "row.failure=null;",
             ),
             (
                 "notes-wrong-id",
@@ -804,16 +804,16 @@ fn emitted_seeds(site: &std::path::Path, root: &std::path::Path, subject: &str) 
         vec![
         ("stateless-script", "</body>", "<script>0</script></body>"),
         ("late-reply-applied", "if(entry.status!=='Pending')return entry.status;", "if(entry.status==='Consumed')return entry.status;"),
-        ("back-does-not-cancel", "row.active=null;", "row.active=row.active;"),
+        ("back-does-not-cancel", "row.failure=null;row.active=null;", "row.failure=null;"),
         ("raw-url-entry", "nav=routeMove('open',nav,d.url,d);", "nav=routeMove('open',nav,d.url,d);nav.stack.at(-1)[2]=location.pathname+location.search;"),
-        ("refused-address", "d??=routeURL(raw);", "history.replaceState(history.state,'',raw);d??=routeURL(raw);"),
+        ("refused-address", "d??=routeURL(raw);const stack=out.stack,found=", "history.replaceState(history.state,'',raw);d??=routeURL(raw);const stack=out.stack,found="),
         ("double-back", "out.stack=stack.slice(0,index+1);", "out.stack=stack.slice(0,Math.max(1,index));"),
     ]
     };
     rows.extend([
         ("entry-on-load", "function routeCommit(){", "function routeCommit(){if(!published)history.pushState(null,'','/');"),
         ("body-on-back", "node?.focus({preventScroll:true});", "void node;"),
-        if subject==generate::NOTES {("painted-inactive","visibility:hidden","visibility:visible")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
+        if subject==generate::NOTES {("painted-inactive","[inert]{visibility:hidden}","[inert]{visibility:visible}")}else{("painted-inactive","function routeCommit(){","function routeCommit(){r.insertAdjacentHTML('beforeend','<div inert>Inactive route</div>');")},
     ]);
     if subject == generate::FIXTURE {
         rows.extend(
@@ -843,16 +843,15 @@ fn write_seeds<'a>(
         let mut changed = false;
         for file in &files {
             let text = std::fs::read_to_string(site.join(file)).unwrap();
-            if name == "double-back" || VISIT_SEEDS.iter().any(|row| row.0 == name) {
-                assert!(text.matches(from).count() <= 1, "{file}: {name} anchor");
-            }
-            let mutant = text.replace(from, to);
+            let count = text.matches(from).count();
+            assert!(count <= 1, "{name} seed: {file} repeats {from:?}");
+            let mutant = text.replacen(from, to, 1);
             changed |= text != mutant;
             let path = out.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, mutant).unwrap();
         }
-        assert!(changed, "{name} changes the emitted router");
+        assert!(changed, "{name} seed needs published anchor {from:?}");
         seeds.insert(name.into(), json!(out));
     }
     Value::Object(seeds)

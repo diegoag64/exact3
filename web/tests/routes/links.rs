@@ -192,13 +192,13 @@ fn seed_pages(site: &Path, mutant: &Path, files: &Value, mutation: (&str, &str, 
         let file = row["file"].as_str().unwrap();
         let original = std::fs::read_to_string(site.join(file)).unwrap();
         let count = original.matches(from).count();
-        assert!(count <= 1, "{seed}: duplicate mutation anchor in {file}");
+        assert!(count <= 1, "{seed} repeats {from:?} in {file}");
         applied += count;
         let target = mutant.join(file);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, original.replacen(from, to, 1)).unwrap();
     }
-    assert!(applied > 0, "{seed}: absent mutation anchor in {site:?}");
+    assert!(applied > 0, "{seed} needs {from:?} in {site:?}");
 }
 
 fn browser(apps: &[(&str, &str)]) {

@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
+import {existsSync, readFileSync} from 'node:fs';
+import {join} from 'node:path';
 
 const text = (page, id) => page.evaluate(`matrix.text(${JSON.stringify(id)})`);
 const click = (page, id) => page.evaluate(`void matrix.node(${JSON.stringify(id)}).click()`);
+
+export function seedContinuation(site, {name, anchor, code, before}, attachProbe) {
+  const manifest = join(site, 'matrix-regions.json');
+  const path = existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).continuation;
+  if (!path || !existsSync(join(site, path))) {
+    throw Error(`${name} needs a published continuation for anchor ${JSON.stringify(anchor)}`);
+  }
+  return {path, source:attachProbe(readFileSync(join(site, path), 'utf8'), anchor, code, before, name)};
+}
 
 async function computedRoute({page, wait}) {
   assert.equal(await text(page, 'computed'), 'detail', 'the computed route is visible before navigation');
@@ -67,21 +78,6 @@ async function detailPush({page, wait}) {
   assert.equal(await wait(page, "location.pathname==='/other' && matrix.text('other')==='Other'"), true,
     'a routed press opens a view the cold link did not fetch');
   assert.deepEqual(page.errors(), []);
-}
-
-async function omitUnrequestedView({page}) {
-  await page.evaluate(`(() => {
-    const fetchNative = window.fetch;
-    window.fetch = async (url, options) => {
-      const response = await fetchNative(url, options);
-      const source = await response.text();
-      if (!source.startsWith('(function(r,regionState,destination,regionInitial,')) return new Response(source);
-      const anchor = 'return local?local():(';
-      const parts = source.split(anchor);
-      if (parts.length !== 2) throw Error('missing or duplicate unrequested view');
-      return new Response(parts.join("if(!local)throw Error('Region not loaded');"+anchor));
-    };
-  })()`);
 }
 
 async function formatPress({page}, kind, size, countWork) {
@@ -301,10 +297,12 @@ export function coldEntryTests(test, run, deadline) {
       error.message.split('\n', 1)[0] === 'Home leaves the router deferred while it only serves the counter');
   }, deadline);
   test('cold entry detects a missing unrequested view seed', async () => {
-    await assert.rejects(() => run(async context => {
-      await omitUnrequestedView(context);
-      await detailPush(context);
-    }, 'release', {fixture:'entry-detail-push'}), error => error.code === 'ERR_ASSERTION' &&
+    const continuationSeed = {
+      name: 'cold entry unrequested view seed', anchor: 'return local?local():(',
+      code: "if(!local)throw Error('Region not loaded');", before: true,
+    };
+    await assert.rejects(() => run(detailPush, 'release', {fixture:'entry-detail-push', continuationSeed}),
+      error => error.code === 'ERR_ASSERTION' &&
       error.message.split('\n', 1)[0] === 'a routed press opens a view the cold link did not fetch');
   }, deadline);
   for (const mode of ['dev','release']) {
@@ -354,7 +352,7 @@ export function coldEntryTests(test, run, deadline) {
     const seed = html => {
       const base = "function routeHref(raw){return raw.startsWith('/')&&!raw.startsWith('//')?routeURL(raw).url:raw;}";
       const parts = html.split(base);
-      assert.equal(parts.length, 2, 'the wrapper seed needs one plain href helper');
+      assert.equal(parts.length, 2, `href wrapper seed needs one ${base}`);
       return parts.join(base.replace('routeHref(', 'routeHrefBase(') +
         'function routeHref(raw){return routeHrefBase(raw);}');
     };
@@ -370,7 +368,7 @@ export function coldEntryTests(test, run, deadline) {
   test('cold entry detects discarded timer state during handoff', async () => {
     const seed = html => {
       const parts = html.split('A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)');
-      assert.equal(parts.length, 2, 'the seed changes one cold timer bridge');
+      assert.equal(parts.length, 2, 'discarded timer state seed needs one cold timer bridge');
       return parts.join('A[j].k=null;A[j].at=Infinity');
     };
     for (const [order, reason] of [
@@ -393,7 +391,7 @@ export function coldEntryTests(test, run, deadline) {
       if (path !== '/') return html;
       const visit = '[0,2,3].forEach((j,i)=>{A[j].k=T[i].k===null?null:K[j];A[j].at=n+Math.max(0,T[i].at-from)})';
       const parts = html.split('regionState.clock=(A,K,n)=>{const from=c.now();'+visit+';};');
-      assert.equal(parts.length, 2, 'the seed repeats one timer handoff');
+      assert.equal(parts.length, 2, 'extra timer handoff work seed needs one regionState.clock bridge');
       return parts.join('regionState.clock=(A,K,n)=>{const from=c.now();'+visit+';'+visit+';};');
     };
     await assert.rejects(() => run(context => timerHandoffWork(context, 64), 'release',
@@ -427,7 +425,7 @@ export function coldEntryTests(test, run, deadline) {
   test('cold entry detects a skipped root validation seed', async () => {
     const seed = html => {
       const parts = html.split("d0('');prepared=view();");
-      assert.equal(parts.length, 2, 'the seed needs one validation call before view preparation');
+      assert.equal(parts.length, 2, "skipped root validation seed needs one d0('');prepared=view();");
       return parts.join('prepared=view();');
     };
     await assert.rejects(() => run(rootValidation, 'release', {fixture:'split-cold-validation', seed}),
@@ -439,7 +437,7 @@ export function coldEntryTests(test, run, deadline) {
     const seed = html => {
       const call = 'routeMove("push", nav, "/detail")';
       const parts = html.split(call);
-      assert.equal(parts.length, 2, 'the seed needs one computed route call');
+      assert.equal(parts.length, 2, `missing router operation seed needs one ${call}`);
       return parts.join('omitted'+call);
     };
     await assert.rejects(() => run(computedRoute, 'release', {fixture:'cold-computed-route', seed}),

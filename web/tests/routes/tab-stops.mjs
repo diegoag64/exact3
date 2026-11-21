@@ -6,6 +6,7 @@ import {brotliCompressSync, constants} from 'node:zlib';
 import {siteFor} from '../routes-browser.mjs';
 import {publication} from '../routes-publication.mjs';
 import {fixtureReady} from '../support/browser.mjs';
+import {once} from '../support/differential.mjs';
 import awaited from './tab-focus-awaited.json';
 
 const node = id => `document.querySelector('[data-testid="${id}"]')`;
@@ -525,12 +526,13 @@ export function tabStopTests({test,tab,afterAll}) {
       const scripts=[...page.matchAll(/<script(?: data-exact-tabs)?>document\.addEventListener\((?:'keydown'|"keydown"),[\s\S]*?<\/script>/g)];
       assert.equal(scripts.length,1,`${kind} emits one arrow helper`);
       const [script]=scripts[0];
-      const baseline=page.replace(script,'');
+      const baseline=once(page,script,'');
       const growth=body=>brotli(body)-brotli(baseline);
       const check=body=>assert.ok(growth(body)<=ceiling,`${kind} helper Brotli growth ${growth(body)} > ${ceiling}`);
       check(page);
       const extra=Array.from({length:64},(_,i)=>Bun.hash(i.toString()).toString(16)).join('');
-      assert.throws(()=>check(page.replace(script,script.replace('</script>',`/*${extra}*/</script>`))),
+      const seeded=once(page,script,once(script,'</script>',`/*${extra}*/</script>`));
+      assert.throws(()=>check(seeded),
         {code:'ERR_ASSERTION',message:/helper Brotli growth/});
       console.info(`TAB_ARROW_BYTES ${kind}: ${Buffer.byteLength(page)}/${brotli(page)} (+${Buffer.byteLength(script)}/${growth(page)})`);
     }

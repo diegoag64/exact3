@@ -664,14 +664,15 @@ ${rowPane}`)});
         documentSeeds(fixture,mode,'/');
       }
       const reverse = html => {
-        let changed = 0;
-        const result = html.replace(/<[^<>]*data-testid="visit-(?:home(?:Detail|More)?|other)"[^<>]*>/g,tag=>{
-          changed++;
-          return tag.includes('data-testid="visit-home"') ? tag.replace(' inert','')
-            : tag.includes(' inert') ? tag : tag.slice(0,-1)+' inert>';
-        });
-        assert.equal(changed,all.length,'each seeded pane occurs once');
-        return result;
+        for (const id of all) {
+          const anchor = new RegExp(`<[^<>]*data-testid="${RegExp.escape(id)}"[^<>]*>`);
+          const tags = [...html.matchAll(new RegExp(anchor.source, 'g'))];
+          if (tags.length !== 1) throw Error(`cold visible pane seed needs one ${anchor}, found ${tags.length}`);
+          const [tag] = tags[0];
+          html = once(html,tag,id === 'visit-home' ? once(tag,/ inert(?=[ >])/,'')
+            : tag.includes(' inert') ? tag : tag.slice(0,-1)+' inert>');
+        }
+        return html;
       };
       await assertSeed(()=>observe(fixture,mode,entry,{cold:true,check,mutate:reverse}),'cold visible pane');
     },180_000);
