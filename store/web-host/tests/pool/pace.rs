@@ -5,7 +5,7 @@
 //! calls while the session's debt is owed, then the next write.
 use crate::debt::{rate, share, Debt, Seed, FLAT, FLOAT, THIRD};
 use crate::pool::{Pool, FILES, PIECE, UNIT};
-use exact_store_api::{Batch, Durability, Epoch, Operation, Refusal, Store, StoreDirectory};
+use exact_store_api::{Batch, Durability, Epoch, Operation, Range, Refusal, Store, StoreDirectory};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 use exact_store_web::{Host, Options, Pace, WebDirectory, WebStore};
 use std::{cell::Cell, cell::RefCell, path::Path, rc::Rc};
@@ -153,7 +153,7 @@ impl Session {
     }
 
     /// A close and an open of the same files, as a worker started again: a new debt.
-    fn reopen(self) -> Self {
+    pub(super) fn reopen(self) -> Self {
         let seed = self.debt.seed;
         self.directory.close(self.store).unwrap();
         let (store, _) = self.pool.open(&self.directory, FILES, 1, 0).unwrap();
@@ -181,6 +181,15 @@ impl Session {
             .pool
             .serve(result.is_ok(), &mut self.store, 1, |_| Ok(()));
         result
+    }
+
+    /// The module's `range`: the rows it returns, and the file calls it made.
+    pub(super) fn range(&mut self, range: Range) -> (u64, u64) {
+        let (owed, before, mut rows) = (self.store.written().owes, self.file_calls(), 0);
+        let result = self.store.range(range, &mut |_, _| (rows += 1, true).1);
+        self.debt.read(owed, self.store.written());
+        assert_eq!(result, Ok(()));
+        (rows, self.file_calls() - before)
     }
 
     /// The module's `maintain`.

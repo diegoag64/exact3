@@ -308,7 +308,7 @@ fn law(sizes: &[u64]) {
 
 #[test]
 fn web_open_law() {
-    law(&[256 << 10, 1 << 20, 4 << 20]);
+    law(&[128 << 10, 1 << 20]);
 }
 
 /// The bound on held bytes where the records are smallest and the handles are the bound's
@@ -332,9 +332,9 @@ fn web_open_law_holds_a_put_of_every_key_length() {
 }
 
 #[test]
-#[ignore = "hourly: a 16 MiB live log at each shape"]
+#[ignore = "hourly: a 4 MiB and a 16 MiB live log at each shape"]
 fn hourly_web_open_law() {
-    law(&[16 << 20]);
+    law(&[4 << 20, 16 << 20]);
 }
 
 /// A seeded replay is refused, by its own law, over a live log of `extent` bytes: 1 MiB

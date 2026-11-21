@@ -52,6 +52,9 @@ pub struct Pace {
     pub maintained: u64,
     /// The parts in `FULL` of the bound nearest that the logs hold.
     pub held: u64,
+    /// Whether a maintenance call would find work owed. A range can make it so: one that
+    /// passes more of a run's deletes than the run may keep leaves its merge down owed.
+    pub owes: bool,
 }
 
 impl Pace {
@@ -70,8 +73,14 @@ pub struct Options {
     /// a run is before it leaves the level below.
     pub level_bytes: u64,
     pub level_ratio: NonZeroU64,
-    /// The deletes a run above the oldest may hold before it owes its merge down.
+    /// The most deletes of a run above the oldest that a range may be known to pass
+    /// between two rows it returns, before the run owes its merge down. The writer's
+    /// longest stretch of deletes with no put of the run's own between them is the first
+    /// knowledge of that figure, and a range's count of what it passed is the rest.
     pub level_deletes: u64,
+    /// The rows of the run below for each delete a run above the oldest may hold, however
+    /// its deletes lie, where that is more than `level_deletes`.
+    pub level_deletes_share: NonZeroU64,
     /// The charged extent of both logs above which a commit is refused as busy.
     pub backpressure_bytes: u64,
     /// The most an open replays: a commit that would leave both logs more bytes of
@@ -92,6 +101,7 @@ impl Default for Options {
             level_bytes: 8 * 1024 * 1024,
             level_ratio: NonZeroU64::new(8).unwrap(),
             level_deletes: 2048,
+            level_deletes_share: NonZeroU64::new(16).unwrap(),
             backpressure_bytes: 8 * 1024 * 1024,
             replay_bytes: 3 * 1024 * 1024,
             replay_entries: 3 * 8192,
@@ -172,6 +182,9 @@ pub struct WebStore<F> {
     frozen_records: u64,
     #[cfg(test)]
     prepared_cut: Option<u64>,
+    /// The entries the ranges have stepped over, returned or not.
+    #[cfg(test)]
+    stepped: std::cell::Cell<usize>,
     /// The flush: the job that takes the frozen memtable.
     rewrite: Option<Rewrite>,
     /// The merge between levels, which a flush runs ahead of.
@@ -384,6 +397,10 @@ impl<H: Host> WebDirectory<H> {
             )?);
         }
         #[cfg(test)]
+        if self.defect == checks::Defect::OpenedByCount {
+            runs.iter().for_each(|run| run.adjacent.set(run.deletes));
+        }
+        #[cfg(test)]
         if self.defect == checks::Defect::ExtraRunReadOnOpen {
             if let Some(run) = runs.first() {
                 run.blocks(&mut files);
@@ -515,6 +532,8 @@ impl<H: Host> WebDirectory<H> {
             frozen_records,
             #[cfg(test)]
             prepared_cut: None,
+            #[cfg(test)]
+            stepped: std::cell::Cell::new(0),
             #[cfg(test)]
             plan: None,
             #[cfg(test)]
@@ -702,6 +721,7 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             shared: self.shared,
             maintained: self.written.1,
             held,
+            owes: self.owes_work(),
         }
     }
 
@@ -869,7 +889,12 @@ impl<F: FileLayer + FileInventory> Store for WebStore<F> {
                     }
                     Err(error) => return Err(error),
                 }
-                self.reserve(reservation, &mut asked)?;
+                // The slice may have read the first figure a host states: it holds the batch too.
+                let stated = reservation.or_else(|| self.reservation(batch, durability));
+                #[cfg(test)]
+                let stated =
+                    [stated, reservation][usize::from(self.defect == checks::Defect::BatchUnheld)];
+                self.reserve(stated, &mut asked)?;
             }
             if over(self) {
                 return Err(Refusal::Busy);

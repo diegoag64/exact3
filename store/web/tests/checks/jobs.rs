@@ -358,14 +358,19 @@ fn hourly_a_job_of_each_kind_recovers_at_every_cut() {
 
 /// A merge that is not into the oldest run and drops a delete shows the key again from an
 /// older run once its publish survives. A get that reads past a delete and a range that
-/// shows a hidden entry are refused on the first image.
+/// shows a hidden entry are refused on the first image. The reference refuses the three
+/// seeds in every build (`seeded_jobs_differ_from_the_reference`), in live reads, and
+/// the first case below in every build on the image a crash at its publish leaves.
 #[test]
+fn a_seeded_merge_that_loses_a_delete_is_refused_on_a_recovered_publish_image() {
+    let found = explore(Chosen::Newest, Defect::MergeDropsDelete, (12, 3)).map(drop);
+    assert_eq!(found, Err((Phase::Publish, What::Range)));
+}
+
+#[test]
+#[ignore = "hourly: the seeded lists at every cut, as the law they break is read"]
 fn seeded_lists_that_lose_a_delete_are_refused() {
     let found = |chosen, defect| explore(chosen, defect, (12, 3)).map(drop);
-    assert_eq!(
-        found(Chosen::Newest, Defect::MergeDropsDelete),
-        Err((Phase::Publish, What::Range))
-    );
     assert_eq!(
         found(Chosen::Flush(1), Defect::MergeDropsDelete),
         Err((Phase::Publish, What::Range))
@@ -645,7 +650,6 @@ fn hourly_a_read_through_the_list_reads_what_the_law_gives_it() {
 fn seeded_reads_through_the_list_are_refused() {
     // Without the filter a get reads a block of every run above the one that answers.
     assert_eq!(list_law(2, 250, Defect::NoFilter).map(drop), Err(READS));
-    assert_eq!(list_law(4, 2_000, Defect::NoFilter).map(drop), Err(READS));
     assert_eq!(
         list_law(4, 250, Defect::ExtraPointBlock).map(drop),
         Err(READS)
@@ -654,6 +658,14 @@ fn seeded_reads_through_the_list_are_refused() {
         list_law(4, 250, Defect::ExtraRangeBlock).map(drop),
         Err(READS)
     );
+}
+
+/// The seeds at four runs of 2,000 rows. A page read twice is refused in every build
+/// on the tree of six levels (`tree_law.rs`).
+#[test]
+#[ignore = "hourly: the seeded reads through four runs of 2,000 rows"]
+fn hourly_seeded_reads_through_the_list_are_refused() {
+    assert_eq!(list_law(4, 2_000, Defect::NoFilter).map(drop), Err(READS));
     assert_eq!(list_law(4, 2_000, Defect::PageTwice).map(drop), Err(READS));
 }
 
@@ -972,8 +984,9 @@ fn cold_window(
 const WINDOW: &str = "a window read more blocks than the deletes above the oldest run allow";
 
 /// The law of a window through deletes (W10). With maintenance idle, a run above the
-/// oldest holds at most `level_deletes` deletes, since more owe its merge down, and the
-/// logs at most the entries a freeze is owed at. A cold window of 50 rows that starts
+/// oldest holds at most `level_deletes` deletes one after another, since more owe its
+/// merge down, and here every delete of a run is beside the next; the logs hold at most
+/// the entries a freeze is owed at. A cold window of 50 rows that starts
 /// inside adjacent deleted keys reads a block for each 11 rows those deletes hide, a
 /// block for each 88 deletes a run holds, and eight more.
 fn window_law(
@@ -1094,8 +1107,8 @@ fn window_from_a_full_list(deleted: u32, defect: Defect) -> (Window, usize, u64)
     (window, listed, newest)
 }
 
-/// With maintenance idle no run above the oldest holds more deletes than the bound,
-/// from a full list as from a short one: the newest pair owes its merge there too.
+/// With maintenance idle no run above the oldest holds more adjacent deletes than the
+/// bound, from a full list as from a short one: the newest pair owes its merge there too.
 #[test]
 fn a_full_list_merges_its_newest_run_down() {
     let (window, listed, newest) = window_from_a_full_list(3_000, Defect::None);

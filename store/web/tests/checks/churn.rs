@@ -524,12 +524,19 @@ fn hourly_freezes_between_arriving_commits() {
 
 #[test]
 fn seeded_arriving_commits_stall_a_split_freeze() {
-    for rows in [1_000, 64_000] {
-        assert_eq!(
-            interleaved_freeze(rows, 1, 1, 1, Defect::StallFreeze),
-            Err(STALLED_FREEZE)
-        );
-    }
+    assert_eq!(
+        interleaved_freeze(1_000, 1, 1, 1, Defect::StallFreeze),
+        Err(STALLED_FREEZE)
+    );
+}
+
+#[test]
+#[ignore = "hourly: the seeded stalled freeze at 64,000 rows"]
+fn hourly_seeded_arriving_commits_stall_a_split_freeze() {
+    assert_eq!(
+        interleaved_freeze(64_000, 1, 1, 1, Defect::StallFreeze),
+        Err(STALLED_FREEZE)
+    );
 }
 
 fn disk_reading(volume: &Volume, rows: u32, key_len: usize, value_len: usize) {
@@ -664,17 +671,28 @@ fn rewrite_flush_law(rows: u32, defect: Defect) -> Result<(), &'static str> {
 
 #[test]
 fn rewrite_flush_coverage() {
-    rewrite_flush_law(64_000, Defect::None).unwrap();
+    rewrite_flush_law(8_000, Defect::None).unwrap();
 }
 
 #[test]
-#[ignore = "file-call census on a 217 MB rewrite"]
+#[ignore = "file-call census on a 22 MB and a 217 MB rewrite"]
 fn hourly_rewrite_flush_coverage() {
-    rewrite_flush_law(617_000, Defect::None).unwrap();
+    for rows in [64_000, 617_000] {
+        rewrite_flush_law(rows, Defect::None).unwrap();
+    }
 }
 
 #[test]
 fn seeded_run_flushes_only_at_publication() {
+    assert_eq!(
+        rewrite_flush_law(8_000, Defect::FlushRunAtEnd),
+        Err(FLUSH_COVERAGE)
+    );
+}
+
+#[test]
+#[ignore = "hourly: the seeded flush at publication on a 22 MB rewrite"]
+fn hourly_seeded_run_flushes_only_at_publication() {
     assert_eq!(
         rewrite_flush_law(64_000, Defect::FlushRunAtEnd),
         Err(FLUSH_COVERAGE)

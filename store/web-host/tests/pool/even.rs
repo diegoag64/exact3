@@ -966,7 +966,7 @@ fn stands(seed: Seed, size: u64, commits: u64, took: (u64, u64), held: u64) -> (
             added: commit * took.0,
             shared: commit * took.1 * 128,
             held: if commit == commits { held } else { 43_691 },
-            maintained: 0,
+            ..Pace::default()
         };
         debt.charge(pace, size);
     }

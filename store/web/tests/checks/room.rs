@@ -170,20 +170,26 @@ fn hourly_the_allowance_is_asked_once_for_each_freeze_and_merge_begun() {
     }
 }
 
-#[test]
-fn seeded_stores_that_ask_at_every_commit_or_only_at_a_refusal_are_refused() {
+fn seeded_asks(rows: u32) {
     for defect in [Defect::AsksEachCommit, Defect::BeginsUnasked] {
-        for rows in [1_000, 8_000] {
-            let refused = fill(rows, defect, false).unwrap_err();
-            println!("{rows} rows: {refused}");
-            assert!(refused.contains("where the law is"), "{refused}");
-        }
-    }
-    for rows in [1_000, 8_000] {
-        let refused = fill(rows, Defect::AsksEachCommit, true).unwrap_err();
-        println!("{rows} rows under a figure that rises: {refused}");
+        let refused = fill(rows, defect, false).unwrap_err();
+        println!("{rows} rows: {refused}");
         assert!(refused.contains("where the law is"), "{refused}");
     }
+    let refused = fill(rows, Defect::AsksEachCommit, true).unwrap_err();
+    println!("{rows} rows under a figure that rises: {refused}");
+    assert!(refused.contains("where the law is"), "{refused}");
+}
+
+#[test]
+fn seeded_stores_that_ask_at_every_commit_or_only_at_a_refusal_are_refused() {
+    seeded_asks(1_000);
+}
+
+#[test]
+#[ignore = "hourly: the seeded stores that ask at every commit or only at a refusal, at 8,000 rows"]
+fn hourly_seeded_stores_that_ask_at_every_commit_or_only_at_a_refusal_are_refused() {
+    seeded_asks(8_000);
 }
 
 /// A store with a freeze owed, and its rows.
@@ -636,6 +642,56 @@ fn a_commit_whose_slice_begins_a_freeze_is_asked_for_once() {
     for scale in [1, 8] {
         asked_in_a_commit_that_freezes(Defect::None, scale).unwrap();
     }
+}
+
+/// A host that states no figure until a commit's own slice begins a freeze: the freeze
+/// reads the figure, which holds the store and the freeze and not the batch, and the
+/// batch behind that slice is held to it (LLP 1172.026.004 §5). The commit is answered
+/// busy with the store within the figure, and with room it is taken.
+fn first_figure_read_inside_a_commit(defect: Defect) -> Result<(), String> {
+    let mut owed = Owed::sized(defect, true, None, 1);
+    // A commit may run its freeze to the end, so that only the figure refuses the batch.
+    owed.store.commit_slice_limit = 64;
+    let next = rows(owed.held, 10);
+    let figure = owed.store.charge(owed.store.log.end, 0, 0, false)[0];
+    owed.driver.host.allowance.set(Some(figure));
+    let live = owed.store.live();
+    let answer = owed.store.commit(&next, Durability::Strict);
+    let (read, froze) = (
+        owed.store.space().unwrap().allowance,
+        owed.store.live() != live,
+    );
+    // The fixture must be that history: the slice began the freeze on the figure it read.
+    if read != Some(figure) || !froze {
+        return Err(format!("the slice began a freeze: {froze}, on {read:?}"));
+    }
+    let now = owed.store.charge(owed.store.log.end, 0, 0, false)[0];
+    if answer != Err(Refusal::Busy) || now > figure || !owed.reads() {
+        return Err(format!(
+            "a batch behind the freeze that read the first figure, {figure} B, answered {answer:?} and left the store at {now} B"
+        ));
+    }
+    owed.host(ROOMY);
+    for _ in 0..64 {
+        serve(&owed.disk, &owed.store, true);
+        if owed.store.maintain() == Ok(false) {
+            break;
+        }
+    }
+    let committed = owed.store.commit(&next, Durability::Strict);
+    owed.held += 10;
+    if committed != Ok(()) || !owed.reads() {
+        return Err(format!("the store did not go on: {committed:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_batch_behind_the_freeze_that_reads_the_first_figure_is_held_to_it() {
+    first_figure_read_inside_a_commit(Defect::None).unwrap();
+    let refused = first_figure_read_inside_a_commit(Defect::BatchUnheld).unwrap_err();
+    println!("a commit that began with no figure, never held to one: {refused}");
+    assert!(refused.contains("answered Ok(())"), "{refused}");
 }
 
 #[test]

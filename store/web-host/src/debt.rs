@@ -103,6 +103,9 @@ pub(crate) enum Seed {
     FloatsOnce,
     /// A float of a tenth of the room, where the text says a fifteenth.
     FloatTenth,
+    /// A range that leaves a merge owed leaves the debt as it was: the worker waits for
+    /// its rest, and each range before it passes the same deletes.
+    RangeRests,
 }
 
 /// What a session's maintenance may still have to write. `seen` is the store's pace as
@@ -250,6 +253,16 @@ impl Debt {
             (self.pressed, self.share) = (rate * THIRD, share);
             (self.resting, self.stopped) = (false, false);
         }
+    }
+
+    /// After a range, with whether maintenance owed work before it: where it owes work
+    /// now and did not, the range passed more of a run's deletes than the run may keep
+    /// and left its merge down owed. That work is in flight, as behind a charged commit:
+    /// the worker makes one call at a time while no request waits, so the ranges that
+    /// follow pass those deletes only until the merge is written in the gaps between
+    /// them. Nothing is charged, so no commit waits for it.
+    pub(crate) fn read(&mut self, owed: bool, pace: Pace) {
+        self.flight |= pace.owes && !owed && !self.seeded(Seed::RangeRests);
     }
 
     /// After a maintenance call. One that owes more lowers the debt by what it wrote, and

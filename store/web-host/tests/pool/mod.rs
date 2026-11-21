@@ -18,6 +18,7 @@ mod even;
 mod later;
 mod lengths;
 mod pace;
+mod ranges;
 mod read_only;
 mod rig;
 mod space;

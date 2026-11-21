@@ -353,11 +353,15 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // (LLP 1172.026.004.000 §4; LLP 1172.026.004 §5). A destroy that reads the header of
   // each file the manifest names, a commit that carries its one ask of the host and a
   // step's refusal kept across a refused reply cost 372 more, inside it: 336 in the
-  // module and 36 in the worker (LLP 1172.026.004.000 §6).
+  // module and 36 in the worker (LLP 1172.026.004.000 §6). The merge down a run owes by
+  // its stretch of deletes and by its share of the run below, and a range that starts
+  // the merge it left owed, raise the share to 58 KiB: the range's part, with a run's
+  // figure held to the deletes it holds and the pace's word that maintenance owes work,
+  // costs 166 more, in the module (LLP 1172.026.004 §5).
   const lean = ({wasmBrotli, jsBrotli}) => {
-    if (wasmBrotli + jsBrotli > 58368) throw Error('store publication exceeds its 57 KiB share');
+    if (wasmBrotli + jsBrotli > 59392) throw Error('store publication exceeds its 58 KiB share');
   };
-  expect(() => lean({...size, wasmBrotli: 58369 - size.jsBrotli})).toThrow('57 KiB share');
+  expect(() => lean({...size, wasmBrotli: 59393 - size.jsBrotli})).toThrow('58 KiB share');
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);

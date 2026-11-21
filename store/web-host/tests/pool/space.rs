@@ -207,7 +207,7 @@ fn law(rows: u64, edits: u64, options: Options, moves: bool) -> Result<[Reading;
 
 /// The marks' store of 64,000 rows and 30,000 edits at an eighth: every size the levels
 /// and a freeze are set by is an eighth of its default, so the fill's run is above the
-/// newest level and a run of edits above it owes its merge down as it does at the mark.
+/// newest level and a run of edits above it reaches its level as it does at the mark.
 const SMALL: (u64, u64) = (8_000, 3_750);
 
 fn eighth() -> Options {
@@ -225,13 +225,28 @@ fn eighth() -> Options {
 fn bytes_on_disk_are_within_the_space_mark_after_single_edits() {
     let (rows, edits) = SMALL;
     let [fill, moved] = law(rows, edits, eighth(), true).unwrap();
-    // The edits' run was merged down: the fill's run, which was the list, was written
-    // again, and maintenance wrote more than that run since the fill.
-    assert_eq!((fill.runs.len(), moved.runs.len()), (1, 1));
-    assert!(moved.runs[0] > fill.runs[0] && moved.written - fill.written > fill.runs[0]);
-    // Edits that move no index entry delete nothing, and their run waits for its level.
     let [_, kept] = law(rows, edits, eighth(), false).unwrap();
+    moves_write_what_edits_do(&fill, &moved, &kept).unwrap();
+    // The edits' run waits for its level, with the deletes of the entries it moved or
+    // with none: a run of edits is left above the fill's.
+    assert_eq!((fill.runs.len(), moved.runs.len()), (1, 2));
     assert_eq!(kept.runs.len(), 2, "a run of edits above the fill's");
+}
+
+/// The write law of single edits, on the pool: edits that each move a scattered index
+/// entry make maintenance write at most half as much again as edits that move none. The
+/// moved entries' deletes lie apart, so they owe a merge down only by their count.
+fn moves_write_what_edits_do(
+    fill: &Reading,
+    moved: &Reading,
+    kept: &Reading,
+) -> Result<(), String> {
+    let [moved, kept] = [moved, kept].map(|reading| reading.written - fill.written);
+    println!("maintenance wrote {moved} B for edits that move an entry and {kept} B for edits that move none");
+    if moved * 2 > kept * 3 {
+        return Err(format!("{moved} B is over 1.5 times {kept} B"));
+    }
+    Ok(())
 }
 
 /// A store whose rest leaves superseded versions in a newer run for ever: its newest
@@ -256,15 +271,14 @@ fn seeded_store_that_keeps_superseded_versions_at_rest_is_over_the_space_mark() 
 #[ignore = "hourly"]
 fn hourly_bytes_on_disk_are_within_the_space_mark_after_30_000_single_edits() {
     for rows in [64_000, 512_000] {
-        for moves in [true, false] {
-            let began = std::time::Instant::now();
-            let [_, edited] = law(rows, 30_000, Options::default(), moves).unwrap();
+        let began = std::time::Instant::now();
+        let [fill, moved] = law(rows, 30_000, Options::default(), true).unwrap();
+        let [_, kept] = law(rows, 30_000, Options::default(), false).unwrap();
+        for edited in [&moved, &kept] {
             assert!(edited.runs.len() <= 3, "a list at rest is under four runs");
-            println!(
-                "{rows} rows, index entry moved: {moves}: {:?}",
-                began.elapsed()
-            );
         }
+        moves_write_what_edits_do(&fill, &moved, &kept).unwrap();
+        println!("{rows} rows: {:?}", began.elapsed());
     }
     // A reading with no bound: under the marks' sizes the live log a rest leaves, strict
     // commits each padded to a unit, is what the ratio is made of.

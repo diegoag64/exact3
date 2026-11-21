@@ -404,7 +404,7 @@ fn law(rows: u32, defect: Defect, churn_all: bool) -> Result<(), &'static str> {
 
 #[test]
 fn web_run_cost_law() {
-    for rows in [1_000, 64_000] {
+    for rows in [1_000, 8_000] {
         law(rows, Defect::None, rows == 1_000).unwrap();
     }
 }

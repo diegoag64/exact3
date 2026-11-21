@@ -104,6 +104,8 @@ impl<F: FileLayer> WebStore<F> {
             Some(Cursor::new(range.reverse, true)).filter(|_| at < self.runs.len())
         });
         let bounds = (range.lo, range.hi);
+        // The deletes of each run passed since the last row returned.
+        let mut passed = [0; MAX_RUNS];
         while range.limit > 0 {
             for (run, cursor) in self.runs.iter().zip(disk.iter_mut().flatten()) {
                 loop {
@@ -154,15 +156,28 @@ impl<F: FileLayer> WebStore<F> {
                     break;
                 }
                 range.limit -= 1;
+                passed = [0; MAX_RUNS];
             }
+            #[cfg(test)]
+            self.stepped
+                .set(self.stepped.get() + matches.iter().filter(|held| **held).count());
             if matches[0] {
                 live.next();
             }
             if matches[1] {
                 frozen.next();
             }
-            for (cursor, matched) in disk.iter_mut().flatten().zip(&matches[2..]) {
+            let runs = self.runs.iter().zip(&mut passed);
+            for ((cursor, matched), (run, passed)) in
+                disk.iter_mut().flatten().zip(&matches[2..]).zip(runs)
+            {
                 if *matched {
+                    // A run whose deletes a range passes in a stretch owes its merge down.
+                    *passed += u64::from(cursor.entry().is_some_and(|entry| entry.1.is_none()));
+                    #[cfg(test)]
+                    let passed = &[*passed, 0]
+                        [usize::from(self.defect == crate::checks::Defect::RangeMarksNoRun)];
+                    run.adjacent.set(run.adjacent.get().max(*passed));
                     cursor.advance();
                 }
             }

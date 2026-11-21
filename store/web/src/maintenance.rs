@@ -47,6 +47,9 @@ pub(crate) struct Rewrite {
     last: u64,
     rows: u64,
     deletes: u64,
+    /// The deletes the output's last entries are, and the most that followed one another.
+    stretch: u64,
+    adjacent: u64,
     max_key: usize,
     flushed: u64,
     stage: Stage,
@@ -68,6 +71,8 @@ impl Rewrite {
             last,
             rows: 0,
             deletes: 0,
+            stretch: 0,
+            adjacent: 0,
             max_key: 0,
             flushed: 0,
             offset: 0,
@@ -203,6 +208,8 @@ impl Rewrite {
                         self.max_key = self.max_key.max(key.len());
                         self.rows = self.rows.checked_add(1).ok_or(Refusal::Full)?;
                         self.deletes += u64::from(value.is_none());
+                        self.stretch = value.map_or(self.stretch + 1, |_| 0);
+                        self.adjacent = self.adjacent.max(self.stretch);
                     }
                     let charge = ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len) + dead;
                     input = input.saturating_sub(charge);
@@ -563,8 +570,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
     }
 
     /// The merge between levels that is owed: a run that has reached the level of the
-    /// run after it, or holds more deletes than a run above the oldest may, is merged
-    /// with that run, the oldest such pair first. A run the flush holds is left. The
+    /// run after it, or is known to hold more deletes that a range passes between two
+    /// rows than a run above the oldest may, or holds more deletes than the larger of that figure and its share
+    /// of the rows of the run after it, is merged with that run, the oldest such pair
+    /// first. The stretch bounds what a range passes and the count bounds the rows the
+    /// oldest run keeps under deletes that lie apart. A run the flush holds is left. The
     /// newest run is taken from a full list as from a short one: the freeze waits for
     /// that merge as for any in a full list, and a list of four is then never at rest.
     fn merge_job(&self) -> Option<Job> {
@@ -593,7 +603,17 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             if self.defect == super::checks::Defect::NewestStays && at == 0 && last == 3 {
                 return false;
             }
-            self.level(run) >= self.level(next) || run.deletes > deletes
+            // Its stretch for what a range passes, and its count for the rows it hides.
+            let share = self.options.level_deletes_share;
+            let (stretch, count) = (deletes, deletes.max(next.rows / share));
+            #[cfg(test)]
+            let (stretch, count) = match self.defect {
+                super::checks::Defect::OwesByCount => (u64::MAX, count),
+                super::checks::Defect::StretchAlone => (stretch, u64::MAX),
+                _ => (stretch, count),
+            };
+            let owes = run.adjacent.get() > stretch || run.deletes > count;
+            self.level(run) >= self.level(next) || owes
         };
         let from = (held..last).rev().find(due)?;
         let job = Job {
@@ -858,10 +878,26 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             other.job.from = other.job.from + 1 - (job.to - job.from);
             other.job.to = other.job.to + 1 - (job.to - job.from);
         }
-        let shape = (rewrite.max_key, rewrite.last, rewrite.deletes);
+        let shape = (rewrite.max_key, rewrite.last, rewrite.deletes, rewrite.rows);
+        let deletes = rewrite.deletes;
         let run = rewrite
             .tree
             .run(file, shape, self.options.index_cache_bytes);
+        // A run that owed its merge down owes it until its deletes reach the oldest run,
+        // and for no more deletes than the output holds.
+        let inputs = self.runs[job.from..job.to].iter();
+        let owed = inputs.map(|run| run.adjacent.get()).max().unwrap_or(0);
+        let counted = rewrite.adjacent;
+        #[cfg(test)]
+        let counted =
+            [counted, 0][usize::from(self.defect == super::checks::Defect::WriterCountsNoStretch)];
+        let figure = counted.max(owed).min(deletes);
+        #[cfg(test)]
+        let figure = match self.defect {
+            super::checks::Defect::FigureUncapped => counted.max(owed),
+            _ => figure,
+        };
+        run.adjacent.set(figure);
         let mut retired = [None; MAX_RUNS + 1];
         if job.frozen {
             // The frozen memtable is a few buffers, so it is dropped here in one step.

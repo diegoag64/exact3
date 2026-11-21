@@ -4,7 +4,7 @@ use crate::format::{
 };
 use exact_store_api::{validate_key, Bound, Refusal, MAX_BATCH_BYTES, MAX_KEY_BYTES};
 use exact_store_files::{FileLayer, FileNumber};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The most bytes of a block of several entries, and of a page of the index.
@@ -40,9 +40,14 @@ pub(crate) struct File {
 pub(crate) struct Run {
     pub(crate) file: File,
     pub(crate) max_key: usize,
-    /// The last commit the run holds, and how many of its entries are deletes.
+    /// The last commit the run holds, how many of its entries are deletes, and its entries.
     pub(crate) last: u64,
     pub(crate) deletes: u64,
+    pub(crate) rows: u64,
+    /// The most of its deletes known to be passed between two rows a range returns: its
+    /// writer's longest stretch of deletes with no put of the run's own between them, in
+    /// this handle, and more where a range passed more. Never more than `deletes`.
+    pub(crate) adjacent: Cell<u64>,
     /// Where the data blocks end and the index's pages begin.
     index_at: u64,
     root: Page,
@@ -334,7 +339,7 @@ impl Run {
 
     fn new(
         file: File,
-        (max_key, last, deletes): (usize, u64, u64),
+        (max_key, last, deletes, rows): (usize, u64, u64, u64),
         index_at: u64,
         root: Page,
         cache: usize,
@@ -352,6 +357,8 @@ impl Run {
             max_key,
             last,
             deletes,
+            rows,
+            adjacent: Cell::new(0),
             index_at,
             root,
             cache: RefCell::new(cache),
@@ -471,7 +478,7 @@ impl Run {
         };
         Ok(Self::new(
             file,
-            (max_key, last, deletes),
+            (max_key, last, deletes, rows),
             index_at,
             root,
             cache,
@@ -1007,7 +1014,7 @@ impl Tree {
     }
 
     /// The run this tree indexes, once its footer is written. It holds the root.
-    pub(crate) fn run(&self, file: File, shape: (usize, u64, u64), cache: usize) -> Run {
+    pub(crate) fn run(&self, file: File, shape: (usize, u64, u64, u64), cache: usize) -> Run {
         let root = Page {
             entries: Rc::from(&self.root[..]),
             offset: file.length - (FOOTER + self.root.len() + CHECKSUM) as u64,

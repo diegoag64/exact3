@@ -12,6 +12,7 @@ mod law;
 mod levels;
 mod maintenance;
 mod open_law;
+mod owed;
 mod reads;
 mod replay_law;
 mod reserved;
@@ -31,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Defect {
     None,
     EarlyAck,
@@ -116,6 +117,20 @@ pub(super) enum Defect {
     ReplayByExtent,
     /// A run's deletes never owe its merge down.
     DeletesStay,
+    /// A run owes its merge down by the count of its deletes alone, wherever they lie.
+    OwesByCount,
+    /// A commit that began with no figure stated is not held to one its own slice read.
+    BatchUnheld,
+    /// A run owes its merge down for a stretch of its deletes alone, whatever their count.
+    StretchAlone,
+    /// A run an open finds is taken to hold its deletes one after another.
+    OpenedByCount,
+    /// A run's writer counts no stretch of deletes: only a range finds one.
+    WriterCountsNoStretch,
+    /// A range that passes a stretch of a run's deletes leaves the run as it was.
+    RangeMarksNoRun,
+    /// A published run takes its inputs' figure whole, whatever deletes it holds.
+    FigureUncapped,
     /// A slot that states a reserved count of runs is read as torn, as before the
     /// reservation: the open falls back to the other slot.
     ReservedRunsTorn,

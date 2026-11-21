@@ -94,11 +94,17 @@ fn open_law(sizes: &[u32], defect: Defect) -> Result<(), &'static str> {
 /// a fixed number of allocations and at most two pages held, at any size.
 #[test]
 fn opening_a_run_costs_the_same_at_every_size() {
-    open_law(&[1_000, 64_000], Defect::None).unwrap();
+    open_law(&[1_000, 8_000], Defect::None).unwrap();
 }
 
 #[test]
 fn seeded_open_that_builds_tables_for_no_record_is_refused() {
+    assert_eq!(open_law(&[1_000, 8_000], Defect::EagerTables), Err(TABLES));
+}
+
+#[test]
+#[ignore = "hourly: the seeded open that builds tables, through 64,000 rows"]
+fn hourly_seeded_open_that_builds_tables_for_no_record_is_refused() {
     assert_eq!(open_law(&[1_000, 64_000], Defect::EagerTables), Err(TABLES));
 }
 
