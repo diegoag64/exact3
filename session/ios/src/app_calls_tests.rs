@@ -1140,3 +1140,133 @@ fn adopt_pending_follow_up(host: &mut Ios, scratch: &caltrain::Scratch) {
     #[cfg(debug_assertions)]
     assert_eq!(scratch.1.count(), starts);
 }
+
+#[test]
+#[ignore = "checks HTTP and app-call replies across constructions on one pooled simulator"]
+fn relaunch_refuses_replies_to_reused_tickets() {
+    let fixture = staged_fixture("reply-relaunch");
+    let app = fixture.0.join("app");
+    fs::write(
+        app.join("app.contract"),
+        include_str!("../tests/support/reply-relaunch.contract"),
+    )
+    .unwrap();
+    let scratch = caltrain::Scratch::new();
+    let mut host = scratch.launch_from("reply-relaunch", &app).unwrap();
+
+    let http_work = |host: &mut Ios| {
+        let Answered::Requests(work) = host.exchange(&Record::Requests).unwrap() else {
+            panic!("the resident host must publish HTTP work");
+        };
+        work.into_iter()
+            .map(|work| work.capability)
+            .collect::<Vec<_>>()
+    };
+    let open = |host: &mut Ios| {
+        // A raw listener exchange deliberately holds both answers at the carrier.
+        assert!(matches!(
+            host.exchange(&Record::Open("/".into())),
+            Ok(Answered::Opened(Ok(_)))
+        ));
+        shown(host, "remote", "Waiting for HTTP");
+        shown(host, "local", "Waiting for app");
+        let [http] = http_work(host).try_into().expect("one HTTP request");
+        let [call] = calls(host, None).released.try_into().expect("one app call");
+        (http, call.capability)
+    };
+    let http_reply = |host: &mut Ios, capability: &CapabilityInfo, title: &str| {
+        let Answered::Replied(verdict) = host
+            .exchange(&Record::Reply {
+                capability: capability.clone(),
+                reply: Reply::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: serde_json::to_vec(&json!({"title": title})).unwrap(),
+                },
+            })
+            .unwrap()
+        else {
+            panic!("the resident host must answer HTTP replies");
+        };
+        verdict
+    };
+    let (old_http, old_call) = open(&mut host);
+    let old_pid = host.pid;
+    assert!(matches!(
+        host.send(Record::Relaunch).result,
+        Ok(Answered::Relaunched)
+    ));
+    assert_ne!(host.pid, old_pid);
+    let (http, call) = open(&mut host);
+    assert_eq!(old_http.generation, old_call.generation);
+    assert_eq!(http.generation, call.generation);
+    for (old, fresh) in [(&old_http, &http), (&old_call, &call)] {
+        assert_ne!(old.session, fresh.session);
+        assert_eq!(old.ticket, fresh.ticket);
+        assert_eq!(old.owner, fresh.owner);
+        assert_eq!(old.kind, fresh.kind);
+        assert_ne!(old.generation, fresh.generation);
+    }
+    let before = host.at;
+    let turns = inspect(&mut host).turns.len();
+    assert_eq!(
+        http_reply(&mut host, &old_http, "Old HTTP answer"),
+        Verdict::UnknownCapability
+    );
+    let legacy = CapabilityInfo {
+        owner: 0,
+        generation: 1,
+        ..http.clone()
+    };
+    assert_eq!(
+        http_reply(&mut host, &legacy, "Legacy HTTP answer"),
+        Verdict::OwnerGone
+    );
+    assert_eq!(
+        calls(&mut host, Some((&old_call, answer("Old app answer")))).verdict,
+        Some(Verdict::UnknownCapability)
+    );
+    // Relaunch also changes the session. Reuse its address to check generation alone.
+    let stale_http = CapabilityInfo {
+        session: http.session,
+        ..old_http
+    };
+    let stale_call = CapabilityInfo {
+        session: call.session,
+        ..old_call
+    };
+    assert_eq!(
+        http_reply(&mut host, &stale_http, "Stale HTTP answer"),
+        Verdict::UnknownCapability
+    );
+    assert_eq!(
+        calls(&mut host, Some((&stale_call, answer("Stale app answer")))).verdict,
+        Some(Verdict::UnknownCapability)
+    );
+    shown(&mut host, "remote", "Waiting for HTTP");
+    shown(&mut host, "local", "Waiting for app");
+    assert_eq!(host.at, before);
+    let held = inspect(&mut host);
+    assert_eq!(held.turns.len(), turns);
+    assert_eq!(held.calls.len(), 1);
+    assert_eq!(held.calls[0].settled, None);
+    assert_eq!(http_work(&mut host), [http.clone()]);
+
+    assert_eq!(
+        http_reply(&mut host, &http, "Fresh HTTP answer"),
+        Verdict::Accepted
+    );
+    shown(&mut host, "remote", "Fresh HTTP answer");
+    shown(&mut host, "local", "Waiting for app");
+    assert!(http_work(&mut host).is_empty());
+    assert_eq!(
+        calls(&mut host, Some((&call, answer("Fresh app answer")))).verdict,
+        Some(Verdict::Accepted)
+    );
+    shown(&mut host, "local", "Fresh app answer");
+    assert_eq!(inspect(&mut host).turns.len(), turns + 2);
+    assert!(matches!(
+        host.send(Record::Close).result,
+        Ok(Answered::Closed)
+    ));
+}

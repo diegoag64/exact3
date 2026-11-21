@@ -19,6 +19,10 @@ struct Listener {
     output: String,
     kept: bool,
     selections: Option<Vec<u8>>,
+    #[cfg(test)]
+    lookup_visits: usize,
+    #[cfg(test)]
+    seed_rescan: bool,
 }
 /// # Safety
 /// Return is owned until freed exactly once.
@@ -131,11 +135,46 @@ impl Listener {
             }
             Record::Cancelled => Answered::Cancelled(std::mem::take(&mut self.cancelled)),
             Record::Reply { capability, reply } => {
-                let Some(w) = self.work.iter().find(|w| w.capability.info() == capability) else {
-                    return Ok(Answered::Replied(Verdict::UnknownCapability));
+                #[cfg(test)]
+                if self.seed_rescan {
+                    for entry in &self.work {
+                        std::hint::black_box(entry.capability.info());
+                        self.lookup_visits += 1;
+                    }
+                }
+                let mut legacy = false;
+                let work = self.work.iter().find(|w| {
+                    #[cfg(test)]
+                    {
+                        self.lookup_visits += 1;
+                    }
+                    let issued = w.capability.info();
+                    legacy |= capability.owner == 0
+                        && issued.session == capability.session
+                        && issued.ticket == capability.ticket
+                        && issued.kind == capability.kind;
+                    issued == capability
+                });
+                let Some(w) = work else {
+                    let ended = legacy
+                        && self.ended.iter().any(|&ticket| {
+                            #[cfg(test)]
+                            {
+                                self.lookup_visits += 1;
+                            }
+                            ticket == capability.ticket
+                        });
+                    return Ok(Answered::Replied(if legacy && !ended {
+                        Verdict::OwnerGone
+                    } else {
+                        Verdict::UnknownCapability
+                    }));
                 };
-                self.ended.push(capability.ticket);
-                Answered::Replied(s.engine()?.deliver(&w.capability, reply))
+                let verdict = s.engine()?.deliver(&w.capability, reply);
+                if matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
+                    self.ended.push(capability.ticket);
+                }
+                Answered::Replied(verdict)
             }
             Record::Inspect(id) => {
                 let node = Self::node(s, id)?.ok_or("no target; inspect a mounted test id")?;
@@ -408,3 +447,6 @@ impl<E: Engine> PressTurns for exact_loader::Loaded<E> {
         self.turns(0)
     }
 }
+
+#[cfg(all(test, not(exact_apple_canvas), not(exact_app_calls)))]
+mod reply_tests;

@@ -36,6 +36,7 @@ grow = [
   [95, "The store's hourly rows run the tests moved out of its blocking units, and the reader's hourly row runs its development tests."],
   [29, "The UIKit control simulator unit extends the warm replay to 9216.296 seconds."],
   [312, "The store's browser unit, under the command that names the three engines it requires, is apportioned its declared 325 s until a Mac measures it; its former command's reading was 12.44 s. The warm replay reads 9528.856 s."],
+  [49, "The measured resident app-call command includes the pooled HTTP and app-call relaunch check."],
 ]
 
 [shared_writers]
@@ -87,4 +88,5 @@ grow = [
   [13, "The app-call checkpoint and idle checks extend the measured simulator path after the Caltrain Home and Canvas rows join it."],
   [57, "The UIKit Canvas accent and Caltrain Home coverage rows bring the measured-only replay to 6844.109 s."],
   [101, "The store's hourly rows run the tests moved out of its blocking units, and the reader's hourly row runs its development tests."],
+  [33, "The measured resident app-call command includes the pooled HTTP and app-call relaunch check."],
 ]

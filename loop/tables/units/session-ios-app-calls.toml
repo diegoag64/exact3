@@ -1,4 +1,4 @@
-check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 --exact resident_tests::app_calls::resident_app_calls resident_tests::app_calls::checkpoint_reuses_answers resident_tests::app_calls::idle_carrier_presents_without_input"
+check = "cargo test -p exact-session-ios --lib -- --ignored --nocapture --test-threads=1 --exact resident_tests::app_calls::resident_app_calls resident_tests::app_calls::checkpoint_reuses_answers resident_tests::app_calls::idle_carrier_presents_without_input resident_tests::app_calls::relaunch_refuses_replies_to_reused_tickets"
 builds = "Builds the app-call resident host and fixture carrier in their dedicated output directories on a cache miss."
 exclusive = ["simulator", "cache:apple-resident-app-calls", "target/ios-app-call-fixture", "target/skelios/rust-app-calls"]
 unavailable_exit = 77
