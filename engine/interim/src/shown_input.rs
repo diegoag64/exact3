@@ -61,10 +61,8 @@ impl<S: Answering> Interim<S> {
         generation: u32,
         input: Event,
     ) -> Verdict {
-        match self.construction(&identity.construction) {
-            Ok(book) if book.clock.shown().is_some_and(|q| q.0.is_some()) => {}
-            Ok(_) => return Verdict::StaleGeneration,
-            Err(verdict) => return verdict,
+        if let Err(verdict) = self.check_shown(identity) {
+            return verdict;
         }
         let index = self.at.queue.len();
         let verdict = self.enqueue(Event::Shown {
@@ -139,3 +137,53 @@ shown_inputs!(impl<const CLOCK: bool> ShownInputs for Interim<CapturedInputs<CLO
 shown_inputs!(impl<S: CapturesShown> ShownInputs for Calling<S>);
 #[cfg(exact_canvas_draw)]
 shown_inputs!(impl<S: CapturesShown> ShownInputs for Drawing<S>);
+
+impl<S: Answering> Interim<S> {
+    #[inline(always)]
+    fn check_shown(&self, identity: ShownIdentity) -> Result<(), Verdict> {
+        let book = self.construction(&identity.construction)?;
+        if book.clock.shown().is_some_and(|q| q.0.is_some()) {
+            Ok(())
+        } else {
+            Err(Verdict::StaleGeneration)
+        }
+    }
+}
+
+impl<S: CapturesShown> Interim<S> {
+    /// Dispatch the front of a companion's queue with its publisher's target resolver.
+    #[doc(hidden)]
+    pub fn dispatch_published_shown(
+        &mut self,
+        identity: ShownIdentity,
+        target: exact_scene::Target,
+        input: Event,
+        resolve: impl FnOnce(&Self, exact_scene::Target) -> bool,
+    ) -> Verdict {
+        if let Err(verdict) = self.check_shown(identity) {
+            return verdict;
+        }
+        if !self.at.queue.is_empty() {
+            return Verdict::OutOfOrder;
+        }
+        if target.revision == 0 || self.runner.is_none() {
+            return Verdict::Dropped;
+        }
+        let (node, text) = match &input {
+            Event::Press { node } => (*node, None),
+            Event::Text { node, text } => (*node, Some(text)),
+            _ => return Verdict::Dropped,
+        };
+        if node != target.node || !resolve(self, target) {
+            return Verdict::Dropped;
+        }
+        let raw = text.map_or(Raw::Press, |text| {
+            Raw::Input(ControlValue::Text(text.clone()))
+        });
+        // Replay reads the admitted action, without reconstructing the platform publisher.
+        self.turn(Cause::Event(input), |me| {
+            let runner = me.runner.as_mut().expect("a resolved target has a runner");
+            committed(&mut me.at.refusal, runner.dispatch(target.node, raw))
+        })
+    }
+}

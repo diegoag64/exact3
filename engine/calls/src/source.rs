@@ -170,16 +170,8 @@ impl Answering for AppSources {
         Ok(outcome)
     }
     fn wrote(runner: &mut Runner<Self>, writes: &mut Vec<Write>) {
-        for target in std::mem::take(&mut runner.data().landed) {
-            if let Some(value) = runner.resource(&target) {
-                let value = json(value);
-                writes.push(Write {
-                    slot: target,
-                    value,
-                    source: None,
-                });
-            }
-        }
+        let targets = std::mem::take(&mut runner.data().landed);
+        write_landed(runner, targets, writes);
     }
 }
 
@@ -188,3 +180,20 @@ fn json(value: &Value) -> String {
     agent::untyped_json(value, &mut out);
     out
 }
+
+#[inline(always)]
+fn write_landed<S: DataSource>(runner: &Runner<S>, targets: Vec<String>, writes: &mut Vec<Write>) {
+    for target in targets {
+        if let Some(value) = runner.resource(&target) {
+            let value = json(value);
+            writes.push(Write {
+                slot: target,
+                value,
+                source: None,
+            });
+        }
+    }
+}
+
+#[path = "captured.rs"]
+pub(super) mod captured;

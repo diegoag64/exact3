@@ -53,6 +53,109 @@ fn completion_plain_deadline_receiver_keeps_legacy_seek_without_capturing() {
 }
 
 #[test]
+fn a_scroll_and_shown_selection_does_not_install_a_clock() {
+    fn refuses_clock<E: Inspect>(d: &mut Drive<E>) -> Result<(), String> {
+        let before = d.capture();
+        let turns = d.e.turns(0);
+        let verdict = d.e.post(Event::Clock { by_ms: Some(10.) });
+        if verdict != Verdict::AppRefused {
+            return Err(format!("raw clock post returned {verdict:?}"));
+        }
+        if d.e.run() != Verdict::Idle {
+            return Err("clock refusal left work queued".into());
+        }
+        unchanged(&before, &d.capture(), verdict)?;
+        if d.e.turns(0) != turns {
+            return Err("clock refusal changed the journal".into());
+        }
+        Ok(())
+    }
+
+    let source = format!("{SOURCE}      scroll overflow=\"auto\" width=64 height=32 testId=\"scroll\"\n        text \"On screen\"\n");
+    let plan = contract::compile(&source).unwrap().encode();
+    let engine = Interim::<CapturedInputs<false, true>>::from_captured_plan::<true>(
+        &plan,
+        7,
+        Box::new(Fixed),
+        exact_engine_interim::DEFAULT_VIEWPORT,
+        exact_engine_interim::Links::ALL,
+    )
+    .unwrap();
+    let mut d = Drive::new(engine);
+    refuses_clock(&mut d).unwrap();
+    let node = node(&mut d.e, "scroll");
+    let scroll = Event::Scroll {
+        node,
+        motion: ScrollMotion::End,
+        position: None,
+    };
+    for queued in [1, 8] {
+        for _ in 0..queued {
+            assert_eq!(d.e.post(scroll.clone()), Verdict::Queued);
+        }
+        assert_eq!(
+            d.e.post(Event::Clock { by_ms: Some(10.) }),
+            Verdict::AppRefused
+        );
+        for _ in 0..queued {
+            assert_eq!(d.e.run(), Verdict::Accepted);
+        }
+        assert_eq!(d.e.run(), Verdict::Idle);
+    }
+    d.usable();
+
+    let mut seed = Drive::new(interim(&source, 7));
+    assert_eq!(
+        refuses_clock(&mut seed),
+        Err("raw clock post returned Queued".into())
+    );
+}
+
+#[test]
+fn a_selected_wake_and_scroll_keep_their_queue_order() {
+    let source = format!("{TIMER}      scroll overflow=\"auto\" width=64 height=32 testId=\"scroll\"\n        text \"On screen\"\n");
+    let bytes = contract::compile(&source).unwrap().encode();
+    for wake_first in [false, true] {
+        let engine = Interim::<CapturedInputs<true, true>>::from_captured_plan::<true>(
+            &bytes,
+            7,
+            Box::new(Fixed),
+            exact_engine_interim::DEFAULT_VIEWPORT,
+            exact_engine_interim::Links::ALL,
+        )
+        .unwrap();
+        let mut d = Drive::new(engine);
+        let node = node(&mut d.e, "scroll");
+        let arm = d.e.armed_deadline().unwrap();
+        let scroll = Event::Scroll {
+            node,
+            motion: ScrollMotion::End,
+            position: None,
+        };
+        if wake_first {
+            assert_eq!(d.e.post_deadline(arm, 10.), Verdict::Queued);
+            assert_eq!(d.e.post(scroll), Verdict::Queued);
+        } else {
+            assert_eq!(d.e.post(scroll), Verdict::Queued);
+            assert_eq!(d.e.post_deadline(arm, 10.), Verdict::Queued);
+        }
+        assert_eq!(d.e.run(), Verdict::Accepted);
+        let second = if wake_first {
+            Verdict::Accepted
+        } else {
+            Verdict::OwnerGone
+        };
+        assert_eq!(d.e.run(), second);
+        assert_eq!(d.e.run(), Verdict::Idle);
+        if !wake_first {
+            let current = d.e.armed_deadline().unwrap();
+            assert_eq!(wake(&mut d.e, current, 10.), Verdict::Accepted);
+        }
+        assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
+    }
+}
+
+#[test]
 fn completion_accepted_turn_retires_an_arm_at_the_same_deadline() {
     let mut d = Drive::new(captured::<true, false>(TIMER, 7));
     let arm = d.e.armed_deadline().unwrap();

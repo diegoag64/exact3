@@ -4,6 +4,11 @@ use exact_engine_images::Imaged;
 use exact_image_api::*;
 use exact_scene_images::{ImageSource, Snapshot};
 
+#[cfg(exact_native)]
+use exact_engine_images::ImageScene;
+#[cfg(exact_native)]
+use exact_engine_interim::{Answering, Interim};
+
 const SOURCE: &str = r#"component App
   state identity = 1
   state count = 0
@@ -122,4 +127,303 @@ pub(super) fn completion_image_observations_compare_identity_and_keep_the_sessio
             Inspect::state(&e.engine)
         )
     );
+}
+
+#[test]
+fn apple_image_target_resolves_against_its_own_publication() {
+    use exact_engine_images::ImageScene;
+    use exact_scene::Target;
+
+    let source = format!(
+        "{}      image \"https://door.example/image\"\n",
+        super::harness::SOURCE
+    );
+    let mut engine = captured::<false, true>(&source, 7);
+    engine.open("/").unwrap();
+    let mut images = ImageScene::new(7).unwrap();
+    let revision = images.take(&mut engine).unwrap().unwrap();
+    let header = revision.header;
+    assert_eq!(
+        images.acknowledge(Acknowledgement::new(
+            header.session,
+            header.revision,
+            header.generation,
+        )),
+        Verdict::Accepted
+    );
+    let mut target = |id| {
+        let node = node(&mut engine, id);
+        Target::new(
+            header.revision,
+            node,
+            images
+                .producer
+                .snapshot()
+                .item(node)
+                .unwrap()
+                .node
+                .generation,
+        )
+    };
+    let add = target("add");
+    let abort = target("abort");
+    let field = target("field");
+    let identity = engine.shown_identity();
+    let press = Event::Press { node: add.node };
+    let before = engine.turns(0);
+
+    // Using the core publisher for the same input drops a valid companion target.
+    assert_eq!(
+        engine.post_shown(identity, add.revision, add.generation, press.clone()),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Dropped);
+    assert_eq!(engine.turns(0), before);
+
+    let mut foreign = captured::<false, true>(SOURCE, 8);
+    let mut reopened = captured::<false, true>(SOURCE, 7);
+    for (identity, target, expected) in [
+        (foreign.shown_identity(), add, Verdict::WrongSession),
+        (reopened.shown_identity(), add, Verdict::StaleGeneration),
+        (
+            identity,
+            Target::new(add.revision + 1, add.node, add.generation),
+            Verdict::Dropped,
+        ),
+        (
+            identity,
+            Target::new(add.revision, add.node, add.generation + 1),
+            Verdict::Dropped,
+        ),
+    ] {
+        assert_eq!(
+            images.dispatch_shown(&mut engine, identity, target, press.clone()),
+            expected
+        );
+        assert_eq!(engine.turns(0), before);
+        assert!(images.take(&mut engine).unwrap().is_none());
+    }
+
+    let hide = node(&mut engine, "hide");
+    assert_eq!(engine.post(Event::Press { node: hide }), Verdict::Queued);
+    assert_eq!(
+        images.dispatch_shown(&mut engine, identity, add, press.clone()),
+        Verdict::OutOfOrder
+    );
+    assert_eq!(engine.turns(0), before);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let before = engine.turns(0);
+    let text = Event::Text {
+        node: field.node,
+        text: "Late".into(),
+    };
+    assert_eq!(
+        images.dispatch_shown(&mut engine, identity, field, text),
+        Verdict::Dropped
+    );
+    assert_eq!(engine.turns(0), before);
+    assert_eq!(engine.state(&["draft".into()]).unwrap(), [r#""start""#]);
+
+    let before_state = engine.state(&["identity".into()]).unwrap();
+    let failed = images.take(&mut engine).unwrap().unwrap();
+    let h = failed.header;
+    assert_eq!(
+        images.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        images.dispatch_shown(
+            &mut engine,
+            identity,
+            abort,
+            Event::Press { node: abort.node }
+        ),
+        Verdict::CommitRefused
+    );
+    assert_eq!(engine.state(&["identity".into()]).unwrap(), before_state);
+    assert!(images.take(&mut engine).unwrap().is_none());
+
+    let before = engine.turns(0).len();
+    assert_eq!(
+        images.dispatch_shown(&mut engine, identity, add, press.clone()),
+        Verdict::Accepted
+    );
+    assert_eq!(engine.turns(0).len(), before + 1);
+    assert_eq!(engine.turns(before as u64)[0].cause, Cause::Event(press));
+    assert_eq!(engine.state(&["count".into()]).unwrap(), ["1"]);
+    let next = images.take(&mut engine).unwrap().unwrap();
+    assert_eq!(next.header.revision, h.revision + 1);
+    let mut applied = exact_scene_images::Snapshot::default();
+    for revision in [revision, failed, next] {
+        applied.apply(&revision).unwrap();
+    }
+    let shown = node(&mut engine, "state");
+    let (_, value) = applied.row::<exact_scene_images::Text>(shown).unwrap();
+    assert!(
+        value.starts_with("1|1|start|false|"),
+        "companion published {value}"
+    );
+
+    // The core identity and node are current. Only the publisher can refuse this revision.
+    let future = Target::new(applied.header.revision + 1, add.node, add.generation);
+    let press = Event::Press { node: add.node };
+    let before = engine.turns(0);
+    assert_eq!(
+        images.dispatch_shown(&mut engine, identity, future, press.clone()),
+        Verdict::Dropped
+    );
+    assert_eq!(engine.turns(0), before);
+    assert_eq!(engine.state(&["count".into()]).unwrap(), ["1"]);
+    assert_eq!(
+        engine.dispatch_published_shown(identity, future, press, |_, _| true),
+        Verdict::Accepted
+    );
+    assert_eq!(engine.turns(0).len(), before.len() + 1);
+    assert_eq!(engine.state(&["count".into()]).unwrap(), ["2"]);
+}
+
+#[test]
+fn a_foreign_image_companion_cannot_dispatch_a_current_core_identity() {
+    use exact_engine_images::ImageScene;
+    use exact_scene::Target;
+
+    fn check(skip_companion_session: bool) -> Result<(), (Verdict, usize, Vec<String>)> {
+        let mut engine = captured::<false, true>(SOURCE, 7);
+        engine.open("/").unwrap();
+        let node = node(&mut engine, "add");
+        let identity = engine.shown_identity();
+        let mut images = ImageScene::new(8).unwrap();
+        let header = images.take(&mut engine).unwrap().unwrap().header;
+        assert_eq!(header.session, 8);
+        let shown = images.producer.snapshot();
+        let generation = shown.item(node).unwrap().node.generation;
+        let target = Target::new(header.revision, node, generation);
+        let press = Event::Press { node };
+        let before = engine.turns(0).len();
+
+        let verdict = if skip_companion_session {
+            engine.dispatch_published_shown(identity, target, press, |engine, target| {
+                images.target(engine, target)
+            })
+        } else {
+            images.dispatch_shown(&mut engine, identity, target, press)
+        };
+        let turns = engine.turns(0).len() - before;
+        let count = engine.state(&["count".into()]).unwrap();
+        if verdict == Verdict::WrongSession && turns == 0 && count == ["0"] {
+            Ok(())
+        } else {
+            Err((verdict, turns, count))
+        }
+    }
+
+    assert_eq!(check(false), Ok(()));
+    assert_eq!(check(true), Err((Verdict::Accepted, 1, vec!["1".into()])));
+}
+
+#[cfg(exact_native)]
+const NATIVE_COVER: &str = r#"component App
+  state count = 0
+  state covered = false
+  action add
+    count = count + 1
+  action cover
+    covered = true
+  view
+    main navigationKey="root"
+      column navigationKey="1" navigationBar=(covered ? "auto" : "none")
+        header
+          button "Add" press=add testId="add"
+        button "Cover" press=cover testId="cover"
+"#;
+
+#[cfg(exact_native)]
+fn cover_target<S: Answering>(engine: &mut Interim<S>) -> (ImageScene, exact_scene::Target)
+where
+    Interim<S>: Engine,
+{
+    engine.open("/").unwrap();
+    let mut images = ImageScene::new(7).unwrap();
+    let header = images.take(engine).unwrap().unwrap().header;
+    assert_eq!(
+        images.acknowledge(Acknowledgement::new(7, header.revision, header.generation)),
+        Verdict::Accepted
+    );
+    let node = node(engine, "add");
+    let shown = images.producer.snapshot();
+    let generation = shown.item(node).unwrap().node.generation;
+    let held = exact_scene::Target::new(header.revision, node, generation);
+    assert!(images.target(engine, held));
+    assert_eq!(press(engine, "cover"), Verdict::Accepted);
+    (images, held)
+}
+
+#[cfg(exact_native)]
+#[test]
+fn a_live_companion_target_reflects_its_native_header_cover() {
+    let mut engine = captured::<false, true>(NATIVE_COVER, 7);
+    let (images, target) = cover_target(&mut engine);
+    let identity = engine.shown_identity();
+    let event = Event::Press { node: target.node };
+    let turns = engine.turns(0);
+    assert_eq!(
+        images.dispatch_shown(&mut engine, identity, target, event),
+        Verdict::Dropped
+    );
+    assert_eq!(engine.turns(0), turns);
+    assert_eq!(engine.state(&["count".into()]).unwrap(), ["0"]);
+
+    let mut rebuilt = ImageScene::new(7).unwrap();
+    let header = rebuilt.take(&mut engine).unwrap().unwrap().header;
+    assert!(rebuilt.producer.snapshot().inert(target.node));
+    assert!(!rebuilt.target(
+        &engine,
+        exact_scene::Target::new(header.revision, target.node, target.generation)
+    ));
+
+    // The legacy target walk omits the live press facts the published bar used.
+    let mut seed = interim(NATIVE_COVER, 7);
+    let (images, target) = cover_target(&mut seed);
+    assert!(images.target(&seed, target));
+}
+
+#[cfg(all(exact_native, exact_canvas_draw, debug_assertions))]
+#[test]
+fn the_native_cover_reads_one_live_handler_projection() {
+    use exact_engine_interim::{Calling, CapturedInputs, Drawing, DEFAULT_VIEWPORT};
+
+    for retained in [8, 64] {
+        let source = format!(
+            "{NATIVE_COVER}        canvas surface=rectangle() width=20 height=10\n{}",
+            "        text \"Retained\"\n".repeat(retained)
+        );
+        let bytes = contract::compile(&source).unwrap().encode();
+        let links = Interim::required_links(&bytes).unwrap();
+        let core = Calling::<CapturedInputs<false, true>>::new(
+            &bytes,
+            7,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            links,
+        )
+        .unwrap();
+        let mut engine =
+            Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 1.).unwrap();
+        let (images, target) = cover_target(&mut engine);
+        for seeded in [false, true] {
+            let before = engine.draw_visits();
+            let start = std::time::Instant::now();
+            assert!(!images.target(&engine, target));
+            if seeded {
+                std::hint::black_box(engine.native_pressed());
+            }
+            let [_, _, _, _, sites, rows] = engine.draw_visits();
+            let (sites, rows) = (sites - before[4], rows - before[5]);
+            println!(
+                "{retained} retained, seeded {seeded}: {sites} sites, {rows} listener rows, {:?}",
+                start.elapsed()
+            );
+            assert_eq!(sites <= retained + 12 && rows == 2, !seeded);
+        }
+    }
 }

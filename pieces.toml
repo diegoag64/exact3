@@ -935,6 +935,8 @@ grow = [
   [148, "Select captured deadline and shown receivers at construction and verify independent selection."],
   [324, "Protect captured FIFO positions, admit wakes before reserving space, and record live clock samples without a captured payload in plain turns."],
   [5, "Validate a replayed live clock step against the schedule in live mode."],
+  [110, "Select captured clock and scroll inputs independently and admit a companion target through its own publisher."],
+  [14, "Name the bounded wake slots, preserve trusted source seeks, refuse unselected clocks before queueing, and resolve a captured native target with live press facts."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -958,6 +960,8 @@ ceiling = 168
 grow = [
   [29, "Record finished call verdicts by ticket and instrument the selected engine history seed."],
   [1, "Declare the legacy clock selection for app-call sources."],
+  [87, "Select captured receivers independently of the app-call source while sharing the retained write accounting."],
+  [-1, "Re-export the captured app source directly from each crate root that selects it."],
 ]
 
 [[piece]]

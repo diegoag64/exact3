@@ -681,6 +681,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     /// The wake's deadline on the session's clock, while one runs unexpired.
+    #[inline(always)]
     pub(in crate::runner) fn wake_deadline(&self) -> Option<f64> {
         let wake = self.extensions.wakes.current.as_ref()?;
         (!wake.expired).then_some(wake.started? + wake.budget)

@@ -74,7 +74,11 @@ impl<S: Answering> Interim<S> {
             Box::new(|| Box::new(exact_kernel::MonospaceMeasurer::default())),
             DEFAULT_VIEWPORT,
             Links::ALL.into(),
-            Self::input,
+            if S::Clock::SELECTED {
+                Self::host_input::<true>()
+            } else {
+                Self::input
+            },
         )?;
         engine.app = app.directory.clone();
         engine.declarations = app.declarations.clone();

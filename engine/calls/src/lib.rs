@@ -3,4 +3,4 @@
 //! only when its plan has an app source.
 #![forbid(unsafe_code)]
 mod source;
-pub use source::AppSources;
+pub use source::{captured::CapturedAppSources, AppSources};

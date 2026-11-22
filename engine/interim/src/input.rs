@@ -27,6 +27,11 @@ impl<S: Answering> Interim<S> {
         out
     }
     pub(super) fn input(&mut self, event: Event, within: bool) -> Verdict {
+        self.route_input::<true>(event, within)
+    }
+
+    #[inline(always)]
+    fn route_input<const CLOCK: bool>(&mut self, event: Event, within: bool) -> Verdict {
         match event {
             // A platform's scroll report, resolved inside the observation's turn: the list's
             // window and edges read it there, as they read a posted scroll in its own.
@@ -36,7 +41,8 @@ impl<S: Answering> Interim<S> {
                     Err(v) => v,
                 }
             }
-            Event::Clock { by_ms } => self.clock(by_ms, None),
+            Event::Clock { by_ms } if CLOCK => self.clock(by_ms, None),
+            Event::Clock { .. } => Verdict::AppRefused,
             Event::Scroll { node, motion, .. } => self.scroll_turn(node, motion),
             // Cannot happen: `run` sends only scroll and clock, an observation resolves only
             // to a scroll, and a live clock's part sends only these.
@@ -242,14 +248,38 @@ impl<S: Answering> Interim<S> {
                 Verdict::AppRefused
             });
         }
-        self.clock_steps(end, |me, next, step| {
-            me.clock_step(
+        for _ in 0..10000 {
+            let r = self.runner.as_ref().expect("open");
+            let now = r.now_ms();
+            let next = r
+                .timer_due_ms()
+                .filter(|due| *due <= end)
+                .map(|due| due.max(now))
+                .unwrap_or(end);
+            let verdict = self.turn(
                 Cause::Event(Event::Clock {
-                    by_ms: Some(step.by_ms),
+                    by_ms: Some(next - now),
                 }),
-                next,
-            )
-        })
+                |me| {
+                    let a = me.runner.as_mut().expect("open").advance_one_timed(next);
+                    match a.error {
+                        None => Verdict::Accepted,
+                        Some(e) => {
+                            me.at.refusal = Some(format!("{e:?}"));
+                            Verdict::CommitRefused
+                        }
+                    }
+                },
+            );
+            if verdict != Verdict::Accepted {
+                return verdict;
+            }
+            let r = self.runner.as_ref().expect("open");
+            if r.now_ms() >= end && r.timer_due_ms().is_none_or(|due| due > end) {
+                return verdict;
+            }
+        }
+        Verdict::AppRefused
     }
 
     fn clock_steps(
@@ -326,37 +356,61 @@ impl<const INPUTS: bool> Selected<INPUTS> {
     }
 }
 impl<S: Answering> Interim<S> {
-    fn captured_input(&mut self, event: Event, within: bool) -> Verdict {
+    pub(super) fn host_input<const INPUTS: bool>() -> Input<S> {
+        if S::Clock::SELECTED || !S::LEGACY_CLOCK {
+            Self::captured_input::<INPUTS>
+        } else if INPUTS {
+            Self::input
+        } else {
+            |_, _, _| Verdict::AppRefused
+        }
+    }
+
+    fn captured_input<const SCROLL: bool>(&mut self, event: Event, within: bool) -> Verdict {
         if let Event::Clock { by_ms } = event {
-            let book = self
+            if !S::Clock::SELECTED {
+                return Verdict::AppRefused;
+            }
+            if let Some(clock) = self
                 .replies
                 .as_deref_mut()
-                .expect("the deadline receiver owns a book");
-            let clock = book
-                .clock
-                .arm_mut()
-                .expect("captured deadlines are selected");
-            if let Some((arm, now_ms)) = clock.take_wake(by_ms) {
-                return self.fire_deadline(arm, now_ms);
-            }
-            if clock.live.is_some() {
-                if clock.selected {
-                    return Verdict::AppRefused;
+                .and_then(|book| book.clock.arm_mut())
+            {
+                if let Some((arm, now_ms)) = clock.take_wake(by_ms) {
+                    return self.fire_deadline(arm, now_ms);
                 }
-                return self.live_input(event, within);
+                if clock.live.is_some() {
+                    if clock.selected {
+                        return Verdict::AppRefused;
+                    }
+                    return self.live_clock_interval(by_ms);
+                }
             }
+            return self.clock(by_ms, None);
         }
-        self.input(event, within)
+        if SCROLL {
+            self.route_input::<false>(event, within)
+        } else {
+            Verdict::AppRefused
+        }
     }
 
     /// A live clock's input part: an interval moves the session clock to the host's reading;
     /// a settle to the next deadline would move it past that reading, so it is refused.
     fn live_input(&mut self, event: Event, within: bool) -> Verdict {
-        if let Event::Clock { by_ms: None } = event {
+        if let Event::Clock { by_ms } = event {
+            self.live_clock_interval(by_ms)
+        } else {
+            self.route_input::<false>(event, within)
+        }
+    }
+
+    fn live_clock_interval(&mut self, by_ms: Option<f64>) -> Verdict {
+        if by_ms.is_none() {
             let why = "a live clock moves to the host's reading: post Clock with the reading less the deadline's now_ms, or capture the arm";
             return self.clock(None, Some(why));
         }
-        self.input(event, within)
+        self.clock(by_ms, None)
     }
 }
 // Only a host that lends a clock or reads a deadline instantiates these.
@@ -404,13 +458,15 @@ impl<S: Answering> Deadlines for Calling<S> {
     }
 }
 
+type WakeSlots = [Option<(ArmedDeadline, f64)>; QUEUE_BOUND];
+
 /// Storage selected for a data source whose carrier captures deadline arms.
 #[derive(Default)]
 pub struct ClockArm {
     serial: u64,
     active: bool,
     selected: bool,
-    wakes: Option<Box<[Option<(ArmedDeadline, f64)>; QUEUE_BOUND]>>,
+    wakes: Option<Box<WakeSlots>>,
     live: Option<Samples>,
 }
 
@@ -613,8 +669,12 @@ impl<S: Answering> Interim<S> {
 
     #[inline(always)]
     pub(super) fn refuses_raw_clock(&self, event: &Event) -> bool {
-        S::Clock::SELECTED
-            && matches!(event, Event::Clock { .. })
+        let clock = matches!(event, Event::Clock { .. });
+        if !S::Clock::SELECTED {
+            // Only the source-built constructor installs a trusted seek and records its source directory.
+            return clock && !S::LEGACY_CLOCK && self.app.as_os_str().is_empty();
+        }
+        clock
             && self
                 .replies
                 .as_ref()
@@ -624,10 +684,12 @@ impl<S: Answering> Interim<S> {
 
     #[inline]
     fn lend_clock(&mut self, mut sample: Box<dyn FnMut() -> f64>) -> Verdict {
+        if !S::Clock::SELECTED && !S::LEGACY_CLOCK {
+            return Verdict::AppRefused;
+        }
         let Some(runner) = self.runner.as_mut() else {
             return Verdict::Ended;
         };
-        self.input = Self::live_input;
         if S::Clock::SELECTED {
             let book = self.replies.get_or_insert_with(Default::default);
             let clock = book.clock.arm_mut().expect("selected deadline receiver");
@@ -646,10 +708,9 @@ impl<S: Answering> Interim<S> {
                 }
                 read
             });
-            if clock.selected {
-                self.input = Self::captured_input;
-            }
             clock.retire();
+        } else {
+            self.input = Self::live_input;
         }
         runner.set_live_clock(Some(sample));
         Verdict::Accepted
@@ -670,7 +731,6 @@ impl<S: Answering> Interim<S> {
             return None;
         }
         let time = self.deadline_time();
-        self.input = Self::captured_input;
         let session = self.scene.session();
         let book = self.replies.get_or_insert_with(Default::default);
         let clock = book
@@ -901,6 +961,7 @@ macro_rules! declared_answers {
     const CALLS: bool = false;
     type Clock = $clock;
     const CAPTURES_SHOWN: bool = $shown;
+    const LEGACY_CLOCK: bool = false;
     #[inline(always)]
     fn fresh() -> Self {
         Self
@@ -948,11 +1009,7 @@ where
             host,
             viewport,
             links,
-            if CLOCK || INPUTS {
-                Self::input
-            } else {
-                |_, _, _| Verdict::AppRefused
-            },
+            Self::host_input::<INPUTS>(),
         )
     }
 }

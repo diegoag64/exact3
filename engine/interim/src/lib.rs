@@ -58,6 +58,8 @@ pub trait Answering: DataSource + Sized + TicketHistory {
     type Clock: ClockStorage;
     #[doc(hidden)]
     const CAPTURES_SHOWN: bool = false;
+    #[doc(hidden)]
+    const LEGACY_CLOCK: bool = true;
     fn fresh() -> Self;
     /// Whether the runner's request is an app call this source asked; it is then released.
     fn issued(&mut self, out: &RequestOut, capability: &Capability) -> bool;
@@ -343,7 +345,14 @@ impl<S: Answering> Interim<S> {
         viewport: Viewport,
         links: impl Into<Linked>,
     ) -> Result<Self, String> {
-        Self::calling_with_input(plan, session, host, viewport, links, Self::input)
+        Self::calling_with_input(
+            plan,
+            session,
+            host,
+            viewport,
+            links,
+            Self::host_input::<true>(),
+        )
     }
     fn calling_with_input(
         plan: &[u8],
@@ -880,7 +889,7 @@ extern crate self as exact_engine_interim;
 #[path = "../../calls/src/source.rs"]
 mod app_sources_catalogue;
 #[cfg(exact_app_calls)]
-pub use app_sources_catalogue::AppSources;
+pub use app_sources_catalogue::{captured::CapturedAppSources, AppSources};
 
 mod ticket_history;
 pub use ticket_history::TicketHistory;

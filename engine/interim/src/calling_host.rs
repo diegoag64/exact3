@@ -27,7 +27,7 @@ impl<S: Answering> Calling<S> {
             Box::new(move || Box::new(host::StyledMeasure(platform.clone()))),
             viewport,
             links.into(),
-            Self::selected_input::<INPUTS>(),
+            Interim::host_input::<INPUTS>(),
         )
         .map(Self)
     }
@@ -46,16 +46,8 @@ impl<S: Answering> Calling<S> {
             platform,
             viewport,
             links,
-            Self::selected_input::<INPUTS>(),
+            Interim::host_input::<INPUTS>(),
         )
         .map(Self)
-    }
-
-    fn selected_input<const INPUTS: bool>() -> Input<S> {
-        if INPUTS {
-            Interim::input
-        } else {
-            |_, _, _| Verdict::AppRefused
-        }
     }
 }

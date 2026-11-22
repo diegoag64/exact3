@@ -490,3 +490,71 @@ fn seeded_recording_a_refused_shown_turn_changes_the_journal() {
     assert_ne!(e.turns(0), before);
     assert_eq!(e.state(&["count".into()]).unwrap(), ["0"]);
 }
+
+#[test]
+fn companion_admission_reads_three_fields_and_one_target() {
+    for retained in [8, 64] {
+        for seeded in [false, true] {
+            let (mut engine, revision, generation, node) = boot(7, retained);
+            let identity = engine.shown_identity();
+            let target = exact_scene::Target::new(revision, node, generation);
+            let start = std::time::Instant::now();
+            let mut resolutions = 0;
+            let verdict = engine.dispatch_published_shown(
+                identity,
+                target,
+                Event::Press { node },
+                |_, resolved| {
+                    let mut read = || {
+                        resolutions += 1;
+                        (resolved.revision, resolved.node, resolved.generation)
+                            == (target.revision, target.node, target.generation)
+                    };
+                    let current = read();
+                    if seeded {
+                        assert!(read());
+                    }
+                    current
+                },
+            );
+            let elapsed = start.elapsed();
+            let [fields, owners] = engine.replies.as_ref().unwrap().input_cost.get();
+            assert_eq!(verdict, Verdict::Accepted);
+            assert_eq!(engine.state(&["count".into()]).unwrap(), ["1"]);
+            println!("companion: {retained} retained, {fields} fields, {owners} clock owners, {resolutions} target reads, {elapsed:?}");
+            assert_eq!(fields, 3);
+            assert_eq!(owners, 0);
+            assert_eq!(resolutions <= 1, !seeded);
+            assert_eq!(resolutions, 1 + usize::from(seeded));
+        }
+    }
+}
+
+#[test]
+fn a_compiled_shown_only_engine_keeps_the_hostless_seek() {
+    type Shown = Interim<CapturedInputs<false, true>>;
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    std::fs::write(
+        &source,
+        "component App\n  state count = 0\n  action add\n    count = count + 1\n  task tick mount\n    after(10, add)\n  view\n    text `${count}`\n",
+    )
+    .unwrap();
+    let open = || {
+        let mut engine = Shown::from_captured_app(&source, 7).unwrap();
+        engine.open("/").unwrap();
+        engine
+    };
+    let seek = |mut engine: Shown| {
+        assert_eq!(
+            engine.post(Event::Clock { by_ms: Some(10.) }),
+            Verdict::Queued
+        );
+        (engine.run(), engine.state(&["count".into()]).unwrap())
+    };
+    assert_eq!(seek(open()), (Verdict::Accepted, vec!["1".into()]));
+
+    let mut seed = open();
+    seed.input = Shown::host_input::<true>();
+    assert_eq!(seek(seed), (Verdict::AppRefused, vec!["0".into()]));
+}

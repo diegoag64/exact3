@@ -28,7 +28,7 @@ fn completion_capability_fields_match_the_inventory() {
             .unwrap()
         },
         |engine| engine.take_work().remove(0).capability,
-        |field, cap| alter(field, cap),
+        alter,
         fields::http,
     );
     plan.fetches.clear();
@@ -45,7 +45,7 @@ fn completion_capability_fields_match_the_inventory() {
             .unwrap()
         },
         |engine| engine.take_calls().remove(0).capability,
-        |field, cap| alter(field, cap),
+        alter,
         || {
             Reply::Called(Ok(exact_plan::Value::record(vec![
                 exact_plan::Value::Number(9.),

@@ -109,9 +109,15 @@ impl ImageScene {
                 let shared = engine.scene_facts();
                 #[cfg(exact_vectors)]
                 let vector_site = |id| engine.vector_site(id);
+                #[cfg(exact_native)]
+                let pressed = S::CAPTURES_SHOWN.then(|| engine.native_pressed());
+                #[cfg(exact_native)]
+                let is_pressed = |id| pressed.as_ref().is_some_and(|nodes| nodes.contains(&id));
                 let facts = scene::Facts {
                     visits: shared.visits,
                     routes: shared.routes,
+                    #[cfg(exact_native)]
+                    pressed: S::CAPTURES_SHOWN.then_some::<&dyn Fn(u32) -> bool>(&is_pressed),
                     #[cfg(exact_native)]
                     presented: shared.presented.map(|s| scene::PresentedStack {
                         route: s.route,
@@ -352,4 +358,22 @@ fn with_facts<S: Answering, R>(
         }),
         ..scene::Facts::default()
     })
+}
+
+impl ImageScene {
+    /// Run the next captured input against the image publication that supplied its target.
+    pub fn dispatch_shown<S: exact_engine_interim::CapturesShown>(
+        &self,
+        engine: &mut Interim<S>,
+        identity: ShownIdentity,
+        target: exact_scene::Target,
+        input: Event,
+    ) -> Verdict {
+        if identity.construction.session != self.session {
+            return Verdict::WrongSession;
+        }
+        engine.dispatch_published_shown(identity, target, input, |engine, target| {
+            self.target(engine, target)
+        })
+    }
 }

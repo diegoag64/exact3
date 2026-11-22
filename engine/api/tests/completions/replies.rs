@@ -485,3 +485,146 @@ fn each_reply_identity_comparison_is_independent() {
         "the owner alone differs on a live ticket"
     );
 }
+
+#[test]
+fn app_calls_and_captured_inputs_share_the_same_turns() {
+    use exact_engine_calls::{AppSources, CapturedAppSources};
+    use exact_engine_interim::{Answering, Calling, Interim, DEFAULT_VIEWPORT};
+    use exact_plan::Value;
+    use exact_scene::{Snapshot, Target};
+
+    const SOURCE: &str = r#"shape Answer
+  value: number
+source read(id: number) as shape Answer
+  url "https://call.example/{id}"
+component App
+  state count = 0
+  resource answer = read(1) as shape Answer else empty()
+  action add
+    count = count + 1
+  task tick mount
+    after(10, add)
+  view
+    column
+      button "Add" press=add testId="add"
+      text `${count}|${answer.value}`
+"#;
+    let mut plan = contract::compile(SOURCE).unwrap();
+    plan.fetches.clear();
+    let plan = plan.encode();
+
+    fn opened<S: Answering>(plan: &[u8]) -> Calling<S> {
+        let links = Interim::required_links(plan).unwrap();
+        let mut engine =
+            Calling::from_plan_inputs::<false>(plan, 7, Box::new(Fixed), DEFAULT_VIEWPORT, links)
+                .unwrap();
+        engine.open("/").unwrap();
+        engine
+    }
+
+    fn answer<S: Answering>(engine: &mut Calling<S>) -> Turn {
+        let [call] = engine.take_calls().try_into().expect("one app call");
+        assert_eq!(call.source, "read");
+        assert_eq!(
+            Value::from_bytes(&call.args).unwrap(),
+            Value::list(vec![Value::Number(1.)])
+        );
+        let index = engine.latest_turn().unwrap().index + 1;
+        let reply = called(42);
+        assert_eq!(
+            engine.deliver(&call.capability, reply.clone()),
+            Verdict::Accepted
+        );
+        assert!(engine.take_calls().is_empty());
+        let [turn] = engine.turns(index).try_into().expect("one answer turn");
+        assert_eq!(turn.writes.len(), 1, "record the landed answer once");
+        assert_eq!(turn.writes[0].slot, "answer");
+        assert_eq!(turn.writes[0].value, "[42]");
+        assert_eq!(engine.deliver(&call.capability, reply), Verdict::Consumed);
+        turn
+    }
+
+    fn armed(engine: &mut impl Deadlines) -> Result<ArmedDeadline, &'static str> {
+        engine
+            .armed_deadline()
+            .ok_or("an app source with a selected wake needs an arm")
+    }
+
+    let mut legacy = opened::<AppSources>(&plan);
+    let baseline = answer(&mut legacy);
+    assert_eq!(
+        armed(&mut legacy),
+        Err("an app source with a selected wake needs an arm")
+    );
+
+    let mut clock = opened::<CapturedAppSources<true, false>>(&plan);
+    let mut neither = opened::<CapturedAppSources<false, false>>(&plan);
+    let mut shown = opened::<CapturedAppSources<false, true>>(&plan);
+    let mut both = opened::<CapturedAppSources<true, true>>(&plan);
+    assert_eq!(answer(&mut clock), baseline);
+    assert_eq!(answer(&mut neither), baseline);
+    assert_eq!(answer(&mut shown), baseline);
+    assert_eq!(answer(&mut both), baseline);
+    assert_eq!(neither.armed_deadline(), None);
+    assert_eq!(shown.armed_deadline(), None);
+
+    let next = armed(&mut clock).unwrap();
+    assert_eq!(clock.post_deadline(next, next.time.at_ms), Verdict::Queued);
+    assert_eq!(clock.run(), Verdict::Accepted);
+    assert_eq!(clock.state(&["count".into()]).unwrap(), ["1"]);
+
+    fn press(engine: &mut impl ShownInputs) {
+        let revision = engine.take_revision().unwrap().unwrap();
+        let h = revision.header;
+        let mut snapshot = Snapshot::default();
+        snapshot.apply(&revision).unwrap();
+        assert_eq!(
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+        let Answered::Node(Some(node)) = engine
+            .sync(Question::Find {
+                test_id: "add".into(),
+            })
+            .unwrap()
+        else {
+            panic!("the press target is mounted");
+        };
+        let target = Target::new(
+            h.revision,
+            node,
+            snapshot.item(node).unwrap().node.generation,
+        );
+        let identity = engine.shown_identity();
+        assert_eq!(
+            engine.post_shown(
+                identity,
+                target.revision,
+                target.generation,
+                Event::Press { node }
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+
+    press(&mut shown);
+    assert_eq!(shown.state(&["count".into()]).unwrap(), ["1"]);
+    let before = armed(&mut both).unwrap();
+    press(&mut both);
+    assert_eq!(
+        both.post_deadline(before, before.time.at_ms),
+        Verdict::OwnerGone
+    );
+    let current = armed(&mut both).unwrap();
+    assert_eq!(
+        both.post_deadline(current, current.time.at_ms),
+        Verdict::Queued
+    );
+    assert_eq!(both.run(), Verdict::Accepted);
+    assert_eq!(both.state(&["count".into()]).unwrap(), ["2"]);
+    assert!(matches!(
+        &both.latest_turn().unwrap().cause,
+        Cause::ClockFired(_)
+    ));
+}
