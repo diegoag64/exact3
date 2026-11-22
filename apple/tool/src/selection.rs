@@ -441,10 +441,9 @@ pub fn reports(plan: &exact_plan::Plan) -> bool {
         .iter()
         .any(|n| Some(u64::from(n.node_type)) == list)
 }
-/// A timer needs the session clock's wake. The development host carries it unarmed: its
-/// session clock is a seek clock that only `clock` moves.
+/// Select a native wake handler when the engine can report a deadline.
 pub fn clock(plan: &exact_plan::Plan) -> bool {
-    !plan.timers.is_empty()
+    !exact_engine_interim::never_wakes(plan)
 }
 /// An image below a pressable control must pass the hit to that control.
 pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {

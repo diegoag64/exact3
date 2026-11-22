@@ -14,9 +14,17 @@ final class MutationClock: XCTestCase {
 }
 
 final class IdleClock: XCTestCase {
-    func testTimeAdvances() {
+    func testDevelopmentTimeAdvances() {
+        assertTimeAdvances("development")
+    }
+
+    func testReleaseTimeAdvances() {
+        assertTimeAdvances("release")
+    }
+
+    private func assertTimeAdvances(_ flavor: String) {
         continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.idle-clock.release")
+        let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.idle-clock.\(flavor)")
         app.launch()
         XCTAssertTrue(app.staticTexts["Idle clock"].waitForExistence(timeout: 6))
         let time = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ':'")).firstMatch
@@ -25,6 +33,9 @@ final class IdleClock: XCTestCase {
         XCTAssertTrue(initial.contains(":"), "expected a formatted elapsed time, found \(initial)")
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", initial), object: time)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 4), .completed,
-                       "the idle timer-free product stayed at \(initial)")
+                       "the idle timer-free \(flavor) product stayed at \(initial)")
+        let settled = time.label
+        XCTAssertTrue(settled.contains(":"), "expected a formatted elapsed time, found \(settled)")
+        print("Idle clock \(flavor): \(initial) -> \(settled)")
     }
 }

@@ -35,7 +35,7 @@ fn timer_free_vector_and_image_list_link_clockless_runners() -> Result<()> {
         ("clockless-image-list", image_list),
     ] {
         let plan = contract::compile_path(&source).unwrap();
-        assert!(!selection::clock(&plan), "{name} must have no plan timer");
+        assert!(!selection::clock(&plan), "{name} must need no wake");
         let product = build::build_app_from(
             build::Options {
                 simulator: true,
@@ -133,7 +133,8 @@ component App
     )
     .map_err(|error| error.to_string())?;
     let plan = contract::compile_path(&source).unwrap();
-    assert!(!selection::clock(&plan));
+    assert!(plan.timers.is_empty());
+    assert!(selection::clock(&plan));
     let product = build::build_app_from(
         build::Options {
             simulator: true,
@@ -193,12 +194,12 @@ component App
     }
     result?;
     reply.map_err(|error| format!("mutation reply fixture: {error}"))?;
-    eprintln!("UIKit showed the settled mutation and its continuation with no selected clock");
+    eprintln!("UIKit showed the settled mutation and its continuation with no plan timers");
     Ok(())
 }
 
 #[test]
-#[ignore = "awaited: a live time leaves a future deadline in a standalone plan with no timers"]
+#[ignore = "observes standalone development and release products on an iOS simulator"]
 fn timer_free_runner_deadline_arms_native_wake() -> Result<()> {
     use exact_apple_tool::{simulator::Simulator, strings};
 
@@ -213,11 +214,12 @@ fn timer_free_runner_deadline_arms_native_wake() -> Result<()> {
     )
     .map_err(|error| error.to_string())?;
     let source = out.join("app.contract");
+    // The landmark exercises the inputs archive with the live time's implied typography.
     fs::write(
         &source,
         r#"component App
   view
-    column
+    section role="region" aria-label="Elapsed time"
       text "Idle clock"
       time datetime=0 format="timer" testId="elapsed"
 "#,
@@ -226,24 +228,52 @@ fn timer_free_runner_deadline_arms_native_wake() -> Result<()> {
     let plan = contract::compile_path(&source).unwrap();
     assert!(plan.timers.is_empty());
     assert!(!exact_engine_interim::never_wakes(&plan));
-    let product = build::build_app_from(
-        build::Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
-        "idle-clock",
-        &source,
-    )?;
+    let build_product = |development| {
+        build::build_app_from(
+            build::Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "idle-clock",
+            &source,
+        )
+    };
+    let products = [build_product(true)?, build_product(false)?];
     let mut check = prepare_observer(&out, "")?;
-    check.extend(strings(&[
-        "-only-testing:Observe/IdleClock/testTimeAdvances",
-    ]));
+    check.extend(strings(&["-only-testing:Observe/IdleClock"]));
     let mut simulator = Simulator::named(&format!("idle-clock-{}", std::process::id()))?;
-    simulator.install(&product)?;
+    for product in &products {
+        simulator.install(product)?;
+    }
     let result = run_observer(check, &simulator.id);
     simulator.delete()?;
-    result.map(|_| ())
+    let observed = result?;
+    for line in observed
+        .lines()
+        .filter(|line| line.starts_with("Idle clock "))
+    {
+        eprintln!("{line}");
+    }
+    for product in products {
+        let map = fs::read(product.bundle.with_file_name("link.map"))
+            .map_err(|error| error.to_string())?;
+        let map = String::from_utf8_lossy(&map);
+        let mut live = map
+            .lines()
+            .take_while(|line| *line != "# Dead Stripped Symbols:");
+        assert!(
+            map.contains("/libexact_apple_inputs.a("),
+            "{} must link the inputs archive",
+            product.identifier
+        );
+        assert!(
+            live.any(|line| line.ends_with(" _exact_clock_shown_wake")),
+            "{} must link the native wake entry",
+            product.identifier
+        );
+    }
+    Ok(())
 }
 
 fn prepare_observer(out: &std::path::Path, origin: &str) -> Result<Vec<String>> {
