@@ -112,6 +112,65 @@ export function queueCases({worker, open, batch, edits, contents, keyFor, get, r
     } finally { store.stop(); }
   }
 
+  // A call of the worker's own that the module refuses ends the calls a held reply waits
+  // for (INTERFACE.md, "What waits"): the reply is posted before the commit behind it is
+  // served, so that commit neither passes it nor adds its charge to what it waits for. A
+  // commit of 600 rows is held; behind its first call the origin's other storage takes all
+  // the room and a commit of 100 rows arrives; the next call's write is refused, and the
+  // replies come in the order posted, the second a refusal the store states.
+  async function refusedBehind(name, seed) {
+    const store = worker(seed);
+    try {
+      const limit = (16 << 20) + units;
+      await store.call('rest');
+      await store.call('quota', {limit});
+      await store.call('clock', {add: 0});
+      await open(store, name, 1n, slow);
+      await store.call('pace');
+      const order = [], noted = name => reply => (order.push(name), reply);
+      const sent = [put(store, 0, 600).then(noted('first')), store.call('quota', {other: limit}), put(store, 600, 100).then(noted('second'))];
+      const replies = [await sent[0], await sent[2]];
+      const log = (await store.call('pace')).log.map(([letter]) => letter).join('');
+      // The fixture: a call made, the fall, a call refused by the origin, and the second commit.
+      if (!/^cm+qm[^cm]*c/.test(log) || await store.call('quota') !== 1 || kinds(replies) !== 'ok,Full') throw Error(`no call of the worker's own was refused between two commits: ${summary(log)}, answered ${kinds(replies)}`);
+      if (order.join() !== 'first,second') throw Error(`a commit whose reply is held and a commit behind it were answered in the order ${order} behind a call the module refused`);
+      await store.call('close');
+      return order.length;
+    } finally { store.stop(); }
+  }
+
+  // A light commit that crosses five sixths of a bound where no figure stands is held for
+  // what is owed above the float (INTERFACE.md, "A light commit does not wait"). A worker
+  // that made no call leaves the logs just past two thirds of the bound on entries, 41
+  // relaxed commits of 400 two-byte keys. A new worker's open owes a flush and no figure;
+  // twelve such commits are posted with it, each light. Ten are answered as they are
+  // written. The eleventh crosses five sixths and its reply is held; the twelfth is answered
+  // once the flush leaves the logs under five sixths; and the held reply is posted behind
+  // the last call, which owes nothing more: the worker makes no call behind it.
+  async function crossed(name, seed) {
+    const filler = worker('debt-none'), store = worker(seed);
+    const light = at => batch(Array.from({length: 400}, (_, entry) => [[(at + entry) >> 8, (at + entry) & 255], []]));
+    try {
+      await filler.call('rest');
+      await open(filler, name);
+      for (let at = 0; at < 16400; at += 400) {
+        const reply = await filler.send('commit', {bytes: light(at), strict: false});
+        if (!reply.ok) throw Error(`a commit under two thirds of the bound on entries was refused: ${reply.refusal.kind}`);
+      }
+      await filler.call('close');
+      await store.call('rest');
+      await store.call('pace');
+      const replies = await Promise.all([store.send('open', {name, epoch: 2n}), ...Array.from({length: 12}, (_, sent) => store.send('commit', {bytes: light(16400 + 400 * sent), strict: false}))]);
+      const log = (await drained(store)).map(([letter]) => letter).join('').replace(/[^cmsr]/g, '');
+      const [written, calls] = /^r(?:cr){10}c(m+)/.exec(log) ?? [];
+      if (replies.some(reply => !reply.ok) || !calls) throw Error(`an open over logs past two thirds of a bound and twelve light commits were answered ${kinds(replies)} with the calls and replies ${summary(log)}`);
+      const behind = /^crm*r(.*)$/.exec(log.slice(written.length))?.[1] ?? log.slice(written.length);
+      if (behind) throw Error(`the reply of a light commit that crossed five sixths of a bound was posted ahead of what it owed: ${summary(log)}`);
+      await store.call('close');
+      return calls.length;
+    } finally { filler.stop(); store.stop(); }
+  }
+
   // The cases above with their seeds: a worker that serves a close ahead of the reply it
   // holds, one whose loop lets the debt's throw out, and one that holds no reply and tries
   // no commit again, over the bound and under the allowance.
@@ -123,8 +182,12 @@ export function queueCases({worker, open, batch, edits, contents, keyFor, get, r
     const calls = [await admitted('queue-admitted', 'none'), await admitted('queue-short', 'quota-own', 3_200_000 + units)];
     faults.push(await seeded(() => admitted('queue-admitted-seed', 'debt-holds-none'), 'a commit of more than is left were answered ok,ok,Busy'));
     faults.push(await seeded(() => admitted('queue-short-seed', 'quota-own-untried', 3_200_000 + units), 'a commit refused where an open owed calls entered the module behind them: cm'));
-    return {close, debt, calls, allowed: await allowed('queue-allowed', 'quota-own')};
+    const refused = await refusedBehind('queue-refused', 'quota-own');
+    faults.push(await seeded(() => refusedBehind('queue-refused-seed', 'quota-own-jumps'), 'were answered in the order second,first behind a call the module refused'));
+    const share = await crossed('queue-crossed', 'debt-held');
+    faults.push(await seeded(() => crossed('queue-crossed-seed', 'debt-held-light'), 'the reply of a light commit that crossed five sixths of a bound was posted ahead of what it owed: rc'));
+    return {close, debt, calls, refused, share, allowed: await allowed('queue-allowed', 'quota-own')};
   }
 
-  return {closeBehind, debtThrows, admitted, allowed, queue};
+  return {closeBehind, debtThrows, admitted, allowed, refusedBehind, crossed, queue};
 }

@@ -128,12 +128,13 @@ fn watched<T>(rig: &mut Rig, tally: &mut Tally, call: impl FnOnce(&mut Rig) -> T
             (None, None) => panic!("a publication of no job: {before:?} to {after:?}"),
         }
     }
-    sample(rig, tally);
     answer
 }
 
 fn step(rig: &mut Rig, tally: &mut Tally) -> bool {
-    watched(rig, tally, Rig::call)
+    let more = watched(rig, tally, Rig::call);
+    sample(rig, tally);
+    more
 }
 
 fn sample(rig: &Rig, tally: &mut Tally) {
@@ -151,16 +152,24 @@ fn sample(rig: &Rig, tally: &mut Tally) {
     tally.most = tally.most.max(rig.store.runs.len());
 }
 
-/// A commit at the checks' pace (`Rig::commit`), each call counted.
-fn commit(rig: &mut Rig, tally: &mut Tally, edits: Vec<Operation>) {
+/// A commit at the checks' pace (`Rig::commit`), each call counted. The `freed` live
+/// bytes its deletes take are gone once it is accepted: a sample behind a refusal, and
+/// behind the call that follows one, pairs the files with the rows the store still holds.
+fn commit(rig: &mut Rig, tally: &mut Tally, edits: Vec<Operation>, freed: u64) {
     let batch = Batch::new(edits).unwrap();
     rig.cost.committed += batch.entries().map(|edit| edit.0.len()).sum::<usize>() as u64;
     rig.cost.deletes += batch.entries().count() as u64;
     rig.commits += 1;
     let modes = [Durability::Relaxed, Durability::Strict];
     let mode = modes[usize::from(rig.commits % 20 == 0)];
-    while let Err(refusal) = watched(rig, tally, |rig| rig.store.commit(&batch, mode)) {
-        assert_eq!(refusal, Refusal::Busy);
+    loop {
+        let answer = watched(rig, tally, |rig| rig.store.commit(&batch, mode));
+        tally.live -= [0, freed][usize::from(answer.is_ok())];
+        sample(rig, tally);
+        match answer {
+            Ok(()) => break,
+            Err(refusal) => assert_eq!(refusal, Refusal::Busy),
+        }
         tally.busy += 1;
         step(rig, tally);
     }
@@ -231,8 +240,8 @@ fn dropped(files: &Files, rows: u64, per: u64, keeps: bool) -> Result<Dropped, S
         let to = (from + per).min(base + count);
         let taken = [5, 3][usize::from(keeps)];
         let deleted = |at: u64| keys(at).into_iter().take(taken).map(Operation::Delete);
-        tally.live -= 516 * (to - from);
-        commit(&mut rig, &mut tally, (from..to).flat_map(deleted).collect());
+        let edits = (from..to).flat_map(deleted).collect();
+        commit(&mut rig, &mut tally, edits, 516 * (to - from));
     }
     let [low, ..] = keys(base);
     let behind = cold(&rig, &low);
@@ -241,6 +250,10 @@ fn dropped(files: &Files, rows: u64, per: u64, keeps: bool) -> Result<Dropped, S
     assert!(rested, "{RESTLESS}: {most} maintenance calls");
     rig.volume.serve(&rig.store);
     let rest = cold(&rig, &low);
+    // Read before the ranges below, which pass this handle's runs and move what each
+    // knows of its adjacent deletes.
+    let run = |run: &crate::run::Run| (run.file.length, run.deletes, run.adjacent.get(), run.rows);
+    let runs: Vec<_> = rig.store.runs.iter().map(run).collect();
     let (mut entries, mut live) = (0, 0);
     let mut count_live = |key: &[u8], value: &[u8]| {
         (entries, live) = (entries + 1, live + (key.len() + value.len()) as u64);
@@ -274,7 +287,6 @@ fn dropped(files: &Files, rows: u64, per: u64, keeps: bool) -> Result<Dropped, S
         .values()
         .map(Vec::len)
         .sum::<usize>() as u64;
-    let run = |run: &crate::run::Run| (run.file.length, run.deletes, run.adjacent.get(), run.rows);
     Ok(Dropped {
         committed: rig.cost.committed,
         written: rig.store.written().maintained,
@@ -282,7 +294,7 @@ fn dropped(files: &Files, rows: u64, per: u64, keeps: bool) -> Result<Dropped, S
         behind,
         rest,
         ratio: disk * 1000 / live,
-        runs: rig.store.runs.iter().map(run).collect(),
+        runs,
         tally,
     })
 }

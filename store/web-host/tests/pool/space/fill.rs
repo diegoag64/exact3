@@ -1,10 +1,13 @@
 //! What a fill costs by its shape (LLP 1172.026.004 §2 and §5), as a reading. A first
 //! sync or an import puts the harness's rows, five entries each, into an empty store
-//! behind the pool. The worker's queue is taken turn by turn as `yields.rs` takes it: a
-//! held reply posted, one call of the worker's own, or the request at the head served.
-//! The writer posts each batch on the reply to the one before, a call of the worker's
-//! own behind that reply where work is in flight, and sends a batch answered `Busy`
-//! again on its reply. The last commit is strict and puts the source and outbox entries.
+//! behind the pool. The worker's queue is taken turn by turn as `drain.rs` takes it: a
+//! held reply posted, one call of the worker's own, or the request at the head served,
+//! and a commit the store refuses as busy while the module says a commit that is not
+//! light waits is served once more behind those calls. The writer posts each batch on
+//! the reply to the one before, a call of the worker's own behind that reply where work
+//! is in flight, and sends a batch answered `Busy` again on its reply. The last commit
+//! is strict and puts the source and outbox entries. The publications counted are the
+//! worker's calls' and the freezes commits take, which is all a fill's commit publishes.
 //!
 //! The clocks are in µs. A call of the worker's own that flushes no file, one that
 //! flushes any, a file flush inside a commit (a strict commit's of its log, a pool
@@ -65,6 +68,8 @@ struct Shape {
     lag: u64,
     /// The seed: a writer that does not send a batch answered `Busy` again.
     drops: bool,
+    /// The seed: a worker that serves no refused commit again, and answers it `Busy`.
+    once: bool,
     /// The seed: a worker that serves nothing while it holds a reply.
     holds: bool,
 }
@@ -78,6 +83,7 @@ const fn shape(name: &'static str, batch: u64, strict: u64) -> Shape {
         lead: 0,
         lag: 1,
         drops: false,
+        once: false,
         holds: false,
     }
 }
@@ -108,6 +114,8 @@ struct Posted {
     /// and for an edit, besides, whether the logs stood past five sixths of a bound
     /// when it reached the head, where a light commit waits as any does.
     past: Option<bool>,
+    /// A commit refused as busy that waits at the head to be served once more.
+    tried: bool,
 }
 
 enum Turn {
@@ -123,16 +131,19 @@ struct Count {
     commits: u64,
     strict: u64,
     /// `Busy` replies, and for each batch that met one the time from its first post to
-    /// its acceptance, on each clock.
+    /// its acceptance, on each clock; and the commits the worker served once more.
     busy: u64,
     waited: Vec<[u64; 4]>,
+    tried: u64,
     /// The worker's calls that flushed nothing and that flushed, and their flushes.
     calls: [u64; 2],
     flushes: u64,
     /// The file flushes inside commits.
     inside: u64,
-    /// Freezes, flushes published, joins of the newest level and merges between levels.
+    /// Freezes, flushes published, joins of the newest level and merges between levels,
+    /// by the worker's calls; with them the freezes commits took, and those alone.
     kinds: [u64; 4],
+    within: u64,
     /// The publications that replaced the oldest run, and their bytes.
     oldest: (u64, u64),
     most: usize,
@@ -206,6 +217,7 @@ impl Sim {
             calls: self.calls - into,
             due,
             past: None,
+            tried: false,
         });
     }
 
@@ -259,32 +271,31 @@ impl Sim {
         more
     }
 
-    /// One turn of the worker's loop (`pump` and `own` in `session.mjs`).
+    /// One turn of the worker's loop (`pump` and `own` in `session.mjs`), as `drain.rs`
+    /// takes it.
     fn turn(&mut self) -> Turn {
         let under = crate::debt::SHARE.1 * self.store.store.written().held
             <= crate::debt::SHARE.0 * exact_store_web::Pace::FULL;
         if let Some(head) = self.waiting.front_mut() {
             head.past.get_or_insert(!under);
         }
-        let head = self.waiting.front().map(|head| head.bytes);
-        let held = self.held.as_ref().map(|held| held.0.bytes);
-        // A commit at the head waits behind a held reply and nowhere else.
-        let due = head.is_some_and(|bytes| bytes != 0) && held.is_some();
-        let owed = self
-            .store
-            .debt
-            .state([held, head][usize::from(due)].unwrap_or(0));
-        let holds = held.is_some_and(|bytes| self.store.debt.state(bytes) == 1);
-        if !holds {
-            if let Some((held, good)) = self.held.take() {
-                return Turn::Reply(held, good);
-            }
+        // A held reply is asked of as a commit that is not light, and is posted once it
+        // waits for no call more.
+        if self.held.is_some() && self.store.debt.state(0) != 1 {
+            let (held, good) = self.held.take().unwrap();
+            return Turn::Reply(held, good);
         }
-        if owed != 0 && (head.is_none() || (owed == 1 && due) || (holds && self.shape.holds)) {
+        // A commit at the head waits behind a held reply, or to be served once more.
+        let head = self.waiting.front();
+        let due = head.filter(|head| head.bytes != 0 && (self.held.is_some() || head.tried));
+        let asked = due.map_or(0, |due| [due.bytes, 0][usize::from(due.tried)]);
+        let (owed, none) = (self.store.debt.state(asked), head.is_none());
+        let holds = self.shape.holds && self.held.is_some();
+        if owed != 0 && (none || (owed == 1 && due.is_some()) || holds) {
             let _ = self.call();
             return Turn::Call;
         }
-        let Some(head) = self.waiting.pop_front() else {
+        let Some(mut head) = self.waiting.pop_front() else {
             return Turn::Idle;
         };
         let Some((batch, durability)) = &head.batch else {
@@ -296,8 +307,9 @@ impl Sim {
             Ask::Fill(_, rows) => rows,
             _ => 1,
         };
-        self.count.past += u64::from(head.ask == Ask::Edit && head.past == Some(true));
-        let before = self.store.flushed();
+        self.count.past +=
+            u64::from(head.ask == Ask::Edit && head.past == Some(true) && !head.tried);
+        let (before, was) = (self.store.flushed(), self.store.listed());
         let good = match self.store.commit(batch, *durability) {
             Ok(()) => true,
             Err(Refusal::Busy) => false,
@@ -307,6 +319,17 @@ impl Sim {
         let inside = after[0] + after[1] - before[0] - before[1];
         self.spend(|clock| inside * clock.strict + u64::from(good) * rows * clock.row);
         self.count.inside += inside;
+        // A slice the commit ran published: a commit refused at a bound freezes the log,
+        // and a fill's commit publishes nothing else.
+        if after[0] > before[0] {
+            let now = self.store.listed();
+            assert!(
+                after[0] == before[0] + 1 && now.1 > was.1 && now.0 == was.0,
+                "a commit published {was:?} as {now:?}, which is no freeze"
+            );
+            self.count.kinds[0] += 1;
+            self.count.within += 1;
+        }
         if good {
             self.count.commits += 1;
             self.count.strict += u64::from(*durability == Durability::Strict);
@@ -315,8 +338,16 @@ impl Sim {
             }
         }
         self.sample();
-        // Its reply, an acceptance or a refusal, is held while the module says it waits.
-        if self.held.is_none() && self.store.debt.state(head.bytes) == 1 {
+        // Its reply, an acceptance or a refusal, is held while the module says it waits;
+        // a refusal is asked of as not light and is served once more behind the calls.
+        let owed = self.store.debt.state([0, head.bytes][usize::from(good)]) == 1;
+        if !good && owed && !head.tried && !self.shape.once {
+            (head.tried, self.count.tried) = (true, self.count.tried + 1);
+            self.waiting.push_front(head);
+            return Turn::Served;
+        }
+        head.tried = false;
+        if owed && self.held.is_none() {
             self.held = Some((head, good));
             return Turn::Served;
         }
@@ -402,6 +433,7 @@ fn listed(store: &Session) -> Vec<(u32, u64)> {
 /// time of the rest; or how the store at rest is not the fill.
 fn fill(rows: u64, shape: Shape, person: Option<usize>) -> Result<(Count, Reading, Count), String> {
     let mut store = Session::open(Seed::Sound, Options::default());
+    store.sizes = Some(request);
     store.trace = Some(Vec::new());
     let mut sim = Sim {
         store,
@@ -565,9 +597,9 @@ fn line(rows: u64, shape: Shape, (count, reading, rested): &(Count, Reading, Cou
         })
         .collect();
     format!(
-        "{rows} rows, {} ({} rows a batch{}{}, lag {}): {} commits, {} strict, {} flushes inside them; {} `Busy` replies over {} batches; \
+        "{rows} rows, {} ({} rows a batch{}{}, lag {}): {} commits, {} strict, {} flushes inside them; {} `Busy` replies over {} batches, {} commits served once more; \
          log extent {} and maintenance {} B for a byte committed, {} with the rest; calls {} plain and {} flushing with {} flushes; \
-         {} freezes, {} flushes published, {} joins, {} merges; the oldest run written {} times, {} B; most runs listed {}; \
+         {} freezes, {} of them inside commits, {} flushes published, {} joins, {} merges; the oldest run written {} times, {} B; most runs listed {}; \
          peak {} B on disk over {} B live, at most {} past a quarter, {} behind the last reply, {} at rest in runs {:?} and logs {:?}; \
          the rest made {} plain and {} flushing calls\n    {}",
         shape.name,
@@ -580,6 +612,7 @@ fn line(rows: u64, shape: Shape, (count, reading, rested): &(Count, Reading, Cou
         count.inside,
         count.busy,
         count.waited.len(),
+        count.tried,
         per(count.written.0),
         per(count.written.1),
         per(rested.written.1),
@@ -587,6 +620,7 @@ fn line(rows: u64, shape: Shape, (count, reading, rested): &(Count, Reading, Cou
         count.made[1],
         count.flushes,
         count.kinds[0],
+        count.within,
         count.kinds[1],
         count.kinds[2],
         count.kinds[3],
@@ -643,25 +677,32 @@ fn beside(count: &Count, clock: usize) -> String {
 /// waits; and so does an edit, while the logs stand at no more than five sixths of a
 /// bound.
 fn person_law(count: &Count) -> Result<(), String> {
+    let mut failed = Vec::new();
     if count.windows.is_empty() || count.edits.is_empty() {
-        return Err("the person posted nothing".into());
-    } else if count.unseen > 0 {
-        return Err(format!(
-            "{} windows did not show the rows posted before them",
-            count.unseen
-        ));
-    } else if count.alone > 1 {
-        return Err(format!(
-            "a window behind no commit waited for {} calls",
-            count.alone
-        ));
-    } else if count.light > 1 {
-        return Err(format!(
-            "an edit under five sixths waited for {} calls",
-            count.light
+        failed.push("the person posted nothing".into());
+    }
+    if count.unseen > 0 {
+        let unseen = count.unseen;
+        failed.push(format!(
+            "{unseen} windows did not show the rows posted before them"
         ));
     }
-    Ok(())
+    if count.alone > 1 {
+        let calls = count.alone;
+        failed.push(format!(
+            "a window behind no commit waited for {calls} calls"
+        ));
+    }
+    if count.light > 1 {
+        let calls = count.light;
+        failed.push(format!(
+            "an edit under five sixths waited for {calls} calls"
+        ));
+    }
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(failed.join("; ")),
+    }
 }
 
 /// The shapes read: strict batches of 100; relaxed ones with every tenth strict, of 100
@@ -702,7 +743,11 @@ fn sizes(variable: &str, default: &str) -> Vec<u64> {
 
 /// Every shape at each size of `EXACT_FILL_ROWS`, and of `EXACT_FILL_BATCHES` relaxed
 /// batches of other sizes: each fill is whole at rest and its rest is within the space
-/// mark. Then a person beside the shapes named in `EXACT_FILL_BESIDE`, by their place.
+/// mark. Then a person beside the shapes named in `EXACT_FILL_BESIDE`, by their place, on
+/// each clock: the person's law holds wherever the person posted a window and an edit,
+/// which is beside each of those shapes on one clock at the least. A fill that ends
+/// before the person's first edit has nothing for the law to hold. Every failure is
+/// stated.
 #[test]
 #[ignore = "hourly: a fill by its shape at 8,000 rows, and at the sizes of EXACT_FILL_ROWS"]
 fn hourly_a_fill_by_its_shape() {
@@ -711,6 +756,7 @@ fn hourly_a_fill_by_its_shape() {
         shapes.push(shape("relaxed", batch, 0));
     }
     let people = sizes("EXACT_FILL_BESIDE", "0,3,4");
+    let mut failed = Vec::new();
     for rows in sizes("EXACT_FILL_ROWS", "8000") {
         let cases: Vec<(Shape, Option<usize>)> =
             shapes
@@ -729,34 +775,67 @@ fn hourly_a_fill_by_its_shape() {
                     let Some(&(shape, person)) = cases.get(place) else {
                         break;
                     };
-                    let counted = fill(rows, shape, person).unwrap();
-                    let mut text = line(rows, shape, &counted);
-                    if let Some(clock) = person {
-                        text = format!("{text}\n{}", beside(&counted.0, clock));
-                        // Printed and not asserted: a fill of 8,000 rows ends before
-                        // the person's first edit, and the law then has nothing to hold.
-                        let law = person_law(&counted.0);
-                        text = format!("{text}\n    the person's law: {law:?}");
-                    }
-                    assert!(counted.1.disk * 2 <= counted.1.live * 3, "{text}");
-                    lines.lock().unwrap().push((place, text));
+                    let (mut failed, mut judged) = (Vec::new(), false);
+                    let text = match fill(rows, shape, person) {
+                        Err(refusal) => {
+                            failed.push(refusal);
+                            format!("{rows} rows, {} rows a batch", shape.batch)
+                        }
+                        Ok(counted) => {
+                            let mut text = line(rows, shape, &counted);
+                            if let Some(clock) = person {
+                                let law = person_law(&counted.0);
+                                text = format!(
+                                    "{text}\n{}\n    the person's law: {law:?}",
+                                    beside(&counted.0, clock)
+                                );
+                                judged =
+                                    !counted.0.windows.is_empty() && !counted.0.edits.is_empty();
+                                failed.extend(law.err().filter(|_| judged));
+                            }
+                            if counted.1.disk * 2 > counted.1.live * 3 {
+                                failed.push("the rest is over the space mark".into());
+                            }
+                            text
+                        }
+                    };
+                    lines.lock().unwrap().push((place, text, failed, judged));
                 });
             }
         });
         let mut lines = lines.into_inner().unwrap();
         lines.sort();
-        for (_, text) in lines {
+        let judged = lines.iter().filter(|line| line.3).count();
+        for (_, text, refusals, _) in lines {
             println!("{text}");
+            failed.extend(
+                refusals
+                    .iter()
+                    .map(|refusal| format!("{text}\n    {refusal}")),
+            );
+        }
+        println!(
+            "{rows} rows: the person's law was held to in {judged} of {} fills beside a person",
+            4 * people.len()
+        );
+        if judged < people.len() {
+            failed.push(format!(
+                "{rows} rows: a person posted a window and an edit beside {judged} fills, where the check needs {}",
+                people.len()
+            ));
         }
     }
+    assert_eq!(failed, Vec::<String>::new());
 }
 
 /// The instrument's own check. A batch at the limit sent behind one of 100 rows, which
-/// floats, finds the logs holding it and is answered `Busy`; sent again on that reply it
-/// is accepted, and the fill is whole at rest. A writer that does not send a refused
-/// batch again is refused, since its store is short. And a person beside strict batches
-/// of 100 keeps the law, where a worker that serves nothing while it holds a reply is
-/// refused by a window's wait.
+/// floats, finds the logs holding it: the store refuses it, the worker serves it once
+/// more behind the flush it is charged, and the writer is answered `Busy` not once. A
+/// worker that serves no refused commit again answers it `Busy`; the writer sends it
+/// again on that reply and the fill is whole at rest. A writer that does not send a
+/// refused batch again is refused beside that worker, since its store is short. And a
+/// person beside strict batches of 100 keeps the law, where a worker that serves
+/// nothing while it holds a reply is refused by a window's wait.
 #[test]
 #[ignore = "hourly: the fill's instrument refuses a writer that drops a refused batch"]
 fn hourly_seeded_writer_that_drops_a_refused_batch_is_refused() {
@@ -767,10 +846,20 @@ fn hourly_seeded_writer_that_drops_a_refused_batch_is_refused() {
     let sound = fill(32_000, led, None).unwrap();
     println!("{}", line(32_000, led, &sound));
     assert!(
-        sound.0.busy > 0,
-        "no batch at the limit was answered `Busy`"
+        sound.0.tried > 0 && sound.0.busy == 0,
+        "a batch at the limit was not served once more, or was answered `Busy`"
     );
-    let drops = Shape { drops: true, ..led };
+    let once = Shape { once: true, ..led };
+    let answered = fill(32_000, once, None).unwrap();
+    println!("{}", line(32_000, once, &answered));
+    assert!(
+        answered.0.tried == 0 && answered.0.busy > 0,
+        "a worker that serves no refused commit again answered no batch `Busy`"
+    );
+    let drops = Shape {
+        drops: true,
+        ..once
+    };
     let refusal = fill(32_000, drops, None).unwrap_err();
     assert!(refusal.starts_with("the fill is short"), "{refusal}");
     println!("{refusal}");

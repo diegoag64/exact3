@@ -125,6 +125,9 @@ pub(crate) enum Seed {
     Unshared,
     /// A held reply waits for what light commits behind it are charged.
     HoldsLight,
+    /// A light commit past the share takes no figure while a refused commit's flush
+    /// is owed: its reply is posted when that flush is published.
+    FlushHolds,
 }
 
 /// What a session's maintenance may still have to write. `seen` is the store's pace as
@@ -200,7 +203,7 @@ impl Debt {
     /// the bounds is charged, less what maintenance wrote inside it under the log's bound.
     /// `bytes` are its request's: a light commit leaves what a held reply waits for as
     /// it stands, and so does one of a light commit's size that leaves the logs past
-    /// the share while a reply waits.
+    /// the share while a figure stands; with none, it takes what is owed above the float.
     pub(crate) fn charge(&mut self, pace: Pace, size: u64, bytes: usize) {
         if (self.resting && !self.seeded(Seed::RateOnce)) || self.rate == 0 {
             self.rate = rate(size);
@@ -235,12 +238,11 @@ impl Debt {
             let met = self.owed.min(self.ahead);
             (self.owed, self.ahead) = (self.owed - met, self.ahead - met);
             let small = (1..=LIGHT).contains(&bytes) && !self.seeded(Seed::HoldsLight);
-            let waits = self.waited > 0 || self.pressed > 0;
-            self.waited = if small && (under(pace) || waits) {
-                self.waited.min(self.owed)
-            } else {
-                self.owed.saturating_sub(self.float)
-            };
+            let waits = self.waited > 0 || (self.pressed > 0 && self.seeded(Seed::FlushHolds));
+            if !(small && (under(pace) || waits)) {
+                self.waited = self.owed.saturating_sub(self.float);
+            }
+            self.waited = self.waited.min(self.owed);
         }
         self.seen = pace;
     }

@@ -264,7 +264,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
         // A request served behind a refused call arms the rest again.
         settled = !!(retry = 0);
         const data = waiting.shift(), had = files;
-        if (held && data?.op === 'close') held = scope.postMessage(...held);
+        if (held && (data?.op === 'close' || !owes())) held = scope.postMessage(...held);
         await answer(data);
         ahead = data?.op === 'open' && !had && waiting[0];
       } else if (!held) break;

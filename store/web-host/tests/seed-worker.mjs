@@ -374,8 +374,9 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
         return defect === (left ? 'debt-pool-forgets' : 'debt-pool-rearms') ? 0 : kept;
       },
       // A seeded module owes nothing at an open, whatever its logs hold, until a commit.
-      // One never says work is in flight, so its worker waits for its rest.
-      debt: (session, bytes) => (asks = () => wasm.debt(session, 0), last = 'd', owes = untold || defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session, defect === 'debt-reads-wait' ? 1e9 : bytes) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
+      // One never says work is in flight, so its worker waits for its rest. One answers of
+      // a held reply as of a light commit, so it is posted once the logs are under five sixths.
+      debt: (session, bytes) => (asks = () => wasm.debt(session, 0), last = 'd', owes = untold || defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session, defect === 'debt-reads-wait' ? 1e9 : defect === 'debt-held-light' ? bytes || 1 : bytes) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {
@@ -448,6 +449,10 @@ serve({
     // A seeded worker says a store is new by the names it made.
     if (defect === 'fresh-made' && reply.value?.made !== undefined) reply.value.fresh = reply.value.made > 0;
     last = 'r';
+    // In the case of a reply held past five sixths, `r` is a reply posted.
+    if (defect?.startsWith('debt-held')) pace?.push(['r', 0, 0]);
+    // A seeded worker serves the commit behind a held reply ahead of it, where a call of its own was refused.
+    const jumps = defect === 'quota-own-jumps' && unanswered && commits.size > 1;
     unanswered = !!(kept = 0);
     // A seeded worker's refused reply swallows a pool step's refusal: the next reply carries none.
     if (defect?.endsWith('-swallows')) {
@@ -455,9 +460,9 @@ serve({
       swallows = !reply.ok;
     }
     // A seeded worker serves a close ahead of the reply it holds.
-    if (defect === 'queue-close-first' && closing && commits.has(reply.id)) late = [reply, transfers];
+    if ((jumps || (defect === 'queue-close-first' && closing)) && commits.has(reply.id)) late = [reply, transfers];
     else self.postMessage(reply, transfers);
-    if (reply.id === closing && late) self.postMessage(...late, closing = late = undefined);
+    if ((reply.id === closing || defect === 'quota-own-jumps') && late && late[0] !== reply) self.postMessage(...late, closing = late = undefined);
     const commit = commits.delete(reply.id);
     if (commit && owed) owed--;
     // A worker that reads again after an accepted commit's reply too.
