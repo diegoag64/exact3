@@ -21,7 +21,8 @@ paths = ["host/web-js", "host/web"]
 [[copy]]
 path = "host/web"
 from = "exact2 9d95ed765:host/web"
-oracle = "CSS and document projection tests, with the native Rust projection as a test-only reference"
+oracle = "CSS and document projection tests against the native projection, and public app plan acceptance against the generated decoder in the plan-readers gate unit"
+local_changes = ["serve.mjs follows the schema's base digest and required table counts on extended plans so the copied release builder can enumerate routes in both formats."]
 check = "cargo test -p exact-web --no-fail-fast"
 gate = true
 budget_ms = 1400

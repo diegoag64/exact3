@@ -470,7 +470,10 @@ const planFormat = JSON.parse(readFileSync(new URL('../../plan/tables/format.jso
 // Format prose is excluded recursively, as in the plan crate's digest.
 const formatDeclarations = value => Array.isArray(value) ? value.map(formatDeclarations)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith('_')).map(([key, child]) => [key, formatDeclarations(child)])) : value;
-const planFormatDigest = createHash('sha256').update('EXACT.PLAN.FORMAT.SHA256.V1\0').update(canonicalBytes(formatDeclarations(planFormat))).digest().subarray(0, 8);
+const digestPlanFormat = format => createHash('sha256').update('EXACT.PLAN.FORMAT.SHA256.V1\0').update(canonicalBytes(formatDeclarations(format))).digest().subarray(0, 8);
+const basePlanTables = planFormat.tables.filter(table => table.format_extension !== true);
+const basePlanDigest = digestPlanFormat({ ...planFormat, tables: basePlanTables });
+const extendedPlanDigest = digestPlanFormat(planFormat);
 const renderPolicies = planFormat.enums.RenderPolicy;
 const routeBuffers = new WeakMap();
 function planRoutes(bytes) {
@@ -483,8 +486,9 @@ function planRoutes(bytes) {
 /** The plan's route table, in its order: each route's name, pattern, render policy and whether it is the
  * `notfound` route (`routes.json`, LLP 1153 D3). Throws on a plan this format does not read. */
 export function planRouteTable(bytes) {
+  const digest = bytes.subarray(8, 16), extended = digest.equals(extendedPlanDigest);
   if (bytes.subarray(0, 4).toString() !== 'EXPL' || bytes.readUInt32LE(4) !== planFormat.formatVersion
-    || !bytes.subarray(8, 16).equals(planFormatDigest)) throw new Error('unknown plan format');
+    || (!extended && !digest.equals(basePlanDigest))) throw new Error('unknown plan format');
   let at = 32;
   const take = n => { const start = at; at += n; if (at > bytes.length) throw new Error('truncated plan'); return start; };
   const u32 = () => bytes.readUInt32LE(take(4));
@@ -506,11 +510,13 @@ export function planRouteTable(bytes) {
     throw new Error('unknown plan codec');
   };
   const routes = [];
-  for (const table of planFormat.tables) {
-    // A final table marked `omit_empty_tail` has no bytes when empty, and a written zero count is refused.
-    const omitted = table.omit_empty_tail === true && at === bytes.length;
+  for (const table of extended ? planFormat.tables : basePlanTables) {
+    // A base plan omits an empty tail. An extended plan writes its count
+    // before the required nonempty extension.
+    const baseTail = !extended && table.omit_empty_tail === true;
+    const omitted = baseTail && at === bytes.length;
     const count = omitted ? 0 : u32(), size = table.fields.reduce((n, field) => n + width(field.codec), 0);
-    if (table.omit_empty_tail === true && !omitted && count === 0) throw new Error('noncanonical plan');
+    if (count === 0 && ((baseTail && !omitted) || table.format_extension === true)) throw new Error('noncanonical plan');
     const start = take(count * size);
     if (table.name !== 'routes') continue;
     for (let i = 0; i < count; i++) {
