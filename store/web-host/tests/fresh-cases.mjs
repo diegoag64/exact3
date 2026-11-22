@@ -67,12 +67,16 @@ export function freshCases({worker, open, commit, row, range, get, same, storeNa
   }
 
   // A window that has the directory call and refuses it. Refused as a private window
-  // refuses it, by either name, the open answers with the memory store, at each open of the
-  // worker. The refusal leaves no record: a window that refuses the call once and then
-  // allows it is answered from the origin's files at the next open, where a store that
-  // was there before is found whole. Refused under any other name the open is refused,
-  // and so is an open whose directory refuses its first file call under either name.
-  // `seed` is a worker that answers every failure of its files with the memory store.
+  // refuses it, by either name, a worker's first open of a name answers with the memory
+  // store, and the worker's store of that name is then its memory: a window that refuses
+  // the call once and then allows it is answered from that memory at each later open, its
+  // destroy empties the memory, and a store of that name in the origin's files is left
+  // whole. A worker whose first open took the origin's files stays with them: where the
+  // window then refuses the call, a later open and a destroy are the host's failure, and so
+  // is a destroy in a worker that opened no store of that name. Refused under any other
+  // name the open is refused, and so is an open whose directory refuses its first file
+  // call under either name. `seed` is a worker that answers every failure of its files
+  // with the memory store.
   async function refused(name, seed = 'refused-file') {
     const answers = {};
     const asked = async (at, error, then) => {
@@ -100,10 +104,33 @@ export function freshCases({worker, open, commit, row, range, get, same, storeNa
         await commit(once, [row(8)]);
         await once.call('close');
         const second = await open(once, there);
-        same([second.storage, second.fresh, second.made, await get(once, [7]), await get(once, [8])], ['opfs', false, 0, [7], null], 'the open after it, which the window allows');
+        same([second.storage, second.fresh, await get(once, [7]), await get(once, [8])], ['memory', false, null, [8]], 'the open after it, which the window would allow its directory');
         await once.call('close');
-        answers[`once ${error}`] = [first.storage, second.storage];
+        same((await once.send('destroy', {name: there})).ok, true, 'a destroy of that memory store');
+        const third = await open(once, there);
+        same([third.storage, third.fresh, await get(once, [8])], ['memory', true, null], 'the open behind that destroy');
+        await once.call('close');
+        const whole = await open(kept, there);
+        same([whole.storage, whole.fresh, await get(kept, [7])], ['opfs', false, [7]], 'the origin\'s store of that name behind the memory store\'s destroy');
+        await kept.call('close');
+        answers[`once ${error}`] = [first.storage, second.storage, third.fresh];
       } finally { kept.stop(); once.stop(); }
+      // The window that allows its first call alone, and one that allows none in a worker
+      // that opened nothing.
+      const later = worker(`refused-later:${error}`), never = worker(`refused-directory:${error}`), plain = worker(), held = `${name}-${error}-later`;
+      const failure = {ok: false, refusal: {kind: 'HostFailure', reason: `${error}: the test refused this call`}};
+      try {
+        const first = await open(later, held);
+        await commit(later, [row(9)]);
+        await later.call('close');
+        const [destroyed, opened, unopened] = [await later.send('destroy', {name: held}), await later.send('open', {name: held, epoch: 1n}), await never.send('destroy', {name: held})];
+        const said = reply => reply.ok ? `ok ${reply.value?.storage ?? ''}`.trim() : `${reply.refusal.kind} ${reply.refusal.reason}`;
+        same([destroyed, opened, unopened].map(said), [failure, failure, failure].map(said), 'a destroy and an open in a worker whose window refuses the directory its first open was allowed, and a destroy in a worker that opened nothing');
+        const whole = await open(plain, held);
+        same([whole.storage, whole.fresh, await get(plain, [9])], ['opfs', false, [9]], 'the origin\'s store behind them');
+        await plain.call('close');
+        answers[`later ${error}`] = [first.storage, destroyed.refusal.kind, opened.refusal.kind, unopened.refusal.kind];
+      } finally { later.stop(); never.stop(); plain.stop(); }
     }
     for (const [error, kind] of [['QuotaExceededError', 'Full'], ['InvalidStateError', 'HostFailure'], ['NotFoundError', 'HostFailure'], ['AbortError', 'HostFailure']]) {
       answers[error] = await asked('refused-directory', error, (_, reply) => {
@@ -124,7 +151,7 @@ export function freshCases({worker, open, commit, row, range, get, same, storeNa
   // The shipped worker in a window as the browser gives it, private where the driver
   // opened it so: what the window's own directory call says, and what an open answers.
   async function privateWindow(name) {
-    const store = worker(), next = worker();
+    const store = worker(), next = worker(), bare = worker();
     try {
       const directory = await navigator.storage.getDirectory().then(() => 'allowed', error => error.name);
       const first = await open(store, name);
@@ -140,8 +167,15 @@ export function freshCases({worker, open, commit, row, range, get, same, storeNa
       const other = await open(next, name);
       same([other.storage, other.fresh, await get(next, [1])], storage === 'memory' ? ['memory', true, null] : ['opfs', false, [1]], 'an open in a new worker');
       await next.call('close');
-      return {directory, storage, fresh: [first.fresh, again.fresh, other.fresh]};
-    } finally { store.stop(); next.stop(); }
+      // A destroy acts on the store its worker's open named, and leaves a new one. In a
+      // worker that opened no store of the name it is the origin's: the host's failure
+      // where the window refuses its directory, and never `ok` with nothing destroyed.
+      const destroyed = await store.send('destroy', {name}), after = await open(store, name);
+      same([destroyed.ok, after.storage, after.fresh, await get(store, [1])], [true, storage, true, null], 'a destroy in the worker that opened the store, and the open behind it');
+      await store.call('close');
+      const unopened = await bare.send('destroy', {name: `${name}-unopened`});
+      return {directory, storage, fresh: [first.fresh, again.fresh, other.fresh], unopened: unopened.ok ? 'ok' : unopened.refusal.kind};
+    } finally { store.stop(); next.stop(); bare.stop(); }
   }
 
   return {told, refused, privateWindow};

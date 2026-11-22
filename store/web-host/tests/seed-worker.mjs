@@ -91,8 +91,8 @@ const quotaScope = {FileSystemFileHandle, navigator: {storage: {
   estimate: () => began(async () => (slow(), {quota: quota.limit, usage: charged() + quota.other})),
 }}};
 // A window that has the directory call and refuses it, as a private one does: `refused-directory:`
-// and the name of the error it is refused with, at every open, and `refused-once:` at a
-// worker's first open alone. `refused-file:` is a directory whose first file call, the look
+// and the name of the error it is refused with, at every call, `refused-once:` at a
+// worker's first call alone, and `refused-later:` at every call but the first. `refused-file:` is a directory whose first file call, the look
 // for the store's own directory, is refused with that name; `refused-file-all:` is that
 // under a worker that answers every failure of its files with the memory store.
 const [refusedAt, refusedAs] = defect?.startsWith('refused-') ? defect.split(':') : [];
@@ -100,7 +100,7 @@ let asked = 0;
 const refusedScope = {FileSystemFileHandle, navigator: {storage: {
   getDirectory: async () => {
     const refused = () => Promise.reject(new DOMException('the test refused this call', refusedAs));
-    if (refusedAt === 'refused-once' && asked++) return navigator.storage.getDirectory();
+    if (refusedAt === 'refused-once' ? asked++ : refusedAt === 'refused-later' && !asked++) return navigator.storage.getDirectory();
     return refusedAt.startsWith('refused-file') ? {getDirectoryHandle: refused} : refused();
   },
   estimate: () => navigator.storage.estimate(), persisted: () => navigator.storage.persisted(),

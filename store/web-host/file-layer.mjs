@@ -68,16 +68,18 @@ async function namesOf(directory, pool) {
 }
 
 export function fileSystem(scope) {
-  const memory = new Map();
+  const memory = new Map(), origin = new Set();
   const storage = scope.navigator.storage;
   const opfs = typeof storage?.getDirectory === 'function' &&
     typeof scope.FileSystemFileHandle?.prototype.createSyncAccessHandle === 'function';
   // `create` is false, or settles once the module is accepted: a directory is made after that.
   return async function directoryFiles(name, create) {
     // A private window has the call and refuses it, Firefox by the first of these names and
-    // WebKit by the second: with no `root` this open's store is the worker's memory.
-    const root = opfs && await storage.getDirectory().catch(error =>
-      /^(Security|Unknown)Error$/.test(error.name) ? null : Promise.reject(error));
+    // WebKit by the second: a worker's first accepted open of a name then takes its memory,
+    // and its store of that name stays the kind that open took. Any other call so refused fails.
+    const root = !memory.has(name) && opfs && await storage.getDirectory().catch(error =>
+      create && !origin.has(name) && /^(Security|Unknown)Error$/.test(error.name) ? null : Promise.reject(error));
+    if (root && create) Promise.resolve(create).then(() => origin.add(name), () => {});
     const directory = root && (await existing(() => root.getDirectoryHandle(name)) ??
       (create && (await create, await root.getDirectoryHandle(name, {create: true}))));
     if (root && !directory) return null;

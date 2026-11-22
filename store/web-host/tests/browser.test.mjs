@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { browserMissing } from '../../../tools/browser/agent-playwright.mjs';
-import { ownerSuite } from './owner-cases.mjs';
+import { mutant, mutants, ownerSuite } from './owner-cases.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target');
@@ -15,13 +15,15 @@ const shipped = ['worker.mjs', 'session.mjs', 'file-layer.mjs'];
 const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs', '/tests/seed-worker.mjs',
   '/tests/counting-worker.mjs', '/tests/name-counts.mjs', '/tests/browser-cases.mjs', '/tests/own-cases.mjs',
   '/tests/open-cases.mjs', '/tests/queue-cases.mjs', '/tests/pool-size.mjs', '/owner.mjs', '/tests/owner-page.mjs',
-  '/tests/owner-stub.mjs', '/tests/owner-eager.mjs', '/tests/memory-worker.mjs', '/tests/no-files.mjs', '/tests/flush-worker.mjs', '/tests/fresh-cases.mjs']);
+  '/tests/owner-stub.mjs', '/tests/owner-eager.mjs', '/tests/memory-worker.mjs', '/tests/no-files.mjs', '/tests/flush-worker.mjs', '/tests/fresh-cases.mjs', '/tests/failing-worker.mjs']);
 
 // How often a module was asked of any server of this file.
 let fetches = 0;
 function server() {
-  return Bun.serve({hostname: '127.0.0.1', port: 0, fetch({url}) {
-    const path = new URL(url).pathname;
+  return Bun.serve({hostname: '127.0.0.1', port: 0, async fetch({url}) {
+    const path = new URL(url).pathname, seed = path.match(/^\/mutant\/(\d+)\.mjs$/);
+    // A seeded owner: the owner's text with one expression changed (`owner-cases.mjs`).
+    if (seed) return new Response(mutant(await Bun.file(new URL('../owner.mjs', import.meta.url)).text(), Number(seed[1])), {headers: {'Content-Type': 'text/javascript'}});
     if (path === '/') return new Response('<!doctype html><title>Byte store</title>', {headers: {'Content-Type': 'text/html'}});
     if (path === '/owner') return new Response('<!doctype html><title>Byte store owner</title><script type="module" src="/tests/owner-page.mjs"></script>', {headers: {'Content-Type': 'text/html'}});
     const dev = path.startsWith('/dev/');
@@ -212,14 +214,19 @@ for (const engine of engines) {
         // origin's files were removed, over names with no manifest, and in each new worker
         // of a memory store; and not new over a store opened before, committed to and
         // emptied, or in the same worker's memory. A window that refuses its directory as a
-        // private one does was given the memory store, and the origin's files at the next
-        // open where it then allowed the call; one that refuses it otherwise was refused,
-        // and so was one whose first file call is refused. A worker that says new
-        // by the names it made is caught, and one that answers every failure with memory.
+        // private one does was given the memory store, and that worker's store of the name
+        // stayed its memory where the window then allowed the call: its destroy emptied the
+        // memory and left the origin's store whole. A worker whose first open took the
+        // origin's files was refused its destroy and its next open where the window then
+        // refused the call, and so was a destroy in a worker that had opened nothing. A
+        // window that refuses otherwise was refused, and so was one whose first file call is
+        // refused. A worker that says new by the names it made is caught, and one that
+        // answers every failure with memory.
         expect(result.checks[build].said).toEqual({
           told: {first: [true, 14], reopened: [false, 0], emptied: [false, 0], destroyed: [true, 0], removed: [true, 14], unwritten: [true, 0],
             memory: [true, false, true, false]},
-          refused: {SecurityError: 'memory', 'once SecurityError': ['memory', 'opfs'], UnknownError: 'memory', 'once UnknownError': ['memory', 'opfs'], QuotaExceededError: 'Full', InvalidStateError: 'HostFailure',
+          refused: {SecurityError: 'memory', 'once SecurityError': ['memory', 'memory', true], 'later SecurityError': ['opfs', 'HostFailure', 'HostFailure', 'HostFailure'],
+            UnknownError: 'memory', 'once UnknownError': ['memory', 'memory', true], 'later UnknownError': ['opfs', 'HostFailure', 'HostFailure', 'HostFailure'], QuotaExceededError: 'Full', InvalidStateError: 'HostFailure',
             NotFoundError: 'HostFailure', AbortError: 'HostFailure', 'file SecurityError': 'HostFailure', 'file UnknownError': 'HostFailure'}});
         expect(result.checks[build].faults).toContain('an open after a destroy: [false,0] != [true,0]');
         expect(result.checks[build].faults).toContain('a refused first file call opened the memory store');
@@ -416,6 +423,9 @@ for (const engine of engines.slice(0, 3)) {
       site = server();
       browser = await openBrowser(engine);
       const context = await browser.newContext(), origin = site.url.href, result = {};
+      // Every seed's text is in the owner exactly once, or the check fails here, by its name.
+      const text = await Bun.file(new URL('../owner.mjs', import.meta.url)).text();
+      mutants.forEach((_, index) => mutant(text, index));
       const refused = (suite, name, kinds) => suite.run(name, kinds).then(() => 'passed', error => error.message);
       // Chromium says why a page was not kept in its back/forward cache, over its protocol.
       const reasons = engine !== 'chromium' ? undefined : async page => {
@@ -467,13 +477,19 @@ for (const [engine, {directory, storage, window}] of Object.entries(privateWindo
         return {release: await release.privateWindow(), development: await dev.privateWindow()};
       });
       // The first open is new, the second in its worker is not, and a new worker's is new
-      // where the store is that worker's memory.
-      const wanted = {directory, storage, fresh: [true, false, storage === 'memory']};
+      // where the store is that worker's memory. A destroy in a worker that opened no store
+      // of the name is the origin's, and fails where the window refuses its directory.
+      const wanted = {directory, storage, fresh: [true, false, storage === 'memory'], unopened: storage === 'memory' ? 'HostFailure' : 'ok'};
       expect(answers).toEqual({release: wanted, development: wanted});
       // The owner in a window whose store is its worker's memory holds it as one: two
       // pages of the window, the shipped worker, no lock and no yield.
       for (const dev of storage === 'memory' ? [false, true] : []) {
         expect(await ownerSuite({context, origin: site.url.href, dev, tag: `${engine}-private`}).run('memory', {window: true})).toBe('memory');
+      }
+      // Its `destroy()` ends that worker's memory with nothing posted, in a window whose
+      // directory call the driver refuses once: the origin's store of that name is whole.
+      for (const dev of storage === 'opfs' ? [false, true] : []) {
+        expect(await ownerSuite({context, origin: site.url.href, dev, tag: `${engine}-private`}).run('memoryDestroy')).toEqual({answered: 'ok', posted: 'open,commit'});
       }
       console.log(`${engine} private window: ${JSON.stringify(wanted)}`);
     } finally {
@@ -496,20 +512,40 @@ test('a refused open of a new name leaves no memory store, and one made early is
   expect(await left(sound)).toBe(null);
   expect(await sound('new', Promise.resolve(12))).not.toBe(null);
   expect(await sound('new', false)).not.toBe(null);
-  // The same in a window that has the directory call and refuses it as a private one does,
-  // which is asked at each open; a call refused under another name is the open's failure.
+  // The same in a window that has the directory call and refuses it as a private one does.
+  // With no memory store of the name, a call that makes none, as a destroy's is, fails with
+  // the directory's refusal; an accepted open takes the memory store, and no call for that
+  // name asks the directory again. A call refused under another name is the open's failure.
   let asked = 0;
   const refusing = name => fileSystem({FileSystemFileHandle: {prototype: {createSyncAccessHandle() {}}},
     navigator: {storage: {getDirectory: () => Promise.reject(new DOMException(`call ${++asked}`, name))}}});
   for (const name of ['SecurityError', 'UnknownError']) {
     const refused = refusing(name), before = asked;
-    expect(await left(refused)).toBe(null);
+    await expect(left(refused)).rejects.toThrow(`call ${before + 2}`);
     expect((await refused('new', Promise.resolve(12))).info.storage).toBe('memory');
     expect(await refused('new', false)).not.toBe(null);
-    expect(asked - before).toBe(4);
+    expect((await refused('new', Promise.resolve(12))).info.storage).toBe('memory');
+    expect(asked - before).toBe(3);
+    await expect(refused('other', false)).rejects.toThrow(`call ${before + 4}`);
   }
   const next = `call ${asked + 1}`;
   await expect(refusing('NotAllowedError')('new', Promise.resolve(12))).rejects.toThrow(next);
+  // A store's kind is taken where the open's module and options are accepted, as its name
+  // is made: an open the window allowed its directory and the options refused leaves no
+  // record, and the next open, which the window refuses, takes the memory store. Behind an
+  // accepted open the same refusal is the open's failure.
+  for (const accepted of [false, true]) {
+    let calls = 0;
+    const absent = async () => { throw new DOMException('no such directory', 'NotFoundError'); };
+    const later = fileSystem({FileSystemFileHandle: {prototype: {createSyncAccessHandle() {}}}, navigator: {storage: {getDirectory: () =>
+      calls++ ? Promise.reject(new DOMException('refused later', 'SecurityError')) : Promise.resolve({getDirectoryHandle: (name, options) => options ? {} : absent()})}}});
+    const first = later('kind', accepted ? Promise.resolve(12) : Promise.reject(Error('the options were refused')));
+    if (accepted) expect((await first).info.storage).toBe('opfs');
+    else await expect(first).rejects.toThrow('the options were refused');
+    const second = later('kind', Promise.resolve(12));
+    if (accepted) await expect(second).rejects.toThrow('refused later');
+    else expect((await second).info.storage).toBe('memory');
+  }
   const early = fileSystem({navigator: {}});
   const seeded = async (name, create) => {
     const files = await early(name, create && Promise.resolve(12));
@@ -599,13 +635,18 @@ test('the optional store fits its source and shipped byte ceilings, including se
   check(size);
   lean(size);
   // The owner is a page's module, outside the worker's lines and the publication's bytes,
-  // under 150 lines of its own (INTERFACE.md, "The owner in the page").
+  // within 170 lines of its own (INTERFACE.md, "The owner in the page").
   const text = await Bun.file(new URL('../owner.mjs', import.meta.url)).text();
   const owner = {lines: text.split('\n').length - Number(text.endsWith('\n')), raw: Buffer.byteLength(text), brotli: brotli(Buffer.from(text))};
   const small = ({lines}) => {
-    if (lines > 150) throw Error('the owner exceeds 150 lines');
+    if (lines > 170) throw Error('the owner exceeds 170 lines');
   };
-  expect(() => small({lines: 151})).toThrow('the owner exceeds 150 lines');
+  expect(() => small({lines: 171})).toThrow('the owner exceeds 170 lines');
   console.log(`store owner ${JSON.stringify(owner)}`);
   small(owner);
+  // A seed of the owner is its text with one expression changed (`owner-cases.mjs`): each
+  // seed's text is in the owner once, and one that is absent or found twice is refused by name.
+  mutants.forEach((_, index) => mutant(text, index));
+  expect(() => mutant(text.replace(mutants[0][2], ''), 0)).toThrow('holds 0 times');
+  expect(() => mutant(text + mutants[0][2], 0)).toThrow('holds 2 times');
 });

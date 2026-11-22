@@ -2,10 +2,10 @@ prepare = "bun install --frozen-lockfile && cargo build -p exact-store-web-host 
 check = "EXACT_STORE_READINGS=1 EXACT_STORE_ENGINES=chromium,firefox,webkit bun test store/web-host/tests/browser.test.mjs"
 
 gate = false
-hourly_seconds = 655.0
+hourly_seconds = 800.0
 
 paths = ["store/web-host", "store/api", "store/files", "store/memory", "store/web", "tools/browser/launch.mjs", "tools/browser/agent-playwright.mjs"]
 
 exclusive = ["browser"]
 
-reason = "Real workers compare the release and development stores with the reference answers, refuse seeded file faults, count bridge work, read the 64,000-row shapes and read what an open costs over a 4 MiB log at each shape. Two pages of one profile hand the store over through the owner, and seeded owners are refused. A private window of each engine is given the store its directory call allows."
+reason = "Real workers compare the release and development stores with the reference answers, refuse seeded file faults, count bridge work, read the 64,000-row shapes and read what an open costs over a 4 MiB log at each shape. Two pages of one profile hand the store over through the owner, and seeded owners are refused, each seed of one changed expression by its own case. A private window of each engine is given the store its directory call allows."

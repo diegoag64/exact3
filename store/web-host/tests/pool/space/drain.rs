@@ -564,7 +564,7 @@ fn law(spell: u64, [offline, drain]: &[Count; 2], floor: usize) -> Result<(), St
 }
 
 /// What a case is read for: the law with a floor of the person's edits, the reading of
-/// the whole spell in one commit, or a seed's refusal, which begins with these words.
+/// the whole spell in one commit, or a seed's refusal, which is these words, counts and all.
 #[derive(Clone, Copy)]
 enum Wants {
     Law(usize),
@@ -639,9 +639,13 @@ fn hourly_a_drain_beside_a_person_keeps_its_law_at_the_workers_pace() {
         cases.push(((rows, SPELL, 100), 1, Seed::None, Wants::Law(2)));
         cases.push(((rows, SPELL, SPELL), 1, Seed::None, Wants::Whole));
     }
-    let merges = Wants::Refused("the drain published 8 merges between levels");
+    let merges = Wants::Refused(
+        "the drain published 8 merges between levels behind the spell's 2, where its law allows 4",
+    );
     cases.push(((64_000, SPELL, 1), 1, Seed::None, merges));
-    let waits = Wants::Refused("a window waited for");
+    let waits = Wants::Refused(
+        "a window waited for 1480 calls, and 0 did not return their rows; an edit waited for 1480 calls",
+    );
     cases.push(((64_000, SPELL, 10), 1, Seed::CallsFirst, waits));
     let counted = table(&cases);
     let mut failed = Vec::new();
@@ -656,7 +660,7 @@ fn hourly_a_drain_beside_a_person_keeps_its_law_at_the_workers_pace() {
             Wants::Law(floor) => counted.and_then(|counted| law(SPELL, counted, floor)),
             Wants::Whole => counted.and_then(whole),
             Wants::Refused(words) => match counted.and_then(|counted| law(SPELL, counted, 6)) {
-                Err(refusal) if refusal.starts_with(words) => Ok(()),
+                Err(refusal) if refusal == words => Ok(()),
                 other => Err(format!("the seed was answered {other:?}")),
             },
         };

@@ -55,16 +55,25 @@ const seeds = {
 
 let store, log, sent = [];
 // The worker the owner is given: the shipped one, with each message it is posted noted, one
-// operation held at a gate where a case asks, and its end delayed where a case asks.
-function worker({path, seed, lag = 0}) {
+// operation held at a gate where a case asks, and its end delayed where a case asks. The
+// owner's barrier is answered here, and not sent, where a case names its answer: `ok` under
+// the seed, or the refusal `barrier`. A worker's failure is the engine's own `error` event,
+// passed on unless the seed is a worker that fails without a word.
+function worker({path, seed, lag = 0, barrier, busy}) {
   const real = new Worker(new URL(path, location.href), {type: 'module'});
-  const mine = log, port = {
+  const mine = log, ops = new Map(), own = [], port = {
     onmessage: null,
+    onerror: null,
     postMessage(message, transfer = []) {
       mine.posted.push(message.op);
+      own.push(message.op);
+      ops.set(message.id, message.op);
       mine.at[message.op] ??= stamp();
-      if (seed === 'barrierless' && message.op === 'commit' && message.strict && message.bytes.byteLength === 4) {
-        return void queueMicrotask(() => port.onmessage({data: {id: message.id, ok: true, value: null}}));
+      // Every open answered `Busy` at once, where a case counts the opens of one grant.
+      if (busy && message.op === 'open') return void queueMicrotask(() => port.onmessage({data: {id: message.id, ok: false, refusal: {kind: 'Busy'}}}));
+      if ((barrier || seed === 'barrierless') && message.op === 'commit' && message.strict && message.bytes.byteLength === 4) {
+        const reply = barrier ? {ok: false, refusal: {kind: barrier}} : {ok: true, value: null};
+        return void queueMicrotask(() => port.onmessage({data: {id: message.id, ...reply}}));
       }
       const send = () => real.postMessage(message, transfer);
       if (mine.gate === message.op) mine.pass = send, mine.gate = `${message.op} reached`;
@@ -78,9 +87,16 @@ function worker({path, seed, lag = 0}) {
   };
   real.onmessage = event => {
     if (event.data.loose) mine.loose += event.data.loose;
-    if (event.data.id !== undefined) port.onmessage?.(event);
+    if (event.data.id === undefined) return;
+    mine.answered.push(ops.get(event.data.id));
+    port.onmessage?.(event);
+  };
+  real.onerror = event => {
+    event.preventDefault();
+    if (seed !== 'mute') port.onerror?.(event);
   };
   mine.real = real;
+  mine.workers.push(own);
   return port;
 }
 
@@ -91,6 +107,8 @@ window.rig = {
     switch (name) {
       case 'hide': Object.assign(seen, {visible: false, focused: false}); fire(window, 'blur'); fire(document, 'visibilitychange'); break;
       case 'show': seen.visible = true; fire(document, 'visibilitychange'); break;
+      // The page can be seen and its event has not come: a timer that runs here runs before it.
+      case 'seen': seen.visible = true; break;
       case 'focus': Object.assign(seen, {visible: true, focused: true}); fire(document, 'visibilitychange'); fire(window, 'focus'); break;
       case 'blur': seen.focused = false; fire(window, 'blur'); break;
       case 'freeze': case 'resume': fire(document, name); break;
@@ -101,16 +119,18 @@ window.rig = {
     return stamp();
   },
   // An owner over a store: `module` is the owner's, sound or the stub, and the rest its options.
-  async start(name, {module = '/owner.mjs', path = '/worker.mjs', seed, lag, slow, ...options} = {}) {
+  // `gate` holds the first of that operation from the owner's first worker on.
+  async start(name, {module = '/owner.mjs', path = '/worker.mjs', seed, lag, slow, barrier, busy, gate, ...options} = {}) {
     seeds[seed]?.();
-    const mine = log = {posted: [], at: {}, ended: [], events: [], loose: 0};
+    const mine = log = {posted: [], answered: [], workers: [], at: {}, ended: [], events: [], loose: 0, gate};
     sent = [];
     const {owner} = await import(module);
-    store = owner(name, () => worker({path, seed, lag}), {...options,
+    store = owner(name, () => worker({path, seed, lag, barrier, busy}), {...options,
       ...(slow && {options: {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n}}),
-      change: ({owned, opened, refusal}) => mine.events.push({owned, at: stamp(), made: opened?.made, fresh: opened?.fresh, storage: opened?.storage, refusal: refusal?.kind})});
+      change: ({owned, opened, refusal, unflushed}) => mine.events.push({owned, at: stamp(), made: opened?.made, fresh: opened?.fresh, storage: opened?.storage, refusal: refusal?.kind, unflushed})});
   },
-  log: () => ({posted: log.posted, at: log.at, ended: log.ended, events: log.events, gate: log.gate, loose: log.loose}),
+  // `workers` are the operations each worker the owner started was posted, and `answered` the operations replied to.
+  log: () => ({posted: log.posted, answered: log.answered, workers: log.workers, at: log.at, ended: log.ended, events: log.events, gate: log.gate, loose: log.loose}),
   // Waits until the page's last word is `owned`, and says whether it came.
   async until(owned, ms = 5000) {
     for (const end = performance.now() + ms; performance.now() < end; await sleep(5)) {
@@ -122,8 +142,17 @@ window.rig = {
   },
   gate(op) { log.gate = op; },
   pass() { log.gate = undefined; log.pass(); },
-  // Ends the worker behind the owner's back, as a crash of the worker does.
+  // Ends the worker behind the owner's back: it answers nothing more and says nothing.
   kill() { log.real.terminate(); },
+  // Ends a worker `bare` kept, and its lease with it.
+  drop() { window.kept.port.terminate(); },
+  // Every message an owner posts on the store's channel from here on, this page's included.
+  listen(title) {
+    window.heard = [];
+    window.listening = new BroadcastChannel(title);
+    window.listening.onmessage = event => window.heard.push(event.data);
+  },
+  heard: () => window.heard,
   put: async (first, rows = 1, strict = true) => kind(await store.call('commit', {bytes: batch(first, rows), strict})),
   // Posts batches with no wait between them; `sent` then says how each was answered.
   post(first, count, rows, strict = true) {
