@@ -750,6 +750,56 @@ fn clock_input(
 }
 
 #[test]
+fn clock_command_reports_time_after_three_captured_firings() {
+    use exact_engine_api::Deadlines;
+    let (app, mut state) = clock_app("command-time");
+    assert!(matches!(
+        state.handle(Op::Input(Event::Clock { by_ms: Some(5.) })),
+        Ok(Answer::Verdict(Verdict::Accepted))
+    ));
+    for at in [10., 20., 30.] {
+        let arm = state.engine.armed_deadline().unwrap();
+        assert_eq!(clock_input(&mut state, arm, at), Verdict::Accepted);
+    }
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["3"]);
+    let dir = crate::default_dir(&app.0).unwrap();
+    let socket = crate::socket(&dir);
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let request = exact_op::Request {
+        verb: "clock",
+        host: None,
+        target: Some("+2".into()),
+        flags: Default::default(),
+        args: Default::default(),
+        argv: vec![],
+        cwd: app.0.clone(),
+    };
+    let outcome = std::thread::scope(|scope| {
+        let owner = scope.spawn(|| crate::cli::clock(&request));
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut input = std::io::BufReader::new(stream.try_clone().unwrap());
+        while let Some(api::Request { seq, op }) = api::receive(&mut input).unwrap() {
+            let result = state.handle(op);
+            let checkpoint = state.checkpoint();
+            api::send(
+                &mut stream,
+                &api::Reply {
+                    seq,
+                    result,
+                    checkpoint,
+                },
+            )
+            .unwrap();
+        }
+        owner.join().unwrap()
+    });
+    std::fs::remove_file(socket).unwrap();
+    let engine_now = state.engine.deadline().unwrap().now_ms;
+    assert_eq!(engine_now, 32.);
+    assert_eq!(outcome.result["now_ms"], engine_now, "clock command result");
+}
+
+#[test]
 fn captured_clock_replays_each_step_and_restores_the_pending_deadline_once() {
     use exact_engine_api::Deadlines;
     let (_app, mut state) = clock_app("restore");
@@ -793,7 +843,7 @@ fn captured_clock_replays_each_step_and_restores_the_pending_deadline_once() {
 }
 
 #[test]
-fn clock_and_shown_callbacks_outlive_neither_a_typed_edit_nor_a_reopen() {
+fn typed_edit_refuses_old_clock_and_shown_identities_and_accepts_current_ones() {
     use exact_engine_api::{Deadlines, ShownInputs};
     let (_app, mut state) = clock_app("typed-edit");
     let Answer::Revision(Ok(Some(revision))) = state.handle(Op::TakeRevision).unwrap() else {
@@ -860,6 +910,23 @@ fn clock_and_shown_callbacks_outlive_neither_a_typed_edit_nor_a_reopen() {
     assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
     assert_eq!(clock_input(&mut state, fresh, 20.), Verdict::Accepted);
     assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["3"]);
+
+    assert_eq!(state.seen.presented, h.revision);
+    let current = state.engine.shown_identity();
+    assert_ne!(current, shown);
+    let turns = state.engine.turns(0).len() as u64;
+    assert_eq!(
+        state
+            .engine
+            .post_shown(current, h.revision, node_generation, Event::Press { node }),
+        Verdict::Queued
+    );
+    assert!(matches!(
+        state.handle(Op::Run),
+        Ok(Answer::Verdict(Verdict::Accepted))
+    ));
+    assert_eq!(state.engine.turns(turns).len(), 1);
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["4"]);
 }
 
 #[test]
@@ -890,6 +957,97 @@ fn late_live_wake_restores_the_live_repeat_deadline() {
     let next = state.engine.armed_deadline().unwrap();
     assert_eq!(clock_input(&mut state, next, 30.), Verdict::Accepted);
     assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
+}
+
+#[test]
+fn live_wake_replays_two_timers_and_names_a_step_with_a_missing_sample() {
+    use exact_engine_api::Deadlines;
+    for real in [false, true] {
+        let (_app, mut state) = clock_fixture(
+            "two-live-timers",
+            r#"component App
+  state beats = 0
+  state once = 0
+  action beat
+    beats = beats + 1
+  action finish
+    once = once + 1
+  task repeat mount
+    every(10, beat)
+  task oneShot mount
+    after(20, finish)
+  view
+    text `${beats}:${once}`
+"#,
+        );
+        let start = std::time::Instant::now();
+        let sample = move || {
+            25. + if real {
+                start.elapsed().as_secs_f64() * 1000.
+            } else {
+                0.
+            }
+        };
+        assert_eq!(state.engine.live_clock(Box::new(sample)), Verdict::Accepted);
+        let arm = state.engine.armed_deadline().unwrap();
+        assert_eq!(arm.time.at_ms, 10.);
+        assert_eq!(clock_input(&mut state, arm, 25.), Verdict::Accepted);
+        let paths = ["beats".into(), "once".into()];
+        assert_eq!(state.engine.state(&paths).unwrap(), ["1", "1"]);
+        let turns = state.engine.turns(0);
+        let [_, first, second] = turns.as_slice() else {
+            panic!("one wake must record two timer callbacks: {turns:?}");
+        };
+        for (turn, at) in [(first, 10.), (second, 20.)] {
+            let Cause::ClockFired(firing) = &turn.cause else {
+                panic!("each callback must record its capture: {turn:?}");
+            };
+            assert_eq!(firing.step.unwrap().scheduled_ms, Some(at));
+        }
+        let deadline = state.engine.deadline().unwrap();
+        if !real {
+            assert_eq!((deadline.now_ms, deadline.at_ms), (25., 30.));
+        }
+        let checkpoint = state.checkpoint();
+        if !real {
+            let Entry::Clock(firing) = &mut state.journal[2] else {
+                panic!("the second callback must be journaled");
+            };
+            let live = firing.live.as_mut().unwrap();
+            let sample = live
+                .samples
+                .pop()
+                .expect("a callback recorded a clock sample");
+            let error = state.handle(Op::Reopen(checkpoint.clone())).unwrap_err();
+            assert_eq!(error.code, Code::NotReproduced);
+            assert_eq!(
+                error.message,
+                "clock step in turn 2 replays as StaleGeneration"
+            );
+            println!("missing sample: {}", error.message);
+            assert_eq!(state.checkpoint(), checkpoint);
+            assert_eq!(state.engine.turns(0), turns);
+            assert_eq!(state.engine.deadline(), Some(deadline));
+            let Entry::Clock(firing) = &mut state.journal[2] else {
+                panic!("the refused reopen must leave the journal alone");
+            };
+            firing.live.as_mut().unwrap().samples.push(sample);
+        }
+        let reopened = state.handle(Op::Reopen(checkpoint));
+        assert!(
+            matches!(reopened, Ok(Answer::Url(_))),
+            "real={real}: {reopened:?}"
+        );
+        assert_eq!(state.engine.turns(0), turns);
+        assert_eq!(state.engine.deadline(), Some(deadline));
+        let next = state.engine.armed_deadline().unwrap();
+        assert_ne!(next.construction, arm.construction);
+        assert_eq!(
+            clock_input(&mut state, next, deadline.at_ms),
+            Verdict::Accepted
+        );
+        assert_eq!(state.engine.state(&paths).unwrap(), ["2", "1"]);
+    }
 }
 
 fn refused_one_shot_checkpoint(reuse_digest: bool) -> Result<(), exact_engine_api::Deadline> {
@@ -935,6 +1093,56 @@ fn refused_one_shot_checkpoint(reuse_digest: bool) -> Result<(), exact_engine_ap
     ));
     assert_eq!(state.engine.deadline().unwrap().at_ms, 10.);
     Ok(())
+}
+
+#[test]
+fn refused_captured_step_spends_one_timer_and_keeps_the_next() {
+    use exact_engine_api::Deadlines;
+    let (_app, mut state) = clock_fixture(
+        "refused-with-pending",
+        r#"component App
+  state divisor = 1
+  state count = 0
+  action fail
+    divisor = 0
+  action add
+    count = count + 1
+  task first mount
+    after(10, fail)
+  task second mount
+    after(20, add)
+  view
+    column
+      text `${count}`
+      for i in range(1 / divisor) key=i
+        text `${i}`
+"#,
+    );
+    let old = state.engine.armed_deadline().unwrap();
+    assert_eq!(old.time.at_ms, 10.);
+    assert_eq!(clock_input(&mut state, old, 20.), Verdict::CommitRefused);
+    let paths = ["divisor".into(), "count".into()];
+    assert_eq!(state.engine.state(&paths).unwrap(), ["1", "0"]);
+    let turns = state.engine.turns(0);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1].verdict, Verdict::CommitRefused);
+    let pending = state.engine.deadline().unwrap();
+    assert_eq!((pending.now_ms, pending.at_ms), (10., 20.));
+    assert_eq!(clock_input(&mut state, old, 20.), Verdict::OwnerGone);
+    assert_eq!(state.engine.turns(0), turns);
+    let checkpoint = state.checkpoint();
+    assert!(matches!(
+        state.handle(Op::Reopen(checkpoint)),
+        Ok(Answer::Url(_))
+    ));
+    assert_eq!(state.engine.turns(0), turns);
+    assert_eq!(state.engine.deadline(), Some(pending));
+    let second = state.engine.armed_deadline().unwrap();
+    assert_eq!(clock_input(&mut state, second, 20.), Verdict::Accepted);
+    assert_eq!(clock_input(&mut state, second, 20.), Verdict::OwnerGone);
+    assert_eq!(state.engine.state(&paths).unwrap(), ["1", "1"]);
+    assert_eq!(state.engine.turns(turns.len() as u64).len(), 1);
+    assert_eq!(state.engine.deadline(), None);
 }
 
 #[test]

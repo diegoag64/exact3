@@ -578,7 +578,7 @@ impl ClockArm {
         self.active = false;
     }
 
-    #[cfg(all(test, exact_canvas_draw))]
+    #[cfg(test)]
     pub(super) fn keep_retired_lease(&mut self, arm: ArmedDeadline) {
         assert_eq!(self.serial, arm.owner);
         assert!(!self.active);
@@ -835,23 +835,28 @@ impl<S: Answering> Interim<S> {
         if firing.arm.construction.session != self.scene.session() {
             return Verdict::WrongSession;
         }
-        let Some(r) = self.runner.as_ref() else {
+        if self.runner.is_none() {
             return Verdict::Ended;
-        };
+        }
         let cutoff = firing
             .live
             .as_ref()
             .map_or(firing.now_ms, |live| live.cutoff_ms);
-        let scheduled = r.timer_due_ms().filter(|due| *due <= cutoff);
         let Some(step) = firing.step else {
             return Verdict::AppRefused;
         };
-        if scheduled != step.scheduled_ms || cutoff - r.now_ms() != step.by_ms {
-            return Verdict::StaleGeneration;
-        }
-        let record = Firing::<S>::from_firing(firing.clone()).expect("replay records its firing");
+        let run = |me: &mut Self| {
+            let runner = me.runner.as_ref().expect("an open runner");
+            let scheduled = runner.timer_due_ms().filter(|due| *due <= cutoff);
+            if scheduled != step.scheduled_ms || cutoff - runner.now_ms() != step.by_ms {
+                return Verdict::StaleGeneration;
+            }
+            let record =
+                Firing::<S>::from_firing(firing.clone()).expect("replay records its firing");
+            me.clock_step(Cause::ClockFired(record), cutoff)
+        };
         let Some(live) = &firing.live else {
-            return self.clock_step(Cause::ClockFired(record), cutoff);
+            return run(self);
         };
 
         let observations = Rc::new(RefCell::new(live.samples.clone().into_iter()));
@@ -867,7 +872,8 @@ impl<S: Answering> Interim<S> {
                     0.
                 })
             })));
-        let verdict = self.clock_step(Cause::ClockFired(record), cutoff);
+        // Seek mode clamps overdue deadlines to its takeover time. Compare in live mode.
+        let verdict = run(self);
         let runner = self.runner.as_mut().expect("an open runner");
         let reproduced = observations.borrow().len() == 0
             && extra_reads.get() == 0

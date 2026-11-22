@@ -727,6 +727,7 @@ grow = [
   [20, "Replay each admitted wake against the reconstructed schedule and retain the originating arm in its turn."],
   [9, "Replay captured clock and shown input with the selected engine."],
   [4, "Checkpoint admitted spent clock callbacks and refuse a replay that observes different input."],
+  [-3, "Project settled captured clock time and subsequent seek intervals in the command answer."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -928,6 +929,7 @@ grow = [
   [73, "Post captured wakes through the selected deadline receiver, reserve their shared FIFO slots, and verify the reservation bound."],
   [148, "Select captured deadline and shown receivers at construction and verify independent selection."],
   [324, "Protect captured FIFO positions, admit wakes before reserving space, and record live clock samples without a captured payload in plain turns."],
+  [5, "Validate a replayed live clock step against the schedule in live mode."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

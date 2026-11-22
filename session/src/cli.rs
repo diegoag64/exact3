@@ -587,19 +587,16 @@ pub fn clock(request: &Request) -> Outcome {
     })
 }
 
-/// Clock intervals in the journal sum to the engine's current virtual time.
+/// Read settled time from captured firings and add subsequent seek intervals.
 pub fn clock_time(turns: &[exact_engine_api::Turn]) -> f64 {
-    turns
-        .iter()
-        .filter_map(|t| match t.cause {
-            exact_engine_api::Cause::Event(Event::Clock { by_ms: Some(ms) })
-                if t.verdict == Verdict::Accepted =>
-            {
-                Some(ms)
-            }
-            _ => None,
-        })
-        .sum()
+    use exact_engine_api::Cause;
+    turns.iter().fold(0., |now, t| match &t.cause {
+        Cause::ClockFired(firing) => firing.now_ms,
+        Cause::Event(Event::Clock { by_ms: Some(ms) }) if t.verdict == Verdict::Accepted => {
+            now + ms
+        }
+        _ => now,
+    })
 }
 
 pub fn back(request: &Request) -> Outcome {

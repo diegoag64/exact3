@@ -136,12 +136,17 @@ pub fn current() -> BTreeSet<String> {
     #[cfg(exact_native)]
     {
         let kinds = enum_names::names::<exact_scene::NativeEvent>("exact_scene::NativeEvent");
+        let core = scene_kinds("native_events", "NativeEvent");
+        let mut selected = core.clone();
+        if cfg!(exact_canvas_field_events) {
+            selected.extend(scene_kinds("native_field_events", "NativeEvent"));
+        }
         assert_eq!(
-            kinds,
-            scene_kinds("native_events", "NativeEvent"),
+            kinds, selected,
             "the compiled native product accepts the complete declaration table"
         );
-        found.extend(kinds);
+        // The inventory lists core configurations; the native matrix exercises field events too.
+        found.extend(core);
     }
     for (file, namespace) in [
         ("lib.rs", "exact_engine_api"),

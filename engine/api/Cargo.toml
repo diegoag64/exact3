@@ -12,7 +12,7 @@ exact-location = { path = "../../location" }
 serde = { version = "1", features = ["derive"] }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_canvas_draw)', 'cfg(exact_native)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_canvas_draw)', 'cfg(exact_canvas_field_events)', 'cfg(exact_native)'] }
 
 [dev-dependencies]
 toml = "0.8"

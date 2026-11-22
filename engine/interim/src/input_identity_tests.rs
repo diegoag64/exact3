@@ -142,6 +142,64 @@ fn each_clock_and_shown_authority_comparison_is_required() {
 }
 
 #[test]
+fn seeded_active_arm_accepts_a_wake_after_hide() {
+    let source = r#"component App
+  state visible = true
+  state count = 0
+  action hide
+    visible = false
+  action add
+    count = count + 1
+  task timer when visible
+    after(10, add)
+  view
+    button "Hide" press=hide testId="hide"
+"#;
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    std::fs::write(&entry, source).unwrap();
+    for seed in [false, true] {
+        let mut engine = TestEngine::from_captured_app(&entry, 7).unwrap();
+        engine.open("/").unwrap();
+        let arm = engine.armed_deadline().unwrap();
+        let Answered::Node(Some(node)) = engine
+            .sync(Question::Find {
+                test_id: "hide".into(),
+            })
+            .unwrap()
+        else {
+            panic!("the hide button is mounted");
+        };
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.deadline(), None);
+        let before = engine.turns(0).len();
+        if seed {
+            engine
+                .replies
+                .as_mut()
+                .unwrap()
+                .clock
+                .arm_mut()
+                .unwrap()
+                .keep_retired_lease(arm);
+        }
+        let verdict = wake(&mut engine, arm);
+        println!("retain retired active flag={seed}: {verdict:?}");
+        assert_eq!(
+            verdict,
+            if seed {
+                Verdict::Accepted
+            } else {
+                Verdict::OwnerGone
+            }
+        );
+        assert_eq!(engine.turns(0).len(), before + usize::from(seed));
+        assert_eq!(engine.state(&["count".into()]).unwrap(), ["0"]);
+    }
+}
+
+#[test]
 fn captured_input_checks_at_most_one_owner_and_four_fields_per_door() {
     for retained in [8, 64] {
         for clock in [false, true] {

@@ -23,6 +23,10 @@ component App
   action cancel
     count = count + 1
     preventDefault()
+  action focusField
+    draft = "focused"
+  action blurField
+    draft = "blurred"
   view
     column navigationKey="root" navigate=navigate
       button press=add testId="add"
@@ -32,6 +36,7 @@ component App
       button press=disable testId="disable"
         text "Disable"
       if visible
+        input focus=focusField blur=blurField disabled=disabled testId="field" aria-label="Draft"
         button press=add disabled=disabled testId="action"
           text "Action"
         dialog id="dialog" close=add cancel=cancel testId="dialog"
@@ -63,21 +68,30 @@ fn input(target: Target, kind: NativeEvent) -> Event {
 pub(super) fn completion_native_identity_matrix() {
     let count = NativeEvent::SPELLINGS.split_whitespace().count();
     assert!(
-        count >= 4,
+        count >= 4 + 2 * usize::from(cfg!(exact_canvas_field_events)),
         "the native product must accept every current callback kind"
     );
     for kind in (0..count as u32)
         .map(|id| NativeEvent::of(id).expect("each declared native kind is accepted"))
     {
-        let id = match kind {
-            NativeEvent::Activate | NativeEvent::Navigate => "action",
-            NativeEvent::Close | NativeEvent::RequestClose => "dialog",
+        let (id, draft) = match kind {
+            NativeEvent::Activate | NativeEvent::Navigate => ("action", "start"),
+            NativeEvent::Close | NativeEvent::RequestClose => ("dialog", "start"),
+            #[cfg(exact_canvas_field_events)]
+            NativeEvent::Focus => ("field", "focused"),
+            #[cfg(exact_canvas_field_events)]
+            NativeEvent::Blur => ("field", "blurred"),
         };
-        // A target from a different session still runs, even with an unshown revision.
-        let mut origin = Drive::new(interim(SOURCE, 8));
         let mut d = Drive::new(interim(SOURCE, 7));
-        let mut t = target(&mut origin, id);
-        t.revision = u64::MAX;
+        let t = if id == "field" {
+            target(&mut d, id)
+        } else {
+            // The core callbacks still accept a foreign target with an unshown revision.
+            let mut origin = Drive::new(interim(SOURCE, 8));
+            let mut t = target(&mut origin, id);
+            t.revision = u64::MAX;
+            t
+        };
         let before = d.capture();
         assert_eq!(d.e.post(input(t, kind)), Verdict::Queued);
         assert_eq!(
@@ -89,7 +103,11 @@ pub(super) fn completion_native_identity_matrix() {
         assert_ne!(
             d.capture().state,
             before.state,
-            "{kind:?}: foreign callback runs"
+            "{kind:?}: the callback runs its handler"
+        );
+        assert_eq!(
+            d.e.state(&["draft".into()]).unwrap(),
+            [serde_json::to_string(draft).unwrap()]
         );
         if kind == NativeEvent::RequestClose {
             let decision = d.e.native_decision();
