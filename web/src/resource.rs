@@ -49,7 +49,8 @@ pub(crate) fn ordinary_live(plan: &Plan) -> bool {
         || crate::active::events::reach::enabled(plan)
 }
 /// Whether the page runs each action as a transactional turn (several writes, forced
-/// refreshes): mutations, deadlines and list edges select that turn.
+/// refreshes): mutations, deadlines, list edges and GraphQL reads, whose failures
+/// carry a message and a reason, select that turn.
 pub(crate) fn transactional(plan: &Plan) -> bool {
     *plan
         .facts
@@ -71,6 +72,10 @@ fn transactional_fact(plan: &Plan) -> bool {
         || turns(plan)
         || sources::platforms(plan)
         || sources::keyed(plan)
+        || plan
+            .resources
+            .iter()
+            .any(|r| sources::graphql(plan).any(|name| name == plan.str(r.source)))
         || plan
             .slots
             .iter()

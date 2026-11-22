@@ -320,6 +320,21 @@ pub(crate) fn wire(
     }
     runtime = crate::active::events::replace_once(&runtime, GATES_END, "")?;
     runtime = platform_wire(plan, runtime)?;
+    let operations = graphql(plan).map(quote).collect::<Vec<_>>();
+    if !operations.is_empty() {
+        // A GraphQL service reports a failed operation in the reply's `errors`, often with
+        // status 200 (GraphQL specification, "Response Format"); the first error is the
+        // failure, as the runner reads it.
+        let decode = "try{return {value:row.decode(";
+        if runtime.matches(decode).count() != 1 {
+            return Err("source GraphQL reply hook must match exactly once".into());
+        }
+        let envelope = format!(
+            "if([{}].includes(source)&&Array.isArray(parsed?.errors)&&parsed.errors.length){{const first=parsed.errors[0],code=first?.extensions?.code;return {{failure:['error',source+': '+(typeof first?.message==='string'?first.message:'the GraphQL operation failed'),typeof code==='string'?code:'']}};}}",
+            operations.join(",")
+        );
+        runtime = runtime.replace(decode, &format!("{envelope}{decode}"));
+    }
     if !extended(plan) {
         return spent(plan, runtime, true, instances, late);
     }
@@ -420,14 +435,19 @@ pub(crate) fn carrier(row: Carrier) -> Result<(), &'static str> {
         | Carrier::ArgumentHeader
         | Carrier::EmptyBody
         | Carrier::JsonBody
+        | Carrier::GraphqlBody
         | Carrier::Pointer => Ok(()),
         Carrier::SecretHeader => Err(
             "source secret header needs a session secret store; use a public header or a server endpoint",
         ),
-        Carrier::GraphqlBody => Err(
-            "source GraphQL body needs its error-envelope decoder; use body json with a declared query argument",
-        ),
     }
+}
+/// Sources that post a GraphQL operation, by name.
+pub(crate) fn graphql<'a>(plan: &'a Plan<'_>) -> impl Iterator<Item = &'a str> + 'a {
+    plan.fetches
+        .iter()
+        .filter(|f| plan.str(f.body) == "graphql")
+        .map(|f| plan.str(plan.sources[f.source.0 as usize].name))
 }
 /// Established scalar string/bool requests keep their delivered closure.
 pub(crate) fn carried(plan: &Plan, f: &exact_plan::FetchesRow) -> bool {
@@ -548,7 +568,7 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         params,
         headers,
         body,
-        document: _,
+        document,
         pointer,
     } = *f;
     carrier(Carrier::Method)?;
@@ -621,6 +641,13 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
                 fields.join("+','+")
             }
         )
+    };
+    let body = if matches!(body_kind, Carrier::GraphqlBody) {
+        let document = serde_json::to_string(plan.str(document)).unwrap();
+        let head = quote(&format!(r#"{{"query":{document},"variables":"#));
+        format!("{head}+{body}+'}}'")
+    } else {
+        body
     };
     Ok(format!(
         "args=>({{method:{},url:{},body:{body},headers:$headers([{headers}])}})",

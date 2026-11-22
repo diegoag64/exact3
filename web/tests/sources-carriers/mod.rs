@@ -117,6 +117,31 @@ fn seeded_source_hooks_refuse_duplicate_and_missing_anchors() {
 }
 
 #[test]
+fn seeded_graphql_reply_hook_requires_exactly_one_anchor() {
+    let plain = include_str!("../../../apps/web-fixture/requests/resource.contract");
+    let source = plain.replace("  method \"POST\"\n", "").replace(
+        "  body json",
+        "  graphql \"query($payload: Payload!) { answer(payload: $payload) { title } }\"",
+    );
+    let runtime = crate::mutation::full_transaction();
+    let hook = "try{return {value:row.decode(";
+    let envelope = r#"if(["read"].includes(source)&&Array.isArray(parsed?.errors)"#;
+    for (source, graphql) in [(plain, false), (source.as_str(), true)] {
+        let plan = contract::compile(source).unwrap();
+        let plan = crate::plan::Plan::new(&plan);
+        // A GraphQL read alone selects the turn whose failures carry the service's message.
+        assert_eq!(crate::resource::transactional(&plan), graphql);
+        let emit = |runtime| wire(&plan, runtime, &Default::default(), false);
+        let wired = emit(runtime.clone()).unwrap();
+        assert_eq!(wired.matches(envelope).count(), graphql as usize);
+        if graphql {
+            assert!(emit(runtime.replace(hook, "try{return {value:decode(")).is_err());
+            assert!(emit(runtime.replace(hook, &format!("{hook}{hook}"))).is_err());
+        }
+    }
+}
+
+#[test]
 fn requests_carriers_follow_engine_admission() {
     let original = include_str!("../../../apps/web-fixture/requests/app.contract");
     for body in ["", "json", "graphql", "unknown"] {
@@ -131,11 +156,7 @@ fn requests_carriers_follow_engine_admission() {
         };
         plan.fetches[1].body = id;
         let lowered = request(&crate::plan::Plan::new(&plan), &plan.fetches[1]);
-        if ["", "json"].contains(&body) {
-            assert!(lowered.is_ok());
-        } else {
-            assert!(lowered.is_err());
-        }
+        assert_eq!(lowered.is_ok(), body != "unknown", "{body}");
     }
     for (text, why) in [
         ("Bearer {secret:token}", "source secret header"),

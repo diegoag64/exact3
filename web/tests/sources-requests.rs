@@ -590,6 +590,100 @@ fn requests_graphql_native_variables_keep_integer_tokens() {
     assert!(body.starts_with(r#"{"query":"query($alpha: Int!)"#));
 }
 
+/// The engine's requests and frames when `body` answers the read, the write the button
+/// sends, and the refresh a saved write starts.
+fn graphql_journey(source: &str, body: &str) -> Value {
+    let mut e = boot(source);
+    e.open("/").unwrap();
+    let mut work = e.take_work();
+    let mut requests: Vec<_> = work.iter().map(request).collect();
+    let mut frames = vec![texts(&mut e)];
+    let mut steps = vec![];
+    let mut pressed = false;
+    loop {
+        if !work.is_empty() {
+            let reply = Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: body.as_bytes().to_vec(),
+            };
+            assert_eq!(
+                e.deliver(&work.remove(0).capability, reply),
+                Verdict::Accepted
+            );
+            steps.push(json!({"reply":"body"}));
+        } else if !pressed {
+            pressed = true;
+            let Answered::Node(Some(node)) = e
+                .sync(Question::Find {
+                    test_id: "save".into(),
+                })
+                .unwrap()
+            else {
+                panic!("button")
+            };
+            assert_eq!(e.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(e.run(), Verdict::Accepted);
+            steps.push(json!({"press":"save"}));
+        } else {
+            break;
+        }
+        let next = e.take_work();
+        requests.extend(next.iter().map(request));
+        work.extend(next);
+        frames.push(texts(&mut e));
+    }
+    json!({"requests":requests,"frames":frames,"steps":steps})
+}
+
+#[test]
+fn requests_graphql_operations_and_errors_match_engine() {
+    let source = include_str!("request-graphql.contract");
+    let (result, out, _dir) = publication(source);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    for (body, read, saved) in [
+        (
+            r#"{"data":{"answer":{"title":"reply"},"rename":{"title":"renamed"}}}"#,
+            "",
+            "",
+        ),
+        (
+            r#"{"errors":[{"message":"No such answer","extensions":{"code":"NOT_FOUND"}},{"message":"second"}],"data":null}"#,
+            "read: No such answer|NOT_FOUND",
+            "write: No such answer|NOT_FOUND",
+        ),
+        (
+            r#"{"errors":[{"extensions":{"code":7}}],"data":{"answer":{"title":"partial"},"rename":{"title":"partial"}}}"#,
+            "read: the GraphQL operation failed|",
+            "write: the GraphQL operation failed|",
+        ),
+        (
+            r#"{"errors":[],"data":{"answer":{"title":"none failed"},"rename":{"title":"renamed"}}}"#,
+            "",
+            "",
+        ),
+    ] {
+        let want = graphql_journey(source, body);
+        let last = want["frames"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            (last["failure"].as_str(), last["broken"].as_str()),
+            (Some(read), Some(saved))
+        );
+        let query = want["requests"][0]["body"].as_str().unwrap();
+        assert!(query.starts_with(
+            r#"{"query":"query($first: Int!) { answer(first: $first, note: \"</script>\")"#
+        ));
+        assert!(query.ends_with(r#""variables":{"first":24}}"#), "{query}");
+        let seen = page_input(&json!({"html":html,"steps":want["steps"],"replyBody":body}));
+        assert!(compare(&want, &seen), "want {want}\nseen {seen}");
+    }
+    assert_eq!(
+        html.matches("</script>").count(),
+        html.matches("<script>").count()
+    );
+}
+
 #[test]
 #[ignore = "hourly: seeded requests number work is one format per numeric leaf"]
 fn seeded_requests_number_work_is_one_format_per_numeric_leaf() {

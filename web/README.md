@@ -704,6 +704,16 @@ inside records and lists. URL placeholders and argument headers use the same
 number text. The request-only native writer calls the existing number formatter;
 the general seam JSON codec retains its format.
 
+A `graphql` source posts `{"query": <document>, "variables": <arguments>}`, the
+bytes the runner sends. A reply whose `errors` list is not empty fails the read
+or the write, whatever its status and `data`: the first error's `message` is the
+failure's message after the source's name, and its `extensions.code`, when a
+string, is the reason
+([GraphQL response format](https://spec.graphql.org/October2021/#sec-Response-Format)).
+A page with a GraphQL read runs the transactional turn. The document's
+operation is not parsed or named here: it holds one operation, and a mutation
+named by a `resource` is sent as written.
+
 The request comparison holds raw body strings against the runner and an explicit
 number-text reference. Chrome sends them to a local typed server that refuses a
 float-spelled Int, wrong scalar kinds and wrong list element kinds. Retained
