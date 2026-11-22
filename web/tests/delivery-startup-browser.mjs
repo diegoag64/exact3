@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {cdpBrowser, suiteBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
-
+import './delivery-cold-scroll-browser.test.mjs';
 const modes = ['release', 'development'];
 const read = id => `document.querySelector('[data-testid="${id}"]:not([inert] *)')`;
 
