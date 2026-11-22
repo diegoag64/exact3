@@ -179,6 +179,13 @@ fn publication_hashes(app: &str) -> PageHashes {
     publication_hashes_at(app, &root().join(app))
 }
 fn publication_hashes_at(app: &str, source: &std::path::Path) -> PageHashes {
+    publication_hashes_after(app, source, |_| {})
+}
+fn publication_hashes_after(
+    app: &str,
+    source: &std::path::Path,
+    edit: impl FnOnce(&std::path::Path),
+) -> PageHashes {
     use sha2::{Digest, Sha256};
     let temp = tempfile::tempdir().unwrap();
     let out = temp.path().join("site");
@@ -189,6 +196,7 @@ fn publication_hashes_at(app: &str, source: &std::path::Path) -> PageHashes {
         fragment: None,
     });
     assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
+    edit(&out);
     fn walk(
         base: &std::path::Path,
         dir: &std::path::Path,
@@ -376,6 +384,23 @@ fn seeded_page_baseline_names_changed_page_and_bless_command() {
         .find(|f| f.contains("apps/hello/index.html"))
         .unwrap();
     assert!(changed.contains(PAGE_BLESS), "{changed}");
+}
+
+#[test]
+fn seeded_root_only_visibility_input_changes_the_navigation_shell_bytes() {
+    let app = "apps/web-fixture/navigation-shell";
+    let expected = publication_hashes(app);
+    let actual = publication_hashes_after(app, &root().join(app), |out| {
+        let path = out.join("index.html");
+        let html = std::fs::read_to_string(&path).unwrap();
+        let input = "kept('n7',k,[s0,nav,items]";
+        let seeded = "kept('n7',k,[s0,(items[0][0]===routeTop()[0]),items]";
+        assert_eq!(html.matches(input).count(), 1);
+        std::fs::write(path, html.replacen(input, seeded, 1)).unwrap();
+    });
+    let failures = page_failures(&expected, &actual);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("navigation-shell/index.html: publication changed"));
 }
 
 #[test]

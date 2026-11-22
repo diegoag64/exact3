@@ -20,5 +20,6 @@
 # The draft uses only kept rows, so the script omits the ordinary instance fallback.
 # The first rewrite keeps the browser fragment (+16 raw, +15 Brotli).
 # Authored Back matches the fragment entry (+14 raw, -16 Brotli).
-script = 40532
-script_brotli = 11232
+# The scoped pane reuses its authored router input and omits the unread tab.
+script = 40526
+script_brotli = 11227

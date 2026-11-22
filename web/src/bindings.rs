@@ -86,7 +86,16 @@ pub(crate) fn value(
 }
 
 pub(crate) fn inputs(plan: &Plan, codes: Vec<Code>, scope: &Scope) -> Result<Vec<String>, String> {
-    version_inputs(plan, codes, scope, Version::Full)
+    subtree_inputs(plan, codes, scope, false)
+}
+
+pub(crate) fn subtree_inputs(
+    plan: &Plan,
+    codes: Vec<Code>,
+    scope: &Scope,
+    navigation: bool,
+) -> Result<Vec<String>, String> {
+    Ok(version_inputs(plan, codes, scope, Version::Full, navigation)?.values)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,13 +105,20 @@ enum Version {
     Resource,
 }
 
+struct VersionInputs {
+    values: Vec<String>,
+    router: Option<usize>,
+}
+
 fn version_inputs(
     plan: &Plan,
     codes: Vec<Code>,
     scope: &Scope,
     kind: Version,
-) -> Result<Vec<String>, String> {
+    navigation: bool,
+) -> Result<VersionInputs, String> {
     let mut values = BTreeSet::new();
+    let mut router = navigation && plan.router.is_some();
     let mut pending = codes;
     let mut seen = BTreeSet::new();
     while let Some(code) = pending.pop() {
@@ -145,7 +161,10 @@ fn version_inputs(
                 Opcode::LoadDerive if crate::derive::validates(plan, id) => {
                     crate::derive::call(plan, id, scope)?
                 }
-                Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => "nav".into(),
+                Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
+                    router = true;
+                    continue;
+                }
                 Opcode::LoadSlot
                     if kind == Version::Full
                         && crate::leaf_updates::enabled(plan)
@@ -179,7 +198,13 @@ fn version_inputs(
     if !scope.flat && kind != Version::Resource {
         values.extend(scope.values(plan));
     }
-    Ok(values.into_iter().collect())
+    let mut values: Vec<_> = values.into_iter().collect();
+    let router = router.then(|| {
+        let index = values.partition_point(|value| value.as_str() < "nav");
+        values.insert(index, "nav".into());
+        index
+    });
+    Ok(VersionInputs { values, router })
 }
 
 fn visit_inputs(
@@ -187,24 +212,24 @@ fn visit_inputs(
     node: NodesId,
     scope: &Scope,
     all: Vec<Code>,
-) -> Result<Vec<String>, String> {
+) -> Result<VersionInputs, String> {
     if plan.resources.is_empty() {
-        return inputs(plan, all, scope);
+        return version_inputs(plan, all, scope, Version::Full, false);
     }
     let Some((visit, depth)) = members::visit(plan, &plan.node(node), scope) else {
-        return inputs(plan, all, scope);
+        return version_inputs(plan, all, scope, Version::Full, false);
     };
     let item = scope
         .item(depth, crate::routes::joined(plan))
         .ok_or("Missing visit scope")?;
-    let resources = version_inputs(plan, all.clone(), scope, Version::Resource)?;
-    let mut deps = inputs(plan, all, scope)?;
+    let resources = version_inputs(plan, all.clone(), scope, Version::Resource, false)?.values;
+    let mut deps = version_inputs(plan, all, scope, Version::Full, false)?;
     if resources.is_empty() {
         return Ok(deps);
     }
     let mut excluded = BTreeMap::<String, Vec<String>>::new();
     for (name, codes) in members::visit_codes(plan, node, visit) {
-        let active = version_inputs(plan, codes, scope, Version::Resource)?;
+        let active = version_inputs(plan, codes, scope, Version::Resource, false)?.values;
         for input in &resources {
             if active.binary_search(input).is_err() {
                 excluded
@@ -214,7 +239,7 @@ fn visit_inputs(
             }
         }
     }
-    for dep in &mut deps {
+    for dep in &mut deps.values {
         if let Some(names) = excluded.get(dep) {
             // Replace can change the name while keeping the visit's key.
             let guard = names
@@ -283,9 +308,6 @@ fn codes_where(
     }
     (all, navigation)
 }
-pub(crate) fn region_codes(plan: &Plan, arm: ArmsId) -> Vec<Code> {
-    codes(plan, None, Some(arm)).0
-}
 pub(crate) fn keep(
     plan: &Plan,
     scope: &Scope,
@@ -325,7 +347,10 @@ pub(crate) fn row(
     let select =
         crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "select");
     let fast = crate::leaf_updates::indices(plan, if select { &all } else { &own });
-    let mut deps = visit_inputs(plan, NodesId(id as u32), scope, all)?;
+    let VersionInputs {
+        values: mut deps,
+        router,
+    } = visit_inputs(plan, NodesId(id as u32), scope, all)?;
     for slot in &fast {
         deps.push(format!("s{slot}"));
     }
@@ -337,7 +362,15 @@ pub(crate) fn row(
                     && b.id == exact_kernel::PropId::NavigationKey as u16
             }))
     {
-        deps.push("nav".into());
+        let visibility = (!navigation)
+            .then(|| visit_visibility(plan, NodesId(id as u32), scope))
+            .flatten();
+        let visibility = match (visibility, router) {
+            (Some(_), Some(index)) => deps.remove(index),
+            (Some(selected), None) => selected,
+            (None, _) => "nav".into(),
+        };
+        deps.push(visibility);
     }
     let id = format!("'n{id}'");
     if fast.is_empty() {
@@ -359,6 +392,42 @@ pub(crate) fn row(
         format!("leaf({id},k,()=>{deps},()=>({row}),[{slots}])")
     })
 }
+
+fn visit_visibility(plan: &Plan, site: NodesId, scope: &Scope) -> Option<String> {
+    let router = plan.router?;
+    if !scope.instances
+        || !crate::routes::split::pane(plan, site.0 as usize)
+        || crate::routes::split::selected(plan)
+        || (!plan.routes.iter().any(|route| route.parent.is_some())
+            && !crate::active::writable(plan).contains(&router.0))
+    {
+        return None;
+    }
+    let (visit, depth) = members::visit(plan, &plan.node(site), scope)?;
+    crate::route_scroll::entry_tabs(plan, visit).flatten()?;
+    let outlet = crate::resource::outlet_key(plan)?;
+    let ops = exact_runner::vm::instructions(plan.code(outlet))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let [load, top, id, text, end] = ops.as_slice() else {
+        return None;
+    };
+    // The pane id and the outlet id are visit numbers. Their equality is
+    // the only implicit router value this non-split descriptor reads.
+    (load.op == Opcode::LoadSlot
+        && load.args[0] == u64::from(router.0)
+        && top.op == Opcode::Call
+        && top.args[0] == exact_plan::Stdlib::Top as u64
+        && id.op == Opcode::Field
+        && id.args[0] == 0
+        && text.op == Opcode::Call
+        && text.args[0] == exact_plan::Stdlib::ToString as u64
+        && end.op == Opcode::Return)
+        .then_some(())?;
+    let item = scope.item(depth, crate::routes::joined(plan))?;
+    Some(format!("({item}[0]===routeTop()[0])"))
+}
+
 pub(crate) fn options(
     plan: &Plan,
     id: usize,
@@ -370,9 +439,9 @@ pub(crate) fn options(
         return Ok(children);
     }
     let node = plan.node(NodesId(id as u32));
-    let (all, _) = codes(plan, Some(NodesId(id as u32)), node.arm);
+    let (all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     let fast = crate::leaf_updates::indices(plan, &all);
-    let mut deps = inputs(plan, all, scope)?;
+    let mut deps = subtree_inputs(plan, all, scope, navigation)?;
     for slot in fast {
         deps.push(format!("s{slot}"));
     }
@@ -444,7 +513,7 @@ pub(crate) fn hidden(
     let version = if !membership.collection {
         None
     } else if !partitioned && !wide {
-        let narrow = version_inputs(plan, all, scope, Version::Membership)?;
+        let narrow = version_inputs(plan, all, scope, Version::Membership, false)?.values;
         deps.retain(|dep| !narrow.contains(dep));
         deps.extend(narrow.iter().cloned());
         let narrow = print(narrow);
@@ -467,10 +536,12 @@ pub(crate) fn hidden(
             std::mem::take(&mut membership.codes),
             scope,
             Version::Membership,
-        )?;
+            false,
+        )?
+        .values;
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (name, codes) in std::mem::take(&mut membership.arms) {
-            let mut inputs = version_inputs(plan, codes, scope, Version::Membership)?;
+            let mut inputs = version_inputs(plan, codes, scope, Version::Membership, false)?.values;
             inputs.retain(|dep| common.binary_search(dep).is_err());
             if !inputs.is_empty() {
                 groups.entry(inputs).or_default().push(name);

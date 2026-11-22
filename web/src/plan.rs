@@ -27,6 +27,7 @@ pub(crate) struct Facts {
     pub(crate) expr_finite: Cell<bool>,
     pub(crate) list_maximum: Cell<bool>,
     pub(crate) flat_view: Cell<bool>,
+    pub(crate) outer_item_reads: RefCell<BTreeSet<(exact_plan::RegionsId, exact_plan::RegionsId)>>,
     pub(crate) route_inputs: BTreeSet<usize>,
     pub(crate) visit_restored_slots: RefCell<Vec<u32>>,
     pub(crate) view_each: Cell<bool>,

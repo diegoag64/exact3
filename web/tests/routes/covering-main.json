@@ -58,8 +58,8 @@
       }
     },
     "script": [
-      56621,
-      14600
+      56645,
+      14612
     ],
     "reason": "+708 Brotli bytes keep visit ids unique within a scope and let Forward redo a visit with its own kept rows. The shared entry writer removes retired value fields on capture and stamp, changing compression. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 33 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -120 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by +8 bytes. The first rewrite keeps the browser fragment (+16 raw, +6 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip."
   },
@@ -122,8 +122,8 @@
       }
     },
     "script": [
-      60835,
-      15659
+      60859,
+      15681
     ],
     "reason": "The development host's scripts are excluded so the budget measures the remaining activation script. Scoped resource inputs keep independent covered visits out of reply evaluation. Shared task and frame placement adds 114 raw and 35 Brotli bytes. Native scroller selection changes the script by -630 raw bytes and -86 Brotli bytes. The compact child lookup saves 10 raw bytes and changes Brotli by -19 bytes. The first rewrite keeps the browser fragment (+16 raw, +12 Brotli). The opening commit checks cached entry state before stamping, so fresh entries skip scroll placement. The first route verb ends the opening scroll placement skip."
   },

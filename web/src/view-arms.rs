@@ -6,7 +6,25 @@ use crate::{
     resource::{key_expr, sources},
     shapes::{capture, environment},
 };
-use exact_plan::{Code, RegionKind};
+use exact_plan::{ArmsId, Code, RegionKind, RegionsId};
+
+// A sibling push replaces the tab's stack. A visit that reads no tab item
+// can keep its descriptor and membership inputs on the same lexical values.
+fn unused_tab(plan: &Plan, scope: &Scope, visit: RegionsId) -> bool {
+    let Some(tab) = crate::route_scroll::entry_tabs(plan, visit).flatten() else {
+        return false;
+    };
+    if !scope.only_item_frame(tab) || plan.facts.outer_item_reads.borrow().contains(&(tab, visit)) {
+        return false;
+    }
+    // A surrounding declaration can read the tab from its own scope even
+    // when the visit only reads the declaration's result.
+    let inherited = |owner: Option<ArmsId>| {
+        owner.is_some_and(|arm| scope.in_region_scope(plan.arm(arm).region))
+    };
+    !plan.slots.iter().any(|slot| inherited(slot.owner))
+        && !plan.derives.iter().any(|derive| inherited(derive.owner))
+}
 
 #[allow(clippy::too_many_arguments, reason = "Grouping adds a one-use type.")]
 pub(super) fn emit(
@@ -67,8 +85,21 @@ pub(super) fn emit(
             format!("{select}(k{params},{subject})")
         }
         (RegionKind::Each, [(arm, _)]) => {
-            let item_scope = scope.with(Some(item.into()), index.map(str::to_owned), false);
-            let parent = capture(plan, scope);
+            let item_scope = scope
+                .with(Some(item.into()), index.map(str::to_owned), false)
+                .in_region(id as u32);
+            let key_expr = key_expr(plan, key, &item_scope)?;
+            let parent =
+                if joined && scope.instances && unused_tab(plan, scope, RegionsId(id as u32)) {
+                    if index.is_some() {
+                        ",[[],indices]"
+                    } else {
+                        ",[],"
+                    }
+                    .into()
+                } else {
+                    capture(plan, scope)
+                };
             let pattern = index.map_or_else(|| item.into(), |i| format!("[{item},{i}]"));
             let layout = match (joined, env.as_slice()) {
                 (true, [_, _]) => ",[a,b]".into(),
@@ -83,7 +114,6 @@ pub(super) fn emit(
             } else {
                 String::new()
             };
-            let key_expr = key_expr(plan, key, &item_scope)?;
             let key = census.view_functions.declare(
                 &format!("{pattern},[k{layout}]"),
                 &format!("{frames}return {key_expr}"),

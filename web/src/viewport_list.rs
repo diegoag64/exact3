@@ -30,10 +30,15 @@ pub(crate) fn region(
     }
     let r = &plan.regions[id];
     let mut codes = vec![r.subject, r.key];
+    let mut navigation = false;
     for arm in r.arms.iter() {
-        codes.extend(crate::bindings::region_codes(plan, arm));
+        let (child, pane) = crate::bindings::codes(plan, None, Some(arm));
+        codes.extend(child);
+        navigation |= pane;
     }
-    let inputs = crate::shapes::inputs(plan, scope, crate::bindings::inputs(plan, codes, scope)?);
+    // A tab stack can change the pane even when the captured visit stays equal.
+    let deps = crate::bindings::subtree_inputs(plan, codes, scope, navigation)?;
+    let inputs = crate::shapes::inputs(plan, scope, deps);
     let rows = value
         .strip_prefix("...")
         .ok_or("viewport list needs its declared spread")?;

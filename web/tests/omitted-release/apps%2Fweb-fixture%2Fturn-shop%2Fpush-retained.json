@@ -1,0 +1,27 @@
+{
+  "apps/web-fixture/turn-shop/push-retained": {
+    "files": {
+      "404.html": {
+        "raw": 38411,
+        "sha256": "0153ee2815928e9aef765f7b47dbe1c7e7f5cecef95af034ca93d0343e827f3b"
+      },
+      "index.html": {
+        "raw": 38320,
+        "sha256": "1386b12130b32d52ee96d328006586bef4beea5254fee5f6030caf58f1682144"
+      },
+      "other/index.html": {
+        "raw": 38320,
+        "sha256": "d1c404aafa92a46135a274d2bead0cbfaef791211aaa6931b0c2562c92274e09"
+      },
+      "routes.json": {
+        "raw": 239,
+        "sha256": "65aba6c93be9deda53dbc3df97f9a8bcad8b33c5d389ca6f2eddc567b6fd6175"
+      },
+      "routes/1.html": {
+        "raw": 38780,
+        "sha256": "0bced806fb59fa95a912f15546a1e1fbbfb881f05e73650273881df49deac4ec"
+      }
+    },
+    "inputs_sha256": "0a8209aebce243723838324234d9fd88ae0f06df7bb5c4d0b720c92896f381d3"
+  }
+}

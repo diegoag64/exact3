@@ -1,10 +1,10 @@
 {
   "apps/web-fixture/tabs/routes/2.html": {
-    "after_brotli": 11599,
-    "after_raw": 42956,
-    "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.\nVisit ids and redo under the recorded id, with visit-owned kept rows, add 2460 raw and 700 Brotli bytes.\nEnforcing the sensitive-field rule on every entry write removes 36 raw and 11 Brotli bytes.\nThe route publication omits instance helpers and routing branches the plan cannot use.\nThe route session reads the browser entry, preserves fragments and places scroll with +31 raw and +2 Brotli bytes on this document.",
-    "after_script": 40532,
-    "after_script_brotli": 11232,
+    "after_brotli": 11609,
+    "after_raw": 42950,
+    "after_reason": "Publication-scoped browser entry records and checked route startup. The corrective history receipt carries pending arrivals.\nVisit ids and redo under the recorded id, with visit-owned kept rows, add 2460 raw and 700 Brotli bytes.\nEnforcing the sensitive-field rule on every entry write removes 36 raw and 11 Brotli bytes.\nThe route publication omits instance helpers and routing branches the plan cannot use.\nThe route session reads the browser entry, preserves fragments and places scroll with +31 raw and +2 Brotli bytes on this document.\nReusing the authored router input and omitting the unread tab changes this document by -6 raw and +10 Brotli bytes.",
+    "after_script": 40526,
+    "after_script_brotli": 11227,
     "before_brotli": 7722,
     "before_raw": 27661,
     "bindings_brotli": 865,
@@ -13,7 +13,7 @@
     "layout_defaults_reason": "Zero-specificity heading margins and pressable sizing in the reset stylesheet.",
     "turn_cost_brotli": 466,
     "turn_cost_reason": "The control publication includes the shared activation and routed helpers.",
-    "turn_fixes_brotli": 2294,
-    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record. The corrective history receipt carries pending arrivals (+54 Brotli bytes).\nThe history changes above need 574 Brotli bytes beyond the previous allowance.\nRefused recovery restores covered cache entries and defers nested turns until settlement (+39 Brotli bytes beyond the existing allowance).\nThe route session's entry reader, fragment handling and scroll placement need 2 Brotli bytes beyond the previous allowance."
+    "turn_fixes_brotli": 2304,
+    "turn_fixes_reason": "Mounted cache ownership, covered retirement, refusal invalidation, cache leaf comparison and nested native publication. Route-only browser history and keyed focus restoration. Recreated browser visits keep their keyed focus identity. Cold route frames share parameter binding and pathname construction with URL matching. Cold ancestors bind their declared captures and literal tables omit capture helpers. The route session keeps authored traversal receipts and shares the accepted entry record. The corrective history receipt carries pending arrivals (+54 Brotli bytes).\nThe history changes above need 574 Brotli bytes beyond the previous allowance.\nRefused recovery restores covered cache entries and defers nested turns until settlement (+39 Brotli bytes beyond the existing allowance).\nThe route session's entry reader, fragment handling and scroll placement need 2 Brotli bytes beyond the previous allowance.\nThe change to pane inputs uses 10 Brotli bytes beyond this document’s existing allowance."
   }
 }

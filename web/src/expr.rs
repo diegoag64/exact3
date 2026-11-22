@@ -271,13 +271,14 @@ pub(crate) struct Scope {
     pub(crate) finite_items: bool,
     startup: bool,
     frames: Vec<Frame>,
+    // The innermost frames still exist where an owner's expression runs.
     shift: u32,
 }
 
 impl Scope {
     /// The name the next frame binds its item or match value to.
     pub fn next(&self, joined: bool) -> String {
-        match self.frames.len() {
+        match self.visible_frames().len() {
             n if n == 0 || joined => "v".into(),
             n => format!("v{n}"),
         }
@@ -285,6 +286,7 @@ impl Scope {
     /// The scope inside a row or arm binding `value` and `index`, by name;
     /// `failure` when the value is a resource's failure record.
     pub fn with(&self, value: Option<String>, index: Option<String>, failure: bool) -> Scope {
+        debug_assert_eq!(self.shift, 0);
         let mut inner = self.clone();
         inner.frames.push((value, index, failure, None));
         inner
@@ -327,20 +329,12 @@ impl Scope {
     }
     pub(crate) fn owner(&self, plan: &Plan, owner: Option<exact_plan::ArmsId>) -> Checked<Self> {
         let frames = plan
-            .owner_frames(&self.frames, owner, |f| f.3)
+            .owner_frames(self.visible_frames(), owner, |f| f.3)
             .ok_or("derive owner is outside its lexical scope")?;
         Ok(Self {
-            frames: frames.to_vec(),
-            shift: self.shift + (self.frames.len() - frames.len()) as u32,
-            turns: self.turns,
+            shift: (self.frames.len() - frames.len()) as u32,
             timer_clock: false,
-            root_background: self.root_background,
-            alternatives: self.alternatives,
-            finite_items: self.finite_items,
-            startup: self.startup,
-            flat: self.flat,
-            instances: self.instances,
-            parent_keys: self.parent_keys,
+            ..self.clone()
         })
     }
     pub(crate) fn slot(&self, plan: &Plan, id: u32, index: usize) -> String {
@@ -354,12 +348,12 @@ impl Scope {
         self.shift
     }
     pub(crate) fn values(&self, plan: &Plan) -> Vec<String> {
-        self.frames
+        self.visible_frames()
             .iter()
             .enumerate()
             .flat_map(|(i, (value, index, ..))| {
                 if crate::routes::joined(plan) {
-                    let at = self.frames.len() - 1 - i + self.shift as usize;
+                    let at = self.frames.len() - 1 - i;
                     let mut values = vec![format!("items[{at}]")];
                     if crate::expr::indexed(plan) {
                         values.push(format!("indices[{at}]"));
@@ -371,11 +365,43 @@ impl Scope {
             })
             .collect()
     }
+    fn visible_frames(&self) -> &[Frame] {
+        &self.frames[..self.frames.len() - self.shift as usize]
+    }
     fn frame(&self, depth: u64) -> Option<&Frame> {
-        self.frames.iter().rev().nth(depth as usize)
+        self.visible_frames().iter().rev().nth(depth as usize)
     }
     pub(crate) fn frame_region(&self, depth: u64) -> Option<exact_plan::RegionsId> {
         self.frame(depth)?.3.map(exact_plan::RegionsId)
+    }
+    pub(crate) fn only_item_frame(&self, region: exact_plan::RegionsId) -> bool {
+        self.shift == 0
+            && self
+                .frames
+                .iter()
+                .filter(|frame| frame.0.is_some())
+                .map(|frame| frame.3)
+                .eq([Some(region.0)])
+    }
+    pub(crate) fn in_region_scope(&self, region: exact_plan::RegionsId) -> bool {
+        self.visible_frames()
+            .iter()
+            .any(|frame| frame.3 == Some(region.0))
+    }
+    fn record_outer_item_read(&self, plan: &Plan, depth: u64) {
+        if !plan.facts.flat_view.get() {
+            return;
+        }
+        let Some(frame) = self.frame_region(depth) else {
+            return;
+        };
+        plan.facts.outer_item_reads.borrow_mut().extend(
+            self.frames
+                .iter()
+                .rev()
+                .take(depth as usize + self.shift as usize)
+                .filter_map(|child| Some((frame, exact_plan::RegionsId(child.3?)))),
+        );
     }
     pub(crate) fn item(&self, depth: u64, joined: bool) -> Option<String> {
         if joined {
@@ -529,9 +555,7 @@ pub(crate) fn constant(plan: &Plan, code: Code, scope: &Scope) -> Option<Value> 
 fn item_alternatives(plan: &Plan, scope: &Scope, depth: u64, item: &Entry) -> Option<Entry> {
     let region = plan.region(scope.frame_region(depth)?);
     let mut outer = scope.clone();
-    outer
-        .frames
-        .truncate(outer.frames.len() - depth as usize - 1);
+    outer.shift += depth as u32 + 1;
     let Value::List(items) = constant(plan, region.subject, &outer)? else {
         return None;
     };
@@ -966,6 +990,7 @@ fn lower_checked(
                     })
                 }
                 Opcode::LoadItem => {
+                    scope.record_outer_item_read(plan, i.args[0]);
                     let js = scope.item(u64::from(id), joined).ok_or_else(unlowered)?;
                     let item = entry(js, false);
                     Some(if scope.finite_items {
@@ -989,6 +1014,7 @@ fn lower_checked(
                     Some(entry("v".into(), false))
                 }
                 Opcode::LoadBound => {
+                    scope.record_outer_item_read(plan, i.args[0]);
                     let (name, _, failure, _) =
                         frame.filter(|f| f.0.is_some()).ok_or_else(unlowered)?;
                     Some(Entry {

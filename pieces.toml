@@ -398,8 +398,11 @@ grow = [
   [198, "Select the shared port and uniform window plans, discover descendant fragments, and emit only the chosen geometry readers."],
   [12, "Select the full cold router for reachable raw reads while retaining the top projection for other entries."],
   [9, "Bound held adoption on a shown document and preserve a pending native navigation."],
+  [85, "Drop unread tab items from visit binding and membership inputs and compare a pane's selected visibility."],
   [1, "Settle measured row placement before the browser paints the accepted band."],
   [14, "Place measured slots before paint and defer rail sizing and membership changes until the next frame."],
+  [32, "Track reads across lexical owners and include pane visibility in cached subtree inputs."],
+  [3, "Keep the full router input on panes with no child route or authored router write."],
 ]
 
 [[piece]]

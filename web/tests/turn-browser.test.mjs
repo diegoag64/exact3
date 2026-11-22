@@ -203,3 +203,5 @@ import "./turn-shop-browser.test.mjs";
 import './control-slice-browser.test.mjs';
 
 import "./covered-members-browser.test.mjs";
+
+import "./turn-push-browser.test.mjs";
