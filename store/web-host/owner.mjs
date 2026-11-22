@@ -10,6 +10,10 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
   // in a row that gave no answer. `left`: the yield or the destroy in flight, or the last.
   let state = 'none', worker, serial = 0, asking, release, memory = false, hidden, left, over = false, loose = 0, failures = 0;
   const visible = () => document.visibilityState !== 'hidden';
+  // A hidden page has no focus, whatever `hasFocus()` reads while it is being hidden.
+  const focused = () => visible() && document.hasFocus();
+  // A `change` that throws is the page's to see, as an uncaught error, and the owner goes on.
+  const tell = word => { try { change(word); } catch (error) { reportError(error); } };
   // Every wait is the owner's to end: a grant and a grant's end wake them all, with no value.
   const sleep = (ms, value) => new Promise(resolve => {
     const id = setTimeout(() => (waits.delete(id), resolve(value)), ms);
@@ -31,11 +35,12 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
     // A worker that fails is ended. A destroy goes on from the reply it was owed.
     mine.onerror = event => worker === mine && (state === 'destroying' ? stop() : fail(`the worker failed: ${event.message}`));
   }
-  // The worker's end: every reply still owed is unknown, never a refusal.
+  // The worker's end: every reply still owed is unknown, never a refusal, and every wait woken.
   function stop() {
     worker?.terminate();
     worker = undefined;
     for (const resolve of [...pending.values()]) resolve({unknown: true});
+    wake();
   }
   // The one end of a request, an open or a grant, from any state: the request is given up,
   // the worker ended, every wait woken and the lock released. The page is told last, once,
@@ -45,13 +50,12 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
     clearTimeout(hidden);
     asking?.abort();
     stop();
-    wake();
     state = 'none';
     memory = false;
     loose = 0;
     release?.();
     release = undefined;
-    if (word) change(word);
+    if (word) tell(word);
   }
   // An open with no answer, a grant that threw, or a worker that failed: given up, as the
   // host's failure where no grant stood, and asked for again after `opening`. Each in a row
@@ -86,15 +90,15 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
     state = 'owned';
     wake();
     if ((memory = reply.value.storage === 'memory')) release();
-    change({owned: true, opened: reply.value});
+    tell({owned: true, opened: reply.value});
     say();
     if (!visible()) hide();
   }
   // The channel says what a page is to the store now, and nothing heard is kept. A page that
   // waits with the focus posts `ask`, and an owner without the focus yields to it; an owner
-  // without the focus posts `owned`, and a page that waits with the focus answers `ask`.
-  const say = () => document.hasFocus() ? state === 'asking' && channel.postMessage('ask') : state === 'owned' && !memory && channel.postMessage('owned');
-  channel.onmessage = ({data}) => data === 'ask' ? document.hasFocus() || yields() : state === 'asking' && say();
+  // without the focus, as a hidden one is, posts `owned`, and a page that waits with it answers `ask`.
+  const say = () => focused() ? state === 'asking' && channel.postMessage('ask') : state === 'owned' && !memory && channel.postMessage('owned');
+  channel.onmessage = ({data}) => data === 'ask' ? focused() || yields() : state === 'asking' && say();
   // A page that can be seen and has no store asks: one request for the lock.
   function ask() {
     if (!visible() || over) return;
@@ -122,15 +126,15 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
       ask();
     });
   }
-  // Hidden, an owner posts the barrier at once and keeps the store for the grace, which
+  // Hidden, an owner posts the barrier at once and keeps the store for the one grace, which
   // yields only a page that still cannot be seen; a page with no store gives up its request.
   function hide() {
     if (state === 'asking') lose();
-    else if (state === 'owned' && !memory) hidden = (barrier(), setTimeout(() => visible() || yields(), grace));
+    else if (state === 'owned' && !memory) clearTimeout(hidden), hidden = (barrier(), setTimeout(() => visible() || yields(), grace));
   }
   // At `pagehide` and `freeze` no reply can be waited for: the worker ends and the lock goes.
   const leave = () => memory || lose();
-  const heard = [[document, 'visibilitychange', () => visible() ? ask() : hide()], [document, 'freeze', leave], [document, 'resume', ask],
+  const heard = [[document, 'visibilitychange', () => visible() ? ask() : (hide(), say())], [document, 'freeze', leave], [document, 'resume', ask],
     [window, 'pagehide', leave], [window, 'pageshow', ask], [window, 'focus', ask], [window, 'blur', say]];
   for (const [target, type, listener] of heard) target.addEventListener(type, listener);
   function finish() {
@@ -141,15 +145,15 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
   }
   // Close, then destroy by name, with the lock held throughout: no open falls between. A
   // close that is refused, or has no reply within `closing`, ends the worker, and the
-  // destroy is a new worker's. A memory store is its worker's own and ends with it: nothing
-  // is posted. The owner is ended, and the page told its loss, before the reply.
+  // destroy is a new worker's, and one that does not start is the host's failure. A memory store
+  // ends with its worker: nothing is posted. The owner is ended, and the page told, before the reply.
   async function destroys() {
     if (memory) return finish(), {ok: true, value: null};
     state = 'destroying';
     try {
       if (!(await Promise.race([post({op: 'close'}), sleep(closing)]))?.ok && state === 'destroying') (stop(), begin());
       return state === 'destroying' ? await sends({op: 'destroy', name}) : {unknown: true};
-    } finally { finish(); }
+    } catch (error) { return {ok: false, refusal: {kind: 'HostFailure', reason: `the destroy threw: ${error}`}}; } finally { finish(); }
   }
   ask();
   return {
