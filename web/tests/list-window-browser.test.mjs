@@ -207,7 +207,7 @@ async function withPage(port, mode, run, suffix = '', setup, hash = '') {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
-    if (setup) await page.addInitScript(setup);
+    if (setup) for (const script of [setup].flat()) await page.addInitScript(script);
     if (suffix.endsWith('-baked')) await page.addInitScript(() => {
       const observer = new MutationObserver(() => {
         const row = document.querySelector('[data-testid=row-0]');
@@ -354,7 +354,7 @@ test('an excess retained-row walk fails the counted scroll acceptance', async ()
   await expect(withPage(port, mode, page => counts(page, port, mode), '-excess')).rejects.toThrow('scroll work in row positions at 24');
 });
 registerFirstMeasuredPaint(withPage, seed, engine);
-registerMeasuredCases({ withPage, seed, frames, engine });
+registerMeasuredCases({ withPage, seed, frames, changeDocument, engine });
 registerMountedControls({ cli, engine });
 async function layoutsDuringCrossing(page, port) {
   const cdp = await page.context().newCDPSession(page);
@@ -572,7 +572,7 @@ for (const port of ['document', 'element']) for (const mode of ['release', 'deve
 
 test('an estimate used as edge geometry fails the measured paging acceptance', async () => {
   changeDocument('element-release-tall','-premature-edge',html=>once(once(html,
-    'if(window?.measured&&!window.measured(last))return;', ''),
+    'const b=window?.measured?.(last)===false?0:', 'const b='),
     '(window.slots.get(len-1)?.firstElementChild?.getBoundingClientRect()||{})',
     '{top:window.offsetAt(len-1)-window.offset+topOfPort(),bottom:window.offsetAt(len)-window.offset+topOfPort()}'.replaceAll('topOfPort()', 'n.getBoundingClientRect().top+n.clientTop')));
   await expect(withPage('element','release',offPortTail,'-tall-premature-edge'))

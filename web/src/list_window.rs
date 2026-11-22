@@ -544,7 +544,7 @@ pub(crate) fn runtime(
     // Capture the rail the person approached before resize delivery changes its extent.
     let snapshot = approach(concat!(
         "if(!state.scrolling&&state.y!==port.scrollTop&&state.rows===state.next&&state.rows?.length&&node._edgeQueue)",
-        "state.a={n:state.total,o:state.offset,d:0};state.y=undefined;"
+        "state.a={n:state.total,o:state.offset,d:0,h:port.clientHeight};state.y=null;"
     ));
     let scroll = if mixed_extent && selection.measured_end {
         format!("if(state.observer){{{snapshot}state.scrolling=true;}}")
@@ -921,8 +921,8 @@ pub(crate) fn runtime(
                         "node.windowRowWork.corrections=(node.windowRowWork.corrections??0)+1;",
                     ),
                 ),
-                ("retire-approach", approach("state.a=undefined;")),
-                ("reset-approach", approach("state.a=undefined;")),
+                ("retire-approach", approach("state.a=null;")),
+                ("reset-approach", approach("state.a=null;")),
                 (
                     "travel-before",
                     approach("const a=state.a,y=a&&port.scrollTop;"),
@@ -946,8 +946,9 @@ pub(crate) fn runtime(
                         let count = counter(
                             "const work=node.windowRowWork,key=c?'endChecks':'endPins';work[key]=(work[key]??0)+1;",
                         );
+                        // A height change invalidates reach on the old rail, as a width reset does.
                         format!(
-                            "state.near=(h,m,c)=>{{{count}const a=state.a;return a&&a.x>a.o&&a.n<=a.x+h+m&&(!c||state.total>a.n);}};"
+                            "state.near=(h,m,c)=>{{{count}const a=state.a;return a?.h===h&&a.x>a.o&&a.n<=a.x+h+m&&a.n;}};"
                         )
                     } else {
                         String::new()

@@ -84,14 +84,15 @@ pub(crate) fn runtime(
     let uniform = uniform.filter(|_| !contained);
     let end_only = if start { "!start&&" } else { "" };
     let finish = if measured_end {
-        format!("if({end_only}window?.a&&!window.scrolling&&!(within&&armed))window.a=undefined;")
+        // A reached rail can wait for the tail measurement or its queued publication.
+        format!("if({end_only}window?.a&&(!armed||!(within||near&&(window.frame||!b)||window.scrolling)))window.a=null;")
     } else {
         String::new()
     };
     // The real tail supplies the box even when the observation supplies the forward bound.
     let live = "b.top<top+port+after";
     let forward = if measured_end {
-        format!("({live}||{end_only}window?.near?.(port,after,true))")
+        format!("({live}||near&&window.total>near)")
     } else {
         live.into()
     };
@@ -122,7 +123,7 @@ pub(crate) fn runtime(
             "const window=windowLists.get(n);if(window&&window.rows!==window.next)return;",
             format!("last=window?{last}:n.lastElementChild,len=window?.next.length??n.children.length,port=window?window.height:n.clientHeight"),
             "(window||n.contains(end))&&", format!("window?{bounds}:last.getBoundingClientRect()"),
-            format!("window?{origin}:{ordinary}"),
+            format!("window?{}{origin}:{ordinary}", if measured_end { "b&&" } else { "" }),
             "if(!windowLists.has(n))n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
     };
@@ -133,6 +134,29 @@ pub(crate) fn runtime(
         "[before,after]=listEdgeMargins(n,port),".into()
     } else {
         MARGIN.into()
+    };
+    let (settled, bounds, top, ready) = if measured_end {
+        (
+            String::new(),
+            format!("window?.measured?.(last)===false?0:{bounds}"),
+            if window_rows && contained {
+                top
+            } else {
+                format!("b&&{top}")
+            },
+            "b&&",
+        )
+    } else {
+        (
+            if measured {
+                "if(window?.measured&&!window.measured(last))return;".into()
+            } else {
+                String::new()
+            },
+            bounds,
+            top,
+            "",
+        )
     };
     let source = crate::control_emission::parts(
         RUNTIME,
@@ -155,25 +179,19 @@ pub(crate) fn runtime(
                 "n[queue]=next=>{if(typeof next==='function')fire=next;if(pending)return;pending=true;requestAnimationFrame(check);};"
             } else { "n._edgeQueue=()=>{if(pending)return;pending=true;requestAnimationFrame(check);};" }),
             ("initial", if start { "n[queue]();" } else { "n._edgeQueue();" }),
-            (
-                "settled",
-                if measured {
-                    "if(window?.measured&&!window.measured(last))return;"
-                } else {
-                    ""
-                },
-            ),
+            ("settled", &settled),
             ("bounds", &bounds),
             ("margin", &margin_read),
-            ("nonempty", if window_rows {
+            ("approached", &if measured_end {
+                format!("near={end_only}window?.near?.(port,after,true),")
+            } else { String::new() }),
+            ("nonempty", &format!("{ready}{}", if window_rows {
                 if contained { "(!window||b.bottom>b.top)&&" } else { "b.bottom>b.top&&" }
-            } else { "" }),
+            } else { "" })),
             ("forward-bound", &forward),
-            ("rearm-on-exit", &{
-                let rearm = if !window_rows { "if(!within)armed=true;" }
-                    else if contained { "if(!window&&!within)armed=true;" } else { "" };
-                format!("{rearm}{finish}")
-            }),
+            ("rearm-on-exit", if !window_rows { "if(!within)armed=true;" }
+                else if contained { "if(!window&&!within)armed=true;" } else { "" }),
+            ("finish", &finish),
             ("port-top", &top),
             ("listen", listen),
         ],
