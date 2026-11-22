@@ -3,35 +3,68 @@ use crate::pool::Device;
 use exact_apple_tool::{build, root, run, strings};
 use exact_session_host::lease::Holder;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
-fn xcode(
+fn xcode_command(
+    developer: &str,
     project: &Path,
     derived: &Path,
     destination: &str,
     action: &str,
-) -> Result<String, String> {
-    run(
-        "xcodebuild",
-        &strings(&[
-            "-project",
-            project.to_str().unwrap(),
-            "-scheme",
-            "Observe",
-            "-derivedDataPath",
-            derived.to_str().unwrap(),
-            "-jobs",
-            "6",
-            "-parallel-testing-enabled",
-            "NO",
-            "ARCHS=arm64",
-            "CODE_SIGNING_ALLOWED=NO",
-            "-destination",
-            destination,
-            action,
-        ]),
-    )
-    .map_err(|e| e.to_string())
+) -> Command {
+    let mut command = Command::new("xcodebuild");
+    command.env("DEVELOPER_DIR", developer);
+    command.current_dir(root()).args([
+        "-project",
+        project.to_str().unwrap(),
+        "-scheme",
+        "Observe",
+        "-derivedDataPath",
+        derived.to_str().unwrap(),
+        "-jobs",
+        "6",
+        "-parallel-testing-enabled",
+        "NO",
+        "ARCHS=arm64",
+        "CODE_SIGNING_ALLOWED=NO",
+        "-destination",
+        destination,
+        action,
+    ]);
+    command
+}
+
+fn xcode(mut command: Command) -> Result<String, String> {
+    let output = command.output().map_err(|error| {
+        format!("cannot start {command:?}: {error}; check the Xcode installation")
+    })?;
+    if !output.status.success() {
+        return Err(format!(
+            "{command:?} refused ({}):\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+}
+
+#[test]
+fn xcodebuild_inherits_resolved_developer_directory() {
+    let developer = "/Test Xcode.app/Contents/Developer";
+    let command = xcode_command(
+        developer,
+        Path::new("Observe.xcodeproj"),
+        Path::new("Derived"),
+        "generic/platform=iOS Simulator",
+        "build-for-testing",
+    );
+    assert!(
+        command.get_envs().any(|(key, value)| {
+            key == "DEVELOPER_DIR" && value == Some(std::ffi::OsStr::new(developer))
+        }),
+        "xcodebuild must receive the resolved DEVELOPER_DIR"
+    );
 }
 
 fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
@@ -63,12 +96,15 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
     swift.extend(fs::read(source.join("cases.swift"))?);
     fs::write(scratch.join("Observe.swift"), swift)?;
     let derived = scratch.join("Derived");
-    xcode(
+    let developer =
+        run("/usr/bin/xcode-select", &strings(&["-p"])).map_err(|error| error.to_string())?;
+    xcode(xcode_command(
+        &developer,
         &project,
         &derived,
         "generic/platform=iOS Simulator",
         "build-for-testing",
-    )?;
+    ))?;
 
     build::prebuild(true).map_err(|e| e.to_string())?;
     let [release, development] = [false, true].map(|development| {
@@ -91,12 +127,13 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
     let report = (|| {
         device.install(&release)?;
         device.install(&development)?;
-        xcode(
+        xcode(xcode_command(
+            &developer,
             &project,
             &derived,
             &format!("id={}", device.id),
             "test-without-building",
-        )
+        ))
     })();
     let returned = device.delete();
     let report = report?;
