@@ -99,15 +99,28 @@ impl ImageScene {
         self.flight = false;
         Verdict::Accepted
     }
-    #[inline(always)]
+    pub fn target<S: Answering>(&self, engine: &Interim<S>, t: exact_scene::Target) -> bool {
+        self.target_with(
+            engine,
+            t,
+            #[cfg(exact_native)]
+            false,
+        )
+    }
+    #[cfg_attr(exact_native, inline(never))]
     fn target_with<S: Answering>(
         &self,
         engine: &Interim<S>,
         t: exact_scene::Target,
-        accepts: impl Fn(&scene::Snapshot, &scene::Target) -> bool,
+        #[cfg(exact_native)] control: bool,
     ) -> bool {
         let target = scene::Target::new(t.revision, t.node, t.generation);
-        if !accepts(self.producer.snapshot(), &target) {
+        let shown = self.producer.snapshot();
+        #[cfg(exact_native)]
+        let accepted = accepts_target(shown, &target, control);
+        #[cfg(not(exact_native))]
+        let accepted = shown.resolve(&target).is_ok();
+        if !accepted {
             return false;
         }
         engine
@@ -134,13 +147,14 @@ impl ImageScene {
                     vector_site: Some(&vector_site),
                     ..scene::Facts::default()
                 };
-                let current = scene::walk(kernel, &facts)
-                    .and_then(|t| scene::Producer::new(self.session, 1)?.next(t));
-                let mut snapshot = scene::Snapshot::default();
-                current.ok().flatten().is_some_and(|r| {
-                    snapshot.apply(&r).is_ok()
-                        && accepts(&snapshot, &scene::Target::new(0, t.node, t.generation))
-                })
+                live_target(
+                    kernel,
+                    &facts,
+                    self.session,
+                    t,
+                    #[cfg(exact_native)]
+                    control,
+                )
             })
             .unwrap_or(false)
     }
@@ -365,12 +379,6 @@ fn with_facts<S: Answering, R>(
 }
 
 impl ImageScene {
-    pub fn target<S: Answering>(&self, engine: &Interim<S>, t: exact_scene::Target) -> bool {
-        self.target_with(engine, t, |snapshot, target| {
-            snapshot.resolve(target).is_ok()
-        })
-    }
-
     /// Run the next captured input against the image publication that supplied its target.
     pub fn dispatch_shown<S: exact_engine_interim::CapturesShown>(
         &self,
@@ -389,21 +397,53 @@ impl ImageScene {
         );
         engine.dispatch_published_shown(identity, target, input, |engine, target| {
             #[cfg(exact_native)]
-            if control {
-                return self.target_with(engine, target, |snapshot, target| {
-                    let Some(item) = snapshot.item(target.node) else {
-                        return false;
-                    };
-                    if item.node.flags & (scene::flag::PRESSABLE | scene::flag::EDITABLE) != 0 {
-                        return snapshot.resolve(target).is_ok();
-                    }
-                    target.revision <= snapshot.header.revision
-                        && item.node.generation == target.generation
-                        && item.node.flags & scene::flag::DISABLED == 0
-                        && !snapshot.inert(target.node)
-                });
+            {
+                self.target_with(engine, target, control)
             }
+            #[cfg(not(exact_native))]
             self.target(engine, target)
         })
     }
+}
+
+// Share the live projection across both predicates in a native image product.
+#[inline(always)]
+fn live_target(
+    kernel: &exact_kernel::Kernel,
+    facts: &scene::Facts<'_>,
+    session: u64,
+    target: exact_scene::Target,
+    #[cfg(exact_native)] control: bool,
+) -> bool {
+    let current =
+        scene::walk(kernel, facts).and_then(|t| scene::Producer::new(session, 1)?.next(t));
+    let mut snapshot = scene::Snapshot::default();
+    current.ok().flatten().is_some_and(|r| {
+        if snapshot.apply(&r).is_err() {
+            return false;
+        }
+        let target = scene::Target::new(0, target.node, target.generation);
+        #[cfg(exact_native)]
+        {
+            accepts_target(&snapshot, &target, control)
+        }
+        #[cfg(not(exact_native))]
+        snapshot.resolve(&target).is_ok()
+    })
+}
+
+#[cfg(exact_native)]
+fn accepts_target(snapshot: &scene::Snapshot, target: &scene::Target, control: bool) -> bool {
+    if control {
+        let Some(item) = snapshot.item(target.node) else {
+            return false;
+        };
+        if item.node.flags & (scene::flag::PRESSABLE | scene::flag::EDITABLE) == 0 {
+            return target.revision <= snapshot.header.revision
+                && item.node.generation == target.generation
+                && item.node.flags & scene::flag::DISABLED == 0
+                && !snapshot.inert(target.node);
+        }
+    }
+    snapshot.resolve(target).is_ok()
 }

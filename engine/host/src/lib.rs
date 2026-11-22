@@ -67,7 +67,9 @@ impl Host {
             .retain(|&node, (g, ..)| kernel.node(node).is_some_and(|n| n.key.generation == *g));
     }
     pub fn walk(&self, kernel: &Kernel, facts: &Facts) -> Result<Tables, String> {
-        let mut tables = self.walk_scene(kernel, facts)?;
+        #[cfg(all(exact_native, debug_assertions))]
+        self.count_walk();
+        let mut tables = exact_scene::walk(kernel, facts)?;
         for (&node, (generation, _, text)) in &self.composing {
             if kernel
                 .node(node)
@@ -83,7 +85,12 @@ impl Host {
     fn current(&self, kernel: &Kernel, facts: &Facts) -> Result<Snapshot, String> {
         let mut current = Snapshot::default();
         let r = Producer::new(self.session, 1)?
-            .next(self.count_temporary_build(self.walk(kernel, facts)?))?
+            .next(
+                #[cfg(all(exact_native, debug_assertions))]
+                self.count_temporary_build(self.walk(kernel, facts)?),
+                #[cfg(not(all(exact_native, debug_assertions)))]
+                self.walk(kernel, facts)?,
+            )?
             .expect("fresh scene");
         current.apply(&r)?;
         Ok(current)
@@ -245,17 +252,14 @@ impl Host {
         self.session
     }
 
-    #[inline(always)]
-    fn walk_scene(&self, kernel: &Kernel, facts: &Facts) -> Result<Tables, String> {
-        #[cfg(all(exact_native, debug_assertions))]
+    #[cfg(all(exact_native, debug_assertions))]
+    fn count_walk(&self) {
         self.input_work
             .update(|[walks, builds]| [walks + 1, builds]);
-        exact_scene::walk(kernel, facts)
     }
 
-    #[inline(always)]
+    #[cfg(all(exact_native, debug_assertions))]
     fn count_temporary_build(&self, tables: Tables) -> Tables {
-        #[cfg(all(exact_native, debug_assertions))]
         self.input_work
             .update(|[walks, builds]| [walks, builds + 1]);
         tables

@@ -27,7 +27,13 @@ impl<S: Answering> Interim<S> {
 
     #[inline(always)]
     pub(super) fn refuses_raw_shown(&self, event: &Event) -> bool {
-        self.raw_requires_capture(event)
+        #[cfg(all(test, exact_native))]
+        if matches!(event, Event::Native { .. })
+            && self.native_seed() == crate::native_tests::Seed::Raw
+        {
+            return false;
+        }
+        requires_capture(event)
             && self
                 .replies
                 .as_ref()
@@ -95,7 +101,13 @@ impl<S: Answering> Interim<S> {
         {
             let captured = *queued & 1 != 0;
             *queued >>= 1;
-            return Some(self.admit_posted::<DISPATCH>(event, captured));
+            if !captured && requires_capture(&event) {
+                return Some(Err(Verdict::WrongSession));
+            }
+            #[cfg(exact_native)]
+            if DISPATCH && captured {
+                return Some(self.admit_core_shown_native(event));
+            }
         }
         Some(Ok(event))
     }
@@ -191,35 +203,8 @@ impl<S: CapturesShown> Interim<S> {
     }
 }
 
+#[cfg(exact_native)]
 impl<S: Answering> Interim<S> {
-    #[inline(always)]
-    fn raw_requires_capture(&self, event: &Event) -> bool {
-        #[cfg(all(test, exact_native))]
-        if matches!(event, Event::Native { .. })
-            && self.native_seed() == crate::native_tests::Seed::Raw
-        {
-            return false;
-        }
-        requires_capture(event)
-    }
-
-    #[inline(always)]
-    fn admit_posted<const DISPATCH: bool>(
-        &mut self,
-        event: Event,
-        captured: bool,
-    ) -> Result<Event, Verdict> {
-        if !captured && requires_capture(&event) {
-            return Err(Verdict::WrongSession);
-        }
-        #[cfg(exact_native)]
-        if DISPATCH && captured {
-            return self.admit_core_shown_native(event);
-        }
-        Ok(event)
-    }
-
-    #[cfg(exact_native)]
     fn dispatch_native_published(
         &mut self,
         target: exact_scene::Target,
@@ -252,12 +237,11 @@ impl<S: Answering> Interim<S> {
 
 #[inline(always)]
 fn requires_capture(event: &Event) -> bool {
-    match event {
-        #[cfg(exact_native)]
-        Event::Native { .. } => true,
-        Event::Shown { .. } => true,
-        _ => false,
+    #[cfg(exact_native)]
+    if matches!(event, Event::Native { .. }) {
+        return true;
     }
+    matches!(event, Event::Shown { .. })
 }
 
 #[cfg(exact_native)]
