@@ -4,7 +4,7 @@ use crate::{
     plan::Plan,
 };
 use exact_plan::{
-    ArmsId, BindingKind, Code, NodesId, NodesRow, Opcode, RegionKind, RegionsId, Value,
+    ArmsId, BindingKind, Code, NodesId, NodesRow, Opcode, RegionKind, RegionsId, Stdlib, Value,
 };
 use exact_runner::vm;
 use std::collections::BTreeMap;
@@ -49,6 +49,7 @@ fn name_guard(plan: &Plan, code: Code, scope: &Scope, visit: RegionsId) -> Optio
             }
             BindLocal | DropLocal | LoadLocal | Bool | Str | Eq | Ne | Not | Jump | JumpIfFalse
             | Pop | Return => {}
+            Opcode::Call if op.args[0] == Stdlib::StartsWith as u64 => {}
             _ => return None,
         }
     }

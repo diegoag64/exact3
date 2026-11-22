@@ -47,7 +47,7 @@ export async function fixtures() {
 
 export function contract(f, origin, state = {}) {
   if (f.source) return once(f.source,'https://turn.example/detail-rows',origin + '/__turn/detail-rows');
-  const {tabs, trees, rows, retired, viewport, select} = f;
+  const {tabs, trees, rows, retired, viewport, select, replyPrefix} = f;
   const frame = (indent, entry) => [
     `${indent}column navigationKey=\`\${${entry}.id}\` testId=\`visit-\${${entry}.name}\``,
     `${indent}  Visit(name=${entry}.name, param=${entry}.params.id)`,
@@ -59,6 +59,7 @@ export function contract(f, origin, state = {}) {
     `${indent}    section testId="section-search"`,
     `${indent}      for item in range(${rows}).filter(i => query == "" or i % 2 == 0) key=item`,
     `${indent}        Row(item=item, cart=total)`,
+    ...(replyPrefix ? [`${indent}  if ${entry}.name.startsWith("home")`] : []),
     `${indent}    section testId="section-resource"`,
     `${indent}      for label in ${state.answerReady ? JSON.stringify(reply.names) : "answers.names"} key=label`,
     `${indent}        text label testId=\`result-\${label}\``,

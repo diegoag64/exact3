@@ -174,14 +174,15 @@ async function waitFor(predicate, description) {
 }
 
 export async function drive(browser, host, jobs) {
-  const workers = Math.min(12, availableParallelism(), jobs.length);
+  const chromium = browser.browser.browserType().name() === 'chromium';
+  const workers = Math.min(chromium ? 12 : 4, availableParallelism(), jobs.length);
   const traces = Array(jobs.length);
   let index = 0;
   await Promise.all(Array.from({length:workers}, async () => {
     const context = await browser.newContext({viewport:{width,height}});
     try {
       const page = await context.newPage();
-      const cdp = await context.newCDPSession(page);
+      const cdp = chromium ? await context.newCDPSession(page) : null;
       await page.addInitScript(initialize,jobs.some(job=>job.historyAudit));
       let errors = [], requests = [];
       page.on('pageerror', e => errors.push(e.message));
@@ -199,7 +200,7 @@ export async function drive(browser, host, jobs) {
         try {
           const response = await page.goto(served.url,{waitUntil:'domcontentloaded',timeout:10000});
           if (response?.status() !== 200) throw Error(`Publication returned HTTP ${response?.status()}`);
-          await cdp.send('Page.resetNavigationHistory');
+          await cdp?.send('Page.resetNavigationHistory');
           const read = async () => {
             const frame = await page.evaluate(snapshot,{extraRead:job.mutateRead,historyAudit:job.historyAudit});
             return {...frame,work:requests.length};
@@ -232,7 +233,10 @@ export async function drive(browser, host, jobs) {
               if (dispatched) await page.keyboard.insertText('x');
             } else if (step.op === 'browser-back' || step.op === 'browser-forward') {
               const delta = step.op === 'browser-back' ? -1 : 1;
-              const history = await cdp.send('Page.getNavigationHistory');
+              const history = cdp ? await cdp.send('Page.getNavigationHistory') : await page.evaluate(() => ({
+                currentIndex:navigation.currentEntry.index,
+                entries:navigation.entries().map(entry => ({url:entry.url})),
+              }));
               const target = history.entries[history.currentIndex + delta];
               const url = target && new URL(target.url);
               sent = {...step,target:url && url.pathname + url.search + url.hash};
@@ -263,11 +267,25 @@ export async function drive(browser, host, jobs) {
                 await waitFor(() => served.work.length > finished,
                   'The browser announced a resource request that the server did not receive');
                 const delivery = served.work[finished++];
+                const beforeReply = job.auditReplies ? await page.evaluate(() => ({
+                  deliveries:document.body.replyProbeDelivered(), view:document.body.readReplyState(),
+                })) : null;
                 delivery.release();
                 const response = await request.response();
                 if (response) await response.finished();
                 sent = {...step,aborted:delivery.aborted() || request.failure() !== null};
+                if (beforeReply && !sent.aborted) {
+                  await page.waitForFunction(count => document.body.replyProbeDelivered() > count, beforeReply.deliveries);
+                }
                 await settle(page);
+                if (job.auditReplies) {
+                  const observed = await page.evaluate(() => document.body.readReplyState());
+                  (trace.replies ??= []).push({
+                    step:trace.steps.length, aborted:sent.aborted,
+                    abortPreserved:sent.aborted && JSON.stringify(beforeReply.view) === JSON.stringify(observed),
+                    ...observed,
+                  });
+                }
               }
             } else throw Error(`Unknown generated step ${step.op}`);
             const after = await read();

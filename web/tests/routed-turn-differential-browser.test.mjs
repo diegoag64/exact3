@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { compare } from './routed-turn-differential/compare.mjs';
 import { audit, shortest, signature } from './support/differential.mjs';
+import './reply-differential-browser.test.mjs';
 
 test('a refused turn and a stale projection both survive shortest-prefix reduction', () => {
   const before = { url:'/', state:{cart:'0'}, sections:[], exceptions:0 };
