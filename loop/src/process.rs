@@ -204,10 +204,10 @@ pub(crate) fn run_until(
     if signals.pending() {
         return Err("interrupted: retry the command".into());
     }
-    let text = if merged {
-        String::from_utf8_lossy(&bytes).into_owned()
-    } else {
-        String::from_utf8(bytes).map_err(|_| "helper output is not UTF-8")?
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) if merged => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        Err(_) => return Err("helper output is not UTF-8".into()),
     };
     Ok(Output {
         success: !timed_out && status.success(),

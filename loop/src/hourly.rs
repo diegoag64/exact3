@@ -2,16 +2,17 @@
 pub(crate) mod apple_trace;
 pub(crate) mod artifacts;
 mod deadlines;
+mod logs;
 pub(crate) mod schedule;
 #[cfg(unix)]
 mod storage;
 use crate::gate::tree_id;
 use crate::process::{capture, shell, tail, Output};
 use crate::units::{Platform, Units};
-use crate::write_json;
 pub use apple_trace::refresh_apple_trace;
 use deadlines::{Deadline, Limits, PhaseError, HELPER_LIMIT};
 pub use deadlines::{Phase, Timeout};
+use logs::{failure_log, LOG_LIMIT};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -139,6 +140,11 @@ pub struct Command {
     #[serde(default)]
     pub processor_seconds: f64,
     pub log_tail: Option<String>,
+    /// Captured output for a failed or timed-out command, relative to its record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_file: Option<PathBuf>,
+    #[serde(skip)]
+    capture: logs::Capture,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_by: Option<String>,
     pub readings_ms: Vec<u64>,
@@ -368,6 +374,7 @@ fn record_run(
     let start = Instant::now();
     let load_before =
         capture(root, &["uptime"], &[], Some(Instant::now() + HELPER_LIMIT))?.trim().to_string();
+    logs::start_capture(&mut commands).map_err(|e| format!("hourly-log: open capture: {e}"))?;
     for command in &mut commands {
         command.status = "not_started".into();
     }
@@ -393,7 +400,7 @@ fn record_run(
     for publisher in commands.iter().filter_map(|c| c.refused_by.as_ref()) {
         *refused_by_publisher.entry(publisher.clone()).or_insert(0) += 1;
     }
-    let record = Record {
+    let mut record = Record {
         #[cfg(debug_assertions)]
         dispatch_work: commands.iter().fold(DispatchWork::default(), |mut total, c| {
             total.source_inventories += c.dispatch_work.source_inventories;
@@ -443,11 +450,19 @@ fn record_run(
         processor_class,
         commands,
     };
-    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    let path = directory.join(format!("{}.json", record.revision));
-    write_json(&path, &record)?;
+    let path = logs::publish(directory, &mut record)?;
     let timed_out = record.commands.iter().filter(|c| c.timeout.is_some()).count();
     eprintln!("hourly: {} passed, {} failed ({timed_out} timed out), {} refused, {} skipped; makespan {:.3} s; processor {:.3} s; quiet {:.3} s", record.passed_count, record.failed_count, record.refused_count, record.skipped_count, record.makespan_seconds, record.processor_seconds, record.quiet_seconds);
+    for command in &record.commands {
+        if let Some(file) = &command.log_file {
+            eprintln!(
+                "hourly: {} {:?} log {}",
+                command.status,
+                command.command,
+                directory.join(file).display()
+            );
+        }
+    }
     for (publisher, count) in &record.refused_by_publisher {
         eprintln!("hourly: {count} readers refused by publisher {publisher}");
     }
@@ -512,36 +527,6 @@ fn commands(units: &Units) -> Vec<Command> {
         }
     }
     commands
-}
-
-const LOG_LIMIT: usize = 8000;
-
-fn failure_log(log: &str, prefix: &str) -> String {
-    let end = tail(log, LOG_LIMIT - prefix.chars().count());
-    let omitted = log.len() - end.len();
-    if omitted == 0 {
-        return format!("{prefix}{end}");
-    }
-    let pattern = r#"(?m)(?:^|: )(error[:\[])|^test [^\r\n]* (\.\.\. FAILED)\r?$|^(?:fatal:|\(fail\))|"level":"error"|panicked at"#;
-    let Some(found) = regex::Regex::new(pattern).unwrap().captures(log) else {
-        return format!("{prefix}{end}");
-    };
-    let hit = found.get(1).or_else(|| found.get(2)).or_else(|| found.get(0)).unwrap();
-    if hit.start() >= omitted {
-        return format!("{prefix}{end}");
-    }
-    let line_head = log[..hit.end()].rsplit('\n').next().unwrap();
-    let start = hit.end() - tail(line_head, 256).len();
-    // Only the last excerpt line can enter the original tail. Every character
-    // copied there pushes the retained tail past that character.
-    let cutoff = end.find('\n').map_or(log.len(), |newline| omitted + newline + 1);
-    let mut kept = prefix.to_string();
-    for line in log[start..cutoff].lines().take(3) {
-        kept.extend(line.chars().take(512).chain(['\n']));
-    }
-    kept.push_str("… output omitted …\n");
-    kept.push_str(&tail(&end, LOG_LIMIT - kept.chars().count()));
-    kept
 }
 
 fn record_error(command: &mut Command, reason: String) -> bool {
@@ -656,6 +641,8 @@ fn run_one(
         Ok(output)
     })();
     let command_output = result.is_ok();
+    let mut full_output = None;
+    let mut show_output = false;
     match result {
         Ok(output) => {
             let unavailable = unit.and_then(|u| u.unavailable_exit);
@@ -669,9 +656,8 @@ fn run_one(
             .into();
             command.exit_code = output.code;
 
-            if !output.success || unit.is_some_and(|u| u.max_format_files.is_some()) {
-                command.log_tail = Some(output.log);
-            }
+            show_output = !output.success || unit.is_some_and(|u| u.max_format_files.is_some());
+            full_output = Some(output.log);
         }
         Err(error) => interrupted = deadline.record_failure(command, Phase::Run, error),
     }
@@ -694,14 +680,22 @@ fn run_one(
         }
         "working-tree-changed: this unit overlapped a source write or its inventory failed; checks must leave tracked inputs unchanged\n"
     };
-    if let Some(log) = command.log_tail.as_mut().filter(|_| command_output) {
-        *log = match command.status.as_str() {
+    if let Some(log) = command
+        .log_tail
+        .as_deref()
+        .or(full_output.as_deref().filter(|_| show_output))
+        .filter(|_| command_output)
+    {
+        command.log_tail = Some(match command.status.as_str() {
             "passed" => tail(log, LOG_LIMIT),
             _ => failure_log(log, reason),
-        };
+        });
     } else if !reason.is_empty() {
         let log = command.log_tail.get_or_insert_default();
         *log = failure_log(log, reason);
+    }
+    if let Some(log) = full_output.filter(|_| command.status == "failed") {
+        command.capture.save(&log);
     }
     interrupted
 }
@@ -726,16 +720,20 @@ fn verify_preparation<T>(
     root: &std::path::Path,
     before: Result<String, String>,
     result: Result<T, PhaseError>,
-    source_error: &str,
+    source_error: &'static str,
 ) -> Result<T, PhaseError> {
     if result.as_ref().err().is_some_and(PhaseError::interrupted)
         || matches!(before.and_then(|key| source_key(root).map(|after| key == after)), Ok(true))
     {
         result
-    } else if let Err(PhaseError::TimedOut(log)) = result {
-        Err(PhaseError::TimedOut(failure_log(&log, source_error)))
     } else {
-        Err(source_error.trim_end().into())
+        Err(match result {
+            Err(PhaseError::TimedOut(log, _)) => PhaseError::TimedOut(log, source_error),
+            Err(PhaseError::Failure(_, output)) => {
+                PhaseError::Failure(source_error.trim_end().into(), output)
+            }
+            Ok(_) => source_error.trim_end().into(),
+        })
     }
 }
 
@@ -877,7 +875,7 @@ fn prepare_admitted(
             command.processor_seconds += output.cpu_ms as f64 / 1000.0;
             if !output.success {
                 command.exit_code = output.code;
-                return Err(failure_log(&output.log, "build-prepare: ").into());
+                return Err(PhaseError::failed_output(output.log, "build-prepare: "));
             }
         }
         if artifacts::Plan::key(&unit.check).is_none() || unit.prepare.is_some() {
@@ -1450,6 +1448,9 @@ mod measurements;
 
 #[cfg(test)]
 mod regressions_tests;
+
+#[cfg(test)]
+mod log_tests;
 
 #[cfg(test)]
 pub(crate) mod apple_trace_tests;

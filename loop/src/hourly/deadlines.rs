@@ -94,30 +94,34 @@ pub enum Phase {
 }
 
 pub(super) enum PhaseError {
-    Failure(String),
-    TimedOut(String),
+    Failure(String, Option<String>),
+    TimedOut(String, &'static str),
 }
 
 impl PhaseError {
+    pub(super) fn failed_output(log: String, prefix: &str) -> Self {
+        Self::Failure(failure_log(&log, prefix), Some(log))
+    }
+
     pub(super) fn output(output: Output) -> Result<Output, Self> {
         if output.timed_out {
-            Err(Self::TimedOut(output.log))
+            Err(Self::TimedOut(output.log, ""))
         } else {
             Ok(output)
         }
     }
 
     pub(super) fn interrupted(&self) -> bool {
-        matches!(self, Self::Failure(reason) if reason.starts_with("interrupted"))
+        matches!(self, Self::Failure(reason, _) if reason.starts_with("interrupted"))
     }
 }
 
 impl From<String> for PhaseError {
     fn from(reason: String) -> Self {
         if reason.starts_with("budget-exceeded:") {
-            Self::TimedOut(reason)
+            Self::TimedOut(reason, "")
         } else {
-            Self::Failure(reason)
+            Self::Failure(reason, None)
         }
     }
 }
@@ -150,8 +154,13 @@ impl Deadline {
         error: PhaseError,
     ) -> bool {
         match error {
-            PhaseError::Failure(reason) => record_error(command, reason),
-            PhaseError::TimedOut(log) => {
+            PhaseError::Failure(reason, log) => {
+                if let Some(log) = log {
+                    command.capture.save(&log);
+                }
+                record_error(command, reason)
+            }
+            PhaseError::TimedOut(log, prefix) => {
                 command.status = "timed-out".into();
                 command.exit_code = None;
                 command.budget_judged = false;
@@ -160,7 +169,8 @@ impl Deadline {
                     deadline_seconds: self.allowance.as_secs_f64(),
                     elapsed_seconds: self.began.elapsed().as_secs_f64(),
                 });
-                command.log_tail = Some(failure_log(&log, ""));
+                command.log_tail = Some(failure_log(&log, prefix));
+                command.capture.save(&log);
                 false
             }
         }

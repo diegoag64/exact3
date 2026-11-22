@@ -595,8 +595,16 @@ The hourly runner uses the gate's process-group executor. `prepare` and
 own JSON record to `hourly/<revision>.json` in its local cache and prints it to
 stdout. Read both machines' records when both have commands due. Each record
 includes the revision, tree, host and each command's unit ids, status, exit
-code, seconds and diagnostic tail. When Linux has nothing due, it prints one
-line, writes no record and exits 0.
+code, seconds and diagnostic tail. A failed or timed-out command also has a
+`log_file` path relative to its JSON record. The summary prints the path.
+The first unit names the log at `hourly/<revision>/<unit>.log`. Grouped units
+share that file. Copy-row names escape `%` and `/` in filenames. Workspace
+commands without a unit use `@workspace-test.log`, `@workspace-clippy.log` or
+`@workspace-fmt.log`. Each file holds up to 16 MiB. A larger log keeps the
+first 4 MiB and as much of the last 12 MiB as fits alongside the line that
+reports the dropped bytes. Publication removes the log directories for
+records older than the newest eight. The JSON records remain. When Linux has
+nothing due, it prints one line, writes no record and exits 0.
 
 Each hourly invocation holds `exact-hourly.lock` in the checkout's Git
 directory through pruning, dispatch and record publication. A second hourly

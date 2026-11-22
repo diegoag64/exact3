@@ -853,10 +853,10 @@ fn private_artifact_preparation_checks_cargo_output_environment() {
     {
         let result = prepare(variable, "target/unowned");
         match result {
-            Err(super::deadlines::PhaseError::Failure(error)) => {
+            Err(super::deadlines::PhaseError::Failure(error, _)) => {
                 assert!(error.contains("private-target-override"), "{variable}: {error}");
             }
-            Err(super::deadlines::PhaseError::TimedOut(error)) => panic!("{variable}: {error}"),
+            Err(super::deadlines::PhaseError::TimedOut(error, _)) => panic!("{variable}: {error}"),
             Ok(_) => panic!("{variable}: private build accepted an unowned output"),
         }
     }
@@ -1167,6 +1167,13 @@ fn hourly_timeout_reaps_the_sleeper_and_runs_the_next_row() {
             assert!(
                 summary < timed_out,
                 "dispatch summary must precede the timeout count: {}",
+                output.log
+            );
+            assert!(
+                output.log.lines().any(|line| line.contains("timed-out")
+                    && line.contains("deadline-records/")
+                    && line.ends_with("/row-001.log")),
+                "missing log file in timeout summary: {}",
                 output.log
             );
         }

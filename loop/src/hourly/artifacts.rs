@@ -293,7 +293,7 @@ impl Plan {
         }
         let output = PhaseError::output(program(command, deadline)?)?;
         if !output.success && !cargo.words.iter().any(|w| w == "--doc") {
-            return Err(super::failure_log(&output.log, "artifact-build: ").into());
+            return Err(PhaseError::failed_output(output.log, "artifact-build: "));
         }
         std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
         let mut result =
