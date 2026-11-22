@@ -197,12 +197,13 @@ pub(crate) fn script(
         js.push_str(&cold.prelude);
     }
     if routed {
-        if launch {
-            js.push_str(&crate::output::covering_script_if(
-                crate::routes::joined(plan) && !page.covered,
-            ));
-        } else {
-            js.push_str(&crate::routes::prelude(plan, page.covered));
+        let cover = crate::output::covering_script_if(crate::routes::joined(plan) && !page.covered);
+        if census.split_regions && !cover.is_empty() {
+            page.region_edits.push(Edit::covering(js.len(), &cover));
+        }
+        js.push_str(&cover);
+        if !launch {
+            js.push_str(&crate::routes::prelude(plan, true));
         }
         let session = crate::routes::session(plan, deferred_local, false, startup)?;
         if census.split_regions {

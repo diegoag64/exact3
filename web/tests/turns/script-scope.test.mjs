@@ -4,6 +4,8 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { inspect } from './script-scope.mjs';
 
+const engine = Bun.env.EXACT_SCRIPT_SCOPE_BROWSER ?? 'chromium';
+
 test('a free reference in an emitted script fails the document scope check', () => {
   const first = '<script>const items = [1]; const key = "a";</script>';
   const second = '<script>(() => { const {a: local} = {a: 4}; return items.map(v => ({[key]: v + local})); })();</script>';
@@ -113,7 +115,7 @@ test('evaluated templates check named synchronous calls against initialization o
   const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
   let browser;
   try {
-    browser = await suiteBrowser('chromium');
+    browser = await suiteBrowser(engine);
     const page = await browser.newPage();
     for (const [source, eager] of [
       ['(()=>{const read=()=>late;return read()})()', true],
@@ -124,7 +126,8 @@ test('evaluated templates check named synchronous calls against initialization o
       assets.set(template, source);
       await page.goto(server.url.href);
       const value = await page.evaluate(() => globalThis.regionResult);
-      expect(value).toBe(eager ? "Cannot access 'late' before initialization" : 1);
+      if (eager) expect(value).toMatch(/(?:cannot access|can't access lexical declaration) 'late' before initialization/i);
+      else expect(value).toBe(1);
       expect(inspect(html, path=>assets.get(path)).errors).toEqual(eager ? [template+': late before initialization'] : []);
     }
   } finally {
@@ -321,21 +324,23 @@ test('covered request direct entries agree with live navigation', async () => {
       {EXACT_TURN_CASES: root});
     const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
     const { documentFor } = await import('../routes-publication.mjs');
-    browser = await suiteBrowser('chromium');
+    browser = await suiteBrowser(engine);
     const failures = [];
     for (const mode of ['release', 'dev']) {
       const site = join(root, 'member-request-' + mode);
       const routes = await Bun.file(join(site, 'routes.json')).json();
+      let seededAway;
       const server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
         const path = new URL(request.url).pathname;
         const asset = Bun.file(join(site, path));
         if (path !== '/' && await asset.exists()) return new Response(asset);
         const row = documentFor(routes, path);
-        return new Response(Bun.file(join(site, row.document)), {
+        const body = path === '/away' && seededAway !== undefined
+          ? seededAway : Bun.file(join(site, row.document));
+        return new Response(body, {
           status: row.status ?? 200, headers: {'content-type': 'text/html; charset=utf-8'},
         });
       }});
-      const cold = await browser.newPage({javaScriptEnabled: false});
       try {
         expect(await Bun.file(join(site, '404.html')).exists()).toBe(true);
         const entries = [...new Set([
@@ -343,13 +348,14 @@ test('covered request direct entries agree with live navigation', async () => {
           ...routes.filter(row => !row.redirect && !row.notfound).map(row => row.url ?? row.pattern),
         ])].sort();
         expect(entries).toEqual(['/', '/away', '/detail', '/home', '/missing']);
-        const frame = (page, settle = true) => page.evaluate(async settle => {
-          if (settle)
+        const frame = (page, html) => page.evaluate(async html => {
+          if (html === undefined)
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-          return [...document.querySelectorAll('[data-testid]')]
+          const doc = html === undefined ? document : new DOMParser().parseFromString(html, 'text/html');
+          return [...doc.querySelectorAll('[data-testid]')]
             .filter(node => !node.closest('[hidden],[inert]'))
             .map(node => [node.dataset.testid, node.value ?? node.textContent.trim()]);
-        }, settle);
+        }, html);
         for (const path of entries) {
           const page = await browser.newPage();
           page.setDefaultTimeout(3000);
@@ -367,8 +373,9 @@ test('covered request direct entries agree with live navigation', async () => {
           };
           try {
             const direct = await directFrame();
-            await cold.goto(new URL(path, server.url).href);
-            expect(await frame(cold, false)).toEqual(expect.arrayContaining(direct));
+            const baked = await (await page.request.get(new URL(path, server.url).href)).text();
+            const split = mode === 'release' && ['/', '/home', '/detail'].includes(path);
+            expect(await frame(page, baked)).toEqual(split ? direct : expect.arrayContaining(direct));
             expect(direct).toContainEqual(['route', path === '/' ? 'start' : path === '/missing' ? 'notfound' : path.slice(1)]);
             await open(path === '/away' ? '/' : path === '/detail' ? '/home' : '/away');
             const from = path === '/away' ? 'away' : path === '/detail' ? 'detail' : 'home';
@@ -390,22 +397,22 @@ test('covered request direct entries agree with live navigation', async () => {
                 checkErrors();
               }
               if (mode === 'release') {
-                await page.route(new URL(path, server.url).href, async route => {
-                  const response = await route.fetch();
-                  const html = await response.text();
-                  const read = 'each(nav[1],';
-                  expect(html.split(read)).toHaveLength(2);
-                  await route.fulfill({response, body: html.replace(read, 'each((void 0)[1],')});
-                }, {times: 1});
-                await expect(directFrame()).rejects.toThrow(/Cannot read properties of undefined \(reading '1'\)/);
-                expect(errors[0].stack).toContain('at view');
+                const doc = documentFor(routes, path).document;
+                const parts = (await Bun.file(join(site, doc)).text()).split('each(nav[1],');
+                expect(parts).toHaveLength(2);
+                seededAway = parts.join('each((void 0)[1],');
+                try {
+                  await expect(directFrame()).rejects.toThrow(/Cannot read properties of undefined \(reading '1'\)|can't access property ["']?1["']?.*undefined|undefined is not an object \(evaluating '\(void 0\)\[1\]'\)/);
+                  expect(errors[0].stack).toMatch(/\bat view\b|^view@/m);
+                } finally {
+                  seededAway = undefined;
+                }
               }
             }
           } catch (error) { failures.push(`${mode} ${path}: ${error.message}`); }
           finally { await page.close(); }
         }
       } finally {
-        await cold.close();
         server.stop(true);
       }
     }
@@ -416,7 +423,7 @@ test('covered request direct entries agree with live navigation', async () => {
   }
 }, 180000);
 
-test('both helpers activate their published documents in Chromium', async () => {
+test(`both helpers activate their published documents in ${engine}`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'exact-helper-witnesses-'));
   let browser;
   const failures = [];
@@ -427,7 +434,7 @@ test('both helpers activate their published documents in Chromium', async () => 
     await matrices.app(join(root, 'app'));
     const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
     const { documentFor } = await import('../routes-publication.mjs');
-    browser = await suiteBrowser('chromium');
+    browser = await suiteBrowser(engine);
     for (const mode of ['release', 'development']) {
       const site = join(root, 'app', 'fixture', mode);
       const routes = await Bun.file(join(site, 'routes.json')).json();
@@ -510,7 +517,7 @@ test('both helpers activate their published documents in Chromium', async () => 
   }
 }, 180000);
 
-test('derived links, scalar text and pattern keys settle in Chromium in both publications', async () => {
+test(`derived links, scalar text and pattern keys settle in ${engine} in both publications`, async () => {
   const root = await mkdtemp(join(tmpdir(), 'exact-scope-helpers-'));
   const failures = [];
   let browser;
@@ -518,7 +525,7 @@ test('derived links, scalar text and pattern keys settle in Chromium in both pub
     await matrices.witness(root);
     const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
     const { documentFor } = await import('../routes-publication.mjs');
-    browser = await suiteBrowser('chromium');
+    browser = await suiteBrowser(engine);
     const cases = [
       { name: 'literal-href', helper: 'routeHref', anchor: 'function routeHref(' },
       { name: 'scalar-fixed', helper: '$fixed', anchor: 'const $fixed=' },
@@ -604,7 +611,7 @@ async function pruningWitness(target, pathname, drive) {
     await cargo('scope_publications', [target, '--', '--ignored'], {EXACT_SCRIPT_SCOPE_APPS: root});
     const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
     const { documentFor } = await import('../routes-publication.mjs');
-    browser = await suiteBrowser('chromium');
+    browser = await suiteBrowser(engine);
     for (const mode of ['release', 'development']) {
       const site = join(root, mode);
       const table = await Bun.file(join(site, 'routes.json')).json();
@@ -617,7 +624,7 @@ async function pruningWitness(target, pathname, drive) {
       const page = await browser.newPage();
       page.setDefaultTimeout(4000);
       const errors = [];
-      page.on('pageerror', error => errors.push(error.message));
+      page.on('pageerror', error => errors.push(error.message.trim()));
       try {
         await page.goto(new URL(pathname, server.url).href);
         expect(errors, mode).toEqual([]);
@@ -700,7 +707,7 @@ test('cold slot handoff preserves the committed count on first navigation', asyn
       await page.getByTestId('shop').click();
       expect(await page.getByTestId('shop-count').textContent()).toBe('Shop 7');
       expect(await page.getByTestId('one').count()).toBe(0);
-      return ['Region HTTP 503', 'Navigation was aborted'];
+      return ['Region HTTP 503', engine === 'firefox' ? 'The operation was aborted.' : 'Navigation was aborted'];
     }
   });
 }, 120000);

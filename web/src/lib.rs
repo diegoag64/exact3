@@ -737,6 +737,9 @@ fn prepare_inner(
         }
     };
     let routed = routes::enabled(&plan) && snapshot.is_none();
+    if routed {
+        regions::admit_stack_entry(&plan)?;
+    }
     let (mut routes, mut route_table, shells) = if routed {
         let (routes, table, shells) = routes::documents(&plan, exact_paths)?;
         (routes, Some(table), shells)
@@ -826,6 +829,7 @@ fn prepare_inner(
             ColdEntries::CompareDeferred => regions::eligible(&plan),
         };
     census.split_regions = !options.development && split_regions;
+    let baked_stack = census.split_regions && !regions::stack_views(&plan).is_empty();
     census.route_launch = options.fragment.is_none() && snapshot.is_none();
     let mut control_needs = BTreeMap::new();
     let mut readonly_sites = std::collections::BTreeSet::new();
@@ -833,10 +837,9 @@ fn prepare_inner(
     let mut region_scripts = BTreeMap::new();
     for (url, file) in &routes {
         census.mode_css.clear();
-        census.defer_cover = !routed || split_regions;
-        census.pattern_cover = shells.contains(file)
-            || file == "404.html"
-            || !plan.query_params.is_empty() && !url.contains('?');
+        let pattern_shell = shells.contains(file) || file == "404.html";
+        census.pattern_cover = pattern_shell || !plan.query_params.is_empty() && !url.contains('?');
+        census.defer_cover = !routed || split_regions && (!baked_stack || census.pattern_cover);
         census.ink_order = "";
         let previous = census
             .refusals
@@ -889,7 +892,7 @@ fn prepare_inner(
                         && base_live
                         && (routes::input(&plan) || split_regions)
                         && (!split_regions
-                            || url.contains("__exact_")
+                            || pattern_shell
                             || regions::continues(&plan, &runner)
                                 .map_err(projection::unsupported)?);
                     if can_change_route {
@@ -1061,6 +1064,9 @@ fn prepare_inner(
                         activation: html.len() - page.activation.len()..html.len(),
                         view,
                         edits: page.region_edits,
+                        sites: page.region_sites,
+                        covered: page.covered,
+                        pattern_shell,
                     },
                 );
             }

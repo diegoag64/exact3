@@ -402,6 +402,7 @@ grow = [
   [1, "Settle measured row placement before the browser paints the accepted band."],
   [14, "Place measured slots before paint and defer rail sizing and membership changes until the next frame."],
   [10, "Publish accepted contents of mounted rows in the event task, reuse their projections at placement, and apply the native readonly default to unread windowed fields."],
+  [167, "Prove scalar targets against projected sites, retain the session for live stack inputs and changing keys, refuse unsupported entry fragments, and select shared covering CSS per document."],
   [32, "Track reads across lexical owners and include pane visibility in cached subtree inputs."],
   [3, "Keep the full router input on panes with no child route or authored router write."],
   [35, "Keep a projection refusal for a node without a plan site and locate it at its nearest authored ancestor."],

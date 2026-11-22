@@ -666,7 +666,7 @@ pub(super) fn compile_file(
         Some(app) => crate::strings::load(app, &app.join("app.contract"))?,
         None => None,
     };
-    let (plan, sites) = crate::compile_file_warned(
+    let (plan, sites) = crate::compile_file_once(
         &file,
         app,
         strings,

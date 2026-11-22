@@ -156,7 +156,8 @@ async function drive(browser, origin, address, steps, resource) {
       else if (step === 'scroll') {
         await page.mouse.move(400, 400);
         await page.mouse.wheel(0, 700);
-        await page.waitForFunction(() => scrollY === 700);
+        await page.waitForFunction(() => scrollY > 0);
+        await page.evaluate(() => scrollTo({top:700, behavior:'instant'}));
       }
       else if (step === 'enter-link') await page.keyboard.press('Enter');
       else {
@@ -234,7 +235,7 @@ const observed = [];
 const covered = new Set();
 const group = (axes, mode, walk) => JSON.stringify([label(axes), mode, walk]);
 let walks = 0, checkpoints = 0;
-const browser = await suiteBrowser();
+const browser = await suiteBrowser(process.env.EXACT_COLD_ENTRY_BROWSER);
 try {
   const control = cases[0].publications[0].full;
   assert.ok(seed.ok && control.ok, 'Both legs of the press seed publish');
@@ -276,7 +277,6 @@ try {
       console.log('Scroll seed refused after Back: the viewport returns to 0 instead of 700.');
     }
   }
-  // Run a bounded number of cases together, with a fresh page for every walk.
   for (let i = 0; i < cases.length; i += 4) {
     const rows = await Promise.all(cases.slice(i, i+4).map(async ({axes, findings, publications}) => {
       if (axes.request === 'url-source') return [];
@@ -377,7 +377,7 @@ for (const {axes, mode, findings, differences} of observed) {
   console.log(`| ${key} | ${mode} | ${findings.join(', ')} | ${cells.join('; ')} | ${entries} |`);
 }
 const visible = observed.filter(({differences}) => differences.some(row => row.fields.length));
-console.log(`${cases.length} apps, ${accepted.join('/')} full publications accepted (release/development), ${walks} paired walks, ${checkpoints} paired checkpoints, ${visible.length} visibly differing cases/modes, ${Math.round(performance.now() - started)} ms in Chromium`);
+console.log(`${cases.length} apps, ${accepted.join('/')} full publications accepted (release/development), ${walks} paired walks, ${checkpoints} paired checkpoints, ${visible.length} visibly differing cases/modes, ${Math.round(performance.now() - started)} ms in ${browser.browser.browserType().name()}`);
 const refused = cases.flatMap(({axes, publications}) => publications.filter(({full}) => !full.ok)
   .map(({mode, full}) => ({axes, mode, errors:full.errors})));
 assert.deepEqual(accepted, [cases.length, cases.length], `The full session must accept every generated app\n${JSON.stringify(refused, null, 2)}`);

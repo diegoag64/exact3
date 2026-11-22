@@ -53,10 +53,18 @@ pub(crate) struct Page {
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
     pub region_links: Vec<String>,
+    pub region_sites: BTreeMap<NodesId, bool>,
     active: crate::active::Active,
 }
 
 impl Page {
+    fn region_site(&mut self, site: NodesId) {
+        self.region_sites
+            .entry(site)
+            .and_modify(|unique| *unique = false)
+            .or_insert(true);
+    }
+
     pub(crate) fn shift_activation_view(&mut self, prefix: usize) {
         if let Some(view) = &mut self.activation_view {
             *view = view.start + prefix..view.end + prefix;
@@ -524,6 +532,9 @@ fn emit_checked(
         && window.is_none()
         && !(*split && crate::routes::split::pane(plan, site.0 as usize))
     {
+        if census.split_regions {
+            page.region_site(site);
+        }
         page.html
             .push_str(&format!("<div data-k=\"n{}\"></div>", site.0));
         return Ok(());
@@ -587,6 +598,9 @@ fn emit_checked(
         census.mounted_shadows.insert(site.0 as usize);
     }
     let mut attrs = if *live {
+        if census.split_regions {
+            page.region_site(site);
+        }
         format!(" data-k=\"n{}\"", site.0)
     } else {
         String::new()

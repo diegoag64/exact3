@@ -354,7 +354,7 @@ pub fn compile_warned(src: &str) -> (Result<Plan, CompileError>, Vec<CompileErro
                 None,
                 CaptureSites::None,
                 contract_lower::Profile::Web,
-                Some(&mut warned),
+                &mut warned,
             )
             .map(|(plan, _)| plan)
             .map_err(first)
@@ -930,26 +930,19 @@ fn compile_loaded(
     };
     retained::keep_paths(sources.paths());
     let strings = strings::load(&app_root, path).map_err(joined)?;
-    let mut own = match warned {
-        Some(_) => grants::check(&file, &app_root, strings.as_deref()),
-        None => Vec::new(),
+    let compiled = match warned {
+        Some(warned) => {
+            let mut own = grants::check(&file, &app_root, strings.as_deref());
+            own.extend(shortcut_warnings(&file, &app_root));
+            let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
+            own.extend(fallbacks.map(CompileError::warning));
+            let compiled =
+                compile_file_warned(&file, Some(&app_root), strings, capture, profile, &mut own);
+            warned.extend(own.into_iter().map(|e| sources.resolve(e)));
+            compiled
+        }
+        None => compile_file_once(&file, Some(&app_root), strings, capture, profile, None),
     };
-    if warned.is_some() {
-        own.extend(shortcut_warnings(&file, &app_root));
-        let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
-        own.extend(fallbacks.map(CompileError::warning));
-    }
-    let compiled = compile_file_warned(
-        &file,
-        Some(&app_root),
-        strings,
-        capture,
-        profile,
-        warned.is_some().then_some(&mut own),
-    );
-    if let Some(warned) = warned {
-        warned.extend(own.into_iter().map(|e| sources.resolve(e)));
-    }
     let (mut plan, sites) = compiled.map_err(|all| {
         joined(
             all.into_iter()
@@ -999,7 +992,7 @@ fn compile_file_output(
     mapped: bool,
     profile: contract_lower::Profile,
 ) -> Result<(Plan, Option<contract_lower::Sites>), Vec<CompileError>> {
-    compile_file_warned(file, asset_root, strings, mapped.into(), profile, None)
+    compile_file_once(file, asset_root, strings, mapped.into(), profile, None)
 }
 
 /// [`compile_file_output`], adding to `warned`, when given, the warnings of

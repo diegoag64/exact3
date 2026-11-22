@@ -1,9 +1,12 @@
-prepare = "bun install --frozen-lockfile && EXACT_CONTROL_AUDIT=1 cargo build -p exact-cli --bin exact"
-check = "TMPDIR=\"$PWD/target\" EXACT_CONTROL_AUDIT=1 EXACT_MATRIX_OUTPUT=\"$PWD/target/control-audit/matrix\" cargo test -p exact-static-web --test mechanism_matrix every_mechanism_and_pair_publishes -- --exact && bun web/tests/controls/ownership.mjs target/control-audit/matrix"
+build_prepare = "EXACT_CONTROL_AUDIT=1 cargo build -p exact-cli --bin exact"
+check = '''
+bun install --frozen-lockfile &&
+export EXACT_CONTROL_AUDIT=1 &&
+TMPDIR="$PWD/target" EXACT_MATRIX_OUTPUT="$PWD/target/control-audit/matrix" cargo test -p exact-static-web --test mechanism_matrix every_mechanism_and_pair_publishes -- --exact &&
+bun web/tests/controls/ownership.mjs target/control-audit/matrix
+'''
 
-tool_build = "cargo build -p exact-cli --bin exact"
-
-builds = "The preparation rebuilds the declared CLI in place with control ownership marks, and the check builds the mechanism matrix with the same marks."
+builds = "Preparation supplies the marked CLI artifact to the check, which builds the mechanism matrix with the same marks."
 
 gate = false
 

@@ -14,12 +14,16 @@ pub(crate) struct Document {
     pub activation: std::ops::Range<usize>,
     pub view: std::ops::Range<usize>,
     pub edits: Vec<Edit>,
+    pub sites: BTreeMap<exact_plan::NodesId, bool>,
+    pub covered: bool,
+    pub pattern_shell: bool,
 }
 
 pub(crate) struct Edit {
     range: std::ops::Range<usize>,
     source: String,
     body: Option<String>,
+    covering: bool,
 }
 
 impl Edit {
@@ -28,7 +32,14 @@ impl Edit {
             range: start..start + source.len(),
             source: source.into(),
             body,
+            covering: false,
         }
+    }
+
+    pub(crate) fn covering(start: usize, source: &str) -> Self {
+        let mut edit = Self::at(start, source, Some(String::new()));
+        edit.covering = true;
+        edit
     }
 
     pub(crate) fn template(
@@ -56,6 +67,8 @@ impl Edit {
 struct Handoff {
     redirects: bool,
     timers: bool,
+    covering: bool,
+    keep_covering: bool,
 }
 
 fn continuation(
@@ -74,7 +87,11 @@ fn continuation(
     if !script.starts_with(crate::expr::SCRIPT_START) {
         return Err("Continuation activation opening".into());
     }
-    let mut edits = document.edits.iter().collect::<Vec<_>>();
+    let mut edits = document
+        .edits
+        .iter()
+        .filter(|edit| !edit.covering || !handoff.keep_covering)
+        .collect::<Vec<_>>();
     let start = document
         .view
         .start
@@ -87,7 +104,12 @@ fn continuation(
     let view = Edit::at(start, definition, Some(view.into()));
     edits.push(&view);
     edits.sort_by_key(|edit| edit.range.start);
-    let Handoff { redirects, timers } = handoff;
+    let Handoff {
+        redirects,
+        timers,
+        covering,
+        keep_covering: _,
+    } = handoff;
     let mut js = "(function(r,regionState,destination,regionInitial".to_owned();
     js.push_str(if redirects { ",regionHints" } else { ",signal" });
     js.push_str(concat!(
@@ -146,6 +168,10 @@ fn continuation(
     } else {
         "routeInput(destination,r.querySelector('[data-route-navigate]'));"
     });
+    if covering {
+        js.push_str("if(verdict==='Accepted'&&regionState.needsCover)");
+        js.push_str(&crate::output::covering_script_if(true));
+    }
     js.push_str(if redirects {
         "}finally{traversing=false;}};};};})"
     } else {
@@ -164,10 +190,9 @@ fn chunk(files: &mut Files, source: &str) -> String {
 }
 
 pub(crate) fn can_defer(plan: &Plan) -> bool {
-    // A route that reads the stack or moves it from a local action can use
-    // the entries made before reaching that route.
+    // A local route move or stack expression can use earlier entries.
     crate::routes::input(plan)
-        && !active::walk(plan, codes_for(plan, true))
+        && !active::walk(plan, codes_for(plan, true, &stack_views(plan)))
             .iter()
             .any(|op| router_operation(plan, op))
 }
@@ -196,14 +221,100 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
             .any(|r| r.render == exact_plan::RenderPolicy::Request)
 }
 
+// The cold scalar view uses the baked markup for keyed stack views.
+pub(crate) fn stack_views(plan: &Plan) -> BTreeSet<usize> {
+    (0..plan.regions.len())
+        .filter_map(|id| {
+            let id = exact_plan::RegionsId(id as u32);
+            let subject = crate::route_scroll::entry_tabs(plan, id)?.unwrap_or(id);
+            let region = plan.region(subject);
+            included(plan, region.parent, region.arm).then_some(subject.0 as usize)
+        })
+        .collect()
+}
+
+pub(crate) fn admit_stack_entry(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
+    let views = stack_views(plan);
+    if views.is_empty() {
+        return Ok(());
+    }
+    let codes = node_codes(plan, true, &views);
+    let (why, fix) = if reads_entry_fragment(plan, codes.clone()) {
+        (
+            "A keyed stack view needs fragment-aware route sessions",
+            "Remove the fragment read or use a literal fragment link",
+        )
+    } else if !crate::routes::stateful(plan)
+        && codes
+            .iter()
+            .any(|&code| crate::url_inputs::reads(plan, code, false).is_some())
+    {
+        (
+            "A keyed stack view that reads the opening URL needs a route session",
+            "Add a navigate handler that forwards the URL to the router",
+        )
+    } else {
+        return Ok(());
+    };
+    Err(crate::diagnostic::refusal(crate::diagnostic::STATIC, why, fix).into())
+}
+
+fn reads_entry_fragment(plan: &Plan, codes: Vec<Code>) -> bool {
+    let Some((entry, ty)) = plan
+        .types
+        .iter()
+        .enumerate()
+        .find(|(_, ty)| plan.str(ty.name) == "Entry")
+    else {
+        return false;
+    };
+    let Some(fragment) = ty
+        .fields
+        .iter()
+        .position(|id| plan.str(plan.fields[id.0 as usize].name) == "fragment")
+    else {
+        return false;
+    };
+    // An unrelated record can use the same field position.
+    let unique = plan
+        .types
+        .iter()
+        .enumerate()
+        .all(|(id, ty)| id == entry || ty.fields.len as usize <= fragment);
+    let ops = active::walk(plan, codes);
+    std::iter::once(None)
+        .chain(ops.iter().map(Some))
+        .zip(&ops)
+        .any(|(from, op)| {
+            op.op == Opcode::Call && op.args[0] == Stdlib::Fragment as u64
+                || op.op == Opcode::Field
+                    && op.args[0] as usize == fragment
+                    && (unique
+                        || from.is_some_and(|from| {
+                            from.pc < op.pc
+                                && (from.op == Opcode::Call && from.args[0] == Stdlib::Top as u64
+                                    || from.op == Opcode::LoadDerive
+                                        && plan.derives[from.args[0] as usize].ty.0 as usize
+                                            == entry)
+                        }))
+        })
+}
+
 // A cold entry has the current route projection only.
-fn needs_router(plan: &Plan, timers: &[usize]) -> bool {
-    let mut codes = node_codes(plan, true);
+fn needs_router(plan: &Plan, timers: &[usize], stack_views: &BTreeSet<usize>) -> bool {
+    let mut codes = node_codes(plan, true, stack_views);
     codes.extend(
         timers
             .iter()
             .flat_map(|&i| timer_codes(plan, &plan.timers[i])),
     );
+    if !stack_views.is_empty()
+        && codes
+            .iter()
+            .any(|&code| crate::url_inputs::reads(plan, code, false).is_some())
+    {
+        return true;
+    }
     let ops = active::walk(plan, codes);
     if uses_router_value(plan, &ops) {
         return true;
@@ -302,6 +413,13 @@ pub(crate) fn split(
             }
         }
         selected_plan.facts.route_arms = Some(template_arms);
+        // Continuation templates need a target for every declared route-frame marker.
+        if selected_plan.nodes.iter().any(|node| {
+            crate::routes::entry_frame(&selected_plan, &node)
+                && !included(&selected_plan, node.parent, node.arm)
+        }) {
+            return Ok(shells);
+        }
         selected_plan
             .facts
             .authored_tab_keys
@@ -335,7 +453,7 @@ pub(crate) fn split(
     let factory: String = factory.lines().map(str::trim).collect();
     let load =
         format!("const regionPaths={paths},regionViews=new Map(),regionLoads=new Map();{factory}");
-    let view = if active::walk(plan, codes_for(plan, true))
+    let view = if active::walk(plan, codes_for(plan, true, &BTreeSet::new()))
         .iter()
         .any(|op| writes_router(plan, op))
     {
@@ -387,6 +505,7 @@ pub(crate) fn split(
     let fallback = plan.routes.iter().any(|route| route.notfound);
     let mut cold_documents = Vec::new();
     let mut carries_timers = false;
+    let joined = crate::routes::joined(plan);
     for (url, file) in documents {
         let Some(document) = scripts.get(file) else {
             continue;
@@ -409,9 +528,14 @@ pub(crate) fn split(
             .facts
             .authored_tab_keys
             .clone_from(&plan.facts.authored_tab_keys);
-        let dynamic_url = url.contains("__exact_");
+        let dynamic_url = document.pattern_shell;
         let timers = cold_timers(&selected_plan, &runner, dynamic_url);
-        if needs_router(&selected_plan, &timers) {
+        let stack_views = stack_views(&selected_plan);
+        // A shared address can settle a different entry than the baked panes.
+        if !stack_views.is_empty() && (dynamic_url || !plan.query_params.is_empty()) {
+            continue;
+        }
+        if needs_router(&selected_plan, &timers, &stack_views) {
             continue;
         }
         let press = links.get(file).is_some_and(|hrefs| {
@@ -431,11 +555,19 @@ pub(crate) fn split(
         let cold = if dynamic_url {
             None
         } else {
-            scalar::script(&selected_plan, &runner, !timers.is_empty())?
+            scalar::script(
+                &selected_plan,
+                &runner,
+                !timers.is_empty(),
+                Some(&document.sites),
+            )?
         };
+        if cold.is_none() && !stack_views.is_empty() {
+            continue;
+        }
         let entry = cold_entry(press);
         let script = match cold {
-            Some(js) if js.is_empty() => None,
+            Some(js) if js.is_empty() && (stack_views.is_empty() || !press) => None,
             Some(js) => {
                 let origin = crate::admission::clock::cold_origin(&selected_plan, &timers);
                 Some(format!("<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[]{entry}}};{origin}{js}"))
@@ -457,7 +589,13 @@ pub(crate) fn split(
             carries_timers |= !timers.is_empty();
             shells.push(shell.clone());
             files.insert(shell.clone(), original.clone().into_bytes());
-            cold_documents.push((shell.clone(), document.activation.clone(), code, source));
+            cold_documents.push((
+                shell.clone(),
+                document.activation.clone(),
+                code,
+                source,
+                false,
+            ));
             let mut rows: Vec<serde_json::Value> =
                 serde_json::from_slice(&files["routes.json"]).map_err(|e| e.to_string())?;
             for row in rows
@@ -478,12 +616,24 @@ pub(crate) fn split(
         }
         if let Some(code) = script {
             carries_timers |= !timers.is_empty();
-            cold_documents.push((file.clone(), document.activation.clone(), code, source));
+            // A dynamic URL prelude already installs the rule.
+            let needs_cover = joined && !document.covered && !dynamic_url;
+            cold_documents.push((
+                file.clone(),
+                document.activation.clone(),
+                code,
+                source,
+                needs_cover,
+            ));
         } else {
             files.insert(file.clone(), format!("{before}{after}").into_bytes());
         }
     }
     if !cold_documents.is_empty() {
+        // Keep the original prelude when it serves every cold document.
+        let keep_covering = document.edits.iter().any(|edit| edit.covering)
+            && cold_documents.iter().all(|(_, _, _, _, needs)| *needs);
+        let covering = !keep_covering && cold_documents.iter().any(|(_, _, _, _, needs)| *needs);
         let continuation = continuation(
             script,
             document,
@@ -492,11 +642,16 @@ pub(crate) fn split(
             Handoff {
                 redirects,
                 timers: carries_timers,
+                covering,
+                keep_covering,
             },
             plan.fetches.is_empty(),
         )?;
         let kernel = chunk(&mut region_files, &continuation);
-        for (file, activation, code, source) in cold_documents {
+        for (file, activation, mut code, source, needs_cover) in cold_documents {
+            if covering && needs_cover {
+                code.push_str("regionState.needsCover=true;");
+            }
             let press = source.map(|row| (press_manifest.as_ref().unwrap(), row));
             let loader = loader(
                 &kernel,
@@ -555,8 +710,11 @@ pub(crate) fn continues(plan: &Plan, runner: &Runner<()>) -> Result<bool, String
     let mut selected = Plan::new(plan);
     selected.facts.route_arms = Some(selection(plan, runner));
     let timers = cold_timers(&selected, runner, false);
-    Ok(needs_router(&selected, &timers)
-        || !scalar::script(&selected, runner, !timers.is_empty())?.is_some_and(|js| js.is_empty()))
+    let stack_views = stack_views(&selected);
+    Ok(!stack_views.is_empty()
+        || needs_router(&selected, &timers, &stack_views)
+        || !scalar::script(&selected, runner, !timers.is_empty(), None)?
+            .is_some_and(|js| js.is_empty()))
 }
 
 pub(crate) fn top(plan: &Plan, runner: &Runner<()>) -> Result<Value, String> {
@@ -738,7 +896,10 @@ fn cold_timers(plan: &Plan, runner: &Runner<()>, dynamic_url: bool) -> Vec<usize
         .enumerate()
         .map(|(i, t)| (i, false_gate_slots(plan, runner, t.gate, varying_url)))
         .collect::<Vec<_>>();
-    let mut writers = written_slots(&active::walk(plan, node_codes(plan, true)));
+    let mut writers = written_slots(&active::walk(
+        plan,
+        node_codes(plan, true, &BTreeSet::new()),
+    ));
     let mut live = vec![false; waiting.len()];
     // Only a timer reached from a true or unknown gate can write a slot.
     loop {
@@ -1081,11 +1242,11 @@ pub(crate) fn handler_count(plan: &Plan) -> usize {
     *count.get_or_init(|| handlers(plan).len())
 }
 pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
-    codes_for(plan, plan.facts.cold_region.is_some())
+    codes_for(plan, plan.facts.cold_region.is_some(), &BTreeSet::new())
 }
 
-fn codes_for(plan: &Plan, cold: bool) -> Vec<Code> {
-    let mut codes = node_codes(plan, cold);
+fn codes_for(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {
+    let mut codes = node_codes(plan, cold, stack_views);
     if cold {
         codes.extend(
             plan.timers
@@ -1100,7 +1261,7 @@ fn timer_codes(plan: &Plan, timer: &exact_plan::TimersRow) -> [Code; 3] {
     [timer.gate, timer.key, plan.action(timer.action).body]
 }
 
-fn node_codes(plan: &Plan, cold: bool) -> Vec<Code> {
+fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {
     let mut codes = Vec::new();
     for n in plan
         .nodes
@@ -1118,12 +1279,14 @@ fn node_codes(plan: &Plan, cold: bool) -> Vec<Code> {
             codes.extend(h.args.iter().map(|a| plan.arg(a).expr));
         }
     }
-    codes.extend(
-        plan.regions
-            .iter()
-            .filter(|r| included(plan, r.parent, r.arm))
-            .flat_map(|r| [r.subject, r.key]),
-    );
+    for (id, region) in plan.regions.iter().enumerate() {
+        if included(plan, region.parent, region.arm) {
+            if !stack_views.contains(&id) {
+                codes.push(region.subject);
+            }
+            codes.push(region.key);
+        }
+    }
     codes
 }
 
@@ -1215,6 +1378,9 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
             activation: 0..script.len(),
             view: start + "const view=".len()..start + definition.len(),
             edits: Vec::new(),
+            sites: BTreeMap::new(),
+            covered: false,
+            pattern_shell: false,
         };
         let result = continuation(
             &script,
@@ -1224,6 +1390,8 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
             Handoff {
                 redirects: false,
                 timers: false,
+                covering: false,
+                keep_covering: false,
             },
             true,
         );

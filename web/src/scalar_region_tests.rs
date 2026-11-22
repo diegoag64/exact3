@@ -30,7 +30,7 @@ component App
     // The publisher currently defers only literal scalar slots. Drive its
     // scalar renderer directly to check the selection it makes when called.
     assert!(!crate::regions::eligible(&plan));
-    let script = script(&plan, &runner, false).unwrap().unwrap();
+    let script = script(&plan, &runner, false, None).unwrap().unwrap();
     assert!(plan.facts.list_maximum.get());
     let Some(output) = env::var_os("EXACT_COLD_SCALAR_LIST") else {
         return;

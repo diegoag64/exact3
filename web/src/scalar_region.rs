@@ -1,7 +1,15 @@
 //! A scalar region has no structural dependency on a write it can make.
 use super::*;
 use exact_kernel::{PropId, ViewId};
-use exact_plan::{BindingKind, EventKind};
+use exact_plan::{BindingKind, EventKind, NodesId, SlotsId};
+
+fn reads_frame(op: &vm::Instruction) -> bool {
+    matches!(
+        op.op,
+        Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound | Opcode::LoadParam
+    )
+}
+
 fn visible(runner: &Runner<()>) -> Vec<ViewId> {
     let mut pending = runner.kernel().roots().to_vec();
     let mut nodes = vec![];
@@ -19,13 +27,16 @@ pub(super) fn script(
     plan: &Plan,
     runner: &Runner<()>,
     has_timers: bool,
+    emitted: Option<&BTreeMap<NodesId, bool>>,
 ) -> Result<Option<String>, String> {
     if has_timers {
         return Ok(None);
     }
     let mut handlers = vec![];
     let mut written = BTreeSet::new();
-    for view in visible(runner) {
+    let visible = visible(runner);
+    let unique = |site| emitted.is_none_or(|sites| sites.get(&site) == Some(&true));
+    for &view in &visible {
         let site = runner.site_of(view).ok_or("region site")?.0;
         let node = plan.node(site);
         if projection::nodes::unread_control(plan, site.0 as usize, &node) {
@@ -48,13 +59,13 @@ pub(super) fn script(
             {
                 continue;
             }
-            if h.event != EventKind::Press || h.args.len != 0 {
+            if h.event != EventKind::Press || h.args.len != 0 || !unique(site) {
                 return Ok(None);
             }
             let action = plan.action(h.action);
             if crate::active::walk(plan, vec![action.body])
                 .iter()
-                .any(|op| op.op == Opcode::Command)
+                .any(|op| op.op == Opcode::Command || reads_frame(op))
             {
                 return Ok(None);
             }
@@ -76,19 +87,16 @@ pub(super) fn script(
     }) {
         return Ok(None);
     }
-    let mut sites = BTreeSet::new();
-    for view in visible(runner) {
-        if !sites.insert(runner.site_of(view).ok_or("region site")?.0 .0) {
-            return Ok(None);
-        }
-    }
     // Only a structural dependency on a local write needs the DOM transaction.
     for r in plan
         .regions
         .iter()
         .filter(|r| included(plan, r.parent, r.arm))
     {
-        if !active::access(plan, r.subject, Opcode::LoadSlot).is_disjoint(&written) {
+        if [r.subject, r.key]
+            .into_iter()
+            .any(|code| !active::access(plan, code, Opcode::LoadSlot).is_disjoint(&written))
+        {
             return Ok(None);
         }
     }
@@ -97,7 +105,7 @@ pub(super) fn script(
     for (_, code) in &handlers {
         reached.extend(active::access(plan, *code, Opcode::LoadSlot));
     }
-    for view in visible(runner) {
+    for &view in &visible {
         let site = runner.site_of(view).unwrap().0;
         for id in plan.node(site).bindings.iter() {
             let b = plan.binding(id);
@@ -105,16 +113,27 @@ pub(super) fn script(
             if reads.is_disjoint(&written) {
                 continue;
             }
-            if b.kind != BindingKind::Prop || b.id != PropId::Text as u16 {
+            // The scalar script has no live frame for this binding.
+            if b.kind != BindingKind::Prop
+                || b.id != PropId::Text as u16
+                || !unique(site)
+                || active::walk(plan, vec![b.expr]).iter().any(reads_frame)
+            {
                 return Ok(None);
             }
             reached.extend(reads);
             bindings.push((site, b.expr));
         }
     }
+    if plan
+        .router
+        .is_some_and(|router| reached.contains(&router.0))
+    {
+        return Ok(None);
+    }
     let mut js = String::new();
     let mut urls = Vec::new();
-    for view in visible(runner) {
+    for view in visible {
         let site = runner.site_of(view).unwrap().0;
         for id in plan.node(site).bindings.iter() {
             let binding = plan.binding(id);
@@ -122,6 +141,17 @@ pub(super) fn script(
                 && binding.id == PropId::Href as u16
                 && crate::url_inputs::reads(plan, binding.expr, false).is_some()
             {
+                let ops = active::walk(plan, vec![binding.expr]);
+                if !unique(site)
+                    || super::uses_router_value(plan, &ops)
+                    || ops.iter().any(|op| {
+                        reads_frame(op)
+                            || op.op == Opcode::LoadSlot
+                                && Some(SlotsId(op.args[0] as u32)) != plan.router
+                    })
+                {
+                    return Ok(None);
+                }
                 let Ok(value) =
                     crate::expr::lower(plan, binding.expr, &crate::expr::Scope::default())
                 else {
@@ -136,7 +166,7 @@ pub(super) fn script(
     }
     let has_url_prelude = !urls.is_empty();
     if has_url_prelude {
-        js.push_str(&crate::routes::prelude(plan, false));
+        js.push_str(&crate::routes::prelude(plan, true));
         js.push_str("const d=routeURL(location.pathname+location.search,true),routeTop=()=>[0,d.row.name,d.url,'',paramNames.map(n=>d.params[n]||''),''];");
         js.push_str(&crate::routes::href_helper(plan)?);
         for (site, value) in urls {

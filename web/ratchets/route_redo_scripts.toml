@@ -150,11 +150,11 @@
 "member-owned-version-64-release" = [10778]
 "member-owned-version-8-release" = [10753]
 "member-replace-release" = [9945]
-# These entries read nav.tabs during adoption and start with the full router.
-"member-request-distinct-release" = [9124]
-"member-request-extra-release" = [9180]
-"member-request-group-release" = [9084]
-"member-request-release" = [9051]
+# Keyed stack views keep their baked panes and the start document carries the region loader.
+"member-request-distinct-release" = [1331]
+"member-request-extra-release" = [1334]
+"member-request-group-release" = [1337]
+"member-request-release" = [1337]
 "member-retire-resource-release" = [11160]
 "member-retire-window-release" = [294, 13013]
 "member-routed-count-release" = [12295]

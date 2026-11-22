@@ -197,26 +197,29 @@ fn source_map(path: &Path, plan: &Plan) -> Result<SourceMap, String> {
     Ok(map)
 }
 
-/// Preserve the ordinary compile and pay for source mapping only if an
-/// unmapped list-step diagnostic fell back to the component declaration.
+/// Request a source map if an unmapped list-step diagnostic fell back to
+/// the component declaration.
 pub(super) fn compile_file_warned(
     file: &contract_syntax::File,
     asset_root: Option<&Path>,
     strings: Option<std::sync::Arc<contract_types::strings::Strings>>,
     capture: CaptureSites,
     profile: contract_lower::Profile,
-    mut warned: Option<&mut Vec<CompileError>>,
+    out: &mut Vec<CompileError>,
 ) -> Result<(Plan, Option<Sites>), Vec<CompileError>> {
-    let first = warned.as_ref().map_or(0, |out| out.len());
+    if capture.is_mapped() {
+        return crate::compile_file_once(file, asset_root, strings, capture, profile, Some(out));
+    }
+    let first = out.len();
     let result = crate::compile_file_once(
         file,
         asset_root,
         strings.clone(),
         capture,
         profile,
-        warned.as_deref_mut(),
+        Some(out),
     );
-    if let Some(out) = warned.filter(|_| !capture.is_mapped() && result.is_ok()) {
+    if result.is_ok() {
         let root = file.components.first().map(|root| root.span);
         let termination = |warning: &CompileError| warning.id == "lower-termination-bound";
         let needs_map = out[first..]

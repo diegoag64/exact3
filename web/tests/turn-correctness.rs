@@ -67,6 +67,36 @@ fn covered_request_direct_entries_publish() {
 }
 
 #[test]
+fn covered_members_defer_baked_stack_views() {
+    let tabs = include_str!("fixtures/covered-request.contract");
+    let stack = stack_visit_loop(tabs);
+    let value = replace_fixture(
+        tabs,
+        "      text top(nav).name testId=\"route\"",
+        "      text top(nav).name testId=\"route\"\n      text `${nav.tabs.length}` testId=\"tabs\"",
+    );
+    let frame = replace_fixture(
+        tabs,
+        "text `${count}` testId=\"count\"",
+        "text `${count} ${visit.name}` testId=\"count\"",
+    );
+    for (name, source, split) in [
+        ("cold-tab-view", tabs, true),
+        ("cold-stack-view", &stack, true),
+        ("cold-router-value", &value, false),
+        ("cold-frame-value", &frame, false),
+    ] {
+        for (mode, dev) in [("release", false), ("dev", true)] {
+            let name = format!("member-request-{name}-{mode}");
+            publish_with(&name, source, dev, |out| {
+                let start = std::fs::read_to_string(out.join("index.html")).unwrap();
+                assert_eq!(start.contains("regionState={"), split && !dev, "{name}");
+            });
+        }
+    }
+}
+
+#[test]
 fn native_controls_admit_publication() {
     for node in [
         "select value=draft input=edit aria-label=\"Choice\"\n      option \"A\" value=\"a\"\n      option \"B\" value=\"b\"",
