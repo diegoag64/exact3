@@ -13,6 +13,8 @@ use crate::pool::UNIT;
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Store};
 use exact_store_web::Options;
 
+mod fill;
+
 /// A row is a 300-byte value under a 40-byte key, with an entry in an index that follows
 /// the rows' order, as a thread's time does, and an entry in one that scatters; an index
 /// entry is a 40-byte key with no value. An edit's outbox change is the row's key under

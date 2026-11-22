@@ -1,7 +1,7 @@
 check = "cargo test --release -p exact-store-reader -- --nocapture"
-measured_ms = 4605
-budget_ms = 9300
-readings_ms = [4602, 4524, 4529, 4605, 4509]
+measured_ms = 4500
+budget_ms = 9000
+readings_ms = [4490, 4479, 4500, 4467, 4460]
 
 gate = true
 

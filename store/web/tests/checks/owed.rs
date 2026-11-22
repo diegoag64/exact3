@@ -15,6 +15,7 @@ use super::*;
 use exact_store_api::{Bound, Operation};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod drop;
 mod harness;
 mod queue;
 
