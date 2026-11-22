@@ -9,7 +9,7 @@ use super::pace::{batch, Session, Shape};
 use super::rig::Rig;
 use crate::debt::Seed;
 use crate::pool::{self, FILES, PIECE};
-use exact_store_api::{Durability, Refusal, Store};
+use exact_store_api::{Bound, Durability, Range, Refusal, Store};
 use exact_store_faults::Files;
 use exact_store_files::{FileInventory, FileLayer, FileNumber, FileRequests};
 use exact_store_web::{Options, WebDirectory};
@@ -110,6 +110,8 @@ const FILE: &str = "the pool had no file to give";
 const STOP: &str = "the store refused its own manifest at a pool step";
 const MORE: &str = "the store held or asked for more than twelve numbered files";
 const LIST: &str = "the store's options refused the length of the list";
+const SHUT: &str = "a new worker did not open the files the fill left";
+const LOST: &str = "a new worker read fewer rows than the fill put, or another value";
 
 /// Each of `shapes` at `rows` over a list of `list` runs: the law's counts.
 fn law(shapes: &[(Shape, u64, Durability)], rows: u64, list: usize) -> Result<(), &'static str> {
@@ -159,7 +161,8 @@ fn hourly_the_pool_has_a_file_for_every_job_at_every_size() {
 }
 
 /// A host that is wrong in one way, at the boundary where the store's requests reach
-/// the pool: the engine's own seeds are not reachable from this crate.
+/// the pool, in the pool's own take-back or in what its caller sends again: the
+/// engine's own seeds are not reachable from this crate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Asks {
     Sound,
@@ -167,6 +170,11 @@ enum Asks {
     ThirdAhead,
     /// A needed file is handed out before a finished one is taken back.
     HandsOutFirst,
+    /// A commit answered busy is not sent again.
+    DropsBusy,
+    /// The pool takes a finished file back by writing over its unit and leaves the
+    /// bytes behind it (`pool::Seed::FreedByUnit`).
+    FreesByUnit,
 }
 
 /// The store's requests as a seeded host passes them to the pool.
@@ -184,27 +192,60 @@ impl FileRequests for Asked {
 
 /// What the tight fill reached: the most numbered files held or asked for and the
 /// most runs listed; the readings of twelve files with six runs listed, a flush's and
-/// a merge's outputs unpublished and two files asked for ahead; and the readings where
-/// the pool had a file for what was asked only once a finished one was taken back.
+/// a merge's outputs unpublished and two files asked for ahead; the readings where
+/// the pool had a file for what was asked only once a finished one was taken back;
+/// the commits answered busy and sent again; and the rows a new worker read back.
 #[derive(Debug, Default, PartialEq)]
 struct Tight {
     files: usize,
     peak: u64,
     waits: u64,
     listed: usize,
+    busy: u64,
+    rows: u64,
 }
 
-/// A fill of 4,000 rows in strict batches of 25 with `calls` maintenance calls behind
-/// each, a pool step after each accepted call, under bounds an eighth and less of the
+/// A tight fill: its rows, the maintenance calls behind each commit, and the bytes of
+/// records an open may be left to replay.
+#[derive(Clone, Copy)]
+struct Fill {
+    rows: u64,
+    calls: usize,
+    replay: u64,
+}
+
+/// The fill that reaches the twelve. Under the default bound on what an open replays
+/// no commit of it is answered busy.
+const TWELVE: Fill = Fill {
+    rows: 4_000,
+    calls: 4,
+    replay: 3 << 20,
+};
+/// The same fill where an open may replay three freezes of records, the defaults'
+/// ratio: commits sent back to back meet that bound and are answered busy.
+const BOUND: Fill = Fill {
+    replay: 48 << 10,
+    ..TWELVE
+};
+
+/// A fill in strict batches of 25 rows with `calls` maintenance calls behind each, a
+/// pool step after each accepted call, under bounds an eighth and less of the
 /// defaults' (a slice of 8 KiB, a freeze at 16 KiB, a newest level of 64 KiB), so the
-/// list fills and both jobs fly at a few thousand rows. Stops at the first count over
-/// twelve and at the first pool step refused.
-fn tight(asks: Asks, list: usize, calls: usize) -> Result<Tight, &'static str> {
-    let rig = Rig::new(Files::default(), PIECE, pool::Seed::Sound);
+/// list fills and both jobs fly at a few thousand rows. A commit answered busy is sent
+/// again behind one more call, so every row is accepted. Stops at the first count over
+/// twelve and at the first pool step refused. A new worker then opens the files a stop
+/// leaves and reads the fill back.
+fn tight(asks: Asks, list: usize, fill: Fill) -> Result<Tight, &'static str> {
+    let seed = match asks {
+        Asks::FreesByUnit => pool::Seed::FreedByUnit,
+        _ => pool::Seed::Sound,
+    };
+    let rig = Rig::new(Files::default(), PIECE, seed);
     let options = Options {
         slice_bytes: 8 << 10,
         freeze_bytes: 16 << 10,
         level_bytes: 64 << 10,
+        replay_bytes: fill.replay,
         list_runs: list,
         ..Options::default()
     };
@@ -213,13 +254,24 @@ fn tight(asks: Asks, list: usize, calls: usize) -> Result<Tight, &'static str> {
     };
     let mut store = rig.open_in(&directory, 1).unwrap().store;
     let mut found = Tight::default();
-    for from in (0..4_000).step_by(25) {
+    for from in (0..fill.rows).step_by(25) {
         let batch = batch(Shape::Puts, from, 25);
-        for call in 0..=calls {
-            let accepted = match call {
-                0 => store.commit(&batch, Durability::Strict),
-                _ => store.maintain().map(drop),
+        // The commit, then one call behind each busy answer and the commit again, and
+        // then the calls behind it. `waits` is a busy commit waiting for that call.
+        let (mut waits, mut behind) = (false, 0);
+        while behind <= fill.calls {
+            let commit = !waits && behind == 0;
+            let accepted = match commit {
+                true => store.commit(&batch, Durability::Strict),
+                false => store.maintain().map(drop),
             };
+            // A commit refused for anything else is not sent again, and neither is a
+            // busy one by a caller that drops it, or past 4,096 busy answers: the read
+            // misses its rows.
+            let busy = commit && accepted == Err(Refusal::Busy);
+            let again = busy && asks != Asks::DropsBusy && found.busy < 1 << 12;
+            found.busy += u64::from(busy);
+            (waits, behind) = (again, behind + usize::from(!again && !waits));
             let held = rig.pool.present();
             let mut asked = Asked(store.needed().to_vec(), store.finished().to_vec());
             if let (Asks::ThirdAhead, Some(last)) = (asks, asked.0.iter().max().copied()) {
@@ -254,22 +306,58 @@ fn tight(asks: Asks, list: usize, calls: usize) -> Result<Tight, &'static str> {
             }
         }
     }
+    drop(store);
+    let read = read_back(&rig, options);
+    found.rows = *read.as_ref().unwrap_or(&0);
+    let calls = fill.calls;
     println!("{asks:?}, a list of {list}, {calls} calls a commit: {found:?}");
-    Ok(found)
+    match read {
+        Ok(rows) if rows == fill.rows => Ok(found),
+        Ok(_) => Err(LOST),
+        Err(refusal) => {
+            println!("the new worker's open or its range: {refusal:?}");
+            Err(SHUT)
+        }
+    }
+}
+
+/// The rows of the fill a new worker reads, in order and each with its value, from
+/// the files a stop leaves: what was flushed, and nothing that was not. Every commit
+/// of the fill was strict, so that is every row.
+fn read_back(rig: &Rig, options: Options) -> Result<u64, Refusal> {
+    let stopped = rig.disk.crash().resolve("-").unwrap();
+    let rig = Rig::new(Files::from_image(stopped), PIECE, pool::Seed::Sound);
+    let directory = WebDirectory::with_options(rig.clone(), options).unwrap();
+    let opened = rig.open_in(&directory, 2);
+    let store = opened.map_err(|failure| failure.refusal)?.store;
+    let (mut rows, all) = (0, Bound::Unbounded);
+    let range = Range {
+        lo: all,
+        hi: all,
+        limit: usize::MAX,
+        reverse: false,
+    };
+    store.range(range, &mut |key, value| {
+        let same = key == format!("{rows:040}").as_bytes() && value == [rows as u8; 300];
+        rows += u64::from(same);
+        same
+    })?;
+    Ok(rows)
 }
 
 /// The twelve are reached and not passed (W10): at four calls a commit the fill meets
 /// six runs listed with a flush's and a merge's outputs unpublished and two files asked
 /// for ahead, the store then holds or asks for twelve numbered files and at no reading
 /// more, a needed file waits for a finished one's pool file, and no pool step is
-/// refused.
+/// refused. No commit of it is answered busy, and a new worker reads every row.
 #[test]
 fn the_store_reaches_twelve_numbered_files_and_no_more() {
-    let found = tight(Asks::Sound, 6, 4).unwrap();
+    let found = tight(Asks::Sound, 6, TWELVE).unwrap();
     assert!(
         found.files == FILES && found.listed == 6 && found.peak >= 20 && found.waits >= 1,
         "{found:?}"
     );
+    assert_eq!((found.busy, found.rows), (0, TWELVE.rows), "{found:?}");
 }
 
 /// A store that asks for a third file ahead is counted at thirteen files, and a host
@@ -279,7 +367,65 @@ fn the_store_reaches_twelve_numbered_files_and_no_more() {
 /// (LLP 1172.026.004.000 §6).
 #[test]
 fn seeded_asks_and_a_list_of_seven_are_refused_at_the_twelve() {
-    assert_eq!(tight(Asks::ThirdAhead, 6, 4).map(drop), Err(MORE));
-    assert_eq!(tight(Asks::HandsOutFirst, 6, 4).map(drop), Err(FILE));
-    assert_eq!(tight(Asks::Sound, 7, 4).map(drop), Err(LIST));
+    assert_eq!(tight(Asks::ThirdAhead, 6, TWELVE).map(drop), Err(MORE));
+    assert_eq!(tight(Asks::HandsOutFirst, 6, TWELVE).map(drop), Err(FILE));
+    assert_eq!(tight(Asks::Sound, 7, TWELVE).map(drop), Err(LIST));
+}
+
+/// Where the logs' bound answers commits busy, each is sent again behind a call and
+/// lands: the twelve are reached and not passed with those calls counted, and a new
+/// worker reads every row. Returns the commits answered busy.
+fn busy_fill(rows: u64, twelve: bool) -> u64 {
+    let found = tight(Asks::Sound, 6, Fill { rows, ..BOUND }).unwrap();
+    assert!(found.files <= FILES && found.rows == rows, "{found:?}");
+    assert!(
+        !twelve || (found.files == FILES && found.listed == 6 && found.peak >= 20),
+        "{found:?}"
+    );
+    found.busy
+}
+
+#[test]
+fn a_commit_answered_busy_is_sent_again_and_a_new_worker_reads_the_fill() {
+    assert!(busy_fill(2_000, true) >= 30);
+}
+
+#[test]
+#[ignore = "hourly: the twelve files under commits answered busy, at 4,000 rows"]
+fn hourly_the_twelve_are_reached_under_commits_answered_busy() {
+    assert!(busy_fill(BOUND.rows, true) >= 200);
+}
+
+/// A caller that drops a commit answered busy leaves rows the new worker does not
+/// read. A pool that frees a file by writing over its unit leaves the old bytes behind
+/// the next file's: the handle that wrote it reads every row, and the new worker,
+/// which reads each file's length from the file, refuses to open.
+#[test]
+fn seeded_dropped_commit_and_stale_file_are_refused_by_the_new_worker() {
+    let half = Fill {
+        rows: 2_000,
+        ..BOUND
+    };
+    assert_eq!(tight(Asks::DropsBusy, 6, half).map(drop), Err(LOST));
+    let small = Fill { rows: 500, ..BOUND };
+    assert_eq!(tight(Asks::FreesByUnit, 6, small).map(drop), Err(SHUT));
+}
+
+/// What each place in the list is for, read on the fill above with eight calls behind
+/// a commit: a flush that finds no place takes runs with it or waits for a merge, so
+/// a shorter list is answered busy more often. Lists of four, five and six are
+/// answered busy 152, 120 and 40 times, and each is read back whole by a new worker.
+/// A list of five keeps the pool's law above, counted here at 8,000 rows, and holds
+/// eleven files at the most.
+#[test]
+#[ignore = "hourly: the commits answered busy under lists of four, five and six"]
+fn hourly_a_shorter_list_is_answered_busy_more_often() {
+    let fill = Fill { calls: 8, ..BOUND };
+    let [four, five, six] = [4, 5, 6].map(|list| tight(Asks::Sound, list, fill).unwrap());
+    assert!(
+        six.busy < five.busy && five.busy < four.busy,
+        "{four:?}, {five:?}, {six:?}"
+    );
+    assert_eq!((five.files, six.files), (FILES - 1, FILES));
+    law(&SHAPES, 8_000, 5).unwrap();
 }

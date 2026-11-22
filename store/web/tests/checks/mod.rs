@@ -1,3 +1,4 @@
+mod ahead;
 mod asks;
 mod churn;
 mod conformance;
@@ -131,8 +132,12 @@ pub(super) enum Defect {
     WritesByBlock,
     /// A job checks the blocks it reads and writes a byte a step.
     BlocksByteAStep,
+    /// A job checks the pages of the index it reads and sums those it writes a byte a step.
+    PagesByteAStep,
     /// A job reads each block of its inputs in a call of its own.
     ReadsByBlock,
+    /// A cursor reads a block longer than a slice through the bytes it keeps.
+    LongBlockKept,
     FreezeByRun,
     FlushIntoSealed,
     /// No merge is ever due and every flush takes the newest run with it: one run of
@@ -214,6 +219,14 @@ pub(super) enum Defect {
     /// The newest run of the newest level that owes for its deletes is merged with the
     /// run under it alone, whatever runs of that level lie below.
     NewestOwingPairs,
+    /// The job behind a commit refused for room is the policy's own, of fewer runs than
+    /// every run.
+    RefusedTakesFewer,
+    /// A job checks the first block of each read of its inputs and trusts the blocks
+    /// behind it in that read.
+    ReadAheadTrusted,
+    /// A handle whose maintenance call was refused goes on with its job at the next.
+    RefusedSliceGoesOn,
 }
 
 type Writers = Rc<RefCell<BTreeSet<Epoch>>>;

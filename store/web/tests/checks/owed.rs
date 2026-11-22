@@ -16,6 +16,7 @@ use exact_store_api::{Bound, Operation};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod harness;
+mod queue;
 
 const DIR: &str = "";
 /// The maintenance calls behind a commit, the rows a range returns and a queue holds.

@@ -46,7 +46,13 @@ impl Rig {
 
     /// A strict batch of these rows, sent again after a call where it is answered busy.
     fn commit(&mut self, rows: std::ops::Range<u32>, byte: u8) {
-        let put = |row| Operation::Put(key_bytes(row).to_vec(), vec![byte; 300]);
+        self.commit_sized(rows, (40, 300), byte);
+    }
+
+    /// The same with keys of `key` bytes and values of `value`.
+    fn commit_sized(&mut self, rows: std::ops::Range<u32>, (key, value): (usize, usize), byte: u8) {
+        let long = |row| [&key_bytes(row)[..], &vec![7; key - 40]].concat();
+        let put = |row| Operation::Put(long(row), vec![byte; value]);
         let batch = Batch::new(rows.map(put)).unwrap();
         while let Err(refusal) = self.store.commit(&batch, Durability::Strict) {
             assert_eq!(refusal, Refusal::Busy);
@@ -144,8 +150,7 @@ fn seeded_join_at_four_is_refused_by_the_rest() {
 /// A slice's one write puts the bytes in the file that a write for each block put there
 /// (format 1 is frozen): a fill of 2,000 rows and its rest, through flushes, joins and
 /// merges between levels, leaves every file the same under both writers.
-#[test]
-fn one_write_a_slice_leaves_the_files_a_write_a_block_leaves() {
+fn same_files(hourly: bool) {
     let files = |defect| {
         let mut rig = Rig::new(options(), defect);
         for from in (0..2_000).step_by(25) {
@@ -158,6 +163,22 @@ fn one_write_a_slice_leaves_the_files_a_write_a_block_leaves() {
     };
     let (one, blocks) = (files(Defect::None), files(Defect::WritesByBlock));
     assert!(one.values().map(Vec::len).sum::<usize>() > 600_000 && one == blocks);
+    // Hourly: the sixteen tables give each block and each page the sum a byte a step
+    // gave it. Every point read checks a block and a page a byte a step besides.
+    if hourly {
+        assert!(one == files(Defect::PagesByteAStep) && one == files(Defect::BlocksByteAStep));
+    }
+}
+
+#[test]
+fn one_write_a_slice_leaves_the_files_a_write_a_block_leaves() {
+    same_files(false);
+}
+
+#[test]
+#[ignore = "hourly: the files of a fill under a job that sums a byte a step"]
+fn hourly_the_tables_leave_the_files_a_byte_a_step_leaves() {
+    same_files(true);
 }
 
 const AHEAD: &str = "a job read its inputs' blocks in more calls than a slice a read";
@@ -217,22 +238,34 @@ fn seeded_job_that_reads_each_block_in_a_call_is_refused() {
 
 const STEPS: &str = "a job checksummed its blocks or hashed its keys a byte a step";
 
-/// A job takes each block it reads and writes, and each key for its filter, through the
-/// checksum's sixteen tables (W10): over a fill of `rows` and its rest, the bytes taken
-/// sixteen a step are at least the runs' the rest leaves, and those taken a byte a step,
-/// which are the index pages a job's cursors read, are under a sixteenth of them.
+/// A job takes each block and each page of the index it reads and writes, and each key
+/// for its filter, through the checksum's sixteen tables (W10): over a fill of `rows`
+/// and its rest, the bytes taken sixteen a step are at least the runs' the rest leaves,
+/// and those taken a byte a step, which are the footers, are under a sixteenth of them.
 /// Returns both counts.
 fn stepped(rows: u32, defect: Defect) -> Result<[u64; 2], &'static str> {
+    stepped_sized(rows, (40, 300), defect)
+}
+
+/// The same under keys of `sizes.0` bytes and values of `sizes.1`. Under keys of 1,024
+/// bytes a block holds three rows of small values and a leaf page three blocks, so a
+/// quarter of what a job reads and writes is pages of the index.
+fn stepped_sized(
+    rows: u32,
+    sizes: (usize, usize),
+    defect: Defect,
+) -> Result<[u64; 2], &'static str> {
     let mut rig = Rig::new(options(), defect);
     super::parts::taken();
     for from in (0..rows).step_by(25) {
-        rig.commit(from..from + 25, 41);
+        rig.commit_sized(from..from + 25, sizes, 41);
         (0..4).for_each(|_| _ = rig.call());
     }
     while rig.call() {}
     let [plain, wide] = super::parts::taken();
     let held: u64 = rig.store.runs.iter().map(|run| run.file.length).sum();
-    println!("{rows} rows: {plain} B a byte a step and {wide} B sixteen, runs of {held} B");
+    let key = sizes.0;
+    println!("{rows} rows under keys of {key} B: {plain} B a byte a step and {wide} B sixteen, runs of {held} B");
     if wide < held || 16 * plain > wide {
         return Err(STEPS);
     }
@@ -245,9 +278,32 @@ fn a_job_takes_its_blocks_and_keys_sixteen_bytes_a_step() {
     assert!(large.unwrap()[1] >= 8 * small.unwrap()[1]);
 }
 
+/// The pages of the index are taken sixteen bytes a step as the blocks are, those a job
+/// writes and those its cursors read: at keys of 1,024 bytes, where they are a quarter
+/// of a run, at 500 and at 4,000 rows.
+#[test]
+#[ignore = "hourly: the pages of 1,024-byte keys at 500 and at 4,000 rows"]
+fn hourly_a_job_takes_the_pages_of_long_keys_sixteen_bytes_a_step() {
+    let small = stepped_sized(500, (1_024, 8), Defect::None).unwrap();
+    let large = stepped_sized(4_000, (1_024, 8), Defect::None).unwrap();
+    assert!(large[1] >= 8 * small[1]);
+}
+
 #[test]
 fn seeded_job_that_takes_its_blocks_a_byte_a_step_is_refused() {
     assert_eq!(stepped(1_000, Defect::BlocksByteAStep), Err(STEPS));
+}
+
+/// A job that takes the pages of the index a byte a step is inside a sixteenth where
+/// keys are 40 bytes and refused where they are 1,024, at 500 rows, where the sound
+/// job takes its footers alone a byte a step.
+#[test]
+fn seeded_job_that_takes_its_pages_a_byte_a_step_is_refused_at_long_keys() {
+    assert!(stepped(1_000, Defect::PagesByteAStep).is_ok());
+    let long = stepped_sized(500, (1_024, 8), Defect::PagesByteAStep);
+    assert_eq!(long, Err(STEPS));
+    let [plain, _] = stepped_sized(500, (1_024, 8), Defect::None).unwrap();
+    assert!(plain <= 36 * 16, "{plain} B a byte a step");
 }
 
 /// A flush with a place in the list writes its frozen log and no run (W10): over a store
@@ -405,16 +461,31 @@ fn seeded_merge_down_ahead_of_the_join_is_refused() {
     assert_eq!(owing(Defect::OwingMergesDownFirst), Err(FIRST));
 }
 
+const HELD: &str = "the join and the merge down wrote other rows, or more than their inputs held";
+
+/// Every row the store holds, by a range over all of it.
+fn held(store: &WebStore<Volume>) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let visit =
+        &mut |key: &[u8], value: &[u8]| found.insert(key.to_vec(), value.to_vec()).is_none();
+    store.range(ALL, visit).unwrap();
+    found
+}
+
 /// The newest of `small` runs of the newest level owes for its deletes, over a run of
 /// the next level: the merge that is due is the join of them all, and the rest writes
-/// the newest level once and then the merge down. Returns the first merge, the merges
-/// to the rest and the bytes they wrote over the bytes the newest level held.
+/// the newest level once and then the merge down. The whole store is read back when the
+/// join has published and again at the rest, against the rows that were put and not
+/// deleted, and the join's output is no longer than the runs it took, as the merge
+/// down's is no longer than its two. `defect` is the engine from the first merge.
+/// Returns the first merge, the merges to the rest and the bytes they wrote over the
+/// bytes the newest level held.
 fn newest_owes(small: u32, defect: Defect) -> Result<((usize, usize), u32, u64), &'static str> {
     let options = Options {
         level_deletes: 8,
         ..options()
     };
-    let mut rig = Rig::new(options, defect);
+    let mut rig = Rig::new(options, Defect::None);
     let flush = |rig: &mut Rig| {
         assert!(rig.store.choose_job(Chosen::Flush(0)));
         while rig.call() {}
@@ -430,20 +501,33 @@ fn newest_owes(small: u32, defect: Defect) -> Result<((usize, usize), u32, u64),
     rig.store.commit(&batch, Durability::Strict).unwrap();
     flush(&mut rig);
     rig.store.chosen = false;
+    rig.store.defect = defect;
     assert_eq!(rig.levels(), [small as usize, 1, 0]);
     assert!(rig.store.runs[0].adjacent.get() > options.level_deletes);
-    let held: u64 = rig.store.runs[..small as usize]
-        .iter()
-        .map(|run| run.file.length)
-        .sum();
+    let rows = self::held(&rig.store);
+    assert_eq!(rows.len(), 580 + 10 * (small as usize - 1));
+    let lengths: Vec<u64> = rig.store.runs.iter().map(|run| run.file.length).collect();
+    let held: u64 = lengths[..small as usize].iter().sum();
     let first = rig.store.merge_job().map(|job| (job.from, job.to)).unwrap();
     let (before, mut merges, mut last) = (rig.store.written().maintained, 0, None);
+    let mut joined = None;
     while rig.call() {
         let output = rig.store.merge.as_ref().map(|merge| merge.file);
         merges += u32::from(output.is_some() && output != last);
         last = output.or(last);
+        // Between the join and the merge down: the join's output over the run below.
+        if joined.is_none() && rig.store.runs.len() == 2 {
+            joined = Some(rig.store.runs[0].file.length);
+            if self::held(&rig.store) != rows || joined > Some(held) {
+                return Err(HELD);
+            }
+        }
     }
     let wrote = rig.store.written().maintained - before;
+    let all = joined.unwrap_or(held) + lengths[small as usize];
+    if self::held(&rig.store) != rows || rig.store.runs[0].file.length > all {
+        return Err(HELD);
+    }
     println!(
         "the newest of {small} runs owes: runs {} to {} merged first, {merges} merges and \
          {wrote} B to the rest, the newest level held {held} B",
@@ -471,6 +555,15 @@ fn the_newest_run_that_owes_is_joined_with_every_run_of_its_level() {
 #[test]
 fn seeded_pair_of_the_newest_run_that_owes_is_refused() {
     assert_eq!(newest_owes(4, Defect::NewestOwingPairs), Err(JOINED));
+}
+
+/// A join that drops the deletes it meets shows the deleted rows of the run below when
+/// it has published, and one that keeps a deleted value writes more than it took.
+#[test]
+fn seeded_joins_that_lose_a_delete_are_refused_by_the_read_back() {
+    for seed in [Defect::MergeDropsDelete, Defect::SkipResumedRow] {
+        assert_eq!(newest_owes(4, seed), Err(HELD), "{seed:?}");
+    }
 }
 
 /// A flush from a full list takes the newest run and has five runs behind its output. A

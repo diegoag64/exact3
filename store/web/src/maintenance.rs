@@ -61,7 +61,7 @@ pub(crate) struct Rewrite {
     /// Whether the key after `after` is known to be written: one asked, or a put, whose
     /// block was full and is on its way out. A delete is asked once.
     kept: bool,
-    cursors: [Cursor; FORMAT_RUNS],
+    pub(crate) cursors: [Cursor; FORMAT_RUNS],
     /// The checksum's sixteen tables, 16 KiB built when the job begins and dropped with
     /// it: the job checks each block it reads and writes sixteen bytes a step.
     wide: Option<std::rc::Rc<Wide>>,
@@ -75,8 +75,15 @@ pub(crate) struct Rewrite {
 }
 
 impl Rewrite {
-    pub(crate) fn new(file: FileNumber, last: u64, job: Job, wide: bool, ahead: usize) -> Self {
+    /// `wide` is whether the job takes its blocks, and the pages of the index, through
+    /// the sixteen tables.
+    pub(crate) fn new(file: FileNumber, last: u64, job: Job, wide: [bool; 2], most: usize) -> Self {
+        let [wide, pages] = wide;
         let wide = wide.then(|| std::rc::Rc::new(Wide::new()));
+        let pages = wide.clone().filter(|_| pages);
+        let mut tree = Tree::default();
+        tree.wide = pages.clone();
+        let tables = [wide.clone(), pages];
         Self {
             file,
             job,
@@ -94,10 +101,10 @@ impl Rewrite {
             stage: Stage::Rows,
             after: Vec::new(),
             kept: false,
-            cursors: std::array::from_fn(|_| Cursor::new(false, false, wide.clone(), ahead)),
+            cursors: std::array::from_fn(|_| Cursor::new(false, false, tables.clone(), most)),
             wide,
             block: BlockBuilder::default(),
-            tree: Tree::default(),
+            tree,
             pending: header(3),
             written: 0,
             out: Vec::new(),
@@ -175,13 +182,15 @@ impl Rewrite {
                         break;
                     }
                     for (cursor, run) in self.cursors.iter_mut().zip(runs) {
-                        cursor.load(
-                            run,
-                            files,
-                            (Bound::Unbounded, Bound::Unbounded),
-                            #[cfg(test)]
-                            defect,
-                        )?;
+                        if cursor.lacks() {
+                            cursor.load(
+                                run,
+                                files,
+                                (Bound::Unbounded, Bound::Unbounded),
+                                #[cfg(test)]
+                                defect,
+                            )?;
+                        }
                     }
                     let held = || self.cursors.iter().filter_map(Cursor::entry);
                     let frozen = edits.peek().copied();
@@ -425,6 +434,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
         }
         let result = self.step(force);
         self.stopped = result.as_ref().err().cloned();
+        #[cfg(test)]
+        if self.defect == Defect::RefusedSliceGoesOn {
+            self.stopped = None;
+        }
         result
     }
 
@@ -526,6 +539,8 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             to: self.runs.len(),
         };
         let pressed = self.pressed && all.to > 1;
+        #[cfg(test)]
+        let pressed = pressed && self.defect != Defect::RefusedTakesFewer;
         let waits = self.place().is_none() && self.merge.is_some();
         let flush = (owed && !waits && self.log.end > UNIT).then(|| self.flush_job());
         let merge = match &self.merge {
@@ -686,7 +701,10 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
             None => Job::all(runs),
         };
         let log = self.frozen_extent.max(self.log.end) - UNIT;
-        if job.to != runs && (self.pressed || !self.holds(self.job_bound(job, log))) {
+        let pressed = self.pressed;
+        #[cfg(test)]
+        let pressed = pressed && self.defect != Defect::RefusedTakesFewer;
+        if job.to != runs && (pressed || !self.holds(self.job_bound(job, log))) {
             return Some(Job::all(runs));
         }
         Some(job)
@@ -827,9 +845,11 @@ impl<F: FileLayer + FileInventory> WebStore<F> {
 
     /// Starts `job` on the next file number, with `last` its output's last commit.
     pub(crate) fn begin(&mut self, last: u64, job: Job) {
-        let wide = true;
+        #[cfg(not(test))]
+        let wide = [true; 2];
         #[cfg(test)]
-        let wide = wide && self.defect != Defect::BlocksByteAStep;
+        let wide =
+            [Defect::BlocksByteAStep, Defect::PagesByteAStep].map(|seed| self.defect != seed);
         let ahead = self.options.slice_bytes.min(RUN_FLUSH_BYTES);
         #[cfg(test)]
         let ahead = [ahead, 0][usize::from(self.defect == Defect::ReadsByBlock)];

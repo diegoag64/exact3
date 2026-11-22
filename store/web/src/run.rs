@@ -127,6 +127,7 @@ fn verify(
     sum: u32,
     first: Option<&[u8]>,
     next: Option<&[u8]>,
+    wide: Option<&Wide>,
     #[cfg(test)] defect: Defect,
 ) -> Result<(usize, Option<(u64, u64)>), Refusal> {
     #[cfg(not(test))]
@@ -138,7 +139,7 @@ fn verify(
         Defect::LooseBracket => (true, first, None),
         _ => (true, first, next),
     };
-    let entries = payload(page, checked, None)
+    let entries = payload(page, checked, wide)
         .filter(|entries| !checked || u32_at(page, entries.len()) == Some(sum))
         .ok_or_else(|| damage("run index page checksum failed"))?;
     // A page of one entry under a one-byte key: a leaf page below level 2, or a page above.
@@ -227,6 +228,8 @@ fn beside(page: &Page, at: usize, reverse: bool) -> Option<usize> {
 pub(crate) struct Path {
     steps: [Option<(Page, usize)>; MAX_DEPTH],
     len: usize,
+    /// A job's tables, by which it checks the pages it reads sixteen bytes a step.
+    wide: Option<Rc<Wide>>,
 }
 
 impl Path {
@@ -470,6 +473,7 @@ impl Run {
             sum,
             None,
             None,
+            None,
             #[cfg(test)]
             defect,
         )?;
@@ -513,7 +517,7 @@ impl Run {
         level: usize,
         child: &Entry<'_>,
         next: Option<&[u8]>,
-        cached: bool,
+        (cached, wide): (bool, Option<&Wide>),
         #[cfg(test)] defect: Defect,
     ) -> Result<Page, Refusal> {
         if cached {
@@ -543,6 +547,7 @@ impl Run {
             child.sum,
             Some(child.first),
             next,
+            wide,
             #[cfg(test)]
             defect,
         )?;
@@ -624,7 +629,7 @@ impl Run {
                     page.level - 1,
                     &child,
                     path.next(path.len),
-                    cached,
+                    (cached, path.wide.as_deref()),
                     #[cfg(test)]
                     defect,
                 )?
@@ -858,11 +863,16 @@ impl Run {
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
         let (file, at) = (self.file.number, block.offset);
+        let length = bytes.len();
+        #[cfg(test)]
+        let length = [length, 0][usize::from(defect == Defect::LongBlockKept)];
+        #[cfg(test)]
+        let mut trusted = false;
         match ahead {
-            None => files.read(file, at, bytes).map_err(file_error)?,
             // A block that is not all in what was read ahead begins the next read, which
-            // ends with the blocks, where the index begins.
-            Some(Ahead(start, held, most)) => {
+            // ends with the blocks, where the index begins. A block as long as a read is
+            // read alone into its own buffer, so a cursor keeps a read's bytes at most.
+            Some(Ahead(start, held, most)) if length < *most => {
                 if at < *start || at + bytes.len() as u64 > *start + held.len() as u64 {
                     let length = (self.index_at - at).min((*most).max(bytes.len()) as u64);
                     held.resize(length as usize, 0);
@@ -870,12 +880,15 @@ impl Run {
                     *start = at;
                 }
                 let from = (at - *start) as usize;
+                #[cfg(test)]
+                (trusted = from != 0 && defect == Defect::ReadAheadTrusted);
                 bytes.copy_from_slice(&held[from..from + bytes.len()]);
             }
+            _ => files.read(file, at, bytes).map_err(file_error)?,
         }
         let verify = true;
         #[cfg(test)]
-        let verify = verify && defect != Defect::UncheckedRunBlock;
+        let verify = verify && defect != Defect::UncheckedRunBlock && !trusted;
         let mut left =
             payload(bytes, verify, wide).ok_or_else(|| damage("run block checksum failed"))?;
         let (mut previous, mut filter) = (None, [0; FILTER]);
@@ -979,6 +992,8 @@ pub(crate) struct Tree {
     depth: usize,
     /// The entries of the last page made.
     root: Vec<u8>,
+    /// A job's tables, by which it sums the pages it makes sixteen bytes a step.
+    pub(crate) wide: Option<Rc<Wide>>,
 }
 
 impl Tree {
@@ -994,7 +1009,7 @@ impl Tree {
     fn seal(&mut self) {
         let page = &self.leaves[self.open..];
         let first = entry(page, 0, 1).map_or(&[][..], |(first, _)| first.first);
-        let sum = checksum(&[page]);
+        let sum = checksum_by(self.wide.as_deref(), page);
         let length = page.len() + CHECKSUM;
         let named = sum.to_le_bytes();
         put(&mut self.above, first, self.open as u64, length, &named);
@@ -1044,7 +1059,7 @@ impl Tree {
             );
             self.paged = after;
         }
-        let sum = checksum(&[&page]);
+        let sum = checksum_by(self.wide.as_deref(), &page);
         let first = entry(&page, 0, 2)?.0.first;
         let length = page.len() + CHECKSUM;
         let named = sum.to_le_bytes();
@@ -1167,6 +1182,9 @@ pub(crate) fn append_checksum(bytes: &mut Vec<u8>, wide: Option<&Wide>) -> u32 {
     crc
 }
 
+/// A job's tables for its blocks and for the pages of the index.
+pub(crate) type Tables = [Option<Rc<Wide>>; 2];
+
 /// Where the bytes of a run's blocks that a job's cursor holds begin, those bytes, and
 /// the most it reads at once: the blocks follow one another in the file, so a job reads
 /// a slice of them in one call.
@@ -1188,9 +1206,13 @@ pub(crate) struct Cursor {
 }
 
 impl Cursor {
-    pub(crate) fn new(reverse: bool, cached: bool, wide: Option<Rc<Wide>>, most: usize) -> Self {
+    pub(crate) fn new(reverse: bool, cached: bool, wide: Tables, most: usize) -> Self {
+        let [wide, pages] = wide;
         Self {
-            path: Path::default(),
+            path: Path {
+                wide: pages,
+                ..Path::default()
+            },
             reverse,
             cached,
             wide,
@@ -1285,6 +1307,19 @@ impl Cursor {
         let at = if reverse { data.len() - 1 } else { 0 };
         self.current = Some((data, at));
         Ok(())
+    }
+
+    /// The bytes the cursor keeps of what it read ahead.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> usize {
+        self.ahead.1.capacity()
+    }
+
+    /// Whether the cursor has passed its block and may have another: a job asks before
+    /// it calls `load`, which it would otherwise call for each key of each input.
+    #[inline]
+    pub(crate) fn lacks(&self) -> bool {
+        self.current.is_none() && !self.done
     }
 
     pub(crate) fn entry(&self) -> Option<(&[u8], Option<&[u8]>)> {

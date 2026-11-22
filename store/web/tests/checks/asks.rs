@@ -214,14 +214,30 @@ fn a_delete_whose_block_is_full_is_asked_once() {
 
 const FIRST: &str = "a job's first slice made more file calls than its law and its descents";
 
+/// Where a run's index begins and how many levels it has, read from the footer in its
+/// file and not from the engine: the index's length at byte 0 and its depth at byte 6.
+fn footer(volume: &Volume, file: FileNumber) -> (u64, u64) {
+    let bytes = volume.bytes.borrow();
+    let footer = &bytes[&file][bytes[&file].len() - 40..];
+    let index = u32::from_le_bytes(footer[..4].try_into().unwrap());
+    let depth = u16::from_le_bytes(footer[6..8].try_into().unwrap());
+    (
+        (bytes[&file].len() - 40) as u64 - u64::from(index),
+        depth.into(),
+    )
+}
+
 /// What the calls of a job over `inputs` runs cost at the least budget, each listed run
 /// two levels deep and no page kept: the most file calls in one call, the reads of the
 /// inputs' first descents (a page for each level below the root and the first block),
 /// the pages one delete's asks may read, and the index pages of the runs behind the
-/// output that were read. The job is the join of the runs, or with `flush` a flush that
-/// takes them from a full list, and with `asks` the flush is of one delete of a key
-/// past every run's last, so each run behind is asked and reads its last leaf page.
-fn first_slice(inputs: u32, (flush, asks): (bool, bool), defect: Defect) -> [u64; 4] {
+/// output that were read. The descents are counted from the trace of the call that
+/// first reads an input, for each input by itself against its footer: `None` where an
+/// input was read more than a page for each level below its root and one block. The job
+/// is the join of the runs, or with `flush` a flush that takes them from a full list,
+/// and with `asks` the flush is of one delete of a key past every run's last, so each
+/// run behind is asked and reads its last leaf page.
+fn first_slice(inputs: u32, (flush, asks): (bool, bool), defect: Defect) -> Option<[u64; 4]> {
     let volume = Volume::new();
     let directory = WebDirectory::with_options(volume.clone(), never_frozen()).unwrap();
     let mut store = directory.open(Path::new(DIR), 1).unwrap();
@@ -242,13 +258,16 @@ fn first_slice(inputs: u32, (flush, asks): (bool, bool), defect: Defect) -> [u64
     };
     let directory = WebDirectory::with_options(volume.clone(), options).unwrap();
     let mut store = directory.open(Path::new(DIR), 1).unwrap();
-    assert!(store.runs.iter().all(|run| run.depth() == 2));
-    let (taken, behind) = store.runs.split_at(inputs as usize);
-    let descents = taken.iter().map(|run| run.depth() as u64).sum();
-    let term = behind.iter().map(|run| run.depth() as u64 - 1).sum::<u64>();
+    let shape = |run: &crate::run::Run| {
+        let (index, depth) = footer(&volume, run.file.number);
+        (run.file.number, index, depth)
+    };
+    let shapes: Vec<(FileNumber, u64, u64)> = store.runs.iter().map(shape).collect();
+    assert!(shapes.iter().all(|shape| shape.2 == 2));
+    let (taken, behind) = shapes.split_at(inputs as usize);
+    let term = behind.iter().map(|shape| shape.2 - 1).sum::<u64>();
     let term = [0, term][usize::from(asks)];
-    let index = |run: &crate::run::Run| (run.file.number, 16 + run.data_bytes());
-    let behind: Vec<_> = behind.iter().map(index).collect();
+    let behind: Vec<_> = behind.iter().map(|shape| (shape.0, shape.1)).collect();
     store.defect = defect;
     let chosen = if flush {
         let edit = [put(9_999), Operation::Delete(short(9_999))];
@@ -259,6 +278,25 @@ fn first_slice(inputs: u32, (flush, asks): (bool, bool), defect: Defect) -> [u64
         Chosen::Join(inputs as usize)
     };
     assert!(store.choose_job(chosen));
+    // The calls up to the one that first reads an input: its reads of each input.
+    let (mut first, mut calls) = (Vec::new(), 0);
+    let of = |read: &(FileNumber, u64, usize)| taken.iter().position(|run| run.0 == read.0);
+    while !first.iter().any(|read| of(read).is_some()) {
+        volume.serve(&store);
+        volume.read_trace.replace(Some(Vec::new()));
+        let before = volume.counts.get().total();
+        assert!(store.maintain().unwrap());
+        calls = volume.counts.get().total() - before;
+        first = volume.read_trace.take().unwrap();
+    }
+    let mut read = vec![[0u64; 2]; taken.len()];
+    for (input, at) in first.iter().filter_map(|read| Some((of(read)?, read.1))) {
+        read[input][usize::from(at >= taken[input].1)] += 1;
+    }
+    let descents = read.iter().map(|read| read[0] + read[1]).sum();
+    let within =
+        |(read, run): (&[u64; 2], &(FileNumber, u64, u64))| read[0] <= 1 && read[1] < run.2;
+    let within = read.iter().zip(taken).all(within);
     let mut slices = Slices::default();
     slices.asks = u64::MAX;
     volume.read_trace.replace(Some(Vec::new()));
@@ -268,13 +306,16 @@ fn first_slice(inputs: u32, (flush, asks): (bool, bool), defect: Defect) -> [u64
         let page = |(file, index): &(FileNumber, u64)| read.0 == *file && read.1 >= *index;
         behind.iter().any(page)
     };
-    let pages = reads.iter().filter(paged).count() as u64;
-    [slices.peak_calls, descents, term, pages]
+    let pages = first.iter().chain(&reads).filter(paged).count() as u64;
+    within.then_some([slices.peak_calls.max(calls), descents, term, pages])
 }
 
 fn first_law(inputs: u32, kind: (bool, bool), defect: Defect) -> Result<[u64; 4], &'static str> {
     let law = 3 * (manifest::MAX_BYTES as u64 / (format::UNIT - 4)) + 11;
-    let found = first_slice(inputs, kind, defect);
+    let Some(found) = first_slice(inputs, kind, defect) else {
+        println!("{inputs} inputs: an input was read more than its first descent");
+        return Err(FIRST);
+    };
     let [calls, descents, term, pages] = found;
     println!(
         "{inputs} inputs, a flush and its asks {kind:?}: at most {calls} file calls in one \
