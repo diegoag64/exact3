@@ -263,8 +263,8 @@ fn after(seed: Seed, rows: u64, batches: u64, times: u64) -> Vec<Reading> {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Clock {
     pub(super) call: u64,
-    batch: u64,
-    row: u64,
+    pub(super) batch: u64,
+    pub(super) row: u64,
 }
 
 pub(super) const CLOCK: Clock = Clock {
@@ -713,14 +713,14 @@ fn seeded_debt_that_counts_all_the_work_ahead_is_refused() {
         };
         debt.pay(Pace::default(), Some(false), None);
         pace.added = took;
-        debt.charge(pace, 0);
+        debt.charge(pace, 0, usize::MAX);
         pace.maintained = charge;
         debt.pay(pace, Some(true), None);
         assert!(!debt.owed(), "{seed:?}: the first commit's charge is paid");
         pace.maintained += charge;
         debt.pay(pace, Some(true), None);
         pace.added += took;
-        debt.charge(pace, 0);
+        debt.charge(pace, 0, usize::MAX);
         let mut waited = 0;
         while debt.owed() {
             pace.maintained += unit;
@@ -856,7 +856,7 @@ fn seeded_floats_that_stand_at_the_bound_or_are_taken_once_are_refused() {
         let mut debt = Debt::default();
         debt.seed = seed;
         debt.pay(pace(0, 0), Some(false), None);
-        debt.charge(pace(4_096, crossed), 0);
+        debt.charge(pace(4_096, crossed), 0, usize::MAX);
         let bare = seed == Seed::Unfloated;
         assert_eq!(
             (debt.owed(), debt.state(usize::MAX)),
@@ -865,7 +865,7 @@ fn seeded_floats_that_stand_at_the_bound_or_are_taken_once_are_refused() {
         if gap {
             debt.pay(pace(4_096, crossed), Some(true), None);
         }
-        debt.charge(pace(8_192, held), 0);
+        debt.charge(pace(8_192, held), 0, usize::MAX);
         (debt.owed(), debt.lent())
     };
     // Two charges of a unit of extent, less the unit the call in the gap paid.
@@ -1044,7 +1044,7 @@ fn stands(seed: Seed, size: u64, commits: u64, took: (u64, u64), held: u64) -> (
             held: if commit == commits { held } else { 43_691 },
             ..Pace::default()
         };
-        debt.charge(pace, size);
+        debt.charge(pace, size, usize::MAX);
     }
     (debt.owed(), debt.lent())
 }

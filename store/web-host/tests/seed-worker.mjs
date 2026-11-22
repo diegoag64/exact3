@@ -286,6 +286,12 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
     return {instance: {exports}};
   }
   loaded++;
+  // A module whose `debt` traps when it is asked of a commit's bytes, as the worker asks
+  // behind a commit it has written, and answers where it is asked of none.
+  if (defect?.startsWith('module-debt-traps')) return {instance: {exports: {...wasm, debt(session, bytes) {
+    if (bytes) throw new WebAssembly.RuntimeError('unreachable');
+    return wasm.debt(session, bytes);
+  }}}};
   if (defect === 'module-debt-throws') return {instance: {exports: {...wasm, debt() { throw TypeError('wasm.debt is not a function'); }}}};
   if (defect?.startsWith('own')) {
     // A call of the worker's own that does not return. Armed, the module says a debt is
@@ -350,7 +356,7 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       },
       // A seeded module owes nothing at an open, whatever its logs hold, until a commit.
       // One never says work is in flight, so its worker waits for its rest.
-      debt: (session, bytes) => (last = 'd', owes = untold || defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session, defect === 'debt-reads-wait' ? 1e9 : bytes) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
+      debt: (session, bytes) => (asks = () => wasm.debt(session, 0), last = 'd', owes = untold || defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session, defect === 'debt-reads-wait' ? 1e9 : bytes) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {
@@ -387,6 +393,9 @@ let last, unanswered = false;
 // The refusal a seeded worker keeps, and the commits that arrived next behind an open
 // while a commit was unanswered.
 let kept = 0, prior, swallows = false, untold = false;
+// What the module says of a commit that is not light, while its store is open, and the
+// close whose reply a seeded worker posts ahead of a commit's.
+let asks, closing, late;
 const behind = new WeakSet();
 // A worker that lets no message arrive between two maintenance calls of its own.
 if (defect === 'debt-no-yield') {
@@ -424,7 +433,10 @@ serve({
       if (swallows) delete reply.preparation;
       swallows = !reply.ok;
     }
-    self.postMessage(reply, transfers);
+    // A seeded worker serves a close ahead of the reply it holds.
+    if (defect === 'queue-close-first' && closing && commits.has(reply.id)) late = [reply, transfers];
+    else self.postMessage(reply, transfers);
+    if (reply.id === closing && late) self.postMessage(...late, closing = late = undefined);
     const commit = commits.delete(reply.id);
     if (commit && owed) owed--;
     // A worker that reads again after an accepted commit's reply too.
@@ -434,8 +446,9 @@ serve({
 // and one holds no reply. One holds the reply of a commit posted with an open for the
 // calls the open owes. One never takes a store for left alone, and one takes it so at
 // once. One never tries a call again behind a refused one. One lets a commit that arrived
-// next behind an open, a refused one too, pass a reply that is held.
-}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : defect === 'debt-holds-none' ? () => false : defect === 'debt-open-first' ? data => data?.op === 'commit' : defect === 'debt-open-any' ? data => data?.op === 'commit' && !behind.has(data) : undefined,
+// next behind an open, a refused one too, pass a reply that is held. One that holds no
+// reply tries no refused commit again either, as `quota-own-untried` under a quota.
+}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : defect === 'debt-holds-none' || defect === 'quota-own-untried' ? () => false : defect === 'debt-open-first' ? data => data?.op === 'commit' : defect === 'debt-open-any' ? data => data?.op === 'commit' && !behind.has(data) : undefined,
   defect === 'rest-never' ? 2e9 : defect === 'rest-none' ? 0 : undefined, defect === 'quota-own-retry-never' ? 2e9 : undefined);
 
 self.onmessage = async event => {
@@ -484,7 +497,7 @@ self.onmessage = async event => {
     // worker goes on behind a read it waits for, so the answer waits for that read too.
     for (let read = flying; flying || read; read = 0) await new Promise(resolve => timeout(resolve, 1));
     // And whether a store left alone has another call to make, and the file calls so far.
-    self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0, overlap, going, files: fileCalls}});
+    self.postMessage({id: data.id, ok: true, value: {log: pace ?? [], owed: owes !== 0, overlap, going, files: fileCalls, ...(data.waits && {waits: asks?.() === 1})}});
     pace = [];
     overlap = 0;
   } else if (data.op === 'reads') {
@@ -546,6 +559,7 @@ self.onmessage = async event => {
     left = false;
     if (data.op === 'commit' && prior === 'open' && commits.size) behind.add(data);
     if (data.op === 'commit') commits.add(data.id);
+    if (data.op === 'close') closing = data.id;
     prior = data.op;
     if (data.op === 'get') pace?.push(['a', 0]);
     if (data.op === 'commit' && defect?.startsWith('debt-idle')) pace?.push(['k', 0]);

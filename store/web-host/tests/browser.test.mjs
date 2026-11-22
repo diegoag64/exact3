@@ -13,7 +13,7 @@ const product = profile => join(target, 'wasm32-unknown-unknown', profile, 'exac
 const shipped = ['worker.mjs', 'session.mjs', 'file-layer.mjs'];
 const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs', '/tests/seed-worker.mjs',
   '/tests/counting-worker.mjs', '/tests/name-counts.mjs', '/tests/browser-cases.mjs', '/tests/own-cases.mjs',
-  '/tests/open-cases.mjs', '/tests/pool-size.mjs']);
+  '/tests/open-cases.mjs', '/tests/queue-cases.mjs', '/tests/pool-size.mjs']);
 
 function server() {
   return Bun.serve({hostname: '127.0.0.1', port: 0, fetch({url}) {
@@ -214,13 +214,14 @@ for (const engine of engines) {
         // On an origin with no room for a pool file's unit, two calls at most followed a
         // commit and no rest was armed behind them, and one was armed behind the commit
         // served after the last refusal; a commit of more than half of a bound
-        // over logs that held half was accepted the second time it was sent; and an estimate
+        // over logs that held half was accepted the first time it was sent, the worker
+        // having served it again behind the calls it was charged; and an estimate
         // that took two seconds of the worker's clock was awaited once in the calls of a
         // debt. A worker that does not see a refused pool step, left alone or behind a
         // request, one whose module says no debt is owed, one whose read is stamped at its
         // start and one that answers nothing are caught.
         expect(result.checks[build].pace.room.behind).toBeLessThanOrEqual(2);
-        expect(result.checks[build].pace.size).toBe(2);
+        expect(result.checks[build].pace.size).toBe(1);
         expect(result.checks[build].pace.slow.reads).toBe(1);
         for (const fault of ['a store left alone on an origin with no room made', 'a rest was armed behind a refused call',
           'no rest was armed behind a commit served after a refused call',
@@ -289,6 +290,23 @@ for (const engine of engines) {
         expect(idle.crossed).toBeLessThanOrEqual(1);
         expect(result.checks[build].faults).toContain('charged the worker made 0 and a maintenance request found more owed');
         expect(result.checks[build].faults).toContain('the commit behind the one that left the logs past two thirds of a bound waited for');
+        // A commit whose reply was held, a close, an open and a read were answered in the
+        // order posted, on the shipped worker and the instrumented one. A question of the
+        // debt that threw behind a commit left all three requests answered, the commit
+        // acknowledged and in the files. A commit of more than an open's logs left was
+        // accepted behind the open's calls, and one the allowance held no flush for was
+        // tried again behind the one call and answered `Busy`. A loop of light commits
+        // under an allowance was answered `Busy` only while the module said no commit
+        // waited. A worker that serves a close ahead of a held reply, one whose loop lets
+        // the debt's throw out and one that tries no refused commit again are caught.
+        const {queue} = result.checks[build].pace;
+        expect([queue.close, queue.debt]).toEqual([[4, 4], 3]);
+        expect(Math.min(...queue.calls, queue.allowed.accepted - 39, queue.allowed.busy)).toBeGreaterThan(0);
+        for (const fault of ['were answered in the order close,commit,open,get', 'the worker answered 0 of 3 requests',
+          'a commit of more than is left were answered ok,ok,Busy',
+          'a commit refused where an open owed calls entered the module behind them: cm']) {
+          expect(result.checks[build].faults).toContain(fault);
+        }
         for (const fault of ['a module without debt', 'the worker answered 1 of 4 requests',
           'after its own call failed the worker answered "a success"']) {
           expect(result.checks[build].faults).toContain(fault);

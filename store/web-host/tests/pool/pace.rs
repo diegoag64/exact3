@@ -110,9 +110,12 @@ pub(super) struct Session {
     /// How the pool step of the last accepted call went, as the module's `served`.
     pub(super) served: Result<bool, Refusal>,
     /// What the maintenance calls have paid: what each wrote, and a unit where less.
-    paid: u64,
+    pub(super) paid: u64,
     /// The bytes the files held when the last commit was charged.
     sized: u64,
+    /// The request bytes of a batch, where the debt is told them as the module tells it;
+    /// with none every commit is charged as one that is not light.
+    pub(super) sizes: Option<fn(&Batch) -> usize>,
     /// The flushes published, one for each freeze: the calls that left the logs holding
     /// less.
     pub(super) flushes: u64,
@@ -179,6 +182,7 @@ impl Session {
             served,
             paid: 0,
             sized: 0,
+            sizes: None,
             flushes: 0,
             trace: None,
         }
@@ -190,7 +194,7 @@ impl Session {
     }
 
     /// The list the newer slot states: each run's length, newest first, and its logs.
-    fn listed(&self) -> (Vec<u64>, u32) {
+    pub(super) fn listed(&self) -> (Vec<u64>, u32) {
         let names = self.names.0.borrow();
         let word =
             |slot: &[u8], at: usize| u32::from_le_bytes(slot[at..at + 4].try_into().unwrap());
@@ -257,7 +261,11 @@ impl Session {
         let (pace, size) = (self.store.written(), self.pool.held());
         self.sized = size;
         match result {
-            Ok(()) => self.debt.charge(pace, size),
+            Ok(()) => self.debt.charge(
+                pace,
+                size,
+                self.sizes.map_or(usize::MAX, |sizes| sizes(batch)),
+            ),
             Err(Refusal::Busy) => self.debt.refuse(pace, size, share(batch, &self.options)),
             Err(_) => {}
         }

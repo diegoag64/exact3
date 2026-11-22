@@ -269,7 +269,9 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
   // A commit refused for its own size (INTERFACE.md): a store at rest whose logs hold half
   // of the bound on records, sent a batch of more than the other half by a caller that
   // posts no maintenance and sends it again as soon as it is answered. It is charged with
-  // what the logs hold and its own share, so the worker's calls make its room: two sends.
+  // what the logs hold and its own share, so the worker's calls make its room, and the
+  // worker serves it again behind them: one send, where a worker that tries no refused
+  // commit again needs two and a module that owes nothing for it more.
   async function ownSize(name, seed) {
     const store = worker(seed);
     const put = (at, count) => store.send('commit', {bytes: batch(edits(at, count, contents(3))), strict: false});
@@ -284,7 +286,7 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
       if ((await drained(store)).some(([letter]) => letter === 'm')) throw Error('a store at rest under two thirds of a bound was charged');
       for (let sent = 1; ; sent++) {
         const reply = await put(4500, 4600);
-        if (reply.ok && sent > 2 || sent > 8) throw Error(`a commit refused for its own size was sent ${sent} times`);
+        if (reply.ok && sent > 1 || sent > 8) throw Error(`a commit refused for its own size was sent ${sent} times`);
         if (reply.ok) {
           if ((await range(store, 9101)).length !== 9100) throw Error('rows after a commit refused for its own size');
           await store.call('close');

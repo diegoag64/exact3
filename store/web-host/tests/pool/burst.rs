@@ -6,7 +6,7 @@
 use super::even::{arrivals, at, filled, Burst, Clock, Mix, Reading, Worker};
 use super::pace::{Call, Shape};
 use crate::debt::Seed;
-use exact_store_api::Durability;
+use exact_store_api::{Durability, Store};
 use std::collections::BTreeMap;
 
 /// The gaps between the replies of one reading, each as the worker's calls in it.
@@ -242,4 +242,79 @@ fn seeded_count_without_the_pool_steps_is_refused_by_the_file_layers_flushes() {
     let named = reading.trace.iter().filter(|call| call.what == 'P').count() as u64;
     assert_eq!(named, store.store.flushes - published);
     assert!(named > 0 && reading.inside.iter().all(|flushes| *flushes >= 1));
+}
+
+/// What a store in continuous use held: the most bytes on disk over live bytes, in
+/// thousandths, and the most runs listed, while requests kept arriving; the same when
+/// the last request was served; the calls of the rest behind it; and the same at rest.
+#[derive(Debug, Default)]
+struct Used {
+    most: (u64, usize),
+    last: (u64, usize),
+    calls: u64,
+    rest: u64,
+    rested: (u64, usize),
+}
+
+/// A store in continuous use does not make its rest's calls (`INTERFACE.md`, "A store
+/// left alone settles"): they begin 250 ms after the last request. Over a store of
+/// `rows` rows at rest, `commits` commits of the sustained arrival of the marks, one
+/// each 45 ms, each rewriting rows the store holds, so its live bytes stay what they
+/// were. The worker makes the calls a commit waits for and one at a time while the
+/// module says work is in flight, and none of a rest. Bytes on disk are the lengths of
+/// the fourteen fixed names, read behind every commit and every call.
+fn in_use(rows: u64, commits: u64, clock: Clock) -> Used {
+    let mut burst = filled(Seed::Sound, rows);
+    let mut live = 0;
+    let ranged = burst.store.store.range(super::ALL, &mut |key, value| {
+        live += (key.len() + value.len()) as u64;
+        true
+    });
+    assert_eq!(ranged, Ok(()));
+    let held = |burst: &Burst| {
+        let disk: u64 = burst.store.names().iter().map(|name| name.0).sum();
+        (disk * 1000 / live, burst.store.listed().0.len())
+    };
+    let mut used = Used::default();
+    let (mut free, mut from) = (0u64, 0u64);
+    for arrival in 0..commits {
+        let due = arrival * 1_000_000 / 22;
+        let (size, durability, cost) = match arrival % 11 {
+            10 => (100, Durability::Strict, clock.batch),
+            _ => (1, Durability::Relaxed, clock.row),
+        };
+        while free < due && burst.store.debt.state(usize::MAX) == 2 {
+            let _ = burst.store.maintain();
+            (used.calls, free) = (used.calls + 1, free + clock.call);
+            let now = held(&burst);
+            used.most = (used.most.0.max(now.0), used.most.1.max(now.1));
+        }
+        let reply = free.max(due) + cost;
+        let calls = burst.commit(Shape::Marks, from % (rows - 200), size, durability);
+        let now = held(&burst);
+        used.most = (used.most.0.max(now.0), used.most.1.max(now.1));
+        (used.calls, free, from) = (used.calls + calls, reply + calls * clock.call, from + size);
+    }
+    assert_eq!(burst.reading.refused, 0);
+    used.last = held(&burst);
+    used.rest = burst.store.rested();
+    used.rested = held(&burst);
+    used
+}
+
+#[test]
+#[ignore = "hourly: the space and the list of a store in continuous use, 10,000 commits at 64,000 rows"]
+fn hourly_a_store_in_continuous_use_holds_its_space_and_its_list_without_a_rest() {
+    for clock in [super::even::CLOCK, super::even::SLOW] {
+        let used = in_use(64_000, 10_000, clock);
+        println!(
+            "10,000 commits of the sustained arrival at 64,000 rows, {} µs a call: {used:?}",
+            clock.call
+        );
+        // As measured: 2.597 and 2.610 times live bytes at the most and four runs, 1.188
+        // and two runs behind the last request, and a rest of 33 calls that leaves 1.187.
+        assert!(used.most.0 <= 2_700 && used.most.1 <= 4, "{used:?}");
+        assert!(used.last.0 <= 1_500 && used.rested.0 <= 1_500, "{used:?}");
+        assert!(used.rest > 1, "the rest found nothing to do: {used:?}");
+    }
 }

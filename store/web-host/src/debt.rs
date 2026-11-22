@@ -36,8 +36,10 @@ pub(crate) const THIRD: u64 = 1 << 20;
 pub(crate) const FLOAT: u64 = SMALL - 1;
 pub(crate) const SMALL: u64 = 16;
 
-/// A light commit: one of at most this many request bytes, which is one unit and at most
-/// 511 entries, so it takes less of the bounds than the float's cap. It waits for no
+/// A light commit: one of at most this many request bytes, which is one unit. An edit
+/// is 8 bytes and its key in the request and a batch holds a key once, so it holds at
+/// most 434 entries, 256 keys of one byte and 178 of two, and takes at most 55,552
+/// bytes of the bounds, under the float's cap of 512 entries. It waits for no
 /// call, and its reply for none, while the logs stand at no more than `SHARE` of the
 /// bound nearest, whatever is owed: a person's edit beside a catch-up costs its own
 /// work. Its charge is owed as any commit's, so past the share, with a sixth of a bound
@@ -121,6 +123,8 @@ pub(crate) enum Seed {
     RangeRests,
     /// No share: a light commit waits for no call wherever the logs stand.
     Unshared,
+    /// A held reply waits for what light commits behind it are charged.
+    HoldsLight,
 }
 
 /// What a session's maintenance may still have to write. `seen` is the store's pace as
@@ -128,6 +132,11 @@ pub(crate) enum Seed {
 #[derive(Default)]
 pub(crate) struct Debt {
     owed: u64,
+    /// What a reply is held for: all that was owed above the float when the last commit
+    /// that was not light was written, paid down by the calls since. A light commit's
+    /// charge is owed and is not waited for: it is added here by the next commit that
+    /// is not light, or paid by the calls in the gaps.
+    waited: u64,
     /// The last maintenance call owed nothing and the logs have not neared a bound since:
     /// commits are charged nothing, so a burst's first flush is of a whole log, and the
     /// newest level has fewer runs to join. A store just opened is not at rest: a
@@ -161,6 +170,11 @@ fn near(pace: Pace, share: u64) -> bool {
     3 * (pace.held + share) > 2 * Pace::FULL
 }
 
+/// Whether the logs stand at no more than `SHARE` of the bound nearest.
+fn under(pace: Pace) -> bool {
+    SHARE.1 * pace.held <= SHARE.0 * Pace::FULL
+}
+
 /// A batch's part of the bound it takes most of, in parts of `Pace::FULL`: its records of
 /// the bytes an open replays, or its entries of the entries.
 pub(crate) fn share(batch: &Batch, options: &Options) -> u64 {
@@ -184,7 +198,10 @@ impl Debt {
 
     /// After a commit the store accepted, with the bytes its files hold: what it took of
     /// the bounds is charged, less what maintenance wrote inside it under the log's bound.
-    pub(crate) fn charge(&mut self, pace: Pace, size: u64) {
+    /// `bytes` are its request's: a light commit leaves what a held reply waits for as
+    /// it stands, and so does one of a light commit's size that leaves the logs past
+    /// the share while a reply waits.
+    pub(crate) fn charge(&mut self, pace: Pace, size: u64, bytes: usize) {
         if (self.resting && !self.seeded(Seed::RateOnce)) || self.rate == 0 {
             self.rate = rate(size);
             #[cfg(test)]
@@ -217,6 +234,13 @@ impl Debt {
             self.owed = (self.owed + charge).saturating_sub(inside);
             let met = self.owed.min(self.ahead);
             (self.owed, self.ahead) = (self.owed - met, self.ahead - met);
+            let small = (1..=LIGHT).contains(&bytes) && !self.seeded(Seed::HoldsLight);
+            let waits = self.waited > 0 || self.pressed > 0;
+            self.waited = if small && (under(pace) || waits) {
+                self.waited.min(self.owed)
+            } else {
+                self.owed.saturating_sub(self.float)
+            };
         }
         self.seen = pace;
     }
@@ -261,6 +285,10 @@ impl Debt {
         } else {
             share
         };
+        // A refused commit waits as one that is not light does, where no reply waits.
+        if self.waited == 0 {
+            self.waited = self.owed.saturating_sub(self.float);
+        }
         if near(pace, share) && !self.seeded(Seed::BusyOwesNothing) {
             let rate = if self.rate == 0 {
                 rate(size)
@@ -312,6 +340,7 @@ impl Debt {
                     self.ahead += wrote / if self.seeded(Seed::AheadWhole) { 1 } else { 2 };
                 }
                 self.owed = self.owed.saturating_sub(wrote);
+                self.waited = self.waited.saturating_sub(wrote);
                 let wrote = if self.seeded(Seed::BusyOwesAll) {
                     0
                 } else {
@@ -326,7 +355,7 @@ impl Debt {
             None if !self.seeded(Seed::RefusalRests) => self.stopped = true,
             _ => {
                 (self.owed, self.resting, self.pressed) = (0, true, 0);
-                (self.flight, self.ahead) = (false, 0);
+                (self.flight, self.ahead, self.waited) = (false, 0, 0);
             }
         }
         self.seen = pace;
@@ -337,16 +366,23 @@ impl Debt {
         self.resting
     }
 
+    /// What a reply held now waits for.
+    #[cfg(test)]
+    pub(crate) fn waited(&self) -> u64 {
+        self.waited
+    }
+
     /// What stands unpaid and is waited for by no commit.
     #[cfg(test)]
     pub(crate) fn lent(&self) -> u64 {
         self.owed.min(self.float)
     }
 
-    /// Whether the worker owes a call of its own before the next commit: more is owed
-    /// than may float, or a refused commit's flush is.
+    /// Whether a commit that is not light waits for a call of the worker's own: what
+    /// was owed above the float when the last such commit was written is not yet paid,
+    /// or a refused commit's flush is not.
     pub(crate) fn owed(&self) -> bool {
-        !self.stopped && (self.owed > self.float || self.pressed > 0)
+        !self.stopped && (self.waited > 0 || self.pressed > 0)
     }
 
     /// What the worker is told of a commit of `bytes` request bytes, one whose reply it
@@ -356,8 +392,8 @@ impl Debt {
     /// store is left to its rest.
     pub(crate) fn state(&self, bytes: usize) -> u32 {
         let stopped = self.stopped && !self.seeded(Seed::FliesOn);
-        let under = SHARE.1 * self.seen.held <= SHARE.0 * Pace::FULL;
-        let light = (1..=LIGHT).contains(&bytes) && (under || self.seeded(Seed::Unshared));
+        let under = under(self.seen) || self.seeded(Seed::Unshared);
+        let light = (1..=LIGHT).contains(&bytes) && under;
         match (self.owed() && !light, self.flight && !stopped) {
             (true, _) => 1,
             (false, true) => 2,

@@ -183,9 +183,12 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
     } catch (error) {
       reply = [{id, ok: false, refusal: refusal(error)}];
     }
-    // A commit is applied or refused at once. Its reply is held while the module says a
-    // commit of its bytes waits, one reply at a time: `pump` makes the calls behind it.
-    if (!held && waits(data, ahead) && owes(data)) held = [data, reply];
+    // A commit is applied or refused at once. Its reply is held while the module says it
+    // waits, one reply at a time: `pump` makes the calls behind it. One refused as busy,
+    // asked of as not light, stays at the head behind those calls and is `tried` once more.
+    const busy = reply[0].refusal?.kind === 'Busy', owed = waits(data, ahead) && owes(busy ? 0 : data?.bytes?.byteLength);
+    if ((tried = busy && owed && data !== tried && data)) waiting.unshift(data);
+    else if (owed && !held) held = reply;
     else scope.postMessage(...reply);
     // The allowance is read again before the next request when this one met a refusal,
     // which may be the quota's, and after another reply but an accepted commit's once
@@ -208,34 +211,37 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // next reply carries. The commit is applied first and its reply `held` behind them. Only
   // a commit the module says waits stays behind a held reply; any other request is served
   // between two calls, a message arriving there, so it waits for one call and sees every
-  // commit posted before it. A store left alone settles: once no request has
-  // arrived for `rest` milliseconds the worker makes the same calls, whatever the debt,
-  // until one owes nothing more or is refused, and a request that arrives ends them. The
-  // rest is longer than the pause between two commits of a burst, which would otherwise
-  // flush a memtable a third the size and give the newest level that many more runs to join.
+  // commit posted before it. A store left alone settles: once no request has arrived for
+  // `rest` milliseconds the worker makes the same calls, whatever the debt, until one owes
+  // nothing more or is refused, and a request that arrives ends them. The rest is longer
+  // than the pause between two commits of a burst, which would otherwise flush a memtable
+  // a third the size and give the newest level that many more runs to join.
   // An open over logs past two thirds of a bound owes the calls too: they begin behind its
   // reply, after the request posted with it, `ahead`, which an open that was refused has
   // not. `retry` is 1 behind a refused call and 2 once one more was tried. Where the module
   // says 2, work is in flight: one call is made when no request waits, a commit included.
   const waiting = [], turn = new MessageChannel();
-  let serving = false, alone = false, settled = true, timer, retry = 0, ahead, held;
-  const owes = data => files && !files.failed && wasm.debt(handle, data?.bytes?.byteLength) === 1;
+  let serving = false, alone = false, settled = true, timer, retry = 0, ahead, held, tried;
+  // A call of the worker's own that throws was cut short inside the module: the failure
+  // then refuses every request but `close`, and the module is not entered again.
+  const fail = error => { files.failed = {kind: 'HostFailure', reason: `the worker's own maintenance call did not return (${error}): close the store and open it again`}; };
+  // Whether a commit of `bytes` request bytes waits for a call: with none, one not light.
+  const owes = bytes => { try { return files && !files.failed && wasm.debt(handle, bytes) === 1; } catch (error) { fail(error); } };
   const arrivals = () => new Promise(resolve => {
     turn.port1.onmessage = resolve;
     turn.port2.postMessage(0);
   });
   // One call of the worker's own, where the debt is owed and no request is ahead of it: the
-  // module is asked of the commit that waits behind a held reply, or of the held one. One
-  // that throws was cut short inside the module: the failure then refuses every request but
-  // `close`, and the module is not entered again. No reply follows these calls, so the
+  // module is asked of the commit that waits behind a held reply, as not light where it
+  // was `tried`. No reply follows these calls, so the
   // allowance is read here, and the loop waits for the read: in place of a call when the
   // last read is `stale`, the call then asked for again as `fresh`, and after a call the
   // module refused, which may be the quota's. A call that is refused, or whose own pool step is, is
   // the last until a request or the retry, and no rest is armed; an accepted step ends an earlier refusal.
   function own(fresh) {
     try {
-      const due = held && waiting.length && waits(waiting[0], ahead) && waiting[0];
-      const owed = wasm.debt(handle, (due || held?.[0])?.bytes?.byteLength);
+      const due = (held || tried) && waiting.length && waits(waiting[0], ahead) && waiting[0];
+      const owed = wasm.debt(handle, due !== tried && due?.bytes?.byteLength);
       if (!(owed || alone) || (waiting.length && !(owed === 1 && due))) return false;
       if (!fresh && performance.now() - read >= stale) return reread();
       const refused = wasm.maintain(handle), more = fields()[0] !== 0n;
@@ -243,15 +249,14 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
       if (refused || preparation) settled = !(alone = false), retry ||= 1;
       alone &&= more;
       return refused ? reread() : true;
-    } catch (error) {
-      files.failed = {kind: 'HostFailure', reason: `the worker's own maintenance call did not return (${error}): close the store and open it again`};
-    }
+    } catch (error) { fail(error); }
   }
   async function pump() {
     serving = true;
     while (true) {
-      // A held reply is posted once its commit waits for no call more, or none can be made.
-      if (held && !owes(held[0])) held = scope.postMessage(...held[1]);
+      // A held reply is posted once it waits for no call more, or none can be made, and
+      // before a `close`, which releases its handle, is served.
+      if (held && !owes()) held = scope.postMessage(...held);
       let made = files && !files.failed && own();
       while (made?.then) made = (await made, own(true));
       if (made) {
@@ -263,6 +268,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
         // A request served behind a refused call arms the rest again.
         settled = !!(retry = 0);
         const data = waiting.shift(), had = files;
+        if (held && data?.op === 'close') held = scope.postMessage(...held);
         await answer(data);
         ahead = data?.op === 'open' && !had && waiting[0];
       } else if (!held) break;

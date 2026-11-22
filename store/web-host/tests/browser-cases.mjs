@@ -1,6 +1,7 @@
 import {poolFiles, builtRate} from './pool-size.mjs';
 import {ownCases} from './own-cases.mjs';
 import {readAndLeft, refusedOpens} from './open-cases.mjs';
+import {queueCases} from './queue-cases.mjs';
 
 const same = (actual, wanted, reason) => {
   const json = value => JSON.stringify(value, (_, item) => {
@@ -1054,6 +1055,9 @@ export async function browserCases(expected) {
   // rest is caught.
   pace.idle = await idle('idle', 'debt-idle');
   pace.later = await later(seeded, faults);
+  // A held reply and a close, a question of the debt that throws, and a commit that calls
+  // owed would admit; the workers that fail each are caught (`queue-cases.mjs`).
+  pace.queue = await queueCases({worker, open, batch, edits, contents, keyFor, get, range, drained, answers, summary, units: POOL * UNIT}).queue(seeded, faults);
   faults.push(await seeded(() => idle('idle-waits', 'debt-idle-waits'), 'charged the worker made 0 and a maintenance request found more owed'));
   faults.push(await seeded(() => idle('idle-owed', 'debt-idle-owed'), 'the commit behind the one that left the logs past two thirds of a bound waited for'));
   pace.reads = await readsFirst('reads-first', 'none');

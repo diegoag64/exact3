@@ -266,7 +266,10 @@ pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
         let store = session.store.as_mut().ok_or_else(closed)?;
         let result = store.commit(&batch, durability);
         match result {
-            Ok(()) => session.debt.charge(store.written(), session.pool.held()),
+            Ok(()) => {
+                let (pace, size) = (store.written(), session.pool.held());
+                session.debt.charge(pace, size, session.input.len());
+            }
             Err(Refusal::Busy) => session.debt.refuse(
                 store.written(),
                 session.pool.held(),
@@ -300,11 +303,12 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
     session.report(more.map(|more| [more.into(), 0, 0]))
 }
 
-/// What the session owes for its commits, asked for a commit of `bytes` request bytes.
-/// At 1 that commit waits: the worker makes maintenance calls of its own before it
-/// serves the commit, or before it posts the reply of one it applied. At 2 work is in
-/// flight that a threshold owes: the worker makes one call when no request waits, and
-/// any request goes ahead of the next.
+/// What the session owes for its commits, asked for a commit of `bytes` request bytes,
+/// or with none for one that is not light. At 1 that commit waits: the worker makes
+/// maintenance calls of its own before it posts the reply of a commit it applied, and
+/// before it serves a commit posted behind that reply or one the store refused as busy.
+/// At 2 work is in flight that a threshold owes: the worker makes one call when no
+/// request waits, and any request goes ahead of the next.
 #[no_mangle]
 pub extern "C" fn debt(session: &Session, bytes: usize) -> u32 {
     match session.store {

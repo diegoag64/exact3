@@ -15,7 +15,8 @@
 use super::burst::{spread, Over};
 use super::even::{filled, Burst, Reading};
 use super::pace::{batch, Session, Shape};
-use crate::debt::{Seed, SHARE};
+use crate::debt::{rate, Seed, SHARE};
+use crate::pool::UNIT;
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal, Store};
 use exact_store_web::{Options, Pace};
 use std::collections::VecDeque;
@@ -109,6 +110,12 @@ struct Queue<'a> {
     waiting: VecDeque<Posted>,
     /// A commit whose reply is held, and whether it was accepted.
     held: Option<(Posted, bool)>,
+    /// The worker's calls when that reply was held, what they had paid, and what was
+    /// owed above the float (`INTERFACE.md`, "The pace of maintenance"): that commit's
+    /// charge and what floated unpaid before it, less what floats behind it.
+    bound: (u64, u64, u64),
+    /// What the last call paid.
+    last: u64,
     calls: u64,
     counted: Yielded,
 }
@@ -198,8 +205,9 @@ impl Queue<'_> {
         // A commit at the head waits behind a held reply and nowhere else; the worker
         // before this law made it wait wherever the module said a commit does.
         let due = due && (old || held.is_some());
-        let owed = self.asks(if due { head.as_ref() } else { held.as_ref() });
-        let holds = held.is_some() && self.asks(held.as_ref()) == 1;
+        // A held reply is asked of with no bytes: it waits for all it was held for.
+        let owed = self.asks(if due { head.as_ref() } else { None });
+        let holds = held.is_some() && self.asks(None) == 1;
         // A held reply is posted as soon as the module says its commit waits no more.
         let flies = self.worker == Worker::HoldsFlight && owed != 0;
         if let (Some((held, good)), false) = (self.held, holds || flies) {
@@ -214,8 +222,9 @@ impl Queue<'_> {
                 let seen = self.read(&read);
                 return Turn::Reply(read, seen);
             }
+            let paid = self.store.paid;
             let _ = self.store.maintain();
-            self.calls += 1;
+            (self.calls, self.last) = (self.calls + 1, self.store.paid - paid);
             return Turn::Call;
         }
         let Some(head) = self.waiting.pop_front() else {
@@ -229,7 +238,11 @@ impl Queue<'_> {
                 return Turn::Reply(head, seen);
             }
         };
+        let (lent, before) = (self.store.debt.lent(), self.store.store.written());
         let result = self.store.commit(&batch, Durability::Strict);
+        let after = self.store.store.written();
+        let took = (after.added - before.added).max(after.shared - before.shared);
+        let charge = lent + rate(self.store.pool.held()) * took;
         let peak = self.store.store.written().held;
         self.counted.peak = self.counted.peak.max(peak);
         let good = match result {
@@ -241,6 +254,7 @@ impl Queue<'_> {
         // one reply at a time.
         if !old && self.held.is_none() && self.asks(Some(&head)) == 1 {
             self.held = Some((head, good));
+            self.bound = (self.calls, self.store.paid, charge - self.store.debt.lent());
             return self.turn();
         }
         Turn::Reply(head, good)
@@ -266,6 +280,8 @@ fn run(
         worker,
         waiting: VecDeque::new(),
         held: None,
+        bound: (0, 0, 0),
+        last: 0,
         calls: 0,
         counted: Yielded::default(),
     };
@@ -337,6 +353,7 @@ fn files(rows: u64, ahead: u64) -> Vec<Vec<u8>> {
 /// opened where `logs` says an earlier worker left batches in them.
 fn opened(seed: Seed, left: &[Vec<u8>], logs: bool) -> Burst {
     let mut store = Session::over_names(seed, Options::default(), left);
+    store.sizes = Some(request);
     if !logs {
         store.rested();
         assert_eq!(store.maintain(), Ok(false));
@@ -557,7 +574,9 @@ fn hourly_a_read_and_an_edit_beside_a_burst_wait_for_one_call_at_512_000_rows() 
 
 /// What a loop of light commits counted: the commits answered busy and the first of
 /// them, the most calls one reply was held behind and their sum, the replies held, the
-/// calls made between a reply and the next commit, and the most the logs held.
+/// calls made between a reply and the next commit, and the most the logs held; the
+/// most a reply was held for, in the bytes of log whose charge it is; and the replies
+/// whose calls before the last had paid all they were held for.
 #[derive(Debug, Default)]
 struct Looped {
     refused: u64,
@@ -567,6 +586,10 @@ struct Looped {
     held: u64,
     between: u64,
     peak: u64,
+    log: u64,
+    overpaid: u64,
+    /// The bytes the files held at the end.
+    size: u64,
 }
 
 /// (e) `rows` strict one-row commits of the marks into an empty store, each posted
@@ -574,8 +597,9 @@ struct Looped {
 /// module says work is in flight. A reply, an acceptance or a refusal, is held while
 /// the module says its commit waits, and a commit answered busy is sent again: the
 /// sound debt accepts it within 64 sendings, and a seed is left as many as a flush has calls.
-fn looped(seed: Seed, rows: u64, lag: u64) -> Looped {
+fn looped(seed: Seed, rows: u64, lag: u64, early: bool) -> Looped {
     let (mut store, mut counted) = (Session::open(seed, Options::default()), Looped::default());
+    store.sizes = Some(request);
     let sendings = if matches!(seed, Seed::Sound) {
         64
     } else {
@@ -591,9 +615,16 @@ fn looped(seed: Seed, rows: u64, lag: u64) -> Looped {
             );
             let result = store.commit(&batch, Durability::Strict);
             counted.peak = counted.peak.max(store.store.written().held);
-            while store.debt.state(bytes) == 1 {
+            let (figure, paid, mut last) = (store.debt.waited(), store.paid, 0);
+            let held = store.debt.state(bytes) == 1;
+            while held && store.debt.state([0, bytes][usize::from(early)]) == 1 {
+                last = store.paid;
                 let _ = store.maintain();
                 calls += 1;
+            }
+            if calls != 0 {
+                counted.log = counted.log.max(figure / rate(store.pool.held()));
+                counted.overpaid += u64::from(last - paid >= figure);
             }
             match result {
                 Ok(()) => break,
@@ -614,6 +645,7 @@ fn looped(seed: Seed, rows: u64, lag: u64) -> Looped {
         (counted.most, counted.sum) = (counted.most.max(calls), counted.sum + calls);
         counted.held += u64::from(calls != 0);
     }
+    counted.size = store.pool.held();
     store.rested();
     let mut entries = 0;
     let ranged = store
@@ -628,21 +660,41 @@ fn looped(seed: Seed, rows: u64, lag: u64) -> Looped {
 }
 
 /// The law of a loop of light commits (W10). Workload: N strict one-row commits with
-/// no gap into an empty store. Counted: the commits answered busy, and the calls a
-/// reply is held behind. Bound: none is answered busy at any N, with no call between a
-/// reply and the next commit and with one; the logs pass the share by one commit at
-/// most; and a commit past the share is paced, so some replies are held. A debt with
-/// no share is answered busy.
-fn paced(rows: u64, lags: &[u64], seeded: bool) {
+/// no gap into an empty store. Counted: the commits answered busy, the calls a reply
+/// is held behind and what they paid. Bound: none is answered busy at any N, with no
+/// call between a reply and the next commit and with one; the logs pass the share by
+/// one commit at most; a commit past the share is paced, so some replies are held; no
+/// reply is held for more than the charge of one bound of the logs' extent, 8 MiB,
+/// since a reply past the share is held until all above the float is paid and nothing
+/// is charged twice; and the calls behind a reply but the last pay less than it was
+/// held for, so they are at most one for each 4,096 bytes of that and one more. A debt
+/// with no share is answered busy; one that charges 40 for a byte holds a reply for
+/// the charge of more than a bound, in the hourly checks; and where `early` is set, a worker that asks of a
+/// held reply by its commit's bytes, and so posts it once the logs stand under the
+/// share with its figure unpaid, is refused by the figure the next reply is held for.
+fn paced(rows: u64, lags: &[u64], seeded: bool, early: bool) {
+    let bound = Options::default().backpressure_bytes;
     for &lag in lags {
-        let counted = looped(Seed::Sound, rows, lag);
+        let counted = looped(Seed::Sound, rows, lag, false);
         println!("{rows} one-row commits, lag {lag}: {counted:?}");
         let over = counted.peak * SHARE.1 > Pace::FULL * (SHARE.0 + 1);
         assert!(counted.refused == 0 && !over, "{counted:?}");
         assert!(lag != 0 || counted.held != 0, "{counted:?}");
+        assert!(counted.log <= bound && counted.overpaid == 0, "{counted:?}");
+    }
+    // The build's own check leaves this seed to the hourly ones.
+    if rows > 2_100 {
+        let flat = looped(Seed::Flat, 2_100, 0, false);
+        println!("2100 one-row commits, a charge of 40: {flat:?}");
+        assert!(flat.log > bound, "{flat:?}");
+    }
+    if early {
+        let counted = looped(Seed::Sound, rows, 0, true);
+        println!("{rows} one-row commits, each reply posted under the share: {counted:?}");
+        assert!(counted.log > bound, "{counted:?}");
     }
     if seeded {
-        let counted = looped(Seed::Unshared, rows, 0);
+        let counted = looped(Seed::Unshared, rows, 0, false);
         println!("{rows} one-row commits, no share: {counted:?}");
         assert!(
             counted.refused != 0,
@@ -653,17 +705,159 @@ fn paced(rows: u64, lags: &[u64], seeded: bool) {
 
 #[test]
 fn seeded_debt_with_no_share_is_refused_and_a_loop_of_one_row_commits_is_paced() {
-    paced(2_100, &[0], true);
+    paced(2_100, &[0], true, false);
 }
 
 #[test]
 #[ignore = "hourly"]
 fn hourly_a_loop_of_one_row_commits_is_paced_and_not_refused_through_64_000_rows() {
-    paced(64_000, &[0, 1], true);
+    paced(64_000, &[0, 1], true, false);
 }
 
 #[test]
 #[ignore = "hourly"]
 fn hourly_a_loop_of_one_row_commits_is_paced_and_not_refused_through_1_000_000_rows() {
-    paced(1_000_000, &[0, 1], false);
+    paced(1_000_000, &[0, 1], false, true);
+}
+
+/// What a stream of light commits behind a held batch counted: the calls between the
+/// batch's write and its reply, what those calls but the last paid and what was owed
+/// above the float when the reply was held; the light commits answered and the most
+/// calls one waited for; the commits answered busy; and what the calls behind the reply
+/// of the batch posted next paid.
+#[derive(Debug)]
+struct Streamed {
+    calls: u64,
+    paid: u64,
+    owed: u64,
+    lights: u64,
+    waited: u64,
+    refused: u64,
+    next: u64,
+}
+
+/// Strict batches of 100 rows of the marks into an empty store at rest, each posted on the
+/// reply to the one before, until a reply is held; then `lights` strict one-row commits,
+/// posted during the first call behind it where `gap` is false and one during each call
+/// where it is true; then one batch more, posted with the held reply.
+fn stream(seed: Seed, lights: u64, gap: bool) -> Streamed {
+    let mut store = Session::open(seed, Options::default());
+    store.sizes = Some(request);
+    store.rested();
+    assert!(store.debt.resting());
+    let mut queue = Queue {
+        store: &mut store,
+        worker: Worker::Sound,
+        waiting: VecDeque::new(),
+        held: None,
+        bound: (0, 0, 0),
+        last: 0,
+        calls: 0,
+        counted: Yielded::default(),
+    };
+    let mut rows = 0..;
+    let mut batch = |queue: &mut Queue| queue.post(Ask::Batch(100 * rows.next().unwrap()), 1, 0);
+    batch(&mut queue);
+    // The first call behind a held reply ends the batches.
+    while let Turn::Reply(_, good) = queue.turn() {
+        assert!(good && queue.calls == 0, "no reply was held");
+        batch(&mut queue);
+    }
+    let (at, before, owed) = queue.bound;
+    assert!(queue.held.is_some() && queue.calls == at + 1 && owed > 0);
+    let (mut sent, mut counted, mut next) = (0, None, 0);
+    let post = |queue: &mut Queue, sent: &mut u64| {
+        queue.post(Ask::Edit(1_000_000 + *sent), 7, 1);
+        *sent += 1;
+    };
+    while sent < [lights, 1][usize::from(gap)] {
+        post(&mut queue, &mut sent);
+    }
+    let mut turns = 0;
+    loop {
+        turns += 1;
+        assert!(turns < 1 << 20, "the queue did not empty");
+        match queue.turn() {
+            Turn::Call if sent < lights && counted.is_none() => post(&mut queue, &mut sent),
+            Turn::Call => {}
+            Turn::Reply(posted, good) => match posted.ask {
+                Ask::Edit(_) if good => {
+                    let waited = (queue.calls - posted.at, posted.under.unwrap());
+                    queue.counted.edits.push(waited);
+                }
+                // The held batch's reply: the batch behind it is posted with it.
+                Ask::Batch(_) if good && counted.is_none() => {
+                    counted = Some((queue.calls - at, queue.store.paid - before - queue.last));
+                    next = queue.store.paid;
+                    batch(&mut queue);
+                }
+                Ask::Batch(_) if good => next = queue.store.paid - next,
+                _ => queue.counted.refused += 1,
+            },
+            Turn::Idle => break,
+        }
+    }
+    let (edits, (calls, paid)) = (shared(&queue.counted), counted.unwrap());
+    Streamed {
+        calls,
+        paid,
+        owed,
+        lights: edits.len() as u64,
+        waited: most(edits.iter().copied()),
+        refused: queue.counted.refused,
+        next,
+    }
+}
+
+/// The law of a held reply (W10). Workload: a batch whose reply is held, and L light
+/// commits written behind it, all during its first call or one during each call.
+/// Counted: the calls between the batch's write and its reply, and what they paid.
+/// Bound, whatever L: the calls before the last paid less than was owed above the
+/// float when the batch was written, its charge and what floated unpaid before it, so
+/// they are at most one for each 4,096 bytes of that and one more; every light commit
+/// is accepted and waits for one call at most; and the calls behind the reply of the
+/// batch posted next pay more than they do where the held reply waited for the light
+/// commits' charges, until a call owes nothing more. A debt whose held reply waits for
+/// what is charged behind it is refused.
+fn held_for_its_own(cases: &[(u64, bool)]) {
+    for &(lights, gap) in cases {
+        let counted = stream(Seed::Sound, lights, gap);
+        println!("{lights} light commits behind a held batch, gap {gap}: {counted:?}");
+        let Streamed {
+            calls, paid, owed, ..
+        } = counted;
+        assert!(
+            paid < owed && calls <= owed / UNIT as u64 + 1,
+            "{counted:?}"
+        );
+        // One during each call: as many as the reply was held for calls, at the most.
+        let sent = [lights, lights.min(calls)][usize::from(gap)];
+        assert!(
+            counted.lights == sent && counted.waited <= 1 && counted.refused == 0,
+            "{counted:?}"
+        );
+        let seeded = stream(Seed::HoldsLight, lights, gap);
+        println!("{lights} light commits, a reply that waits for them, gap {gap}: {seeded:?}");
+        assert!(
+            seeded.paid >= seeded.owed && seeded.calls > calls,
+            "{seeded:?}"
+        );
+        assert!(counted.next > seeded.next, "{counted:?} {seeded:?}");
+    }
+}
+
+#[test]
+fn seeded_reply_that_waits_for_light_commits_is_refused_and_a_held_reply_waits_for_its_own_charge()
+{
+    held_for_its_own(&[(8, true), (64, false)]);
+}
+
+#[test]
+#[ignore = "hourly"]
+fn hourly_a_held_reply_waits_for_its_own_charge_behind_8_64_and_512_light_commits() {
+    let sizes = [8, 64, 512];
+    let cases = sizes
+        .iter()
+        .flat_map(|&lights| [(lights, false), (lights, true)]);
+    held_for_its_own(&cases.collect::<Vec<_>>());
 }
