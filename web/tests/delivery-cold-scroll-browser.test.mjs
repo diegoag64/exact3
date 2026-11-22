@@ -31,9 +31,11 @@ function witness({target, hold}) {
   const port = () => document.querySelector('[data-testid=scroll-port]');
   const node = () => target === 'pane' ? port() : document.scrollingElement;
   const button = () => document.querySelector('[data-testid=mark]');
-  const result = self.scrollWitness = {id:crypto.randomUUID(), shows:[], frames:[], loads:0, transfers:[]};
+  const entry = navigation.currentEntry;
+  const result = self.scrollWitness = {id:crypto.randomUUID(), key:entry?.key, opening:entry?.getState(),
+    shows:[], frames:[], loads:0, transfers:[]};
   addEventListener('pageshow', e => result.shows.push(e.persisted));
-  // Ask WebKit to discard the page and verify document identity on return.
+  // WebKit has no cache switch here. Check the response and document identity on return.
   addEventListener('unload', () => {});
   const fetchReply = fetch.bind(self);
   self.fetch = (url, ...args) => {
@@ -89,7 +91,7 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
   const split = shape === 'region-deferred';
   let html = readPublication(target, shape);
   if (staticPage) html = html.replaceAll(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
-  let sendTail;
+  let sendTail, documents = 0;
   const server = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === '/reply/inventory') return Response.json({rows:[{id:0,label:'Settled'}]});
@@ -97,6 +99,7 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
       const file = path === asset?.path ? asset.body : Bun.file(join(output, target, shape, path));
       return new Response(file, {headers:{'content-type':'text/javascript'}});
     }
+    if (path === '/') documents++;
     const returning = request.headers.get('cookie')?.includes('scroll-return=1');
     const body = mutate && returning ? mutate(html) : html;
     const headers = {'content-type':'text/html', 'cache-control':'no-store'};
@@ -145,17 +148,19 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
       if (regional) await warmRegion();
       else await page.waitForSelector('[data-testid=row-0]');
     }
-    const identity = await page.evaluate(top => {
+    const departure = await page.evaluate(({top, staticPane}) => {
       const w = scrollWitness;
       w.move(top);
       if (w.top() !== top) throw Error('The fixture cannot reach the saved position');
+      // Exercise browser entry storage on markup with no application script.
+      if (staticPane) navigation.updateCurrentEntry({state:{scroll:{nodes:[[[], 0, top]]}}});
       navigation.addEventListener('navigate', () => {
         sessionStorage.setItem('scroll-departure', JSON.stringify(navigation.currentEntry.getState()?.scroll ?? null));
       }, {once:true});
       sessionStorage.setItem('scroll-return', '1');
       document.cookie = 'scroll-return=1; Path=/';
-      return w.id;
-    }, savedTop);
+      return {id:w.id, key:navigation.currentEntry.key};
+    }, {top:savedTop, staticPane:staticPage && target === 'pane'});
     if (move === 'reload') {
       await Promise.all([page.waitForNavigation({waitUntil:'commit'}), page.evaluate(() => { setTimeout(() => location.reload(), 0); })]);
     } else {
@@ -183,31 +188,31 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
     const reading = await page.evaluate(() => new Promise(resolve => {
       requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
         const w = scrollWitness;
-        resolve({id:w.id, shows:w.shows, frames:w.frames, settled:w.top(), loads:w.loads, transfers:w.transfers,
-          saved:navigation.currentEntry.getState()?.scroll?.nodes.map(([, , top]) => top),
+        const offsets = state => state?.scroll?.nodes.map(([, , top]) => top) ?? null;
+        resolve({id:w.id, key:w.key, shows:w.shows, frames:w.frames, settled:w.top(), loads:w.loads, transfers:w.transfers,
+          entryOffsets:[offsets(w.opening), offsets(navigation.currentEntry.getState())],
           type:performance.getEntriesByType('navigation')[0].type,
-          departure:JSON.parse(sessionStorage.getItem('scroll-departure')),
+          departure:offsets({scroll:JSON.parse(sessionStorage.getItem('scroll-departure'))}),
           fcp:performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? null});
       })));
     }));
     expect(errors).toEqual([]);
-    expect(reading.id).not.toBe(identity);
+    expect(documents, 'the server delivers both documents').toBe(2);
+    expect(reading.id).not.toBe(departure.id);
+    expect(reading.key).toBe(departure.key);
     expect(reading.shows).toEqual([false]);
     expect(reading.type).toBe(move === 'reload' ? 'reload' : 'back_forward');
     expect(reading.loads).toBe(regional || staticPage ? 0 : 1);
     expect(reading.transfers).toEqual([]);
     expect(reading.frames.length).toBeGreaterThanOrEqual(2);
-    if (target === 'pane' && !staticPage) {
-      expect(reading.departure?.nodes.map(([, , top]) => top), 'departure stored a declared offset').toEqual([savedTop]);
-      if (regional) expect(reading.saved, 'the returning browser entry still has its saved offset').toEqual([savedTop]);
-    }
+    if (target === 'pane') expect(reading.departure, 'departure stored a declared offset').toEqual([savedTop]);
     if (screenshot && !hold) pixel = firstPixel(await page.screenshot({
       clip:await page.evaluate(() => scrollWitness.point()),
     }));
     if (turn) {
       await page.getByTestId('mark').click();
       expect(await page.getByTestId('marked').textContent()).toBe('1');
-      expect(await page.evaluate(() => scrollWitness.top()), 'a live turn keeps the restored pane').toBe(savedTop);
+      expect(await page.evaluate(() => scrollWitness.top()), 'a live turn keeps the settled pane').toBe(reading.settled);
       expect(errors).toEqual([]);
     }
     let continued;
@@ -220,11 +225,11 @@ async function runCase(browser, {target, shape, move, hold = false, screenshot =
       continued = after.top;
       expect(errors).toEqual([]);
     }
-    const {frames, settled, fcp} = reading;
+    const {frames, settled, fcp, entryOffsets} = reading;
     return {
       first:frames[0][1], settled, wrong:frames.filter(([, top]) => top !== savedTop).length,
       cold:frames.filter(([, , active]) => !active).map(([, top]) => top),
-      fcp, pixel, continued, frames:frames.map(([time, top, active]) => [Math.round(time), top, active]),
+      fcp, pixel, continued, entryOffsets, frames:frames.map(([time, top, active]) => [Math.round(time), top, active]),
     };
   } finally {
     try { await context.close(); } finally { server.stop(true); outside.stop(true); }
@@ -313,12 +318,19 @@ function size(html) {
   }}).length];
 }
 
-function assertSettled(row) {
-  expect(row.settled, 'the saved pane settles at adoption').toBe(savedTop);
+function assertSettled(row, top = savedTop) {
+  expect(row.settled, 'the pane settles at its opening offset').toBe(top);
 }
 
-function assertFirstFrame(row) {
-  expect(row.first, 'the first rendered frame has the saved offset').toBe(savedTop);
+function assertFirstFrame(row, top) {
+  expect(row.first, 'the first rendered frame has the expected offset').toBe(top);
+}
+
+function assertEntryOffsets(rows, retained) {
+  const offsets = retained ? [savedTop] : null;
+  for (const [shape, row] of Object.entries(rows)) {
+    expect(row.entryOffsets, `${shape} entry offset at document start and after settling`).toEqual([offsets, offsets]);
+  }
 }
 
 for (const engine of engines) {
@@ -345,26 +357,22 @@ for (const engine of engines) {
           rows[shape] = await runCase(browser, {target, move, shape, turn:target === 'pane' && shape !== 'static'});
         }
         const pair = ({first, settled}) => [first, settled];
-        assertFirstFrame(rows.inline);
-        assertSettled(rows.inline);
-        assertSettled(rows.deferred);
-        if (target === 'window') {
-          expect(pair(rows.deferred)).toEqual(pair(rows.static));
-          expect(pair(rows.inline)).toEqual(pair(rows.static));
-        }
+        const native = target === 'window' || engine === 'firefox' ? savedTop : 0;
+        const retained = engine !== 'webkit' || move !== 'back';
+        const adopted = retained ? savedTop : native;
+        assertFirstFrame(rows.static, native);
+        assertSettled(rows.static, native);
+        assertFirstFrame(rows.inline, adopted);
+        assertSettled(rows.inline, adopted);
+        assertFirstFrame(rows.deferred, rows.deferred.frames[0][2] ? adopted : native);
+        assertSettled(rows.deferred, adopted);
         if (target === 'pane') {
           rows.held = await runCase(browser, {target, move, shape:'deferred', hold:true, screenshot:true});
-          assertSettled(rows.held);
-          expect(rows.held.cold.every(top => top === rows.static.settled)).toBe(true);
-          expect(rows.held.pixel).toEqual(rows.static.settled === 0 ? [255, 0, 0] : [0, 0, 255]);
-          if (engine === 'chromium') {
-            expect(pair(rows.static)).toEqual([0, 0]);
-            expect(() => assertFirstFrame(rows.held)).toThrow('the first rendered frame has the saved offset');
-          }
-          if (engine === 'firefox') {
-            expect(pair(rows.static)).toEqual([savedTop, savedTop]);
-            assertFirstFrame(rows.held);
-          }
+          assertFirstFrame(rows.held, native);
+          assertSettled(rows.held, adopted);
+          expect(rows.held.cold.every(top => top === native)).toBe(true);
+          expect(rows.held.pixel).toEqual(native === 0 ? [255, 0, 0] : [0, 0, 255]);
+          assertEntryOffsets(rows, retained);
         }
         console.log('COLD_SCROLL', JSON.stringify({engine, target, move,
           ...Object.fromEntries(Object.entries(rows).map(([shape, row]) => [shape, pair(row)])),
@@ -404,12 +412,19 @@ for (const engine of engines) {
           rows[shape] = await runCase(browser, {target, move, shape, screenshot:target === 'pane' && shape === 'region-deferred'});
         }
         const full = rows['region-full'], cold = rows['region-deferred'], alone = rows['region-static'];
-        assertFirstFrame(full);
-        assertSettled(full);
-        expect([cold.first, cold.settled]).toEqual([alone.first, alone.settled]);
+        const native = target === 'window' || engine === 'firefox' ? savedTop : 0;
+        const retained = engine !== 'webkit' || move !== 'back';
+        const adopted = retained ? savedTop : native;
+        assertFirstFrame(full, adopted);
+        assertSettled(full, adopted);
+        for (const row of [cold, alone]) {
+          assertFirstFrame(row, native);
+          assertSettled(row, native);
+        }
         if (target === 'pane') {
-          expect(cold.pixel).toEqual(alone.settled === 0 ? [255, 0, 0] : [0, 0, 255]);
-          expect(cold.continued).toBe(alone.settled);
+          expect(cold.pixel).toEqual(native === 0 ? [255, 0, 0] : [0, 0, 255]);
+          expect(cold.continued).toBe(native);
+          assertEntryOffsets(rows, retained);
         }
         console.log('COLD_SCROLL_REGION', JSON.stringify({engine, target, move,
           ...Object.fromEntries(Object.entries(rows).map(([shape, row]) => [shape, [row.first, row.settled]])),
@@ -430,7 +445,7 @@ if (engines.includes('chromium') && !process.env.EXACT_COLD_SCROLL_TRIAL) {
         'if(startupScroll!==undefined&&(!current().scroll||startupScroll))return;',
         'if(startupScroll!==undefined)return;');
       const row = await runCase(browser, {target:'pane', move:'reload', shape:'deferred', hold:true, mutate});
-      expect(() => assertSettled(row)).toThrow('the saved pane settles at adoption');
+      expect(() => assertSettled(row)).toThrow('the pane settles at its opening offset');
       expect([row.first, row.settled]).toEqual([0, 0]);
       console.log('COLD_SCROLL_SEED opening restore suppressed; settled at 0');
     } finally {
