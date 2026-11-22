@@ -207,8 +207,7 @@ impl<'a> Check<'a> {
     pub fn warnings(mut self, mapped: &crate::Sites, emit: impl FnMut(Site, crate::LowerError)) {
         warnings::format_for(
             self.plan,
-            None,
-            Some(mapped),
+            (None, Some(mapped)),
             self.bounds,
             true,
             emit,

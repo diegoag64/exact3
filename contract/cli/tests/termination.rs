@@ -720,10 +720,10 @@ component App
         assert_input(name, Input::Parameter(ActionsId(i as u32), 0));
     }
     assert_eq!(plan.tools.len(), 1);
-    let tool = plan.tools.iter().next().unwrap();
+    let tool = plan.tools.first().unwrap();
     assert_eq!(plan.str(plan.action(tool.action).name), "fromCall");
     assert_eq!(plan.timers.len(), 1);
-    let timer = plan.timers.iter().next().unwrap();
+    let timer = plan.timers.first().unwrap();
     assert_eq!(plan.str(plan.action(timer.action).name), "clock");
     assert_input("clock", Input::Clock);
     let mut runner = exact_runner::Runner::boot(

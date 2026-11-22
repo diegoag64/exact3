@@ -40,8 +40,7 @@ fn append_for(
     let (estimates, mut visits) = Pass::new(plan).run();
     format_for(
         plan,
-        checked,
-        mapped,
+        (checked, mapped),
         estimates,
         false,
         |_, warning| warnings.push(warning),
@@ -53,8 +52,7 @@ fn append_for(
 
 pub(super) fn format_for(
     plan: &Plan,
-    checked: Option<&Checked<'_>>,
-    mapped: Option<&Sites>,
+    (checked, mapped): (Option<&Checked<'_>>, Option<&Sites>),
     estimates: Vec<SiteBound>,
     report_rows: bool,
     mut warn: impl FnMut(Site, LowerError),

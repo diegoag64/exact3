@@ -5,7 +5,7 @@ use exact_engine_host::canonical_url;
 use exact_engine_interim::Interim;
 use exact_engine_shell::Shell;
 use exact_location::*;
-use exact_plan::Plan;
+use exact_plan::{builder::PlanBuilder, Plan, SourcesId};
 use std::path::Path;
 use support::{variants, Entry};
 
@@ -15,10 +15,10 @@ fn check<E: Engine>(
     entry: Entry,
     url: &str,
     expected: &Result<String, Refusal>,
+    turns: &mut u64,
     failures: &mut Vec<String>,
 ) {
     let before = engine.url();
-    let turns = engine.turns(0).len();
     let admitted = entry.open(plan, url);
     if !entry.agrees(plan, url, &admitted) {
         failures.push(format!(
@@ -33,6 +33,12 @@ fn check<E: Engine>(
     if &actual != expected {
         failures.push(format!("{name} {url}: {actual:?} != {expected:?}"));
     }
+    // Keep the previous last record in view so a shorter log is detected too.
+    let from = turns.saturating_sub(1);
+    let recorded = match engine.turns(from).len() {
+        0 if from != 0 => engine.turns(0).len() as u64,
+        len => from + len as u64,
+    };
     match actual {
         Ok(canonical) => {
             if engine.url() != canonical {
@@ -43,11 +49,12 @@ fn check<E: Engine>(
             if engine.url() != before {
                 failures.push(format!("{name} refusal changes URL: {url}"));
             }
-            if engine.turns(0).len() != turns {
+            if recorded != *turns {
                 failures.push(format!("{name} refusal runs a turn: {url}"));
             }
         }
     }
+    *turns = recorded;
 }
 
 #[test]
@@ -64,9 +71,34 @@ fn routed_fixtures_and_root_urls_agree_on_both_engines() {
     let mut failures = vec![];
     let mut checked = 0;
     let mut tables = 0;
+    let letter_fixture = root.join("apps/web-fixture/data");
     let mut plans: Vec<_> = apps
         .iter()
-        .map(|app| contract::compile_path(&app.join("app.contract")).unwrap())
+        .map(|app| {
+            let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+            if app != &letter_fixture {
+                return plan;
+            }
+            let source = plan
+                .sources
+                .iter()
+                .position(|source| plan.str(source.name) == "countLetters")
+                .expect("the letter-count fixture declares its source");
+            // Both engines can open the fixture while its answer is pending.
+            let mut builder = PlanBuilder::from_plan(plan);
+            builder.fetch(
+                SourcesId(source as u32),
+                "GET",
+                "https://fixture.example/letters/{text}",
+                "https://fixture.example",
+                &["text"],
+                &[],
+                "",
+                "",
+                "",
+            );
+            builder.finish().unwrap()
+        })
         .collect();
     plans.push(
         contract::compile(
@@ -125,6 +157,8 @@ component Home
             .collect();
         let table = Routes::new(&rows).unwrap();
         let (mut interim, mut shell) = engines(&plan);
+        let mut interim_turns = interim.turns(0).len() as u64;
+        let mut shell_turns = shell.turns(0).len() as u64;
         for row in &rows {
             let prefix = row.pattern.split(':').next().unwrap();
             let prefixes = [prefix.to_owned(), "/missing/".into(), format!("{prefix}/")];
@@ -161,8 +195,24 @@ component Home
                                     },
                                     Entry::Web => entry.expected(&plan, &raw),
                                 };
-                                check(&mut interim, &plan, entry, &raw, &expected, &mut failures);
-                                check(&mut shell, &plan, entry, &raw, &expected, &mut failures);
+                                check(
+                                    &mut interim,
+                                    &plan,
+                                    entry,
+                                    &raw,
+                                    &expected,
+                                    &mut interim_turns,
+                                    &mut failures,
+                                );
+                                check(
+                                    &mut shell,
+                                    &plan,
+                                    entry,
+                                    &raw,
+                                    &expected,
+                                    &mut shell_turns,
+                                    &mut failures,
+                                );
                                 checked += 1;
                             }
                         }
@@ -351,6 +401,8 @@ fn location_definition_names_notfound_and_text_on_both_engines() {
             continue;
         }
         let (mut interim, mut shell) = engines(&plan);
+        let mut interim_turns = interim.turns(0).len() as u64;
+        let mut shell_turns = shell.turns(0).len() as u64;
         for entry in [Entry::Strict, Entry::Web] {
             check(
                 &mut interim,
@@ -358,6 +410,7 @@ fn location_definition_names_notfound_and_text_on_both_engines() {
                 entry,
                 &raw,
                 &Ok(expected.clone()),
+                &mut interim_turns,
                 &mut failures,
             );
             check(
@@ -366,6 +419,7 @@ fn location_definition_names_notfound_and_text_on_both_engines() {
                 entry,
                 &raw,
                 &Ok(expected.clone()),
+                &mut shell_turns,
                 &mut failures,
             );
         }
@@ -423,12 +477,30 @@ fn notfound_is_selected_and_absent_fallback_refuses_without_a_turn() {
     let mut no_fallback = plan;
     no_fallback.routes.retain(|r| !r.notfound);
     let (mut interim, mut shell) = engines(&no_fallback);
+    let mut interim_turns = interim.turns(0).len() as u64;
+    let mut shell_turns = shell.turns(0).len() as u64;
     let mut failures = vec![];
     for entry in [Entry::Strict, Entry::Web] {
         let expected = entry.open(&no_fallback, "/unknown");
         assert_eq!(expected.as_ref().unwrap_err().reason, Reason::UnknownRoute);
-        check(&mut interim, &no_fallback, entry, "/unknown", &expected, &mut failures);
-        check(&mut shell, &no_fallback, entry, "/unknown", &expected, &mut failures);
+        check(
+            &mut interim,
+            &no_fallback,
+            entry,
+            "/unknown",
+            &expected,
+            &mut interim_turns,
+            &mut failures,
+        );
+        check(
+            &mut shell,
+            &no_fallback,
+            entry,
+            "/unknown",
+            &expected,
+            &mut shell_turns,
+            &mut failures,
+        );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

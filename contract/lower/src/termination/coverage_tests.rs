@@ -12,9 +12,12 @@ fn check(format: &Value) -> Result<(), String> {
                 .map(|table| (table["name"].as_str().unwrap(), &table["fields"])),
         )
         .flat_map(|(table, fields)| {
-            fields.as_array().unwrap().iter().filter_map(move |field| {
-                (field["codec"] == "code").then(|| (table, field["name"].as_str().unwrap()))
-            })
+            fields
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["codec"] == "code")
+                .map(move |field| (table, field["name"].as_str().unwrap()))
         })
         .collect();
     let covered: BTreeSet<_> = CODE_COLUMNS

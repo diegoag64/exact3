@@ -260,8 +260,7 @@ fn formatting_work(n: usize, seed: Seed) -> Result<(usize, usize), String> {
     let mut warnings = Vec::new();
     warnings::format_for(
         &plan,
-        None,
-        None,
+        (None, None),
         sites,
         false,
         |_, warning| warnings.push(warning),
@@ -387,8 +386,7 @@ fn seeded_omission_of_render_instances_is_refused() {
         let mut warnings = Vec::new();
         warnings::format_for(
             &plan,
-            None,
-            None,
+            (None, None),
             estimates,
             true,
             |_, warning| warnings.push(warning),

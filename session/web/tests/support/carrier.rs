@@ -337,31 +337,17 @@ fn carrier_acceptance_and_each_seed() {
 
 #[test]
 fn carrier_launches_with_a_competing_loopback_listener() {
-    let scratch = tempfile::Builder::new()
-        .prefix("exwl-")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let scratch = tempfile::Builder::new().prefix("exwl-").tempdir().unwrap();
     let web = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let wrapper = scratch.path().join("helper.mjs");
-    std::fs::write(
-        &wrapper,
-        format!(
-            r#"const competing = Bun.serve({{
-  hostname: '127.0.0.1', port: Number(process.argv[4] ?? 0),
-  fetch: () => new Response('competing listener'),
-}});
-try {{ await import({}); }} finally {{ competing.stop(true); }}"#,
-            json!(web.join("helper.mjs")),
-        ),
-    )
-    .unwrap();
-    let mut host = Web::start(
-        &web.join("../../apps/notes"),
-        scratch.path(),
-        "notes",
-        &wrapper,
-    )
-    .expect("the carrier binds while another listener holds the proposed port");
+    let competing = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut host = Web::launch(&web.join("../../apps/notes"), scratch.path(), "notes")
+        .expect("the carrier binds while another loopback listener is live");
+    let resources: Value =
+        serde_json::from_slice(&std::fs::read(host.dir.join("resources.json")).unwrap()).unwrap();
+    assert_ne!(
+        resources["port"].as_u64().unwrap(),
+        u64::from(competing.local_addr().unwrap().port())
+    );
     let opened = host.send(Record::Open("/".into()));
     assert!(opened.result.is_ok(), "{opened:?}");
     assert!(matches!(

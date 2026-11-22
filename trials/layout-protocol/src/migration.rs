@@ -22,6 +22,12 @@ impl exact_runner::DataSource for FixtureData {
             ])])),
             "imageRows" | "feed" | "keyboardRows" => Ok(Value::list(vec![])),
             "document" => Ok(Value::record(vec![Value::list(vec![])])),
+            "countLetters" if matches!(args, [text] if text.as_str() == Some("aaaaaabc")) => {
+                Ok(Value::Number(6.))
+            }
+            "countLetters" => Err(exact_runner::DataError::BadArguments(
+                "expected the letter-count fixture input".into(),
+            )),
             _ => exact_runner::DataSource::query(&mut caltrain_data::Caltrain, name, args),
         }
     }

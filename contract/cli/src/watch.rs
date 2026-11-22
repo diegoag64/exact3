@@ -262,6 +262,54 @@ pub fn check(file: &File) -> Result<(), Vec<CompileError>> {
     }
 }
 
+/// Compile an app's watch entry (LLP 1126.002 D4): its own file, whose first
+/// component is the root, refused by the watch's admission (D9) and then
+/// compiled as a whole live plan with the main plan's checks, as a terminal
+/// entry is its own file (LLP 1101 D2).
+pub fn compile_watch(
+    app: &Path,
+    entry: &crate::manifest::WatchEntry,
+) -> Result<Plan, Vec<CompileError>> {
+    compile_watch_with_sites(app, entry, contract_lower::CaptureSites::None).map(|(plan, _)| plan)
+}
+
+pub(crate) fn compile_watch_with_sites(
+    app: &Path,
+    entry: &crate::manifest::WatchEntry,
+    capture: contract_lower::CaptureSites,
+) -> Result<(Plan, Option<crate::SourceMap>), Vec<CompileError>> {
+    let path = app.join(&entry.source);
+    let src = crate::read_source(&path).map_err(|e| vec![e])?;
+    let (file, sources) = crate::sources::load(&path, &src, &crate::app_root(&path)?)?;
+    check(&file).map_err(|all| {
+        all.into_iter()
+            .map(|e| sources.resolve(e))
+            .collect::<Vec<_>>()
+    })?;
+    if file.components.first().map(|c| c.name.as_str()) != Some(entry.component.as_str()) {
+        return Err(vec![CompileError {
+            pass: "watch",
+            id: "watch-component".to_owned(),
+            message: format!(
+                "app.json's watch.component is `{}`, which is not the first component of {}; make it the first, or name the first",
+                entry.component, entry.source
+            ),
+            span: Span::default(),
+            file: Some(path.clone().into_boxed_path()),
+            related: Box::default(),
+        }]);
+    }
+    // The app's own plan's profile: the watch runs the same runner and kernel.
+    crate::compile_path_warned(
+        &path,
+        &src,
+        capture,
+        true,
+        contract_lower::Profile::Web,
+        None,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,52 +431,4 @@ mod tests {
         ]);
         assert_eq!(app.compile("Root"), ["watch-tag"]);
     }
-}
-
-/// Compile an app's watch entry (LLP 1126.002 D4): its own file, whose first
-/// component is the root, refused by the watch's admission (D9) and then
-/// compiled as a whole live plan with the main plan's checks, as a terminal
-/// entry is its own file (LLP 1101 D2).
-pub fn compile_watch(
-    app: &Path,
-    entry: &crate::manifest::WatchEntry,
-) -> Result<Plan, Vec<CompileError>> {
-    compile_watch_with_sites(app, entry, contract_lower::CaptureSites::None).map(|(plan, _)| plan)
-}
-
-pub(crate) fn compile_watch_with_sites(
-    app: &Path,
-    entry: &crate::manifest::WatchEntry,
-    capture: contract_lower::CaptureSites,
-) -> Result<(Plan, Option<crate::SourceMap>), Vec<CompileError>> {
-    let path = app.join(&entry.source);
-    let src = crate::read_source(&path).map_err(|e| vec![e])?;
-    let (file, sources) = crate::sources::load(&path, &src, &crate::app_root(&path)?)?;
-    check(&file).map_err(|all| {
-        all.into_iter()
-            .map(|e| sources.resolve(e))
-            .collect::<Vec<_>>()
-    })?;
-    if file.components.first().map(|c| c.name.as_str()) != Some(entry.component.as_str()) {
-        return Err(vec![CompileError {
-            pass: "watch",
-            id: "watch-component".to_owned(),
-            message: format!(
-                "app.json's watch.component is `{}`, which is not the first component of {}; make it the first, or name the first",
-                entry.component, entry.source
-            ),
-            span: Span::default(),
-            file: Some(path.clone().into_boxed_path()),
-            related: Box::default(),
-        }]);
-    }
-    // The app's own plan's profile: the watch runs the same runner and kernel.
-    crate::compile_path_warned(
-        &path,
-        &src,
-        capture,
-        true,
-        contract_lower::Profile::Web,
-        None,
-    )
 }
