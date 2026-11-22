@@ -1,0 +1,193 @@
+// The page of the owner's checks (INTERFACE.md, "The owner in the page"). A driver's page is
+// always visible and focused, so the page's own view of both is set here and the events are
+// dispatched by `signal`; a navigation, a reload and a closed page are the engine's own.
+const query = new URLSearchParams(location.search);
+const seen = {visible: true, focused: query.has('focused')};
+Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => seen.visible ? 'visible' : 'hidden'});
+document.hasFocus = () => seen.focused;
+const stamp = () => performance.timeOrigin + performance.now();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const shown = [];
+addEventListener('pageshow', event => shown.push(event.persisted));
+
+function keyFor(number) {
+  const bytes = new Uint8Array(40);
+  new DataView(bytes.buffer).setUint32(0, number);
+  return bytes;
+}
+function batch(first, rows) {
+  const bytes = new Uint8Array(4 + rows * 348), view = new DataView(bytes.buffer);
+  view.setUint32(0, rows, true);
+  for (let row = 0, at = 4; row < rows; row++, at += 348) {
+    view.setUint32(at, 40, true);
+    view.setUint32(at + 4, 300, true);
+    view.setUint32(at + 8, first + row);
+    bytes.fill(7, at + 48, at + 348);
+  }
+  return bytes;
+}
+const kind = reply => reply.unknown ? 'unknown' : reply.ok ? 'ok' : reply.refusal.kind;
+
+// The seeds that are a platform the owner is given: a channel that hears nothing, a lock
+// that excludes no one, and a document that is never told it resumed.
+const seeds = {
+  unresumed() {
+    const add = document.addEventListener;
+    document.addEventListener = function (type, ...rest) {
+      if (type !== 'resume') add.call(this, type, ...rest);
+    };
+  },
+  deaf() {
+    const Real = BroadcastChannel;
+    globalThis.BroadcastChannel = class {
+      constructor(name) { this.real = new Real(name); }
+      postMessage(message) { this.real.postMessage(message); }
+      set onmessage(_) {}
+      close() { this.real.close(); }
+    };
+  },
+  unlocked() {
+    Object.defineProperty(navigator, 'locks', {configurable: true, value: {
+      request: (name, options, held) => Promise.resolve().then(() => (held ?? options)({name})),
+    }});
+  },
+};
+
+let store, log, sent = [];
+// The worker the owner is given: the shipped one, with each message it is posted noted, one
+// operation held at a gate where a case asks, and its end delayed where a case asks.
+function worker({path, seed, lag = 0}) {
+  const real = new Worker(new URL(path, location.href), {type: 'module'});
+  const mine = log, port = {
+    onmessage: null,
+    postMessage(message, transfer = []) {
+      mine.posted.push(message.op);
+      mine.at[message.op] ??= stamp();
+      if (seed === 'barrierless' && message.op === 'commit' && message.strict && message.bytes.byteLength === 4) {
+        return void queueMicrotask(() => port.onmessage({data: {id: message.id, ok: true, value: null}}));
+      }
+      const send = () => real.postMessage(message, transfer);
+      if (mine.gate === message.op) mine.pass = send, mine.gate = `${message.op} reached`;
+      else send();
+    },
+    terminate() {
+      mine.ended.push(stamp());
+      if (lag) setTimeout(() => real.terminate(), lag);
+      else real.terminate();
+    },
+  };
+  real.onmessage = event => {
+    if (event.data.loose) mine.loose += event.data.loose;
+    if (event.data.id !== undefined) port.onmessage?.(event);
+  };
+  mine.real = real;
+  return port;
+}
+
+window.rig = {
+  shown: () => [shown, performance.getEntriesByType('navigation')[0]?.notRestoredReasons ?? null],
+  signal(name) {
+    const fire = (target, type, init) => target.dispatchEvent(type.startsWith('page') ? new PageTransitionEvent(type, init) : new Event(type));
+    switch (name) {
+      case 'hide': Object.assign(seen, {visible: false, focused: false}); fire(window, 'blur'); fire(document, 'visibilitychange'); break;
+      case 'show': seen.visible = true; fire(document, 'visibilitychange'); break;
+      case 'focus': Object.assign(seen, {visible: true, focused: true}); fire(document, 'visibilitychange'); fire(window, 'focus'); break;
+      case 'blur': seen.focused = false; fire(window, 'blur'); break;
+      case 'freeze': case 'resume': fire(document, name); break;
+      case 'cache': fire(window, 'pagehide', {persisted: true}); break;
+      case 'restore': fire(window, 'pageshow', {persisted: true}); break;
+      default: throw Error(`no signal ${name}`);
+    }
+    return stamp();
+  },
+  // An owner over a store: `module` is the owner's, sound or the stub, and the rest its options.
+  async start(name, {module = '/owner.mjs', path = '/worker.mjs', seed, lag, slow, ...options} = {}) {
+    seeds[seed]?.();
+    const mine = log = {posted: [], at: {}, ended: [], events: [], loose: 0};
+    sent = [];
+    const {owner} = await import(module);
+    store = owner(name, () => worker({path, seed, lag}), {...options,
+      ...(slow && {options: {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n}}),
+      change: ({owned, opened, refusal}) => mine.events.push({owned, at: stamp(), made: opened?.made, storage: opened?.storage, refusal: refusal?.kind})});
+  },
+  log: () => ({posted: log.posted, at: log.at, ended: log.ended, events: log.events, gate: log.gate, loose: log.loose}),
+  // Waits until the page's last word is `owned`, and says whether it came.
+  async until(owned, ms = 5000) {
+    for (const end = performance.now() + ms; performance.now() < end; await sleep(5)) {
+      const last = log.events.at(-1);
+      if (last && last.owned === owned && !last.refusal) return true;
+      if (owned && last?.refusal) return false;
+    }
+    return false;
+  },
+  gate(op) { log.gate = op; },
+  pass() { log.gate = undefined; log.pass(); },
+  // Ends the worker behind the owner's back, as a crash of the worker does.
+  kill() { log.real.terminate(); },
+  put: async (first, rows = 1, strict = true) => kind(await store.call('commit', {bytes: batch(first, rows), strict})),
+  // Posts batches with no wait between them; `sent` then says how each was answered.
+  post(first, count, rows, strict = true) {
+    for (let i = 0; i < count; i++) {
+      const entry = {first: first + i * rows, answer: 'pending'};
+      sent.push(entry);
+      store.call('commit', {bytes: batch(entry.first, rows), strict}).then(reply => { entry.answer = kind(reply); });
+    }
+  },
+  sent: () => sent,
+  async has(keys) {
+    const began = performance.now(), found = [];
+    for (const key of keys) {
+      const reply = await store.call('get', {bytes: keyFor(key)});
+      found.push(reply.ok ? reply.value !== null && reply.value !== undefined : kind(reply));
+    }
+    return {found, ms: performance.now() - began};
+  },
+  call: async (op, fields) => kind(await store.call(op, fields)),
+  destroy: async () => kind(await store.destroy()),
+  end: () => store.end(),
+  locks: async name => {
+    const {held, pending} = await navigator.locks.query();
+    return {held: held.filter(lock => lock.name === name).length, pending: pending.filter(lock => lock.name === name).length};
+  },
+  // A worker with no owner: an open's answer, and the order of its calls where the worker records it.
+  async bare(name, path, epoch = 1, keep = false) {
+    const port = new Worker(new URL(path, location.href), {type: 'module'});
+    const ask = message => new Promise(resolve => {
+      port.addEventListener('message', function heard({data}) {
+        if (data.id !== message.id) return;
+        port.removeEventListener('message', heard);
+        resolve(data);
+      });
+      port.postMessage(message);
+    });
+    const began = performance.now(), reply = await ask({id: 1, op: 'open', name, epoch: BigInt(epoch)});
+    const ms = performance.now() - began;
+    const order = path.includes('seed=order') ? (await ask({id: 2, op: 'order'})).value : null;
+    if (keep) window.kept = {port, ask};
+    else port.terminate();
+    return {answer: kind(reply), reason: reply.refusal?.reason, storage: reply.value?.storage, made: reply.value?.made, order, ms};
+  },
+  // A worker kept across a close: its first open, and its second behind the close.
+  async reopen(name, path) {
+    const port = new Worker(new URL(path, location.href), {type: 'module'});
+    let serial = 0;
+    const ask = (op, fields) => new Promise(resolve => {
+      const id = ++serial;
+      port.addEventListener('message', function heard({data}) {
+        if (data.id !== id) return;
+        port.removeEventListener('message', heard);
+        resolve(data);
+      });
+      port.postMessage({id, op, ...fields});
+    });
+    const timed = async () => {
+      const began = performance.now(), reply = await ask('open', {name, epoch: 1n});
+      if (reply.ok) await ask('close');
+      return [kind(reply), performance.now() - began, reply.refusal?.reason];
+    };
+    window.kept = timed;
+    return {cold: await timed(), warm: await timed()};
+  },
+  again: () => window.kept(),
+};
+if (query.has('auto')) window.rig.start(query.get('auto'), JSON.parse(query.get('options') ?? '{}'));

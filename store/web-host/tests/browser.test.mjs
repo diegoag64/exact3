@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { browserMissing } from '../../../tools/browser/agent-playwright.mjs';
+import { ownerSuite } from './owner-cases.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target');
@@ -13,14 +14,19 @@ const product = profile => join(target, 'wasm32-unknown-unknown', profile, 'exac
 const shipped = ['worker.mjs', 'session.mjs', 'file-layer.mjs'];
 const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs', '/tests/seed-worker.mjs',
   '/tests/counting-worker.mjs', '/tests/name-counts.mjs', '/tests/browser-cases.mjs', '/tests/own-cases.mjs',
-  '/tests/open-cases.mjs', '/tests/queue-cases.mjs', '/tests/pool-size.mjs']);
+  '/tests/open-cases.mjs', '/tests/queue-cases.mjs', '/tests/pool-size.mjs', '/owner.mjs', '/tests/owner-page.mjs',
+  '/tests/owner-stub.mjs', '/tests/owner-eager.mjs', '/tests/memory-worker.mjs', '/tests/no-files.mjs', '/tests/flush-worker.mjs']);
 
+// How often a module was asked of any server of this file.
+let fetches = 0;
 function server() {
   return Bun.serve({hostname: '127.0.0.1', port: 0, fetch({url}) {
     const path = new URL(url).pathname;
     if (path === '/') return new Response('<!doctype html><title>Byte store</title>', {headers: {'Content-Type': 'text/html'}});
+    if (path === '/owner') return new Response('<!doctype html><title>Byte store owner</title><script type="module" src="/tests/owner-page.mjs"></script>', {headers: {'Content-Type': 'text/html'}});
     const dev = path.startsWith('/dev/');
     const file = dev ? path.slice(4) : path;
+    if (file === '/store.wasm') fetches++;
     if (file === '/store.wasm') return new Response(Bun.file(product(dev ? 'debug' : 'web')), {headers: {'Content-Type': 'application/wasm'}});
     if (scripts.has(file)) {
       return new Response(Bun.file(new URL(`..${file}`, import.meta.url)), {headers: {'Content-Type': 'text/javascript'}});
@@ -43,6 +49,7 @@ async function openBrowser(engine) {
   }
   return {
     newPage: () => context.newPage(),
+    newContext: () => context,
     async close() {
       await context.close();
       await rm(profile, {recursive: true, force: true});
@@ -359,6 +366,58 @@ for (const engine of engines) {
   }, 900_000);
 }
 
+// One page owns the store and yields it (INTERFACE.md, "The owner in the page"): two pages of
+// one profile in each engine, on the release and the development module. Every case passes,
+// each seed is refused by its case in the words of its own fault, and the stub owner, which
+// opens and never yields, is refused by every case that needs an owner. Safari's automation
+// session is one window, so it runs none of this.
+const ownerModule = process.env.EXACT_STORE_OWNER ?? '/owner.mjs';
+for (const engine of engines.slice(0, 3)) {
+  test(`${engine} pages hand the byte store over, and seeded owners are refused`, async () => {
+    const missing = await browserMissing(engine);
+    if (missing && required.includes(engine)) {
+      throw Error(`${engine} is required (EXACT_STORE_ENGINES=${required}) and did not run: ${missing}`);
+    }
+    if (missing) {
+      console.log(`${engine}: skipped, ${missing}`);
+      return;
+    }
+    let site, browser;
+    try {
+      site = server();
+      browser = await openBrowser(engine);
+      const context = await browser.newContext(), origin = site.url.href, result = {};
+      const refused = (suite, name, kinds) => suite.run(name, kinds).then(() => 'passed', error => error.message);
+      // Chromium says why a page was not kept in its back/forward cache, over its protocol.
+      const reasons = engine !== 'chromium' ? undefined : async page => {
+        const session = await context.newCDPSession(page), said = [];
+        session.on('Page.backForwardCacheNotUsed', event => said.push(...event.notRestoredExplanations.map(each => each.reason)));
+        await session.send('Page.enable');
+        return () => said;
+      };
+      for (const dev of [false, true]) {
+        const suite = ownerSuite({context, origin, dev, tag: engine, module: ownerModule, reasons, fetched: () => fetches});
+        const sound = {}, seeds = {}, stub = {};
+        for (const name of suite.names) sound[name] = await suite.run(name);
+        const quick = ownerSuite({context, origin, dev, tag: `${engine}-seeded`, module: ownerModule, wait: 1500});
+        for (const [title, name, kinds, words] of suite.seeds) {
+          seeds[title] = await refused(quick, name, kinds);
+          if (!seeds[title].includes(words)) throw Error(`${title} was not refused by ${name} for its own reason: ${seeds[title]}`);
+        }
+        for (const name of dev ? [] : suite.stubbed) {
+          stub[name] = await refused(quick, name, {a: {module: '/tests/owner-stub.mjs'}});
+          if (stub[name] === 'passed') throw Error(`the stub owner, which never yields, passed ${name}`);
+        }
+        result[dev ? 'development' : 'release'] = {sound, seeds, stub};
+      }
+      console.log(`${engine} owner checks ${JSON.stringify(result)}`);
+    } finally {
+      await browser?.close();
+      site?.stop(true);
+    }
+  }, 900_000);
+}
+
 // A name is made only once the module and the options are accepted (INTERFACE.md), in the
 // memory fallback as in the origin's files: a refused open of a new name leaves nothing
 // for an open that makes none to find. A file system that makes its directory before it
@@ -464,4 +523,14 @@ test('the optional store fits its source and shipped byte ceilings, including se
   console.log(`store publication ${JSON.stringify(size)}`);
   check(size);
   lean(size);
+  // The owner is a page's module, outside the worker's lines and the publication's bytes,
+  // under 150 lines of its own (INTERFACE.md, "The owner in the page").
+  const text = await Bun.file(new URL('../owner.mjs', import.meta.url)).text();
+  const owner = {lines: text.split('\n').length - Number(text.endsWith('\n')), raw: Buffer.byteLength(text), brotli: brotli(Buffer.from(text))};
+  const small = ({lines}) => {
+    if (lines > 150) throw Error('the owner exceeds 150 lines');
+  };
+  expect(() => small({lines: 151})).toThrow('the owner exceeds 150 lines');
+  console.log(`store owner ${JSON.stringify(owner)}`);
+  small(owner);
 });
