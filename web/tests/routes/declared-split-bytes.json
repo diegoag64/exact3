@@ -26,7 +26,7 @@
           "bytes": 4753
         },
         "script": {
-          "brotli": 952,
+          "brotli": 959,
           "bytes": 3897
         },
         "style": {
@@ -34,7 +34,7 @@
           "bytes": 795
         }
       },
-      "reason": "The document and inline script compare split and unsplit builds of the same route. Each artifact is compressed independently. The split publication includes covering styles, pane facts and selected scroll placement. Matching the earlier entry by path and query changes the compression of both builds. Checking cached entry state before stamping changes the Brotli delta between split and unsplit placement."
+      "reason": "The document and inline script compare split and unsplit builds of the same route. Each artifact is compressed independently. The split publication includes covering styles, pane facts and selected scroll placement. The route verb ends the opening skip in both builds."
     }
   }
 }

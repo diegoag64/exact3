@@ -30,25 +30,45 @@ component FrameOnly
       button press=increment
         text count.toString()
 ${scrollers}`;
-  if (variant === 'pane-shared') return `routes nav
-  home "/" render=build
+  if (variant === 'pane-shared' || variant === 'pane-shared-tabs') {
+    const sharedTabs = variant.endsWith('-tabs');
+    return `routes nav
+  tab home "/" render=build
     side "/side" render=build
-  notfound render=build
+  ${sharedTabs ? 'tab other "/other" render=build\n  ' : ''}notfound render=build
 component SharedPane
   state count = 0
   action increment
     count = count + 1
-  action follow(url: string)
-    nav = go(nav, url)
-  view
-    main navigationKey="shared" navigate=follow
+  action goHome
+    nav = go(nav, "/")
+  action openHome
+    nav = open(nav, "/")
+  action replaceHome
+    nav = replace(nav, "/")
+  action popSide
+    nav = back(nav)
+  action pushBack
+    nav = push(back(nav), "/side")
+${sharedTabs ? `  action pick
+    nav = select(nav, "other")
+  action pickAndPush
+    nav = push(select(nav, "other"), "/")
+` : ''}  view
+    main navigationKey="shared"
       text top(nav).name testId="screen"
-      button press=increment
+      button press=increment testId="increment"
         text count.toString()
+${['goHome','openHome','replaceHome','popSide','pushBack',...(sharedTabs ? ['pick','pickAndPush'] : [])].map(action =>
+  `      button press=${action} testId="${action}"
+        text "${action}"`).join('\n')}
+      link href="/side" testId="side-link"
+        text "Side"
 ${scrollers}      text "Space" height=1800
       text "Target" id="x"
       text "Tail" height=1200
 `;
+  }
   if (variant.startsWith('pane-retained') || variant.startsWith('pane-split')) {
     const split = variant.startsWith('pane-split') ? ' navigationSplit=280' : '';
     return `routes nav
@@ -135,6 +155,8 @@ function documentHost(dir, seed, cache) {
   const rows = JSON.parse(readFileSync(join(dir, 'routes.json'), 'utf8'));
   const home = readFileSync(join(dir, 'index.html'), 'utf8');
   const side = seed?.side && seed.side(readFileSync(join(dir, documentFor(rows, '/side').document), 'utf8'));
+  const missing = seed?.missing && seed.missing(readFileSync(join(dir, documentFor(rows, '/missing').document), 'utf8'));
+  const patchedHome = seed?.home && seed.home(home);
   const seeded = typeof seed === 'function' && seed(home);
   let blocked = false;
   const server = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
@@ -144,8 +166,8 @@ function documentHost(dir, seed, cache) {
     if (url.pathname === '/outside') return new Response('<p>Outside</p>', {headers});
     const row = documentFor(rows, url.pathname + url.search);
     if (row.redirect) return Response.redirect(new URL(row.redirect, url), row.status);
-    const html = row.document === 'index.html' ? seeded || home : side && url.pathname === '/side'
-      ? side : readFileSync(join(dir, row.document), 'utf8');
+    const html = row.document === 'index.html' ? seeded || patchedHome || home : side && url.pathname === '/side'
+      ? side : missing && url.pathname === '/missing' ? missing : readFileSync(join(dir, row.document), 'utf8');
     return new Response(html, {headers, status:row.status ?? 200});
   }});
   return {server, block: value => { blocked = value; }};
@@ -158,6 +180,7 @@ async function snapshot(page) {
     const entry = navigation.currentEntry, target = document.getElementById('x');
     const pane = document.querySelector('[data-testid=pane]'), paneTarget = document.getElementById('pane-target');
     const clip = pane?.getBoundingClientRect(), bounds = paneTarget?.getBoundingClientRect();
+    if (window.scrollOpenWork) window.scrollOpenWork.end ??= performance.now();
     const state = entry.getState();
     return {
       persisted:window.fragmentPersisted, stack:state?.router?.stack.map(visit => visit.slice(0,3)), savedOffset:state?.scroll?.window?.[1],
@@ -168,6 +191,7 @@ async function snapshot(page) {
       address:location.pathname+location.search+location.hash,
       key:entry.key, startKey:window.startKey, status:document.body.routeCheck?.entry?.status,
       visit:state?.router?.stack.at(-1),
+      tab:state?.router?.tab,
       offset:scrollY, target:target?.getBoundingClientRect().top,
       rewrites:window.addressRewrites,
     };
@@ -320,26 +344,94 @@ async function reloadStack({page, context, origin, open}) {
     blockedReload:blocked.offset, blockedCold:cold.offset, blockedColdTarget:cold.target}));
 }
 
-async function refusedOpen({page, open}) {
-  const refused = await open('/#x');
-  at(refused, 'home', '/#x');
-  assert.equal(await page.evaluate(() => window.fragmentRefused), true);
-  assert.equal(refused.visit, undefined, 'the refused opening turn writes no router');
+function refuseOpening(html, point) {
+  const turn = 'function turn(body){';
+  let refusal = "body=()=>{patch(r,view());window.fragmentRefused='body';throw Error('opening body refused');};";
+  if (point !== 'body') {
+    const write = point === 'stamp' ? 'navigation.updateCurrentEntry' : 'history.replaceState';
+    refusal = `const write=${write};${write}=function(){${write}=write;window.fragmentRefused='${point}';throw Error('opening history write refused');};`;
+  }
+  return once(html, turn,
+    // The route inputs run on the refused entry, before any native link creates another entry.
+    "window.fragmentOpen=raw=>turn(()=>{nav=routeMove('open',nav,raw);});window.fragmentLink=raw=>routeInput(raw,null);"+turn+
+    "if(!window.fragmentStarted){window.fragmentStarted=true;"+refusal+"}");
+}
+
+async function refusedEntry({page, open}, point, path, screen, hash) {
+  const address = path + (point === 'rewrite' ? '?campaign=mail' : '') + hash;
+  const refused = await open(address, path === '/missing' ? 404 : 200);
+  at(refused, screen, path === '/missing' && point === 'stamp' ? '/'+hash : address);
+  assert.equal(await page.evaluate(() => window.fragmentRefused), point);
+  assert.equal(await page.evaluate(() => navigation.currentEntry.getState()), undefined,
+    'the refused opening turn leaves the entry without state');
+  return refused;
+}
+
+const refusedMoves = {
+  link: ['/', 'home', 'side-link', '/side', 'side'],
+  go: ['/', 'home', 'goHome', '/', 'home'],
+  replace: ['/', 'home', 'replaceHome', '/', 'home'],
+  back: ['/side', 'side', 'popSide', '/', 'home'],
+  select: ['/', 'home', 'pick', '/other', 'other', 'other'],
+  'select and push to the opening URL': ['/', 'home', 'pickAndPush', '/', 'home', 'other'],
+  'notfound and open home at the opening URL': ['/missing', 'notfound', 'openHome', '/', 'home'],
+  'back and push to the opening URL': ['/side', 'side', 'pushBack', '/side', 'side'],
+  'host open at the opening URL': ['/', 'home', null, '/', 'home'],
+};
+
+function refusedPublication(point, path, spend = true) {
+  const patch = html => {
+    if (!spend) html = once(html, 'd||(fresh=0);', '');
+    if (path === '/missing') {
+      // Keep the published notfound row while making its canonical address collide with home.
+      html = once(html, 'router=start.router;', "router=start.router;d.url='/';");
+    }
+    return refuseOpening(html, point);
+  };
+  return {[path === '/side' ? 'side' : path === '/missing' ? 'missing' : 'home']:patch};
+}
+
+async function refusedOpen(env, point, [path, screen, action, destination, next, tab]) {
+  const {page} = env;
+  const refused = await refusedEntry(env, point, path, screen, '#pane-target');
+  assert.ok(refused.pane > 0 && refused.paneVisible, 'the browser places the fragment before the route verb');
+  const pane = page.getByTestId('pane');
+  await pane.evaluate(node => { window.refusedPane = node; node.scrollTop = 320; });
+  assert.deepEqual(await pane.evaluate(node => [node.scrollTop, navigation.currentEntry.getState()]), [320,undefined]);
+  if (action === 'side-link') await page.getByTestId(action).evaluate(node => window.fragmentLink(node.pathname));
+  else if (action) await page.getByTestId(action).evaluate(node => node.click());
+  else assert.equal(await page.evaluate(raw => window.fragmentOpen(raw), destination), 'Accepted');
+  const accepted = await snapshot(page);
+  at(accepted, next, destination + '#pane-target', refused.key);
+  assert.equal(accepted.visit?.[2], destination, 'the follow-up stamps the route on the refused entry');
+  if (tab) assert.equal(accepted.tab, tab, 'the first route turn selects the other tab');
+  assert.equal(await pane.evaluate(node => node === window.refusedPane), true, 'the pane stays mounted');
+  assert.equal(accepted.pane, 0, 'the first accepted route resets the shared pane');
+}
+
+async function openingAction(env, point) {
+  const {page} = env;
+  const refused = await refusedEntry(env, point, '/', 'home', '#pane-target');
+  assert.ok(refused.pane > 0 && refused.paneVisible, 'the browser places the target before the action');
+  await page.getByTestId('increment').evaluate(node => node.click());
+  const accepted = await snapshot(page);
+  at(accepted, 'home', '/#pane-target', refused.key);
+  assert.ok(accepted.visit, 'the action stamps the entry');
+  assert.equal(await page.getByTestId('increment').textContent(), '1');
+  assert.deepEqual([accepted.pane,accepted.paneVisible], [refused.pane,true],
+    'the action keeps the browser target in view');
+}
+
+async function lateFragment(env) {
+  const {page} = env, refused = await refusedEntry(env, 'body', '/', 'home', '#x');
   await page.evaluate(() => location.hash = 'late');
-  await page.waitForURL('**/#late');
+  await page.waitForURL(url => url.hash === '#late');
   const native = await snapshot(page);
   at(native, 'home', '/#late', native.key);
   assert.notEqual(native.key, refused.key);
   assert.equal(native.visit, undefined, 'the native fragment move writes no router');
-  const pane = page.getByTestId('pane');
-  await pane.evaluate(node => { window.refusedPane = node; node.scrollTop = 320; });
-  assert.deepEqual(await pane.evaluate(node => [node.scrollTop, navigation.currentEntry.getState()]), [320,undefined]);
   assert.equal(await page.evaluate(() => window.fragmentOpen('/side')), 'Accepted');
   const accepted = await snapshot(page);
-  assert.equal(accepted.screen, 'side');
-  assert.equal(accepted.key, native.key);
-  assert.equal(await pane.evaluate(node => node === window.refusedPane), true, 'the pane stays mounted');
-  assert.equal(accepted.pane, 320, 'awaited: the first accepted route retains the shared pane offset');
   at(accepted, 'side', '/side', native.key);
 }
 
@@ -430,24 +522,29 @@ async function paneEntryCases({page, context, origin, open, profile, engine, blo
 }
 
 function observeScrollOpen() {
-  const work = window.scrollOpenWork = {writes:0, methods:0, frames:0, start:performance.now()};
+  const work = window.scrollOpenWork = {writes:0, methods:0, frames:0, reads:0, start:performance.now()};
+  const getState = NavigationHistoryEntry.prototype.getState;
+  NavigationHistoryEntry.prototype.getState = function () {
+    if (work.end === undefined) work.reads++;
+    return getState.call(this);
+  };
   for (const key of ['scrollLeft','scrollTop']) {
     const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, key);
     Object.defineProperty(Element.prototype, key, {...descriptor, set(value) {
-      if (this.dataset?.testid?.startsWith('pane')) work.writes++;
+      if (work.end === undefined && this.dataset?.testid?.startsWith('pane')) work.writes++;
       descriptor.set.call(this,value);
     }});
   }
   for (const key of ['scrollTo','scroll','scrollBy','scrollIntoView']) {
     const scroll = Element.prototype[key];
     Element.prototype[key] = function (...args) {
-      work.methods++;
+      if (work.end === undefined) work.methods++;
       return scroll.apply(this, args);
     };
   }
   const frame = window.scrollOpenFrame = requestAnimationFrame.bind(window);
   window.requestAnimationFrame = callback => {
-    work.frames++;
+    if (work.end === undefined) work.frames++;
     return frame(callback);
   };
 }
@@ -459,8 +556,8 @@ async function paneOpenWork({context, page, open}, panes) {
   assert.ok(active.visit, 'the session stamps the unrecorded entry');
   assert.equal(await page.locator('[data-testid^=pane]').count(), panes);
   return page.evaluate(() => {
-    const {writes,methods,frames,start} = window.scrollOpenWork;
-    return {writes,methods,frames,ms:performance.now()-start};
+    const {writes,methods,frames,reads,start,end} = window.scrollOpenWork;
+    return {writes,methods,frames,reads,ms:end-start};
   });
 }
 
@@ -533,12 +630,29 @@ export function fragmentOpenTests({test, afterAll}) {
   for (const profile of ['release', 'development']) {
     if (cache) test(`fragment open returns from the cache/${profile}`, () => run('whole', profile, cacheReturn, undefined, true), 60000);
     test(`fragment open reload adopts stack and scroll/${profile}`, () => run('pane', profile, reloadStack), 60000);
+    for (const point of ['body', 'stamp', 'rewrite']) {
+      for (const [name, move] of Object.entries(refusedMoves)) {
+        const fixture = move[5] ? 'pane-shared-tabs' : 'pane-shared';
+        const runMove = spend => run(fixture, profile, env => refusedOpen(env, point, move),
+          refusedPublication(point, move[0], spend));
+        test(`fragment open places after ${point} refusal via ${name}/${profile}`,
+          () => runMove(true), 60000);
+        test(`fragment open refuses unspent scope after ${point} refusal via ${name}/${profile}`,
+          () => assert.rejects(() => runMove(false), error => error.code === 'ERR_ASSERTION' &&
+            error.message.startsWith('the first accepted route resets the shared pane') &&
+            error.actual === 320 && error.expected === 0), 60000);
+      }
+      test(`fragment open action keeps the fragment after ${point} refusal/${profile}`,
+        () => run('pane-shared', profile, env => openingAction(env, point), refusedPublication(point, '/')), 60000);
+    }
+    test(`fragment open refuses losing the mark without a route verb/${profile}`, async () => {
+      const seed = html => refuseOpening(once(html, 'state===void 0&&fresh||{}', '{}'), 'stamp');
+      await assert.rejects(() => run('pane-shared', profile, env => openingAction(env, 'stamp'), seed),
+        error => error.code === 'ERR_ASSERTION' && error.message.startsWith('the action keeps the browser target in view') &&
+          error.actual[0] === 0 && error.actual[1] === false && error.expected[1] === true);
+    }, 60000);
     test(`fragment open awaited refused opening turn releases the fragment/${profile}`, async () => {
-      const turn = 'function turn(body){';
-      const refuse = html => once(html, turn,
-        "window.fragmentOpen=raw=>turn(()=>{nav=routeMove('open',nav,raw);});"+turn+
-        "if(!window.fragmentRefused){window.fragmentRefused=true;body=()=>{throw Error('first turn refused');};}");
-      await assert.rejects(() => run('pane-shared', profile, refusedOpen, refuse),
+      await assert.rejects(() => run('pane-shared', profile, lateFragment, html => refuseOpening(html, 'body')),
         error => error.code === 'ERR_ASSERTION' && error.message.startsWith('fragment open address') &&
           error.actual === '/side#late' && error.expected === '/side');
     }, 60000);
@@ -592,9 +706,11 @@ export function fragmentOpenTests({test, afterAll}) {
       let control;
       await run(fixture+'-control', 'development', async env => { control = await paneOpenWork(env, panes); });
       assert.deepEqual([control.writes,control.methods], [0,0], 'the control has no element scroll work');
+      assert.equal(control.reads, 1, 'the control reads the opening entry once');
       const journey = async env => {
         const work = await paneOpenWork(env, panes);
         console.info('PANE_OPEN_WORK', JSON.stringify({fixture,panes,control,...work}));
+        assert.equal(work.reads, 1, 'activation reads the opening entry once');
         assert.deepEqual([work.writes,work.methods,work.frames-control.frames], [0,0,0],
           'an unrecorded open queues no scroll placement');
       };
@@ -603,6 +719,13 @@ export function fragmentOpenTests({test, afterAll}) {
         error => error.code === 'ERR_ASSERTION' &&
           error.message.startsWith('an unrecorded open queues no scroll placement') &&
           error.actual[0] === 2 * panes && error.actual[1] === 0 && error.actual[2] === 1);
+      if (variant === 'pane') {
+        const seed = html => once(html, 'const state=historyEntry().getState();',
+          'historyEntry().getState();const state=historyEntry().getState();');
+        await assert.rejects(() => run(fixture, 'development', journey, seed),
+          error => error.code === 'ERR_ASSERTION' && error.message.startsWith('activation reads the opening entry once') &&
+            error.actual === 2 && error.expected === 1);
+      }
     }, 60000);
   }
 }

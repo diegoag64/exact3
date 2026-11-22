@@ -2,7 +2,7 @@
 /*}else{*/const routeRoot=/*fallback.root*/;/*}tabs*/
 const routeTop=()=>nav.stack.at(-1);
 function routeMove(op,live,raw,d,arrival){
-  routeCapture();
+  /*continuation{*//*}else{*//*route-scroll{*/d||(fresh=0);/*}else{*//*}route-scroll*//*}continuation*/routeCapture();
   const out=/*tabs{*/routeShape({tabs:live.tabs.map(t=>[...t]),tab:live.tab,next:live.next})/*}else{*/{...live}/*}tabs*/;
   /*saved-router{*/out.next=Math.max(live.next,nav.next);/*}else{*//*}saved-router*/
   const mint=(row,url/*visit-params{*/,params/*}else{*//*}visit-params*//*tabs{*/,tab=out.tab/*}else{*//*}tabs*//*redo{*/,id=out.next++/*}else{*//*}redo*/)=>[/*redo{*/id/*}else{*/out.next++/*}redo*/,row.name,url,/*tabs{*/tab/*}else{*/routeRoot.name/*}tabs*/,/*path-params{*/paramNames.map(n=>params?.[n]||'')/*}else{*/[]/*}path-params*/,''];
@@ -60,11 +60,11 @@ function routeMove(op,live,raw,d,arrival){
 /*development{*/let routeEntry;/*}else{*//*}development*/
 /*tabs{*/let nav=routeShape({tabs:[],tab:'',next:0});/*}else{*/let nav={stack:[],next:0};/*}tabs*/
 let published,traversing,publishing=0/*native-pop{*/,entry,pending;const requests=new Map()/*}else{*//*}native-pop*/;
-let record,writing/*route-scroll{*/,foreign/*}else{*//*}route-scroll*/;
-const historyEntry=()=>navigation.currentEntry,current=()=>record??=readRecord()/*continuation{*//*}else{*//*route-scroll{*/,fresh={}/*}else{*//*}route-scroll*//*}continuation*/;
+let record,writing/*route-scroll{*/,foreign/*}else{*//*}route-scroll*//*continuation{*//*}else{*//*route-scroll{*/,fresh={}/*}else{*//*}route-scroll*//*}continuation*/;
+const historyEntry=()=>navigation.currentEntry,current=()=>record??=readRecord();
 function readRecord(){
   const state=historyEntry().getState();
-  if(!state)return /*continuation{*/{}/*}else{*//*route-scroll{*/state===void 0?fresh:{}/*}else{*/{}/*}route-scroll*//*}continuation*/;
+  if(!state)return /*continuation{*/{}/*}else{*//*route-scroll{*/state===void 0&&fresh||{}/*}else{*/{}/*}route-scroll*//*}continuation*/;
   if(typeof state.scope==='string'&&state.scope.startsWith(scopeKey))return state;
   /*route-scroll{*/if(!published&&!location.hash)foreign=true;/*}else{*//*}route-scroll*/
   const {scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}=state;

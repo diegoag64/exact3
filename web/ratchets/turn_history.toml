@@ -6,4 +6,5 @@ raw = 88
 # On the joined tree, the Brotli delta is -7 bytes before task placement and +19 with it.
 # Distinguishing a fresh entry in the cached reader changes how the history guard compresses.
 # The measured window and fresh-entry placement set the merged margin.
-brotli = 26
+# Spending the opening mark changes the history guard compression.
+brotli = 27

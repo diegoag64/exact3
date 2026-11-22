@@ -99,10 +99,10 @@ function stackDigest(site, mode, seed) {
 }
 
 export function assertStackPublication(site, mode) {
-  // The opening commit checks for entry state before stamping and skips placement on a fresh entry.
+  // A fresh entry skips placement until its first route verb.
   const expected = {
-    dev: '28ef35df58f46e2b6b9bd62e2138cc81fd7cbc195816d415c0eff2dc6a0021e6',
-    release: 'df64c49b6b92f955c1d6ba60acbb9d613713748cc66eaeca2ff483086b1b26a5',
+    dev: 'eb2cf237ac1929f544a8bb16cccc769f91e00af636187d858fb90a21c61fd72d',
+    release: '812a6cf169812250a3b240b20b56037f7d25a59fb72836c6f1060badd2e5ead8',
   };
   const message = 'stack-only publication matches its recorded artifacts';
   const check = seed => assert.equal(stackDigest(site,mode,seed),expected[mode],message);
