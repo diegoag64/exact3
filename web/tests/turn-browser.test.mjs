@@ -8,6 +8,16 @@ describe('counted turn work',()=>{
 let browser,server,temp,html,releaseHTML;
 function once(s,a,b){if(s.split(a).length!==2)throw Error('counter or seed requires one hook: '+a);return s.replace(a,b)}
 const pause=ms=>new Promise(done=>setTimeout(done,ms));
+const present=expression=>`new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(${expression}))))`;
+const list="[...document.querySelectorAll('[data-testid=rows]')].find(n=>!n.closest('[inert]'))";
+const slots="[...rows.querySelectorAll('[aria-posinset][aria-setsize]')]";
+async function shownRows(evaluate,n){
+  const actual=await evaluate(present(`(()=>{const rows=${list};return {windowed:!!rows.firstElementChild?._windowRail,rows:[...rows.children].length,slots:${slots}.map(slot=>[Number(slot.getAttribute('aria-posinset')),Number(slot.getAttribute('aria-setsize'))])};})()`));
+  if(!actual.windowed){expect(actual.rows).toBe(n);return;}
+  if(n)expect(actual.slots.length).toBeGreaterThan(0);
+  expect(actual.slots.length).toBeLessThanOrEqual(Math.min(n,12));
+  expect(actual.slots).toEqual(actual.slots.map((_,i)=>[i+1,n]));
+}
 beforeAll(async()=>{
   temp=mkdtempSync(resolve(tmpdir(),'exact-turn-'));
   const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','turn'],{env:{...process.env,CARGO_INCREMENTAL:'0',EXACT_TURN_OUTPUT:temp},stdout:'inherit',stderr:'inherit'});
@@ -21,8 +31,12 @@ beforeAll(async()=>{
 },120000);
 afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true})});
 async function outcomes(evaluate,n,query,count){
-  const actual=await evaluate(`(()=>{const rows=document.querySelector('[data-testid=rows]');return {input:document.querySelector('[data-testid=query]').value,found:document.querySelector('[data-testid=found]').textContent,count:document.querySelector('[data-testid=count]').textContent,badge:document.querySelector('[data-testid=badge]').textContent,prices:[...rows.children].map(row=>[...row.children].map(n=>n.textContent)),verdict:root.exact.verdict};})()`);
-  expect(actual).toEqual({input:query,found:query?'Beta':'Alpha,Beta,Gamma,Delta',count:String(count),badge:'0',prices:Array.from({length:n},(_,i)=>[`${i}.50`,String(n),`${i}.50`]),verdict:'Accepted'});
+  const actual=await evaluate(`(()=>{const rows=document.querySelector('[data-testid=rows]');const windowed=!!rows.firstElementChild?._windowRail;const cards=windowed?${slots}.map(slot=>slot.firstElementChild):[...rows.children];return {input:document.querySelector('[data-testid=query]').value,found:document.querySelector('[data-testid=found]').textContent,count:document.querySelector('[data-testid=count]').textContent,badge:document.querySelector('[data-testid=badge]').textContent,windowed,prices:cards.map(row=>[...row.children].map(n=>n.textContent)),verdict:root.exact.verdict};})()`);
+  const visible=actual.windowed?actual.prices.length:n;
+  const found=query?'Beta':'Alpha,Beta,Gamma,Delta';
+  if(n)expect(visible).toBeGreaterThan(0);
+  if(actual.found!==found)throw Error(`Presented search results: expected ${found}, received ${actual.found}`);
+  expect(actual).toEqual({input:query,found,count:String(count),badge:'0',windowed:actual.windowed,prices:Array.from({length:visible},(_,i)=>[`${i}.50`,String(n),`${i}.50`]),verdict:'Accepted'});
 }
 async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
   const original=html;html=mutate(html);
@@ -33,12 +47,12 @@ async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
     for(let i=0;i<500&&!await evaluate('!!document.body?.turnWork');i++)await pause(10);
     await evaluate(`globalThis.root=document.body;globalThis.click=id=>document.querySelector('[data-testid="'+id+'"]').click();`);
     if(n)await evaluate(`click('load-${n}')`);
-    expect(await evaluate("document.querySelectorAll('[data-testid=rows] > *').length")).toBe(n);
+    await shownRows(evaluate,n);
     await evaluate("click('search')");await pause(30);
     await evaluate("globalThis.controls=Object.fromEntries(['query','increment','cart','more'].map(id=>[id,document.querySelector('[data-testid='+id+']')]));click=id=>controls[id]?controls[id].click():document.querySelector('[data-testid='+id+']').click();");
     if(echo)await evaluate(`globalThis.historyEchoes=0;globalThis.historyBefore=navigation.entries().length;for(const name of ['pushState','replaceState']){const native=history[name].bind(history);history[name]=(...args)=>{const value=native(...args);if(historyEchoes===0){historyEchoes++;const event=new Event('navigate');Object.defineProperties(event,{canIntercept:{value:true},hashChange:{value:false},downloadRequest:{value:null},navigationType:{value:'replace'},sourceElement:{value:null},destination:{value:{url:location.href}},intercept:{value:({handler})=>handler()}});navigation.dispatchEvent(event);}return value;};}`);
     await outcomes(evaluate,n,'',0);
-    await evaluate("globalThis.retained=[...document.querySelector('[data-testid=rows]').children];");
+    await evaluate(`globalThis.cards=()=>{const rows=document.querySelector('[data-testid=rows]');return rows.firstElementChild?._windowRail?${slots}.map(slot=>slot.firstElementChild):[...rows.children];};globalThis.retained=cards();`);
     const readings=[];
     for(const action of ['key','counter','tab','more']){
       const row=await evaluate(`(()=>{const w=root.turnWork;w.derives={};w.bindings=w.writes=w.parses=w.turns=w.cacheReads=w.compares=w.patchRows=0;const observer=new MutationObserver(()=>{});observer.observe(root,{subtree:true,attributes:true,attributeOldValue:true,childList:true,characterData:true,characterDataOldValue:true});const start=performance.now();${action==='key'?`const q=controls.query;q.value='Beta';q.dispatchEvent(new InputEvent('input',{bubbles:true,data:'Beta'}));`:action==='counter'?"click('increment');":action==='tab'?((echo||own)?"root.routeCheck.move('go','/cart');":"click('cart');"):"click('more');"}const ms=performance.now()-start;const mutations=observer.takeRecords();observer.disconnect();return {action:'${action}',n,ms,...w,writes:mutations.length,mutations:mutations.length,redundant:mutations.filter(m=>m.type==='attributes'&&m.oldValue===m.target.getAttribute(m.attributeName)).length};})()`.replace('n,ms',`n:${n},ms`));
@@ -46,23 +60,23 @@ async function run(n,mutate=s=>s,{echo=false,own=false,styles=false}={}){
       const final=await evaluate('root.turnWork.turns');row.turns=final;
       if(echo)row.echoes=await evaluate('historyEchoes');
       await outcomes(evaluate,n,'Beta',action==='key'?0:1);
-      expect(await evaluate("retained.every((node,i)=>node===document.querySelector('[data-testid=rows]').children[i])")).toBe(true);
+      expect(await evaluate("(()=>{const current=cards();return retained.every((node,i)=>node===current[i]);})()")).toBe(true);
       readings.push(row);
     }
     expect(await evaluate("document.querySelector('[data-testid=count]').textContent")).toBe('1');
     expect(await evaluate("document.querySelector('[data-testid=badge]').textContent")).toBe('0');
     expect(await evaluate("root.exact.verdict")).toBe('Accepted');
     await evaluate("click('home')");
-    expect(await evaluate("document.querySelectorAll('[data-testid=rows] > *').length")).toBe(n+1);
+    await shownRows(evaluate,n+1);
     await outcomes(evaluate,n+1,'Beta',1);
-    expect(await evaluate("retained.every((node,i)=>node===document.querySelector('[data-testid=rows]').children[i])")).toBe(true);
+    expect(await evaluate("(()=>{const current=cards();return retained.every((node,i)=>node===current[i]);})()")).toBe(true);
     if(echo){expect(await evaluate('historyEchoes')).toBe(1);expect(await evaluate('navigation.entries().length')).toBe(await evaluate('historyBefore')+2);}
     await evaluate("click('add');click('open')");
     expect(await evaluate("document.querySelector('[data-testid=badge]').textContent")).toBe('1');
     expect(await evaluate('location.pathname')).toBe('/collection');
     await evaluate("click('search')");expect(await evaluate('location.pathname')).toBe('/search');
     await evaluate("click('home')");expect(await evaluate('location.pathname')).toBe('/collection');
-    expect(await evaluate("[...document.querySelectorAll('[data-testid=rows]')].find(n=>!n.closest('[inert]')).children.length")).toBe(n+1);
+    await shownRows(evaluate,n+1);
     if(styles){
       readings.styleChanged=await evaluate(`(()=>{const count=root.querySelector('[data-testid=count]');const styles={[count.dataset.site]:(count.getAttribute('style')||'')+'color:rgb(1, 2, 3);'};root.sessionHost.setTokens(styles,[]);return getComputedStyle(count).color==='rgb(1, 2, 3)';})()`);
     }
@@ -161,7 +175,7 @@ test('release script times exclude development recording and retain presented ou
       await evaluate("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))");
       expect(await evaluate("document.querySelector('[data-testid=count]').textContent")).toBe('1');
       await evaluate("document.querySelector('[data-testid=home]').click()");await pause(20);
-      expect(await evaluate("[...document.querySelectorAll('[data-testid=rows]')].find(n=>!n.closest('[inert]')).children.length")).toBe(n+1);
+      await shownRows(evaluate,n+1);
       readings.push({version,n,sample,...row});
     }finally{await browser.cdp.send('Target.closeTarget',{targetId});}
   }}finally{html=original;}
@@ -173,7 +187,7 @@ test('release script times exclude development recording and retain presented ou
 test('a wrong search result is refused by the counted outcome check',async()=>{
   const source='["Alpha","Beta","Gamma","Delta"].filter((a0,a1)=>a0.includes(s3))';
   const mutated=once(html,source,source+'.slice(0,0)');
-  await expect(run(64,()=>mutated)).rejects.toThrow();
+  await expect(run(64,()=>mutated)).rejects.toThrow('Presented search results');
   console.info('TURN_SEED_REFUSED=wrong search result with unchanged evaluation counts');
 },30000);
 

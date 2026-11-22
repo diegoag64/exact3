@@ -4,7 +4,17 @@ use exact_plan::RegionKind;
 type Checked<T> = Result<T, String>;
 pub(crate) fn enabled(plan: &Plan) -> bool {
     crate::resource::sources::platforms(plan)
-        && plan.regions.iter().any(|r| r.kind == RegionKind::Each)
+        && plan
+            .regions
+            .iter()
+            .enumerate()
+            .any(|(id, _)| retained_region(plan, id))
+}
+fn retained_region(plan: &Plan, id: usize) -> bool {
+    plan.regions[id].kind == RegionKind::Each && !crate::list_window::contains_region(plan, id)
+}
+pub(crate) fn retained(plan: &Plan, id: usize) -> bool {
+    crate::resource::sources::platforms(plan) && retained_region(plan, id)
 }
 pub(crate) const TOP: &str = "row.group?row.top:row.attrs['data-route-top']===true";
 
@@ -15,7 +25,7 @@ pub(crate) fn region(
     value: String,
     census: &mut crate::census::Census,
 ) -> Checked<String> {
-    if !enabled(plan) || plan.regions[id].kind != RegionKind::Each {
+    if !retained(plan, id) {
         return Ok(value);
     }
     let r = &plan.regions[id];
@@ -87,7 +97,7 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         runtime = hook(&runtime, from, if plan.facts.development { to } else { "" })?;
     }
     source.push_str(&runtime);
-    if crate::active::events::reach::enabled(plan) {
+    if crate::list_window::containment(plan) {
         source.push_str(&hook(
             STYLE_RUNTIME,
             "/*viewport.style*/",
@@ -130,8 +140,9 @@ pub(crate) fn finish(plan: &Plan, mut source: String) -> Checked<String> {
     }
     Ok(source)
 }
-pub(crate) fn preserve(plan: &Plan, source: String, retire: &str) -> Checked<String> {
-    if !crate::resource::sources::platforms(plan) {
+pub(crate) fn preserve(plan: &Plan, source: String, retire: &str, window: bool) -> Checked<String> {
+    let platforms = crate::resource::sources::platforms(plan);
+    if !platforms && !window {
         return Ok(source);
     }
     let anchor = if enabled(plan) {
@@ -144,16 +155,21 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire: &str) -> Checked<Str
     } else {
         "rows.map(row=>row.key)"
     };
-    let count = if plan.facts.development {
+    let count = if plan.facts.development && platforms {
         "$work.patchRows+=rows.length;$work.domScans+=old.size;"
     } else {
         ""
+    };
+    let (open, close) = if platforms {
+        ("", "")
+    } else {
+        ("if(parent._windowRail){", "}")
     };
     crate::active::events::replace_once(
         &source,
         anchor,
         &format!(
-            "{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{{retire}node.remove();old.delete(key);}}{anchor}"
+            "{open}{count}const wanted=new Set({keys});for(const [key,node]of old)if(!wanted.has(key)){{{retire}node.remove();old.delete(key);}}{close}{anchor}"
         ),
     )
 }
@@ -197,10 +213,18 @@ function viewportStyleRows(rows,style){/*viewport.style*/return rows.map(row=>{i
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn contained_plan() -> exact_plan::Plan {
+        let source = crate::events::replace_once(
+            include_str!("../tests/fixtures/viewport/paged.contract"),
+            "text item height=40",
+            "text item height=40 min-height=0",
+        )
+        .unwrap();
+        contract::compile(&source).unwrap()
+    }
     #[test]
     fn seeded_list_hooks_refuse_missing_or_duplicate_anchors() {
-        let compiled =
-            contract::compile(include_str!("../tests/fixtures/viewport/paged.contract")).unwrap();
+        let compiled = contained_plan();
         let plan = Plan::new(&compiled);
         let runtime = crate::control_emission::row_runtime();
         let source = crate::bindings::dom(&runtime, false, "", false).unwrap();
@@ -211,7 +235,7 @@ mod tests {
             }
         }
         let generated = dom(&plan, source.clone(), "").unwrap();
-        assert!(preserve(&plan, generated.clone(), "").is_ok());
+        assert!(preserve(&plan, generated.clone(), "", false).is_ok());
         for value in [
             String::new(),
             "let cursor=viewportCursor(parent,parent.firstChild);".repeat(2),
@@ -223,6 +247,7 @@ mod tests {
                     &value
                 ),
                 "",
+                false,
             )
             .is_err());
         }
@@ -283,8 +308,7 @@ viewportForget('viewport-list:0|k');viewportForget('viewport-list:1|k');assert.e
     }
     #[test]
     fn seeded_publication_hooks_require_every_anchor() {
-        let compiled =
-            contract::compile(include_str!("../tests/fixtures/viewport/paged.contract")).unwrap();
+        let compiled = contained_plan();
         let plan = Plan::new(&compiled);
         plan.facts.binding_graph.set(true);
         let anchors = TURN_HOOKS

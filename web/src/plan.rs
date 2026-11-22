@@ -62,6 +62,7 @@ pub(crate) struct Facts {
     pub(crate) dynamic_setter: Cell<bool>,
     pub(crate) changing_mode: OnceCell<bool>,
     pub(crate) window_pins: OnceCell<bool>,
+    pub(crate) list_windows: OnceCell<BTreeMap<usize, crate::list_window::Window>>,
     pub(crate) ink_boundaries: OnceCell<Result<Vec<crate::mode::Ink>, String>>,
     pub(crate) live_shadow: bool,
     pub(crate) transactional: OnceCell<bool>,

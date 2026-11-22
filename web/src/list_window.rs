@@ -1,0 +1,822 @@
+//! Plan facts shared by cold projection and the browser window.
+use crate::events::reach::EdgeMargin;
+use crate::plan::Plan;
+use exact_kernel::{NodeType, PropId, StyleId};
+use exact_plan::{BindingKind, EventKind, NodesId, NodesRow, Opcode, RegionKind, RegionsId, Value};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Window {
+    pub pitch: f64,
+    pub port: Option<f64>,
+    pub document: bool,
+    pub measured: bool,
+    pub pins: bool,
+    pub end: bool,
+    pub start: bool,
+    pub scroll: bool,
+    pub fragments: bool,
+    fragment_children: bool,
+    pub edge_margin: bool,
+    margin: Option<EdgeMargin>,
+}
+
+impl Window {
+    pub fn cold_count(self, count: usize) -> usize {
+        count.min((self.port.unwrap_or(960.0) / self.pitch).ceil() as usize + 1)
+    }
+
+    pub fn row_fields(self, plan: &Plan) -> String {
+        let mut fields = format!(",windowPitch:{}", self.pitch);
+        let mixed = |fact: fn(&Window) -> bool| windows(plan).values().any(|w| !fact(w));
+        for (selected, property) in [
+            (
+                self.document && mixed(|w| w.document),
+                ",windowDocument:true",
+            ),
+            (
+                self.measured && mixed(|w| w.measured),
+                ",windowEstimate:true",
+            ),
+            (self.pins && mixed(|w| w.pins), ",windowPins:true"),
+            (self.scroll, ",windowScroll:true"),
+            (self.fragments, ",windowFragment:true"),
+            (
+                self.edge_margin && mixed(|w| w.edge_margin),
+                ",windowMargin:true",
+            ),
+        ] {
+            if selected {
+                fields.push_str(property);
+            }
+        }
+        fields
+    }
+}
+
+fn binding(
+    plan: &Plan,
+    node: &NodesRow,
+    kind: BindingKind,
+    id: u16,
+) -> Option<exact_plan::BindingsRow> {
+    node.bindings
+        .iter()
+        .map(|id| plan.binding(id))
+        .find(|b| b.kind == kind && b.id == id)
+}
+fn positive(value: Value) -> Option<f64> {
+    match value {
+        Value::Number(n) if n.is_finite() && n > 0.0 => Some(n),
+        _ => None,
+    }
+}
+fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
+    use StyleId::*;
+    let constant = |binding: exact_plan::BindingsRow| {
+        let mut ops = exact_runner::vm::instructions(plan.code(binding.expr));
+        let value = ops.next()?.ok()?;
+        if ops.next()?.ok()?.op != Opcode::Return || ops.next().is_some() {
+            return None;
+        }
+        Some(match value.op {
+            Opcode::Number => Value::Number(value.number),
+            Opcode::Bool => Value::Bool(value.args[0] != 0),
+            Opcode::Str => Value::str(plan.str(exact_plan::StrId(value.args[0] as u32))),
+            _ => return None,
+        })
+    };
+    let prop = |n: &NodesRow, p: PropId| constant(binding(plan, n, BindingKind::Prop, p as u16)?);
+    let style =
+        |n: &NodesRow, s: StyleId| constant(binding(plan, n, BindingKind::Style, s as u16)?);
+    let has_style =
+        |n: &NodesRow, s: StyleId| binding(plan, n, BindingKind::Style, s as u16).is_some();
+    let in_flow = |n: &NodesRow| {
+        (!has_style(n, PositionType)
+            || matches!(
+                style(n, PositionType).as_ref().and_then(Value::as_str),
+                Some("static" | "relative")
+            ))
+            && ![Top, Right, Bottom, Left, Transform]
+                .into_iter()
+                .any(|s| has_style(n, s))
+    };
+    if node.node_type != NodeType::List as u8
+        || !matches!(prop(node, PropId::Virtualized), Some(Value::Bool(true)))
+        || has_style(node, Display)
+            && style(node, Display).as_ref().and_then(Value::as_str) != Some("block")
+        || plan.nodes_at(Some(id), node.arm).next().is_some()
+        || !in_flow(node)
+        || [
+            RowGap,
+            PaddingTop,
+            PaddingBottom,
+            BorderWidthTop,
+            BorderWidthBottom,
+            ScrollSnapType,
+        ]
+        .into_iter()
+        .any(|s| has_style(node, s))
+    {
+        return None;
+    }
+    let mut regions = plan.regions_at(Some(id), node.arm);
+    let (_, region) = regions.next()?;
+    if region.kind != RegionKind::Each || region.key.len == 0 || regions.next().is_some() {
+        return None;
+    }
+    let mut arms = region.arms.iter();
+    let arm = arms.next()?;
+    let mut rows = plan.nodes_at(None, Some(arm));
+    let (root, row) = rows.next()?;
+    if rows.next().is_some()
+        || arms.next().is_some()
+        || plan.regions_at(None, Some(arm)).next().is_some()
+        || !matches!(
+            NodeType::from_wire(row.node_type),
+            Some(NodeType::View | NodeType::Text)
+        )
+        || !in_flow(&row)
+        || [MarginTop, MarginBottom, MinHeight, MaxHeight]
+            .into_iter()
+            .any(|s| has_style(&row, s))
+        || has_style(&row, Display)
+            && !matches!(
+                style(&row, Display).as_ref().and_then(Value::as_str),
+                Some("block" | "flex" | "grid")
+            )
+    {
+        return None;
+    }
+
+    let fixed = style(&row, Height).and_then(positive).filter(|_| {
+        ![PaddingTop, PaddingBottom, BorderWidthTop, BorderWidthBottom]
+            .into_iter()
+            .any(|s| has_style(&row, s))
+    });
+    if has_style(node, OverflowY)
+        && !matches!(
+            style(node, OverflowY).as_ref().and_then(Value::as_str),
+            Some("auto" | "scroll")
+        )
+    {
+        return None;
+    }
+    let port = style(node, Height).and_then(positive);
+    let flex_port = style(node, FlexGrow).and_then(positive).is_some()
+        && matches!(style(node, MinHeight), Some(Value::Number(0.0)));
+    let document = port.is_none() && !flex_port;
+    if document {
+        if style(node, Display).as_ref().and_then(Value::as_str) != Some("block")
+            || style(node, MaxHeight)?.as_str()? != "none"
+            || [Height, MinHeight, FlexGrow, FlexBasis, OverflowY]
+                .into_iter()
+                .any(|s| has_style(node, s))
+        {
+            return None;
+        }
+        let mut parent = node.parent;
+        let mut arm = node.arm;
+        while parent.is_some() || arm.is_some() {
+            if let Some(site) = parent {
+                let owner = plan.node(site);
+                if matches!(
+                    NodeType::from_wire(owner.node_type),
+                    Some(NodeType::ScrollView | NodeType::List)
+                ) || !in_flow(&owner)
+                    // A constrained ancestor can shrink the auto-overflow list into its own port.
+                    || [OverflowY, OverflowX, Height, MaxHeight, FlexBasis]
+                        .into_iter()
+                        .any(|s| {
+                            has_style(&owner, s)
+                                && !matches!(
+                                    style(&owner, s).as_ref().and_then(Value::as_str),
+                                    Some("auto" | "none") if !matches!(s, OverflowY | OverflowX)
+                                )
+                        })
+                {
+                    return None;
+                }
+                parent = owner.parent;
+                arm = owner.arm;
+            } else {
+                let region = plan.region(plan.arm(arm?).region);
+                parent = region.parent;
+                arm = region.arm;
+            }
+        }
+    } else if has_style(node, MaxHeight) || flex_port && has_style(node, Height) && port.is_none() {
+        return None;
+    }
+    let pitch = match fixed {
+        Some(pitch) => pitch,
+        None if binding(
+            plan,
+            node,
+            BindingKind::Prop,
+            PropId::EstimatedItemHeight as u16,
+        )
+        .is_none() =>
+        {
+            32.0
+        }
+        None => positive(prop(node, PropId::EstimatedItemHeight)?)?,
+    };
+    let start = node
+        .handlers
+        .iter()
+        .any(|h| plan.handler(h).event == EventKind::Reachstart);
+    let scroll =
+        node.handlers.iter().map(|h| plan.handler(h)).any(|h| {
+            h.event == EventKind::Scroll && plan.action(h.action).params.len > h.args.len + 2
+        });
+    let row_id = |node: &NodesRow, depth| {
+        binding(plan, node, BindingKind::Prop, PropId::Id as u16).is_some_and(|id| {
+            [Opcode::LoadItem, Opcode::LoadIndex]
+                .into_iter()
+                .any(|op| crate::active::access(plan, id.expr, op).contains(&depth))
+        })
+    };
+    let parent = Some(NodesId(root as u32));
+    let fragment_children = descendants(plan, parent, row.arm, 0, &row_id);
+    let end = node
+        .handlers
+        .iter()
+        .any(|h| plan.handler(h).event == EventKind::Reachend);
+    let margin = match prop(node, PropId::ReachMargin) {
+        Some(value) => value.as_str().and_then(EdgeMargin::parse),
+        None if binding(plan, node, BindingKind::Prop, PropId::ReachMargin as u16).is_none() => {
+            Some(EdgeMargin::default())
+        }
+        None => None,
+    };
+    let edge_margin = (start || end) && margin.is_none_or(EdgeMargin::nonzero);
+    Some(Window {
+        pitch,
+        port,
+        document,
+        measured: fixed.is_none(),
+        pins: can_pin(plan, &row)
+            || descendants(plan, parent, row.arm, 0, &|node, _| can_pin(plan, node)),
+        start,
+        scroll,
+        fragments: fragment_children || row_id(&row, 0),
+        fragment_children,
+        end,
+        edge_margin,
+        margin,
+    })
+}
+
+fn descendants(
+    plan: &Plan,
+    parent: Option<NodesId>,
+    arm: Option<exact_plan::ArmsId>,
+    depth: u32,
+    has_fact: &impl Fn(&NodesRow, u32) -> bool,
+) -> bool {
+    plan.nodes_at(parent, arm).any(|(id, node)| {
+        has_fact(&node, depth) || descendants(plan, Some(NodesId(id as u32)), arm, depth, has_fact)
+    }) || plan.regions_at(parent, arm).any(|(_, region)| {
+        region
+            .arms
+            .iter()
+            .any(|arm| descendants(plan, None, Some(arm), depth + 1, has_fact))
+    })
+}
+
+fn can_pin(plan: &Plan, node: &NodesRow) -> bool {
+    let kind = NodeType::from_wire(node.node_type);
+    matches!(
+        kind,
+        Some(NodeType::Pressable | NodeType::TextInput | NodeType::Control | NodeType::Video)
+    ) || node.bindings.iter().any(|b| {
+        let b = plan.binding(b);
+        b.kind == BindingKind::Prop
+            && [
+                PropId::Href,
+                PropId::Focusable,
+                PropId::Selectable,
+                PropId::TabIndex,
+            ]
+            .iter()
+            .any(|p| *p as u16 == b.id)
+    }) || kind == Some(NodeType::Text)
+        && !matches!(
+            binding(plan, node, BindingKind::Style, StyleId::UserSelect as u16)
+                .and_then(|b| exact_runner::vm::instructions(plan.code(b.expr))
+                    .next()?
+                    .ok())
+                .filter(|instruction| instruction.op == Opcode::Str)
+                .map(|instruction| plan.str(exact_plan::StrId(instruction.args[0] as u32))),
+            Some("none")
+        )
+}
+
+fn windows<'a>(plan: &'a Plan) -> &'a BTreeMap<usize, Window> {
+    plan.facts.list_windows.get_or_init(|| {
+        plan.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, node)| {
+                if node.node_type != NodeType::List as u8 || crate::routes::split::pane(plan, i) {
+                    return None;
+                }
+                admit(plan, NodesId(i as u32), &node).map(|window| (i, window))
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn pitch(plan: &Plan, id: NodesId) -> Option<Window> {
+    windows(plan).get(&(id.0 as usize)).copied()
+}
+
+pub(crate) fn contains_region(plan: &Plan, id: usize) -> bool {
+    if windows(plan).is_empty() {
+        return false;
+    }
+    let region = plan.region(RegionsId(id as u32));
+    contains(plan, region.parent, region.arm, true)
+}
+
+pub(crate) fn contains_node(plan: &Plan, node: &NodesRow) -> bool {
+    contains(plan, node.parent, node.arm, false)
+}
+
+fn contains(
+    plan: &Plan,
+    mut parent: Option<NodesId>,
+    mut arm: Option<exact_plan::ArmsId>,
+    stop_at_scroll: bool,
+) -> bool {
+    while parent.is_some() || arm.is_some() {
+        if let Some(site) = parent {
+            let node = plan.node(site);
+            match NodeType::from_wire(node.node_type) {
+                Some(NodeType::List) => return pitch(plan, site).is_some(),
+                Some(NodeType::ScrollView) if stop_at_scroll => return false,
+                _ => {}
+            }
+            (parent, arm) = (node.parent, node.arm);
+        } else if let Some(id) = arm {
+            let owner = plan.region(plan.arm(id).region);
+            (parent, arm) = (owner.parent, owner.arm);
+        }
+    }
+    false
+}
+
+pub(crate) fn enabled(plan: &Plan) -> bool {
+    !windows(plan).is_empty()
+}
+
+pub(crate) fn containment(plan: &Plan) -> bool {
+    plan.nodes.iter().enumerate().any(|(i, node)| {
+        !windows(plan).contains_key(&i)
+            && binding(plan, &node, BindingKind::Prop, PropId::Virtualized as u16).is_some()
+    })
+}
+
+pub(crate) fn unwindowed_reach(plan: &Plan) -> bool {
+    plan.nodes.iter().enumerate().any(|(i, node)| {
+        !windows(plan).contains_key(&i)
+            && node
+                .handlers
+                .iter()
+                .any(|id| plan.handler(id).event == EventKind::Reachend)
+    })
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Selection {
+    document: bool,
+    element: bool,
+    proven: bool,
+    estimated: bool,
+    pins: bool,
+    unpinned: bool,
+    pub reach: bool,
+    pub measured_reach: bool,
+    start: bool,
+    end: bool,
+    pub scroll: bool,
+    pub(crate) fragments: bool,
+    fragment_children: bool,
+    pub edge_margin: bool,
+    pub margin: Option<EdgeMargin>,
+    no_edge_margin: bool,
+}
+
+impl Selection {
+    pub(crate) fn include(&mut self, window: Window) {
+        self.document |= window.document;
+        self.element |= !window.document;
+        self.proven |= !window.measured;
+        self.estimated |= window.measured;
+        self.pins |= window.pins;
+        self.unpinned |= !window.pins;
+        if window.start || window.end {
+            self.margin = if self.reach && self.margin != window.margin {
+                None
+            } else {
+                window.margin
+            };
+            self.reach = true;
+        }
+        self.measured_reach |= (window.start || window.end) && window.measured;
+        self.start |= window.start;
+        self.end |= window.end;
+        self.scroll |= window.scroll;
+        self.fragments |= window.fragments;
+        self.fragment_children |= window.fragment_children;
+        self.edge_margin |= window.edge_margin;
+        self.no_edge_margin |= !window.edge_margin;
+    }
+
+    pub(crate) fn enabled(self) -> bool {
+        self.proven || self.estimated
+    }
+}
+
+pub(crate) fn runtime(
+    development: bool,
+    record_scroll: bool,
+    route_links: bool,
+    selection: Selection,
+    baked: bool,
+    retained: bool,
+    intersection: bool,
+) -> Result<String, String> {
+    let counter = |body| if development { body } else { "" };
+    let pins = |body| {
+        if selection.pins || selection.edge_margin {
+            body
+        } else {
+            ""
+        }
+    };
+    let focus = |body| if selection.pins { body } else { "" };
+    let margin = |body| if selection.edge_margin { body } else { "" };
+    let measured = |body| if selection.estimated { body } else { "" };
+    let cold = |body| if baked { body } else { "" };
+    let reached = |body| if selection.reach { body } else { "" };
+    let fragments = |body| if selection.fragments { body } else { "" };
+    let fragment_count = if selection.fragment_children {
+        "node.windowRowWork.fragmentNodes=0;"
+    } else {
+        ""
+    };
+    let either_port = selection.document && selection.element;
+    let mixed_extent = selection.proven && selection.estimated;
+    let mixed_pins = selection.pins && selection.unpinned;
+    let mixed_margin = selection.edge_margin && selection.no_edge_margin;
+    let port_part = |element, document, both| {
+        if either_port {
+            both
+        } else if selection.document {
+            document
+        } else {
+            element
+        }
+    };
+    let extent = |publish: &str, proven: &str| {
+        if mixed_extent {
+            format!("if(state.publish){publish}else {proven}")
+        } else if selection.estimated {
+            publish.to_owned()
+        } else {
+            proven.to_owned()
+        }
+    };
+    let measured_port = port_part("port", "rail", "port===node?port:rail");
+    let listen_pins = "node.addEventListener('focusout',queue,{signal});document.addEventListener('selectionchange',queue,{signal});";
+    let scroll = if mixed_extent {
+        "if(state.observer)state.scrolling=true;"
+    } else {
+        measured("state.scrolling=true;")
+    };
+    let scroll_report = if selection.scroll {
+        "if(row.windowScroll)state.scrollPending=true;"
+    } else {
+        ""
+    };
+    let read_offset = port_part(
+        "port.scrollTop",
+        "-rail.getBoundingClientRect().top",
+        "port===node?port.scrollTop:-rail.getBoundingClientRect().top",
+    );
+    #[rustfmt::skip]
+    let mut source = crate::control_emission::parts(
+        include_str!("list-window.js"),
+        &[
+            ("cold-rail", cold("node.firstElementChild||")),
+            ("cold-style", cold("if(!rail.style.position)")),
+            ("port", port_part("node", "document.scrollingElement", "row.windowDocument?document.scrollingElement:node")),
+            ("scroll-target", port_part("node", "document", "port===node?node:document")),
+            ("make-extent", if selection.proven {
+                "offsetAt:i=>i*pitch,rowAt:y=>Math.max(0,Math.floor(y/pitch)),"
+            } else { "" }),
+            (
+                "resize",
+                if mixed_extent {
+                    "entries=>{state.resize?.(entries);queue();}"
+                } else if selection.estimated {
+                    "entries=>{state.resize(entries);queue();}"
+                } else {
+                    "queue"
+                },
+            ),
+            (
+                "measured-port",
+                &if selection.estimated {
+                    let guard = if mixed_extent {
+                        "if(row.windowEstimate)"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{guard}measuredWindowExtent(state,observer,{measured_port},signal,scrollTarget);"
+                    )
+                } else {
+                    String::new()
+                },
+            ),
+            ("observe-document-rail", port_part("", "observer.observe(rail);", "if(port!==node)observer.observe(rail);")),
+            ("port-rect", port_part(
+                "",
+                "const rect=rail.getBoundingClientRect();",
+                "const rect=port===node?null:rail.getBoundingClientRect();",
+            )),
+            ("hidden-document-rail", port_part("", "||!rect.width&&!rect.height", "||rect&&!rect.width&&!rect.height")),
+            ("scroll-record", if selection.scroll { "scrollRecord:row.windowScroll," } else { "" }),
+            ("fragment-open", fragments("if(row.windowFragment)windowFragmentLists.add(state);")),
+            ("fragment-close", fragments("windowFragmentLists.delete(state);")),
+            ("fragment-queue", fragments("if(row.windowFragment)windowQueueFragment();")),
+            ("fragment-argument", fragments(",landing")),
+            ("fragment-offset", fragments("if(landing!==undefined)offset=offsetAt(landing);")),
+            ("fragment-write", fragments("landing===undefined&&")),
+            ("fragment-work", &format!("{}{}", fragments(counter("node.windowRowWork.fragments=0;")), counter(fragment_count))),
+            (
+                "scroll-queue",
+                &if scroll.is_empty() && scroll_report.is_empty() {
+                    "queue".to_owned()
+                } else {
+                    format!("()=>{{{scroll}{scroll_report}queue();}}")
+                },
+            ),
+            ("report-scroll", if selection.scroll {
+                "if(state.scrollPending){state.scrollPending=false;state.reportScroll?.(windowScrollEvent(state));}"
+            } else { "" }),
+            ("disconnect-intersection", if intersection { "node._windowIntersection?.disconnect();" } else { "" }),
+            (
+                "mark-keys",
+                if mixed_extent {
+                    "state.markKeys?.(changed);"
+                } else {
+                    measured("state.markKeys(changed);")
+                },
+            ),
+            ("prepare-extent", &extent(
+                "state.publish(state.offsetAt(rows.length));",
+                "state.rail.style.height=(rows.length*pitch)+'px';",
+            )),
+            ("edge-height", reached("state.height=")),
+            ("read-offset", port_part("port.scrollTop", "-rect.top", "rect?-rect.top:port.scrollTop")),
+            ("read-clamped", read_offset),
+            // CSS Scroll Anchoring suppresses adjustments at a scroller's zero offset.
+            // https://drafts.csswg.org/css-scroll-anchoring/#suppression-triggers
+            ("anchor-active", port_part(
+                "actual>0",
+                "actual>=0&&port.scrollTop>0",
+                "(port===node?actual>0:actual>=0&&port.scrollTop>0)",
+            )),
+            ("key-offset", if record_scroll {
+                "offset=windowOffset(state,key,offset-top,rows)??offset;"
+            } else {
+                "const i=state.keys.get(key)??-1;\nif(i>=0)offset+=offsetAt(i)-top;"
+            }),
+            ("shrink-source", &extent(
+                "state.publish(offsetAt(rows.length),true);",
+                "rail.style.height=offsetAt(rows.length)+'px';",
+            )),
+            (
+                "revise-extent",
+                if mixed_extent {
+                    "changed=state.revise?.(rows)||changed;"
+                } else {
+                    measured("changed=state.revise(rows)||changed;")
+                },
+            ),
+            ("unwatch-band", measured("for(const slot of slots.values())if(slot.parentElement!==rail)state.observer?.unobserve(slot);")),
+            ("observe", measured("state.observer?.observe(slot);")),
+            ("observe-crossing", measured("state.observer?.observe(slot);")),
+            ("unobserve", measured("state.observer?.unobserve(slot);")),
+            (
+                "publish-extent",
+                if mixed_extent {
+                    "if(state.revise)state.publish(offsetAt(rows.length));"
+                } else {
+                    measured("state.publish(offsetAt(rows.length));")
+                },
+            ),
+            ("scroll-owner", port_part(
+                "node.scrollTo({top:offset,behavior:'instant'});",
+                "window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});",
+                "{if(port===node)node.scrollTo({top:offset,behavior:'instant'});else window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});}",
+            )),
+            ("adopt", cold("windowAdopt(state,rows);")),
+            (
+                "edge-margin",
+                if mixed_margin {
+                    "edgeMargin:row.windowMargin,"
+                } else {
+                    ""
+                },
+            ),
+            (
+                "read-pins",
+                &format!(
+                    "{}{}{}{}{}",
+                    pins(if selection.pins {
+                        "const pins=[],"
+                    } else {
+                        "const pins=[];"
+                    }),
+                    focus("selection=document.getSelection();"),
+                    if mixed_pins {
+                        "if(node._windowPins)"
+                    } else {
+                        ""
+                    },
+                    focus(concat!(
+                        "for(let target of [document.activeElement,",
+                        "selection?.isCollapsed?null:selection?.anchorNode,selection?.isCollapsed?null:selection?.focusNode]){",
+                        "while(target&&target.parentElement!==rail)target=target.parentElement;",
+                        "if(!target)continue;let i=Number(target.getAttribute('aria-posinset'))-1;",
+                        "const key=target.firstElementChild?.dataset.k;",
+                        "if(changed&&rows[i]?.key!==key)i=state.keys.get(key)??-1;",
+                        "if(i>=0&&(i<first||i>=end)&&!pins.includes(i))pins.push(i);}"
+                    )),
+                    if mixed_margin {
+                        "if(state.edgeMargin)windowEdgePins(state,first,end,offset,height,pins);"
+                    } else {
+                        margin("windowEdgePins(state,first,end,offset,height,pins);")
+                    },
+                ),
+            ),
+            (
+                "listen-pins",
+                &if mixed_pins {
+                    format!("if(row.windowPins){{node._windowPins=true;{listen_pins}}}")
+                } else {
+                    focus(listen_pins).to_owned()
+                },
+            ),
+            ("enter-band", if selection.edge_margin { "const enter=" }
+                else { "windowOutside(first,end,state.first,state.end," }),
+            ("finish-band", if selection.edge_margin {
+                ";windowOutside(first,end,state.first,state.end,enter);for(const i of pins)enter(i);"
+            } else { ");" }),
+            ("order-leading-pin", if selection.start {
+                margin("if(i<first&&!next)next=slots.get(first)||null;")
+            } else { "" }),
+            ("same-pins", pins("&&pins.join()===state.pins?.join()")),
+            ("keep-pin", pins("if(pins.includes(i))return;")),
+            ("merge-pins", pins(".concat(pins).sort((a,b)=>a-b)")),
+            ("leave-pins", pins("for(const i of state.pins||[])if(i<first||i>=end)leave(i);")),
+            ("order-pins", pins("for(const pin of pins)if(pin>i&&(!next||pin<Number(next.getAttribute('aria-posinset'))-1))next=slots.get(pin);")),
+            ("skip-pin", pins("if(slots.has(i))return;")),
+            ("save-pins", pins("state.pins=pins;")),
+            ("queue-edge", match (selection.start, selection.end) {
+                (true, true) => "node._edgeQueue?.();node._startQueue?.();",
+                (true, false) => "node._startQueue?.();",
+                (false, true) => "node._edgeQueue?.();",
+                _ => "",
+            }),
+            ("reset-rail-slots", if retained { "rail._slots=null;" } else { "" }),
+            ("work-init", counter("node.windowRowWork={frames:0,reads:0,positions:0,mounted:0,removed:0,patches:0,prefix:0,measurements:0,discovered:0,reindexed:0};")),
+            ("work-discover", counter("node.windowRowWork.discovered++;")),
+            ("work-frame", counter("const windowWork=node.windowRowWork;windowWork.frames++;windowWork.reads+=2;")),
+            ("work-leave", counter("const work=state.node.windowRowWork;work.positions++;work.removed++;")),
+            ("work-enter", counter("windowWork.positions++;windowWork.mounted++;windowWork.patches++;")),
+            ("work-publish", counter("windowWork.positions+=wanted.length;windowWork.patches+=wanted.length;")),
+        ],
+    )?;
+    for (selected, runtime) in [
+        (baked, include_str!("list-window-baked.js")),
+        (
+            baked || selection.scroll,
+            include_str!("list-window-item.js"),
+        ),
+        (selection.scroll, include_str!("list-window-scroll.js")),
+        (intersection, include_str!("list-window-intersection.js")),
+    ] {
+        if selected {
+            source.push_str(runtime);
+        }
+    }
+    if record_scroll {
+        source.push_str(&crate::control_emission::parts(
+            include_str!("list-window-anchor.js"),
+            &[("offset-read", read_offset)],
+        )?);
+    }
+    if selection.edge_margin {
+        let (read, [before, after]) = match selection.margin {
+            Some(margin) => ("", margin.expressions("height")),
+            None => (
+                "const [before,after]=listEdgeMargins(node,height);",
+                ["before".into(), "after".into()],
+            ),
+        };
+        source.push_str(&crate::control_emission::parts(
+            include_str!("list-window-edge.js"),
+            &[
+                ("margins", read),
+                ("leading-edge", &if selection.start {
+                    format!("if(first>0&&node._startQueue&&offsetAt(1)>offset-({before})&&!pins.includes(0))pins.push(0);")
+                } else { String::new() }),
+                ("trailing-edge", &if selection.end {
+                    format!("if(last>=end&&node._edgeQueue&&offsetAt(last)<offset+height+{after}&&!pins.includes(last))pins.push(last);")
+                } else { String::new() }),
+            ],
+        )?);
+    }
+    if selection.fragments {
+        if selection.fragment_children {
+            let arg = counter(",work");
+            let count = counter("work.fragmentNodes++;");
+            source.push_str(&format!(
+                "function windowFragmentRow(row,id{arg}){{{count}return row.attrs.id===id||row.children?.some(child=>windowFragmentRow(child,id{arg}));}}\n"
+            ));
+        }
+        source.push_str(&crate::control_emission::parts(
+            include_str!("list-window-fragment.js"),
+            &[
+                (
+                    "fragment-read",
+                    counter("state.node.windowRowWork.fragments++;"),
+                ),
+                (
+                    "fragment-match",
+                    if selection.fragment_children {
+                        if development {
+                            "windowFragmentRow(row,id,state.node.windowRowWork)"
+                        } else {
+                            "windowFragmentRow(row,id)"
+                        }
+                    } else {
+                        "row.attrs.id===id"
+                    },
+                ),
+                (
+                    "fragment-target",
+                    if selection.fragment_children {
+                        "document.getElementById(id)"
+                    } else {
+                        "state.slots.get(index)?.firstElementChild"
+                    },
+                ),
+                (
+                    "click-fallback",
+                    if route_links {
+                        "if(!window.navigation)"
+                    } else {
+                        ""
+                    },
+                ),
+            ],
+        )?);
+    }
+    if selection.estimated {
+        let work = counter("node.windowRowWork.prefix++;");
+        let extent = crate::control_emission::parts(
+            include_str!("list-window-measured.js"),
+            &[
+                ("measure-count", counter("const {node}=state;")),
+                ("work-add", work),
+                ("work-sum", work),
+                ("work-search", work),
+                ("work-reindex", counter("node.windowRowWork.reindexed++;")),
+                (
+                    "work-measure",
+                    counter("node.windowRowWork.measurements++;"),
+                ),
+            ],
+        )?;
+        source.push_str(&extent);
+    }
+    if development {
+        return Ok(source);
+    }
+    // Only the runtime templates and their fixed parts enter this fragment.
+    let mut release = String::with_capacity(source.len());
+    for line in source.lines().map(str::trim) {
+        if !line.is_empty() && !line.starts_with("//") {
+            release.push_str(line);
+            release.push('\n');
+        }
+    }
+    Ok(release)
+}

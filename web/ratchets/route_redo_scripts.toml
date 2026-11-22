@@ -122,11 +122,11 @@
 "members-dev" = [18355]
 "notes/404.html-dev" = [18076]
 "notes/routes/1.html-dev" = [18076]
-"web-fixture/turn-startup/8/404.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
-"web-fixture/turn-startup/8/cart/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
-"web-fixture/turn-startup/8/collection/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
-"web-fixture/turn-startup/8/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
-"web-fixture/turn-startup/8/search/index.html-dev" = [100, 20481] # Shared task and frame placement changes script 2 by +34 Brotli bytes.
+"web-fixture/turn-startup/8/404.html-dev" = [100, 21302] # The measured window shares fresh-entry scroll placement.
+"web-fixture/turn-startup/8/cart/index.html-dev" = [100, 21302] # The measured window shares fresh-entry scroll placement.
+"web-fixture/turn-startup/8/collection/index.html-dev" = [100, 21302] # The measured window shares fresh-entry scroll placement.
+"web-fixture/turn-startup/8/index.html-dev" = [100, 21302] # The measured window shares fresh-entry scroll placement.
+"web-fixture/turn-startup/8/search/index.html-dev" = [100, 21302] # The measured window shares fresh-entry scroll placement.
 
 # Routed release scripts include scoped redo and corrective receipts. Eligible visit slots add kept rows and turn rollback.
 # The resource and member publications carry the shared writer, with no kept-row helper.
@@ -168,8 +168,8 @@
 "members-release" = [10889]
 "notes/404.html-release" = [10693]
 "notes/routes/1.html-release" = [10693]
-"web-fixture/turn-startup/8/404.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
-"web-fixture/turn-startup/8/cart/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
-"web-fixture/turn-startup/8/collection/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
-"web-fixture/turn-startup/8/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
-"web-fixture/turn-startup/8/search/index.html-release" = [100, 12557] # Shared task and frame placement changes script 2 by +63 Brotli bytes.
+"web-fixture/turn-startup/8/404.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
+"web-fixture/turn-startup/8/cart/index.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
+"web-fixture/turn-startup/8/collection/index.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
+"web-fixture/turn-startup/8/index.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
+"web-fixture/turn-startup/8/search/index.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.

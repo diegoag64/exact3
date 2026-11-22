@@ -389,9 +389,10 @@ for(const mode of ['release','development'])test(`${mode} deferred activation re
 
 const coldMarkup=s=>s.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g,'');
 const listCount=e=>e("document.querySelector('[data-testid=count]').textContent");
-async function countInList(e,send){
+async function countInList(e,send,windowed=false){
  expect(await listCount(e)).toBe('0');
  await click(e,send,'[data-testid=bump]');
+ if(windowed)await e('new Promise(resolve=>requestAnimationFrame(resolve))');
  expect(await listCount(e)).toBe('1');
 }
 function copiedLeaf(s){
@@ -406,7 +407,8 @@ function copiedLeaf(s){
 }
 for(const mode of ['release','development']){
  test(`${mode} counter directly in a copied list row updates and agrees with a cold rebuild`,async()=>{
-  for(const name of ['list-counter','list-counter-styled'])await page(name,mode,countInList);
+  await page('list-counter',mode,countInList);
+  await page('list-counter-styled',mode,(e,send)=>countInList(e,send,true));
   for(const mutate of [undefined,coldMarkup])expect(await page('list-counter-rebuilt',mode,listCount,mutate)).toBe('1');
  });
  test(`${mode} subscribing a copied list row freezes the counter`,async()=>{

@@ -1,0 +1,141 @@
+const windowLists=new WeakMap();
+function windowRows(node,row){
+  const rows=row.children,pitch=row.windowPitch;
+  let state=windowLists.get(node);
+  if(!state){
+    const rail=/*control.cold-rail*/node.appendChild(document.createElement('div'));
+    /*control.cold-style*/rail.style.cssText='position:relative;overflow-anchor:none;flex:none';
+    rail.dataset.k='window-rail';
+    rail._windowRail=true;
+    const abort=new AbortController(),signal=abort.signal;
+    const port=/*control.port*/;
+    const scrollTarget=/*control.scroll-target*/;
+    const queue=()=>{if(!state.frame)state.frame=requestAnimationFrame(()=>{
+      state.frame=0;
+      windowBand(node,state);
+      /*control.queue-edge*//*control.report-scroll*/
+    });};
+    state={rail,node,port,pitch,slots:new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,
+      /*control.make-extent*//*control.scroll-record*//*control.edge-margin*/
+      close(){abort.abort();observer.disconnect();cancelAnimationFrame(state.frame);/*control.fragment-close*/}
+    };
+    const observer=new ResizeObserver(/*control.resize*/);
+    /*control.measured-port*/
+    /*control.adopt*/
+    windowLists.set(node,state);/*control.fragment-open*/
+    /*control.work-init*//*control.fragment-work*/
+    scrollTarget.addEventListener('scroll',/*control.scroll-queue*/,{passive:true,signal});
+    observer.observe(port);
+    /*control.observe-document-rail*/
+    /*control.listen-pins*/
+  }
+  if(state.next===rows)return;
+  const before=state.next||[],keys=state.keys,changed=[];
+  for(let i=0;i<rows.length;i++){
+    /*control.work-discover*/
+    if(keys.get(rows[i].key)!==i)changed.push(i);
+  }
+  for(let i=rows.length;i<before.length;i++)changed.push(i);
+  for(const i of changed)if(i<before.length)keys.delete(before[i].key);
+  for(const i of changed)if(i<rows.length)keys.set(rows[i].key,i);
+  state.next=rows;
+  /*control.mark-keys*/
+  state.shorter||=rows.length<before.length;
+  if(changed[0]<before.length)for(const [i,slot]of state.slots)
+    if(!keys.has(slot.dataset.k.slice(2)))windowRemoveSlot(state,i,slot);
+  if(rows.length>=before.length){
+    /*control.prepare-extent*/
+  }
+  state.queue();/*control.fragment-queue*/
+}
+function windowRemoveSlot(state,i,slot){
+  if(!slot)return;
+  /*control.work-leave*/
+  patch(slot,[]);
+  /*control.unobserve*/
+  slot.remove();
+  state.slots.delete(i);
+}
+function windowOutside(first,end,keepFirst,keepEnd,visit){
+  for(let i=end-1;i>=Math.max(first,keepEnd);i--)visit(i);
+  for(let i=Math.min(end,keepFirst)-1;i>=first;i--)visit(i);
+}
+function windowSlot(state,i){
+  const row=state.next[i];
+  return {tag:'div',key:'w:'+row.key,attrs:{role:'listitem','aria-posinset':i+1,'aria-setsize':state.next.length,
+    style:'position:absolute;inset-inline:0;top:'+state.offsetAt(i)+'px'},children:[row]};
+}
+function windowBand(node,state/*control.fragment-argument*/){
+  const {rail,port,slots,next:rows,rowAt,offsetAt}=state;
+  if(!node.isConnected)return;
+  const height=/*control.edge-height*/port.clientHeight;/*control.port-rect*/
+  let actual=/*control.read-offset*/;
+  /*control.work-frame*/
+  if(!height/*control.hidden-document-rail*/)return;
+  const previous=state.rows;
+  let offset=actual,changed=previous!==rows;
+  const at=rowAt(actual),key=previous?.[at]?.key;
+  const top=offsetAt(at);
+  /*control.revise-extent*/
+  if(changed&&key!==undefined&&/*control.anchor-active*/){
+    /*control.key-offset*/
+  }
+  if(state.shorter){
+    state.shorter=false;
+    /*control.shrink-source*/
+    if(!state.keys.has(key))offset=actual=/*control.read-clamped*/;
+  }
+  /*control.fragment-offset*/const start=rowAt(offset),bottom=offset+height,last=rowAt(bottom);
+  if(!start)state.lead=1;
+  else if(start!==state.start&&offset!==state.offset)state.lead=Math.sign(offset-state.offset);
+  const first=Math.min(rows.length,Math.max(0,start-1-(state.lead<0)));
+  const end=Math.min(rows.length,Math.max(first,last+(offsetAt(last)<bottom)+1+(state.lead>0)));
+  state.offset=offset;
+  state.start=start;
+  /*control.read-pins*/
+  /*control.publish-extent*/
+  if(!changed&&first===state.first&&end===state.end/*control.same-pins*/)return;
+  const leave=i=>{
+    /*control.keep-pin*/
+    windowRemoveSlot(state,i,slots.get(i));
+  };
+  if(changed){
+    const wanted=Array.from({length:end-first},(_,i)=>first+i)/*control.merge-pins*/;
+    patch(rail,wanted.map(i=>windowSlot(state,i)));
+    /*control.unwatch-band*/
+    slots.clear();
+    wanted.forEach((i,j)=>{
+      const slot=rail.children[j];
+      slots.set(i,slot);
+      /*control.observe*/
+    });
+    /*control.work-publish*/
+    state.rows=rows;
+  }else{
+    windowOutside(state.first,state.end,first,end,leave);
+    /*control.leave-pins*/
+    /*control.enter-band*/i=>{
+      /*control.skip-pin*/
+      const fragment=document.createDocumentFragment();
+      patch(fragment,[windowSlot(state,i)]);
+      const slot=fragment.firstElementChild;
+      let next=slots.get(i+1)||null;/*control.order-leading-pin*/
+      /*control.order-pins*/
+      rail.insertBefore(slot,next);
+      slots.set(i,slot);
+      /*control.work-enter*/
+      /*control.observe-crossing*/
+    }/*control.finish-band*/
+    /*control.reset-rail-slots*/
+  }
+  state.first=first;
+  state.end=end;
+  /*control.save-pins*/
+  if(/*control.fragment-write*/offset!==actual)/*control.scroll-owner*/
+}
+function windowDropTree(node){/*control.disconnect-intersection*/
+  const state=windowLists.get(node);
+  if(state){state.close();windowLists.delete(node);}
+  for(const child of node.children??node._slots?.values()??[])windowDropTree(child);
+}
+r.addEventListener('exact-retire',()=>windowDropTree(r));

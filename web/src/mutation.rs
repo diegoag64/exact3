@@ -33,6 +33,7 @@ pub(crate) fn script(
         plan.fetches.is_empty() && plan.resources.is_empty() && plan.mutations.is_empty();
     let deferred_local = census.split_regions && !cold && no_requests;
     let local = deferred_local
+        || crate::list_window::enabled(plan) && no_requests && plan.timers.is_empty() && !cold
         || ((!development || crate::window_mode::enabled(plan) && plan.axes.len() == 1)
             && (crate::projection::nodes::controlled(plan)
                 || plan.facts.live_shadow
@@ -325,6 +326,7 @@ pub(crate) fn script(
     plan.facts.visit_resource_inputs.set(false);
     let head_helpers = plan.facts.expr_helpers.take();
     census.mode_children = false;
+    census.list_windows = Default::default();
     let view = view(plan, None, None, census, instances);
     page.view_helpers = plan.facts.expr_helpers.get();
     plan.facts
@@ -402,6 +404,14 @@ pub(crate) fn script(
             (
                 "adopt-rows",
                 crate::viewport_list::adopt_rows(plan, development, startup),
+            ),
+            (
+                "window-adopt",
+                if page.window_baked {
+                    "&&row.windowPitch===undefined"
+                } else {
+                    ""
+                },
             ),
             ("adopt-site", &adopt_site),
         ],
@@ -542,7 +552,32 @@ pub(crate) fn script(
     let retire_events = if retire { "retireEvents(node);" } else { "" };
     let retire_pins = if window_pins { "dropPins(node);" } else { "" };
     let drawing = plan.facts.drawings.enabled();
-    let mut row_hooks = controls.rows(&format!("{retire_pins}{retire_events}"));
+    let retire_row = format!("{retire_pins}{retire_events}");
+    let retire_window = if census.list_windows.enabled() {
+        "windowDropTree(node);"
+    } else {
+        ""
+    };
+    let remove_tree = format!("{retire_window}{retire_row}");
+    let mut row_hooks = controls.rows(&remove_tree);
+    row_hooks.window_rows = census.list_windows.enabled();
+    row_hooks.window_reach = census.list_windows.reach;
+    row_hooks.window_measured_reach = census.list_windows.measured_reach;
+    row_hooks.window_scroll = census.list_windows.scroll;
+    row_hooks.window_margin = (census.list_windows.edge_margin, census.list_windows.margin);
+    row_hooks.contained_reach =
+        !row_hooks.window_reach || crate::list_window::unwindowed_reach(plan);
+    if row_hooks.window_rows
+        && row_hooks.control_dispatch.is_none()
+        && !plan.nodes.iter().any(|n| {
+            crate::projection::nodes::plan_element(plan, &n).is_ok_and(|(tag, _)| {
+                matches!(tag.as_str(), "input" | "select" | "textarea" | "option")
+            })
+        })
+    {
+        row_hooks.row_input = false;
+        row_hooks.attrs.clear();
+    }
     row_hooks.retain_events = plan.facts.visit_resource_inputs.get()
         && !(development && crate::window_mode::bare(plan).is_some());
     if development {
@@ -591,7 +626,7 @@ pub(crate) fn script(
         &kinds,
         cold,
         multi,
-        !cold || census.input,
+        row_hooks.row_input && (!cold || census.input),
         &row_hooks,
         inert,
         routed,
@@ -644,9 +679,13 @@ pub(crate) fn script(
     } else {
         dom
     };
-    let dom = crate::viewport_list::dom(plan, dom, retire_pins)?;
-    let mut dom =
-        crate::viewport_list::preserve(plan, dom, &format!("{retire_events}{retire_pins}"))?;
+    let dom = crate::viewport_list::dom(plan, dom, &format!("{retire_window}{retire_pins}"))?;
+    let mut dom = crate::viewport_list::preserve(
+        plan,
+        dom,
+        &format!("{retire_window}{retire_events}{retire_pins}"),
+        census.list_windows.enabled(),
+    )?;
     if count_platform {
         const ROWS: &str = "for(const row of rows){";
         let hook = crate::active::events::replace_once;
@@ -654,6 +693,20 @@ pub(crate) fn script(
     }
     js.push_str(&dom);
     js.push_str(&row_hooks.listeners);
+    if census.list_windows.enabled() {
+        js.push_str(&crate::list_window::runtime(
+            development,
+            routed,
+            routed
+                && authored.is_some_and(|plan| {
+                    crate::routes::input(plan) && plan.facts.cold_region.is_none()
+                }),
+            census.list_windows,
+            page.window_baked,
+            viewport_lists,
+            kinds.contains(&exact_plan::EventKind::Intersect),
+        )?);
+    }
 
     js = crate::leaf_updates::wire(plan, js)?;
     if census.mode_children {

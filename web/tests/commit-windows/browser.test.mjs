@@ -618,13 +618,17 @@ function failureProbe(html, fixture, mode, seed) {
   const adopt = 'adopt(r,view());';
   once(adopt, `${countViewport}const recoverFailure=failedTurn;failedTurn=(...args)=>{
     const before=${rows}, deliveryError=turn.error?.message;
-    ${viewport ? 'const regions=[...viewportRegions];' : ''}
+    ${viewport ? `const regions=[...viewportRegions],window=windowLists.get(probe.by('windowed'));
+      const measured=()=>[...window.slots.keys()].map(i=>[window.next[i].key,window.measured(window.next[i].key),window.offsetAt(i)]);
+      const measurements=JSON.stringify(measured());` : ''}
     globalThis.startLate=true;
     const result=recoverFailure(...args);
+    ${seed === 'leak-window' ? 'window.rail.style.height=1+window.rail.offsetHeight+"px";' : ''}
     globalThis.startLate=false;
     (globalThis.failures??=[]).push({before,after:${rows},result,deliveryError,
       pending:mutations.map(m=>m.pending),forced:[...forced]${late ? ',late:[initialized,read().at(-1)]' : ''}
       ${viewport ? ',sameRegions:regions.length===viewportRegions.size&&regions.every(([key,row])=>viewportRegions.get(key)===row)' : ''}
+      ${viewport ? ',sameMeasurements:measurements===JSON.stringify(measured()),measured:JSON.parse(measurements).filter(row=>row[1]).length' : ''}
       ${countViewport ? ',counts:takeCounts()' : ''}});
     return result;
   };${adopt}`);
@@ -767,19 +771,35 @@ for (const mode of modes) {
 
 for (const mode of modes) {
   test('failure preparation restores viewport range records/' + mode, async () => {
-    const seeds = [undefined, 'no-viewport-frame'];
+    const seeds = [undefined, 'no-viewport-frame', 'leak-window'];
     if (mode === 'development') seeds.push('extra-viewport-frame');
     for (const size of [8, 64]) for (const seed of seeds) {
       await failurePage('failure-viewport', mode, async (page, reply, refusal) => {
         if (size === 64) developmentVerdict(mode, await press(page, 'expand'), 'Accepted');
         expect(await page.getByTestId('stable-row').count()).toBe(size);
+        const window = page.getByTestId('windowed');
+        await window.evaluate(node => { node.scrollTop = 76; });
+        const snapshot = () => window.evaluate(node => ({
+          extent:node.scrollHeight, scroll:node.scrollTop,
+          rows:[...node.querySelectorAll('[data-testid^=window-row-]')].map(row=>[
+            row.dataset.testid,row.getBoundingClientRect().top-node.getBoundingClientRect().top
+          ]),
+        }));
+        await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(
+          () => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))));
+        const before = await snapshot();
+        expect(before.rows.length).toBeGreaterThan(0);
+        expect(before.rows.length).toBeLessThan(size);
         if (mode === 'development') await page.evaluate(() => countViewport());
         await reply(0, '/read', 500);
         const failed = await refusal();
         expect(failed.sameRegions).toBe(seed !== 'no-viewport-frame');
+        expect(failed.sameMeasurements).toBe(true);
+        expect(failed.measured).toBeGreaterThan(0);
+        expect(JSON.stringify(await snapshot()) === JSON.stringify(before)).toBe(seed !== 'leak-window');
         if (mode === 'development') {
           const {frames, writes, ms} = failed.counts;
-          expect(frames).toBe(seed === 'extra-viewport-frame' ? 3 : seed ? 1 : 2);
+          expect(frames).toBe(seed === 'extra-viewport-frame' ? 3 : seed === 'no-viewport-frame' ? 1 : 2);
           expect(writes).toBe(2);
           console.info('FAILURE_VIEWPORT', {size, seed, frames, writes, ms});
         }

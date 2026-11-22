@@ -395,6 +395,7 @@ fn navigation_helpers(
     scroll: bool,
     deferred: bool,
     startup: bool,
+    fragments: bool,
 ) -> Result<String, String> {
     let authored = plan
         .handlers
@@ -409,6 +410,14 @@ fn navigation_helpers(
         include_str!("route-links.js").into(),
         &[
             ("/*startup*/", if startup { "adoption||" } else { "" }),
+            (
+                "/*fragment*/\n",
+                if fragments {
+                    "  if(anchor&&r.contains(anchor)&&event.cancelable&&windowRepeatFragment(event.destination.url)){event.preventDefault();return true;}\n"
+                } else {
+                    ""
+                },
+            ),
             (
                 "/*listener*/",
                 if deferred {
@@ -777,9 +786,11 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
             let end = "})();</script>";
             let body = script.strip_suffix(end).ok_or("route script wrapper")?;
             let scroll = !scroll_kinds(plan).is_empty();
-            let helpers = navigation_helpers(&selected, scroll, false, page.startup_boundary)?;
+            let fragments = census.list_windows.fragments;
+            let helpers =
+                navigation_helpers(&selected, scroll, false, page.startup_boundary, fragments)?;
             if census.split_regions {
-                let deferred = navigation_helpers(&selected, scroll, true, false)?;
+                let deferred = navigation_helpers(&selected, scroll, true, false, fragments)?;
                 page.region_edits.push(crate::regions::Edit::at(
                     body.len(),
                     &helpers,

@@ -10,6 +10,7 @@ pub(crate) enum Carried {
     Key,
     Hover,
     Scroll,
+    Intersection,
     Location,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub(crate) enum Attachment {
     Hover,
     Frame,
     Edge,
+    Intersection,
     Navigation,
     Form,
 }
@@ -57,7 +59,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Transformgeometry => Disposition::Refused("transformgeometry needs its own web delivery mechanism"),
         E::Transformrelease => Disposition::Refused("transformrelease needs its own web delivery mechanism"),
         E::Reorderdrop => Disposition::Refused("reorderdrop needs its own web delivery mechanism"),
-        E::Reachstart => Disposition::Refused("reachstart needs its own web delivery mechanism"),
+        E::Reachstart => Disposition::Lowered(Lowered { dom: "reachstart", inline: false, carried: Carried::None, attachment: Attachment::Edge }),
         E::Reachend => Disposition::Lowered(Lowered { dom: "reachend", inline: false, carried: Carried::None, attachment: Attachment::Edge }),
         E::Loadedmetadata => Disposition::Refused("loadedmetadata needs its own web delivery mechanism"),
         E::Durationchange => Disposition::Refused("durationchange needs its own web delivery mechanism"),
@@ -99,7 +101,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Fullscreenchange => Disposition::Refused("fullscreenchange needs its own web delivery mechanism"),
         E::Keyup => Disposition::Lowered(Lowered { dom: "keyup", inline: false, carried: Carried::Key, attachment: Attachment::Listener }),
         E::Keycapture => Disposition::Lowered(Lowered { dom: "keydown", inline: false, carried: Carried::Key, attachment: Attachment::Capture }),
-        E::Intersect => Disposition::Refused("intersect needs its own web delivery mechanism"),
+        E::Intersect => Disposition::Lowered(Lowered { dom: "intersect", inline: false, carried: Carried::Intersection, attachment: Attachment::Intersection }),
         E::Focusin => Disposition::Lowered(Lowered { dom: "focusin", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Focusout => Disposition::Lowered(Lowered { dom: "focusout", inline: false, carried: Carried::None, attachment: Attachment::Listener }),
         E::Close => Disposition::Refused("close needs its own web delivery mechanism"),
@@ -127,6 +129,20 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
     }
 }
 pub(crate) fn admit(kind: EventKind) -> Result<Lowered, String> {
+    admit_for(kind, false)
+}
+pub(crate) fn admit_for(kind: EventKind, window: bool) -> Result<Lowered, String> {
+    if !window {
+        match kind {
+            EventKind::Reachstart => {
+                return Err("reachstart needs an admitted windowed list with keyed rows".into())
+            }
+            EventKind::Intersect => {
+                return Err("intersect needs a row inside an admitted windowed list".into())
+            }
+            _ => {}
+        }
+    }
     match disposition(kind) {
         Disposition::Lowered(row) => Ok(row),
         Disposition::Refused(reason) => Err(reason.into()),
@@ -162,7 +178,11 @@ pub(crate) fn replace_once(
 }
 /// The runner appends carried values after authored arguments. Scroll always
 /// carries two offsets, followed by its record only when the action declares it.
-pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>, String> {
+pub(crate) fn arguments(
+    row: Lowered,
+    count: usize,
+    window: bool,
+) -> Result<Vec<&'static str>, String> {
     let values: &[&str] = match row.carried {
         Carried::None => &[],
         Carried::Location => &["e.location"],
@@ -172,6 +192,12 @@ pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>,
         Carried::Control => &[crate::control_emission::CONTROL],
         Carried::Key => &["e.key"],
         Carried::Hover => &["e.type==='pointerenter'"],
+        Carried::Intersection => &["[e.isIntersecting,e.intersectionRatio]"],
+        Carried::Scroll if window && count == 3 => &[
+            "e.target.scrollLeft",
+            "e.target.scrollTop",
+            "[e.target.scrollLeft,e.target.scrollTop,e.target.scrollWidth,e.target.scrollHeight,e.target.clientWidth,e.target.clientHeight,e.firstVisibleKey,e.firstVisibleOffset]",
+        ],
         Carried::Scroll => &[
             "e.target.scrollLeft",
             "e.target.scrollTop",
@@ -186,7 +212,7 @@ pub(crate) fn arguments(row: Lowered, count: usize) -> Result<Vec<&'static str>,
     Ok(values[..count].to_vec())
 }
 pub(crate) fn event_field(kind: EventKind) -> String {
-    let row = admit(kind).expect("admission checked the event row");
+    let row = admit_for(kind, true).expect("admission checked the event row");
     format!(
         ",event:{}",
         serde_json::json!([row.dom, format!("{:?}", row.attachment)])
@@ -220,6 +246,11 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
         hover(plan),
         false,
         false,
+        false,
+        true,
+        false,
+        false,
+        (false, None),
     )
 }
 const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
@@ -232,12 +263,17 @@ fn runtime_for(
     retire: bool,
     routed: bool,
     retain_events: bool,
+    window_rows: bool,
+    contained_reach: bool,
+    measured_reach: bool,
+    window_scroll: bool,
+    window_margin: (bool, Option<reach::EdgeMargin>),
 ) -> String {
     let rows: Vec<_> = kinds
         .iter()
         .copied()
         .filter(|k| multi || extended(*k) || (input && *k == EventKind::Input))
-        .filter_map(|k| admit(k).ok())
+        .filter_map(|k| admit_for(k, true).ok())
         .collect();
     let hover = rows.iter().any(|row| row.attachment == Attachment::Hover);
     let blur = retire && kinds.contains(&EventKind::Blur);
@@ -298,16 +334,15 @@ fn runtime_for(
         });
     }
     if rows.iter().any(|row| row.attachment == Attachment::Edge) {
-        let edge = if retire {
-            replace_once(
-                reach::RUNTIME,
-                "!r.contains(n)",
-                "!r.contains(n)||n._retired",
-            )
-            .expect("the selected edge template has one mounted-target door")
-        } else {
-            reach::RUNTIME.into()
-        };
+        let edge = reach::runtime(
+            window_rows,
+            contained_reach,
+            retire,
+            measured_reach,
+            kinds.contains(&EventKind::Reachstart),
+            window_margin.0,
+            window_margin.1,
+        );
         out = edge + &out;
         out.push_str(if multi {
             "if(row.event[1]==='Edge'){n._eventRun=row.press;listEdge(n,row);return;}"
@@ -343,7 +378,14 @@ fn runtime_for(
         out.push_str(INPUT_RUNTIME);
     }
     if rows.iter().any(|r| r.attachment == Attachment::Frame) {
-        out.push_str("if(row.event[1]==='Frame'){let pending=false;n.addEventListener('scroll',()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;run({target:n,stopPropagation(){}})})},{passive:true});return;}");
+        out.push_str("if(row.event[1]==='Frame'){");
+        if window_scroll {
+            out.push_str("const state=windowLists.get(n);if(state?.scrollRecord){state.reportScroll=run;return;}");
+        }
+        out.push_str("let pending=false;n.addEventListener('scroll',()=>{if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;run({target:n,stopPropagation(){}})})},{passive:true});return;}");
+    }
+    if kinds.contains(&EventKind::Intersect) {
+        out.push_str("if(row.event[1]==='Intersection'){windowObserveIntersection(n,run);return;}");
     }
     if hover {
         out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&hover.hot?.node===n)queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
@@ -391,6 +433,11 @@ pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, S
         hover(plan),
         false,
         false,
+        false,
+        true,
+        false,
+        false,
+        (false, None),
     );
     if helper.is_empty() {
         return Ok(runtime.into());
@@ -429,6 +476,11 @@ pub(crate) fn row_wire(
         rows.retired_events,
         routed,
         rows.retain_events,
+        rows.window_reach,
+        rows.contained_reach,
+        rows.window_measured_reach,
+        rows.window_scroll,
+        rows.window_margin,
     );
     let press = "node.onclick=row.press?node._door:null;";
     let click = if rows.retain_events {

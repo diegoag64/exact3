@@ -24,7 +24,8 @@ pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
     !snapshot && (crate::window_mode::enabled(plan) || ordinary_live(plan))
 }
 fn turns(plan: &Plan) -> bool {
-    crate::mode::changing(plan)
+    crate::list_window::enabled(plan)
+        || crate::mode::changing(plan)
         || props::live(plan)
         || crate::projection::nodes::controlled(plan)
         || crate::commands::enabled(plan)
@@ -709,7 +710,13 @@ fn nested(
             }
             let site = format!("handler:{}", id.0);
             let mut body = census.expression(plan, plan.action(h.action).body, scope, &site);
-            let event = match crate::active::events::admit(h.event) {
+            use exact_plan::EventKind::{Intersect, Reachstart};
+            let in_window = match h.event {
+                Reachstart => crate::list_window::pitch(plan, node_site).is_some(),
+                Intersect => crate::list_window::contains_node(plan, &node),
+                _ => false,
+            };
+            let event = match crate::active::events::admit_for(h.event, in_window) {
                 Ok(event) => {
                     if node.node_type == NodeType::Control as u8 {
                         crate::active::events::on_control(
@@ -738,7 +745,12 @@ fn nested(
                 let count = (plan.action(h.action).params.len as usize)
                     .checked_sub(authored)
                     .ok_or("event arguments exceed action parameters")?;
-                let values = crate::active::events::arguments(event, count)?;
+                let values = crate::active::events::arguments(
+                    event,
+                    count,
+                    event.carried == crate::active::events::Carried::Scroll
+                        && crate::list_window::pitch(plan, node_site).is_some(),
+                )?;
                 let prefix = values
                     .iter()
                     .enumerate()
@@ -776,7 +788,7 @@ fn nested(
                         format!(
                             "const p{}={};{body}",
                             h.args.len,
-                            crate::active::events::arguments(event, 1)?[0]
+                            crate::active::events::arguments(event, 1, false)?[0]
                         )
                     } else {
                         body
@@ -785,7 +797,9 @@ fn nested(
                         "e=>{{e.stopPropagation();{}turn(({mode_arg})=>{{{body}}})}}",
                         if matches!(
                             h.event,
-                            exact_plan::EventKind::Reachend | exact_plan::EventKind::Hover
+                            exact_plan::EventKind::Reachstart
+                                | exact_plan::EventKind::Reachend
+                                | exact_plan::EventKind::Hover
                         ) {
                             "return "
                         } else {
@@ -806,6 +820,15 @@ fn nested(
             }
         }
         let shell = !outlet.is_empty() && navigation_shell(plan, NodesId(id as u32));
+        let window = (!shell && split_key.is_none())
+            .then(|| crate::list_window::pitch(plan, node_id))
+            .flatten();
+        if let Some(window) = window {
+            census.list_windows.include(window);
+            if !props::has_prop(plan, id, PropId::AccessibilityRole) {
+                attrs.push("role:'list'".into());
+            }
+        }
         let mut shell_children = None;
         let content = if let Some(markup) = crate::markup::content(plan, id)? {
             format!("children:{}", markup.rows(id))
@@ -858,6 +881,7 @@ fn nested(
                         .transpose()
                 };
                 match property(PropId::Virtualized)? {
+                    Some(_) if window.is_some() => children,
                     Some(enabled) => {
                         let estimate =
                             property(PropId::EstimatedItemHeight)?.unwrap_or("32".into());
@@ -935,8 +959,11 @@ fn nested(
         } else {
             ""
         };
+        let window = window
+            .map(|window| window.row_fields(plan))
+            .unwrap_or_default();
         let row = format!(
-            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{split_row}{scroll_frame}{choice}{pins}{pin}}}",
+            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{split_row}{scroll_frame}{choice}{pins}{pin}{window}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {
@@ -1109,7 +1136,7 @@ fn nested(
                 _ => return Err("resource region beyond keyed each and option match".into()),
             }
         };
-        if region.kind == RegionKind::Each && !crate::viewport_list::enabled(plan) {
+        if region.kind == RegionKind::Each && !crate::viewport_list::retained(plan, id) {
             plan.facts.view_each.set(true);
         }
         rows.push((

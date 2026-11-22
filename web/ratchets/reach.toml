@@ -5,7 +5,7 @@
 [reach]
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Failed-source projection restores the accepted state when preparation refuses.
-raw = 20174
-brotli = 6136
-script = 19745
-script_brotli = 5999
+raw = 24954
+brotli = 7534
+script = 24349
+script_brotli = 7367

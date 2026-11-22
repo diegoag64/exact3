@@ -56,8 +56,8 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
             .concat()
         })
         .unwrap_or_default();
-    let links_script = navigation_helpers(&links, false, false, false).unwrap();
-    let navigate_script = navigation_helpers(&navigate, false, false, false).unwrap();
+    let links_script = navigation_helpers(&links, false, false, false, false).unwrap();
+    let navigate_script = navigation_helpers(&navigate, false, false, false, false).unwrap();
     let helpers = [
         ("routed_link_ink", ink),
         ("routed_link_input", links_script),

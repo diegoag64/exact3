@@ -5,4 +5,5 @@ raw = 88
 # Shared task and frame scroll placement changes the history guard margin from 21 to 18 Brotli bytes.
 # On the joined tree, the Brotli delta is -7 bytes before task placement and +19 with it.
 # Distinguishing a fresh entry in the cached reader changes how the history guard compresses.
-brotli = 28
+# The measured window and fresh-entry placement set the merged margin.
+brotli = 26

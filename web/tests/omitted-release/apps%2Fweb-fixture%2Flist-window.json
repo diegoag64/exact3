@@ -1,0 +1,23 @@
+{
+  "apps/web-fixture/list-window": {
+    "files": {
+      "404.html": {
+        "raw": 40300,
+        "sha256": "2c3445607381548f72f362410dffa443f6df247f789b02488cd86a19218da70e"
+      },
+      "detail/index.html": {
+        "raw": 38933,
+        "sha256": "9bf771a3ecd3dfea31d13593ac7675e1cdbe7f9e94c156b4fc42bef2d9b4153d"
+      },
+      "index.html": {
+        "raw": 40300,
+        "sha256": "2c3445607381548f72f362410dffa443f6df247f789b02488cd86a19218da70e"
+      },
+      "routes.json": {
+        "raw": 193,
+        "sha256": "a6ddf0fc678ed5541a87ffddf4a09dd58c52bdc6d6a4454b433ac163a9541207"
+      }
+    },
+    "inputs_sha256": "a53349f10c06d44011014674e4bb5727e63c6cc07c4249c921ac9f852e87693e"
+  }
+}

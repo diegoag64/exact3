@@ -55,7 +55,10 @@ fn event_payloads_and_attachments_follow_the_runner() {
                 _ => Carried::Text,
             }
         );
-        assert_eq!(events::arguments(input, 1), events::arguments(change, 1));
+        assert_eq!(
+            events::arguments(input, 1, false),
+            events::arguments(change, 1, false)
+        );
     }
     assert_eq!(admit(E::Key).unwrap().carried, Carried::Key);
     assert_eq!(admit(E::Scroll).unwrap().carried, Carried::Scroll);
@@ -442,6 +445,16 @@ fn cases() -> serde_json::Value {
     );
     let (_hover_site, hover_result) = build_source(hover);
     assert_eq!(hover_result.exit_code, 0, "{:?}", hover_result.findings);
+    let window = include_str!("fixtures/window-visibility.contract");
+    let (_window_site, window_result) = build_source(window);
+    assert_eq!(window_result.exit_code, 0, "{:?}", window_result.findings);
+    actual.extend(
+        contract::compile(window)
+            .unwrap()
+            .handlers
+            .iter()
+            .map(|h| format!("{:?}", h.event)),
+    );
     let expected: std::collections::BTreeSet<_> = (0..85)
         .filter_map(E::from_wire)
         .filter(|kind| matches!(disposition(*kind), Disposition::Lowered(_)))

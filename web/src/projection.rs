@@ -44,6 +44,7 @@ pub(crate) struct Page {
     pub control_hooks: Option<crate::control::Hooks>,
     pub(crate) view_helpers: crate::expr::Helpers,
     pub viewport_activation: bool,
+    pub(crate) window_baked: bool,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
     pub covered: bool,
@@ -498,7 +499,13 @@ fn emit_checked(
     let cold_mount = *live
         && node.node_type == NodeType::List
         && node.props.bool(PropId::Virtualized) == Some(true);
-    if cold_mount && !(*split && crate::routes::split::pane(plan, site.0 as usize)) {
+    let window = cold_mount
+        .then(|| crate::list_window::pitch(plan, site))
+        .flatten();
+    if cold_mount
+        && window.is_none()
+        && !(*split && crate::routes::split::pane(plan, site.0 as usize))
+    {
         page.html
             .push_str(&format!("<div data-k=\"n{}\"></div>", site.0));
         return Ok(());
@@ -784,6 +791,9 @@ fn emit_checked(
         attrs.push_str(&format!(" data-x=\"{}\"", site.0));
     }
     attrs.push_str(&nodes::extra_attributes(node, runner.kernel()));
+    if window.is_some() && node.props.str(PropId::AccessibilityRole).is_none() {
+        attrs.push_str(" role=\"list\"");
+    }
     let form = crate::active::events::form(plan, &plan.node(site));
     if form {
         page.html.push_str(&format!(
@@ -829,6 +839,68 @@ fn emit_checked(
         if form {
             page.html.push_str("</form>");
         }
+        return Ok(());
+    }
+    if let Some(window) = window {
+        let collection = runner
+            .collection(node.id)
+            .ok_or_else(|| unsupported("A baked window needs its list snapshot"))?;
+        let total = collection.count;
+        if total == 0 {
+            page.html.push_str(&format!("</{tag}>"));
+            return Ok(());
+        }
+        page.html.push_str(&format!(
+            "<div data-k=\"window-rail\" style=\"position:relative;overflow-anchor:none;flex:none;height:{}px\">",
+            total as f64 * window.pitch
+        ));
+        let mut occurrences = BTreeMap::new();
+        for row in collection
+            .rows
+            .iter()
+            .take_while(|row| row.index < window.cold_count(total))
+        {
+            page.window_baked = true;
+            let index = row.index;
+            let child = runner
+                .kernel()
+                .node(row.root)
+                .ok_or_else(|| unsupported("A baked row needs its authored root"))?;
+            let item = runner
+                .site_of(child.id)
+                .and_then(|(_, path)| {
+                    path.into_iter().rev().find_map(|step| match step {
+                        exact_runner::instance::InstanceStep::Row { key, .. } => Some(key),
+                        exact_runner::instance::InstanceStep::Arm { .. } => None,
+                    })
+                })
+                .ok_or_else(|| unsupported("A baked row needs its item key"))?;
+            let mut key = String::new();
+            exact_runner::agent::untyped_json(&item, &mut key);
+            let ordinal = occurrences.entry(key.clone()).or_insert(0);
+            page.html.push_str(&format!(
+                "<div role=\"listitem\" aria-posinset=\"{}\" aria-setsize=\"{total}\" data-window-item=\"{}:{ordinal}\"",
+                index + 1, escape(&key),
+            ));
+            *ordinal += 1;
+            if !window.measured {
+                page.html.push_str(&format!(
+                    " style=\"position:absolute;inset-inline:0;top:{}px\"",
+                    index as f64 * window.pitch,
+                ));
+            }
+            page.html.push('>');
+            emit(
+                child,
+                &format!("{path}/{index}"),
+                runner,
+                page,
+                context,
+                collect_links,
+            )?;
+            page.html.push_str("</div>");
+        }
+        page.html.push_str(&format!("</div></{tag}>"));
         return Ok(());
     }
     if cold_mount {

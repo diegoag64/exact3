@@ -20,6 +20,7 @@ pub(crate) mod diagnostic;
 mod drawing;
 #[doc(hidden)]
 pub mod drawing_layout;
+mod list_window;
 #[doc(hidden)]
 pub use exact_session_host::edit_timing;
 pub(crate) mod expr;

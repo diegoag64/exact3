@@ -74,6 +74,13 @@ pub(crate) struct RowHooks {
     pub retired_events: bool,
     pub retain_events: bool,
     pub control_dispatch: Option<bool>,
+    pub window_rows: bool,
+    pub window_reach: bool,
+    pub window_measured_reach: bool,
+    pub window_scroll: bool,
+    pub window_margin: (bool, Option<crate::events::reach::EdgeMargin>),
+    pub contained_reach: bool,
+    pub(crate) row_input: bool,
     pub after_patch: &'static str,
     pub mount: &'static str,
     pub press: &'static str,
@@ -90,6 +97,13 @@ impl Default for RowHooks {
             retired_events: false,
             retain_events: false,
             control_dispatch: None,
+            window_rows: false,
+            window_reach: false,
+            window_measured_reach: false,
+            window_scroll: false,
+            window_margin: (false, None),
+            contained_reach: true,
+            row_input: true,
             after_patch: "",
             mount: "",
             press: "node._press(e)",
@@ -119,8 +133,24 @@ impl RowHooks {
                 ("mount", self.mount),
                 ("attrs", &self.attrs),
                 ("record", &self.record),
+                (
+                    "window-children",
+                    if self.window_rows {
+                        "else if(row.windowPitch!==undefined)windowRows(node,row);"
+                    } else {
+                        ""
+                    },
+                ),
                 ("inert", inert),
                 ("click", click),
+                (
+                    "selection",
+                    if self.row_input {
+                        "if(fresh&&row.tag==='input')node.setSelectionRange(0,0,'none');"
+                    } else {
+                        ""
+                    },
+                ),
                 ("remove", &self.remove()),
                 ("after-patch", self.after_patch),
             ],

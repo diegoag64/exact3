@@ -37,6 +37,16 @@ component App
 "#
     )
 }
+
+fn containment(source: &str, row_style: &str) -> String {
+    events::replace_once(source, row_style, &format!("min-height=0 {row_style}")).unwrap()
+}
+
+fn reach_document(source: &str) -> String {
+    let (temp, result) = build_source(source);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    std::fs::read_to_string(temp.path().join("site/index.html")).unwrap()
+}
 fn send(r: &mut Runner<Held>, offset: f64) {
     let c = r.collections().remove(0);
     let result = r
@@ -101,17 +111,12 @@ fn reach_boundary_and_growth_cases() {
             counts.push(r.slot("ends").unwrap().as_number().unwrap());
         }
         assert_eq!(counts, vec![0., 0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 4.]);
-        let (temp, result) = build_source(&source);
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
-        cases.push(json!({"margin":margin,"boundary":boundary,"counts":counts,"html":html}));
+        cases.push(json!({"margin":margin,"boundary":boundary,"counts":counts,
+            "html":reach_document(&source),"contained_html":reach_document(&containment(&source,"height=32 id="))}));
     }
     let source =
         events::replace_once(&boundary_source("0px"), "estimated-item-height=32 ", "").unwrap();
-    let (temp, result) = build_source(&source);
-    assert_eq!(result.exit_code, 0);
-    cases[0]["default_html"] =
-        json!(std::fs::read_to_string(temp.path().join("site/index.html")).unwrap());
+    cases[0]["default_html"] = json!(reach_document(&containment(&source, "height=32 id=")));
     if let Some(path) = std::env::var_os("EXACT_REACH_CASES") {
         std::fs::write(path, serde_json::to_vec(&cases).unwrap()).unwrap();
     }
@@ -153,9 +158,7 @@ fn seeded_reach_comparison_refuses_duplicate_growth_and_margin_defects() {
         ("0px 50%", 5888.),
         ("0px 160px", 5888.),
     ] {
-        let (temp, result) = build_source(&boundary_source(margin));
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+        let html = reach_document(&containment(&boundary_source(margin), "height=32 id="));
         cases.push(
             json!({"html":html,"margin":margin,"boundary":boundary,"counts":[0,0,1,1,1,2,2,2,3,3,3,4]}),
         );
@@ -283,7 +286,8 @@ fn reach_served_journey_cases() {
     if let Some(path) = std::env::var_os("EXACT_REACH_JOURNEY") {
         std::fs::write(
             path,
-            json!({"html":html,"steps":steps,"states":states,"requests":count}).to_string(),
+            json!({"html":html,"contained_html":reach_document(&containment(REACH,"height=40 testId=")),
+                "steps":steps,"states":states,"requests":count}).to_string(),
         )
         .unwrap();
     }
@@ -295,8 +299,9 @@ fn reach_served_journey_cases() {
 #[test]
 fn reach_mechanism_byte_reading() {
     use std::io::Write;
+    let arithmetic = events::reach::runtime(false, true, false, false, false, false, None);
     for (name, source) in [
-        ("arithmetic", events::reach::RUNTIME),
+        ("arithmetic", arithmetic.as_str()),
         ("observer", include_str!("../reach-observer.js")),
     ] {
         let mut encoded = vec![];
@@ -339,22 +344,38 @@ fn reach_fixture_and_helper_cost() {
         .0;
     let raw = html.len();
     let brotli = compressed(html.as_bytes());
+    let script_brotli = compressed(script.as_bytes());
     println!(
         "REACH_DOCUMENT={raw} raw, {brotli} Brotli; script {} raw, {} Brotli",
         script.len(),
-        compressed(script.as_bytes())
+        script_brotli
     );
+    if std::env::var("EXACT_REACH_RECORD").as_deref() == Ok("1") {
+        let path = root().join("web/ratchets/reach.toml");
+        let mut record = std::fs::read_to_string(&path).unwrap();
+        for (key, value) in [
+            ("raw", raw),
+            ("brotli", brotli),
+            ("script", script.len()),
+            ("script_brotli", script_brotli),
+        ] {
+            let anchor = record
+                .lines()
+                .find(|line| line.starts_with(&format!("{key} = ")))
+                .unwrap();
+            record = events::replace_once(&record, anchor, &format!("{key} = {value}")).unwrap();
+        }
+        std::fs::write(path, record).unwrap();
+    }
     assert!(!growth("reach", raw, brotli));
     let limits: toml::Value = recorded::ratchets();
     assert!(script.len() <= limits["reach"]["script"].as_integer().unwrap() as usize);
-    assert!(
-        compressed(script.as_bytes())
-            <= limits["reach"]["script_brotli"].as_integer().unwrap() as usize
-    );
+    assert!(script_brotli <= limits["reach"]["script_brotli"].as_integer().unwrap() as usize);
+    let helper = events::reach::runtime(false, true, false, false, false, false, None);
     assert!(!growth(
         "reach_helper",
-        events::reach::RUNTIME.len(),
-        compressed(events::reach::RUNTIME.as_bytes())
+        helper.len(),
+        compressed(helper.as_bytes())
     ));
 }
 #[test]

@@ -61,4 +61,6 @@
 # Recovery shares the installed instance-slot selection (+23 measured lines).
 # Plan selection of native scrollers and per-pass child lookup adds 35 source lines.
 # Frame placement and scroller membership use the plan's selected readers.
-lines = 3133
+# Row fragment landings share the route link door. The lane adds 12 counted source lines.
+# The merged route receipt and fragment placement sources count 3 more lines.
+lines = 3145
