@@ -123,11 +123,12 @@
 "notes/404.html-dev" = [18076]
 "notes/routes/1.html-dev" = [18076]
 # The measured window spends its opening mark on the first route verb.
-"web-fixture/turn-startup/8/404.html-dev" = [100, 21313]
-"web-fixture/turn-startup/8/cart/index.html-dev" = [100, 21313]
-"web-fixture/turn-startup/8/collection/index.html-dev" = [100, 21313]
-"web-fixture/turn-startup/8/index.html-dev" = [100, 21313]
-"web-fixture/turn-startup/8/search/index.html-dev" = [100, 21313]
+# The start-up fixture publishes the full list with no window helper.
+"web-fixture/turn-startup/8/404.html-dev" = [101, 20378]
+"web-fixture/turn-startup/8/cart/index.html-dev" = [101, 20378]
+"web-fixture/turn-startup/8/collection/index.html-dev" = [101, 20378]
+"web-fixture/turn-startup/8/index.html-dev" = [101, 20378]
+"web-fixture/turn-startup/8/search/index.html-dev" = [101, 20378]
 
 # Routed release scripts include scoped redo and corrective receipts. Eligible visit slots add kept rows and turn rollback.
 # The resource and member publications carry the shared writer, with no kept-row helper.
@@ -169,8 +170,9 @@
 "members-release" = [10889]
 "notes/404.html-release" = [10693]
 "notes/routes/1.html-release" = [10693]
-"web-fixture/turn-startup/8/404.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
-"web-fixture/turn-startup/8/cart/index.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
-"web-fixture/turn-startup/8/collection/index.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
-"web-fixture/turn-startup/8/index.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
-"web-fixture/turn-startup/8/search/index.html-release" = [100, 13121] # The measured window shares fresh-entry scroll placement.
+# The start-up fixture publishes the full list with no window helper.
+"web-fixture/turn-startup/8/404.html-release" = [101, 12430]
+"web-fixture/turn-startup/8/cart/index.html-release" = [101, 12430]
+"web-fixture/turn-startup/8/collection/index.html-release" = [101, 12430]
+"web-fixture/turn-startup/8/index.html-release" = [101, 12430]
+"web-fixture/turn-startup/8/search/index.html-release" = [101, 12430]

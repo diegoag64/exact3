@@ -7,6 +7,7 @@ import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { tool } from '../../tools/browser/paths.mjs';
 import { once } from './support/differential.mjs';
 import { fragmentLanding, fragmentCost } from './support/list-window-fragments.mjs';
+import { registerFirstMeasuredPaint } from './support/list-window-paint.mjs';
 import { brotliCompressSync, constants } from 'node:zlib';
 
 const root = resolve(import.meta.dir, '../..');
@@ -199,8 +200,8 @@ function changeDocument(key, name, change) {
   const [home, detail] = documents.get(key);
   documents.set(key + name, [change(home), detail]);
 }
-
 async function withPage(port, mode, run, suffix = '', setup, hash = '') {
+  if (!browser.browser.isConnected()) browser = await suiteBrowser(engine);
   const page = await browser.newPage({ viewport: { width: 420, height } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -251,7 +252,8 @@ async function counts(page, port, mode) {
   for (const size of sizes) {
     await fill(page, size);
     await scroll(page, port, 0);
-    await frames(page);
+    await page.waitForFunction(size => document.querySelector('[aria-posinset="1"]')
+      ?.getAttribute('aria-setsize') === String(size), size, { timeout: 12000 });
     const rows = await mounted(page);
     expect(rows, 'mount bound for ' + size + ' rows').toEqual([0, 1, 2, 3, 4, 5, 6]);
     const watch = () => page.evaluate(() => {
@@ -351,6 +353,8 @@ test('an excess retained-row walk fails the counted scroll acceptance', async ()
   seed(port, mode, 'excess', line, line + 'for(const row of rows)windowWork.positions++;');
   await expect(withPage(port, mode, page => counts(page, port, mode), '-excess')).rejects.toThrow('scroll work in row positions at 24');
 });
+
+registerFirstMeasuredPaint(withPage, seed, engine);
 
 async function layoutsDuringCrossing(page, port) {
   const cdp = await page.context().newCDPSession(page);
@@ -1289,11 +1293,11 @@ test('seed observes only the document port',async()=>{
 
 test('seed applies a second delta after the browser clamps',async()=>{
   changeDocument('element-release-anchor','-double-clamp',html=>once(html,
-    "node.scrollTo({top:offset,behavior:'instant'});",'node.scrollBy(0,offset-actual);'));
+    "rail.style.height=total+'px';",
+    '$&if(total<before)scrollTarget.scrollBy(0,total-before);'));
   await expect(withPage('element','release',bottomCorrection,'-anchor-double-clamp'))
     .rejects.toThrow('a clamped bottom offset is applied once');
 });
-
 for(const mode of ['release','development'])test(''+mode+' keeps document scroll at zero',()=>
   withPage('document',mode,page=>prependAtZero(page,'document')));
 test('seed anchors a prepend at zero',async()=>{
@@ -1489,8 +1493,8 @@ test('visible reports and observation scale with the presented band',async()=>{
 });
 test('seed repeats layout reads on every realized row',async()=>{
   changeDocument('element-development-visibility-events','-reads',html=>once(html,
-    'for(const [i,slot]of slots){',
-    'for(const [i,slot]of slots){for(let k=0;k<12;k++)slot.firstElementChild.getBoundingClientRect();'));
+    'for(const [i,slot]of slots){\n    if(i>=index)continue;',
+    'for(const [i,slot]of slots){for(let k=0;k<12;k++)slot.firstElementChild.getBoundingClientRect();\n    if(i>=index)continue;'));
   await expect(withPage('element','development',page=>visibilityCost(page,'element',840),
     '-visibility-events-reads',countPresentedGeometry)).rejects.toThrow('visible reports read at most four bands');
 });

@@ -18,6 +18,7 @@ function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
         if(key!==undefined&&(height>0||entry.target.getClientRects().length))pending.set(key,height);
       }
     }
+    return !invalid&&pending.size>0;
   };
   const fonts=document.fonts;
   let ready;

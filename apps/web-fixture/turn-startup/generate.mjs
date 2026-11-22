@@ -19,7 +19,8 @@ for (const size of sizes) {
     '                  text `${count}`',
   ].join('\n')).join('\n');
 
-  let fixture = replaceOnce(source, 'range(n).map', 'range(count >= 0 ? n : count).map');
+  let fixture = replaceOnce(source, 'list virtualized=true estimated-item-height=40 ', 'list appearance="none" ');
+  fixture = replaceOnce(fixture, 'range(n).map', 'range(count >= 0 ? n : count).map');
   fixture = replaceOnce(fixture, '  action add\n',
     '  action refuse\n    count = -1\n  action add\n');
   fixture = replaceOnce(fixture, '      button press=add',

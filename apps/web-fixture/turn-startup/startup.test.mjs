@@ -144,6 +144,7 @@ test('the release source-byte ceiling refuses one extra byte', () => {
   const { bytes: bodyByteCeiling } = JSON.parse(readFileSync(sourceBudget, 'utf8'));
   const source = executableScript(pages.get('/64/release/'));
   const bytes = measureBodies(source).bytes;
+  expect(bytes, 'release source must fit before seeding an extra byte').toBeLessThanOrEqual(bodyByteCeiling);
   const outer = exposure(source).bodies.find(body => body.depth === 0 && body.span > source.length / 2);
   expect(source[outer.start]).toBe('{');
   const padding = ' '.repeat(bodyByteCeiling - bytes + 1);
@@ -244,8 +245,7 @@ function guardedPage(mode) {
   return variant('guarded', source, mode, fixture);
 }
 
-function markerPage(mode, suffix) {
-  const fixture = join(import.meta.dir, '8');
+function markerPage(mode, suffix, fixture = join(import.meta.dir, '8')) {
   const base = readFileSync(join(fixture, 'app.contract'), 'utf8');
   const main = '    main navigationKey=`${top(nav).id}`';
   return variant('authored-marker', hook(base, main, main + suffix), mode, fixture);
@@ -260,7 +260,7 @@ for (const mode of ['release', 'development']) {
 
   test(`${mode} preserves authored runtime spellings through publication and a turn`, async () => {
     const marker = 'const $num= published=nav; $slice(';
-    const html = markerPage(mode, `\n      text (count >= 0 ? "${marker}" : "") testId="marker"`);
+    const html = markerPage(mode, `\n      text (count >= 0 ? "${marker}" : "") testId="marker"`, join(import.meta.dir, '../turn'));
     const declarations = [...syntax(parseAst(executableScript(html)))].filter(node =>
       node.type === 'VariableDeclarator').map(node => node.id.name);
     expect(declarations.filter(name => name === '$num')).toHaveLength(1);
@@ -271,8 +271,20 @@ for (const mode of ['release', 'development']) {
       expect((await page.goto(url)).ok()).toBe(true);
       expect(await page.getByTestId('marker').textContent()).toBe(marker);
       await page.getByTestId('load-64').click();
-      expect(await page.getByTestId('rows').textContent()).toContain('0.50');
-      expect(await page.getByTestId('rows').textContent()).toContain('64');
+      const port = page.getByTestId('rows');
+      const rows = port.getByRole('listitem');
+      const first = rows.first();
+      await first.waitFor({ state: 'visible' });
+      expect(await first.getByText('0.50', { exact: true }).count()).toBe(2);
+      expect(await first.getByText('64', { exact: true }).count()).toBe(1);
+      expect(await first.getAttribute('aria-setsize')).toBe('64');
+      expect(await rows.count()).toBeLessThan(64);
+      expect(await first.evaluate(row => {
+        const port = row.closest('[role=list]');
+        const top = port.getBoundingClientRect().top;
+        return row.getBoundingClientRect().top === top && port.scrollHeight > port.clientHeight;
+      })).toBe(true);
+      expect(await page.getByTestId('marker').textContent()).toBe(marker);
       expect(errors).toEqual([]);
     }, html);
   }, 30000);
@@ -331,7 +343,7 @@ test('emitting another copy of the increment action fails both source bounds', (
 });
 
 async function inPage(size, mode, options, run, html = pages.get(`/${size}/${mode}/`)) {
-  if (!browser?.browser.isConnected()) browser = await suiteBrowser();
+  if (!browser?.browser.isConnected()) browser = await suiteBrowser(process.env.EXACT_STARTUP_BROWSER);
   const context = await browser.newContext(options);
   const server = site(html);
   try {

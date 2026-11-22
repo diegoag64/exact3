@@ -65,7 +65,7 @@ function windowSlot(state,i){
   return {tag:'div',key:'w:'+row.key,attrs:{role:'listitem','aria-posinset':i+1,'aria-setsize':state.next.length,
     style:'position:absolute;inset-inline:0;top:'+state.offsetAt(i)+'px'},children:[row]};
 }
-function windowBand(node,state/*control.fragment-argument*/){
+function windowBand(node,state/*control.fragment-argument*//*control.placement-argument*/){
   const {rail,port,slots,next:rows,rowAt,offsetAt}=state;
   if(!node.isConnected)return;
   const height=/*control.edge-height*/port.clientHeight;/*control.port-rect*/
@@ -80,6 +80,7 @@ function windowBand(node,state/*control.fragment-argument*/){
   if(changed&&key!==undefined&&/*control.anchor-active*/){
     /*control.key-offset*/
   }
+  /*control.measured-placement*/
   if(state.shorter){
     state.shorter=false;
     /*control.shrink-source*/

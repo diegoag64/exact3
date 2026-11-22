@@ -227,7 +227,10 @@ test('a list defaults to native vertical overflow and scrolls through the platfo
   const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
   for(const seed of [false,true]){
    html=seed?original.replaceAll('overflow-y:auto;','overflow-y:visible;'):original;if(seed)expect(html).not.toBe(original);
-   await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=${seed}`});await fixtureReady({evaluate},'default list rows',`document.querySelector('[data-testid="list"]')?.children.length===8 && document.querySelector('[data-testid="scroll"]')?.children.length===8`);
+   await send('Page.navigate',{url:`http://localhost:${server.port}/?seed=${seed}`});await fixtureReady({evaluate},'default list extent and first row',`['list','scroll'].every(id=>{
+    const port=document.querySelector('[data-testid="'+id+'"]');
+    return port?.scrollHeight===320 && port.textContent.startsWith('0');
+   })`);
    const actual=[];
    for(const id of ['list','scroll']){
     const box=await evaluate(`(()=>{const b=document.querySelector('[data-testid="'+${JSON.stringify(id)}+'"]').getBoundingClientRect();return {x:b.x+20,y:b.y+20};})()`);
@@ -236,6 +239,6 @@ test('a list defaults to native vertical overflow and scrolls through the platfo
    }
    if(seed)expect(actual).not.toEqual([['auto',true],['auto',true]]);else expect(actual).toEqual([['auto',true],['auto',true]]);
   }
-  console.info('default list overflow: native wheel changes its scroll offset; overflow seed refused; helper bytes raw=0 Brotli=0');
+  console.info('A native wheel moves the list and scroll port. The overflow seed is refused.');
  }finally{await browser?.close();server?.stop();rmSync(temp,{recursive:true,force:true});}
 },120000);

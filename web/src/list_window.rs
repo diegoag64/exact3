@@ -506,6 +506,16 @@ pub(crate) fn runtime(
         "-rail.getBoundingClientRect().top",
         "port===node?port.scrollTop:-rail.getBoundingClientRect().top",
     );
+    let scroll_owner = port_part(
+        "node.scrollTo({top:offset,behavior:'instant'});",
+        "window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});",
+        "{if(port===node)node.scrollTo({top:offset,behavior:'instant'});else window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});}",
+    );
+    let place = if selection.fragments {
+        "windowBand(node,state,undefined,true);"
+    } else {
+        "windowBand(node,state,true);"
+    };
     #[rustfmt::skip]
     let mut source = crate::control_emission::parts(
         include_str!("list-window.js"),
@@ -517,16 +527,24 @@ pub(crate) fn runtime(
             ("make-extent", if selection.proven {
                 "offsetAt:i=>i*pitch,rowAt:y=>Math.max(0,Math.floor(y/pitch)),"
             } else { "" }),
+            // Resize delivery can move existing slots. Band membership and rail size wait for the frame.
             (
                 "resize",
                 if mixed_extent {
-                    "entries=>{state.resize?.(entries);queue();}"
+                    format!("entries=>{{if(state.resize?.(entries)&&state.rows===state.next){place}queue();}}")
                 } else if selection.estimated {
-                    "entries=>{state.resize(entries);queue();}"
+                    format!("entries=>{{if(state.resize(entries)&&state.rows===state.next){place}queue();}}")
                 } else {
-                    "queue"
-                },
+                    "queue".into()
+                }.as_str(),
             ),
+            ("placement-argument", measured(",placing")),
+            ("measured-placement", &if selection.estimated {
+                let count = counter("windowWork.positions++;");
+                format!("if(placing){{if(changed)for(const [i,slot]of slots){{{count}slot.style.top=offsetAt(i)+'px';}}if(offset!==actual){scroll_owner}return;}}")
+            } else {
+                String::new()
+            }),
             (
                 "measured-port",
                 &if selection.estimated {
@@ -620,11 +638,7 @@ pub(crate) fn runtime(
                     measured("state.publish(offsetAt(rows.length));")
                 },
             ),
-            ("scroll-owner", port_part(
-                "node.scrollTo({top:offset,behavior:'instant'});",
-                "window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});",
-                "{if(port===node)node.scrollTo({top:offset,behavior:'instant'});else window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});}",
-            )),
+            ("scroll-owner", scroll_owner),
             ("adopt", cold("windowAdopt(state,rows);")),
             (
                 "edge-margin",
