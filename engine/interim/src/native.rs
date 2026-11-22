@@ -92,9 +92,85 @@ impl<S: Answering> Interim<S> {
             })
             .unwrap_or_default()
     }
+    /// The last accepted decision, or the zero record before one is accepted.
     pub fn native_decision(&self) -> NativeDecision {
         self.native_decision
     }
+
+    pub(super) fn native_target(&self, target: Target, kind: NativeEvent) -> bool {
+        #[cfg(not(exact_canvas_field_events))]
+        let _ = kind;
+        self.runner
+            .as_ref()
+            .and_then(|runner| runner.kernel().node(target.node))
+            .is_some_and(|node| {
+                #[cfg(exact_canvas_field_events)]
+                if matches!(kind, NativeEvent::Focus | NativeEvent::Blur)
+                    && node.node_type != exact_kernel::NodeType::TextInput
+                {
+                    return false;
+                }
+                let generation = node.key.generation == target.generation;
+                #[cfg(test)]
+                let generation =
+                    generation || self.native_seed() == crate::native_tests::Seed::Generation;
+                generation && node.props.bool(exact_kernel::PropId::Disabled) != Some(true)
+            })
+    }
+
+    pub(super) fn check_core_native_target(
+        &mut self,
+        target: Target,
+        kind: NativeEvent,
+    ) -> Result<(), Verdict> {
+        if target.revision == 0 || !self.native_target(target, kind) {
+            return Err(Verdict::Dropped);
+        }
+        #[cfg(all(test, debug_assertions))]
+        if self.native_seed() == crate::native_tests::Seed::Walk {
+            let stamp = Observation::new(
+                self.scene.session(),
+                target.revision,
+                1,
+                target.node,
+                target.generation,
+                0,
+                exact_scene::Observed::Navigation as u32,
+                exact_scene::Phase::Cancelled as u32,
+            );
+            let kernel = self.runner.as_ref().unwrap().kernel();
+            self.scene
+                .observed(stamp, &[], kernel, &self.at.scene_facts())?;
+        }
+        let shown = self.scene.snapshot();
+        #[cfg(test)]
+        if self.native_seed() == crate::native_tests::Seed::Latest
+            && target.revision != shown.header.revision
+        {
+            return Err(Verdict::Dropped);
+        }
+        let item = shown.item(target.node).ok_or(Verdict::Dropped)?;
+        if kind == NativeEvent::Activate
+            || item.node.flags & (exact_scene::flag::PRESSABLE | exact_scene::flag::EDITABLE) != 0
+        {
+            return shown
+                .resolve(&target)
+                .map(|_| ())
+                .map_err(|_| Verdict::Dropped);
+        }
+        let revision = target.revision <= shown.header.revision;
+        #[cfg(test)]
+        let revision = revision || self.native_seed() == crate::native_tests::Seed::Revision;
+        if !revision
+            || target.generation != item.node.generation
+            || item.node.flags & exact_scene::flag::DISABLED != 0
+            || shown.inert(target.node)
+        {
+            return Err(Verdict::Dropped);
+        }
+        Ok(())
+    }
+
     pub(super) fn native_event(
         &mut self,
         target: Target,
@@ -102,22 +178,18 @@ impl<S: Answering> Interim<S> {
         request: u64,
         value: String,
     ) -> Verdict {
+        if self.runner.is_none() {
+            return Verdict::Ended;
+        }
+        if !self.native_target(target, kind) {
+            return Verdict::Dropped;
+        }
         #[cfg(exact_canvas_field_events)]
         if matches!(kind, NativeEvent::Focus | NativeEvent::Blur) {
             return self.native_field_event(target, kind);
         }
-        self.native_decision = NativeDecision::new(request, target.node, target.generation, 0);
-        let Some(runner) = self.runner.as_mut() else {
-            return Verdict::Ended;
-        };
-        let Some(node) = runner.kernel().node(target.node) else {
-            return Verdict::Dropped;
-        };
-        if node.key.generation != target.generation
-            || node.props.bool(exact_kernel::PropId::Disabled) == Some(true)
-        {
-            return Verdict::Dropped;
-        }
+        let runner = self.runner.as_mut().expect("the live target has a runner");
+        let mut allowed = false;
         let mut dispatch = |kind, raw| {
             if runner.handlers_of(target.node).contains(&kind) {
                 runner.dispatch(target.node, raw).map(|_| ())
@@ -154,9 +226,12 @@ impl<S: Answering> Interim<S> {
                 let commands = runner.take_commands();
                 if let Some(other) = commands.iter().find(|c| c.name != "preventDefault") {
                     self.at.refusal=Some(format!("native cancel command `{}` needs a platform carrier; remove it or implement that carrier",other.name));
-                    return Verdict::CommitRefused;
+                    #[cfg(test)]
+                    if self.native_seed() == crate::native_tests::Seed::CommitVerdict {
+                        return Verdict::CommitRefused;
+                    }
                 }
-                self.native_decision.allowed = u32::from(result.is_ok() && commands.is_empty());
+                allowed = commands.is_empty();
                 result
             }
             NativeEvent::Navigate => {
@@ -179,23 +254,17 @@ impl<S: Answering> Interim<S> {
                 }
             }
         };
-        committed(&mut self.at.refusal, result)
+        let verdict = committed(&mut self.at.refusal, result);
+        if verdict == Verdict::Accepted {
+            self.native_decision =
+                NativeDecision::new(request, target.node, target.generation, u32::from(allowed));
+        }
+        verdict
     }
 
     #[cfg(exact_canvas_field_events)]
     fn native_field_event(&mut self, target: Target, kind: NativeEvent) -> Verdict {
-        let Some(runner) = self.runner.as_mut() else {
-            return Verdict::Ended;
-        };
-        let Some(node) = runner.kernel().node(target.node) else {
-            return Verdict::Dropped;
-        };
-        if node.key.generation != target.generation
-            || node.node_type != exact_kernel::NodeType::TextInput
-            || node.props.bool(exact_kernel::PropId::Disabled) == Some(true)
-        {
-            return Verdict::Dropped;
-        }
+        let runner = self.runner.as_mut().expect("the live field has a runner");
         let (event, input) = if kind == NativeEvent::Focus {
             (exact_plan::EventKind::Focus, Raw::Focus)
         } else {

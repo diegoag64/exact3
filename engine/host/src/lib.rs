@@ -5,7 +5,6 @@ use exact_engine_api::*;
 use exact_kernel::{AxisOffer, Kernel, TextMeasureRequest, TextMeasurer, TextMetrics};
 use exact_scene::{Facts, Observed, Phase, Producer, Revision, Snapshot, Tables, Target, Text};
 use std::{collections::BTreeMap, rc::Rc};
-pub use web_entry::web_entry_url;
 
 pub fn valid(v: Viewport) -> bool {
     [v.width, v.height, v.font]
@@ -45,6 +44,8 @@ pub struct Host {
     publish: Publish,
     flight: bool,
     composing: BTreeMap<Node, (u32, u32, String)>,
+    #[cfg(all(exact_native, debug_assertions))]
+    input_work: std::cell::Cell<[usize; 2]>,
 }
 impl Host {
     pub fn new(session: u64) -> Result<Self, String> {
@@ -57,17 +58,16 @@ impl Host {
             publish,
             flight: false,
             composing: BTreeMap::new(),
+            #[cfg(all(exact_native, debug_assertions))]
+            input_work: Default::default(),
         })
-    }
-    pub fn session(&self) -> u64 {
-        self.session
     }
     pub fn retain(&mut self, kernel: &Kernel) {
         self.composing
             .retain(|&node, (g, ..)| kernel.node(node).is_some_and(|n| n.key.generation == *g));
     }
     pub fn walk(&self, kernel: &Kernel, facts: &Facts) -> Result<Tables, String> {
-        let mut tables = exact_scene::walk(kernel, facts)?;
+        let mut tables = self.walk_scene(kernel, facts)?;
         for (&node, (generation, _, text)) in &self.composing {
             if kernel
                 .node(node)
@@ -83,7 +83,7 @@ impl Host {
     fn current(&self, kernel: &Kernel, facts: &Facts) -> Result<Snapshot, String> {
         let mut current = Snapshot::default();
         let r = Producer::new(self.session, 1)?
-            .next(self.walk(kernel, facts)?)?
+            .next(self.count_temporary_build(self.walk(kernel, facts)?))?
             .expect("fresh scene");
         current.apply(&r)?;
         Ok(current)
@@ -240,7 +240,40 @@ impl Host {
         }
         Ok(revision)
     }
+
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+
+    #[inline(always)]
+    fn walk_scene(&self, kernel: &Kernel, facts: &Facts) -> Result<Tables, String> {
+        #[cfg(all(exact_native, debug_assertions))]
+        self.input_work
+            .update(|[walks, builds]| [walks + 1, builds]);
+        exact_scene::walk(kernel, facts)
+    }
+
+    #[inline(always)]
+    fn count_temporary_build(&self, tables: Tables) -> Tables {
+        #[cfg(all(exact_native, debug_assertions))]
+        self.input_work
+            .update(|[walks, builds]| [walks, builds + 1]);
+        tables
+    }
+
+    #[cfg(all(exact_native, debug_assertions))]
+    pub fn input_work(&self) -> [usize; 2] {
+        self.input_work.get()
+    }
+
+    #[cfg(exact_native)]
+    /// The newest publication held by the producer, including an in-flight revision.
+    pub fn snapshot(&self) -> &Snapshot {
+        self.scene.snapshot()
+    }
 }
+
+pub use web_entry::web_entry_url;
 
 /// Selected with the router link so a core host links no URL codec.
 pub type Url = fn(&exact_plan::Plan, Option<&str>) -> Result<String, Refusal>;

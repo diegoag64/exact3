@@ -424,14 +424,15 @@ id = "e-native-activate"
 family = "E"
 kind = "input"
 protocol = ["exact_engine_api::Event::Native", "exact_scene::NativeEvent::Activate"]
-compares = { session = false, generation = true, owner = true }
+via = ["exact_engine_api::ShownInputs::post_shown"]
+compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
 interim = "native activate"
 shell = "native input refused; no native carrier"
-evidence = "engine/interim/src/native.rs: native_event; apple/src/native.rs: exact_session_native"
-scope = "Activation dispatches Press on the addressed live node. Target carries displayed revision, node and node generation; request correlates a decision. The door compares current node existence, node generation and disabled state. It reads no captured session or UI generation, ignores Target.revision and has no issued callback capability. Node generation is not UI generation."
-finding = ["native-session", "native-ui-generation", "native-displayed-revision"]
+evidence = "engine/interim/src/shown_input.rs: check_shown, admit_core_shown_native, dispatch_published_shown; engine/interim/src/native.rs: native_event; apple/src/captured_native.rs: exact_session_native"
+scope = "Captured activation checks the issuing session and construction, a revision no newer than the publisher's held snapshot, and the same eligible node and generation as Press. The image companion also checks its session and live projection. Raw callbacks are refused with WrongSession after capture. The Apple activation carrier still posts raw and must supply its publication's captured identity."
+finding = ["apple-native-session", "apple-native-ui-generation", "apple-native-displayed-revision"]
 
 [[row]]
 configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
@@ -439,15 +440,15 @@ id = "e-native-navigation"
 family = "E"
 kind = "input"
 protocol = ["exact_scene::NativeEvent::Navigate"]
-via = ["exact_engine_api::Event::Native"]
-compares = { session = false, generation = true, owner = true }
+via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
+compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
 interim = "native navigation"
 shell = "native input refused; no native carrier"
-evidence = "engine/interim/src/native.rs: native_event; apple/src/native.rs: exact_session_native"
-scope = "Navigation dispatches Navigate on the nearest handler ancestor, or navigates through host_go. Target carries displayed revision, node and node generation; request correlates a decision. The door compares current node existence, node generation and disabled state. It reads no captured session or UI generation, ignores Target.revision and has no issued callback capability. Node generation is not UI generation."
-finding = ["native-session", "native-ui-generation", "native-displayed-revision"]
+evidence = "engine/interim/src/shown_input.rs: check_shown, admit_core_shown_native, dispatch_published_shown; engine/interim/src/native.rs: native_event; apple/src/captured_native.rs: exact_session_native"
+scope = "Captured navigation checks the issuing session and construction, a revision no newer than the publisher's held snapshot, and the live, uncovered node and generation before dispatching Navigate on the nearest handler ancestor or calling host_go. The image companion also checks its session and snapshot. The Apple navigation carrier must pass the captured identity and target of the control's publication."
+finding = ["apple-native-session", "apple-native-ui-generation", "apple-native-displayed-revision"]
 
 [[row]]
 configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
@@ -455,12 +456,12 @@ id = "e-native-dialog"
 family = "E"
 kind = "input"
 protocol = ["exact_scene::NativeEvent::Close", "exact_scene::NativeEvent::RequestClose"]
-via = ["exact_engine_api::Event::Native"]
-compares = { session = false, generation = true, owner = true }
+via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
+compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
 interim = "native dialog"
 shell = "native input refused; no native carrier"
-evidence = "engine/interim/src/native.rs: native_event; apple/src/native.rs: exact_session_native"
-scope = "Close dispatches Close. RequestClose dispatches Cancel and returns a request-correlated decision, with preventDefault controlling permission. Target carries displayed revision, node and node generation; request correlates a decision. The door compares current node existence, node generation and disabled state. It reads no captured session or UI generation, ignores Target.revision and has no issued callback capability. Node generation is not UI generation."
-finding = ["native-session", "native-ui-generation", "native-displayed-revision"]
+evidence = "engine/interim/src/shown_input.rs: check_shown, admit_core_shown_native, dispatch_published_shown; engine/interim/src/native.rs: native_event, native_decision; apple/src/captured_native.rs: exact_session_native"
+scope = "Captured Close and RequestClose check the issuing session and construction, a revision no newer than the publisher's held snapshot, and the live, uncovered node and generation. The image companion also checks its session and live projection. RequestClose dispatches Cancel. A standing commit with preventDefault or an unsupported command records a denial for that request. An accepted callback updates the decision for its request. A rejected callback leaves the previous decision. The Apple dialog carrier must post with the identity and target it held when the dialog was built."
+finding = ["apple-native-session", "apple-native-ui-generation", "apple-native-displayed-revision"]

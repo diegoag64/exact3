@@ -645,7 +645,7 @@ macro_rules! engine {
         self.enqueue(event)
     }
     fn run(&mut self) -> Verdict {
-        let event = match self.pop_posted() {
+        let event = match self.pop_posted::<true>() {
             Some(Ok(event)) => event,
             Some(Err(verdict)) => return verdict,
             None => return Verdict::Idle,
@@ -908,5 +908,7 @@ pub use input::{ClockAndShown, ClockArm, ClockRecord, ClockStorage, Clockless};
 pub use shown_input::ShownQueue;
 
 pub use build::never_wakes;
+#[cfg(all(test, exact_native))]
+mod native_tests;
 #[cfg(test)]
 mod wake_tests;

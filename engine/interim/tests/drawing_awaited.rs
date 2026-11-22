@@ -326,7 +326,6 @@ fn queued_retired_owners_cannot_strand_the_survivor() {
         .take_draws()
         .unwrap()
         .try_into()
-        .ok()
         .expect("dequeue frees room for the surviving canvas");
     assert_eq!(retry.identity.node, survivor_node);
     carrier.post(DrawWork::Draw(retry)).unwrap();

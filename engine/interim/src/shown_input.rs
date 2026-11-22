@@ -3,7 +3,10 @@ use super::*;
 // Each set bit marks a FIFO position admitted under this construction.
 #[doc(hidden)]
 #[derive(Default)]
-pub struct ShownQueue(Option<u32>);
+pub struct ShownQueue(
+    Option<u32>,
+    #[cfg(all(test, exact_native))] crate::native_tests::Seed,
+);
 
 impl<S: Answering> Interim<S> {
     /// Capture the construction when publishing the target, before queuing input for it.
@@ -24,7 +27,7 @@ impl<S: Answering> Interim<S> {
 
     #[inline(always)]
     pub(super) fn refuses_raw_shown(&self, event: &Event) -> bool {
-        matches!(event, Event::Shown { .. })
+        self.raw_requires_capture(event)
             && self
                 .replies
                 .as_ref()
@@ -82,7 +85,7 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline(always)]
-    pub(super) fn pop_posted(&mut self) -> Option<Result<Event, Verdict>> {
+    pub(super) fn pop_posted<const DISPATCH: bool>(&mut self) -> Option<Result<Event, Verdict>> {
         let event = self.at.queue.pop_front()?;
         if let Some(queued) = self
             .replies
@@ -92,9 +95,7 @@ impl<S: Answering> Interim<S> {
         {
             let captured = *queued & 1 != 0;
             *queued >>= 1;
-            if !captured && matches!(event, Event::Shown { .. }) {
-                return Some(Err(Verdict::WrongSession));
-            }
+            return Some(self.admit_posted::<DISPATCH>(event, captured));
         }
         Some(Ok(event))
     }
@@ -172,6 +173,8 @@ impl<S: CapturesShown> Interim<S> {
         let (node, text) = match &input {
             Event::Press { node } => (*node, None),
             Event::Text { node, text } => (*node, Some(text)),
+            #[cfg(exact_native)]
+            Event::Native { .. } => return self.dispatch_native_published(target, input, resolve),
             _ => return Verdict::Dropped,
         };
         if node != target.node || !resolve(self, target) {
@@ -185,5 +188,118 @@ impl<S: CapturesShown> Interim<S> {
             let runner = me.runner.as_mut().expect("a resolved target has a runner");
             committed(&mut me.at.refusal, runner.dispatch(target.node, raw))
         })
+    }
+}
+
+impl<S: Answering> Interim<S> {
+    #[inline(always)]
+    fn raw_requires_capture(&self, event: &Event) -> bool {
+        #[cfg(all(test, exact_native))]
+        if matches!(event, Event::Native { .. })
+            && self.native_seed() == crate::native_tests::Seed::Raw
+        {
+            return false;
+        }
+        requires_capture(event)
+    }
+
+    #[inline(always)]
+    fn admit_posted<const DISPATCH: bool>(
+        &mut self,
+        event: Event,
+        captured: bool,
+    ) -> Result<Event, Verdict> {
+        if !captured && requires_capture(&event) {
+            return Err(Verdict::WrongSession);
+        }
+        #[cfg(exact_native)]
+        if DISPATCH && captured {
+            return self.admit_core_shown_native(event);
+        }
+        Ok(event)
+    }
+
+    #[cfg(exact_native)]
+    fn dispatch_native_published(
+        &mut self,
+        target: exact_scene::Target,
+        input: Event,
+        resolve: impl FnOnce(&Self, exact_scene::Target) -> bool,
+    ) -> Verdict {
+        let Event::Native {
+            target: native,
+            kind,
+            request,
+            value,
+        } = input
+        else {
+            unreachable!("only a callback uses the native resolver");
+        };
+        if native != target || !self.native_target(target, kind) || !resolve(self, target) {
+            return Verdict::Dropped;
+        }
+        self.turn(
+            Cause::Event(Event::Native {
+                target,
+                kind,
+                request,
+                value: value.clone(),
+            }),
+            |me| me.native_event(target, kind, request, value),
+        )
+    }
+}
+
+#[inline(always)]
+fn requires_capture(event: &Event) -> bool {
+    match event {
+        #[cfg(exact_native)]
+        Event::Native { .. } => true,
+        Event::Shown { .. } => true,
+        _ => false,
+    }
+}
+
+#[cfg(exact_native)]
+impl<S: Answering> Interim<S> {
+    fn admit_core_shown_native(&mut self, event: Event) -> Result<Event, Verdict> {
+        let Event::Shown {
+            revision,
+            generation,
+            input,
+        } = event
+        else {
+            return Ok(event);
+        };
+        let Event::Native { target, kind, .. } = *input else {
+            return Ok(Event::Shown {
+                revision,
+                generation,
+                input,
+            });
+        };
+        if revision != target.revision || generation != target.generation {
+            return Err(Verdict::Dropped);
+        }
+        self.check_core_native_target(target, kind)?;
+        Ok(*input)
+    }
+}
+
+#[cfg(all(test, exact_native))]
+impl<S: Answering> Interim<S> {
+    pub(super) fn native_seed(&self) -> crate::native_tests::Seed {
+        self.replies
+            .as_ref()
+            .and_then(|book| book.clock.shown())
+            .map_or_else(Default::default, |queue| queue.1)
+    }
+
+    pub(super) fn seed_native(&mut self, seed: crate::native_tests::Seed) {
+        self.replies
+            .as_mut()
+            .and_then(|book| book.clock.shown_mut())
+            .expect("the fixture has captured shown input")
+            .1 = seed;
     }
 }

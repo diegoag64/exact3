@@ -157,6 +157,7 @@ fn completion_matrix() {
             }
             "clock" => ("clock", [true, true, true]),
             "input" if row.id == "b-shown" => ("shown", [true, true, true]),
+            "input" if row.id.starts_with("e-native-") => ("native", [true, true, true]),
             "host fact" => ("images", [true, true, true]),
             "input" | "browser event"
                 if row
@@ -176,7 +177,6 @@ fn completion_matrix() {
             {
                 ("shown", [false, true, true])
             }
-            "input" if row.id.starts_with("e-native-") => ("native", [false, true, true]),
             "input" => ("input", [false, false, false]),
             other => panic!("{}: no running check for {other}", row.id),
         };

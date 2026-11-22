@@ -25,13 +25,10 @@ impl Selection {
         let slot = plan.router?;
         // The router has already validated its record and every visit before committing.
         let (selected, tabs) = tab_records(runner.slot(plan.str(plan.slot(slot).name))?);
-        let Some(route) = plan
+        let route = plan
             .routes
             .iter()
-            .position(|r| r.tab && plan.str(r.name) == selected)
-        else {
-            return None;
-        };
+            .position(|r| r.tab && plan.str(r.name) == selected)?;
         let mut roots = BTreeSet::new();
         let mut selected_stack = None;
         for tab in tabs.iter() {

@@ -485,15 +485,19 @@ impl<S: Answering> Engine for Drawing<S> {
             if matches!(kind, Focus | Blur)
                 && mounted.is_none_or(|stamp| stamp.outer != target.revision)
             {
-                let event = self
+                return match self
                     .core
-                    .pop_posted()
+                    .pop_posted::<false>()
                     .expect("queued native input")
-                    .expect("native input bypasses shown capture");
-                return self.core.turn(Cause::Event(event), |_| Verdict::Dropped);
+                {
+                    Ok(event) => self.core.turn(Cause::Event(event), |_| Verdict::Dropped),
+                    Err(verdict) => verdict,
+                };
             }
         }
         let session = self.core.scene.session();
+        #[cfg(all(test, exact_native))]
+        let check_mount = self.core.native_seed() != crate::native_tests::Seed::Mount;
         let revision = match self.core.at.queue.front_mut() {
             Some(Event::Shown { revision, .. }) => Some(revision),
             Some(Event::Observed { record, .. })
@@ -505,13 +509,45 @@ impl<S: Answering> Engine for Drawing<S> {
         };
         if let Some(revision) = revision {
             let Some(inner) = translate(*revision) else {
-                return match self.core.pop_posted().expect("queued revision input") {
+                return match self
+                    .core
+                    .pop_posted::<false>()
+                    .expect("queued revision input")
+                {
                     Ok(Event::Shown { .. }) => Verdict::Dropped,
                     Ok(event) => self.core.turn(Cause::Event(event), |_| Verdict::Dropped),
                     Err(verdict) => verdict,
                 };
             };
+            #[cfg(exact_native)]
+            let outer = *revision;
             *revision = inner;
+            #[cfg(exact_native)]
+            if let Some(Event::Shown { input, .. }) = self.core.at.queue.front_mut() {
+                if let Event::Native { target, kind, .. } = input.as_mut() {
+                    let mounted_field = match kind {
+                        #[cfg(exact_canvas_field_events)]
+                        exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur => true,
+                        _ => false,
+                    };
+                    // A drawing-only flight supersedes the outer stamp without changing the
+                    // inner stamp. Check that identity while both stamps are still available.
+                    let stale_mount = self.flight.is_some_and(|flight| {
+                        flight.stamp.outer != outer
+                            && (mounted_field || flight.stamp.inner == inner)
+                    });
+                    #[cfg(test)]
+                    let stale_mount = stale_mount && check_mount;
+                    if target.revision != outer || stale_mount {
+                        return self
+                            .core
+                            .pop_posted::<false>()
+                            .expect("queued shown input")
+                            .map_or_else(|verdict| verdict, |_| Verdict::Dropped);
+                    }
+                    target.revision = inner;
+                }
+            }
         }
         let before = self.core.turns.len();
         let verdict = self.core.run();

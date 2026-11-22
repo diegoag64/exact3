@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(exact_native)]
+#[path = "drawing_native_tests.rs"]
+mod native_callbacks;
+
 #[cfg(all(exact_native, exact_canvas_field_events))]
 #[test]
 fn native_field_input_checks_one_target_and_publishes_each_accepted_change_once() {
