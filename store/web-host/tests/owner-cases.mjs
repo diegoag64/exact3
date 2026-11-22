@@ -15,11 +15,17 @@ export const mutants = [
   ['an owner whose barrier covers what is posted behind it', 'hiddenBarrier', 'ok && loose < at && (loose = 0)', 'ok && (loose = 0)', 'hidden with its barrier behind and then frozen'],
   ['a grace that yields a page that can be seen', 'shownBeforeEvent', 'setTimeout(() => visible() || yields(), grace)', 'setTimeout(yields, grace)', 'yielded a store its page was looking at'],
   ['an owner that asks as it ends', 'endsInYield', 'if (!visible() || over) return;', 'if (!visible()) return;', 'an owner that was ending posted ask'],
-  ['an owner that keeps an ask its asker gave up', 'staleAsk', 'if (wanted) wanted = (await navigator.locks.query()).pending.some(lock => lock.name === title);', '', 'yielded it to a page that had given up'],
-  ['an owner that gives up a Busy grant', 'givenUp', '(reply.unknown || reply.refusal.kind === \'Busy\') && ask()', 'reply.unknown && ask()', 'A gave up a grant as Busy and did not ask again'],
+  ['an owner that yields at its grant to a page that gave up', 'staleAsk', 'say();\n    if (!visible()) hide();', 'document.hasFocus() || yields();', 'yielded it to a page that had given up'],
+  ['an owner granted without the focus that says nothing', 'staleAsk', 'say();\n    if (!visible()) hide();', 'if (!visible()) hide();', 'B kept the store from a focused page that had asked while B waited'],
+  ['an owner that gives up a Busy grant', 'givenUp', 'reply.refusal.kind === \'Busy\' && ask()', 'false && ask()', 'A gave up a grant as Busy and did not ask again'],
   ['an owner that posts one open more than its bound', 'givenUp', '(await sleep(50), worker === mine && performance.now() < until)', 'performance.now() < until && (await sleep(50), worker === mine)', 'posted 5 opens, where its bound allows 4'],
-  ['an owner that asks again behind a worker that failed in its open', 'failedOpen', 'lose(refusal), refusal || ask()', 'lose(refusal), ask()', 'A started another worker behind one that failed in its open'],
-  ['an owner whose destroy ends with its worker\'s failure', 'destroyFailed', 'if (state === \'destroying\') (stop(), begin())', 'if (false) (stop(), begin())', 'was answered unknown over 1 workers'],
+  ['an owner that does not send a Busy open again', 'stops', 'while (reply.refusal?.kind === \'Busy\' && ', 'while (false && ', 'a worker whose end lagged'],
+  ['an owner that asks again at once behind a worker that failed in its open', 'failedOpen', 'sleep(doubled(opening), true)', 'sleep(0, true)', 'A started another worker behind one that failed in its open'],
+  ['an owner that does not ask again behind a worker that failed in its open', 'failedOpen', '.then(due => due && ask())', '', 'A did not ask again behind a worker that failed in its open'],
+  ['an owner that does not double its wait behind a second failure', 'failedOpen', 'const doubled = ms => ms * 2 ** Math.min(failures, 6);', 'const doubled = ms => ms;', 'where the wait behind a second failure is doubled'],
+  ['an owner whose destroy ends with its worker\'s failure', 'destroyFailed', '(state === \'destroying\' ? stop() : fail(', '(false ? stop() : fail(', 'was answered unknown over 1 workers'],
+  ['an owner whose own strict commit covers nothing', 'covered', 'return op === \'commit\' && fields.strict ? covers(reply) : reply;', 'return reply;', 'behind its own acknowledged strict commit A was told'],
+  ['an owner whose destroy says nothing of a relaxed batch', 'covered', 'state = \'destroying\';', 'state = \'destroying\', loose = 0;', 'a destroy over a relaxed batch told'],
   ['an owner that destroys a memory store by name', 'memory', 'if (memory) return finish(), {ok: true, value: null};', '', 'a memory store\'s destroy was answered ok behind'],
 ];
 export function mutant(text, index) {
@@ -201,7 +207,8 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   }
 
   // A's close waits behind a burst of queued batches: A ends its worker at the bound, the
-  // replies still owed are unknown, and B reads every strict batch A was acknowledged.
+  // replies still owed are unknown, and B reads every strict batch A was acknowledged. A
+  // relaxed batch posted behind the burst is behind no strict commit that was acknowledged.
   async function burst(name, a, b, kinds) {
     await start(a, name, kinds.a, {closing: 60});
     await granted(a, 'A was not granted a store nobody held');
@@ -209,6 +216,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     for (let i = 0; i < 8; i++) keys.push(i), await call(a, 'put', i, 1, i < 7);
     await start(b, name, kinds.b);
     await call(a, 'post', 1000, 800, 100);
+    await a.evaluate(() => void window.rig.put(90000, 1, false));
     await call(a, 'signal', 'blur');
     await call(b, 'signal', 'focus');
     await granted(b, 'B was not granted the store behind A\'s burst', 60000);
@@ -243,7 +251,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
       if (lost.length !== 1 || lost[0].unflushed !== (relaxed || undefined) || log.posted.includes('close') || log.ended.length !== 1) {
         throw Error(`A's barrier was refused as ${refusal} behind ${relaxed ? 'a relaxed batch' : 'strict batches alone'}: its page was told ${JSON.stringify(lost)}, its worker was posted ${log.posted} and ended ${log.ended.length} times`);
       }
-      await reads(b, relaxed ? [1, 2] : [1], 'B does not read what A was acknowledged');
+      await reads(b, [1], 'B does not read the strict batch A was acknowledged');
       await call(b, 'signal', 'blur');
       await call(b, 'end');
       await call(a, 'end');
@@ -317,12 +325,15 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // An open that is never answered: the worker is ended behind the owner's back while its
   // open waits. At the bound the owner ends it, tells the page, releases the lock and asks again.
   async function silentOpen(name, a, b, kinds) {
-    await start(a, name, kinds.a, {silent: 300, gate: 'open'});
+    await start(a, name, kinds.a, {silent: 300, opening: 200, gate: 'open'});
     await reached(a, 'open', 'A did not post an open');
     await call(a, 'kill');
     await call(a, 'pass');
     const log = await settles(a, log => log.events.at(-1)?.owned, 'A\'s open was never answered and its owner did not notice');
-    if (said(log) !== 'HostFailure,true' || log.workers.length !== 2 || log.ended.length !== 1) {
+    // An engine whose open outlasts a doubled bound is ended there too: each attempt is one
+    // worker and one `HostFailure`, and the last is granted.
+    const failures = log.events.length - 1;
+    if (!/^(HostFailure,)+true$/.test(said(log)) || log.workers.length !== failures + 1 || log.ended.length !== failures) {
       throw Error(`behind an open that was never answered A said ${said(log)} over ${log.workers.length} workers`);
     }
     return said(log);
@@ -331,7 +342,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // A worker that fails under a grant, by the engine's own `error` event: the reply owed is
   // unknown, the page is told once, and the owner asks again and opens a new worker.
   async function failedWorker(name, a, b, kinds) {
-    await start(a, name, kinds.a, {path: `${dev ? '/dev' : ''}/tests/failing-worker.mjs`});
+    await start(a, name, kinds.a, {path: `${dev ? '/dev' : ''}/tests/failing-worker.mjs`, opening: 200});
     await granted(a, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
     const owed = await answer(call(a, 'call', 'space'), 1500);
@@ -343,19 +354,22 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   }
 
   // A worker that fails in a grant's open, as one whose script does not load: the grant is
-  // given up as the host's failure, and the owner starts no other worker until the page's
-  // next signal.
+  // given up as the host's failure and asked for again with no signal, after `opening` and
+  // then after twice that, and a page that ends its owner between two of them holds nothing.
   async function failedOpen(name, a, b, kinds) {
-    await start(a, name, kinds.a, {path: '/tests/no-such-worker.mjs'});
+    const opening = 400;
+    await start(a, name, kinds.a, {path: '/tests/no-such-worker.mjs', opening});
     const first = await settles(a, log => log.events.length > 0, 'A was told nothing of a worker that failed in its open');
-    await never(a, log => log.workers.length > 1, 'A started another worker behind one that failed in its open, with no signal');
-    await call(a, 'signal', 'focus');
-    const log = await settles(a, log => log.events.length > 1, 'A did not ask again at its next signal');
-    const locks = await call(a, 'locks', lock(name));
-    if (said(log) !== 'HostFailure,HostFailure' || log.workers.length !== 2 || locks.held || locks.pending) {
-      throw Error(`behind a worker that failed in its open, twice, A said ${said(log)} over ${log.workers.length} workers and the lock has ${JSON.stringify(locks)}`);
+    await never(a, log => log.workers.length > 1, 'A started another worker behind one that failed in its open, sooner than its bound', 250);
+    const log = await settles(a, log => log.events.length > 2, 'A did not ask again behind a worker that failed in its open', 4000);
+    const [one, two, three] = log.events.map(event => event.at);
+    if (said(log) !== 'HostFailure,HostFailure,HostFailure' || three - two < 1.6 * opening) {
+      throw Error(`behind a worker that failed in its open A said ${said(log)}, ${Math.round(two - one)} and ${Math.round(three - two)} ms apart, where the wait behind a second failure is doubled`);
     }
-    return said(first);
+    await call(a, 'end');
+    const locks = await call(a, 'locks', lock(name));
+    if (locks.held || locks.pending) throw Error(`ended behind a worker that failed in its open, A left the lock with ${JSON.stringify(locks)}`);
+    return {said: said(first), apart: [Math.round(two - one), Math.round(three - two)]};
   }
 
   // A worker that fails at a destroy's close: the destroy goes on in one more worker.
@@ -394,14 +408,15 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // A destroy that is never answered: at the bound it is unknown, the owner is ended and
   // the lock released. Nothing reached the worker, so the store is whole.
   async function destroySilent(name, a, b, kinds) {
-    await start(a, name, {silent: 300, ...kinds.a});
+    // The bound is the open's too, so it is longer than the slowest engine's open.
+    await start(a, name, {silent: 3000, ...kinds.a});
     await granted(a, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
     await start(b, name, kinds.b);
     await call(a, 'gate', 'destroy');
     const destroyed = call(a, 'destroy');
     await reached(a, 'destroy', 'A did not post its destroy behind a close');
-    const answered = await answer(destroyed, 1500);
+    const answered = await answer(destroyed, 4500);
     if (answered !== 'unknown') throw Error(`a destroy that was never answered left its page with ${answered} for an answer`);
     await granted(b, 'A kept the lock behind a destroy that was never answered');
     await reads(b, [1], 'B does not read the row of a store whose destroy reached no worker');
@@ -426,8 +441,9 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await ended;
     await granted(b, 'B was not granted the store A yielded as it ended');
     await never(b, log => log.events.length > 1, 'B yielded its store to an owner that was ending');
+    // B, granted without the focus, says so once; an owner that is ending asks for nothing.
     const heard = await call(b, 'heard');
-    if (heard.length) throw Error(`an owner that was ending posted ${heard} on the channel`);
+    if (heard.join() !== 'owned') throw Error(`an owner that was ending posted ${heard.filter(said => said !== 'owned')} on the channel, where B alone said ${heard.filter(said => said === 'owned')}`);
     const locks = await call(a, 'locks', lock(name));
     if (locks.held !== 1 || locks.pending) throw Error(`with A ended and B the owner the lock has ${JSON.stringify(locks)}`);
     return heard.length;
@@ -608,6 +624,26 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     return {answered, posted: (await call(a, 'log')).posted.join()};
   }
 
+  // What a loss says of the relaxed batches. Behind the page's own acknowledged strict
+  // commit every relaxed batch posted before it is flushed, and a loss says nothing; a
+  // destroy posts no barrier, so its loss says `unflushed` over a relaxed batch.
+  async function covered(name, a, b, kinds) {
+    await start(a, name, kinds.a);
+    await granted(a, 'A was not granted a store nobody held');
+    await call(a, 'put', 1, 1, false);
+    await call(a, 'put', 2);
+    await call(a, 'signal', 'freeze');
+    const frozen = (await call(a, 'log')).events.at(-1);
+    if (frozen.owned !== false || frozen.unflushed !== undefined) throw Error(`behind its own acknowledged strict commit A was told ${JSON.stringify(frozen)}`);
+    await call(a, 'signal', 'resume');
+    await granted(a, 'A did not ask again on resume');
+    await call(a, 'put', 3);
+    await call(a, 'put', 4, 1, false);
+    const answered = await call(a, 'destroy'), destroyed = (await call(a, 'log')).events.at(-1);
+    if (answered !== 'ok' || destroyed.owned !== false || destroyed.unflushed !== true) throw Error(`a destroy over a relaxed batch told ${JSON.stringify(destroyed)} and was answered ${answered}`);
+    return {strict: frozen.unflushed ?? false, destroy: destroyed.unflushed};
+  }
+
   // The owner's counted work (W10): `count` requests under a grant are one message each,
   // with one open before them and the two of the yield behind; refused, a request posts none.
   async function law(name, a, b, kinds) {
@@ -640,7 +676,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   }
 
   const cases = {exclusion, handover, visibleFirst, shownAgain, seenAgain, burst, stops, navigation, destroy, memory, law, returns,
-    refusedBarrier, hiddenBarrier, shownBeforeEvent, givenUp, silentOpen, failedWorker, failedOpen, destroyFailed, destroyLagged, destroySilent, endsInYield, staleAsk, memoryDestroy};
+    refusedBarrier, hiddenBarrier, covered, shownBeforeEvent, givenUp, silentOpen, failedWorker, failedOpen, destroyFailed, destroyLagged, destroySilent, endsInYield, staleAsk, memoryDestroy};
   return {
     run: (name, kinds) => pair(cases[name], kinds),
     names: Object.keys(cases),
@@ -649,7 +685,6 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
       ['an owner that keeps the store when asked', 'handover', {a: {seed: 'deaf'}}, 'A kept it when asked'],
       ['an owner that closes with no barrier', 'visibleFirst', {a: {seed: 'barrierless'}}, 'bytes that no flush covered'],
       ['an owner that does not ask again on resume', 'seenAgain', {a: {seed: 'unresumed'}}, 'A did not ask again on resume'],
-      ['an owner that does not retry after a grant', 'stops', {b: {opening: 0}}, 'a worker whose end lagged'],
       ['an owner that waits for a close behind a burst', 'burst', {a: {closing: 1e9}}, 'A waited for its close behind the burst'],
       ['a destroy by name outside the lock', 'destroy', {a: {seed: 'unlocked'}}, 'its strict batch was answered ok and after the destroy is erased'],
       ['an owner that does not bound an open\'s reply', 'silentOpen', {a: {silent: 1e9}}, 'was never answered and its owner did not notice'],

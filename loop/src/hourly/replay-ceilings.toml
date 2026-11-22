@@ -58,6 +58,7 @@ grow = [
   [1, "The store reader's hourly row builds its development tests beside its release comparison."],
   [1, "The commit-window browser row builds its publisher and drawing fixture."],
   [3, "The list-window rows prepare the static publisher for the three browser engines."],
+  [1, "The store owner's explorer is a Bun test, an opaque command, and so a shared writer of the build directory it does not write."],
 ]
 
 [measured_seconds]

@@ -1,56 +1,65 @@
 // One page owns the store and yields it (INTERFACE.md, "The owner in the page";
 // LLP 1172.026.004.001 §1). A page loads this between itself and the store's worker.
 const notOwner = () => Promise.resolve({ok: false, refusal: {kind: 'NotOwner'}});
-const sleep = (ms, value) => new Promise(resolve => setTimeout(resolve, ms, value));
 
 export function owner(name, start, {epoch = 1n, options, grace = 30000, closing = 1000, opening = 2000, silent = 10000, change = () => {}} = {}) {
-  const title = `exact-store:${name}`, channel = new BroadcastChannel(title), pending = new Map();
+  const title = `exact-store:${name}`, channel = new BroadcastChannel(title), pending = new Map(), waits = new Map();
   // `state` is none, asking (a request for the lock is pending), opening, owned, yielding or
-  // destroying. `wanted`: another page asked. `memory`: the store is the worker's own. `over`:
-  // the page ended the owner. `loose`: the last relaxed commit no barrier is known to cover.
-  let state = 'none', worker, serial = 0, asking, release, wanted = false, memory = false, hidden, left, over = false, loose = 0;
+  // destroying. `memory`: the store is the worker's own. `over`: the page ended the owner.
+  // `loose`: the last relaxed commit no strict commit is known to cover. `failures`: the opens
+  // in a row that gave no answer. `left`: the yield or the destroy in flight, or the last.
+  let state = 'none', worker, serial = 0, asking, release, memory = false, hidden, left, over = false, loose = 0, failures = 0;
   const visible = () => document.visibilityState !== 'hidden';
+  // Every wait is the owner's to end: a grant and a grant's end wake them all, with no value.
+  const sleep = (ms, value) => new Promise(resolve => {
+    const id = setTimeout(() => (waits.delete(id), resolve(value)), ms);
+    waits.set(id, resolve);
+  });
+  const wake = () => waits.forEach((resolve, id) => (clearTimeout(id), waits.delete(id), resolve()));
+  const doubled = ms => ms * 2 ** Math.min(failures, 6);
 
-  function post(message, transfer = []) {
-    return new Promise(resolve => {
-      pending.set(message.id = ++serial, resolve);
-      worker.postMessage(message, transfer);
-    });
-  }
-  // A worker that fails is ended. Under a grant the page is told and asks again; in an open
-  // the grant is refused; a destroy goes on in a new worker.
+  const post = (message, transfer = []) => new Promise(resolve => {
+    const id = message.id = ++serial;
+    pending.set(id, reply => (pending.delete(id), resolve(reply)));
+    worker.postMessage(message, transfer);
+  });
+  // A strict commit answered `ok` covers every relaxed commit posted before it.
+  const covers = (reply, at = serial) => reply.then(answer => (answer.ok && loose < at && (loose = 0), answer));
   function begin() {
     const mine = worker = start();
-    mine.onmessage = ({data}) => {
-      pending.get(data.id)?.(data);
-      pending.delete(data.id);
-    };
-    mine.onerror = event => {
-      if (worker !== mine) return;
-      const refusal = state === 'opening' && {kind: 'HostFailure', reason: `the worker failed: ${event.message}`};
-      if (state === 'destroying') (stop(), begin());
-      else (lose(refusal), refusal || ask());
-    };
+    mine.onmessage = ({data}) => pending.get(data.id)?.(data);
+    // A worker that fails is ended. A destroy goes on from the reply it was owed.
+    mine.onerror = event => worker === mine && (state === 'destroying' ? stop() : fail(`the worker failed: ${event.message}`));
   }
   // The worker's end: every reply still owed is unknown, never a refusal.
   function stop() {
     worker?.terminate();
     worker = undefined;
-    for (const resolve of pending.values()) resolve({unknown: true});
-    pending.clear();
+    for (const resolve of [...pending.values()]) resolve({unknown: true});
   }
-  // The grant's end: the page is told once, with `unflushed` where a relaxed commit it
-  // posted is behind no barrier that took, and the lock is released.
+  // The one end of a request, an open or a grant, from any state: the request is given up,
+  // the worker ended, every wait woken and the lock released. The page is told last, once,
+  // with `unflushed` where a relaxed commit it posted is behind no strict commit that took.
   function lose(refusal) {
-    const told = state === 'owned' || state === 'yielding' || refusal;
+    const word = (refusal || state === 'owned' || state === 'yielding' || state === 'destroying') && {owned: false, ...(refusal && {refusal}), ...(loose && {unflushed: true})};
     clearTimeout(hidden);
+    asking?.abort();
     stop();
+    wake();
     state = 'none';
-    wanted = false;
-    if (told) change({owned: false, ...(refusal && {refusal}), ...(loose && {unflushed: true})});
+    memory = false;
     loose = 0;
     release?.();
     release = undefined;
+    if (word) change(word);
+  }
+  // An open with no answer, a grant that threw, or a worker that failed: given up, as the
+  // host's failure where no grant stood, and asked for again after `opening`. Each in a row
+  // doubles that wait and the bound on the next reply, so a slow open is met and a dead one left.
+  function fail(reason) {
+    lose(state === 'opening' && {kind: 'HostFailure', reason});
+    sleep(doubled(opening), true).then(due => due && ask());
+    failures++;
   }
   // An `open` or a `destroy`, sent under the lock. One answered `Busy` is sent again 50 ms
   // later while `opening` has not passed, so `opening / 50` times in all at the most: the
@@ -58,52 +67,52 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
   async function sends(message) {
     const mine = worker, until = performance.now() + opening;
     let reply;
-    do reply = await Promise.race([post({...message}), sleep(silent, {unknown: true})]);
+    do reply = await Promise.race([post({...message}), sleep(doubled(silent), {unknown: true})]);
     while (reply.refusal?.kind === 'Busy' && (await sleep(50), worker === mine && performance.now() < until));
     return reply;
   }
 
-  // The lock is held from before the open until `release`.
-  async function granted(request) {
-    if (state !== 'asking' || request !== asking) return;
+  // A grant: the lock is held from before the open until `release`, whatever this awaits.
+  async function granted() {
     state = 'opening';
-    const held = new Promise(resolve => { release = resolve; });
     begin();
     const mine = worker, reply = await sends({op: 'open', name, epoch, options});
-    // An ask heard while this page was asking stands while its page still waits for the lock.
-    if (wanted) wanted = (await navigator.locks.query()).pending.some(lock => lock.name === title);
-    if (worker !== mine || state !== 'opening') return held;
-    if (!reply.ok) {
-      // Given up as `Busy`, or with no reply, the grant is asked for again: the lock's queue is the backoff.
-      lose(reply.refusal ?? {kind: 'HostFailure', reason: `the worker's open did not reply in ${silent} ms`});
-      return void ((reply.unknown || reply.refusal.kind === 'Busy') && ask());
-    }
+    if (worker !== mine) return;
+    if (reply.unknown) return fail(`the worker's open did not reply in ${doubled(silent)} ms`);
+    failures = 0;
+    // Given up as `Busy`, the grant is asked for again at once: the lock's queue is the
+    // backoff. Any other refusal is the store's answer, and waits for the page's next signal.
+    if (!reply.ok) return void (lose(reply.refusal), reply.refusal.kind === 'Busy' && ask());
     state = 'owned';
+    wake();
     if ((memory = reply.value.storage === 'memory')) release();
     change({owned: true, opened: reply.value});
+    say();
     if (!visible()) hide();
-    else if (wanted && !document.hasFocus()) yields();
-    return held;
   }
-  // A page that can be seen and has no store asks: one request for the lock, and on the
-  // channel where it has the focus.
+  // The channel says what a page is to the store now, and nothing heard is kept. A page that
+  // waits with the focus posts `ask`, and an owner without the focus yields to it; an owner
+  // without the focus posts `owned`, and a page that waits with the focus answers `ask`.
+  const say = () => document.hasFocus() ? state === 'asking' && channel.postMessage('ask') : state === 'owned' && !memory && channel.postMessage('owned');
+  channel.onmessage = ({data}) => data === 'ask' ? document.hasFocus() || yields() : state === 'asking' && say();
+  // A page that can be seen and has no store asks: one request for the lock.
   function ask() {
     if (!visible() || over) return;
-    if (state === 'owned') return clearTimeout(hidden);
+    clearTimeout(hidden);
     if (state === 'none') {
       state = 'asking';
       const request = asking = new AbortController();
-      navigator.locks.request(title, {signal: request.signal}, () => granted(request)).catch(() => {});
+      navigator.locks.request(title, {signal: request.signal}, () => request === asking && state === 'asking' && new Promise(resolve => {
+        release = resolve;
+        granted().catch(error => fail(`the grant threw: ${error}`));
+      })).catch(() => {});
     }
-    if (state === 'asking' && document.hasFocus()) channel.postMessage('ask');
+    say();
   }
-  // The barrier: an empty strict commit, which flushes the relaxed batches a close would
-  // not. Answered `ok` it took, and covers every commit posted before it.
-  const barrier = (at = serial + 1) => post({op: 'commit', bytes: new Uint8Array(4), strict: true})
-    .then(({ok}) => (ok && loose < at && (loose = 0), ok));
+  // The barrier: an empty strict commit, which flushes the relaxed batches a close would not.
+  const barrier = () => covers(post({op: 'commit', bytes: new Uint8Array(4), strict: true})).then(({ok}) => ok);
   // A yield: the barrier, the close behind its `ok`, and the lock's release; the worker is
   // ended where the barrier is refused or the two have not replied within `closing`.
-  // `left` is the yield in flight, or the last.
   function yields() {
     if (state !== 'owned' || memory) return left;
     state = 'yielding';
@@ -116,55 +125,42 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
   // Hidden, an owner posts the barrier at once and keeps the store for the grace, which
   // yields only a page that still cannot be seen; a page with no store gives up its request.
   function hide() {
-    if (state === 'asking') asking.abort(state = 'none');
+    if (state === 'asking') lose();
     else if (state === 'owned' && !memory) hidden = (barrier(), setTimeout(() => visible() || yields(), grace));
   }
   // At `pagehide` and `freeze` no reply can be waited for: the worker ends and the lock goes.
-  function leave() {
-    if (memory || state === 'none') return;
-    if (state === 'asking') asking.abort();
-    lose();
-  }
+  const leave = () => memory || lose();
   const heard = [[document, 'visibilitychange', () => visible() ? ask() : hide()], [document, 'freeze', leave], [document, 'resume', ask],
-    [window, 'pagehide', leave], [window, 'pageshow', ask], [window, 'focus', ask], [window, 'blur', () => wanted && yields()]];
+    [window, 'pagehide', leave], [window, 'pageshow', ask], [window, 'focus', ask], [window, 'blur', say]];
   for (const [target, type, listener] of heard) target.addEventListener(type, listener);
-  channel.onmessage = () => {
-    wanted = state !== 'none';
-    if (!document.hasFocus()) yields();
-  };
   function finish() {
     for (const [target, type, listener] of heard) target.removeEventListener(type, listener);
     channel.close();
-    if (state === 'asking') asking.abort();
     over = true;
     lose();
+  }
+  // Close, then destroy by name, with the lock held throughout: no open falls between. A
+  // close that is refused, or has no reply within `closing`, ends the worker, and the
+  // destroy is a new worker's. A memory store is its worker's own and ends with it: nothing
+  // is posted. The owner is ended, and the page told its loss, before the reply.
+  async function destroys() {
+    if (memory) return finish(), {ok: true, value: null};
+    state = 'destroying';
+    try {
+      if (!(await Promise.race([post({op: 'close'}), sleep(closing)]))?.ok && state === 'destroying') (stop(), begin());
+      return state === 'destroying' ? await sends({op: 'destroy', name}) : {unknown: true};
+    } finally { finish(); }
   }
   ask();
   return {
     call(op, fields = {}) {
       if (state !== 'owned' || op === 'open' || op === 'close' || op === 'destroy') return notOwner();
       if (op === 'commit' && !fields.strict) loose = serial + 1;
-      return post({op, ...fields}, fields.bytes ? [fields.bytes.buffer] : []);
+      const reply = post({op, ...fields}, fields.bytes ? [fields.bytes.buffer] : []);
+      return op === 'commit' && fields.strict ? covers(reply) : reply;
     },
-    // Close, then destroy by name, with the lock held throughout: no open falls between. A
-    // close with no reply within `closing` ends the worker, and the destroy is a new
-    // worker's. A memory store is its worker's own and ends with it: nothing is posted.
-    async destroy() {
-      if (state !== 'owned') return notOwner();
-      state = 'destroying';
-      loose = 0;
-      change({owned: false});
-      if (memory) return finish(), {ok: true, value: null};
-      if (!await Promise.race([post({op: 'close'}), sleep(closing)])) (stop(), begin());
-      const reply = state === 'destroying' ? await sends({op: 'destroy', name}) : {unknown: true};
-      finish();
-      return reply;
-    },
-    async end() {
-      memory = false;
-      over = true;
-      await yields();
-      finish();
-    },
+    destroy: () => state === 'owned' ? left = destroys() : notOwner(),
+    // Waits for the yield or the destroy in flight, and ends a memory store's worker too.
+    end: () => (over = true, memory = false, Promise.resolve(yields()).finally(finish).then(() => {})),
   };
 }

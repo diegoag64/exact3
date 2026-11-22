@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { browserMissing } from '../../../tools/browser/agent-playwright.mjs';
 import { mutant, mutants, ownerSuite } from './owner-cases.mjs';
+import { explore, load, sample } from './owner-model.mjs';
+import { told, wide } from './owner-explorer.test.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'target');
@@ -456,6 +458,25 @@ for (const engine of engines.slice(0, 3)) {
     }
   }, 900_000);
 }
+
+// The owner's explorer beyond its own unit's bound (`owner-explorer.test.mjs`, whose three
+// checks run here too): wider rows, each whole or to 150,000 states, and 20,000 schedules of
+// three pages sampled from a seed of the hour, which is printed.
+test('the owner holds its laws in wider interleavings', async () => {
+  const make = load(await Bun.file(new URL('../owner.mjs', import.meta.url)).text()), sum = {states: 0, interleavings: 0, whole: 0};
+  for (const [title, scenario] of wide) {
+    const result = await explore(make, scenario, {states: 150000});
+    if (result.found.size || result.cut) throw Error(`${title}, ${result.cut} states cut at the depth:\n${told(result.found)}`);
+    sum.states += result.states;
+    sum.interleavings += result.runs;
+    sum.whole += Number(result.whole);
+  }
+  const seed = Number(process.env.EXACT_STORE_OWNER_SEED ?? Date.now() % 2 ** 31);
+  const sampled = await sample(make, {pages: [{focused: true}, {}, {}], events: 10, faults: 2, late: 3, memory: seed % 2 ? ['B0'] : []}, {seed, walks: 20000, steps: 80});
+  console.log(`store owner explorer, wider ${JSON.stringify({...sum, rows: wide.length, seed, walks: sampled.walks, steps: sampled.taken})}`);
+  if (sampled.found.size) throw Error(`seed ${seed}:\n${told(sampled.found)}`);
+  expect(sum.states).toBeGreaterThan(100000);
+}, 600_000);
 
 // A name is made only once the module and the options are accepted (INTERFACE.md), in the
 // memory fallback as in the origin's files: a refused open of a new name leaves nothing
