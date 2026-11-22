@@ -163,3 +163,58 @@ pub(super) enum At {
     Region(usize),
 }
 pub(super) type Sites = dyn Fn(At, &mut Vec<PathBuf>) -> Option<Source>;
+
+/// True only when no input, reply or frame can ever make this plan's runner
+/// report a due time: a host may link it with no clock receiver.
+///
+/// Applies to captured interim hosts. A host that independently installs a
+/// presence backend or a process work clock must account for its deadlines.
+pub fn never_wakes(plan: &Plan) -> bool {
+    use exact_kernel::{PropId, StyleId};
+    use exact_plan::{BindingKind, MutationMode, Opcode, StrId};
+
+    let fetched = |name| plan.fetch_named(name).is_some();
+    let activity_send = |name| matches!(name, "startActivity" | "updateActivity" | "endActivity");
+    let quiet_read =
+        |name| fetched(name) || (exact_plan::runner_owned_source(name) && !activity_send(name));
+
+    plan.timers.is_empty()
+        && plan
+            .mutations
+            .iter()
+            .all(|row| row.then.is_none() && row.mode != MutationMode::Queue)
+        && plan.module_events.is_empty()
+        && plan.tools.is_empty()
+        // Substitutes, native packages and app data can schedule work outside the tables.
+        && plan.modules.is_empty()
+        && plan.views.is_empty()
+        && plan.hatches.is_empty()
+        && plan.sources.iter().all(|row| {
+            let name = plan.str(row.name);
+            fetched(name) || exact_plan::runner_owned_source(name)
+        })
+        && plan.resources.iter().all(|row| !row.reader && quiet_read(plan.str(row.source)))
+        && plan.actions.iter().all(|row| {
+            // A resource or Send names its source directly, even without a signature row.
+            exact_runner::vm::instructions(plan.code(row.body)).all(|ins| {
+                ins.is_ok_and(|ins| {
+                    ins.op != Opcode::Send || {
+                        let name = plan.str(StrId(ins.args[1] as u32));
+                        fetched(name) || activity_send(name)
+                    }
+                })
+            })
+        })
+        && plan.bindings.iter().all(|row| match row.kind {
+            BindingKind::Prop => !matches!(
+                PropId::from_wire(row.id),
+                Some(PropId::ReorderFor | PropId::Datetime | PropId::Start | PropId::End)
+            ),
+            BindingKind::Style => !matches!(
+                StyleId::from_bit(u32::from(row.id)),
+                Some(StyleId::Transition | StyleId::Animation)
+            ),
+        })
+        && plan.sequences.is_empty()
+        && !exact_runner::uses::uses_midi(plan)
+}

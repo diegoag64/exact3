@@ -906,3 +906,7 @@ pub use input::{CapturedInputs, CapturesShown};
 pub use input::{ClockAndShown, ClockArm, ClockRecord, ClockStorage, Clockless};
 #[doc(hidden)]
 pub use shown_input::ShownQueue;
+
+pub use build::never_wakes;
+#[cfg(test)]
+mod wake_tests;

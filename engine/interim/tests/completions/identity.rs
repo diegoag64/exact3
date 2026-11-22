@@ -93,22 +93,28 @@ fn completion_capability_replaced_owner_with_reused_ticket() {
     );
 }
 
+pub(super) fn resource_plan(retained: usize) -> Plan {
+    use std::fmt::Write;
+
+    let mut source = String::from(
+        "source read(id: number) as shape number\n  url \"https://fixture.example/{id}\"\ncomponent App\n",
+    );
+    for i in 0..retained {
+        writeln!(source, "  resource answer{i} = read({i}) as shape number").unwrap();
+    }
+    source.push_str("  view\n    column\n");
+    for i in 0..retained {
+        writeln!(source, "      text `${{answer{i}}}`").unwrap();
+    }
+    contract::compile(&source).unwrap()
+}
+
 #[test]
 fn a_reply_counts_retained_effects_and_a_refusal_only_its_trace() {
-    use std::{fmt::Write, time::Instant};
+    use std::time::Instant;
 
     for retained in [8, 64] {
-        let mut source = String::from(
-            "source read(id: number) as shape number\n  url \"https://fixture.example/{id}\"\ncomponent App\n",
-        );
-        for i in 0..retained {
-            writeln!(source, "  resource answer{i} = read({i}) as shape number").unwrap();
-        }
-        source.push_str("  view\n    column\n");
-        for i in 0..retained {
-            writeln!(source, "      text `${{answer{i}}}`").unwrap();
-        }
-        let bytes = contract::compile(&source).unwrap().encode();
+        let bytes = resource_plan(retained).encode();
         let mut engine = Interim::from_plan(
             &bytes,
             7,
