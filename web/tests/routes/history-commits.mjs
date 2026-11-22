@@ -1312,7 +1312,7 @@ export function historyCommitTests({test, tab, afterAll}) {
   }
   coldEntryTests(test, run, deadline);
   const keys = new Set();
-  visitPrivacyTests(test, run, (name,mode,options,key)=>{ keys.add(key); record(name,mode,options,key); }, attachProbe, deadline);
+  visitPrivacyTests(test, run, (name,mode,options,key)=>{ keys.add(key); record(name,mode,options,key); }, attachProbe, deadline, key=>assertOutcome(key, undefined, awaited[key]));
   mountedCases(test,run,(name,mode,options,key)=>{
     keys.add(key);
     record(name,mode,options,key);

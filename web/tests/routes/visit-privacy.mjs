@@ -204,6 +204,54 @@ function keyedPath(record) {
   };
 }
 
+// LLP 1172.007.000 D5: a recorded focus or scroll path stops at a row keyed by a private value.
+const rowKeyValue = 'RowKeyProbe-N7q4';
+const rowPathAnchor = 'path.unshift(node.dataset.k);}';
+const rowPathStop = `{const at=path.findIndex(key=>key.includes(${JSON.stringify(rowKeyValue)}));if(at>=0)path.length=at;}`;
+const holding = ({url, state}) => [
+  ...Object.entries(state).flatMap(([field, value]) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.entries(value).map(([inner, held]) => [`${field}.${inner}`, held]) : [[field, value]])
+    .filter(([, held]) => JSON.stringify(held).includes(rowKeyValue)).map(([field]) => field),
+  ...(url.includes(rowKeyValue) ? ['address'] : []),
+];
+
+function privateRow(kind) {
+  return async ({page, frame, toolbar, wait}) => {
+    const entry = () => page.evaluate(`(entry => ({key:entry.key, url:entry.url, state:entry.getState()}))(navigation.currentEntry)`);
+    const departing = (await entry()).key;
+    await type(page, 'password', rowKeyValue);
+    if (kind === 'change-value') {
+      await page.evaluate("matrix.node('password').blur()");
+      assert.equal(await wait(page, `matrix.text('carried')===${JSON.stringify(rowKeyValue)}`), true,
+        'the ancestor change listener stores the carried value');
+    }
+    if (kind === 'scroll-key') {
+      await frame(page);
+      await page.evaluate("matrix.node('source-list').scrollTo(0,170)");
+      assert.equal(await wait(page, `matrix.text('carried').startsWith(${JSON.stringify(rowKeyValue+'-')})`), true,
+        'the scroll handler stores the first visible row key');
+    }
+    assert.equal(await wait(page, "!!matrix.node('strip')"), true, 'the keyed row mounts');
+    await page.evaluate("matrix.node('strip').scrollTo(70,0);matrix.node('inside').focus()");
+    await frame(page);
+    assert.deepEqual(await page.evaluate("[matrix.node('strip').scrollLeft,document.activeElement.dataset.testid]"), [70,'inside'],
+      'the row scroller is moved and the row button is focused at departure');
+    await click(page, 'inside');
+    assert.equal(await wait(page, "location.pathname==='/detail' && !!matrix.node('detail')"), true, 'the row button opens Detail');
+    const departed = await page.evaluate(`(entry => ({url:entry.url, state:entry.getState()}))(
+      navigation.entries().find(entry=>entry.key===${JSON.stringify(departing)}))`);
+    assert.ok(departed.state?.router, 'the departing entry holds its application record');
+    assert.deepEqual(holding(departed), [],
+      'a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value');
+    await toolbar(page, -1);
+    const returned = await entry();
+    assert.equal(returned.key, departing, 'Back makes the departing entry current');
+    assert.deepEqual(holding(returned), [],
+      'a recorded focus or scroll path stops at a row keyed by a private value; the entry holds the typed value after Back');
+    assert.deepEqual(page.errors(), [], 'the browser reports no page errors');
+  };
+}
+
 async function olderEntry({page, frame, server, site, root}) {
   const departure = await page.evaluate('navigation.currentEntry.key');
   const departed = () => page.evaluate(`navigation.entries().find(entry=>entry.key===${JSON.stringify(departure)}).getState()`);
@@ -390,7 +438,7 @@ function draftReload(replacement) {
   };
 }
 
-export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
+export function visitPrivacyTests(test, run, record, attachProbe, deadline, outcome) {
   for (const kind of ['password','off','off-case','off-padded','off-mixed','off-token','off-last','code','current','new','card','currency','amount','computed-type','computed-autocomplete']) {
     const fixture = 'split-visit-'+kind;
     record(coldHandoff, 'release', {fixture}, `cold handoff excludes ${kind}/release`);
@@ -499,6 +547,16 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
     }, mode, {fixture:'scalar-password-resource'}, `sensitive authored request URL/${mode}`);
     for (const kind of ['focus','scroll']) {
       record(keyedPath(kind), mode, {fixture:'visit-keyed-records'}, `sensitive keyed ${kind}/${mode}`);
+    }
+    for (const kind of ['windowed','ordinary','scroll-key','change-value']) {
+      const options = {fixture:`private-${kind}-row`}, key = `private row key ${kind}/${mode}`;
+      record(privateRow(kind), mode, options, key);
+      // The seed stops the capture at the keyed row; it leaves with the awaited rows it proves live.
+      test(`history commits private row key stopped-path seed ${kind}/${mode}`, async () => {
+        await run(privateRow(kind), mode, {...options, seed:html=>attachProbe(html, rowPathAnchor, rowPathStop)});
+        assert.throws(() => outcome(key), {message:key+' passed and must leave the awaited list'});
+        console.info('HISTORY_SEED', JSON.stringify({seed:'stopped-path', key, outcome:'unexpected pass'}));
+      }, deadline);
     }
     const main = process.env.EXACT_VISIT_MAIN_CASES;
     const legacyStamp = html => {

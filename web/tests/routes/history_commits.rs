@@ -365,6 +365,22 @@ component Stack
         ("visit-url-sinks", &urls),
         ("visit-keyed-records", &keyed),
         (
+            "private-windowed-row",
+            include_str!("private-windowed-row.contract"),
+        ),
+        (
+            "private-ordinary-row",
+            include_str!("private-ordinary-row.contract"),
+        ),
+        (
+            "private-scroll-key-row",
+            include_str!("private-scroll-key-row.contract"),
+        ),
+        (
+            "private-change-value-row",
+            include_str!("private-change-value-row.contract"),
+        ),
+        (
             "scalar-password-resource",
             include_str!("visit-resource.contract"),
         ),

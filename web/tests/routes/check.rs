@@ -571,7 +571,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The cold-link journeys count canonical arrivals and restore races. The fragment comparison keeps full entry addresses.
 // The first-link checks read departing records, restored presentation and canonical writes.
 // The departure check counts entries and distinguishes URL writes from record writes.
-const ROUTES_CHECK_CEILING: usize = 19763;
+// Private row key journeys, their stopped-path seeds and awaited rows add 83 lines.
+const ROUTES_CHECK_CEILING: usize = 19846;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
