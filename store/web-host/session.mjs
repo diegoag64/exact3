@@ -1,9 +1,7 @@
 import {fileImports, fileSystem, refusal, refuse} from './file-layer.mjs';
 
 const absent = 0xffffffffffffffffn;
-// The least time between two allowance reads that no refusal asked for. The allowance moves
-// with the origin's other storage and the browser's quota, never with the store's own
-// writes, and neither changes at a commit's rate; a read under way costs a commit 0.2 ms.
+// The least time between two allowance reads that no refusal asked for (INTERFACE.md).
 const stale = 1000;
 const kinds = [null, 'KeyOutOfBounds', 'ReservedKey', 'BatchOutOfBounds', 'Superseded', 'Busy',
   'Full', 'HostFailure', 'NotAByteStore', 'UnsupportedFormat', 'CannotRecover'];
@@ -83,7 +81,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
       if (files) {
         read = performance.now();
         check(destroy ? wasm.destroy(handle) : wasm.open(handle, epoch), !destroy);
-        served();
+        served(files.info.fresh = fields()[0] !== 0n);
         if (!destroy) return files.info;
       }
       release();
@@ -213,9 +211,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
   // between two calls, a message arriving there, so it waits for one call and sees every
   // commit posted before it. A store left alone settles: once no request has arrived for
   // `rest` milliseconds the worker makes the same calls, whatever the debt, until one owes
-  // nothing more or is refused, and a request that arrives ends them. The rest is longer
-  // than the pause between two commits of a burst, which would otherwise flush a memtable
-  // a third the size and give the newest level that many more runs to join.
+  // nothing more or is refused, and a request that arrives ends them.
   // An open over logs past two thirds of a bound owes the calls too: they begin behind its
   // reply, after the request posted with it, `ahead`, which an open that was refused has
   // not. `retry` is 1 behind a refused call and 2 once one more was tried. Where the module

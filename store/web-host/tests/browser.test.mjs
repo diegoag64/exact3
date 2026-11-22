@@ -15,7 +15,7 @@ const shipped = ['worker.mjs', 'session.mjs', 'file-layer.mjs'];
 const scripts = new Set(['/worker.mjs', '/session.mjs', '/file-layer.mjs', '/tests/seed-worker.mjs',
   '/tests/counting-worker.mjs', '/tests/name-counts.mjs', '/tests/browser-cases.mjs', '/tests/own-cases.mjs',
   '/tests/open-cases.mjs', '/tests/queue-cases.mjs', '/tests/pool-size.mjs', '/owner.mjs', '/tests/owner-page.mjs',
-  '/tests/owner-stub.mjs', '/tests/owner-eager.mjs', '/tests/memory-worker.mjs', '/tests/no-files.mjs', '/tests/flush-worker.mjs']);
+  '/tests/owner-stub.mjs', '/tests/owner-eager.mjs', '/tests/memory-worker.mjs', '/tests/no-files.mjs', '/tests/flush-worker.mjs', '/tests/fresh-cases.mjs']);
 
 // How often a module was asked of any server of this file.
 let fetches = 0;
@@ -35,14 +35,13 @@ function server() {
   }});
 }
 
-// WebKit's ephemeral Playwright contexts expose the API but cannot open OPFS.
-async function openBrowser(engine) {
-  if (engine !== 'webkit') return suiteBrowser(engine);
-  const {webkit} = await import('playwright-core');
-  const profile = await mkdtemp(join(tmpdir(), 'exact-store-webkit-'));
+// An engine over a profile directory of its own, removed when it closes.
+async function persistent(engine, options = {}) {
+  const playwright = await import('playwright-core');
+  const profile = await mkdtemp(join(tmpdir(), `exact-store-${engine}-`));
   let context;
   try {
-    context = await webkit.launchPersistentContext(profile, {headless: true});
+    context = await playwright[engine].launchPersistentContext(profile, {headless: true, ...options});
   } catch (error) {
     await rm(profile, {recursive: true, force: true});
     throw error;
@@ -115,6 +114,20 @@ async function openSafari() {
     close: () => call('DELETE', path).finally(stop),
   };
 }
+
+// WebKit's ephemeral Playwright contexts expose the API but cannot open OPFS.
+const openBrowser = engine => engine === 'webkit' ? persistent(engine) : suiteBrowser(engine);
+
+// A private window in each engine a driver can open one in: how it is opened, what the
+// window's own directory call says, and the store its open answers with (LLP 1172.026.004 §7).
+// Chromium's off-the-record profile has the origin's file system. Firefox opens every
+// window private under the preference. WebKit's ephemeral session is the driver's own
+// context, which has no profile.
+const privateWindows = {
+  chromium: {directory: 'allowed', storage: 'opfs', window: () => suiteBrowser('chromium', {args: ['--incognito']})},
+  firefox: {directory: 'SecurityError', storage: 'memory', window: () => persistent('firefox', {firefoxUserPrefs: {'browser.privatebrowsing.autostart': true}})},
+  webkit: {directory: 'UnknownError', storage: 'memory', window: () => suiteBrowser('webkit')},
+};
 
 function reference() {
   const fixture = Bun.spawnSync([join(target, 'debug', 'examples', process.platform === 'win32' ? 'named.exe' : 'named')]);
@@ -195,6 +208,21 @@ for (const engine of engines) {
         // steps the open left, though the store owed no maintenance. A worker that never
         // rests is caught.
         expect(result.checks[build].left).toEqual([[2], [2, 3, 4]]);
+        // An open said the store was new at a first open, after a destroy, after the
+        // origin's files were removed, over names with no manifest, and in each new worker
+        // of a memory store; and not new over a store opened before, committed to and
+        // emptied, or in the same worker's memory. A window that refuses its directory as a
+        // private one does was given the memory store, and the origin's files at the next
+        // open where it then allowed the call; one that refuses it otherwise was refused,
+        // and so was one whose first file call is refused. A worker that says new
+        // by the names it made is caught, and one that answers every failure with memory.
+        expect(result.checks[build].said).toEqual({
+          told: {first: [true, 14], reopened: [false, 0], emptied: [false, 0], destroyed: [true, 0], removed: [true, 14], unwritten: [true, 0],
+            memory: [true, false, true, false]},
+          refused: {SecurityError: 'memory', 'once SecurityError': ['memory', 'opfs'], UnknownError: 'memory', 'once UnknownError': ['memory', 'opfs'], QuotaExceededError: 'Full', InvalidStateError: 'HostFailure',
+            NotFoundError: 'HostFailure', AbortError: 'HostFailure', 'file SecurityError': 'HostFailure', 'file UnknownError': 'HostFailure'}});
+        expect(result.checks[build].faults).toContain('an open after a destroy: [false,0] != [true,0]');
+        expect(result.checks[build].faults).toContain('a refused first file call opened the memory store');
         expect(result.checks[build].faults).toContain('a store read and left a second holds the files [[2],[2]]');
         // A commit behind a pool step refused in a call of the worker's own was served
         // after the allowance was read again; a worker that reads after its reply is caught.
@@ -318,16 +346,17 @@ for (const engine of engines) {
           'after its own call failed the worker answered "a success"']) {
           expect(result.checks[build].faults).toContain(fault);
         }
-        // An open of a whole store listed its directory once and began its two storage reads
-        // before it held the lease, touched no file before that, and opened fourteen handles;
+        // An open of a whole store asked for the origin's directory once, listed its own once
+        // and began its two storage reads before it held the lease, touched no file before
+        // that, and opened fourteen handles;
         // it held the lease before the module's load settled, asked each file its length
         // once, read seven times, flushed its log and wrote and cut nothing. A refused second
-        // writer made seven calls, the module's load begun and settled, the listing, the
-        // storage reads and the lease asked and refused, none on a file. A worker that reads
+        // writer made eight calls, the origin's directory, the module's load begun and settled,
+        // the listing, the storage reads and the lease asked and refused, none on a file. A worker that reads
         // a slot before the lease is caught, and so are one that waits for the module before
         // it looks for its directory, one that asks each length again for its allowance and
         // one whose open flushes a pool file.
-        expect(result.checks[build].order).toEqual({listings: 1, storage: 2, handles: 14, sizes: 14, reads: 7, writes: 0, cuts: 0, flushes: 1, refused: 7});
+        expect(result.checks[build].order).toEqual({listings: 1, storage: 2, storageRoot: 1, handles: 14, sizes: 14, reads: 7, writes: 0, cuts: 0, flushes: 1, refused: 8});
         for (const fault of ['a file was touched before the lease was held: handle 1,handle 1 settled,file read',
           'the lease waited for the module', 'the calls of an open: {"cuts":0,"flushes":1,"handles":14,"listings":1,"reads":7,"sizes":28',
           'the calls of an open: {"cuts":0,"flushes":2']) {
@@ -422,6 +451,38 @@ for (const engine of engines.slice(0, 3)) {
 // memory fallback as in the origin's files: a refused open of a new name leaves nothing
 // for an open that makes none to find. A file system that makes its directory before it
 // waits for the acceptance is caught.
+for (const [engine, {directory, storage, window}] of Object.entries(privateWindows)) {
+  test(`${engine} private window is given the store its directory call allows`, async () => {
+    const missing = await browserMissing(engine);
+    if (missing && required.includes(engine)) throw Error(`${engine} is required (EXACT_STORE_ENGINES=${required}) and did not run: ${missing}`);
+    if (missing) return console.log(`${engine} private window: skipped, ${missing}`);
+    const site = server();
+    let browser;
+    try {
+      browser = await window();
+      const context = browser.newContext ? await browser.newContext() : browser, page = await context.newPage();
+      await page.goto(site.url.href);
+      const answers = await page.evaluate(async () => {
+        const release = await import('/tests/browser-cases.mjs'), dev = await import('/dev/tests/browser-cases.mjs');
+        return {release: await release.privateWindow(), development: await dev.privateWindow()};
+      });
+      // The first open is new, the second in its worker is not, and a new worker's is new
+      // where the store is that worker's memory.
+      const wanted = {directory, storage, fresh: [true, false, storage === 'memory']};
+      expect(answers).toEqual({release: wanted, development: wanted});
+      // The owner in a window whose store is its worker's memory holds it as one: two
+      // pages of the window, the shipped worker, no lock and no yield.
+      for (const dev of storage === 'memory' ? [false, true] : []) {
+        expect(await ownerSuite({context, origin: site.url.href, dev, tag: `${engine}-private`}).run('memory', {window: true})).toBe('memory');
+      }
+      console.log(`${engine} private window: ${JSON.stringify(wanted)}`);
+    } finally {
+      await browser?.close();
+      site.stop(true);
+    }
+  }, 120_000);
+}
+
 test('a refused open of a new name leaves no memory store, and one made early is caught', async () => {
   const {fileSystem} = await import('../file-layer.mjs');
   const left = async directory => {
@@ -435,6 +496,20 @@ test('a refused open of a new name leaves no memory store, and one made early is
   expect(await left(sound)).toBe(null);
   expect(await sound('new', Promise.resolve(12))).not.toBe(null);
   expect(await sound('new', false)).not.toBe(null);
+  // The same in a window that has the directory call and refuses it as a private one does,
+  // which is asked at each open; a call refused under another name is the open's failure.
+  let asked = 0;
+  const refusing = name => fileSystem({FileSystemFileHandle: {prototype: {createSyncAccessHandle() {}}},
+    navigator: {storage: {getDirectory: () => Promise.reject(new DOMException(`call ${++asked}`, name))}}});
+  for (const name of ['SecurityError', 'UnknownError']) {
+    const refused = refusing(name), before = asked;
+    expect(await left(refused)).toBe(null);
+    expect((await refused('new', Promise.resolve(12))).info.storage).toBe('memory');
+    expect(await refused('new', false)).not.toBe(null);
+    expect(asked - before).toBe(4);
+  }
+  const next = `call ${asked + 1}`;
+  await expect(refusing('NotAllowedError')('new', Promise.resolve(12))).rejects.toThrow(next);
   const early = fileSystem({navigator: {}});
   const seeded = async (name, create) => {
     const files = await early(name, create && Promise.resolve(12));

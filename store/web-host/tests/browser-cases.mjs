@@ -2,6 +2,7 @@ import {poolFiles, builtRate} from './pool-size.mjs';
 import {ownCases} from './own-cases.mjs';
 import {readAndLeft, refusedOpens} from './open-cases.mjs';
 import {queueCases} from './queue-cases.mjs';
+import {freshCases} from './fresh-cases.mjs';
 
 const same = (actual, wanted, reason) => {
   const json = value => JSON.stringify(value, (_, item) => {
@@ -627,11 +628,11 @@ async function lostNames(store) {
   }
   let lost;
   const free = await fresh('lost-free', ({free}) => [lost = free[0]]);
-  same([free.reply.ok, free.reply.value.made, free.made], [true, 1, 1], 'a lost free pool file is made again');
+  same([free.reply.ok, free.reply.value.made, free.reply.value.fresh, free.made], [true, 1, false, 1], 'a lost free pool file is made again');
   same(await get(store, [1]), [1], 'a lost free pool file lost a row');
   await store.call('close');
   const all = await fresh('lost-all', ({held, free}) => [...held.map(([, , file]) => file), ...free]);
-  same([all.reply.ok, all.reply.value.made], [true, 2 + POOL], 'every name lost opens as a new store');
+  same([all.reply.ok, all.reply.value.made, all.reply.value.fresh], [true, 2 + POOL, true], 'every name lost opens as a new store');
   same(await range(store), [], 'the known exposure: a store whose names are all lost opens empty');
   await store.call('close');
   return lost;
@@ -945,9 +946,10 @@ async function openOrder(name, seed) {
     if (log.indexOf('module settled') < held) throw Error(`the lease waited for the module: ${log}`);
     const file = kind => log.filter(call => call === `file ${kind}`).length;
     const counts = {listings: log.filter(call => call === 'list').length, storage: before.filter(call => call === 'persisted' || call === 'estimate').length,
+      storageRoot: log.filter(call => call === 'getDirectory').length,
       handles: log.filter(call => /^handle \w+ settled$/.test(call)).length,
       sizes: file('getSize'), reads: file('read'), writes: file('write'), cuts: file('truncate'), flushes: file('flush')};
-    same(counts, {listings: 1, storage: 2, handles: 2 + POOL, sizes: 2 + POOL, reads: 7, writes: 0, cuts: 0, flushes: 1}, 'the calls of an open');
+    same(counts, {listings: 1, storage: 2, storageRoot: 1, handles: 2 + POOL, sizes: 2 + POOL, reads: 7, writes: 0, cuts: 0, flushes: 1}, 'the calls of an open');
     const refused = await second.send('open', {name, epoch: 2n});
     same(refused.refusal, {kind: 'Busy', duringRepair: false}, 'a second writer while the first holds the lease');
     const tried = await second.call('order');
@@ -968,6 +970,9 @@ async function seeded(action, reason) {
   }
   throw Error(`seed survived: ${reason}`);
 }
+
+const fresh = freshCases({worker, open, commit, row, range, get, same, storeName, names, files: 2 + POOL});
+export const privateWindow = () => fresh.privateWindow('private');
 
 export async function browserCases(expected) {
   const faults = [];
@@ -1076,6 +1081,12 @@ export async function browserCases(expected) {
   // A new store opened, read and closed holds its first log alone, and one left a second
   // also the two files asked for ahead; a worker that never rests is caught.
   const left = await readAndLeft(helpers, 'read-left');
+  // An open says whether it found no store, and a window that refuses its directory as a
+  // private one does is given the memory store; a worker that says new by the names it
+  // made is caught, and one that answers every failure of its files with the memory store.
+  const said = {told: await fresh.told('fresh'), refused: await fresh.refused('refused-window')};
+  faults.push(await seeded(() => fresh.told('fresh-seed', 'fresh-made'), 'an open after a destroy: [false,0] != [true,0]'));
+  faults.push(await seeded(() => fresh.refused('refused-seed', 'refused-file-all'), 'a refused first file call opened the memory store'));
   faults.push(await seeded(() => readAndLeft(helpers, 'read-left-seed', 'rest-never'), 'a store read and left a second holds the files [[2],[2]]'));
   // A call of the worker's own that traps, and one whose file call throws: every request
   // is answered and the module is not entered again. A worker whose loop lets the throw
@@ -1112,7 +1123,7 @@ export async function browserCases(expected) {
     same(late, [`${storeName('lost-free')}/${lostFree}`, `${storeName('recovery-refusals')}/p0`], 'a name was made after the first open');
     same(names.removed, [], 'a name was removed');
     if (names.made < 300) throw Error(`name floor: ${names.made} names made at first opens`);
-    return {faults, maintenance, pace, answered, refusedOpen, left, own, order, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
+    return {faults, said, maintenance, pace, answered, refusedOpen, left, own, order, writers, opfs, fallback, batches, reads, names: {made: names.made, late: late.length, busy, admitted, removed: 0, handed: names.handed, emptied: names.emptied}};
   } finally { store.stop(); memory.stop(); }
 }
 

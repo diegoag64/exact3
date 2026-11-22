@@ -178,12 +178,13 @@ pub extern "C" fn open(session: &mut Session, epoch: u64) -> u32 {
     // The open takes no step of the store's file requests: the next accepted call takes
     // the first, and a store left alone is settled by the worker's own.
     match session.pool.open(&session.dir, pool_files(), epoch, 0) {
-        Ok((store, served)) => {
+        Ok((store, served, new)) => {
             session.debt = Debt::default();
             session.debt.open(store.written(), session.pool.held());
             session.store = Some(store);
             session.served = served;
-            session.status(Ok(()))
+            // The first result field says whether the open found no store and began one.
+            session.report(Ok([new.into(), 0, 0]))
         }
         Err(failure) => {
             let tag = session.status(Err(failure.refusal));
@@ -257,13 +258,9 @@ pub extern "C" fn range(session: &mut Session, reverse: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn commit(session: &mut Session, strict: u32) -> u32 {
     let result = (|| {
-        let durability = if strict != 0 {
-            Durability::Strict
-        } else {
-            Durability::Relaxed
-        };
         let batch = Packet::new(&session.input).batch()?;
         let store = session.store.as_mut().ok_or_else(closed)?;
+        let durability = [Durability::Relaxed, Durability::Strict][usize::from(strict != 0)];
         let result = store.commit(&batch, durability);
         match result {
             Ok(()) => {

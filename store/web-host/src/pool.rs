@@ -50,6 +50,7 @@ pub(crate) enum Seed {
     GrowsInventory,
     TrustsLength,
     LengthAfterFlush,
+    NewByFiles,
 }
 
 struct State<F> {
@@ -345,21 +346,27 @@ impl<F: FileLayer> Pool<F> {
     }
 
     /// An open: the inventory, the reserved first log, the store's open, then `steps` steps
-    /// of its requests.
+    /// of its requests. The last answer is whether it found no store and began one.
     pub(crate) fn open<H: Host<Files = Self> + 'static>(
         &self,
         dir: &WebDirectory<H>,
         files: usize,
         epoch: Epoch,
         steps: usize,
-    ) -> Result<(WebStore<Self>, Result<bool, Refusal>), OpenFailure> {
+    ) -> Result<(WebStore<Self>, Result<bool, Refusal>, bool), OpenFailure> {
         self.scan(files)?;
         // The manifests are read once: the worker holds both slots through the open.
         let read = dir.read_manifests(Path::new(""))?;
         if self.0.borrow().seeded(Seed::ReadsManifestsTwice) {
             dir.read_manifests(Path::new(""))?;
         }
-        if let Some(first) = read.first_log() {
+        // The store is new where no manifest names a log: none is valid, or the newest is the
+        // reservation of a new store's open that did not finish, or a destroy's. The seed
+        // says it by the files the pool holds, as a worker would by the names it made.
+        let fresh = read.first_log();
+        let new = fresh.is_some()
+            && (!self.0.borrow().seeded(Seed::NewByFiles) || self.present().len() == 2);
+        if let Some(first) = fresh {
             // A manifest that reserves a log above 2 is valid and names no file, so every
             // other numbered file is debris, taken back before the log is handed out. With
             // no manifest the reserved log is 2, and the store's open says what the files are.
@@ -378,7 +385,7 @@ impl<F: FileLayer> Pool<F> {
         }
         let mut store = dir.open_read(Path::new(""), epoch, Some(read))?;
         let served = self.serve(true, &mut store, steps, |_| Ok(()));
-        Ok((store, served))
+        Ok((store, served, new))
     }
 
     /// A destroy takes back every numbered file once the empty manifest is flushed.

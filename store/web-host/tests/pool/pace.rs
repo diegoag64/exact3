@@ -167,7 +167,7 @@ impl Session {
         let allowance = Rc::new(Cell::new(allowance));
         let origin = Origin(pool.clone(), allowance.clone());
         let directory = WebDirectory::with_options(origin, options).unwrap();
-        let (store, served) = pool.open(&directory, files, 1, 0).unwrap();
+        let (store, served, _) = pool.open(&directory, files, 1, 0).unwrap();
         let mut debt = Debt::default();
         debt.seed = seed;
         debt.open(store.written(), pool.held());
@@ -244,7 +244,7 @@ impl Session {
     pub(super) fn reopen(self) -> Self {
         let seed = self.debt.seed;
         self.directory.close(self.store).unwrap();
-        let (store, _) = self.pool.open(&self.directory, FILES, 1, 0).unwrap();
+        let (store, _, _) = self.pool.open(&self.directory, FILES, 1, 0).unwrap();
         let mut debt = Debt::default();
         debt.seed = seed;
         debt.open(store.written(), self.pool.held());

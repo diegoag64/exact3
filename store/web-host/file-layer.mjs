@@ -4,9 +4,8 @@ export function refuse(kind, fields = {}) {
 
 export function refusal(error) {
   if (error?.kind) return error;
-  if (error?.name === 'NoModificationAllowedError') return {kind: 'Busy'};
-  if (error?.name === 'QuotaExceededError') return {kind: 'Full'};
-  if (error?.name === 'TypeMismatchError') return {kind: 'NotAByteStore'};
+  const kind = {NoModificationAllowedError: 'Busy', QuotaExceededError: 'Full', TypeMismatchError: 'NotAByteStore'}[error?.name];
+  if (typeof kind === 'string') return {kind};
   return {kind: 'HostFailure', reason: error?.name ? `${error.name}: ${error.message}` : String(error)};
 }
 
@@ -75,30 +74,31 @@ export function fileSystem(scope) {
     typeof scope.FileSystemFileHandle?.prototype.createSyncAccessHandle === 'function';
   // `create` is false, or settles once the module is accepted: a directory is made after that.
   return async function directoryFiles(name, create) {
-    const root = opfs ? await storage.getDirectory() : null;
+    // A private window has the call and refuses it, Firefox by the first of these names and
+    // WebKit by the second: with no `root` this open's store is the worker's memory.
+    const root = opfs && await storage.getDirectory().catch(error =>
+      /^(Security|Unknown)Error$/.test(error.name) ? null : Promise.reject(error));
     const directory = root && (await existing(() => root.getDirectoryHandle(name)) ??
       (create && (await create, await root.getDirectoryHandle(name, {create: true}))));
-    if (opfs && !directory) return null;
-    if (!opfs && !memory.has(name) && create) memory.set(name, (await create, new Map()));
+    if (root && !directory) return null;
+    if (!root && !memory.has(name) && create) memory.set(name, (await create, new Map()));
     const saved = memory.get(name);
-    if (!opfs && !saved) return null;
+    if (!root && !saved) return null;
     const handles = new Map();
     const files = {
       handles,
       // `made` is the names this open made: every fixed name at a first open, and none after.
-      info: {storage: opfs ? 'opfs' : 'memory', allowance: null, persisted: false, durable: false, made: 0},
+      info: {storage: root ? 'opfs' : 'memory', allowance: null, persisted: false, durable: false, made: 0},
       async acquire(index, entry) {
         if (handles.has(index)) return;
-        if (!opfs) {
+        if (!root) {
           if (!saved.has(index)) saved.set(index, memoryFile());
           handles.set(index, saved.get(index));
           return;
         }
         if (!entry) {
-          // File System Standard §2.4.2 and §2.6.5 give a visible directory
-          // entry and a content flush, without a crash guarantee for the name.
-          // Await creation and look the name up before use. Report durability
-          // as unverified even on a persisted origin.
+          // File System Standard §2.4.2 and §2.6.5 give a visible directory entry and a
+          // content flush, without a crash guarantee for the name: it is looked up before use.
           await directory.getFileHandle(fixed(index), {create: true});
           entry = await directory.getFileHandle(fixed(index));
           files.info.made++;
@@ -106,7 +106,7 @@ export function fileSystem(scope) {
         try { handles.set(index, await entry.createSyncAccessHandle()); }
         catch (error) {
           // WebKit reports contention as InvalidStateError on a bucket file.
-          if (error.name === 'InvalidStateError' || error.name === 'NoModificationAllowedError') refuse('Busy');
+          if (error.name === 'InvalidStateError') refuse('Busy');
           throw error;
         }
       },
@@ -120,7 +120,7 @@ export function fileSystem(scope) {
       // unit and the store does not count it, so no hand-out can meet the quota. An open's
       // figure is worked out when the module asks, from the lengths it `first` read.
       first: [],
-      async refresh(estimate = opfs && storage.estimate?.(), first) {
+      async refresh(estimate = root && storage.estimate?.(), first) {
         const {quota, usage} = await estimate || {};
         if (!handles.size || !Number.isSafeInteger(quota) || !Number.isSafeInteger(usage)) return;
         const figure = files.figure = () => {
@@ -134,7 +134,7 @@ export function fileSystem(scope) {
       // `ready` settles to the module's count of pool files: an existing slot 0 is leased meanwhile.
       async load(ready) {
         let found = saved, early = [], pool;
-        if (opfs) {
+        if (root) {
           // The listing and the storage reads begin while the lease is being taken: they touch
           // no file, and no other handle is asked for until the lease is held.
           early = [namesOf(directory, ready), storage.persisted?.(), storage.estimate?.()];
@@ -156,15 +156,14 @@ export function fileSystem(scope) {
             await files.acquire(1);
           }
         }
-        // A pool file's name that is missing is made again, empty: a file the manifest names
-        // is then missing from the pool, and the store refuses to open.
+        // A pool file's name that is missing is made again, empty (INTERFACE.md, "A lost name").
         // The handles open together. Every one is settled before a failure is reported, so
         // the release that follows closes each that opened.
         pool ??= await ready;
-        const opened = await Promise.allSettled(Array.from({length: 2 + pool}, (_, index) => files.acquire(index, opfs && found.get(index))));
+        const opened = await Promise.allSettled(Array.from({length: 2 + pool}, (_, index) => files.acquire(index, root && found.get(index))));
         const failed = opened.find(result => result.status === 'rejected');
         if (failed) throw failed.reason;
-        if (!opfs) return;
+        if (!root) return;
         const [persisted] = await Promise.all([early[1], files.refresh(early[2], files.first)]);
         files.info.persisted = persisted ?? null;
       },

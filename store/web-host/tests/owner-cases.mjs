@@ -261,13 +261,18 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await granted(b, 'B was not granted the store after the destroy');
     const {found} = await call(b, 'has', [1]);
     if (found[0] !== false) throw Error(`the store B opened after the destroy answered ${found[0]} for A's row`);
-    return {made: (await call(b, 'log')).events.at(-1).made, posted: (await call(a, 'log')).posted.slice(-2).join()};
+    // The open's reply says the store is new, where its count of names made says 0: the names stay.
+    const {made, fresh} = (await call(b, 'log')).events.at(-1);
+    if (fresh !== true) throw Error(`the store B opened after the destroy said fresh: ${fresh}, with ${made} names made`);
+    return {made, fresh, posted: (await call(a, 'log')).posted.slice(-2).join()};
   }
 
   // A store in the worker's memory has no owner: it survives its page being hidden past
   // the grace, frozen and shown, no lock is held, and another page's store is its own.
+  // The worker is one whose origin has no directory call, or, in a `window` that refuses
+  // the call as a private one does, the shipped worker.
   async function memory(name, a, b, kinds) {
-    const worker = `${dev ? '/dev' : ''}/tests/memory-worker.mjs`;
+    const worker = kinds.window ? path : `${dev ? '/dev' : ''}/tests/memory-worker.mjs`;
     await start(a, name, kinds.a, {path: worker, grace: 50});
     await granted(a, 'A was not granted a store in its worker\'s memory');
     await call(a, 'put', 1);

@@ -1,5 +1,5 @@
 import './name-counts.mjs';
-import {fileImports, fileSystem} from '../file-layer.mjs';
+import {fileImports, fileSystem, refusal} from '../file-layer.mjs';
 import {serve} from '../session.mjs';
 
 const defect = new URL(location.href).searchParams.get('seed');
@@ -32,7 +32,7 @@ if (defect?.startsWith('order')) {
   record(FileSystemDirectoryHandle.prototype, 'entries', () => 'list');
   record(FileSystemFileHandle.prototype, 'createSyncAccessHandle', file => `handle ${file.name}`);
   for (const method of ['read', 'write', 'truncate', 'flush', 'getSize']) record(FileSystemSyncAccessHandle.prototype, method, () => `file ${method}`);
-  for (const method of ['persisted', 'estimate']) if (navigator.storage[method]) record(navigator.storage, method, () => method);
+  for (const method of ['persisted', 'estimate', 'getDirectory']) if (navigator.storage[method]) record(navigator.storage, method, () => method);
   // The module's load, held open until the lease is taken or refused, or for 300 ms where
   // a worker asks for no lease before it has the module.
   const streaming = WebAssembly.instantiateStreaming;
@@ -90,7 +90,22 @@ const quotaScope = {FileSystemFileHandle, navigator: {storage: {
   getDirectory: () => navigator.storage.getDirectory(),
   estimate: () => began(async () => (slow(), {quota: quota.limit, usage: charged() + quota.other})),
 }}};
-const browserFiles = fileSystem(defect === 'memory' ? memoryScope : defect?.startsWith('quota') ? quotaScope : self);
+// A window that has the directory call and refuses it, as a private one does: `refused-directory:`
+// and the name of the error it is refused with, at every open, and `refused-once:` at a
+// worker's first open alone. `refused-file:` is a directory whose first file call, the look
+// for the store's own directory, is refused with that name; `refused-file-all:` is that
+// under a worker that answers every failure of its files with the memory store.
+const [refusedAt, refusedAs] = defect?.startsWith('refused-') ? defect.split(':') : [];
+let asked = 0;
+const refusedScope = {FileSystemFileHandle, navigator: {storage: {
+  getDirectory: async () => {
+    const refused = () => Promise.reject(new DOMException('the test refused this call', refusedAs));
+    if (refusedAt === 'refused-once' && asked++) return navigator.storage.getDirectory();
+    return refusedAt.startsWith('refused-file') ? {getDirectoryHandle: refused} : refused();
+  },
+  estimate: () => navigator.storage.estimate(), persisted: () => navigator.storage.persisted(),
+}}};
+const browserFiles = fileSystem(defect === 'memory' ? memoryScope : refusedAt ? refusedScope : defect?.startsWith('quota') ? quotaScope : self);
 const volatileFiles = fileSystem(memoryScope);
 let counts;
 // The open store's files, and the manifest slots as they were when a test closed its handles.
@@ -101,7 +116,10 @@ function makeFiles() {
   return async (name, create) => {
     // A worker that looks for its directory only once it has the module.
     if (defect === 'order-module') await create;
-    const files = await browserFiles(name, create);
+    const files = await browserFiles(name, create).catch(error => {
+      if (refusedAt !== 'refused-file-all') throw error;
+      return volatileFiles(name, create);
+    });
     if (!files) return null;
     current = files;
     if (defect === 'order-sizes') {
@@ -170,7 +188,8 @@ function makeFiles() {
       files.load = async pool => {
         try { await load(pool); }
         catch (error) {
-          if (error.kind !== 'Busy') throw error;
+          // Contention is the platform's own error here and `Busy` once the open maps it.
+          if (refusal(error).kind !== 'Busy') throw error;
           files.release();
           const shadow = await volatileFiles(name, true);
           await shadow.load(pool);
@@ -426,6 +445,8 @@ serve({
       counts = undefined;
     }
     refusedLast = defect === 'quota-refused' && (!reply.ok || reply.preparation !== undefined);
+    // A seeded worker says a store is new by the names it made.
+    if (defect === 'fresh-made' && reply.value?.made !== undefined) reply.value.fresh = reply.value.made > 0;
     last = 'r';
     unanswered = !!(kept = 0);
     // A seeded worker's refused reply swallows a pool step's refusal: the next reply carries none.

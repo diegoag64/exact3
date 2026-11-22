@@ -16,6 +16,7 @@ mod burst;
 #[path = "../../../web/tests/checks/crash_schedules.rs"]
 mod crash_schedules;
 mod even;
+mod fresh;
 mod later;
 mod lengths;
 mod pace;
@@ -818,7 +819,7 @@ fn superseded_host(seed: Seed) -> Result<(), &'static str> {
     let first = Rig::new(disk.clone(), PIECE, seed);
     let directory = exact_store_web::WebDirectory::new(first.clone());
     let opened = first.pool.open(&directory, FILES, 1, usize::MAX);
-    let (mut stale, served) = opened.map_err(|_| "open")?;
+    let (mut stale, served, _) = opened.map_err(|_| "open")?;
     assert!(served.is_err() && first.pool.present() == [0, 1, 2, 3]);
     let mut second = Rig::new(disk.clone(), PIECE, Seed::Sound)
         .open(2)
@@ -859,7 +860,7 @@ fn superseded_maintenance(seed: Seed) -> Result<(), &'static str> {
     let first = Rig::new(disk.clone(), PIECE, seed);
     let directory = exact_store_web::WebDirectory::new(first.clone());
     let opened = first.pool.open(&directory, FILES, 1, usize::MAX);
-    let (mut stale, served) = opened.map_err(|_| "open")?;
+    let (mut stale, served, _) = opened.map_err(|_| "open")?;
     assert!(served.is_err() && first.pool.present() == [0, 1, 2, 3]);
     let second = Rig::new(disk.clone(), PIECE, Seed::Sound);
     let mut live = second.open(2).map_err(|_| "takeover")?;

@@ -234,11 +234,12 @@ impl Rig {
             .pool
             .open(directory, self.files.get(), epoch, self.steps.get().0);
         self.served(Ok(false))?;
-        let (store, served) = opened?;
+        let (store, served, fresh) = opened?;
         self.served(served)?;
         Ok(Served {
             store,
             rig: self.clone(),
+            fresh,
         })
     }
 
@@ -278,6 +279,8 @@ impl Rig {
 pub struct Served {
     pub store: WebStore<Pool<Raw>>,
     pub rig: Rig,
+    /// What the open said: it found no store and began one.
+    pub fresh: bool,
 }
 
 impl Served {

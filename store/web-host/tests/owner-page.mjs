@@ -108,7 +108,7 @@ window.rig = {
     const {owner} = await import(module);
     store = owner(name, () => worker({path, seed, lag}), {...options,
       ...(slow && {options: {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n}}),
-      change: ({owned, opened, refusal}) => mine.events.push({owned, at: stamp(), made: opened?.made, storage: opened?.storage, refusal: refusal?.kind})});
+      change: ({owned, opened, refusal}) => mine.events.push({owned, at: stamp(), made: opened?.made, fresh: opened?.fresh, storage: opened?.storage, refusal: refusal?.kind})});
   },
   log: () => ({posted: log.posted, at: log.at, ended: log.ended, events: log.events, gate: log.gate, loose: log.loose}),
   // Waits until the page's last word is `owned`, and says whether it came.
