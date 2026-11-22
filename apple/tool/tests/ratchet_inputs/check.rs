@@ -3,12 +3,12 @@ mod tools;
 use exact_apple_tool::root;
 const INPUT_ROOTS: &[&str] = &[
     "scroll_turn",
-    "7Interim5clock",
+    "Interim>::clock",
     "collection_feedback",
-    "13advance_steps",
+    "::advance_steps",
 ];
 const IMAGE_ROOTS: &[&str] = &[
-    "18exact_scene_images",
+    "exact_scene_images::",
     "exact_images_create",
     "exact_images_take",
     "exact_images_snapshot_source",
@@ -17,9 +17,47 @@ fn input_roots(symbols: &str) -> Vec<&'static str> {
     INPUT_ROOTS
         .iter()
         .copied()
-        .filter(|root| symbols.contains(root))
+        .filter(|&root| {
+            if root == "scroll_turn" {
+                return symbols.lines().any(|symbol| {
+                    symbol.contains(root) && routine_path(symbol).ends_with("::scroll_turn")
+                });
+            }
+            symbols.contains(root)
+        })
         .collect()
 }
+
+fn routine_path(symbol: &str) -> &str {
+    // A qualified method starts with its receiver type in angle brackets.
+    let mut depth = 0;
+    for (offset, byte) in symbol.bytes().enumerate() {
+        match byte {
+            b'<' if offset == 0 || depth > 0 => depth += 1,
+            b'>' if depth > 0 && symbol.as_bytes()[offset - 1] != b'-' => depth -= 1,
+            b'<' | b'{' | b'.' if depth == 0 => return symbol[..offset].trim_end_matches("::"),
+            _ => {}
+        }
+    }
+    symbol
+}
+
+#[test]
+fn scroll_root_uses_the_routines_own_path() {
+    let direct = "<exact_engine_interim::Interim>::scroll_turn";
+    assert_eq!(input_roots(direct), ["scroll_turn"]);
+    let iterator = concat!(
+        "<core::iter::adapters::map::Map<",
+        "core::iter::adapters::filter::Filter<IntoIter, ",
+        "<exact_engine_interim::Interim>::turn<",
+        "<exact_engine_interim::Interim>::scroll_turn::{closure#0}>::{closure#1}>, ",
+        "<exact_engine_interim::Interim>::turn<",
+        "<exact_engine_interim::Interim>::scroll_turn::{closure#0}>::{closure#2}> ",
+        "as core::iter::traits::iterator::Iterator>::next",
+    );
+    assert!(input_roots(iterator).is_empty(), "{iterator}");
+}
+
 fn input_symbols(names: [&str; 3]) -> [String; 3] {
     let binaries = names.map(|name| {
         tools::peer(
@@ -36,7 +74,7 @@ fn input_symbols(names: [&str; 3]) -> [String; 3] {
     });
     let output = std::process::Command::new("nm")
         // GNU nm drops filename prefixes with -j; -A alone keeps them on both hosts.
-        .arg("-A")
+        .args(["-A", "-C"])
         .args(&binaries)
         .output()
         .expect("read host symbols; run the unit's prepare command");
@@ -46,7 +84,15 @@ fn input_symbols(names: [&str; 3]) -> [String; 3] {
         let prefix = format!("{}:", binary.display());
         let rows: Vec<_> = symbols
             .lines()
-            .filter_map(|line| line.strip_prefix(&prefix))
+            .filter_map(|line| {
+                let row = line.strip_prefix(&prefix)?.trim_start();
+                let (address, rest) = row.split_once(char::is_whitespace)?;
+                let (_, name) = rest.trim_start().split_once(char::is_whitespace)?;
+                address
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit())
+                    .then_some(name.trim_start())
+            })
             .collect();
         assert!(
             !rows.is_empty(),
@@ -57,13 +103,14 @@ fn input_symbols(names: [&str; 3]) -> [String; 3] {
     })
 }
 fn no_inputs(symbols: &str) -> std::result::Result<(), Vec<&'static str>> {
-    let reached: Vec<_> = INPUT_ROOTS
-        .iter()
-        .chain(IMAGE_ROOTS)
-        .chain(&["SceneImageView", "ImageLoader"])
-        .copied()
-        .filter(|r| symbols.contains(r))
-        .collect();
+    let mut reached = input_roots(symbols);
+    reached.extend(
+        IMAGE_ROOTS
+            .iter()
+            .chain(&["SceneImageView", "ImageLoader"])
+            .copied()
+            .filter(|r| symbols.contains(r)),
+    );
     if reached.is_empty() {
         Ok(())
     } else {
@@ -73,7 +120,10 @@ fn no_inputs(symbols: &str) -> std::result::Result<(), Vec<&'static str>> {
 pub fn check() {
     let [core, used, images] = input_symbols(["input-core", "input-used", "image-used"]);
     let paid_inputs = input_roots(&images);
-    assert!(paid_inputs.is_empty(), "an image-only plan reaches input roots {paid_inputs:?}; select the input-free image constructor");
+    assert!(
+        paid_inputs.is_empty(),
+        "an image-only plan reaches input roots {paid_inputs:?}; select the input-free image constructor"
+    );
     // The real input-enabled constructor is the unconditional-reference seed for this policy.
     assert_eq!(
         input_roots(&used),
@@ -94,11 +144,6 @@ pub fn check() {
         "an unconditional image entry must fail naming every image root: {refusal:?}"
     );
     eprintln!("unconditional image roots refused: {refusal:?}");
-    let missing: Vec<_> = INPUT_ROOTS.iter().filter(|r| !used.contains(**r)).collect();
-    assert!(
-        missing.is_empty(),
-        "used engine lacks roots {missing:?}; update the named roots"
-    );
     assert!(
         no_inputs(&used).is_err(),
         "the seeded unconditional input entry must be refused"

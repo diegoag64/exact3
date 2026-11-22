@@ -371,5 +371,8 @@ fn only_a_catalogue_for_lists_and_timers_exports_their_entries() {
 #[path = "ratchet_inputs/catalogue.rs"]
 mod catalogue;
 
+#[path = "ratchet_inputs/check.rs"]
+pub mod input_check;
+
 #[path = "ratchet_inputs/requests.rs"]
 mod requests;
