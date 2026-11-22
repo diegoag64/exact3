@@ -11,6 +11,7 @@ func timingFixture(_ fixture:[String:Any], in parent:SessionView, completion:@es
     parent.superview?.addSubview(view)
     let bytes=try! Data(contentsOf:Bundle.main.url(forResource:"hello",withExtension:"plan")!)
     let session=bytes.withUnsafeBytes {exact_session_create($0.bindMemory(to:UInt8.self).baseAddress,$0.count,1,Float(view.bounds.width),Float(view.bounds.height),17,fixtureMeasure,appLinks())!}
+    let seedCoveredPress = argument("--applier-seed") == "covered-press-moves-url"
     var failures:[[String:Any]]=[], step=0, targets:[ExactSceneTarget]=[]
     func fail(_ diagnostic:String) {failures.append(["step":step,"observation":"timing","diagnostic":diagnostic])}
     func drive()->[String:Any] {
@@ -40,6 +41,12 @@ func timingFixture(_ fixture:[String:Any], in parent:SessionView, completion:@es
         view.pressSink={target in
             targets.append(target);var t=target
             if !exact_session_press(session,&t) || !exact_session_run(session) {fail("timing press refused at the boundary")}
+            if seedCoveredPress && targets.count == 2 {
+                let url = Array("/notes/1".utf8)
+                if !url.withUnsafeBufferPointer({ exact_session_open(session, $0.baseAddress, $0.count) }) {
+                    fail("timing seed could not open /notes/1")
+                }
+            }
         }
     } catch {fail(String(describing:error));finish();return}
     _ = PresentedFrame(view) { error in
@@ -52,12 +59,24 @@ func timingFixture(_ fixture:[String:Any], in parent:SessionView, completion:@es
         do {
             let id=expected.nodes.last(where: {$0.flags & SceneFlag.pressable != 0})!.node
             guard let control=view.views[id] as? UIControl else {throw NSError(domain:"timing row has no control",code:1)}
+            let before = drive()["turns"] as! [[String:Any]]
             try pointPress(control,in:view.window!)
+            let first = drive()
+            let turns = first["turns"] as! [[String:Any]]
+            let events = turns.dropFirst(before.count).filter { ($0["cause"] as? [String:Any])?["Event"] != nil }
+            if events.count != 1 || events.first?["verdict"] as? String != "Accepted" || first["url"] as? String != "/notes/2" {
+                fail("timing first press did not record one accepted event and open /notes/2")
+            }
             try pointPress(control,in:view.window!)
             if targets.count != 2 || targets.contains(where:{$0.revision != held || $0.node != id || $0.generation != expected.node(id)!.generation}) {fail("timing presses do not name the still-presented incarnation")}
-            let turns=drive()["turns"] as! [[String:Any]]
-            let verdicts=turns.filter {($0["cause"] as? [String:Any])?["Event"] != nil}.suffix(2).compactMap {$0["verdict"] as? String}
-            if verdicts != ["Accepted","Dropped"] {fail("timing delivery verdicts differ: \(verdicts), expected Accepted then Dropped against the covered current entry")}
+            let second = drive()
+            let after = second["turns"] as! [[String:Any]]
+            let url = second["url"] as? String
+            if url != first["url"] as? String { fail("timing covered press changed the URL to \(url ?? "<missing>")") }
+            if !NSArray(array: after).isEqual(to: turns) {
+                fail("timing covered press changed the journal (\(turns.count) to \(after.count) turns)")
+            }
+            if let raw=exact_session_take(session) { _=Revision(raw);fail("timing published while presentation acknowledgement was withheld") }
             acknowledge();try apply()
         } catch {fail(String(describing:error))}
         comparePresentation(view,expected:expected) {checks in

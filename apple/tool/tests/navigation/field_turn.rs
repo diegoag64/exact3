@@ -696,30 +696,24 @@ fn rebound_field_delivers_its_generation_in_release() -> Result<()> {
                     "{record}"
                 );
                 if development {
-                    let [turn] = final_state["editTurns"].as_array().unwrap().as_slice() else {
-                        panic!("expected one engine edit turn: {record}");
-                    };
-                    let shown = &turn["cause"]["Event"]["Shown"];
-                    assert_eq!(shown["input"]["Text"]["text"], "rebound", "{turn}");
-                    assert_eq!(
-                        shown["generation"],
-                        if seed.is_empty() { generation } else { 0 },
-                        "{turn}"
-                    );
-                    assert_eq!(
-                        turn["verdict"],
-                        if seed.is_empty() {
-                            "Accepted"
-                        } else {
-                            "Dropped"
-                        },
-                        "{turn}"
-                    );
-                    assert_eq!(
-                        turn["writes"].as_array().unwrap().len(),
-                        usize::from(seed.is_empty()),
-                        "{turn}"
-                    );
+                    assert_eq!(final_state["work"]["field-edit-read"], 1, "{record}");
+                    assert_eq!(final_state["work"]["input-turn"], 1, "{record}");
+                    let turns = final_state["editTurns"].as_array().unwrap().as_slice();
+                    if seed.is_empty() {
+                        let [turn] = turns else {
+                            panic!("expected one engine edit turn: {record}");
+                        };
+                        let shown = &turn["cause"]["Event"]["Shown"];
+                        assert_eq!(shown["input"]["Text"]["text"], "rebound", "{turn}");
+                        assert_eq!(shown["generation"], generation, "{turn}");
+                        assert_eq!(turn["verdict"], "Accepted", "{turn}");
+                        assert_eq!(turn["writes"].as_array().unwrap().len(), 1, "{turn}");
+                    } else {
+                        assert!(
+                            turns.is_empty(),
+                            "the stale edit appended a turn: {turns:?}"
+                        );
+                    }
                 }
                 eprintln!("rebound generation {generation}, development={development}, seed={seed:?}: {value}");
             }

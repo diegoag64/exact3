@@ -346,6 +346,11 @@ fn applier_fixtures() -> Result<()> {
             "refused input delivered a receipt",
         ),
         (
+            "covered-press-moves-url",
+            "ack-held-one-update",
+            "timing covered press changed the URL to /notes/1",
+        ),
+        (
             "drops-disabled-trait",
             "disabled-platform-trait",
             "disabled-trait",
