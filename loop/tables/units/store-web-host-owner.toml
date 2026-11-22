@@ -7,4 +7,4 @@ gate = true
 
 paths = ["store/web-host/owner.mjs", "store/web-host/tests/owner-model.mjs", "store/web-host/tests/owner-explorer.test.mjs"]
 
-reason = "The page's owner of the byte store is run, as shipped, under a model platform of locks, a channel, page events, timers and a worker with a lease: every interleaving of one to three pages to the stated bounds holds the interface's laws, sampled schedules hold them beyond, and thirty-seven owners with one expression changed are each refused by the law that is theirs."
+reason = "The page's owner of the byte store is run, as shipped, under a model platform of locks, a channel, page events, timers and a worker with a lease: every interleaving of one to three pages to the stated bounds holds the interface's laws, sampled schedules hold them beyond, among them that no page that can be seen waits for the grace of a hidden owner, and forty-one owners with one expression changed are each refused by the law that is theirs."

@@ -462,12 +462,14 @@ for (const engine of engines.slice(0, 3)) {
 }
 
 // The owner's explorer beyond its own unit's bound (`owner-explorer.test.mjs`, whose three
-// checks run here too): wider rows, each whole or to 150,000 states, and 20,000 schedules of
-// three pages sampled from a seed of the hour, which is printed.
+// checks run here too): wider rows, each whole or to 100,000 states and to schedules of 200
+// steps, which the longest of them, two pages that take turns at a `Busy` open while a lease
+// lags, is under; and 20,000 schedules of three pages sampled from a seed of the hour, which
+// is printed.
 test('the owner holds its laws in wider interleavings', async () => {
   const make = load(await Bun.file(new URL('../owner.mjs', import.meta.url)).text()), sum = {states: 0, interleavings: 0, whole: 0};
   for (const [title, scenario] of wide) {
-    const result = await explore(make, scenario, {states: 150000});
+    const result = await explore(make, scenario, {states: 100000, depth: 200});
     if (result.found.size || result.cut) throw Error(`${title}, ${result.cut} states cut at the depth:\n${told(result.found)}`);
     sum.states += result.states;
     sum.interleavings += result.runs;

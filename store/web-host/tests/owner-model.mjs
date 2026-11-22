@@ -61,9 +61,10 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
         if (p.ending || p.over) refuse('an ended owner asks for nothing', 'an owner that was ending or ended posted on the channel');
         // Each message says what its page is to the store now.
         if (data === 'ask' && !(p.focused && p.visible && waits(p))) refuse('the channel says what a page is', `a page posted ask ${!p.focused ? 'without the focus' : !p.visible ? 'hidden' : 'with no request pending'}`);
+        if (data === 'seen' && !(!p.focused && p.visible && waits(p))) refuse('the channel says what a page is', `a page posted seen ${p.focused ? 'with the focus' : !p.visible ? 'hidden' : 'with no request pending'}`);
         if (data === 'owned' && !(p.words.at(-1)?.owned && !p.memory && !(p.focused && p.visible))) refuse('the channel says what a page is', `a page posted owned ${!p.words.at(-1)?.owned ? 'without the store' : p.memory ? 'over a memory store' : 'with the focus'}`);
-        // A page hears in the order of the posts, and has at most two of each message waiting:
-        // a third `ask`, or a third `owned`, says nothing the two do not.
+        // A page hears in the order of the posts, and has at most two of each word waiting: a
+        // third `ask`, `seen` or `owned` says nothing the two do not.
         for (const q of pages) {
           if (q !== p) for (const channel of q.channels) if (things.filter(thing => thing.channel === channel && thing.data === data).length < 2) things.push({id: ++serial, page: q, lane: `${q.name}:heard`, key: `${q.name}:heard:${data}`, channel, data, from: p, due: now, run: () => hear(q, channel, data, p)});
         }
@@ -171,8 +172,8 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
         if (owned) refuse('a page is told the truth', 'a page was told a grant under a grant');
         p.granted = p.workers.at(-1);
         p.memory = word.opened?.storage === 'memory';
-        const from = !p.memory && pages.find(q => q !== p && q.yielded), {by, to} = from?.yielded ?? {};
-        marks.add(p.memory ? 'a memory grant' : !from ? 'a grant' : to === p ? 'a handover to the page that asked' : to ? 'a handover to another page than the one that asked' : `a handover ${by}`);
+        const from = !p.memory && pages.find(q => q !== p && q.yielded), {by, to, how} = from?.yielded ?? {};
+        marks.add(p.memory ? 'a memory grant' : !from ? 'a grant' : to === p ? `a handover to the page that ${how}` : to ? `a handover to another page than the one that ${how}` : `a handover ${by}`);
         if (from) from.yielded = undefined;
         p.yielded = undefined;
       } else if (owned) {
@@ -232,20 +233,23 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     if (reply.ok && message.op === 'commit' && message.strict && message.id > w.loose) w.loose = 0;
     guard('onmessage', () => w.port.onmessage?.({data: {id: message.id, ...reply}}));
   }
-  // A yield that begins in `run` posts its barrier there: who it was to, and by what.
-  function yielding(q, by, to, run) {
+  // A yield that begins in `run` posts its barrier there: who it was to, and by what. One to
+  // a page heard, by its `ask` or with `seen` its word that it can be seen and has no focus.
+  function yielding(q, by, to, run, seen) {
     const w = q && q.words.at(-1)?.owned && !q.memory && q.workers.at(-1), posted = w?.posted;
     run();
     if (!w || w.posted === posted) return;
-    q.yielded = {by, to};
+    q.yielded = {by, to, how: seen ? 'was seen' : 'asked'};
     marks.add(`a yield ${by}`);
-    // The ask was in flight while its page lost the focus, was hidden or gave up its request.
-    if (to && !(to.life === 'running' && to.focused && to.visible && waits(to))) marks.add('a yield to an ask whose page no longer waits with the focus');
+    if (seen && q.visible) refuse('a page that can be seen has the store from one that cannot', 'an owner that can be seen yielded to a page without the focus');
+    // The word was in flight while its page lost the focus, was hidden or gave up its request.
+    const still = to?.life === 'running' && to.visible && waits(to);
+    if (to && !(seen ? still : still && to.focused)) marks.add(seen ? 'a yield to a page seen that no longer waits in sight' : 'a yield to an ask whose page no longer waits with the focus');
   }
 
   function hear(q, channel, data, from) {
     q.asked = true;
-    yielding(q, 'to an ask', from, () => guard('onmessage', () => channel.onmessage?.({data})));
+    yielding(q, data === 'seen' ? 'to a page that can be seen' : 'to an ask', from, () => guard('onmessage', () => channel.onmessage?.({data})), data === 'seen');
   }
   const fire = (p, key, event = {}) => {
     if (p.words.at(-1)?.final) p.words.at(-1).signal = true;
@@ -456,9 +460,13 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
       for (let steps = 0; steps < most; steps++) {
         const all = enabled({events: 0, faults: 0, late: Infinity}).filter(step => !step.extra).sort((a, b) => a.due - b.due || a.seq - b.seq), next = all[0];
         if (!next) return void rest();
-        // Nothing is left but an owner's grace: no page that has the focus is waiting for it.
-        if (all.every(step => step.key.endsWith(`:timer:${bounds.grace}`)) && pages.some(p => p.focused && p.visible && lock.queue.some(request => request.page === p))) {
-          return void refuse('the store follows the focus', 'a page with the focus waits for the grace of an owner that was asked');
+        // Nothing is left but an owner's grace, and none of it is run for this: no page that
+        // has the focus is waiting for it, and no page that can be seen behind a hidden owner.
+        if (all.every(step => step.key.endsWith(`:timer:${bounds.grace}`))) {
+          const waiting = pages.filter(p => p.visible && lock.queue.some(request => request.page === p)), owner = lock.held?.page;
+          if (waiting.some(p => p.focused)) refuse('the store follows the focus', 'a page with the focus waits for the grace of an owner that was asked');
+          if (waiting.length && owner.words.at(-1)?.owned && !owner.visible) refuse('a page that can be seen has the store from one that cannot', 'a page that can be seen waits for the grace of an owner that cannot');
+          if (bad.length) return;
         }
         await take(next);
         if (bad.length) return;

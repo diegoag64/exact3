@@ -13,10 +13,13 @@
 // end(). A page takes the focus while another still reads it, whose `blur` comes any number
 // of steps later: the overlap two windows can have, where a tab switch was read without one. A page is hidden
 // behind its `blur`, with no `blur` and no focus, or with `hasFocus()` still true until a
-// later step ends it with no event, and a hidden page can be told so twice. `throws` names
-// which calls of a page's `start` and of its `change` throw, and a platform whose
-// `reportError` throws or is missing. Every state reached is then let come to rest once, and
-// the laws of rest asked of it. Beyond the rows, schedules are sampled.
+// later step ends it with no event, and a hidden page can be told so twice. A page is shown
+// without the focus, and its `focus` is a later event or none, with the page it is shown over
+// hidden before it or after: a switch back to an open tab, as one browser was read to make it.
+// `throws` names which calls of a page's `start` and of its `change` throw, and a platform
+// whose `reportError` throws or is missing. Every state reached is then let come to rest
+// once, and the laws of rest asked of it: where nothing is left but an owner's grace, before
+// that grace is run, and where nothing is left. Beyond the rows, schedules are sampled.
 //
 // The two legs. The build's own unit runs `rows`, the sample and the seeds. The hourly leg
 // (`browser.test.mjs`, which imports this file) runs those again, `wide`, a larger sample,
@@ -25,7 +28,8 @@
 // What is not modelled. A worker answers in the order it was posted, where a light commit
 // can be answered ahead of a held reply. A page has at most two of each channel message
 // waiting. The focus is one page's `hasFocus()` and its two events: no document inside a
-// frame, and no page shown with the focus and no `focus` event. A page that is frozen or
+// frame, no page shown with the focus and no `focus` event, and no `blur` or `focus` that
+// finds its page already hidden. A page that is frozen or
 // cached keeps what it was posted until it runs again; none is discarded while cached. The
 // lock is never stolen and its manager never fails. A fault is one worker's, once: no store
 // that refuses every open. `start` and `change` are the only calls of the page's that throw,
@@ -44,29 +48,36 @@ import { expect, test } from 'bun:test';
 import { explore, law, load, REFUSALS, sample } from './owner-model.mjs';
 
 const text = await Bun.file(new URL('../owner.mjs', import.meta.url)).text();
-const one = [{focused: true}], two = [{focused: true}, {}], three = [{focused: true}, {}, {}], after = [{}, {focused: true}];
+const one = [{focused: true}], two = [{focused: true}, {}], three = [{focused: true}, {}, {}], after = [{}, {focused: true}], beside = [{focused: true}, {visible: false}];
 export const rows = [
   ['one page, 4 events', {pages: one, events: 4, late: 0}],
   ['one page, 2 events, a fault and a late reply', {pages: one, events: 2, faults: 1}],
   ['one page, 2 events and a fault, each refusal of an open', {pages: one, events: 2, faults: 1, late: 0, refusals: REFUSALS}],
   ['one page, 1 event and 2 faults', {pages: one, events: 1, faults: 2, late: 0}],
   ['two pages, 2 events', {pages: two, events: 2, late: 0}],
-  ['two pages and a fault', {pages: two, faults: 1, late: 0}],
+  ['a page, a hidden page and a fault', {pages: beside, faults: 1, late: 0}],
   ['a hidden page and a focused one, 2 events', {pages: [{visible: false}, {focused: true}], events: 2, late: 0}],
-  ['a page and a focused one made after it, 1 event', {pages: after, events: 1, late: 0}],
-  ['three pages, 1 event', {pages: three, events: 1, late: 0}],
-  ['a memory store, 2 events', {pages: two, events: 2, late: 0, memory: ['A0']}],
+  ['three pages, two of them hidden, 1 event', {pages: [{focused: true}, {visible: false}, {visible: false}], events: 1, late: 0}],
+  ['a memory store, 1 event', {pages: two, events: 1, late: 0, memory: ['A0']}],
   ['a memory store and a fault', {pages: two, faults: 1, late: 0, memory: ['A0']}],
   ['one page with a memory store, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, memory: ['A0']}],
-  ['opens that take 2,500 ms, 1 event', {pages: two, events: 1, slow: 2500}],
-  ['a start that throws, 1 event', {pages: two, events: 1, late: 0, throws: {start: [1]}}],
+  ['opens that take 2,500 ms beside a hidden page, 1 event', {pages: beside, events: 1, slow: 2500}],
+  ['a start that throws beside a hidden page, 1 event', {pages: beside, events: 1, late: 0, throws: {start: [1]}}],
   ['a destroy whose worker is started again and throws, 1 event and a fault', {pages: one, events: 1, faults: 1, throws: {start: [2]}}],
   ['one page whose change throws at its first two words, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, throws: {change: [1, 2]}}],
   ['two pages whose change throws at their second word, 1 event', {pages: two, events: 1, late: 0, throws: {change: [2]}}],
   ['one page whose change throws at its first two words and whose report throws, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, throws: {change: [1, 2], report: 'throws'}}],
 ];
-// Wider rows, each to `states` states at the most, for the hourly leg (`browser.test.mjs`).
+// Wider rows, each to `states` states at the most, for the hourly leg (`browser.test.mjs`). The
+// first six are the build's own rows with every page in sight: a waiting page's word is one
+// more thing pending in each state, which makes them more than the build's own unit has time for.
 export const wide = [
+  ['two pages and a fault', {pages: two, faults: 1, late: 0}],
+  ['a page and a focused one made after it, 1 event', {pages: after, events: 1, late: 0}],
+  ['three pages, 1 event', {pages: three, events: 1, late: 0}],
+  ['a memory store, 2 events', {pages: two, events: 2, late: 0, memory: ['A0']}],
+  ['opens that take 2,500 ms, 1 event', {pages: two, events: 1, slow: 2500}],
+  ['a start that throws, 1 event', {pages: two, events: 1, late: 0, throws: {start: [1]}}],
   ['two pages, 3 events', {pages: two, events: 3, late: 0}],
   ['two pages, 1 event and a late reply', {pages: two, events: 1}],
   ['two pages, 2 events and a late reply', {pages: two, events: 2}],
@@ -94,9 +105,9 @@ export const told = found => [...found.values()].sort((a, b) => a.keys.length - 
 
 // A seed: its title, the text it changes and what replaces it, the row that refuses it and
 // the sentence of the law that is its own: a refusal's text less what it adds in brackets,
-// its count of steps and what its page was told (`law`). One seed has a row of its own: a
-// bare report under a change that throws at a loss rejects a promise nobody holds, at which
-// the test runner fails the test itself.
+// its count of steps and what its page was told (`law`). Two seeds have a row of their own.
+// A bare report under a change that throws at a loss rejects a promise nobody holds, at which
+// the test runner fails the test itself; and one open more than the bound needs one event.
 const row = title => {
   const found = [...rows, ...wide].find(each => each[0] === title);
   if (!found) throw Error(`no row is titled "${title}"`);
@@ -104,9 +115,11 @@ const row = title => {
 };
 const REST = 'the store follows the focus: a page that is visible and focused came to rest without the store';
 const GRACE = 'the store follows the focus: a page with the focus waits for the grace of an owner that was asked';
+const SEEN = 'a page that can be seen has the store from one that cannot: a page that can be seen waits for the grace of an owner that cannot';
+const WORD = 'channel.postMessage(focused() ? \'ask\' : \'seen\')';
 const NOT_POSTED = 'Promise.resolve({ok: false, refusal: {kind: \'HostFailure\', reason: `the request was not posted: ${error}`}})';
 export const seeds = [
-  ['an owner that keeps the store when asked', 'focused() || yields() :', 'undefined :', row('two pages, 2 events'), REST],
+  ['an owner that keeps the store when asked', 'data === \'ask\' ? focused() : visible()', 'data === \'ask\' || visible()', row('two pages, 2 events'), REST],
   ['an owner that never asks again after a loss', '.then(due => due && ask())', '', row('two pages and a fault'), REST],
   ['an owner that keeps its lock at a freeze', '[document, \'freeze\', leave], ', '', row('one page, 4 events'), 'the lock follows the worker: a page that is frozen holds the lock'],
   ['an owner that says a loss is flushed when it is not', '...(loose && {unflushed: true})', '', row('one page, 4 events'), 'a page is told the truth: a loss said nothing of a relaxed commit behind no strict commit that was acknowledged'],
@@ -117,7 +130,11 @@ export const seeds = [
   ['an owner that does not double its bound on an open', 'const doubled = ms => ms * 2 ** Math.min(failures, 6);', 'const doubled = ms => ms;', row('opens that take 2,500 ms, 1 event'), 'the backoff: the bound on a reply is not `silent` doubled for each open in a row that gave no answer'],
   ['an owner that never doubles its wait', 'sleep(doubled(opening), true)', 'sleep(opening, true)', row('opens that take 2,500 ms, 1 event'), 'the backoff: the wait to ask again is not `opening` doubled for each open in a row before the last that gave no answer'],
   ['an owner granted without the focus that says nothing', 'say();\n    if (!visible()) hide();', 'if (!visible()) hide();', row('two pages, 2 events'), REST],
-  ['an owner that asks without the focus', 'focused() ? state === \'asking\' && channel.postMessage(\'ask\')', 'state === \'asking\' ? channel.postMessage(\'ask\')', row('two pages, 2 events'), 'the channel says what a page is: a page posted ask without the focus'],
+  ['an owner that asks without the focus', WORD, 'channel.postMessage(\'ask\')', row('two pages, 2 events'), 'the channel says what a page is: a page posted ask without the focus'],
+  ['a page that says it is seen where it has the focus', WORD, 'channel.postMessage(\'seen\')', row('two pages, 2 events'), 'the channel says what a page is: a page posted seen with the focus'],
+  ['a hidden owner that keeps the store from a page that can be seen', ': visible()) || yields()', ': true) || yields()', row('two pages, 2 events'), SEEN],
+  ['an owner that can be seen and yields to a page without the focus', ': visible()) || yields()', ': focused()) || yields()', row('two pages, 2 events'), 'a page that can be seen has the store from one that cannot: an owner that can be seen yielded to a page without the focus'],
+  ['a page without the focus that does not answer an owner', 'data === \'owned\' ? state === \'asking\' && say()', 'data === \'owned\' ? state === \'asking\' && focused() && say()', row('two pages, 2 events'), SEEN],
   ['an owner that leaves a grant that threw as it stood', 'granted().catch(error => fail(`the grant threw: ${error}`));', 'granted().catch(() => {});', row('a start that throws, 1 event'), 'the lock follows the worker: a page holds the lock with no live worker'],
   ['an owner that releases its lock at every grant', 'if ((memory = reply.value.storage === \'memory\')) release();', 'memory = reply.value.storage === \'memory\', release();', row('one page, 4 events'), 'one owner: a live worker holds the lease and its page does not hold the lock'],
   ['an owner that enters a lock it had given up', '() => request === asking && state === \'asking\' && new Promise(', '() => new Promise(', row('one page, 4 events'), 'the lock follows the worker: a page that is ended holds the lock'],
@@ -129,7 +146,7 @@ export const seeds = [
   ['an owner that asks again behind a refusal its worker answered', 'reply.refusal.kind === \'Busy\' && ask()', 'ask()', row('one page, 2 events and a fault, each refusal of an open'), 'a refusal ends the asking: an owner asked for the lock behind an open its worker refused, with no signal of its page between'],
   ['an owner that tells every refusal of an open as the host\'s failure', '(lose(reply.refusal), ', '(lose({kind: \'HostFailure\'}), ', row('one page, 2 events and a fault, each refusal of an open'), 'a page is told the truth: an open was refused and its page was not told that refusal'],
   ['an owner that reads the focus of a hidden page', 'const focused = () => visible() && document.hasFocus();', 'const focused = () => document.hasFocus();', row('two pages, 2 events'), GRACE],
-  ['a hidden owner that says nothing', '(hide(), say())', 'hide()', row('two pages, 2 events'), GRACE],
+  ['a hidden owner that says nothing', '(hide(), say())', 'hide()', row('two pages, 2 events'), SEEN],
   ['an owner that arms a second grace', 'clearTimeout(hidden), hidden = (barrier(),', 'hidden = (barrier(),', row('one page, 4 events'), 'one grace: a page holds two timers of the grace'],
   ['an owner that hides a throw of its page\'s change', 'catch (error) { try { reportError(error); } catch { setTimeout(() => { throw error; }); } }', 'catch (error) {}', row('two pages whose change throws at their second word, 1 event'), 'a change that throws is the page\'s to see: a throw of the page\'s own change was not reported to it once'],
   ['a destroy that is rejected where its worker does not start', '} catch (error) { return {ok: false, refusal: {kind: \'HostFailure\', reason: `the destroy threw: ${error}`}}; } finally { finish(); }', '} finally { finish(); }', row('a destroy whose worker is started again and throws, 1 event and a fault'), 'the owner throws: destroy() was rejected: the worker did not start'],
@@ -142,7 +159,7 @@ export const seeds = [
   ['an owner that drops an error its platform has no report for', 'catch { setTimeout(() => { throw error; }); }', 'catch {}', row('a change that throws at the first word on a platform with no report, 2 events'), 'a change that throws is the page\'s to see: a throw of the page\'s own change was not reported to it once'],
   ['a destroy cut between two sendings that answers the Busy it had', 'return state === \'destroying\' ? reply : {unknown: true};', 'return reply || {unknown: true};', row('one page, 2 events, a fault and a late reply'), 'destroy: a destroy in flight at a freeze or a pagehide was not answered as unknown'],
   ['an owner that a refusal its worker answered ends for good', 'reply.refusal.kind === \'Busy\' && ask()', '(reply.refusal.kind === \'Busy\' ? ask() : over = true)', row('one page, 2 events and a fault, each refusal of an open'), REST],
-  ['an owner that posts one open more than its bound', '(await sleep(50), worker === mine && performance.now() < until)', 'performance.now() < until && (await sleep(50), worker === mine)', row('two pages, 2 events'), 'an open is sent again within its bound: a grant posted 4 opens, where one for each 50 ms begun of its bound is 3'],
+  ['an owner that posts one open more than its bound', '(await sleep(50), worker === mine && performance.now() < until)', 'performance.now() < until && (await sleep(50), worker === mine)', {pages: two, events: 1, late: 0}, 'an open is sent again within its bound: a grant posted 4 opens, where one for each 50 ms begun of its bound is 3'],
 ];
 export function seeded(index) {
   const [title, from, to] = seeds[index], found = text.split(from).length - 1;
@@ -154,14 +171,15 @@ export function seeded(index) {
 // least `FLOOR` schedules of the rows. `crippled` is the floors' own check: a row, what its
 // generator is left without, and the outcomes that row reaches and then reaches in no state.
 const FLOOR = 20;
-const outcomes = ['a grant', 'a handover to the page that asked', 'a handover at the grace', 'a handover at an end', 'a memory grant', 'a yield to an ask',
-  'a yield to an ask whose page no longer waits with the focus', 'a yield at the grace', 'a yield at an end', 'a plain loss', 'a loss that says unflushed', 'a grant refused as Busy',
+const outcomes = ['a grant', 'a handover to the page that asked', 'a handover to the page that was seen', 'a handover at the grace', 'a handover at an end', 'a memory grant', 'a yield to an ask',
+  'a yield to an ask whose page no longer waits with the focus', 'a yield to a page that can be seen', 'a yield to a page seen that no longer waits in sight', 'a yield at the grace', 'a yield at an end', 'a plain loss', 'a loss that says unflushed', 'a grant refused as Busy',
   'a grant refused as HostFailure', ...REFUSALS.map(kind => `a grant refused as ${kind} by its worker`), 'a call answered ok', 'a call refused by the worker', 'a call refused as NotOwner',
   'a call whose message could not be cloned', 'a destroy cut between two sendings', 'a reply that is unknown', 'an end of an owner', 'an end with no store', 'a destroy answered ok', 'a destroy answered as unknown', 'a destroy answered Busy', 'a destroy answered HostFailure',
   'a destroy answered Busy behind its worker\'s failure', 'a lock granted to a page that cannot run'];
 export const under = marks => outcomes.filter(mark => !(marks.get(mark) >= FLOOR)).map(mark => `the explorer reached ${mark} in ${marks.get(mark) ?? 0} schedules, under its floor of ${FLOOR}`);
 const crippled = [
   ['two pages, 2 events', {without: [':heard:ask']}, ['a yield to an ask', 'a yield to an ask whose page no longer waits with the focus', 'a handover to the page that asked']],
+  ['two pages, 2 events', {without: [':heard:seen']}, ['a yield to a page that can be seen', 'a yield to a page seen that no longer waits in sight', 'a handover to the page that was seen']],
   ['two pages, 2 events', {without: [':timer:5000']}, ['a yield at the grace', 'a handover at the grace']],
   ['two pages, 2 events', {without: [':end']}, ['a yield at an end', 'a handover at an end', 'an end of an owner', 'an end with no store']],
   ['one page, 2 events, a fault and a late reply', {without: [':destroy']}, ['a destroy answered ok', 'a destroy answered as unknown', 'a destroy answered Busy', 'a destroy answered HostFailure', 'a destroy answered Busy behind its worker\'s failure']],
@@ -192,7 +210,7 @@ test('the owner holds its laws in every interleaving to the bound', async () => 
   expect(sum.states).toBeGreaterThan(25000);
 }, 120000);
 
-// Run by the hourly leg, where this file is imported: twelve rows explored twice.
+// Run by the hourly leg, where this file is imported: each row named, whole and crippled.
 (import.meta.main ? test.skip : test)('a generator that cannot reach an outcome is under that outcome\'s floor', async () => {
   const make = load(text), faults = [], named = new Set(), reached = new Map();
   for (const [title, less, marks] of crippled) {

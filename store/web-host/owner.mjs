@@ -94,11 +94,11 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
     say();
     if (!visible()) hide();
   }
-  // The channel says what a page is to the store now, and nothing heard is kept. A page that
-  // waits with the focus posts `ask`, and an owner without the focus yields to it; an owner
-  // without the focus, as a hidden one is, posts `owned`, and a page that waits with it answers `ask`.
-  const say = () => focused() ? state === 'asking' && channel.postMessage('ask') : state === 'owned' && !memory && channel.postMessage('owned');
-  channel.onmessage = ({data}) => data === 'ask' ? focused() || yields() : state === 'asking' && say();
+  // The channel says what a page is to the store now, and nothing heard is kept. A page that waits
+  // posts `ask` with the focus and `seen` without it; an owner yields to `ask` unless it has the focus
+  // and to `seen` only when hidden, and posts `owned` without the focus, which a page that waits answers.
+  const say = () => state === 'asking' ? visible() && channel.postMessage(focused() ? 'ask' : 'seen') : state === 'owned' && !memory && !focused() && channel.postMessage('owned');
+  channel.onmessage = ({data}) => data === 'owned' ? state === 'asking' && say() : (data === 'ask' ? focused() : visible()) || yields();
   // A page that can be seen and has no store asks: one request for the lock.
   function ask() {
     if (!visible() || over) return;

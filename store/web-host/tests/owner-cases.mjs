@@ -34,6 +34,10 @@ export const mutants = [
   ['an owner whose destroy ends with its worker\'s failure', 'destroyFailed', '(state === \'destroying\' ? stop() : fail(', '(false ? stop() : fail(', 'was answered unknown over 1 workers'],
   ['an owner whose own strict commit covers nothing', 'covered', 'return op === \'commit\' && fields.strict ? covers(reply) : reply;', 'return reply;', 'behind its own acknowledged strict commit A was told'],
   ['an owner whose destroy says nothing of a relaxed batch', 'covered', 'state = \'destroying\';', 'state = \'destroying\', loose = 0;', 'a destroy over a relaxed batch told'],
+  ['a hidden owner that keeps the store from a page that can be seen', 'visibleFirst', ': visible()) || yields()', ': true) || yields()', 'a hidden owner kept the store from a page that could be seen'],
+  ['an owner that can be seen and yields to a page without the focus', 'visibleFirst', ': visible()) || yields()', ': focused()) || yields()', 'A, which could be seen, yielded to a page without the focus'],
+  ['a page without the focus that does not answer an owner', 'visibleFirst', 'data === \'owned\' ? state === \'asking\' && say()', 'data === \'owned\' ? state === \'asking\' && focused() && say()', 'B, seen without the focus, did not answer an owner that said it had the store'],
+  ['a page that says it is seen as it is hidden', 'visibleFirst', 'visible() && channel.postMessage(', 'channel.postMessage(', 'B, hidden with its request pending, said it could be seen'],
   ['an owner that destroys a memory store by name', 'memory', 'if (memory) return finish(), {ok: true, value: null};', '', 'a memory store\'s destroy was answered ok behind'],
 ];
 export function mutant(text, index) {
@@ -170,24 +174,54 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
       open: to.events[0].at - to.at.open, read, opens: to.posted.filter(op => op === 'open').length, alone: alone.ms};
   }
 
-  // B is visible, with its request pending, before A is hidden: A yields unasked after its
-  // grace, and hidden it keeps no request. A's last batch is relaxed: its worker reports the
-  // bytes a handle closed with that no flush covered, which the barrier leaves at none.
+  // A page that can be seen takes the store from an owner that cannot, with no focus on
+  // either: B is visible without it, and its request is pending; hidden, B says nothing,
+  // and shown it waits again. While A can be seen it keeps the store, without the focus
+  // too: it says `owned`, B answers `seen`, and nothing is yielded. Hidden, A says `owned` again, B answers, and A yields at once, whatever its
+  // grace, which no clock of the case reaches. Then the other order, B made when A is
+  // already hidden. A's last batch is relaxed: its worker reports the bytes a handle
+  // closed with that no flush covered, which the barrier leaves at none.
   async function visibleFirst(name, a, b, kinds) {
-    await start(a, name, kinds.a, {grace: 200, path: `${dev ? '/dev' : ''}/tests/flush-worker.mjs`});
+    const flush = {grace: 1e8, path: `${dev ? '/dev' : ''}/tests/flush-worker.mjs`}, after = {};
+    await start(a, name, kinds.a, flush);
     await granted(a, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
     await call(a, 'put', 2, 1, false);
     await start(b, name, kinds.b);
     await waits(b, name, 'B did not wait while A could be seen');
+    // A page that is hidden says nothing, where its `blur` finds it hidden already and its
+    // request not yet given up; shown again, it waits as before.
+    const quiet = (await call(b, 'log')).said.length;
+    await call(b, 'signal', 'hide');
+    if ((await call(b, 'log')).said.length !== quiet) throw Error('B, hidden with its request pending, said it could be seen');
+    await call(b, 'signal', 'show');
+    await waits(b, name, 'B, shown again, did not wait while A could be seen');
+    const before = commits(await call(a, 'log'));
+    await call(a, 'listen', lock(name));
+    await call(a, 'signal', 'blur');
+    await settles(a, () => call(a, 'heard').then(heard => heard.includes('seen')), 'B, seen without the focus, did not answer an owner that said it had the store');
+    // A yield posts its barrier as the word is heard, and A's owner heard it before its rig.
+    if (commits(await call(a, 'log')) !== before) throw Error('A, which could be seen, yielded to a page without the focus');
     const hidden = await call(a, 'signal', 'hide');
-    await granted(b, 'a hidden owner kept the store past its grace');
+    await granted(b, 'a hidden owner kept the store from a page that could be seen');
+    after.shownFirst = (await call(b, 'log')).events[0].at - hidden;
     await reads(b, [1, 2], 'B does not read what a hidden owner was acknowledged');
     const {loose} = await call(a, 'log');
     if (loose) throw Error(`A's close left ${loose} bytes that no flush covered: a relaxed batch behind the last strict one is lost as by a crash`);
     const waiting = await call(b, 'locks', lock(name));
     if (waiting.held !== 1 || waiting.pending) throw Error(`with A hidden the lock has ${JSON.stringify(waiting)}`);
-    return {after: (await call(b, 'log')).events[0].at - hidden};
+    await call(b, 'end');
+    await call(a, 'end');
+    await call(a, 'signal', 'focus');
+    await start(a, `${name}-after`, kinds.a, flush);
+    await granted(a, 'A was not granted a second store nobody held');
+    await call(a, 'put', 3);
+    await call(a, 'signal', 'hide');
+    await start(b, `${name}-after`, kinds.b);
+    await granted(b, 'a hidden owner kept the store from a page that was made where it could be seen');
+    await reads(b, [3], 'B does not read what an owner hidden before it was acknowledged');
+    after.hiddenFirst = (await call(b, 'log')).events[0].at - (await call(b, 'log')).asked[0];
+    return after;
   }
 
   // A is hidden, and shown again with the focus while its close is in flight: the yield
