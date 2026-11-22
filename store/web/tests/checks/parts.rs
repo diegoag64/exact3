@@ -33,18 +33,51 @@ pub(crate) enum Part {
     Index,
     /// The page cache's lookups and puts.
     Cache,
+    /// The least key of the inputs and which input decides: part of the merge, timed
+    /// apart where the clock is fine.
+    Compare,
+    /// A key's six bits, set in a block's filter as it is read and as it is written.
+    Filter,
+    /// The delete rule's asks of the runs behind the output.
+    Asks,
 }
 
-const PARTS: usize = 8;
+const PARTS: usize = 11;
 const NAMES: [&str; PARTS] = [
-    "other", "files", "checksum", "load", "merge", "blocks", "index", "cache",
+    "other", "files", "checksum", "load", "merge", "blocks", "index", "cache", "compare", "filter",
+    "asks",
 ];
 
 struct Clock {
     part: usize,
     since: Instant,
     nanos: [u64; PARTS],
+    /// The spans each part began, and all of them.
+    counts: [u64; PARTS],
     spans: u64,
+    /// Which spans read the clock: every part's, the first eight's as before the three
+    /// that are taken an entry, or the file layer's alone, which are a few a call.
+    grain: Grain,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Grain {
+    Files,
+    Parts,
+    Entries,
+}
+
+impl Clock {
+    fn new(grain: Grain) -> Self {
+        Self {
+            part: Part::Other as usize,
+            since: Instant::now(),
+            nanos: [0; PARTS],
+            counts: [0; PARTS],
+            spans: 0,
+            grain,
+        }
+    }
 }
 
 impl Clock {
@@ -66,8 +99,14 @@ pub(crate) struct Span(Option<usize>);
 
 pub(crate) fn span(part: Part) -> Span {
     CLOCK.with_borrow_mut(|clock| {
-        Span(clock.as_mut().map(|clock| {
+        let timed = |clock: &&mut Clock| match clock.grain {
+            Grain::Files => matches!(part, Part::Files),
+            Grain::Parts => (part as usize) < Part::Compare as usize,
+            Grain::Entries => true,
+        };
+        Span(clock.as_mut().filter(timed).map(|clock| {
             clock.spans += 1;
+            clock.counts[part as usize] += 1;
             clock.enter(part as usize)
         }))
     })
@@ -86,6 +125,20 @@ thread_local! {
     static SUMMED: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
 }
 
+thread_local! {
+    /// The pairs of keys this thread's reads of blocks and its jobs put in order.
+    static COMPARED: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(crate) fn compared() {
+    COMPARED.set(COMPARED.get() + 1);
+}
+
+/// The comparisons since the last taking.
+pub(super) fn compares() -> u64 {
+    COMPARED.take()
+}
+
 /// The two counts since the last taking.
 pub(super) fn taken() -> [u64; 2] {
     SUMMED.take()
@@ -97,8 +150,30 @@ pub(crate) fn summed(wide: bool, bytes: usize) {
     SUMMED.set(summed);
 }
 
+mod burst;
+mod density;
+
 const ROWS: u32 = 64_000;
 const CALLS: usize = 300;
+/// The rows of the first table: 300 bytes under 40-byte keys.
+const ROW: Shape = Shape {
+    key: 40,
+    value: 300,
+};
+
+/// The entries of a history, each a key of `key` bytes under `value` bytes.
+#[derive(Clone, Copy)]
+struct Shape {
+    key: usize,
+    value: usize,
+}
+
+impl Shape {
+    /// The entries that take the bytes of `rows` rows of the first table.
+    fn entries(self, rows: u32) -> u32 {
+        (u64::from(rows) * 346 / (6 + self.key + self.value) as u64) as u32
+    }
+}
 const KINDS: [&str; 4] = [
     "a join of three runs",
     "a merge between levels",
@@ -114,22 +189,31 @@ struct Call {
     pace: u64,
     calls: [u64; 3],
     parts: [u64; PARTS],
+    counts: [u64; PARTS],
     spans: u64,
+    /// The pairs of keys the call put in order and the bytes it summed sixteen a step.
+    ordered: u64,
+    summed: u64,
 }
 
-/// A put of 300 bytes for each of `rows`, under the row's key with `mark` in its fifth
-/// byte: a key of its own beside the row's where `mark` is not zero.
-fn puts(rows: impl Iterator<Item = u32>, mark: u8) -> Batch {
+/// A put of the shape's value for each of `rows`, under the row's key with `mark` in its
+/// fifth byte: a key of its own beside the row's where `mark` is not zero.
+fn puts(rows: impl Iterator<Item = u32>, mark: u8, shape: Shape) -> Batch {
     let put = |row| {
         let mut key = key_bytes(row);
         key[4] = mark;
-        Operation::Put(key.to_vec(), vec![mark; 300])
+        Operation::Put(key[..shape.key].to_vec(), vec![mark; shape.value])
     };
     Batch::new(rows.map(put)).unwrap()
 }
 
 /// Maintenance to rest, with each plain call of a merge kept under its kind.
-fn rest(volume: &Volume, store: &mut WebStore<Volume>, probed: bool, found: &mut [Vec<Call>; 4]) {
+fn rest(
+    volume: &Volume,
+    store: &mut WebStore<Volume>,
+    probed: Option<Grain>,
+    found: &mut [Vec<Call>; 4],
+) {
     let slice = store.options.slice_bytes as u64;
     loop {
         volume.serve(store);
@@ -140,17 +224,14 @@ fn rest(volume: &Volume, store: &mut WebStore<Volume>, probed: bool, found: &mut
         };
         let runs = store.runs.len();
         let before = volume.counts.get();
-        if probed {
-            CLOCK.set(Some(Clock {
-                part: Part::Other as usize,
-                since: Instant::now(),
-                nanos: [0; PARTS],
-                spans: 0,
-            }));
+        if let Some(grain) = probed {
+            CLOCK.set(Some(Clock::new(grain)));
         }
+        (compares(), taken());
         let start = Instant::now();
         let more = store.maintain().unwrap();
         let whole = start.elapsed().as_nanos() as u64;
+        let (ordered, [_, summed]) = (compares(), taken());
         let clock = CLOCK.take().map(|mut clock| {
             clock.enter(0);
             clock
@@ -181,6 +262,9 @@ fn rest(volume: &Volume, store: &mut WebStore<Volume>, probed: bool, found: &mut
                     after.lengths - before.lengths,
                 ],
                 parts: clock.as_ref().map_or([0; PARTS], |clock| clock.nanos),
+                counts: clock.as_ref().map_or([0; PARTS], |clock| clock.counts),
+                ordered,
+                summed,
                 spans: clock.map_or(0, |clock| clock.spans),
             });
         }
@@ -190,29 +274,45 @@ fn rest(volume: &Volume, store: &mut WebStore<Volume>, probed: bool, found: &mut
     }
 }
 
-fn history(probed: bool) -> ([Vec<Call>; 4], Volume) {
+/// The history over entries of `shape` that take the bytes of the first table's rows. The
+/// log's bounds in entries are lifted, so the jobs are the same at any shape.
+fn history(probed: Option<Grain>, shape: Shape) -> ([Vec<Call>; 4], Volume) {
     let volume = Volume::new();
     let options = Options {
         level_ratio: NonZeroU64::new(2).unwrap(),
+        freeze_entries: u64::MAX,
+        replay_entries: u64::MAX,
         ..Options::default()
     };
+    // Sixty-four commits, as the first table's: each fourth leaves the log empty.
+    let step = shape.entries(1_000);
+    let rows = step * (ROWS / 1_000);
     let directory = WebDirectory::with_options(volume.clone(), options).unwrap();
     let mut store = directory.open(Path::new(""), 1).unwrap();
     let mut found: [Vec<Call>; 4] = Default::default();
-    for start in (0..ROWS).step_by(1_000) {
-        let batch = puts(start..start + 1_000, 0);
+    for start in (0..rows).step_by(step as usize) {
+        let batch = puts(start..rows.min(start + step), 0, shape);
         store.commit(&batch, Durability::Relaxed).unwrap();
-        rest(&volume, &mut store, false, &mut Default::default());
+        rest(&volume, &mut store, None, &mut Default::default());
     }
     for round in 0..6 {
-        let rows = (0..ROWS).filter(|row| row % 7 == round);
+        let rows = (0..rows).filter(|row| row % 7 == round);
         store
-            .commit(&puts(rows, 1 + round as u8), Durability::Strict)
+            .commit(&puts(rows, 1 + round as u8, shape), Durability::Strict)
             .unwrap();
         rest(&volume, &mut store, probed, &mut found);
     }
     drop(store);
     (found, volume)
+}
+
+/// What one span costs the clocked thread, in nanoseconds.
+fn span_cost() -> f64 {
+    CLOCK.set(Some(Clock::new(Grain::Entries)));
+    let start = Instant::now();
+    (0..1_000_000).for_each(|_| drop(span(Part::Other)));
+    CLOCK.take();
+    start.elapsed().as_nanos() as f64 / 1_000_000.0
 }
 
 fn at(sorted: &[u64], part: usize) -> f64 {
@@ -229,25 +329,14 @@ fn sorted(calls: &[Call], field: impl Fn(&Call) -> u64) -> Vec<u64> {
 #[test]
 #[ignore = "an instrument: a table of one plain maintenance call by part, natively"]
 fn call_parts() {
-    let (plain, volume) = history(false);
+    let (plain, volume) = history(None, ROW);
     if let Some(dir) = std::env::var_os("EXACT_STORE_PARTS_DUMP") {
         for (file, bytes) in volume.bytes.borrow().iter() {
             std::fs::write(Path::new(&dir).join(file.to_string()), bytes).unwrap();
         }
     }
-    let (probed, _) = history(true);
-    let cost = {
-        CLOCK.set(Some(Clock {
-            part: 0,
-            since: Instant::now(),
-            nanos: [0; PARTS],
-            spans: 0,
-        }));
-        let start = Instant::now();
-        (0..1_000_000).for_each(|_| drop(span(Part::Other)));
-        CLOCK.take();
-        start.elapsed().as_nanos() as f64 / 1_000_000.0
-    };
+    let (probed, _) = history(Some(Grain::Parts), ROW);
+    let cost = span_cost();
     println!("native, one plain call of maintenance by part, in microseconds ({ROWS} rows)");
     for kind in 0..4 {
         let (plain, probed) = (&plain[kind], &probed[kind]);
@@ -274,7 +363,7 @@ fn call_parts() {
             at(&pace, 95),
         );
         let sum: u64 = probed.iter().flat_map(|call| call.parts).sum();
-        for (part, name) in NAMES.iter().enumerate() {
+        for (part, name) in NAMES.iter().enumerate().take(Part::Compare as usize) {
             let values = sorted(probed, |call| call.parts[part]);
             let share = values.iter().sum::<u64>() as f64 * 100.0 / sum as f64;
             println!(

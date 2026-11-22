@@ -13,7 +13,7 @@ const KEPT: &str = "a job's cursor kept more than a slice of what it read ahead"
 
 /// A store of one run for each of `inputs`, which puts a value of each length it states
 /// under rising keys that fall between the keys of the other runs.
-fn runs(inputs: &[Vec<usize>]) -> (Volume, WebStore<Volume>) {
+pub(super) fn runs(inputs: &[Vec<usize>]) -> (Volume, WebStore<Volume>) {
     let volume = Volume::new();
     let options = super::tree_law::options();
     let directory = WebDirectory::with_options(volume.clone(), options).unwrap();

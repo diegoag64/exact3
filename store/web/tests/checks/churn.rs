@@ -7,13 +7,14 @@ pub(super) struct Volume {
     pub(super) bytes: Rc<RefCell<BTreeMap<FileNumber, Vec<u8>>>>,
     pub(super) counts: Rc<Cell<Calls>>,
     pub(super) read_trace: ReadCalls,
-    flush_trace: Option<Rc<RefCell<FlushTrace>>>,
+    pub(super) flush_trace: Option<Rc<RefCell<FlushTrace>>>,
 }
 
+/// The bytes written to each file since its last flush, and each flush with its bytes.
 #[derive(Default)]
-struct FlushTrace {
-    pending: BTreeMap<FileNumber, u64>,
-    flushed: Vec<(FileNumber, u64)>,
+pub(super) struct FlushTrace {
+    pub(super) pending: BTreeMap<FileNumber, u64>,
+    pub(super) flushed: Vec<(FileNumber, u64)>,
 }
 
 impl Volume {

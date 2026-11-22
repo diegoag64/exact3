@@ -560,7 +560,7 @@ fn shape_written(rows: u32, key: usize, value: usize) -> (usize, usize, u64) {
                 .len() as u64;
             blocks += 1;
         }
-        block.push(&name, Some(&value), None);
+        block.push(&name, Some(&value), None, None);
     }
     at += block.finish(at, &mut tree, None).unwrap().len() as u64;
     while let Some(page) = tree.page(at) {

@@ -78,15 +78,33 @@ pub(crate) struct Entry<'a> {
     filter: &'a [u8],
 }
 
-/// The six bits a key sets in its block's filter (LLP 1172.026.004.000 §7).
-fn bits(key: &[u8], wide: Option<&Wide>) -> impl Iterator<Item = usize> {
-    let hash = checksum_by(wide, key);
+/// A key's checksum, which names its bits in a block's filter.
+fn hashed(key: &[u8], wide: Option<&Wide>) -> u32 {
+    #[cfg(test)]
+    let _part = crate::checks::span(crate::checks::Part::Filter);
+    checksum_by(wide, key)
+}
+
+/// The six bits a key of this checksum sets in its block's filter (LLP 1172.026.004.000 §7).
+fn bits(hash: u32) -> impl Iterator<Item = usize> {
     (0..6).map(move |probe| ((hash & 0xffff) + probe * (hash >> 16 | 1)) as usize % 128)
+}
+
+fn mark(filter: &mut [u8; FILTER], hash: u32) {
+    bits(hash).for_each(|bit| filter[bit / 8] |= 1 << (bit % 8));
+}
+
+/// Two keys in order. A job's law counts these (LLP 1172.026.004 §5).
+#[inline]
+pub(crate) fn order(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+    #[cfg(test)]
+    crate::checks::compared();
+    a.cmp(b)
 }
 
 /// Whether a filter has every bit of a key.
 fn admits(filter: &[u8], key: &[u8]) -> bool {
-    bits(key, None).all(|bit| {
+    bits(checksum_by(None, key)).all(|bit| {
         filter
             .get(bit / 8)
             .is_some_and(|byte| byte >> (bit % 8) & 1 != 0)
@@ -773,8 +791,8 @@ impl Run {
             block,
             source,
             &mut bytes,
-            &mut |at, key, value| {
-                entries.push((at, key.len(), value.map(<[u8]>::len)));
+            &mut |at, key, value, hash| {
+                entries.push((at, key.len(), value.map(<[u8]>::len), hash));
             },
             #[cfg(test)]
             defect,
@@ -807,7 +825,7 @@ impl Run {
             block,
             (next, None, None),
             bytes,
-            &mut |at, candidate, value| {
+            &mut |at, candidate, value, _| {
                 while let Some((key, position)) = group.get_mut(asked) {
                     if *key > candidate {
                         break;
@@ -859,7 +877,7 @@ impl Run {
         block: &Entry<'_>,
         (next, wide, ahead): Source<'_>,
         bytes: &mut [u8],
-        visit: &mut dyn FnMut(usize, &[u8], Option<&[u8]>),
+        visit: &mut dyn FnMut(usize, &[u8], Option<&[u8]>, u32),
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
         let (file, at) = (self.file.number, block.offset);
@@ -892,24 +910,46 @@ impl Run {
         let mut left =
             payload(bytes, verify, wide).ok_or_else(|| damage("run block checksum failed"))?;
         let (mut previous, mut filter) = (None, [0; FILTER]);
+        let bounds = || damage("run block entries are out of bounds");
         while !left.is_empty() {
             let at = bytes.len() - CHECKSUM - left.len() + ENTRY_HEADER;
             let (key, value) =
                 decode_entry(&mut left).ok_or_else(|| damage("run block has an invalid entry"))?;
+            // Keys rise, so one comparison an entry orders them: the first is the key that
+            // names the block, and the last is held below the block after, behind the loop.
+            #[cfg(test)]
+            if defect == Defect::ComparesEachPass
+                && next.is_some_and(|next| order(key, next).is_ge())
+            {
+                return Err(bounds());
+            }
+            let ordered = match previous {
+                None => order(block.first, key).is_eq(),
+                Some(previous) => order(previous, key).is_lt(),
+            };
+            #[cfg(test)]
+            let ordered = ordered
+                || (defect == Defect::FirstKeyBelowItsName
+                    && previous.is_none()
+                    && key < block.first);
             // A run whose footer counts no delete holds none: the oldest run of a list.
-            if previous.is_none() && key != block.first
-                || previous.is_some_and(|prev| prev >= key)
-                || next.is_some_and(|next| key >= next)
+            if !ordered
                 || key.len() > self.max_key
                 || (value.is_none() && self.deletes == 0)
                 || ENTRY_HEADER + key.len() + value.map_or(0, <[u8]>::len) > MAX_BATCH_BYTES
                 || (bytes.len() > BLOCK_BYTES && !left.is_empty())
             {
-                return Err(damage("run block entries are out of bounds"));
+                return Err(bounds());
             }
-            bits(key, wide).for_each(|bit| filter[bit / 8] |= 1 << (bit % 8));
-            visit(at, key, value);
+            let hash = hashed(key, wide);
+            mark(&mut filter, hash);
+            visit(at, key, value, hash);
             previous = Some(key);
+        }
+        #[cfg(test)]
+        let next = next.filter(|_| defect != Defect::BlockPastTheNext);
+        if previous.is_some_and(|last| next.is_some_and(|next| order(last, next).is_ge())) {
+            return Err(bounds());
         }
         let same = filter == block.filter;
         #[cfg(test)]
@@ -1123,8 +1163,9 @@ pub(crate) fn index_bound(blocks: u64, key: u64) -> u64 {
 
 pub(crate) struct DataBlock {
     bytes: Vec<u8>,
-    /// Where each key begins, its length, and its value's length or none for a delete.
-    entries: Vec<(usize, usize, Option<usize>)>,
+    /// Where each key begins, its length, its value's length or none for a delete, and
+    /// the key's checksum, which a job that writes the entry sets in its block's filter.
+    entries: Vec<(usize, usize, Option<usize>, u32)>,
 }
 
 impl DataBlock {
@@ -1133,7 +1174,7 @@ impl DataBlock {
     }
 
     pub(crate) fn entry(&self, index: usize) -> (&[u8], Option<&[u8]>) {
-        let (start, key, value) = self.entries[index];
+        let (start, key, value, _) = self.entries[index];
         let end = start + key;
         let value = value.map(|value| &self.bytes[end..end + value]);
         (&self.bytes[start..end], value)
@@ -1153,11 +1194,18 @@ impl BlockBuilder {
         self.bytes.is_empty() || self.bytes.len() + entry + CHECKSUM <= BLOCK_BYTES
     }
 
-    pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>, wide: Option<&Wide>) {
+    /// Adds an entry. `hash` is its key's checksum where the block it was read from gave it.
+    pub(crate) fn push(
+        &mut self,
+        key: &[u8],
+        value: Option<&[u8]>,
+        hash: Option<u32>,
+        wide: Option<&Wide>,
+    ) {
         #[cfg(test)]
         let _part = crate::checks::span(crate::checks::Part::Blocks);
         encode_entry(&mut self.bytes, key, value);
-        bits(key, wide).for_each(|bit| self.filter[bit / 8] |= 1 << (bit % 8));
+        mark(&mut self.filter, hash.unwrap_or_else(|| hashed(key, wide)));
     }
 
     pub(crate) fn finish(
@@ -1326,6 +1374,12 @@ impl Cursor {
         self.current
             .as_ref()
             .map(|(block, index)| block.entry(*index))
+    }
+
+    /// The checksum of the key the cursor is on.
+    pub(crate) fn hash(&self) -> Option<u32> {
+        let (block, index) = self.current.as_ref()?;
+        Some(block.entries[*index].3)
     }
 
     pub(crate) fn advance(&mut self) {

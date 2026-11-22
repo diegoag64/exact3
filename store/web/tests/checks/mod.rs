@@ -5,6 +5,7 @@ mod conformance;
 mod crash_schedules;
 mod cycle;
 mod emptied;
+mod entries;
 mod explorer;
 mod full;
 mod full_schedule;
@@ -16,7 +17,7 @@ mod maintenance;
 mod open_law;
 mod owed;
 mod parts;
-pub(crate) use parts::{span, summed, Part};
+pub(crate) use parts::{compared, span, summed, Part};
 mod reads;
 mod replay_law;
 mod reserved;
@@ -136,6 +137,15 @@ pub(super) enum Defect {
     PagesByteAStep,
     /// A job reads each block of its inputs in a call of its own.
     ReadsByBlock,
+    /// A job puts the keys of its inputs in order in three passes an entry, and holds
+    /// each key it reads below the block after it.
+    ComparesEachPass,
+    /// A job sums a key for its filter again as it writes the entry.
+    HashesAtEachWrite,
+    /// A block's last key is not held below the first key of the block after it.
+    BlockPastTheNext,
+    /// A block's first key is held at or below the key that names the block, not equal.
+    FirstKeyBelowItsName,
     /// A cursor reads a block longer than a slice through the bytes it keeps.
     LongBlockKept,
     FreezeByRun,

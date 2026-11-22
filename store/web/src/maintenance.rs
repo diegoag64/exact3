@@ -6,6 +6,7 @@ use super::run::{self, BlockBuilder, Cursor, Path, Run, Tree};
 use super::{advance, log, publish, required_writer, Rows, WebStore};
 use exact_store_api::{Bound, Refusal};
 use exact_store_files::{FileInventory, FileLayer, FileNumber};
+use std::cmp::Ordering;
 use std::ops::Bound::{Excluded, Unbounded};
 
 const RUN_FLUSH_BYTES: usize = 1 << 20;
@@ -192,9 +193,28 @@ impl Rewrite {
                             )?;
                         }
                     }
-                    let held = || self.cursors.iter().filter_map(Cursor::entry);
+                    #[cfg(test)]
+                    let compare = crate::checks::span(crate::checks::Part::Compare);
+                    // The least key of the inputs in one pass, and the inputs that hold
+                    // it: bit 0 is the frozen memtable, then the runs, newest first.
                     let frozen = edits.peek().copied();
-                    let Some(key) = held().chain(frozen).map(|(key, _)| key).min() else {
+                    let mut least = frozen.map(|(key, _)| key);
+                    let mut same = u32::from(frozen.is_some());
+                    for (at, cursor) in self.cursors.iter().enumerate().take(runs.len()) {
+                        let Some((key, _)) = cursor.entry() else {
+                            continue;
+                        };
+                        match least.map_or(Ordering::Less, |least| run::order(key, least)) {
+                            Ordering::Less => (least, same) = (Some(key), 2 << at),
+                            Ordering::Equal => same |= 2 << at,
+                            Ordering::Greater => {}
+                        }
+                        #[cfg(test)]
+                        if defect == Defect::ComparesEachPass {
+                            (0..2).for_each(|_| _ = run::order(key, least.unwrap_or(key)));
+                        }
+                    }
+                    let Some(key) = least else {
                         if !self.block.bytes.is_empty() {
                             self.queue_block()?;
                         }
@@ -203,8 +223,11 @@ impl Rewrite {
                     };
                     // The newest input that holds the key decides: the frozen memtable,
                     // then the runs newest first. `dead` is what the others hold for it.
-                    let frozen = frozen.filter(|(candidate, _)| *candidate == key);
-                    let mut old = held().filter(|(candidate, _)| *candidate == key);
+                    let frozen = frozen.filter(|_| same & 1 != 0);
+                    let holds = |(at, _): &(usize, &Cursor)| same >> (at + 1) & 1 != 0;
+                    let mut old = (self.cursors.iter().enumerate().take(runs.len()))
+                        .filter(holds)
+                        .filter_map(|(_, cursor)| cursor.entry());
                     let older = old.next();
                     let (value, mut dead) = match frozen {
                         Some((_, value)) => (
@@ -216,6 +239,8 @@ impl Rewrite {
                     dead += old
                         .map(|(_, value)| value.map_or(0, <[u8]>::len))
                         .sum::<usize>();
+                    #[cfg(test)]
+                    drop(compare);
                     #[cfg(test)]
                     let value = match (defect, frozen, older) {
                         (super::checks::Defect::KeepDeleted, Some((_, None)), Some((_, old))) => {
@@ -235,6 +260,8 @@ impl Rewrite {
                         if kept {
                             break;
                         }
+                        #[cfg(test)]
+                        let _asks = crate::checks::span(crate::checks::Part::Asks);
                         #[cfg(test)]
                         (self.spared[2] += 1);
                         let held = run.fetched.get();
@@ -267,7 +294,12 @@ impl Rewrite {
                             self.queue_block()?;
                             continue;
                         }
-                        self.block.push(key, value, self.wide.as_deref());
+                        // A key a run held was summed for its filter when it was read.
+                        let first = (same >> 1).trailing_zeros() as usize;
+                        let hash = self.cursors.get(first).and_then(Cursor::hash);
+                        #[cfg(test)]
+                        let hash = hash.filter(|_| defect != Defect::HashesAtEachWrite);
+                        self.block.push(key, value, hash, self.wide.as_deref());
                         self.max_key = self.max_key.max(key.len());
                         self.rows = self.rows.checked_add(1).ok_or(Refusal::Full)?;
                         self.deletes += u64::from(value.is_none());
@@ -283,12 +315,8 @@ impl Rewrite {
                     input = input.saturating_sub(charge);
                     self.after.clear();
                     self.after.extend(key);
-                    let after = &self.after[..];
-                    let matched: [bool; FORMAT_RUNS] = std::array::from_fn(
-                        |at| matches!(self.cursors[at].entry(), Some((key, _)) if key == after),
-                    );
-                    for (cursor, matched) in self.cursors.iter_mut().zip(matched) {
-                        if matched {
+                    for (at, cursor) in self.cursors.iter_mut().enumerate().take(runs.len()) {
+                        if same >> (at + 1) & 1 != 0 {
                             cursor.advance();
                         }
                     }

@@ -120,7 +120,7 @@ fn opens_a_run_from_the_format_and_checks_each_region() {
 fn run_writer_matches_the_format() {
     let mut block = crate::run::BlockBuilder::default();
     assert!(block.fits(&[7], Some(&[42])));
-    block.push(&[7], Some(&[42]), None);
+    block.push(&[7], Some(&[42]), None, None);
     let mut bytes = header(3);
     let mut tree = crate::run::Tree::default();
     bytes.extend(block.finish(16, &mut tree, None).unwrap());
