@@ -391,3 +391,4 @@ fn hourly_bytes_on_disk_are_within_the_space_mark_after_30_000_single_edits() {
 }
 
 mod drain;
+mod drop;
