@@ -216,7 +216,7 @@ const seeds = {
   excessScroll: html => once(html, 'n.scrollLeft!==left||n.scrollTop!==top',
     '(n.scrollLeft,n.scrollLeft)!==left||n.scrollTop!==top'),
   strictAddress: html => once(html, 'const d=routeURL(routeAddress(),true)', 'const d=routeURL(routeAddress())'),
-  dropFragment: html => once(html, "url+(!published?location.hash:'')", 'url'),
+  dropFragment: html => once(html, 'published?url:url+location.hash', 'url'),
   lostControls: html => once(html, 'if(controlRestored)controlSnapshot();', ''),
   helperChild: html => once(html,
     'const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;',

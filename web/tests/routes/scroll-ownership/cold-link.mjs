@@ -162,52 +162,64 @@ function offsetAndFocus(page) {
   });
 }
 
-async function departingOffset(page, publication, link) {
-  await serveRegions(page, publication);
-  const paneKey = await page.evaluate(() => {
-    const {node} = scrollProbe;
-    const pane = node('pane');
-    pane.scrollTop = 320;
-    node('increment').focus({preventScroll:true});
-    return pane.dataset.k;
+function historyWrites(page) {
+  return page.evaluate(() => {
+    const writes = [0,0,0];
+    for (const [index, owner, name] of [
+      [0,history,'replaceState'], [1,history,'pushState'], [2,navigation,'updateCurrentEntry'],
+    ]) {
+      const original = owner[name];
+      owner[name] = function (...args) {
+        if (index === 2 || args[2] != null) writes[index]++;
+        return original.apply(this, args);
+      };
+    }
+    scrollProbe.historyWrites = writes;
   });
+}
+
+async function departingOffset(page, publication, link, seed) {
+  await serveRegions(page, publication, seed);
+  await historyWrites(page);
+  await page.evaluate(() => {
+    const {node} = scrollProbe;
+    node('pane').scrollTop = 320;
+    node('increment').focus({preventScroll:true});
+  });
+  const before = await offsetAndFocus(page);
+  const entries = () => page.evaluate(() => navigation.entries().length);
+  const count = await entries();
   const {key, refusal} = await firstLink(page, link);
   assert.equal(refusal, undefined, 'the first link is accepted');
-  const departing = await page.evaluate(({key, paneKey}) => {
+  assert.equal(key, before[0]);
+  assert.equal(await entries(), count + 1, 'the first link creates one entry');
+  const writes = await page.evaluate(() => scrollProbe.historyWrites);
+  assert.deepEqual(writes.slice(0, 2), [0,0], 'the first link makes no History API URL writes');
+  const departing = await page.evaluate(key => {
     const entry = navigation.entries().find(entry => entry.key === key);
-    const state = entry?.getState(), top = state?.router?.stack.at(-1);
+    const state = entry.getState(), top = state?.router?.stack.at(-1);
     return {
-      address:entry && new URL(entry.url).href.slice(location.origin.length),
+      address:entry.url.slice(location.origin.length),
       url:top?.[2],
-      row:state?.scroll?.visit === top?.[0] && state?.scroll?.nodes
-        .find(row => row[0].at(-1) === paneKey)?.slice(1, 3),
+      row:state?.scroll?.nodes[0]?.slice(1, 3),
+      sameVisit:!!top && state.scroll?.visit === top[0],
     };
-  }, {key, paneKey});
+  }, key);
   const destination = (await offsetAndFocus(page))[1];
   await page.goBack({timeout:5000});
   const [returnedKey, address, visit, offset, focus] = await offsetAndFocus(page);
   const screen = await page.getByTestId(link === 'open' ? 'open' : 'item').textContent({timeout:5000});
   await page.goForward({timeout:5000});
   const forward = (await offsetAndFocus(page))[1];
-  return {offset, focus, address, visit, screen, sameKey:returnedKey === key, departing, destination, forward};
+  return {before:before.slice(1), writes, offset, focus, address, visit, screen, sameKey:returnedKey === key,
+    departing, destination, forward};
 }
 
 async function canonicalWrites(page, publication) {
   await serveRegions(page, publication);
-  await page.evaluate(() => {
-    const writes = scrollProbe.historyWrites = [0,0,0];
-    for (const [index, owner, name] of [
-      [0,history,'replaceState'], [1,history,'pushState'], [2,navigation,'updateCurrentEntry'],
-    ]) {
-      const original = owner[name];
-      owner[name] = function (...args) {
-        writes[index]++;
-        return original.apply(this, args);
-      };
-    }
-  });
+  await historyWrites(page);
   const {refusal} = await firstLink(page);
-  assert.equal(refusal, undefined, 'the canonical first link is accepted');
+  assert.equal(refusal, undefined, 'the first link is accepted');
   assert.equal((await offsetAndFocus(page))[1], '/items/one');
   return page.evaluate(() => scrollProbe.historyWrites);
 }
@@ -367,28 +379,30 @@ export function coldEntryTests({test, label, observe, prepare}) {
     }
   });
 
+  const departures = [
+    [query, '/', '/', 'open', 'Open item', '/items/one'],
+    [query+'#stay', '/#stay', '/', 'open', 'Open item', '/items/one'],
+    ['/items/%6Fne', '/items/one', '/items/one', 'deferred', 'Item', '/other/two'],
+  ];
   named('cold-entry-query-departing-offset', async () => {
     const {full, publication} = paths();
-    const departures = [];
-    for (const [entry, address, visit, link, screen, destination] of [
-      [query, '/', '/', 'open', 'Open item', '/items/one'],
-      [query+'#stay', '/#stay', '/', 'open', 'Open item', '/items/one'],
-      ['/items/%6Fne', '/items/one', '/items/one', 'deferred', 'Item', '/other/two'],
-    ]) {
+    const observed = [];
+    for (const [entry, address, visit, link, screen, destination] of departures) {
       const expected = {offset:320, focus:'increment', address, visit, screen, sameKey:true,
-        departing:{address, url:visit, row:[0,320]}, destination, forward:destination};
+        departing:{address:entry, url:visit, row:[0,320], sameVisit:true}, destination, forward:destination};
       const unsplit = await release(full, entry, page => departingOffset(page, null, link));
-      assert.deepEqual(unsplit, expected, 'the unsplit opening has the same departure and return');
-      const deferred = await release(fixture, entry, page => departingOffset(page, publication, link));
-      const {offset, focus, departing, ...arrival} = deferred;
-      assert.deepEqual(arrival, {address, visit, screen, sameKey:true, destination, forward:destination});
-      console.info('Cold-entry departure:', JSON.stringify({entry, ...deferred}));
-      departures.push({offset, focus, departing, expected});
+      assert.deepEqual(unsplit, {...expected, before:[address,visit,320,'increment'], writes:[0,0,2],
+        departing:{...expected.departing,address}});
+      const {before, writes, ...result} = await release(fixture, entry,
+        page => departingOffset(page, publication, link));
+      assert.deepEqual(before, [entry,null,320,'increment'], 'the cold document keeps its arriving address');
+      assert.deepEqual([result.destination,result.forward], [destination,destination]);
+      observed.push({writes, result, expected});
     }
-    for (const {offset, focus, departing, expected} of departures) {
-      assert.equal(offset, 320, 'Back restores the departing cold query entry at 320');
-      assert.equal(focus, expected.focus);
-      assert.deepEqual(departing, expected.departing);
+    for (const {writes, result, expected} of observed) {
+      assert.equal(result.offset, 320, 'Back restores the departing cold query entry at 320');
+      assert.deepEqual(result, expected);
+      assert.deepEqual(writes, [0,0,3], 'the handoff and first link write only entry state');
     }
   });
 
