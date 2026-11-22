@@ -827,7 +827,7 @@ fn refused_call(seed: Seed, page: bool) -> Result<u64, String> {
     if store.maintain() != Err(Refusal::Full) {
         return Err("a flush the allowance does not hold was not refused as full".into());
     }
-    if store.debt.state() != 0 {
+    if store.debt.state(usize::MAX) != 0 {
         return Err("the worker would call again after a refused call".into());
     }
     store.allowance.set(None);
@@ -945,7 +945,7 @@ fn refused_with_no_file(seed: Seed) -> Result<u64, String> {
     if store.served != Err(Refusal::Busy) || from < 6_000 {
         return Err(format!("{from} rows: the pool had a file free"));
     }
-    if store.debt.state() == 2 {
+    if store.debt.state(usize::MAX) == 2 {
         return Err("the worker would call on with no request and no file free".into());
     }
     if store.commit(&batch(Shape::Relaxed, from, 100), relaxed) != Err(Refusal::Busy) {

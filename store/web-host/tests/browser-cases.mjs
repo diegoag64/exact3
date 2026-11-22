@@ -755,13 +755,19 @@ const shapes = {
   // may replay is passed before 9,000 rows where no maintenance runs.
   batches: {rows: 9600, size: 100, strict: true},
   relaxed: {rows: 9600, size: 100, strict: false},
-  // One-row strict commits, each a unit of extent, under the least extent bound, which
-  // 1,025 of them pass.
+  // One-row strict commits of 4,200 bytes, each two units of extent and more request
+  // bytes than a light commit has, under the least extent bound, which 513 of them pass.
   // The law of even payment at 64,000 rows (LLP 1172.026.004 §5): no commit waits for
   // more calls than a slice of 32 KiB for each of its charge at the store's size and the
   // six that write less, where the charge of a store of any size made 50.
   even: {rows: 64000, size: 100, strict: true, slice: 32768},
-  rows: {rows: 1100, size: 1, strict: true,
+  rows: {rows: 1100, size: 1, strict: true, bytes: 4200,
+    options: {sliceBytes: 8192, freezeBytes: 65536n, levelRatio: 8n, backpressureBytes: (4n << 20n) + 1n}},
+  // Light commits (INTERFACE.md): one-row strict commits of 300 bytes, each a unit of
+  // extent, under the same bounds. With the logs under five sixths of the bound nearest
+  // no call of the worker's own follows one while another waits, and past it the calls
+  // are no more than the charges of the commits so far.
+  light: {rows: 1100, size: 1, strict: true, light: true,
     options: {sliceBytes: 4096, freezeBytes: 65536n, levelRatio: 8n, backpressureBytes: (4n << 20n) + 1n}},
 };
 
@@ -783,8 +789,8 @@ async function drained(store, limit = 20000) {
 // rest's, the join and the merges the burst left due, which write no more than the files
 // hold. The worker reads its allowance once a second at most, on the browser's own clock.
 async function paced(name, seed, shape) {
-  const {rows, size, strict, options} = shapes[shape];
-  const store = worker(seed);
+  const {rows, size, strict, options, bytes, light} = shapes[shape];
+  const store = worker(seed), value = new Uint8Array(bytes ?? 300).fill(7);
   try {
     const opened = performance.now();
     await open(store, name, 1n, options);
@@ -792,7 +798,7 @@ async function paced(name, seed, shape) {
     const started = performance.now();
     const sent = [];
     for (let at = 0; at < rows; at += size) {
-      sent.push(store.send('commit', {bytes: batch(edits(at, size, contents(7))), strict}));
+      sent.push(store.send('commit', {bytes: batch(edits(at, size, value)), strict}));
     }
     const replies = await Promise.all(sent);
     const time = performance.now() - started;
@@ -800,9 +806,9 @@ async function paced(name, seed, shape) {
     if (busy) throw Error(`${busy} writes sent back to back were refused as busy`);
     const refused = replies.find(reply => !reply.ok);
     if (refused) throw Error(`a paced write was refused: ${refused.refusal.kind}`);
-    let calls = 0, most = 0, reads = 0;
+    let calls = 0, most = 0, reads = 0, free;
     if (seed) {
-      let allowed = 0, since = 0, floated = 0, behind = replies.length;
+      let allowed = 0, since = 0, floated = 0, behind = replies.length, sum = 0, commits = 0;
       const log = await drained(store), seconds = Math.floor((performance.now() - opened + 5) / 1000);
       // The charge for a byte at the most the files held: the store's bytes and the pool's units.
       const held = (await store.call('space')).disk + BigInt(POOL * UNIT), charge = rate(held), rest = Math.ceil(Number(held) / (options?.sliceBytes ?? 32768));
@@ -813,10 +819,13 @@ async function paced(name, seed, shape) {
         if (letter === 'c') {
           const added = strict ? Math.ceil(wrote / UNIT) * UNIT : wrote;
           // Its charge and that of the commit before it, which floats, and the rest's behind the last.
-          [allowed, since, floated] = [Math.ceil(charge * (added + floated) / UNIT) + (--behind ? 0 : rest), 0, added];
+          // Behind a light commit, the charges of every commit so far that no call has paid.
+          [sum, commits] = [sum + added, commits + 1];
+          [allowed, since, floated] = [Math.ceil(charge * (light ? sum : added + floated) / UNIT) - (light ? calls : 0) + (--behind ? 0 : rest), 0, added];
         } else if (letter === 'm' && ++since > allowed) {
           throw Error(`a write was followed by more than its charge of ${allowed} maintenance calls`);
         }
+        if (letter === 'm') free ??= commits;
         calls += letter === 'm';
         if (behind) most = Math.max(most, since);
       }
@@ -826,43 +835,7 @@ async function paced(name, seed, shape) {
     const {steps} = await settle(store, 'a paced store never settled', Math.ceil((rows * 353 + (96 << 20)) / (options?.sliceBytes ?? 32768)) + 64);
     same((await range(store, rows + 1)).length, rows, 'paced rows');
     await store.call('close');
-    return {commits: replies.length, busy, calls, most, reads, settle: steps - 1, ms: Math.round(time)};
-  } finally { store.stop(); }
-}
-
-// A read does not wait for the debt. No maintenance call is made between a read's arrival
-// and its answer, and a message arrives between two calls: a read posted with a commit, or
-// while the debt is paid, is answered with debt still owed.
-async function readsFirst(name, seed) {
-  const store = worker(seed);
-  const put = (at, count) => store.send('commit', {bytes: batch(edits(at, count, contents(9))), strict: true});
-  const judged = async () => {
-    const log = (await drained(store)).map(([letter]) => letter).join('').replace(/[se]/g, '');
-    const short = log.replace(/m+/g, run => `m${run.length}`);
-    if (/am+g/.test(log)) throw Error(`a read waited for the debt after it arrived: ${short}`);
-    if (!/^cm*agm+$/.test(log)) throw Error(`a read arrived only once the debt was paid: ${short}`);
-    return log;
-  };
-  try {
-    // Each commit is above the 2 MiB of log a store at rest takes before it is charged,
-    // and a slice is a unit, so each commit's debt is the many calls of its rewrite.
-    await open(store, name, 1n, {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n});
-    // The worker's clock is stopped: a wait for an allowance read would let the read
-    // arrive, and the seeded worker lets a message arrive nowhere else.
-    await store.call('clock', {add: 0});
-    await put(0, 6400);
-    await drained(store);
-    const [first] = await Promise.all([put(6400, 6400), get(store, keyFor(0))]);
-    const together = await judged();
-    const second = await put(12800, 6400);
-    const posted = performance.now();
-    await get(store, keyFor(1));
-    const wait = performance.now() - posted;
-    const after = await judged();
-    if (!first.ok || !second.ok) throw Error('a commit before a read was refused');
-    await store.call('close');
-    // The calls before each read arrived, those left behind the second, and its wait.
-    return {together: together.indexOf('a') - 1, before: after.indexOf('a') - 1, behind: after.length - after.indexOf('g') - 1, ms: wait};
+    return {commits: replies.length, busy, calls, most, reads, settle: steps - 1, ms: Math.round(time), ...(light && {free})};
   } finally { store.stop(); }
 }
 
@@ -1043,7 +1016,7 @@ export async function browserCases(expected) {
   }
   faults.push(await seeded(() => paced('paced-all', 'debt-all', 'rows'), 'a write was followed by more than its charge'));
   faults.push(await seeded(() => paced('paced-clock', 'debt-clock', 'batches'), 'the worker read its allowance'));
-  const {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock, idle, later} = ownCases({worker, open, batch, edits, contents, keyFor, get, range, drained, settle, summary, units: POOL * UNIT});
+  const {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock, idle, later, readsFirst} = ownCases({worker, open, batch, edits, contents, keyFor, get, range, drained, settle, summary, units: POOL * UNIT});
   pace.alone = await alone('alone', 'none');
   faults.push(await seeded(() => alone('alone-never', 'rest-never'), 'a store left alone made 0 calls'));
   faults.push(await seeded(() => alone('alone-none', 'rest-none'), 'bytes for its pauses'));
@@ -1086,6 +1059,7 @@ export async function browserCases(expected) {
   pace.reads = await readsFirst('reads-first', 'none');
   faults.push(await seeded(() => readsFirst('reads-wait-seed', 'debt-reads-wait'), 'a read waited for the debt after it arrived'));
   faults.push(await seeded(() => readsFirst('reads-yield-seed', 'debt-no-yield'), 'a read arrived only once the debt was paid'));
+  faults.push(await seeded(() => readsFirst('reads-held-seed', 'debt-holds-none'), 'answered behind that commit\'s reply'));
   // A module without an export the loop calls is refused at open, and a worker whose
   // loop throws at its first call is caught: it answers the open and nothing after.
   const answered = await mismatched('module-debt', 'module-no-debt', 'debt') + await mismatched('module-maintain', 'module-no-maintain', 'maintain');

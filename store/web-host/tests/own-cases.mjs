@@ -1,6 +1,7 @@
 // The cases of the calls a worker makes with no request behind them (INTERFACE.md): a pool
-// step one of them is refused, and a store left alone. They take the page's helpers from
-// `browser-cases.mjs`, which runs them with its other cases of the pace.
+// step one of them is refused, a store left alone, and a read that does not wait for them.
+// They take the page's helpers from `browser-cases.mjs`, which runs them with its other
+// cases of the pace.
 // An allowance that holds a strict commit of one row in a new store and not a second, which
 // is 17,400 to 21,700 bytes, and a fall that leaves it under that store's freeze and over
 // what a store needs for one row, which is one of 5,700 to 9,800 bytes from 19,000.
@@ -254,7 +255,7 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
       const last = await Promise.all([put(6400), put(6500)]);
       if (!last.every(reply => reply.ok)) throw Error('a commit was refused once the origin had room');
       const tail = letters(await drained(store));
-      if (!/ce*m+pe*ce*m/.test(tail)) throw Error(`no call was refused while a commit waited: ${summary(tail)}`);
+      if (!/cp?e*m+pe*ce*m/.test(tail)) throw Error(`no call was refused while a commit waited: ${summary(tail)}`);
       const settled = await leftAlone(store);
       if (!settled.ran) throw Error(`no rest was armed behind a commit served after a refused call: ${summary(tail)}`);
       const after = await settle(store, 'a store whose origin had room again owed work');
@@ -410,8 +411,11 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
       await beside.call('rest');
       await beside.call('pace');
       const [, put] = await Promise.all([open(beside, `${name}-commit`), beside.send('commit', {bytes: batch(edits(8200, 1, contents(2))), strict: true})]);
-      const order = letters(await drained(beside)).replace(/e/g, '');
-      if (!put.ok || !/^cm/.test(order)) throw Error(`a commit posted with an open waited for the open's calls or was refused: ${put.refusal?.kind ?? summary(order)}`);
+      // Its reply is not held: the open's calls, which write the logs into a run, are behind it.
+      const early = await beside.call('pace');
+      const before = early.log.reduce((sum, [letter, bytes]) => sum + (letter === 'm' ? bytes : 0), 0);
+      const order = letters([...early.log, ...await drained(beside)]).replace(/e/g, '');
+      if (!put.ok || !/^cm/.test(order) || before > 1_250_000) throw Error(`a commit posted with an open waited for the open's calls or was refused: ${put.refusal?.kind ?? `${before} bytes written before its reply, ${summary(order)}`}`);
       // Left alone, the first store settles; opened again, it is followed by nothing.
       await leftAlone(store);
       await store.call('close');
@@ -543,9 +547,10 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
   }
 
   // A commit behind a refused open waits for the debt as any commit does (INTERFACE.md):
-  // only a commit posted with an open that was accepted goes ahead of the worker's calls.
+  // only a commit posted with an open that was accepted is answered ahead of the worker's calls.
   // A store takes, in one turn of the page, a commit that is charged some hundred calls,
-  // a second open, which is refused as busy, and a second commit. Another takes the same
+  // a second open, which is refused as busy, and a second commit, of 100 rows, which is
+  // more than a light commit and waits behind the first one's held reply. Another takes the same
   // with a read in the open's place: both second commits enter the module behind as many
   // calls, the whole charge of the first.
   async function behindRefusedOpen(name, seed) {
@@ -555,16 +560,16 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
       await store.call('clock', {add: 0});
       await store.call('pace');
       const put = (at, count) => store.send('commit', {bytes: batch(edits(at, count, contents(6))), strict: true});
-      const replies = await Promise.all([put(0, 6400), store.send(second, second === 'open' ? {name, epoch: 1n} : {bytes: Uint8Array.from(keyFor(0))}), put(6400, 1)]);
+      const replies = await Promise.all([put(0, 6400), store.send(second, second === 'open' ? {name, epoch: 1n} : {bytes: Uint8Array.from(keyFor(0))}), put(6400, 100)]);
       const log = letters(await drained(store)).replace(/[^cm]/g, '');
       await store.call('close');
-      return {kinds: replies.map(reply => reply.ok ? 'ok' : reply.refusal.kind).join(), calls: log.indexOf('c', 1) - 1};
+      return {kinds: replies.map(reply => reply.ok ? 'ok' : reply.refusal.kind).join(), calls: log.indexOf('c', 1) - 1, log};
     };
     const stores = [worker(seed), worker(seed)];
     try {
       const [opened, read] = [await between(stores[0], name, 'open'), await between(stores[1], `${name}-read`, 'get')];
       if (opened.kinds !== 'ok,Busy,ok' || read.kinds !== 'ok,ok,ok') throw Error(`a commit, a second open and a commit were answered ${opened.kinds}, and with a read ${read.kinds}`);
-      if (read.calls < 100) throw Error(`calls floor: a commit behind a read waited for ${read.calls} calls`);
+      if (read.calls < 100) throw Error(`calls floor: a commit behind a read waited for ${read.calls} calls: ${summary(read.log)} and ${summary(opened.log)}`);
       if (opened.calls !== read.calls) throw Error(`a commit behind a refused open entered the module behind ${opened.calls} calls, and one behind a read behind ${read.calls}`);
       return opened.calls;
     } finally { for (const each of stores) each.stop(); }
@@ -662,9 +667,10 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
   // A range that leaves a run owing starts its merge (INTERFACE.md, "Work in flight"). One
   // worker fills a store past the first level, 8 MiB, with rows of 100 bytes, so that a
   // run's share of the oldest run is over 2,400 deletes. `leave` is a worker that deletes
-  // 2,400 rows one after another, more than a run may keep once they are known, makes 200
-  // calls of 16 KiB, which write the deletes as the newest run and begin the merge down it
-  // owes, some 500 calls, and closes: the next worker finds that run and knows no stretch in
+  // 2,400 rows one after another, more than a run may keep once they are known, in one
+  // commit, whose reply waits for the calls it owes, some 200 of 16 KiB, makes 40 calls
+  // more, which write the deletes as the newest run and begin the merge down it
+  // owes, some 580 calls in all, and closes: the next worker finds that run and knows no stretch in
   // it. `over` is that worker: it opens, is sent one range across the stretch and then
   // nothing. The module's `debt` says 2 and the worker's calls, `f`, write the merge with no
   // request and no rest: the rows the stretch deleted are then in no file, by the bytes the
@@ -691,7 +697,7 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
         await store.call('rest', {ms: 0});
         await open(store, name, 1n, sliced(16384));
         await store.call('commit', {bytes: batch(edits(from, STRETCH, null)), strict: true});
-        for (let call = 0; call < 200; call++) await store.call('maintain');
+        for (let call = 0; call < 40; call++) await store.call('maintain');
         await store.call('close');
       } finally { store.stop(); }
     };
@@ -834,5 +840,50 @@ export function ownCases({worker, open, batch, edits, contents, keyFor, get, ran
     } finally { store.stop(); }
   }
 
-  return {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock, idle, stepRetried, behindRefusedOpen, later};
+  // A read does not wait for the debt. No maintenance call is made between a read's arrival
+  // and its answer, and a message arrives between two calls: a read posted with a commit, or
+  // while the debt is paid, is answered with debt still owed. A commit's reply is held behind
+  // the calls it owes: a read posted behind that commit is answered before it, and sees it.
+  async function readsFirst(name, seed) {
+    const store = worker(seed);
+    const put = (at, count) => store.send('commit', {bytes: batch(edits(at, count, contents(9))), strict: true});
+    const judged = async (early = []) => {
+      const log = [...early, ...await drained(store)].map(([letter]) => letter).join('').replace(/[se]/g, '');
+      const short = log.replace(/m+/g, run => `m${run.length}`);
+      if (/am+g/.test(log)) throw Error(`a read waited for the debt after it arrived: ${short}`);
+      if (!/^cm*agm+$/.test(log)) throw Error(`a read arrived only once the debt was paid: ${short}`);
+      return log;
+    };
+    try {
+      // Each commit is above the 2 MiB of log a store at rest takes before it is charged,
+      // and a slice is a unit, so each commit's debt is the many calls of its rewrite.
+      await open(store, name, 1n, {sliceBytes: 4096, freezeBytes: 256n, levelRatio: 8n, backpressureBytes: 8n << 20n});
+      // The worker's clock is stopped: a wait for an allowance read would let the read
+      // arrive, and the seeded worker lets a message arrive nowhere else.
+      await store.call('clock', {add: 0});
+      await put(0, 6400);
+      await drained(store);
+      const order = [], noted = name => reply => (order.push(name), reply);
+      const [first, seen] = await Promise.all([put(6400, 6400).then(noted('commit')), get(store, keyFor(6400)).then(noted('read'))]);
+      const together = await judged();
+      if (order[0] !== 'read') throw Error('a read posted behind a commit that owes calls was answered behind that commit\'s reply');
+      if (!seen) throw Error('a read posted behind a commit did not see it');
+      // The second read is posted once a call behind the second commit's held reply was made.
+      const second = put(12800, 6400), early = [];
+      for (let polls = 0; !early.some(([letter]) => letter === 'm'); polls++) {
+        if (polls > 20000) throw Error('no call was made behind a commit that owes them');
+        early.push(...(await store.call('pace')).log);
+      }
+      const posted = performance.now();
+      await get(store, keyFor(1));
+      const wait = performance.now() - posted;
+      const after = await judged(early);
+      if (!first.ok || !(await second).ok) throw Error('a commit before a read was refused');
+      await store.call('close');
+      // The calls before each read arrived, those left behind the second, and its wait.
+      return {together: together.indexOf('a') - 1, before: after.indexOf('a') - 1, behind: after.length - after.indexOf('g') - 1, ms: wait};
+    } finally { store.stop(); }
+  }
+
+  return {stepRefused, alone, aloneRead, fallen, ownRead, outOfRoom, ownSize, slowRead, unanswered, fallenFreeze, opened, retried, retriedOnItsOwnClock, idle, stepRetried, behindRefusedOpen, later, readsFirst};
 }

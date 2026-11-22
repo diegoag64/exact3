@@ -300,14 +300,15 @@ pub extern "C" fn maintain(session: &mut Session) -> u32 {
     session.report(more.map(|more| [more.into(), 0, 0]))
 }
 
-/// What the session owes for its commits. At 1 the worker makes maintenance calls of its
-/// own after a reply, before it serves the next commit. At 2 work is in flight that a
-/// threshold owes: the worker makes one call when no request waits, and any request
-/// goes ahead of the next.
+/// What the session owes for its commits, asked for a commit of `bytes` request bytes.
+/// At 1 that commit waits: the worker makes maintenance calls of its own before it
+/// serves the commit, or before it posts the reply of one it applied. At 2 work is in
+/// flight that a threshold owes: the worker makes one call when no request waits, and
+/// any request goes ahead of the next.
 #[no_mangle]
-pub extern "C" fn debt(session: &Session) -> u32 {
+pub extern "C" fn debt(session: &Session, bytes: usize) -> u32 {
     match session.store {
-        Some(_) => session.debt.state(),
+        Some(_) => session.debt.state(bytes),
         None => 0,
     }
 }

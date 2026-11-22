@@ -119,6 +119,17 @@ pub(super) enum Over {
     InOrder,
 }
 
+impl Over {
+    /// The first row of the batch that is counted on to `next`, over a store of `rows`.
+    pub(super) fn from(self, next: u64, rows: u64) -> u64 {
+        match self {
+            Over::New => next,
+            Over::Scattered => (next / 100 * 7919) % (rows / 100) * 100,
+            Over::InOrder => (next - rows) % (rows - 200),
+        }
+    }
+}
+
 /// A burst of `batches` strict batches of 100 rows of the marks over `burst`, each of
 /// the rows `over` says, counted on from `next`, and the rest behind it.
 pub(super) fn burst(
@@ -133,12 +144,12 @@ pub(super) fn burst(
     burst.store.trace = Some(Vec::new());
     (burst.reading, burst.logical) = (Reading::default(), 0);
     for _ in 0..batches {
-        let from = match over {
-            Over::New => *next,
-            Over::Scattered => (*next / 100 * 7919) % (rows / 100) * 100,
-            Over::InOrder => (*next - rows) % (rows - 200),
-        };
-        burst.commit(Shape::Marks, from, 100, Durability::Strict);
+        burst.commit(
+            Shape::Marks,
+            over.from(*next, rows),
+            100,
+            Durability::Strict,
+        );
         *next += 100;
     }
     let pace = burst.store.store.written();

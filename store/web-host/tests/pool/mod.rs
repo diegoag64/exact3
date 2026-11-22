@@ -24,6 +24,7 @@ mod read_only;
 mod rig;
 mod six;
 mod space;
+mod yields;
 
 const ALL: Range<'static> = Range {
     lo: Bound::Unbounded,

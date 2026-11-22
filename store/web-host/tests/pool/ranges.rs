@@ -86,7 +86,7 @@ fn found(seed: Seed, options: Options, rows: u64) -> Session {
     store.rested();
     let pace = store.store.written();
     assert!(
-        store.debt.state() == 0 && !pace.owes,
+        store.debt.state(usize::MAX) == 0 && !pace.owes,
         "the found store is at rest"
     );
     store
@@ -149,12 +149,12 @@ fn fling(mut store: Session, ranges: u64, clock: Clock) -> Fling {
     let (mut free, mut calls, mut read) = (0, 0, Vec::new());
     for frame in 0..ranges {
         let due = frame * FRAME;
-        while free < due && store.debt.state() == 2 {
+        while free < due && store.debt.state(usize::MAX) == 2 {
             let _ = store.maintain();
             (free, calls) = (free + clock.call, calls + 1);
         }
         assert_ne!(
-            store.debt.state(),
+            store.debt.state(usize::MAX),
             1,
             "no request waits for a range's merge"
         );
@@ -234,24 +234,24 @@ fn stopped(seed: Seed) -> ([u32; 5], u64) {
     // The flight is the handle's: a worker started again finds the run with no stretch
     // known and nothing in flight, and its first range begins the merge again.
     window(&mut store);
-    assert_eq!(store.debt.state(), 2);
+    assert_eq!(store.debt.state(usize::MAX), 2);
     let mut store = store.reopen();
     let pace = store.store.written();
-    assert!(store.debt.state() == 0 && !pace.owes, "{pace:?}");
+    assert!(store.debt.state(usize::MAX) == 0 && !pace.owes, "{pace:?}");
     store.room(false);
     window(&mut store);
-    let (begun, mut calls) = (store.debt.state(), 0);
-    while store.debt.state() == 2 && calls < 8 {
+    let (begun, mut calls) = (store.debt.state(usize::MAX), 0);
+    while store.debt.state(usize::MAX) == 2 && calls < 8 {
         let _ = store.maintain();
         calls += 1;
     }
-    let refused = store.debt.state();
+    let refused = store.debt.state(usize::MAX);
     window(&mut store);
-    let again = store.debt.state();
+    let again = store.debt.state(usize::MAX);
     assert!(store.store.written().owes && store.own() == 0);
     store.room(true);
     assert_eq!(store.maintain(), Ok(true));
-    let accepted = store.debt.state();
+    let accepted = store.debt.state(usize::MAX);
     let mut debt = Debt::default();
     debt.seed = seed;
     debt.pay(Pace::default(), None, None);
@@ -260,7 +260,10 @@ fn stopped(seed: Seed) -> ([u32; 5], u64) {
         ..Pace::default()
     };
     debt.read(false, owes);
-    ([begun, refused, again, accepted, debt.state()], calls)
+    (
+        [begun, refused, again, accepted, debt.state(usize::MAX)],
+        calls,
+    )
 }
 
 #[test]
@@ -298,7 +301,7 @@ fn refused_midway(tells: bool) -> (u32, u64, u64) {
         assert!(result.is_err(), "read {after}: {rows} rows");
     }
     store.fail_reads(0);
-    let state = store.debt.state();
+    let state = store.debt.state(usize::MAX);
     let fling = fling(store, 32, CLOCKS[0]);
     (state, fling.calls, fling.passes())
 }
@@ -325,13 +328,13 @@ fn burst(seed: Seed, rows: u64, range: bool, gaps: u64) -> u64 {
     if range {
         window(&mut store);
         assert_eq!(
-            store.debt.state(),
+            store.debt.state(usize::MAX),
             2,
             "the range starts the merge it left owed"
         );
     }
     for _ in 0..gaps {
-        if store.debt.state() == 2 {
+        if store.debt.state(usize::MAX) == 2 {
             let _ = store.maintain();
         }
     }

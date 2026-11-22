@@ -1,7 +1,7 @@
 check = "cargo test --release -p exact-store-web-host"
-measured_ms = 5379
-budget_ms = 10800
-readings_ms = [5325, 5304, 5379, 5310, 5341]
+measured_ms = 5663
+budget_ms = 11400
+readings_ms = [5631, 5654, 5621, 5663, 5597]
 
 gate = true
 

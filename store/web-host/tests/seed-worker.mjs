@@ -350,7 +350,7 @@ WebAssembly.instantiateStreaming = async (response, {host}) => {
       },
       // A seeded module owes nothing at an open, whatever its logs hold, until a commit.
       // One never says work is in flight, so its worker waits for its rest.
-      debt: session => (last = 'd', owes = untold || defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
+      debt: (session, bytes) => (last = 'd', owes = untold || defect === 'debt-none' || (defect === 'debt-open-waits' && !committed) ? 0 : defect === 'debt-all' && more ? 1 : (defect === 'debt-idle-owed' ? Math.sign : Number)(wasm.debt(session, defect === 'debt-reads-wait' ? 1e9 : bytes) % (defect === 'debt-idle-waits' ? 2 : 3)))}}};
   }
   if (defect !== 'batch-views' && defect !== 'batch-views-missing') return product;
   return {instance: {exports: {...wasm, get_many(session) {
@@ -384,7 +384,8 @@ let stepped = false, stepRefused = false, committed = false;
 // of the debt, `s` its question of the pool's step, and `r` once a reply is posted. And
 // whether a maintenance call was refused with no reply posted since: a call of the worker's own.
 let last, unanswered = false;
-// The refusal a seeded worker keeps, and the commits that arrived next behind an open.
+// The refusal a seeded worker keeps, and the commits that arrived next behind an open
+// while a commit was unanswered.
 let kept = 0, prior, swallows = false, untold = false;
 const behind = new WeakSet();
 // A worker that lets no message arrive between two maintenance calls of its own.
@@ -429,11 +430,12 @@ serve({
     // A worker that reads again after an accepted commit's reply too.
     if (defect === 'quota-commit' && commit && reply.ok && performance.now() - readAt >= 1000) current.refresh();
   },
-// A seeded worker makes every request wait for the debt, and one a commit posted with an
-// open for the calls the open owes. One never takes a store for left alone, and one takes
-// it so at once. One never tries a call again behind a refused one. One serves a commit
-// ahead of the debt behind any open, a refused one too.
-}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : defect === 'debt-open-first' ? data => data?.op === 'commit' : defect === 'debt-open-any' ? data => data?.op === 'commit' && !behind.has(data) : undefined,
+// A seeded worker makes every request wait behind a held reply, as a large commit does,
+// and one holds no reply. One holds the reply of a commit posted with an open for the
+// calls the open owes. One never takes a store for left alone, and one takes it so at
+// once. One never tries a call again behind a refused one. One lets a commit that arrived
+// next behind an open, a refused one too, pass a reply that is held.
+}, makeFiles, imports, defect === 'debt-reads-wait' ? () => true : defect === 'debt-holds-none' ? () => false : defect === 'debt-open-first' ? data => data?.op === 'commit' : defect === 'debt-open-any' ? data => data?.op === 'commit' && !behind.has(data) : undefined,
   defect === 'rest-never' ? 2e9 : defect === 'rest-none' ? 0 : undefined, defect === 'quota-own-retry-never' ? 2e9 : undefined);
 
 self.onmessage = async event => {
@@ -542,8 +544,8 @@ self.onmessage = async event => {
   } else {
     if (data.count) counts = {calls: {}, copies: 0, bytes: 0, readBytes: 0};
     left = false;
+    if (data.op === 'commit' && prior === 'open' && commits.size) behind.add(data);
     if (data.op === 'commit') commits.add(data.id);
-    if (data.op === 'commit' && prior === 'open') behind.add(data);
     prior = data.op;
     if (data.op === 'get') pace?.push(['a', 0]);
     if (data.op === 'commit' && defect?.startsWith('debt-idle')) pace?.push(['k', 0]);

@@ -436,7 +436,9 @@ test('the optional store fits its source and shipped byte ceilings, including se
   // costs 166 more, in the module (LLP 1172.026.004 §5). A list of up to six runs, a
   // flush that writes a run of its own and the join of the newest level's runs, with a
   // slice's one write and the tables a job checks its blocks by, cost 582 more, in the
-  // module, which raises the share to 59 KiB (LLP 1172.026.004 §5).
+  // module, which raises the share to 59 KiB (LLP 1172.026.004 §5). A reply held behind
+  // the calls its commit owes and a light commit that does not wait cost 346 more, inside
+  // it: 103 in the module and 243 in the worker (LLP 1172.026.004 §5).
   const lean = ({wasmBrotli, jsBrotli}) => {
     if (wasmBrotli + jsBrotli > 60416) throw Error('store publication exceeds its 59 KiB share');
   };

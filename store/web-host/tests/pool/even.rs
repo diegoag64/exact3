@@ -341,7 +341,7 @@ pub(super) fn arrivals(
         };
         while free < due {
             let owed = match worker {
-                Worker::Sound => burst.store.debt.state() == 2,
+                Worker::Sound => burst.store.debt.state(usize::MAX) == 2,
                 Worker::WaitsForRest => false,
                 Worker::Settles => probe,
             };
@@ -650,7 +650,7 @@ fn first_refusal(seed: Seed, size: u64, pause: u64, values: u64) -> Option<u64> 
             return Some(from);
         }
         for _ in 0..pause {
-            if burst.store.debt.state() != 2 {
+            if burst.store.debt.state(usize::MAX) != 2 {
                 break;
             }
             let _ = burst.store.maintain();
@@ -763,7 +763,7 @@ fn scattered_from(state: u64, seed: Seed, commits: u64, pause: u64) -> u64 {
         }
         *from += size;
         for _ in 0..pause {
-            if burst.store.debt.state() != 2 {
+            if burst.store.debt.state(usize::MAX) != 2 {
                 break;
             }
             let _ = burst.store.maintain();
@@ -858,7 +858,10 @@ fn seeded_floats_that_stand_at_the_bound_or_are_taken_once_are_refused() {
         debt.pay(pace(0, 0), Some(false), None);
         debt.charge(pace(4_096, crossed), 0);
         let bare = seed == Seed::Unfloated;
-        assert_eq!((debt.owed(), debt.state()), (bare, 2 - u32::from(bare)));
+        assert_eq!(
+            (debt.owed(), debt.state(usize::MAX)),
+            (bare, 2 - u32::from(bare))
+        );
         if gap {
             debt.pay(pace(4_096, crossed), Some(true), None);
         }
@@ -882,7 +885,7 @@ fn gapped(seed: Seed, rows: u64, every: u64, pause: u64) -> Reading {
     for from in (0..rows).step_by(100) {
         burst.commit(Shape::Marks, from, 100, Durability::Strict);
         for _ in 0..pause * u64::from(from / 100 % every == 0) {
-            if burst.store.debt.state() != 2 {
+            if burst.store.debt.state(usize::MAX) != 2 {
                 break;
             }
             let _ = burst.store.maintain();

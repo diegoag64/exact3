@@ -36,6 +36,16 @@ pub(crate) const THIRD: u64 = 1 << 20;
 pub(crate) const FLOAT: u64 = SMALL - 1;
 pub(crate) const SMALL: u64 = 16;
 
+/// A light commit: one of at most this many request bytes, which is one unit and at most
+/// 511 entries, so it takes less of the bounds than the float's cap. It waits for no
+/// call, and its reply for none, while the logs stand at no more than `SHARE` of the
+/// bound nearest, whatever is owed: a person's edit beside a catch-up costs its own
+/// work. Its charge is owed as any commit's, so past the share, with a sixth of a bound
+/// left, it waits as a commit does, and a loop of light commits with no gap is paced
+/// there and not refused.
+pub(crate) const LIGHT: usize = 4096;
+pub(crate) const SHARE: (u64, u64) = (5, 6);
+
 /// The charge of a store at any size before this one grew with the store.
 #[cfg(test)]
 pub(crate) const FLAT: u64 = 40;
@@ -109,6 +119,8 @@ pub(crate) enum Seed {
     /// A range that leaves a merge owed leaves the debt as it was: the worker waits for
     /// its rest, and each range before it passes the same deletes.
     RangeRests,
+    /// No share: a light commit waits for no call wherever the logs stand.
+    Unshared,
 }
 
 /// What a session's maintenance may still have to write. `seen` is the store's pace as
@@ -236,6 +248,7 @@ impl Debt {
         if !self.seeded(Seed::OpenOwesNothing) {
             self.refuse(pace, size, 0);
         }
+        self.seen = pace;
     }
 
     /// After a commit the store answered busy, with the batch's `share` of the bound.
@@ -336,11 +349,16 @@ impl Debt {
         !self.stopped && (self.owed > self.float || self.pressed > 0)
     }
 
-    /// What the worker is told: 1 where a commit waits for a call, 2 where work is in
-    /// flight that no request waits for, and 0 where the store is left to its rest.
-    pub(crate) fn state(&self) -> u32 {
+    /// What the worker is told of a commit of `bytes` request bytes, one whose reply it
+    /// holds or one that waits behind that reply, and with no bytes where it asks of
+    /// none, which is answered as a commit that is not light: 1 where that commit waits
+    /// for a call, 2 where work is in flight that no request waits for, and 0 where the
+    /// store is left to its rest.
+    pub(crate) fn state(&self, bytes: usize) -> u32 {
         let stopped = self.stopped && !self.seeded(Seed::FliesOn);
-        match (self.owed(), self.flight && !stopped) {
+        let under = SHARE.1 * self.seen.held <= SHARE.0 * Pace::FULL;
+        let light = (1..=LIGHT).contains(&bytes) && (under || self.seeded(Seed::Unshared));
+        match (self.owed() && !light, self.flight && !stopped) {
             (true, _) => 1,
             (false, true) => 2,
             (false, false) => 0,
