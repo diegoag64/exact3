@@ -2,9 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 4168040,
-    "sha256": "13a8b6082cdf3eaa905f3a92cfb4a2ec2303bb3b4ecf6a39bba6b000d42084dc",
-    "content_sha256": "8d63f0b0a6c62d7c91c1c389ad38d1ac4b20bade5e3e942d90c0cde66d389e15",
-    "why": "Formatting moves two engine host panic source-location bytes. The plain session matches the control built with the same engine.",
+    "sha256": "82d597b35e362899a2a8ed359ef28a9ba89943b924493c25540025370c95b882",
+    "content_sha256": "7ad5a30e8b6fbcf42caf02d61d10e76f886d3d7e1833e950fceabb00bcf9463f",
+    "why": "The engine host moves panic source locations. The plain session matches the control built with the same engine.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9312,
@@ -43,9 +43,9 @@
   },
   "notes": {
     "executable_bytes": 4609456,
-    "sha256": "6e22c5d0b7593158dfa396cd97c8d05fccfdc39c1cc7f613b6701db68b0d296e",
-    "content_sha256": "68e6f9f552f2b4f4573cd9b1c0ae019e068a07162f08e0e072152f470df1ed5d",
-    "why": "Formatting moves four panic source-location bytes in the engine host and shown input. The shown editor matches the control built with the same engine.",
+    "sha256": "188802dcb4a60055400650a7c6e145b41259863622c3a7ba552034367fbed664",
+    "content_sha256": "06ffd56b343e8e4294ab872ffc83e1bc2d065d3215bf34c6d69da7e16e0c431c",
+    "why": "The non-generic walk restores 12 linked text bytes to the pre-callback reading. The engine host and shown input move panic source locations. The shown editor matches the control.",
     "sections": {
       "__DATA,__bss": 944,
       "__DATA,__data": 10656,
@@ -81,16 +81,16 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1614,
       "__TEXT,__swift5_types": 92,
-      "__TEXT,__text": 3983012,
+      "__TEXT,__text": 3983024,
       "__TEXT,__unwind_info": 25320
     }
   },
   "images": {
     "executable_bytes": 4612864,
-    "sha256": "1985df5a72055c5748a03d9b39668798d6fbcc2def5aa13cb150158319f6da46",
-    "content_sha256": "0115fb87706ee912ba6af716951bad8cbb27fa0e67bee2eeb57956878bbcc1dd",
-    "control_content_sha256": "34a841cbd13711dda08fdfaa6cfe9f07baa0c3aef98115d763ebee84ccf9f316",
-    "why": "Named exception. The image target routine's shared closure from the native entry adds 52 linked text bytes. The engine's non-generic walk removes the closure and returns this ceiling to 3,995,020. The captured companion still moves 24 instruction bytes in ImageSession::post_shown at equal size. Formatting moves six panic source-location bytes.",
+    "sha256": "4485b58a88716a6b133a1c9c88b239429295999939c856fd5b05e189c005bc88",
+    "content_sha256": "17ea1eb21d1e75c9b417077a4001ea4821e8995f991574c431e552ca11195368",
+    "control_content_sha256": "ccc04d9a5045b0bd4e9364304d6ecdf6b1ffff4b5f935372cc5c6067639690cf",
+    "why": "The non-generic target walk removes 52 linked text bytes. The captured companion moves 24 instruction bytes in ImageSession::post_shown at equal size. Engine panic source locations move.",
     "sections": {
       "__DATA,__bss": 656,
       "__DATA,__data": 11208,
@@ -126,15 +126,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1362,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3995072,
+      "__TEXT,__text": 3995020,
       "__TEXT,__unwind_info": 26584
     }
   },
   "list": {
     "executable_bytes": 4769944,
-    "sha256": "0401ed2a97551817ef7f72a57967c1be10ec109ffc1f41fe8fe6da06168be03d",
-    "content_sha256": "a4d456c64a6d3df49f9b8f78bd6c2fea2f025155e05f237c2f9c5f644686f256",
-    "why": "Formatting moves four panic source-location bytes in the engine host and shown input. The list executable matches the control built with the same engine.",
+    "sha256": "8bba23f5ca3b3213f59b4a68662f4849645da431a663f0bf1a966c036d01bdad",
+    "content_sha256": "6366d83b82cfd32ae46758d8afb435fe80482f15423a7b877f9b2da733f76908",
+    "why": "The engine host and shown input move panic source locations. The list executable matches the control built with the same engine.",
     "sections": {
       "__DATA,__bss": 176,
       "__DATA,__data": 10736,
@@ -175,14 +175,14 @@
     }
   },
   "navigation": {
-    "control_linked_text_bytes": 4257440,
-    "linked_text_bytes": 4258360,
-    "why": "The engine's captured native admission adds 1,828 linked text bytes over main. The Apple captured callbacks add 920 linked text bytes over that control through exact_images_clock_shown_native, Snapshot.nativeTarget and SessionView.nativeInput."
+    "control_linked_text_bytes": 4257048,
+    "linked_text_bytes": 4257972,
+    "why": "The engine adds 1,436 linked text bytes over the pre-admission baseline. The Apple captured entries account for 920 bytes in the prior reading through exact_images_clock_shown_native, Snapshot.nativeTarget and SessionView.nativeInput. With the non-generic walk the measured Apple delta is 924 bytes."
   },
   "text-line-height": {
     "executable_bytes": 4391176,
-    "sha256": "446207f44552e066494e20b20b25a16966be69b71204059fc3d7248e79c9f942",
-    "content_sha256": "aec4a0b70d7c09f82a9d211bf54394e0232ac3e8abceced1132ff54174662ad9",
-    "why": "The shown-only line-height fixture matches the 4,391,176-byte ledger. Formatting moves four panic source-location bytes in the engine host and shown input."
+    "sha256": "94315c2d787d2fc022aedf395b10f3ac324e32a50537e3b85f64565ec3e0cc95",
+    "content_sha256": "9d842bbc6cf31484841875a103a2401f0ddd99a5c9c4f63bb0c4d18396a53a7f",
+    "why": "The non-generic walk restores 12 interim bytes within the 4,391,176-byte executable. The engine host and shown input move panic source locations."
   }
 }
