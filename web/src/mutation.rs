@@ -568,7 +568,10 @@ pub(crate) fn script(
         row_hooks.attrs = crate::control_emission::window_draft_binding();
     }
     row_hooks.window_reach = census.list_windows.reach;
-    row_hooks.window_measured_reach = census.list_windows.measured_reach;
+    row_hooks.window_measured_reach = (
+        census.list_windows.measured_reach,
+        census.list_windows.measured_end,
+    );
     row_hooks.window_scroll = census.list_windows.scroll;
     row_hooks.window_margin = (census.list_windows.edge_margin, census.list_windows.margin);
     row_hooks.contained_reach =

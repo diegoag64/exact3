@@ -1,11 +1,10 @@
 // The index holds measured deviations from the estimate.
 function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
-  const {rail,pitch,queue}=state;
-  /*control.measure-count*/
-  let rows=[],width,invalid=false;
+  const {rail,pitch,queue,port,node}=state;
+  let rows=[],width,invalid=false,anchor;
   const tree=new Map(),heights=new Map(),pending=new Map(),dirty=new Set();
-  state.markKeys=positions=>{for(const i of positions)dirty.add(i);};
-  const reset=()=>{invalid=true;pending.clear();queue();};
+  state.markKeys=positions=>{/*control.retire-approach*/for(const i of positions)dirty.add(i);};
+  const reset=()=>{invalid=true;pending.clear();/*control.reset-approach*/queue();};
   state.resize=entries=>{
     for(const entry of entries){
       if(entry.target===widthTarget){
@@ -57,9 +56,12 @@ function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
     }
     return i;
   };
-  state.revise=next=>{
+  state.revise=(next,key,d,actual)=>{
+    const y=(anchor||invalid)&&port.scrollTop;
+    if(anchor&&(anchor.k!==key||anchor.y!==y||!state.keys.has(key)))anchor=undefined;
     let changed=invalid;
     if(invalid){
+      if(actual>=0&&y>0&&state.keys.has(key))anchor??={k:key,d,y};
       invalid=false;
       heights.clear();
       tree.clear();
@@ -94,11 +96,28 @@ function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
     pending.clear();
     return changed;
   };
+  state.restore=(offset,d,placing)=>{
+    /*control.work-anchor*/
+    if(!anchor)return offset;
+    const h=heights.get(anchor.k);
+    // Delivery can place slots before the rail can accommodate the restored offset.
+    const depth=placing?Math.min(anchor.d,d):anchor.d;
+    if(h!==undefined&&!placing)anchor=undefined;
+    return offset+Math.min(depth,Math.max(0,(h??pitch)-1))-d;
+  };
+  state.move=offset=>{
+    /*control.work-correct*/
+    /*control.travel-before*/
+    /*control.scroll-owner*/
+    // Use the accepted position because the browser can clamp or round the write.
+    /*control.save-travel*/
+  };
   state.measured=key=>heights.has(key);
-  state.observer=observer;
+  /*control.approached*/state.observer=observer;
   const options={passive:true,signal};
   scrollTarget.addEventListener('scrollend',()=>{state.scrolling=false;queue();},options);
-  scrollTarget.addEventListener('pointerdown',()=>{state.pressed=true;},options);
+  scrollTarget.addEventListener('pointerdown',()=>{anchor=undefined;state.pressed=true;},options);
+  /*control.focus-reset*/
   for(const name of ['pointerup','pointercancel','dragend'])addEventListener(name,()=>{
     if(state.pressed){state.pressed=false;queue();}
   },options);

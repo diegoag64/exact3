@@ -76,17 +76,24 @@ pub(crate) fn runtime(
     window_rows: bool,
     contained: bool,
     retire: bool,
-    measured: bool,
+    (measured, measured_end): (bool, bool),
     start: bool,
     margin: bool,
     uniform: Option<EdgeMargin>,
 ) -> String {
     let uniform = uniform.filter(|_| !contained);
-    let edge = if retire {
-        crate::events::replace_once(RUNTIME, "!r.contains(n)", "!r.contains(n)||n._retired")
-            .expect("the selected edge template has one mounted-target door")
+    let end_only = if start { "!start&&" } else { "" };
+    let finish = if measured_end {
+        format!("if({end_only}window?.a&&!window.scrolling&&!(within&&armed))window.a=undefined;")
     } else {
-        RUNTIME.into()
+        String::new()
+    };
+    // The real tail supplies the box even when the observation supplies the forward bound.
+    let live = "b.top<top+port+after";
+    let forward = if measured_end {
+        format!("({live}||{end_only}window?.near?.(port,after,true))")
+    } else {
+        live.into()
     };
     let bounds = if start {
         "(window.slots.get(start?0:len-1)?.firstElementChild?.getBoundingClientRect()||{})"
@@ -128,8 +135,9 @@ pub(crate) fn runtime(
         MARGIN.into()
     };
     let source = crate::control_emission::parts(
-        &edge,
+        RUNTIME,
         &[
+            ("retired", if retire { "||n._retired" } else { "" }),
             ("queue-start", if start {
                 "let fire=row.press,neighbor;const start=row.event[0]==='reachstart',queue=start?'_startQueue':'_edgeQueue';if(n[queue]){n[queue](fire);return;}"
             } else { "if(n._edgeQueue){n._edgeQueue();return;}" }),
@@ -160,8 +168,12 @@ pub(crate) fn runtime(
             ("nonempty", if window_rows {
                 if contained { "(!window||b.bottom>b.top)&&" } else { "b.bottom>b.top&&" }
             } else { "" }),
-            ("rearm-on-exit", if !window_rows { "if(!within)armed=true;" }
-                else if contained { "if(!window&&!within)armed=true;" } else { "" }),
+            ("forward-bound", &forward),
+            ("rearm-on-exit", &{
+                let rearm = if !window_rows { "if(!within)armed=true;" }
+                    else if contained { "if(!window&&!within)armed=true;" } else { "" };
+                format!("{rearm}{finish}")
+            }),
             ("port-top", &top),
             ("listen", listen),
         ],

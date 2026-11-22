@@ -1,0 +1,724 @@
+import { expect, test } from 'bun:test';
+import { once } from './differential.mjs';
+
+const portHeight = 725;
+const authoredMarkers = 'b.top<top+port+after /*control.observe-approach*/';
+
+const deepSelections = ['-deep', '-deep-no-edge'];
+const travelSelections = ['-anchor-travel', '-anchor-travel-ordinary'];
+export const measuredSelections = [
+  ...deepSelections, ...travelSelections, '-deep-first', '-deep-mixed',
+  '-deep-ordinary', '-deep-first-ordinary', '-deep-mixed-ordinary',
+  '-approach-tall', '-approach-short', '-approach-ordinary',
+  '-approach-retry', '-approach-retry-ordinary',
+];
+
+function travelSource(source, ordinary, port) {
+  if (port === 'element') source = once(source, 'height=480 overflow-y="auto"', 'height=100 overflow-y="auto"');
+  source = once(source, 'state count = 0', 'state count = 10');
+  source = once(source, 'prepended = prepended + 12', 'prepended = prepended + 1');
+  const maximum = ordinary ? ' max-height=400' : '';
+  source = once(source, 'row height=96 gap=8', `row height=(position == 5 ? 400 : 100)${maximum} overflow="hidden" gap=8`);
+  source = once(source, 'height=96 flex=1', 'height="100%" flex=1');
+  return once(source, 'estimated-item-height=96', 'estimated-item-height=100');
+}
+
+export function measuredSource(source, selection, port) {
+  if (travelSelections.includes(selection)) return travelSource(source, selection.endsWith('-ordinary'), port);
+  if (!measuredSelections.includes(selection)) return source;
+  const deep = selection.startsWith('-deep');
+  const ordinary = selection.endsWith('-ordinary');
+  const first = selection.startsWith('-deep-first');
+  if (port === 'element') source = once(source, 'height=480 overflow-y="auto"', 'height=725 overflow-y="auto"');
+  if (deep || selection === '-approach-short') source = once(source, '            button press=fill(840) testId="fill-840"', [
+    ...[8, 64, 4096].flatMap(size => [
+      `            button press=fill(${size}) testId="fill-${size}"`, `              text "${size}"`,
+    ]),
+    '            button press=fill(840) testId="fill-840"',
+  ].join('\n'));
+  source = once(source, 'estimated-item-height=96', 'estimated-item-height=' + (first ? 1 : 64));
+  if (!deep) source = once(source, 'reach-margin="0px"', 'reach-margin="100%"');
+  if (selection === '-deep-no-edge') source = once(source, ' reachend=reached reach-margin="0px"', '');
+  if (selection === '-approach-tall') {
+    source = once(source, '        text "Details" testId="detail"',
+      '        text "Details" testId="detail"\n        text `${edges}` testId="detail-edges"');
+    source = once(source, '/*control.window-children*/', authoredMarkers);
+  }
+  if (selection.startsWith('-approach-retry')) {
+    source = once(source, '  state edges = 0', '  state edges = 0\n  state allowed = 0');
+    source = once(source, '    edges = edges + 1', '    edges = edges + 1 / allowed\n  action enable\n    allowed = 1');
+    source = once(source, '            text `${edges}` testId="edges"',
+      '            text `${edges}` testId="edges"\n            button press=enable testId="enable"\n              text "Enable"');
+  }
+  const height = first ? '(position == 0 ? 1200 : 64)' : deep ? '(position == 2 ? 1200 : 64)' :
+    selection === '-approach-short' ? '(position == 0 ? 33 : 32)' : '(position == 0 ? 875 : 876)';
+  const maximum = ordinary ? ` max-height=${deep ? 1200 : 876}` : '';
+  source = once(source, 'row height=96 gap=8', `row height=${height}${maximum} overflow="hidden" gap=8`);
+  source = once(source, 'height=96 flex=1', 'height="100%" flex=1');
+  if (selection.startsWith('-deep-mixed')) source = source.trimEnd() + '\n' + [
+    '          list virtualized=true appearance="none" height=100 overflow-y="auto" testId="proven"',
+    '            for position in range(count) key=position',
+    '              row height=64',
+    '                text `${position}`',
+    '',
+  ].join('\n');
+  return source;
+}
+
+function portGeometry(page, port) {
+  return page.evaluate(port => {
+    const list = document.querySelector('[data-testid=list]');
+    const isDocument = port === 'document';
+    const scroller = isDocument ? document.scrollingElement : list;
+    const rail = list.querySelector('[data-k=window-rail]');
+    const top = isDocument ? 0 : list.getBoundingClientRect().top + list.clientTop;
+    const rows = Array.from(list.querySelectorAll('[data-testid^=row-]'), node => {
+      const rect = node.getBoundingClientRect();
+      return { key: node.dataset.testid, top: rect.top - top, bottom: rect.bottom - top };
+    });
+    const leading = rows.find(row => row.top <= 0 && row.bottom > 0);
+    return {
+      offset: scroller.scrollTop, extent: scroller.scrollHeight, height: scroller.clientHeight,
+      rail: rail?.offsetHeight, leading, tail: rows.at(-1), shown: rows.length,
+      edges: Number(document.querySelector('[data-testid=edges]').textContent),
+    };
+  }, port);
+}
+
+async function leadingRow(page, port) {
+  return (await portGeometry(page, port)).leading;
+}
+
+async function prepare(page, port, count = 84) {
+  await page.setViewportSize({ width: 420, height: port === 'document' ? portHeight : portHeight + 40 });
+  await page.getByTestId('fill-' + count).evaluate(button => button.click());
+  await page.getByTestId('row-0').waitFor();
+}
+
+function goTo(page, port, offset) {
+  return page.evaluate(([port, offset]) => {
+    const scroller = port === 'document' ? document.scrollingElement : document.querySelector('[data-testid=list]');
+    scroller.scrollTo({ top: offset, behavior: 'instant' });
+  }, [port, offset]);
+}
+
+function scrollSteps(page, distance, finish = false) {
+  return page.getByTestId('list').evaluate(async (list, { distance, finish }) => {
+    const start = list.scrollTop;
+    for (let moved = 0; moved < distance;) {
+      moved = Math.min(moved + 115, distance);
+      if (finish && moved === distance) window.holdScrollEnd = false;
+      list.scrollTop = start + moved;
+      await new Promise(requestAnimationFrame);
+    }
+  }, { distance, finish });
+}
+
+async function loadFixtureFont(page) {
+  await page.evaluate(async () => {
+    const loading = new Promise(resolve => document.fonts.addEventListener('loading', resolve, { once: true }));
+    const face = new FontFace('Window approach fixture', 'url(/window-fixture-font.ttf)');
+    document.fonts.add(face);
+    await Promise.all([loading, face.load()]);
+    await document.fonts.ready;
+    if (face.status !== 'loaded') throw Error('The fixture font did not load');
+  });
+}
+
+// Firefox moves a port by at most nine tenths of its height for one wheel event, so `step`
+// divides a longer pulse there.
+async function pulseWheel(page, frames, distance, step = distance) {
+  await page.evaluate(() => {
+    window.trustedWheel = false;
+    document.addEventListener('wheel', event => { window.trustedWheel = event.isTrusted; }, { capture: true, once: true });
+  });
+  for (let sent = 0; sent < distance; sent += step) await page.mouse.wheel(0, Math.min(step, distance - sent));
+  await frames(page);
+  expect(await page.evaluate(() => window.trustedWheel), 'the browser delivered trusted wheel input').toBe(true);
+}
+
+async function deepReset(page, port, frames, kind, { input, shorter, size = 84, native, first, ordinary } = {}) {
+  await prepare(page, port, size);
+  if (size !== 84) {
+    await page.setViewportSize({ width: 420, height: port === 'document' ? 120 : 160 });
+    if (port === 'element') await page.getByTestId('list').evaluate(list => { list.style.height = '120px'; });
+  }
+  const key = first ? 'row-0' : 'row-2';
+  const row = page.getByTestId(key);
+  await row.waitFor();
+  await frames(page);
+  const rowTop = await row.evaluate((node, port) => {
+    const list = node.closest('[data-testid=list]');
+    return node.getBoundingClientRect().top + (port === 'document' ? scrollY : list.scrollTop - list.getBoundingClientRect().top - list.clientTop);
+  }, port);
+  await goTo(page, port, rowTop + 1024);
+  await frames(page);
+  const before = await leadingRow(page, port);
+  expect(before?.key, 'the setup scrolls into the deep row').toBe(key);
+  expect(before?.top).toBe(-1024);
+  const work = () => page.getByTestId('list').evaluate(list => list.windowRowWork ?? null);
+  const width = () => page.getByTestId('list').evaluate(list => list.clientWidth);
+  const workBefore = await work();
+  const started = performance.now();
+  if (kind === 'width' && !native) await page.evaluate(() => { window.holdRowMeasurements = true; });
+  if (shorter) await page.addStyleTag({ content: '[data-testid=row-2]{height:800px !important}' });
+  if (kind === 'width') {
+    const beforeWidth = await width();
+    if (port === 'document') await page.setViewportSize({ width: 405, height: size === 84 ? portHeight : 120 });
+    else await page.getByTestId('list').evaluate(list => { list.style.width = (list.clientWidth - 15) + 'px'; });
+    expect(beforeWidth - await width(), 'the port narrows by one scrollbar width').toBe(15);
+  } else await loadFixtureFont(page);
+  await frames(page);
+  let wanted = shorter ? { key, top: -799 } : before;
+  if (kind === 'width' && !native) {
+    const provisional = await leadingRow(page, port);
+    expect(provisional?.key, 'the reset keeps the deep row while its height is unknown').toBe(key);
+    const depth = ordinary ? 1024 : first ? 0 : 63;
+    expect(provisional?.top, 'the provisional row clamps to its estimate').toBe(0 - depth);
+    if (input === 'wheel' || input === 'pixel') {
+      const distance = input === 'pixel' ? 1 : 30;
+      await page.mouse.move(150, 220);
+      await pulseWheel(page, frames, -distance);
+      const moved = await leadingRow(page, port);
+      expect(moved?.key, 'the wheel stays within the provisional row').toBe(key);
+      expect(moved?.top, 'the reset yields to the real wheel').toBe(distance - depth);
+      wanted = moved;
+    } else if (input === 'press') {
+      await page.evaluate(() => document.addEventListener('mousedown', event => event.preventDefault(), { once: true }));
+      await page.mouse.move(2, 42);
+      await page.mouse.down();
+      await page.mouse.up();
+      wanted = provisional;
+    } else if (input === 'focus') {
+      await page.getByTestId('card-4').evaluate(node => node.focus({ preventScroll: true }));
+      wanted = provisional;
+    }
+    await page.evaluate(() => { window.releaseRowMeasurements(); });
+  }
+  await frames(page);
+  const after = await leadingRow(page, port);
+  expect(after?.key, 'the measurement reset preserves the leading row').toBe(wanted.key);
+  expect(Math.abs(after.top - wanted.top), input ? 'remeasurement keeps the input offset' :
+    'the measurement reset preserves the offset').toBeLessThanOrEqual(1);
+  const workAfter = await work();
+  if (workBefore) {
+    const delta = Object.fromEntries(Object.keys(workBefore).map(key => [key, workAfter[key] - workBefore[key]]));
+    delta.corrections = (workAfter.corrections ?? 0) - (workBefore.corrections ?? 0);
+    expect(delta.resetChecks, 'at most one reset check per band pass').toBeLessThanOrEqual(delta.frames);
+    expect(delta.corrections, 'at most one scroll correction per band pass').toBeLessThanOrEqual(delta.frames);
+    if (size !== 84) console.info('WINDOW_RESET_WORK=' + JSON.stringify({ size, port, ...delta, ms: performance.now() - started }));
+  }
+}
+
+function pauseRowMeasurements() {
+  const Native = ResizeObserver, held = [];
+  window.releaseRowMeasurements = () => {
+    window.holdRowMeasurements = false;
+    for (const release of held.splice(0)) release();
+  };
+  window.ResizeObserver = class extends Native {
+    constructor(callback) {
+      super((entries, observer) => {
+        const heldRow = window.holdRowMeasurements;
+        const isRow = entry => entry.target.parentElement?.dataset.k === 'window-rail' &&
+          (heldRow === true || entry.target.firstElementChild?.dataset.testid === heldRow);
+        const rows = entries.filter(isRow), other = entries.filter(entry => !isRow(entry));
+        if (!window.holdRowMeasurements || !rows.length) callback(entries, observer);
+        else {
+          if (other.length) callback(other, observer);
+          held.push(() => callback(rows, observer));
+        }
+      });
+    }
+  };
+}
+
+async function beforeApproach(page, port, frames, ordinary, distance, first) {
+  if (ordinary) {
+    const view = await portGeometry(page, port);
+    await goTo(page, port, view.extent - 2 * portHeight - distance + 100);
+    await frames(page);
+    return;
+  }
+  if (first) {
+    await goTo(page, port, 12 * 876);
+    await frames(page);
+  }
+  for (let tries = 0; tries < 8; tries++) {
+    const view = await portGeometry(page, port);
+    const remaining = view.extent - view.offset - 2 * portHeight;
+    if (remaining > 0 && remaining <= distance) return;
+    await goTo(page, port, view.extent - 2 * portHeight - distance + 160);
+    await frames(page);
+  }
+}
+
+async function wheelApproach(page, port, frames, engine, short = false, ordinary = false, approaches = 3, change) {
+  await prepare(page, port, short ? 84 : 24);
+  await frames(page);
+  if (!short && !ordinary) expect(await page.getByTestId('literal').textContent()).toBe(authoredMarkers);
+  const distance = 3 * portHeight;
+  if (change) {
+    await page.evaluate(() => { window.holdScrollEnd = true; });
+    await goTo(page, port, 120);
+    await frames(page);
+    const lead = await portGeometry(page, port);
+    expect(lead.offset).toBe(120);
+    expect(lead.edges, 'the first part of the gesture is short of the end').toBe(0);
+    if (change === 'append') await page.getByTestId('append').evaluate(button => button.click());
+    else if (change === 'font') await loadFixtureFont(page);
+    else await page.getByTestId('list').evaluate(list => { list.style.width = (list.clientWidth - 15) + 'px'; });
+    await frames(page);
+  } else await page.mouse.move(150, 220);
+  for (let pageNumber = 0; pageNumber < (short ? 1 : approaches); pageNumber++) {
+    if (ordinary) {
+      const view = await portGeometry(page, port);
+      expect(view.shown, 'the ordinary reference keeps its complete DOM').toBe(24 + (Number(change === 'append') + pageNumber) * 12);
+    }
+    if (!short) await beforeApproach(page, port, frames, ordinary, distance, pageNumber === 0);
+    const before = await portGeometry(page, port);
+    expect(before.edges, 'the edge has not reported before the approach').toBe(pageNumber);
+    if (!short) {
+      expect(before.offset + 2 * portHeight, 'the approach starts outside the published margin')
+        .toBeLessThan(before.extent);
+      expect(before.offset + distance + 2 * portHeight, 'one wheel reaches the published margin')
+        .toBeGreaterThanOrEqual(before.extent);
+    }
+    const started = performance.now();
+    if (change) await scrollSteps(page, distance);
+    else await wheel(page, port, short ? 30 : distance, short ? undefined : engine);
+    await frames(page);
+    const after = await portGeometry(page, port);
+    console.info('WINDOW_APPROACH=' + JSON.stringify({ port, short, ordinary, pageNumber, before, after, ms:performance.now() - started }));
+    expect(after.edges, short ? 'a short row does not report early' : 'one wheel reports the approached edge')
+      .toBe(short ? 0 : pageNumber + 1);
+    if (!short) {
+      expect(after.leading, 'the approach has a leading row').toBeDefined();
+      await page.getByTestId('append').evaluate(button => button.click());
+      await frames(page);
+      const appended = await portGeometry(page, port);
+      expect(appended.edges, 'one report per approach').toBe(pageNumber + 1);
+      expect(appended.leading, 'an append keeps the leading row and offset').toEqual(after.leading);
+    }
+  }
+}
+
+function holdScrollEnd() {
+  document.addEventListener('scrollend', event => {
+    if (window.holdScrollEnd) event.stopImmediatePropagation();
+  }, true);
+}
+
+async function approachWork(page, port, frames, size) {
+  await prepare(page, port, size);
+  await page.setViewportSize({ width: 420, height: port === 'document' ? 120 : 160 });
+  if (port === 'element') await page.getByTestId('list').evaluate(list => { list.style.height = '120px'; });
+  await frames(page);
+  const read = () => page.getByTestId('list').evaluate(list => list.windowRowWork);
+  await page.mouse.move(150, 85);
+  async function count(phase, distance) {
+    const before = await read(), started = performance.now();
+    await wheel(page, port, distance);
+    await frames(page);
+    const after = await read();
+    const delta = key => (after[key] ?? 0) - (before[key] ?? 0);
+    const bands = delta('frames'), observations = delta('endObservations');
+    const pins = delta('endPins'), checks = delta('endChecks');
+    expect(observations, 'the measured edge observes actual scroll travel').toBeGreaterThan(0);
+    expect(observations, 'at most one end observation per band pass').toBeLessThanOrEqual(bands);
+    expect(pins, 'at most one end pin query per band pass').toBeLessThanOrEqual(bands);
+    expect(checks, 'at most one end check per band pass and one already queued').toBeLessThanOrEqual(bands + 1);
+    if (phase === 'tail') expect(checks, 'the realized tail checks the published margin').toBeGreaterThan(0);
+    console.info('WINDOW_END_WORK=' + JSON.stringify({ port, size, phase, bands, observations, pins, checks, ms:performance.now() - started }));
+  }
+  await count('lead', 30);
+  for (let i = 0; i < 2; i++) {
+    await goTo(page, port, 1e9);
+    await frames(page);
+  }
+  const tail = `row-${size - 1}`;
+  expect((await portGeometry(page, port)).tail?.key, 'the real tail is laid out for the work check').toBe(tail);
+  await page.addStyleTag({ content: `[data-testid=${tail}]{transform:translateY(400px)}` });
+  await frames(page);
+  await count('tail', -15);
+}
+
+async function unreadyTail(page, frames, engine, retire) {
+  const port = 'element', tail = 'row-23';
+  await prepare(page, port, 24);
+  await frames(page);
+  await goTo(page, port, 12 * 876);
+  await frames(page);
+  await page.evaluate(tail => { window.holdRowMeasurements = tail; }, tail);
+  await page.mouse.move(150, 220);
+  await wheel(page, port, 3 * portHeight, engine);
+  await frames(page);
+  const held = await portGeometry(page, port);
+  expect(held.edges, 'an unmeasured real tail cannot report the approach').toBe(0);
+  expect(held.tail?.key, 'the approached real tail is realized').toBe(tail);
+  await page.getByTestId('refuse').evaluate(button => button.click());
+  await frames(page);
+  expect(await portGeometry(page, port), 'a refused turn preserves the waiting tail and lead').toEqual(held);
+  if (retire) {
+    await page.getByTestId(held.leading.key.replace('row-', 'detail-')).evaluate(link => link.click());
+    await page.getByTestId('detail').waitFor();
+    await page.evaluate(() => window.releaseRowMeasurements());
+    await frames(page);
+    expect(await page.getByTestId('detail-edges').textContent(), 'a retired window cannot report a held approach').toBe('0');
+  } else {
+    await page.getByTestId('append').evaluate(button => button.click());
+    await page.evaluate(() => window.releaseRowMeasurements());
+    await frames(page);
+    const after = await portGeometry(page, port);
+    expect(after.edges, 'a replaced tail cannot report a held approach').toBe(0);
+    expect(after.leading, 'replacing the held tail preserves the leading row and offset').toEqual(held.leading);
+  }
+}
+
+async function wheel(page, port, distance, engine) {
+  await page.evaluate(port => {
+    const target = port === 'document' ? document.scrollingElement : document.querySelector('[data-testid=list]');
+    const start = target.scrollTop;
+    const owner = port === 'document' ? document : target;
+    let previous = start, moved = false, settled = 0, passes = 0;
+    const observe = () => { moved ||= target.scrollTop !== start; };
+    owner.addEventListener('scroll', observe);
+    window.wheelSettled = () => new Promise(resolve => {
+      const sample = () => {
+        if (target.scrollTop !== previous) {
+          previous = target.scrollTop;
+          moved = true;
+          settled = 0;
+        } else if ((moved && ++settled >= 6) || ++passes === 90) {
+          owner.removeEventListener('scroll', observe);
+          resolve(moved);
+          return;
+        }
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+  }, port);
+  if (engine === 'chromium') {
+    const session = await page.context().newCDPSession(page);
+    try {
+      await session.send('Input.synthesizeScrollGesture', {
+        x: 150, y: 220, yDistance: -distance, speed: 2300, gestureSourceType: 'mouse',
+      });
+    } finally {
+      await session.detach();
+    }
+  } else if (engine) {
+    const started = performance.now();
+    for (let sent = 0; sent < distance; sent += 115) {
+      const wait = started + (sent / 23) * 10 - performance.now();
+      if (wait > 0) await Bun.sleep(wait);
+      await page.mouse.wheel(0, Math.min(115, distance - sent));
+    }
+  } else await page.mouse.wheel(0, distance);
+  expect(await page.evaluate(() => window.wheelSettled()), 'the trusted wheel moves the scroll port').toBe(true);
+}
+
+async function correctionTravel(page, frames, ordinary, idle = false, step) {
+  const port = 'element';
+  const short = idle && await page.addStyleTag({ content: '[data-testid=row-5]{height:100px !important}' });
+  await page.mouse.move(150, 80);
+  await pulseWheel(page, frames, 600, step);
+  await frames(page);
+  if (short) {
+    const uncorrected = await portGeometry(page, port);
+    expect(uncorrected.offset).toBe(600);
+    expect(uncorrected.edges).toBe(0);
+    await short.evaluate(node => node.remove());
+    await frames(page);
+  }
+  const corrected = await portGeometry(page, port);
+  console.info('WINDOW_CORRECTION_TRAVEL=' + JSON.stringify({ ordinary, idle, corrected }));
+  // A stepped pulse measures each row as it enters, so the window owes no correction and
+  // matches the ordinary list.
+  const plainWheel = (ordinary || step) && !idle;
+  expect(corrected.leading?.key, JSON.stringify(corrected)).toBe(plainWheel ? 'row-5' : 'row-6');
+  expect(corrected.leading?.top).toBe(plainWheel ? -100 : 0);
+  expect(corrected.offset).toBe(plainWheel ? 600 : 900);
+  expect(corrected.shown === 10).toBe(ordinary);
+  expect(corrected.edges, 'an anchor correction cannot report the end').toBe(0);
+  await pulseWheel(page, frames, 600, step);
+  await frames(page);
+  const end = await portGeometry(page, port);
+  expect(end.leading?.key).toBe('row-9');
+  expect(end.edges, 'the actual end still reports once').toBe(1);
+}
+
+async function prependAtEnd(page, frames) {
+  const port = 'element';
+  for (let i = 0; i < 2; i++) {
+    await goTo(page, port, 1e9);
+    await frames(page);
+  }
+  const before = await portGeometry(page, port);
+  expect(before.leading?.key).toBe('row-9');
+  expect(before.edges).toBe(1);
+  await page.getByTestId('prepend').evaluate(button => button.click());
+  await frames(page);
+  const after = await portGeometry(page, port);
+  const tail = after.tail;
+  expect(tail?.key).toBe('row-9');
+  console.info('WINDOW_PREPEND_END=' + JSON.stringify({ before, after }));
+  expect(after.edges, 'prepending cannot fetch the same end page again').toBe(1);
+}
+
+async function jumpToEnd(page, frames, kind) {
+  const port = 'element';
+  await prepare(page, port, 24);
+  await frames(page);
+  if (kind === 'fragment') {
+    await page.evaluate(() => { location.hash = 'row-23'; });
+  } else {
+    const landed = await page.evaluate(() => {
+      document.querySelector('[data-testid=append]').click();
+      const list = document.querySelector('[data-testid=list]');
+      list.scrollTop = list.scrollHeight;
+      return { actual: list.scrollTop, end: list.scrollHeight - list.clientHeight };
+    });
+    expect(landed.actual, 'the accepted append can be scrolled before the next frame').toBe(landed.end);
+  }
+  await frames(page);
+  const view = await portGeometry(page, port);
+  console.info('WINDOW_JUMP_END=' + JSON.stringify({ kind, view }));
+  if (kind === 'fragment') expect(view.leading?.key).toBe('row-23');
+  expect(view.edges, 'an end landing reports the visible end').toBe(1);
+}
+
+async function refusedApproach(page, frames, ordinary) {
+  const port = 'element', distance = 3 * portHeight;
+  await prepare(page, port, 24);
+  await frames(page);
+  await beforeApproach(page, port, frames, ordinary, distance, true);
+  await page.getByTestId('list').evaluate(list => {
+    window.endAttempts = [];
+    let invoke = list._eventRun;
+    Object.defineProperty(list, '_eventRun', {
+      get: () => event => {
+        const result = invoke(event);
+        window.endAttempts.push(result);
+        return result;
+      },
+      set: run => { invoke = run; },
+    });
+  });
+  await page.evaluate(() => { window.holdScrollEnd = true; });
+  await scrollSteps(page, distance, true);
+  await frames(page);
+  const before = await portGeometry(page, port);
+  const attempts = await page.evaluate(() => window.endAttempts);
+  expect(before.edges).toBe(0);
+  expect(attempts.length, 'the first gesture attempts a real report').toBeGreaterThan(0);
+  expect([...new Set(attempts)]).toEqual(['CommitRefused']);
+  await page.getByTestId('enable').evaluate(button => button.click());
+  await frames(page);
+  const enabled = await portGeometry(page, port);
+  if (enabled.edges === 0) await goTo(page, port, enabled.offset + 30);
+  await frames(page);
+  const after = await portGeometry(page, port);
+  console.info('WINDOW_RETRY_END=' + JSON.stringify({ attempts, before, after }));
+  expect(after.edges, 'a later input retries a refused end report').toBe(1);
+}
+
+function observeMixedPlacement() {
+  const Native = ResizeObserver;
+  window.placement = [];
+  window.ResizeObserver = class extends Native {
+    constructor(callback) {
+      super((entries, observer) => {
+        const first = entries.find(entry => entry.target.firstElementChild?.dataset.testid === 'row-0' &&
+          entry.contentRect.height === 144)?.target;
+        if (!first) return callback(entries, observer);
+        const rail = first.parentElement, following = first.nextElementSibling;
+        const before = [rail.style.height, following.style.top];
+        callback(entries, observer);
+        window.placement.push([before, [rail.style.height, following.style.top]]);
+      });
+    }
+  };
+}
+
+async function mixedPlacement(page, frames, ordinary = false) {
+  await prepare(page, 'element');
+  await frames(page);
+  expect(await page.getByTestId('proven').locator('[data-k=window-rail]').count()).toBe(1);
+  const nextTop = () => page.getByTestId('row-1').evaluate(node =>
+    node.getBoundingClientRect().top - node.closest('[data-testid=list]').getBoundingClientRect().top);
+  const priorTop = await nextTop();
+  await page.addStyleTag({ content: '[data-testid=row-0]{height:144px !important}' });
+  await frames(page);
+  expect(await nextTop()).toBe(priorTop + 80);
+  if (ordinary) return;
+  const [before, during] = (await page.evaluate(() => window.placement))[0];
+  expect(before[1]).toBe('64px');
+  expect(during[1], 'observer delivery places the next row').toBe('144px');
+  expect(during[0], 'observer delivery keeps the previous rail extent').toBe(before[0]);
+  const after = await page.getByTestId('list').locator('[data-k=window-rail]').evaluate(node => node.style.height);
+  expect(parseFloat(after)).toBe(parseFloat(before[0]) + 80);
+}
+
+// `expect(promise).rejects` runs the event loop itself while it waits, which spaces a
+// gesture's wheel packets seconds apart; a seeded gesture awaits its own failure instead.
+const failure = run => run.then(() => { throw Error('the seeded page passed'); }, error => error.message);
+
+export function registerMeasuredCases({ withPage, frames, seed, engine }) {
+  for (const mode of ['release', 'development']) {
+    for (const selection of travelSelections) {
+      const ordinary = selection.endsWith('-ordinary');
+      test(`${mode} ${ordinary ? 'ordinary list' : 'measured window'} reports after actual travel`, () =>
+        withPage('element', mode, page => correctionTravel(page, frames, ordinary, false, engine === 'firefox' ? 50 : undefined), selection));
+      if (engine === 'chromium') test(`${mode} ${ordinary ? 'ordinary list' : 'measured window'} idle resize never reports the end`, () =>
+        withPage('element', mode, page => correctionTravel(page, frames, ordinary, true), selection));
+    }
+    for (const input of ['pixel', 'press', 'focus']) test(`${mode} deep reset yields to ${input} input`, () =>
+      withPage('element', mode, page => deepReset(page, 'element', frames, 'width', { input }), '-deep', pauseRowMeasurements));
+    test(`${mode} deep reset can restore from offset zero`, () =>
+      withPage('element', mode, page => deepReset(page, 'element', frames, 'width', { first: true }),
+        '-deep-first', pauseRowMeasurements));
+    test(`${mode} mixed window places rows before publishing the rail`, () =>
+      withPage('element', mode, page => mixedPlacement(page, frames), '-deep-mixed', observeMixedPlacement));
+    if (engine === 'chromium') {
+      for (const selection of travelSelections) test(`${mode} awaits one report when prepending at the end ${selection}`, async () => {
+        await expect(withPage('element', mode, page => prependAtEnd(page, frames), selection))
+          .rejects.toThrow(/prepending cannot fetch the same end page again[\s\S]+Received: 2\b/);
+      });
+      for (const ordinary of [false, true]) {
+        const fixture = ordinary ? '-approach-ordinary' : '-approach-tall';
+        const name = ordinary ? 'ordinary list' : 'measured window';
+        for (const change of ['append', 'width', 'font']) test(`${mode} ${name} approaches after ${change} within a gesture`, async () => {
+          const run = withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, false, ordinary, 1, change),
+            fixture, holdScrollEnd);
+          if (ordinary || change === 'font') await run;
+          else await expect(run).rejects.toThrow(/one wheel reports the approached edge[\s\S]+Received: 0\b/);
+        });
+        for (const kind of ['fragment', 'task scroll']) test(`${mode} ${name} reports the end after ${kind}`, async () => {
+          const run = withPage('element', mode, page => jumpToEnd(page, frames, kind), fixture);
+          if (ordinary || kind === 'fragment') await run;
+          else await expect(run).rejects.toThrow(/an end landing reports the visible end[\s\S]+Received: 0\b/);
+        });
+        test(`${mode} ${name} retries a refused edge`, async () => {
+          const run = withPage('element', mode, page => refusedApproach(page, frames, ordinary),
+            ordinary ? '-approach-retry-ordinary' : '-approach-retry', holdScrollEnd);
+          if (ordinary) await run;
+          else await expect(run).rejects.toThrow(/a later input retries a refused end report[\s\S]+Received: 0\b/);
+        });
+      }
+    }
+    test(`${mode} ordinary list keeps its geometry after width, font and input`, async () => {
+      for (const input of [undefined, 'pixel', 'press', 'focus']) await withPage('element', mode,
+        page => deepReset(page, 'element', frames, 'width', { input, ordinary: true }), '-deep-ordinary', pauseRowMeasurements);
+      await withPage('element', mode, page => deepReset(page, 'element', frames, 'font', { ordinary: true }), '-deep-ordinary');
+      await withPage('element', mode, page => deepReset(page, 'element', frames, 'width', { first: true, ordinary: true }),
+        '-deep-first-ordinary', pauseRowMeasurements);
+      await withPage('element', mode, page => mixedPlacement(page, frames, true), '-deep-mixed-ordinary');
+    });
+  }
+  for (const selection of deepSelections) {
+    const reader = selection === '-deep' ? '' : ' without an edge reader';
+    for (const port of ['document', 'element']) for (const mode of ['release', 'development']) {
+      for (const kind of ['width', 'font']) {
+        test(`${port} ${mode} deep reset after ${kind}${reader}`, async () => {
+          await withPage(port, mode, page => deepReset(page, port, frames, kind), selection,
+            kind === 'width' ? pauseRowMeasurements : undefined);
+          if (kind === 'width') await withPage(port, mode,
+          page => deepReset(page, port, frames, kind, { native: true }), selection);
+        });
+      }
+      test(`${port} ${mode} deep reset yields to the person's wheel${reader}`, () =>
+        withPage(port, mode, page => deepReset(page, port, frames, 'width', { input: 'wheel' }), selection, pauseRowMeasurements));
+      test(`${port} ${mode} deep reset clamps to the new row height${reader}`, () =>
+        withPage(port, mode, page => deepReset(page, port, frames, 'width', { shorter: true }), selection, pauseRowMeasurements));
+    }
+    for (const port of ['document', 'element']) test(`${port} deep reset work is bounded per band pass${reader}`, async () => {
+      for (const size of [8, 64, 4096]) await withPage(port, 'development',
+        page => deepReset(page, port, frames, 'width', { size }), selection, pauseRowMeasurements);
+    });
+  }
+  test('carrying the full offset through a reset fails the deep row acceptance', async () => {
+    const clamp = 'Math.min(depth,Math.max(0,(h??pitch)-1))';
+    seed('element', 'release', 'unclamped-reset', clamp, 'depth', '-deep-no-edge');
+    await expect(withPage('element', 'release', page => deepReset(page, 'element', frames, 'width'),
+      '-unclamped-reset', pauseRowMeasurements)).rejects.toThrow('the reset keeps the deep row');
+  });
+  test('restoring the deep offset over a wheel fails the input acceptance', async () => {
+    const cancel = 'anchor.y!==y';
+    seed('element', 'release', 'restored-over-wheel', cancel, 'false', '-deep-no-edge');
+    await expect(withPage('element', 'release', page => deepReset(page, 'element', frames, 'width', { input: 'wheel' }),
+      '-restored-over-wheel', pauseRowMeasurements)).rejects.toThrow(/the reset yields to the real wheel|remeasurement keeps the input offset/);
+  });
+  for (const [input, anchor, replacement, refusal] of [
+    ['pixel', 'anchor.y!==y', 'Math.abs(anchor.y-y)>1', 'the reset yields to the real wheel'],
+    ['press', '()=>{anchor=undefined;state.pressed=true;}', '()=>{state.pressed=true;}', 'remeasurement keeps the input offset'],
+    ['focus', "node.addEventListener('focusin',()=>{anchor=undefined;},{signal});", '', 'remeasurement keeps the input offset'],
+  ]) test(`restoring the old depth over ${input} input fails the reset acceptance`, async () => {
+    seed('element', 'release', 'old-depth-' + input, anchor, replacement, '-deep-no-edge');
+    await expect(withPage('element', 'release', page => deepReset(page, 'element', frames, 'width', { input }),
+      '-old-depth-' + input, pauseRowMeasurements)).rejects.toThrow(refusal);
+  });
+  test('a retained row walk fails the reset work bound', async () => {
+    const check = 'node.windowRowWork.resetChecks=(node.windowRowWork.resetChecks??0)+1;';
+    seed('element', 'development', 'reset-row-walk', check, check + 'for(const row of rows)' + check, '-deep');
+    await expect(withPage('element', 'development', page => deepReset(page, 'element', frames, 'width', { size: 8 }),
+      '-reset-row-walk', pauseRowMeasurements)).rejects.toThrow('at most one reset check per band pass');
+  });
+  if (engine === 'chromium') test('programmatic travel fails the end acceptance', async () => {
+    seed('element', 'release', 'count-correction-as-travel', 'state.a.x=actual-state.a.d;', 'state.a.x=actual;', '-anchor-travel');
+    await expect(withPage('element', 'release', page => correctionTravel(page, frames, false),
+      '-count-correction-as-travel')).rejects.toThrow(/an anchor correction cannot report the end[\s\S]+Received: 1\b/);
+  });
+  if (engine === 'chromium') test('an idle scroll correction cannot start an end approach', async () => {
+    seed('element', 'release', 'idle-approach', 'state.y!==port.scrollTop&&', '', '-anchor-travel');
+    await expect(withPage('element', 'release', page => correctionTravel(page, frames, false, true),
+      '-idle-approach')).rejects.toThrow(/an anchor correction cannot report the end[\s\S]+Received: 1\b/);
+  });
+  test('publishing extent in resize delivery fails the mixed-window acceptance', async () => {
+    seed('element', 'release', 'mixed-reconcile', 'if(placing){if(changed)for', 'if(placing&&!state.publish){if(changed)for', '-deep-mixed');
+    await expect(withPage('element', 'release', page => mixedPlacement(page, frames),
+      '-mixed-reconcile', observeMixedPlacement)).rejects.toThrow('observer delivery keeps the previous rail extent');
+  });
+  test('discarding the anchor at zero fails the reset acceptance', async () => {
+    seed('element', 'release', 'discard-zero', 'anchor.k!==key||anchor.y!==y', '!y||anchor.k!==key||anchor.y!==y', '-deep-first');
+    await expect(withPage('element', 'release', page => deepReset(page, 'element', frames, 'width', { first: true }),
+      '-discard-zero', pauseRowMeasurements)).rejects.toThrow('the measurement reset preserves the offset');
+  });
+  for (const port of ['document', 'element']) for (const mode of ['release', 'development']) {
+    test(`${port} ${mode} reports the approached tall edge`, () =>
+      withPage(port, mode, page => wheelApproach(page, port, frames, engine), '-approach-tall'));
+    test(`${port} ${mode} a short window does not report early`, () =>
+      withPage(port, mode, page => wheelApproach(page, port, frames, engine, true), '-approach-short'));
+  }
+  for (const mode of ['release', 'development']) test(`${mode} ordinary list reports one edge per wheel approach`, () =>
+    withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, false, true), '-approach-ordinary'));
+  for (const mode of ['release', 'development']) for (const retire of [false, true]) {
+    test(`${mode} measured approach waits for its real tail through ${retire ? 'retirement' : 'replacement'}`, () =>
+      withPage('element', mode, page => unreadyTail(page, frames, engine, retire), '-approach-tall', pauseRowMeasurements));
+  }
+  test('a guessed tail fails the measured edge acceptance', async () => {
+    seed('element', 'release', 'guessed-tail', 'if(window?.measured&&!window.measured(last))return;', '', '-approach-tall');
+    expect(await failure(withPage('element', 'release', page => unreadyTail(page, frames, engine, false),
+      '-guessed-tail', pauseRowMeasurements))).toContain('an unmeasured real tail cannot report the approach');
+  });
+  for (const port of ['document', 'element']) test(`${port} measured end observation work is bounded per band pass`, async () => {
+    for (const size of [8, 64, 4096]) await withPage(port, 'development',
+      page => approachWork(page, port, frames, size), '-approach-short');
+  });
+  for (const [name, anchor, replacement, actual] of [
+    ['no snapshot fallback', '||window?.near?.(port,after,true)', '', 0],
+    ['live extent only', 'a.n<=a.x+h+m', 'state.total<=a.x+h+m', 0],
+    ['arm twice', 'if(within&&armed){armed=false;', 'if(within&&armed){armed=!n._seedArmed;n._seedArmed=true;', 2],
+  ]) test(`${name} fails the measured edge acceptance`, async () => {
+    seed('element', 'release', name, anchor, replacement, '-approach-tall');
+    expect(await failure(withPage('element', 'release', page => wheelApproach(page, 'element', frames, engine, false, false, 1),
+      '-' + name))).toMatch(new RegExp(`one wheel reports the approached edge[\\s\\S]+Received: ${actual}\\b`));
+  });
+  test('a retained row walk fails the end observation work bound', async () => {
+    const anchor = 'windowWork.endObservations=(windowWork.endObservations??0)+1;';
+    seed('element', 'development', 'end-row-walk', anchor, anchor + 'for(const row of rows)' + anchor, '-approach-short');
+    await expect(withPage('element', 'development', page => approachWork(page, 'element', frames, 64),
+      '-end-row-walk')).rejects.toThrow('at most one end observation per band pass');
+  });
+}

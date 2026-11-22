@@ -8,6 +8,7 @@ import { tool } from '../../tools/browser/paths.mjs';
 import { once } from './support/differential.mjs';
 import { fragmentLanding, fragmentCost } from './support/list-window-fragments.mjs';
 import { registerFirstMeasuredPaint } from './support/list-window-paint.mjs';
+import { measuredSelections, measuredSource, registerMeasuredCases } from './support/list-window-measured.mjs';
 import { registerMountedControls } from './support/list-window-controls.mjs';
 import { brotliCompressSync, constants } from 'node:zlib';
 const root = resolve(import.meta.dir, '../..');
@@ -24,7 +25,7 @@ const documents = new Map();
 beforeAll(async () => {
   work = mkdtempSync(join(tmpdir(), 'list-window-'));
   const source = readFileSync(join(fixture, 'app.contract'), 'utf8');
-  for (const selection of ['', '-platform', '-network', '-baked', '-tabs', '-estimate', '-variable', '-variable-baked', '-plain-rows', '-row-input', '-unsupported', '-anchor', '-constrained', '-zero', '-tall', '-tall-baked', '-shape-baked', '-new-shape-baked', '-fragment-baked', '-fragment-cold-baked', '-no-ids']) for (const port of ['document', 'element']) {
+  for (const selection of ['', '-platform', '-network', '-baked', '-tabs', '-estimate', '-variable', '-variable-baked', '-plain-rows', '-row-input', '-unsupported', '-anchor', '-constrained', '-zero', '-tall', '-tall-baked', '-shape-baked', '-new-shape-baked', '-fragment-baked', '-fragment-cold-baked', '-no-ids', ...measuredSelections]) for (const port of ['document', 'element']) {
     if (selection === '-tabs' && port === 'document') continue;
     if (selection === '-constrained' && port === 'element') continue;
     const app = join(work, port + selection);
@@ -141,7 +142,7 @@ beforeAll(async () => {
         authored.slice(body).split('\n').map(line=>line.slice(2)).join('\n');
       authored=once(authored,'href="/detail"','href="#row-0"');
     }
-    writeFileSync(join(app, 'app.contract'), authored);
+    writeFileSync(join(app, 'app.contract'), measuredSource(authored, selection, port));
     for (const mode of ['release', 'development']) {
       const out = join(work, port + '-' + mode + selection);
       const args = [cli, '--static-web', 'build', app, '--out', out, '--json'];
@@ -221,13 +222,13 @@ async function withPage(port, mode, run, suffix = '', setup, hash = '') {
     await page.context().addCookies([{name:'fixture', value:fixture, url:server.url.href}]);
     await page.goto(server.url.href + hash);
     await frames(page);
+    expect(errors).toEqual([]);
     await run(page);
     expect(errors).toEqual([]);
   } finally {
     await page.context().close();
   }
 }
-
 test('the empty proven release document holds its Brotli ceiling', () => {
   const [html] = documents.get('document-release');
   const guard = 'if(row.children&&row.windowPitch===undefined)adopt';
@@ -323,7 +324,6 @@ for (const mode of ['release', 'development']) test(mode + ' edits an input moun
     await input.waitFor();
     expect(await input.inputValue()).toBe('Saved');
   },'-row-input'));
-
 for (const mode of ['release','development']) {
   test(mode + ' uses proven height with a different authored estimate', () =>
     withPage('element',mode,page => counts(page,'element',mode),'-estimate'));
@@ -353,8 +353,8 @@ test('an excess retained-row walk fails the counted scroll acceptance', async ()
   seed(port, mode, 'excess', line, line + 'for(const row of rows)windowWork.positions++;');
   await expect(withPage(port, mode, page => counts(page, port, mode), '-excess')).rejects.toThrow('scroll work in row positions at 24');
 });
-
 registerFirstMeasuredPaint(withPage, seed, engine);
+registerMeasuredCases({ withPage, seed, frames, engine });
 registerMountedControls({ cli, engine });
 async function layoutsDuringCrossing(page, port) {
   const cdp = await page.context().newCDPSession(page);

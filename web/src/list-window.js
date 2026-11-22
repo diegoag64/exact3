@@ -71,7 +71,7 @@ function windowBand(node,state/*control.fragment-argument*//*control.placement-a
   let actual=/*control.read-offset*/;
   /*control.work-frame*/
   if(!height/*control.hidden-document-rail*/)return;
-  const previous=state.rows;
+  /*control.observe-approach*/const previous=state.rows;
   let offset=actual,changed=previous!==rows;
   const at=rowAt(actual),key=previous?.[at]?.key;
   const top=offsetAt(at);
@@ -94,7 +94,7 @@ function windowBand(node,state/*control.fragment-argument*//*control.placement-a
   state.start=start;
   /*control.read-pins*/
   /*control.publish-extent*/
-  if(!changed&&first===state.first&&end===state.end/*control.same-pins*/)return;
+  if(!changed&&first===state.first&&end===state.end/*control.same-pins*//*control.same-offset*/)return;
   const leave=i=>{
     /*control.keep-pin*/
     windowRemoveSlot(state,i,slots.get(i));

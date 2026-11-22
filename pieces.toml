@@ -405,8 +405,11 @@ grow = [
   [167, "Prove scalar targets against projected sites, retain the session for live stack inputs and changing keys, refuse unsupported entry fragments, and select shared covering CSS per document."],
   [32, "Track reads across lexical owners and include pane visibility in cached subtree inputs."],
   [3, "Keep the full router input on panes with no child route or authored router write."],
+  [28, "Keep the leading row and its depth across a measured extent reset, and release the saved depth when the scroll position changes."],
   [35, "Keep a projection refusal for a node without a plan site and locate it at its nearest authored ancestor."],
   [91, "Preserve equal-value drafts, select changing window rows, and place and retire the mounted keys at acceptance."],
+  [73, "Capture the extent seen at the start of measured end travel, pin the real tail, and share its reach check."],
+  [19, "Keep depth across any measured reset and exclude the window's own scroll correction from end travel."],
 ]
 
 [[piece]]

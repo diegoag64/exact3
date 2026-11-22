@@ -268,7 +268,8 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         }
         None => None,
     };
-    let edge_margin = (start || end) && margin.is_none_or(EdgeMargin::nonzero);
+    let edge_margin =
+        end && fixed.is_none() || (start || end) && margin.is_none_or(EdgeMargin::nonzero);
     Some(Window {
         pitch,
         port,
@@ -423,6 +424,7 @@ pub(crate) struct Selection {
     unpinned: bool,
     pub reach: bool,
     pub measured_reach: bool,
+    pub measured_end: bool,
     start: bool,
     end: bool,
     pub scroll: bool,
@@ -452,6 +454,7 @@ impl Selection {
             self.reach = true;
         }
         self.measured_reach |= (window.start || window.end) && window.measured;
+        self.measured_end |= window.end && window.measured;
         self.start |= window.start;
         self.end |= window.end;
         self.scroll |= window.scroll;
@@ -488,6 +491,7 @@ pub(crate) fn runtime(
     let focus = |body| if selection.pins { body } else { "" };
     let margin = |body| if selection.edge_margin { body } else { "" };
     let measured = |body| if selection.estimated { body } else { "" };
+    let approach = |body| if selection.measured_end { body } else { "" };
     let cold = |body| if baked { body } else { "" };
     let reached = |body| if selection.reach { body } else { "" };
     let fragments = |body| if selection.fragments { body } else { "" };
@@ -537,10 +541,17 @@ pub(crate) fn runtime(
     };
     let measured_port = port_part("port", "rail", "port===node?port:rail");
     let listen_pins = "node.addEventListener('focusout',queue,{signal});document.addEventListener('selectionchange',queue,{signal});";
-    let scroll = if mixed_extent {
-        "if(state.observer)state.scrolling=true;"
+    // Capture the rail the person approached before resize delivery changes its extent.
+    let snapshot = approach(concat!(
+        "if(!state.scrolling&&state.y!==port.scrollTop&&state.rows===state.next&&state.rows?.length&&node._edgeQueue)",
+        "state.a={n:state.total,o:state.offset,d:0};state.y=undefined;"
+    ));
+    let scroll = if mixed_extent && selection.measured_end {
+        format!("if(state.observer){{{snapshot}state.scrolling=true;}}")
+    } else if mixed_extent {
+        "if(state.observer)state.scrolling=true;".into()
     } else {
-        measured("state.scrolling=true;")
+        format!("{snapshot}{}", measured("state.scrolling=true;"))
     };
     let scroll_report = if selection.scroll {
         "if(row.windowScroll)state.scrollPending=true;"
@@ -557,6 +568,19 @@ pub(crate) fn runtime(
         "window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});",
         "{if(port===node)node.scrollTo({top:offset,behavior:'instant'});else window.scrollTo({top:scrollY+rail.getBoundingClientRect().top+offset,behavior:'instant'});}",
     );
+    let correct = if mixed_extent {
+        format!("{{if(state.move)state.move(offset);else {scroll_owner}}}")
+    } else if selection.estimated {
+        "state.move(offset);".into()
+    } else {
+        scroll_owner.into()
+    };
+    let anchor_active = port_part(
+        "actual>0",
+        "actual>=0&&port.scrollTop>0",
+        "(port===node?actual>0:actual>=0&&port.scrollTop>0)",
+    );
+    let revise = "rows,key,actual-top,actual";
     let place = if selection.fragments {
         "windowBand(node,state,undefined,true);"
     } else {
@@ -593,7 +617,12 @@ pub(crate) fn runtime(
             ("placement-argument", measured(",placing")),
             ("measured-placement", &if selection.estimated {
                 let count = counter("windowWork.positions++;");
-                format!("if(placing){{if(changed)for(const [i,slot]of slots){{{count}slot.style.top=offsetAt(i)+'px';}}if(offset!==actual){scroll_owner}return;}}")
+                let restore = if mixed_extent {
+                    "offset=state.restore?.(offset,actual-top,placing)??offset;"
+                } else {
+                    "offset=state.restore(offset,actual-top,placing);"
+                };
+                format!("{restore}if(placing){{if(changed)for(const [i,slot]of slots){{{count}slot.style.top=offsetAt(i)+'px';}}if(offset!==actual){correct}return;}}")
             } else {
                 String::new()
             }),
@@ -651,16 +680,18 @@ pub(crate) fn runtime(
                 "state.publish(state.offsetAt(rows.length));",
                 "state.rail.style.height=(rows.length*pitch)+'px';",
             )),
+            ("observe-approach", &if selection.measured_end {
+                // Placement can write an anchor correction without new travel.
+                let frame = if selection.fragments { "!placing&&landing===undefined" } else { "!placing" };
+                let count = counter("windowWork.endObservations=(windowWork.endObservations??0)+1;");
+                format!("if({frame}&&state.a){{{count}state.a.x=actual-state.a.d;}}")
+            } else { String::new() }),
             ("edge-height", reached("state.height=")),
             ("read-offset", port_part("port.scrollTop", "-rect.top", "rect?-rect.top:port.scrollTop")),
             ("read-clamped", read_offset),
             // CSS Scroll Anchoring suppresses adjustments at a scroller's zero offset.
             // https://drafts.csswg.org/css-scroll-anchoring/#suppression-triggers
-            ("anchor-active", port_part(
-                "actual>0",
-                "actual>=0&&port.scrollTop>0",
-                "(port===node?actual>0:actual>=0&&port.scrollTop>0)",
-            )),
+            ("anchor-active", anchor_active),
             ("key-offset", if record_scroll {
                 "offset=windowOffset(state,key,offset-top,rows)??offset;"
             } else {
@@ -670,14 +701,11 @@ pub(crate) fn runtime(
                 "state.publish(offsetAt(rows.length),true);",
                 "rail.style.height=offsetAt(rows.length)+'px';",
             )),
-            (
-                "revise-extent",
-                if mixed_extent {
-                    "changed=state.revise?.(rows)||changed;"
-                } else {
-                    measured("changed=state.revise(rows)||changed;")
-                },
-            ),
+            ("revise-extent", &if mixed_extent {
+                format!("changed=state.revise?.({revise})||changed;")
+            } else if selection.estimated {
+                format!("changed=state.revise({revise})||changed;")
+            } else { String::new() }),
             ("unwatch-band", measured("for(const slot of slots.values())if(slot.parentElement!==rail)state.observer?.unobserve(slot);")),
             ("observe", measured("state.observer?.observe(slot);")),
             ("observe-crossing", measured("state.observer?.observe(slot);")),
@@ -690,7 +718,7 @@ pub(crate) fn runtime(
                     measured("state.publish(offsetAt(rows.length));")
                 },
             ),
-            ("scroll-owner", scroll_owner),
+            ("scroll-owner", &correct),
             ("adopt", cold("windowAdopt(state,rows);")),
             (
                 "edge-margin",
@@ -748,6 +776,11 @@ pub(crate) fn runtime(
                 margin("if(i<first&&!next)next=slots.get(first)||null;")
             } else { "" }),
             ("same-pins", pins("&&pins.join()===state.pins?.join()")),
+            ("same-offset", measured(if selection.fragments {
+                "&&(landing!==undefined||offset===actual)"
+            } else {
+                "&&offset===actual"
+            })),
             ("keep-pin", pins("if(pins.includes(i))return;")),
             ("merge-pins", pins(".concat(pins).sort((a,b)=>a-b)")),
             ("leave-pins", pins("for(const i of state.pins||[])if(i<first||i>=end)leave(i);")),
@@ -804,7 +837,20 @@ pub(crate) fn runtime(
                     format!("if(first>0&&node._startQueue&&offsetAt(1)>offset-({before})&&!pins.includes(0))pins.push(0);")
                 } else { String::new() }),
                 ("trailing-edge", &if selection.end {
-                    format!("if(last>=end&&node._edgeQueue&&offsetAt(last)<offset+height+{after}&&!pins.includes(last))pins.push(last);")
+                    let nearby = format!("offsetAt(last)<offset+height+{after}");
+                    let nearby = if selection.measured_end {
+                        let seen = format!("state.near?.(height,{after})");
+                        if before == "0" && after == "0" {
+                            seen
+                        } else if selection.margin.is_none() {
+                            format!("(({before}>0||{after}>0)&&{nearby}||{seen})")
+                        } else {
+                            format!("({nearby}||{seen})")
+                        }
+                    } else {
+                        nearby
+                    };
+                    format!("if(last>=end&&node._edgeQueue&&{nearby}&&!pins.includes(last))pins.push(last);")
                 } else { String::new() }),
             ],
         )?);
@@ -860,10 +906,53 @@ pub(crate) fn runtime(
         let extent = crate::control_emission::parts(
             include_str!("list-window-measured.js"),
             &[
-                ("measure-count", counter("const {node}=state;")),
                 ("work-add", work),
                 ("work-sum", work),
                 ("work-search", work),
+                (
+                    "work-anchor",
+                    counter(
+                        "node.windowRowWork.resetChecks=(node.windowRowWork.resetChecks??0)+1;",
+                    ),
+                ),
+                (
+                    "work-correct",
+                    counter(
+                        "node.windowRowWork.corrections=(node.windowRowWork.corrections??0)+1;",
+                    ),
+                ),
+                ("retire-approach", approach("state.a=undefined;")),
+                ("reset-approach", approach("state.a=undefined;")),
+                (
+                    "travel-before",
+                    approach("const a=state.a,y=a&&port.scrollTop;"),
+                ),
+                ("scroll-owner", scroll_owner),
+                (
+                    "save-travel",
+                    if selection.measured_end {
+                        "const x=port.scrollTop;if(anchor)anchor.y=x;state.y=x;if(a)a.d+=x-y;"
+                    } else {
+                        "if(anchor)anchor.y=port.scrollTop;"
+                    },
+                ),
+                (
+                    "focus-reset",
+                    focus("node.addEventListener('focusin',()=>{anchor=undefined;},{signal});"),
+                ),
+                (
+                    "approached",
+                    &if selection.measured_end {
+                        let count = counter(
+                            "const work=node.windowRowWork,key=c?'endChecks':'endPins';work[key]=(work[key]??0)+1;",
+                        );
+                        format!(
+                            "state.near=(h,m,c)=>{{{count}const a=state.a;return a&&a.x>a.o&&a.n<=a.x+h+m&&(!c||state.total>a.n);}};"
+                        )
+                    } else {
+                        String::new()
+                    },
+                ),
                 ("work-reindex", counter("node.windowRowWork.reindexed++;")),
                 (
                     "work-measure",

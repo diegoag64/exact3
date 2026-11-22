@@ -248,7 +248,7 @@ pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
         false,
         false,
         true,
-        false,
+        (false, false),
         false,
         (false, None),
     )
@@ -265,7 +265,7 @@ fn runtime_for(
     retain_events: bool,
     window_rows: bool,
     contained_reach: bool,
-    measured_reach: bool,
+    measured_reach: (bool, bool),
     window_scroll: bool,
     window_margin: (bool, Option<reach::EdgeMargin>),
 ) -> String {
@@ -435,7 +435,7 @@ pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, S
         false,
         false,
         true,
-        false,
+        (false, false),
         false,
         (false, None),
     );

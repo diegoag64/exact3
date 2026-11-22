@@ -9,4 +9,5 @@ raw = 88
 # Spending the opening mark changes the history guard compression.
 # Synchronous mounted item updates change the fixture's compression of the same history guard.
 # Synchronous band placement and retirement change that compressed delta.
-brotli = 42
+# The measured reset changes the compression of the same history guard.
+brotli = 20
