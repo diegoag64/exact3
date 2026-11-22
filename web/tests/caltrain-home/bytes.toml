@@ -1,4 +1,4 @@
-# Counted from the merged release and development publications.
+# Both publications include the route session's entry reader, fragment handling and scroll placement.
 # The heading uses one walk when markup has no visit frame.
 # Literal paths omit the parameter arguments when the session creates a visit.
 # The route publication omits the instance helpers because the plan has no owned slots.
@@ -6,38 +6,38 @@
 
 [release."404.html"]
 # Native discovery keeps the covered panes out of the scroll query.
-raw = 285716
-brotli = 26081
+raw = 285834
+brotli = 26231
 
 [release."index.html"]
 # Native discovery keeps the covered panes out of the scroll query.
-raw = 285679
-brotli = 26044
+raw = 285797
+brotli = 26188
 
 [release."stations/index.html"]
 # Native discovery keeps the covered panes out of the scroll query.
-raw = 308621
-brotli = 26721
+raw = 308739
+brotli = 26803
 
 [development."404.html"]
 # Native discovery keeps the covered panes out of the scroll query.
-raw = 586070
-brotli = 39134
+raw = 586188
+brotli = 39252
 
 [development."index.html"]
 # Native discovery keeps the covered panes out of the scroll query.
-raw = 586033
-brotli = 39151
+raw = 586151
+brotli = 39221
 
 [development."stations/index.html"]
 # Native discovery keeps the covered panes out of the scroll query.
-raw = 608975
-brotli = 39718
+raw = 609093
+brotli = 39814
 
 [release-scripts]
-"404.html" = [201, 23827]
-"index.html" = [201, 23827]
-"stations/index.html" = [201, 23827]
+"404.html" = [201, 23871]
+"index.html" = [201, 23871]
+"stations/index.html" = [201, 23871]
 
 [drawer]
 brotli = 2048
