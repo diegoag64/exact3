@@ -389,3 +389,5 @@ fn hourly_bytes_on_disk_are_within_the_space_mark_after_30_000_single_edits() {
     let line = small[1].line("at the default sizes, after 3750 single edits");
     println!("{line}");
 }
+
+mod drain;

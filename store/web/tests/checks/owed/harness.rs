@@ -12,6 +12,8 @@
 //! sequence is the rows filled and the edit's number.
 use super::*;
 
+mod drain;
+
 fn message(at: u64) -> Vec<u8> {
     format!("m{:08}{at:016}{at:015}", at / 100).into_bytes()
 }
