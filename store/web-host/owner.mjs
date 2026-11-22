@@ -113,8 +113,8 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
     }
     say();
   }
-  // The barrier: an empty strict commit, which flushes the relaxed batches a close would not.
-  const barrier = () => covers(post({op: 'commit', bytes: new Uint8Array(4), strict: true})).then(({ok}) => ok);
+  // The barrier: an empty strict commit, which flushes the relaxed batches a close would not. One not posted did not take.
+  const barrier = () => { try { return covers(post({op: 'commit', bytes: new Uint8Array(4), strict: true})).then(({ok}) => ok); } catch { return Promise.resolve(false); } };
   // A yield: the barrier, the close behind its `ok`, and the lock's release; the worker is
   // ended where the barrier is refused or the two have not replied within `closing`.
   function yields() {

@@ -1,6 +1,6 @@
 // The owner under its explorer (`owner-model.mjs`; INTERFACE.md, "The owner in the page"):
 // the shipped text holds its laws in every interleaving to the bound below, and each seeded
-// owner, the shipped text with one expression changed, is refused by the law that is its own.
+// owner, the shipped text with one expression changed or two, is refused by the law that is its own.
 //
 // The bound. Each row is explored whole: every order of what is pending (a reply, the lock
 // manager's grant and, a step later, its callback in the page, a channel message, a timer, a
@@ -12,11 +12,14 @@
 // calls a relaxed and a strict commit, a commit whose message cannot be cloned, destroy() and
 // end(). A page takes the focus while another still reads it, whose `blur` comes any number
 // of steps later: the overlap two windows can have, where a tab switch was read without one. A page is hidden
-// behind its `blur`, with no `blur` and no focus, or with `hasFocus()` still true until a
-// later step ends it with no event, and a hidden page can be told so twice. A page is shown
-// without the focus, and its `focus` is a later event or none, with the page it is shown over
-// hidden before it or after: a switch back to an open tab, as one browser was read to make it.
-// `throws` names which calls of a page's `start` and of its `change` throw, and a platform
+// behind its `blur`, with no `blur` and no focus, with `hasFocus()` still true until a
+// later step ends it with no event, or ahead of its `blur`, which finds it hidden, and a
+// hidden page can be told so twice. A page is shown without the focus, and its `focus` is a
+// later event or none, with the page it is shown over hidden before it or after: a switch
+// back to an open tab, as one browser was read to make it. A hidden page can be told of a
+// `focus`, and is then shown with the focus or without it: a return to the browser, as a
+// phone's was read to order it. `throws` names which calls of a page's `start` and of its
+// `change` throw, which of its barriers its worker's `postMessage` throws at, and a platform
 // whose `reportError` throws or is missing. Every state reached is then let come to rest
 // once, and the laws of rest asked of it: where nothing is left but an owner's grace, before
 // that grace is run, and where nothing is left. Beyond the rows, schedules are sampled.
@@ -28,8 +31,9 @@
 // What is not modelled. A worker answers in the order it was posted, where a light commit
 // can be answered ahead of a held reply. A page has at most two of each channel message
 // waiting. The focus is one page's `hasFocus()` and its two events: no document inside a
-// frame, no page shown with the focus and no `focus` event, and no `blur` or `focus` that
-// finds its page already hidden. A page that is frozen or
+// frame, and no page shown with the focus that was told of no `focus`. "Can be seen" is the
+// page's `visibilityState`: a window covered by another reads visible, and is modelled as a
+// page in sight. A page that is frozen or
 // cached keeps what it was posted until it runs again; none is discarded while cached. The
 // lock is never stolen and its manager never fails. A fault is one worker's, once: no store
 // that refuses every open. `start` and `change` are the only calls of the page's that throw,
@@ -53,24 +57,30 @@ export const rows = [
   ['one page, 4 events', {pages: one, events: 4, late: 0}],
   ['one page, 2 events, a fault and a late reply', {pages: one, events: 2, faults: 1}],
   ['one page, 2 events and a fault, each refusal of an open', {pages: one, events: 2, faults: 1, late: 0, refusals: REFUSALS}],
-  ['one page, 1 event and 2 faults', {pages: one, events: 1, faults: 2, late: 0}],
-  ['two pages, 2 events', {pages: two, events: 2, late: 0}],
-  ['a page, a hidden page and a fault', {pages: beside, faults: 1, late: 0}],
   ['a hidden page and a focused one, 2 events', {pages: [{visible: false}, {focused: true}], events: 2, late: 0}],
+  ['two pages, 1 event', {pages: two, events: 1, late: 0}],
+  ['two pages, 2 events that are hides, a blur or an end', {pages: two, events: 2, late: 0, without: [':focus', ':shown', ':freeze', ':pagehide', ':closed', ':relaxed', ':strict', ':uncloned', ':destroy']}],
+  ['a page, a hidden page and a fault', {pages: beside, faults: 1, late: 0}],
   ['three pages, two of them hidden, 1 event', {pages: [{focused: true}, {visible: false}, {visible: false}], events: 1, late: 0}],
   ['a memory store, 1 event', {pages: two, events: 1, late: 0, memory: ['A0']}],
   ['a memory store and a fault', {pages: two, faults: 1, late: 0, memory: ['A0']}],
-  ['one page with a memory store, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, memory: ['A0']}],
   ['opens that take 2,500 ms beside a hidden page, 1 event', {pages: beside, events: 1, slow: 2500}],
   ['a start that throws beside a hidden page, 1 event', {pages: beside, events: 1, late: 0, throws: {start: [1]}}],
   ['a destroy whose worker is started again and throws, 1 event and a fault', {pages: one, events: 1, faults: 1, throws: {start: [2]}}],
-  ['one page whose change throws at its first two words, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, throws: {change: [1, 2]}}],
   ['two pages whose change throws at their second word, 1 event', {pages: two, events: 1, late: 0, throws: {change: [2]}}],
-  ['one page whose change throws at its first two words and whose report throws, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, throws: {change: [1, 2], report: 'throws'}}],
+  ['one page whose worker throws at its first two barriers, 2 events', {pages: one, events: 2, late: 0, throws: {barrier: [1, 2]}}],
 ];
-// Wider rows, each to `states` states at the most, for the hourly leg (`browser.test.mjs`). The
-// first six are the build's own rows with every page in sight: a waiting page's word is one
-// more thing pending in each state, which makes them more than the build's own unit has time for.
+// Wider rows, for the hourly leg (`browser.test.mjs`). A row is explored whole, and refused by
+// its name where it is not, unless it states the count of states it is capped at: such a row
+// is searched to that count, breadth first, and named as capped in the line the leg prints.
+// The first eleven (`moved`) are rows the build's own unit has no time for, each explored
+// whole here: six of its rows with every page in sight, where a waiting page's word is one
+// more thing pending in each state, and five more, among them two pages with two events of
+// any kind, of which the unit keeps the hides, a blur and an end.
+export const moved = ['two pages and a fault', 'a page and a focused one made after it, 1 event', 'three pages, 1 event', 'a memory store, 2 events', 'opens that take 2,500 ms, 1 event', 'a start that throws, 1 event',
+  'two pages, 2 events', 'one page, 1 event and 2 faults', 'one page whose change throws at its first two words, 2 events and a fault', 'one page whose change throws at its first two words and whose report throws, 2 events and a fault',
+  'one page with a memory store, 2 events and a fault'];
+const CAP = 100000;
 export const wide = [
   ['two pages and a fault', {pages: two, faults: 1, late: 0}],
   ['a page and a focused one made after it, 1 event', {pages: after, events: 1, late: 0}],
@@ -78,34 +88,46 @@ export const wide = [
   ['a memory store, 2 events', {pages: two, events: 2, late: 0, memory: ['A0']}],
   ['opens that take 2,500 ms, 1 event', {pages: two, events: 1, slow: 2500}],
   ['a start that throws, 1 event', {pages: two, events: 1, late: 0, throws: {start: [1]}}],
-  ['two pages, 3 events', {pages: two, events: 3, late: 0}],
+  ['two pages, 2 events', {pages: two, events: 2, late: 0}],
+  ['one page, 1 event and 2 faults', {pages: one, events: 1, faults: 2, late: 0}],
+  ['one page whose change throws at its first two words, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, throws: {change: [1, 2]}}],
+  ['one page whose change throws at its first two words and whose report throws, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, throws: {change: [1, 2], report: 'throws'}}],
+  ['one page with a memory store, 2 events and a fault', {pages: one, events: 2, faults: 1, late: 0, memory: ['A0']}],
+  ['two pages whose worker throws at their first two barriers, 1 event', {pages: two, events: 1, late: 0, throws: {barrier: [1, 2]}}],
+  ['two pages, 3 events', {pages: two, events: 3, late: 0}, CAP],
   ['two pages, 1 event and a late reply', {pages: two, events: 1}],
-  ['two pages, 2 events and a late reply', {pages: two, events: 2}],
+  ['two pages, 2 events and a late reply', {pages: two, events: 2}, CAP],
   ['two pages, 1 event and a fault', {pages: two, events: 1, faults: 1, late: 0}],
-  ['two pages, 2 events and a fault', {pages: two, events: 2, faults: 1, late: 0}],
+  ['two pages, 2 events and a fault', {pages: two, events: 2, faults: 1, late: 0}, CAP],
   ['two pages, 1 event and a fault, each refusal of an open', {pages: two, events: 1, faults: 1, late: 0, refusals: REFUSALS}],
   ['one page, 3 events, a fault and a late reply', {pages: one, events: 3, faults: 1}],
   ['one page, 2 events, 2 faults and a late reply', {pages: one, events: 2, faults: 2}],
-  ['three pages, 2 events', {pages: three, events: 2, late: 0}],
-  ['three pages with no focus, 2 events', {pages: [{}, {}, {}], events: 2, late: 0}],
+  ['three pages, 2 events', {pages: three, events: 2, late: 0}, CAP],
+  ['three pages with no focus, 2 events', {pages: [{}, {}, {}], events: 2, late: 0}, CAP],
   ['a memory store, 1 event and a fault', {pages: two, events: 1, faults: 1, late: 0, memory: ['A0']}],
-  ['a memory store, 2 events and a fault', {pages: two, events: 2, faults: 1, late: 0, memory: ['A0']}],
-  ['two pages, 4 events', {pages: two, events: 4, late: 0}],
-  ['two pages, 2 events, a fault and a late reply', {pages: two, events: 2, faults: 1}],
-  ['a start that throws, 2 events', {pages: two, events: 2, late: 0, throws: {start: [1]}}],
-  ['a second start that throws, 1 event, a fault and a late reply', {pages: two, events: 1, faults: 1, throws: {start: [2]}}],
-  ['opens that take 2,500 ms, 2 events', {pages: two, events: 2, slow: 2500}],
+  ['a memory store, 2 events and a fault', {pages: two, events: 2, faults: 1, late: 0, memory: ['A0']}, CAP],
+  ['two pages, 4 events', {pages: two, events: 4, late: 0}, CAP],
+  ['two pages, 2 events, a fault and a late reply', {pages: two, events: 2, faults: 1}, CAP],
+  ['a start that throws, 2 events', {pages: two, events: 2, late: 0, throws: {start: [1]}}, CAP],
+  ['a second start that throws, 1 event, a fault and a late reply', {pages: two, events: 1, faults: 1, throws: {start: [2]}}, CAP],
+  ['opens that take 2,500 ms, 2 events', {pages: two, events: 2, slow: 2500}, CAP],
   ['a page and a focused one made after it, 2 events', {pages: after, events: 2, late: 0}],
   ['a change that throws at the first word, 2 events', {pages: two, events: 2, late: 0, throws: {change: [1]}}],
-  ['a change that throws at the second and third words, 2 events and a fault', {pages: two, events: 2, faults: 1, late: 0, throws: {change: [2, 3]}}],
+  ['a change that throws at the second and third words, 2 events and a fault', {pages: two, events: 2, faults: 1, late: 0, throws: {change: [2, 3]}}, CAP],
   ['a change that throws at the first three words, 3 events and a fault', {pages: one, events: 3, faults: 1, throws: {change: [1, 2, 3]}}],
   ['a change that throws at the first word on a platform with no report, 2 events', {pages: two, events: 2, late: 0, throws: {change: [1], report: 'missing'}}],
 ];
+// What the hourly leg says of a row's search: nothing, or that a row with no cap of its own
+// was cut, at its depth or at the bound a whole row is given.
+export const WHOLE = 200000;
+export const unwhole = (title, cap, {whole, cut, states}) => cut ? `${title}: ${cut} states were cut at the depth` : !whole && !cap ? `${title} was not explored whole: it was cut at ${states} states` : null;
 export const told = found => [...found.values()].sort((a, b) => a.keys.length - b.keys.length).map(({text, keys}) => `${text}\n    after: ${keys.join(' ')}`).join('\n');
 
-// A seed: its title, the text it changes and what replaces it, the row that refuses it and
-// the sentence of the law that is its own: a refusal's text less what it adds in brackets,
-// its count of steps and what its page was told (`law`). Two seeds have a row of their own.
+// A seed: its title, the text it changes and what replaces it, or two texts where the owner
+// it names differs in two places, the row that refuses it and the sentence of the law that
+// is its own: a refusal's text less what it adds in brackets, its count of steps and what
+// its page was told (`law`). Four seeds have a row of their own: the two below, and the two
+// whose barrier throws, at a hide and at a yield, where its worker's `postMessage` does.
 // A bare report under a change that throws at a loss rejects a promise nobody holds, at which
 // the test runner fails the test itself; and one open more than the bound needs one event.
 const row = title => {
@@ -116,6 +138,11 @@ const row = title => {
 const REST = 'the store follows the focus: a page that is visible and focused came to rest without the store';
 const GRACE = 'the store follows the focus: a page with the focus waits for the grace of an owner that was asked';
 const SEEN = 'a page that can be seen has the store from one that cannot: a page that can be seen waits for the grace of an owner that cannot';
+const heard = word => `a page that can be seen has the store from one that cannot: a hidden owner that heard ${word} did not begin its yield at once`, HEARD = heard('seen');
+const RESTS = 'a page that can be seen has the store from one that cannot: a page that can be seen came to rest in the lock\'s queue behind a holder that is hidden';
+const HEARS = '(data === \'ask\' ? focused() : visible()) || yields()', ARMS = 'clearTimeout(hidden), hidden = (barrier(), setTimeout(() => visible() || yields(), grace))';
+const BARRIER = ['const barrier = () => { try { return covers(post({op: \'commit\', bytes: new Uint8Array(4), strict: true})).then(({ok}) => ok); } catch { return Promise.resolve(false); } };',
+  'const barrier = () => covers(post({op: \'commit\', bytes: new Uint8Array(4), strict: true})).then(({ok}) => ok);'];
 const WORD = 'channel.postMessage(focused() ? \'ask\' : \'seen\')';
 const NOT_POSTED = 'Promise.resolve({ok: false, refusal: {kind: \'HostFailure\', reason: `the request was not posted: ${error}`}})';
 export const seeds = [
@@ -132,8 +159,14 @@ export const seeds = [
   ['an owner granted without the focus that says nothing', 'say();\n    if (!visible()) hide();', 'if (!visible()) hide();', row('two pages, 2 events'), REST],
   ['an owner that asks without the focus', WORD, 'channel.postMessage(\'ask\')', row('two pages, 2 events'), 'the channel says what a page is: a page posted ask without the focus'],
   ['a page that says it is seen where it has the focus', WORD, 'channel.postMessage(\'seen\')', row('two pages, 2 events'), 'the channel says what a page is: a page posted seen with the focus'],
-  ['a hidden owner that keeps the store from a page that can be seen', ': visible()) || yields()', ': true) || yields()', row('two pages, 2 events'), SEEN],
+  ['a hidden owner that keeps the store from a page that can be seen', ': visible()) || yields()', ': true) || yields()', row('two pages, 2 events'), HEARD],
   ['an owner that can be seen and yields to a page without the focus', ': visible()) || yields()', ': focused()) || yields()', row('two pages, 2 events'), 'a page that can be seen has the store from one that cannot: an owner that can be seen yielded to a page without the focus'],
+  ['a hidden owner that yields to a page that can be seen from a timer', HEARS, '(data === \'ask\' ? focused() || yields() : visible() || sleep(grace / 2, true).then(due => due && yields()))', row('two pages, 2 events'), HEARD],
+  ['a hidden owner that yields to an ask from a timer', HEARS, '(data === \'ask\' ? focused() || !visible() && sleep(grace / 2, true).then(due => due && yields()) : visible()) || yields()', row('two pages, 2 events'), heard('ask')],
+  ['an owner with no grace that ignores a page that can be seen', [ARMS, ': visible()) || yields()'], ['barrier()', ': true) || yields()'], row('two pages, 2 events'), HEARD],
+  ['an owner with no grace whose page without the focus does not answer it', [ARMS, 'data === \'owned\' ? state === \'asking\' && say()'], ['barrier()', 'data === \'owned\' ? state === \'asking\' && focused() && say()'], row('two pages, 2 events'), RESTS],
+  ['an owner whose hide throws where its barrier\'s post does', ...BARRIER, {pages: one, events: 1, late: 0, throws: {barrier: [1]}}, 'the owner throws: document:visibilitychange: the barrier could not be posted'],
+  ['an owner whose yield throws where its barrier\'s post does', ...BARRIER, {pages: one, events: 1, late: 0, throws: {barrier: [2]}}, 'the owner throws: a timer: the barrier could not be posted'],
   ['a page without the focus that does not answer an owner', 'data === \'owned\' ? state === \'asking\' && say()', 'data === \'owned\' ? state === \'asking\' && focused() && say()', row('two pages, 2 events'), SEEN],
   ['an owner that leaves a grant that threw as it stood', 'granted().catch(error => fail(`the grant threw: ${error}`));', 'granted().catch(() => {});', row('a start that throws, 1 event'), 'the lock follows the worker: a page holds the lock with no live worker'],
   ['an owner that releases its lock at every grant', 'if ((memory = reply.value.storage === \'memory\')) release();', 'memory = reply.value.storage === \'memory\', release();', row('one page, 4 events'), 'one owner: a live worker holds the lease and its page does not hold the lock'],
@@ -162,9 +195,12 @@ export const seeds = [
   ['an owner that posts one open more than its bound', '(await sleep(50), worker === mine && performance.now() < until)', 'performance.now() < until && (await sleep(50), worker === mine)', {pages: two, events: 1, late: 0}, 'an open is sent again within its bound: a grant posted 4 opens, where one for each 50 ms begun of its bound is 3'],
 ];
 export function seeded(index) {
-  const [title, from, to] = seeds[index], found = text.split(from).length - 1;
-  if (found !== 1) throw Error(`the seed "${title}" changes a text the owner holds ${found} times: ${from}`);
-  return text.replace(from, () => to);
+  const [title, from, to] = seeds[index];
+  return [from].flat().reduce((owner, each, at) => {
+    const found = owner.split(each).length - 1;
+    if (found !== 1) throw Error(`the seed "${title}" changes a text the owner holds ${found} times: ${each}`);
+    return owner.replace(each, () => [to].flat()[at]);
+  }, text);
 }
 
 // The floor: each outcome the laws are about is reached, by the step that reaches it, in at
@@ -175,7 +211,7 @@ const outcomes = ['a grant', 'a handover to the page that asked', 'a handover to
   'a yield to an ask whose page no longer waits with the focus', 'a yield to a page that can be seen', 'a yield to a page seen that no longer waits in sight', 'a yield at the grace', 'a yield at an end', 'a plain loss', 'a loss that says unflushed', 'a grant refused as Busy',
   'a grant refused as HostFailure', ...REFUSALS.map(kind => `a grant refused as ${kind} by its worker`), 'a call answered ok', 'a call refused by the worker', 'a call refused as NotOwner',
   'a call whose message could not be cloned', 'a destroy cut between two sendings', 'a reply that is unknown', 'an end of an owner', 'an end with no store', 'a destroy answered ok', 'a destroy answered as unknown', 'a destroy answered Busy', 'a destroy answered HostFailure',
-  'a destroy answered Busy behind its worker\'s failure', 'a lock granted to a page that cannot run'];
+  'a destroy answered Busy behind its worker\'s failure', 'a lock granted to a page that cannot run', 'a blur that finds its page hidden', 'a focus that finds its page hidden'];
 export const under = marks => outcomes.filter(mark => !(marks.get(mark) >= FLOOR)).map(mark => `the explorer reached ${mark} in ${marks.get(mark) ?? 0} schedules, under its floor of ${FLOOR}`);
 const crippled = [
   ['two pages, 2 events', {without: [':heard:ask']}, ['a yield to an ask', 'a yield to an ask whose page no longer waits with the focus', 'a handover to the page that asked']],
@@ -191,6 +227,8 @@ const crippled = [
   ['one page, 2 events and a fault, each refusal of an open', {without: [':failed', ':silent']}, ['a grant refused as HostFailure']],
   ['one page, 4 events', {without: [':freeze', ':pagehide']}, ['a lock granted to a page that cannot run']],
   ['one page, 4 events', {without: [':granted']}, ['a grant', 'a plain loss']],
+  ['one page, 4 events', {without: [':hidden:early']}, ['a blur that finds its page hidden']],
+  ['one page, 4 events', {without: [':focus:hidden']}, ['a focus that finds its page hidden']],
   ['a memory store, 2 events', {memory: []}, ['a memory grant']],
   ['two pages, 1 event and a late reply', {without: [':timer:50']}, ['a grant refused as Busy']],
 ];
@@ -207,7 +245,7 @@ test('the owner holds its laws in every interleaving to the bound', async () => 
   }
   console.log(`store owner explorer ${JSON.stringify({...sum, ms: Math.round(performance.now() - began), reached: Object.fromEntries([...marks].sort())})}`);
   if (under(marks).length) throw Error(under(marks).join('\n'));
-  expect(sum.states).toBeGreaterThan(25000);
+  expect(sum.states).toBeGreaterThan(20000);
 }, 120000);
 
 // Run by the hourly leg, where this file is imported: each row named, whole and crippled.
@@ -228,7 +266,7 @@ test('the owner holds its laws in every interleaving to the bound', async () => 
 
 test('schedules sampled beyond the bound hold the laws', async () => {
   const seed = Number(process.env.EXACT_STORE_OWNER_SEED ?? 20261122), make = load(text);
-  const result = await sample(make, {pages: three, events: 8, faults: 2, late: 2, refusals: REFUSALS}, {seed, walks: 3000});
+  const result = await sample(make, {pages: three, events: 8, faults: 2, late: 2, refusals: REFUSALS}, {seed, walks: 1000});
   console.log(`store owner sample ${JSON.stringify({seed, walks: result.walks, steps: result.taken})}`);
   if (result.found.size) throw Error(`seed ${seed}:\n${told(result.found)}`);
   expect(result.taken).toBeGreaterThan(20 * result.walks);

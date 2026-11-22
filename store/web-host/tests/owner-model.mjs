@@ -21,7 +21,8 @@ process.on('unhandledRejection', error => unhandled(error));
 // One world: the pages of `shapes`, each with an owner over the one store. `memory` names the
 // workers whose open says the store is their memory (`A0`: page A's first), `slow` the clock
 // time an open takes, `throws` which of a page's calls of `start` and of `change` throw
-// (`{start: [2]}`: each page's second) and whether the platform's `reportError` throws or is
+// (`{start: [2]}`: each page's second), which of a page's barriers its worker's `postMessage`
+// throws at (`{barrier: [1]}`) and whether the platform's `reportError` throws or is
 // missing (`{report: 'throws'}`), `refusals` the kinds a refused open is answered with, and
 // `without` the steps a generator is crippled of, by a part of their key.
 export const REFUSALS = ['UnsupportedFormat', 'HostFailure', 'Full', 'CannotRecover', 'NotAByteStore'];
@@ -49,7 +50,7 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
 
   function page(shape, index) {
     const p = {name: 'ABC'[index], life: 'running', visible: shape.visible ?? true, focused: !!shape.focused, heard: new Map(), timers: new Map(),
-      channels: new Set(), workers: [], words: [], calls: [], asked: false, starts: 0, changes: 0, thrown: 0, reported: 0, streak: 0, row: 0};
+      channels: new Set(), workers: [], words: [], calls: [], asked: false, starts: 0, changes: 0, barriers: 0, thrown: 0, reported: 0, streak: 0, row: 0};
     const target = kind => ({
       addEventListener: (type, listener) => p.heard.set(`${kind}:${type}`, [...(p.heard.get(`${kind}:${type}`) ?? []), listener]),
       removeEventListener: (type, listener) => p.heard.set(`${kind}:${type}`, (p.heard.get(`${kind}:${type}`) ?? []).filter(each => each !== listener)),
@@ -136,13 +137,15 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     };
     function start() {
       if (throws.start?.includes(++p.starts)) throw Error((p.destroying || p.row++, 'the worker did not start'));
-      const w = {page: p, alive: true, queue: [], held: null, loose: 0, memory: memory.includes(`${p.name}${p.workers.length}`), answered: new Set(), posted: 0, uncloned: 0, opens: 0};
+      const w = {page: p, alive: true, queue: [], held: null, loose: 0, memory: memory.includes(`${p.name}${p.workers.length}`), answered: new Set(), posted: 0, uncloned: 0, barred: 0, opens: 0};
       w.port = {
         onmessage: null,
         onerror: null,
         postMessage(message) {
           // A message that holds a function cannot be cloned, and nothing of it is posted.
           if (Object.values(message).some(value => typeof value === 'function')) throw (w.uncloned++, new DOMException('a function could not be cloned', 'DataCloneError'));
+          // The owner's barrier is the one strict commit of four bytes: the page's own are of eight.
+          if (message.op === 'commit' && message.strict && message.bytes.length === 4 && throws.barrier?.includes(++p.barriers)) throw (w.barred++, Error('the barrier could not be posted'));
           w.posted++;
           w.last = message.id;
           if (!w.alive) return;
@@ -233,12 +236,13 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     if (reply.ok && message.op === 'commit' && message.strict && message.id > w.loose) w.loose = 0;
     guard('onmessage', () => w.port.onmessage?.({data: {id: message.id, ...reply}}));
   }
-  // A yield that begins in `run` posts its barrier there: who it was to, and by what. One to
-  // a page heard, by its `ask` or with `seen` its word that it can be seen and has no focus.
+  // A yield that begins in `run` posts its barrier there, or is thrown at as it posts it: who
+  // it was to, and by what. One to a page heard, by its `ask` or with `seen` its word that it
+  // can be seen and has no focus.
   function yielding(q, by, to, run, seen) {
-    const w = q && q.words.at(-1)?.owned && !q.memory && q.workers.at(-1), posted = w?.posted;
+    const w = q && q.words.at(-1)?.owned && !q.memory && q.workers.at(-1), posted = w && w.posted + w.barred;
     run();
-    if (!w || w.posted === posted) return;
+    if (!w || w.posted + w.barred === posted) return;
     q.yielded = {by, to, how: seen ? 'was seen' : 'asked'};
     marks.add(`a yield ${by}`);
     if (seen && q.visible) refuse('a page that can be seen has the store from one that cannot', 'an owner that can be seen yielded to a page without the focus');
@@ -247,9 +251,13 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     if (to && !(seen ? still : still && to.focused)) marks.add(seen ? 'a yield to a page seen that no longer waits in sight' : 'a yield to an ask whose page no longer waits with the focus');
   }
 
+  // A hidden owner that hears `ask` or `seen` between its grant and its yield, its destroy or
+  // its end begins its yield in that step, and on no timer.
   function hear(q, channel, data, from) {
+    const owes = data !== 'owned' && !q.visible && q.words.at(-1)?.owned && !q.memory && !q.yielded && !q.destroying && !q.ending;
     q.asked = true;
     yielding(q, data === 'seen' ? 'to a page that can be seen' : 'to an ask', from, () => guard('onmessage', () => channel.onmessage?.({data})), data === 'seen');
+    if (owes && !q.yielded) refuse('a page that can be seen has the store from one that cannot', `a hidden owner that heard ${data} did not begin its yield at once`);
   }
   const fire = (p, key, event = {}) => {
     if (p.words.at(-1)?.final) p.words.at(-1).signal = true;
@@ -292,7 +300,7 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
   // `quiet` the end of `hasFocus()` with no event, to be delivered as anything pending is.
   function owe(q, quiet) {
     q.owes = quiet ? 'unfocused' : 'blur';
-    things.push({id: ++serial, page: q, key: `${q.name}:${q.owes}`, focus: true, due: now, run: () => (q.owes = undefined, q.focused = false, quiet || fire(q, 'window:blur'))});
+    things.push({id: ++serial, page: q, key: `${q.name}:${q.owes}`, focus: true, due: now, run: () => (q.owes = undefined, q.focused = false, quiet || (q.visible || marks.add('a blur that finds its page hidden'), fire(q, 'window:blur')))});
   }
   function settled(q) {
     q.owes = undefined;
@@ -301,9 +309,11 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
   // The events a platform can deliver to a page, and the calls a page can make. The focus
   // moves with the widest overlap a platform can give: the incoming page's `focus` first, so
   // that two pages read `hasFocus()` true until the outgoing page's `blur`, which always
-  // comes. A page is hidden in one of three ways: behind its `blur`; with no `blur` and
-  // `hasFocus()` false; and with `hasFocus()` still true, until a later step ends it with no
-  // event. A page hidden or shown can be told so twice.
+  // comes. A page is hidden in one of four ways: behind its `blur`; with no `blur` and
+  // `hasFocus()` false; with `hasFocus()` still true, until a later step ends it with no
+  // event; and ahead of its `blur`, which finds it hidden. A hidden page can be told of a
+  // `focus`, and is then shown with the focus or without it. A page hidden or shown can be
+  // told so twice.
   function happenings(p) {
     const list = [], add = (key, run) => list.push({key: `${p.name}:${key}`, page: p, due: now, cost: 'events', run});
     const blur = quiet => (settled(p), p.focused && (p.focused = false, quiet || fire(p, 'window:blur')));
@@ -325,14 +335,18 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     if (p.life === 'cached') add('pageshow', () => (p.life = 'running', fire(p, 'window:pageshow', {persisted: true}), sight(true)));
     if (p.life !== 'running') return list;
     if (!p.visible) add('shown', () => (blur(true), sight(true)));
+    if (!p.visible && p.focused && !p.owes) add('shown:focused', () => sight(true));
     if (!p.visible) add('hidden:again', () => fire(p, 'document:visibilitychange'));
     if (!p.visible) add('freeze', () => (cut(), fire(p, 'document:freeze'), p.life = 'frozen'));
     if (p.visible) add('hidden', () => (blur(), sight(false)));
     if (p.visible && p.focused) add('hidden:quiet', () => (blur(true), sight(false)));
     if (p.visible && p.focused) add('hidden:focused', () => (settled(p), owe(p, true), sight(false)));
-    if (p.visible && !p.focused) add('focus', () => {
+    if (p.visible && p.focused) add('hidden:early', () => (settled(p), owe(p), sight(false)));
+    // A page takes the focus where it can be seen, or is told of it while it is still hidden.
+    if (!p.focused) add(p.visible ? 'focus' : 'focus:hidden', () => {
       for (const q of pages) if (q !== p && q.focused && !q.owes) owe(q);
       p.focused = true;
+      if (!p.visible) marks.add('a focus that finds its page hidden');
       fire(p, 'window:focus');
     });
     if (p.focused && p.visible && !p.owes) add('blur', () => blur());
@@ -346,8 +360,10 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     return list;
   }
 
-  // Every step that can be taken now. A page that is frozen or cached runs nothing.
-  function enabled(budget = left) {
+  // Every step that can be taken now. A page that is frozen or cached runs nothing. With
+  // `wanted`, a key that a replay takes, the events and calls are listed only where no step
+  // before them has that key: the first step of a key is the same in either list.
+  function enabled(budget = left, wanted) {
     const list = [];
     const head = lock.queue[0];
     if (!lock.held && head) {
@@ -385,6 +401,7 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
       }
     }
     for (const p of pages) if (lock.held?.page === p && lock.held.state === 'granted' && p.life === 'running') list.push({key: `${p.name}:granted`, page: p, due: now, seq: lock.held.id, run: () => enter(lock.held)});
+    if (wanted && list.some(step => step.key === wanted)) return list;
     if (budget.events > 0) for (const p of pages) list.push(...happenings(p));
     return without.length ? list.filter(step => !without.some(part => step.key.includes(part))) : list;
   }
@@ -397,7 +414,6 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     if (holder && !(lock.held?.page === holder && lock.held.state === 'running')) refuse('one owner', 'a live worker holds the lease and its page does not hold the lock');
     for (const p of pages) {
       if (p.life === 'closed') continue;
-      if (lock.held?.page === p && lock.held.state === 'granted' && p.life !== 'running') marks.add('a lock granted to a page that cannot run');
       // A lock the manager granted is the page's from its callback: until that runs, which
       // it cannot in a page that is frozen or cached, the page can give nothing up.
       const holds = lock.held?.page === p && lock.held.state === 'running', asks = lock.queue.some(request => request.page === p), live = p.workers.filter(w => w.alive);
@@ -423,24 +439,28 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
       if (p.visible && p.focused && !p.ending && !p.destroying && !last?.owned && !(last?.final && !last.signal) && !stuck) {
         refuse('the store follows the focus', `a page that is visible and focused came to rest without the store, told ${last ? JSON.stringify(last) : 'nothing'}`);
       }
+      const holder = lock.held?.state === 'running' && lock.held.page;
+      if (p.visible && holder && !holder.visible && lock.queue.some(request => request.page === p)) refuse('a page that can be seen has the store from one that cannot', 'a page that can be seen came to rest in the lock\'s queue behind a holder that is hidden');
       for (const name of ['ending', 'destroying']) if (p[name] && !p[name].settled) refuse('nothing hangs', `${name === 'ending' ? 'end()' : 'destroy()'} did not settle`);
     }
   }
 
-  async function take(step) {
+  // `checked`: the step is one a replay takes again, whose state was checked when it was reached.
+  async function take(step, checked) {
     during = step.key;
     if (step.cost && left[step.cost] !== Infinity) left[step.cost]--;
     now = Math.max(now, step.due);
     step.run();
     await tick();
-    check();
+    if (lock.held?.state === 'granted' && !['running', 'closed'].includes(lock.held.page.life)) marks.add('a lock granted to a page that cannot run');
+    if (!checked) check();
   }
   // The state, as far as the platform and the checks tell states apart.
   function print() {
     return JSON.stringify([left, lock.held && [lock.held.page.name, lock.held.state], lock.queue.map(request => request.page.name),
       store.lease && [store.lease.page.name, store.lease.alive], store.fresh, destroyed.map(each => [each.page.name, each.locked]),
       things.map(thing => [thing.key, thing.asked]),
-      pages.map(p => [p.life, p.visible, p.focused, p.asked, Math.min(p.starts, Math.max(0, ...throws.start ?? [])), Math.min(p.changes, Math.max(0, ...throws.change ?? [])), p.streak, p.over, p.destroying?.failed, p.ending?.settled, p.destroying?.settled, p.words.at(-1), p.channels.size,
+      pages.map(p => [p.life, p.visible, p.focused, p.asked, Math.min(p.starts, Math.max(0, ...throws.start ?? [])), Math.min(p.changes, Math.max(0, ...throws.change ?? [])), Math.min(p.barriers, Math.max(0, ...throws.barrier ?? [])), p.streak, p.over, p.destroying?.failed, p.ending?.settled, p.destroying?.settled, p.words.at(-1), p.channels.size,
         [...p.heard.values()].reduce((sum, list) => sum + list.length, 0),
         [...p.timers.values()].sort((a, b) => a.due - b.due || a.id - b.id).map(timer => [timer.ms, Math.max(0, timer.due - now)]),
         p.workers.filter(w => w.alive).map(w => [w.held, w.loose ? w.queue.filter(message => message.id <= w.loose).length : -1, w.silent, w.memory, w.refused, w.queue.map(message => [message.op, message.strict, Math.max(0, message.due - now)]), w === p.granted]),
@@ -484,10 +504,10 @@ async function replay(make, scenario, keys, through) {
   for (const key of keys) {
     if (w.bad.length && !through) break;
     w.bad.length = 0;
-    const step = w.enabled().find(each => each.key === key);
+    const step = w.enabled(undefined, key).find(each => each.key === key), last = taken === keys.length - 1;
     if (!step) throw Error(`the explorer cannot take ${key} after ${keys.slice(0, taken).join(' ')}`);
-    had = new Set(w.marks);
-    await w.take(step);
+    if (last) had = new Set(w.marks);
+    await w.take(step, !last && !through);
     taken++;
   }
   // What the last step reached, which no step before it had.
