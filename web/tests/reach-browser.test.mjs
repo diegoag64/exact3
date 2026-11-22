@@ -6,6 +6,8 @@ import {cdpBrowser,suiteBrowser} from '../../tools/browser/launch.mjs';
 const root=resolve(import.meta.dir,'../..');let browser,server,temp,data,cases,html,requests=[],waiting=[];
 const webkit=process.env.EXACT_REACH_BROWSER==='webkit';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// Await the journey before entering the matcher so Bun keeps servicing Playwright's pipe.
+const refusalMessage=pending=>pending.then(()=>undefined,error=>error.message);
 function releaseReplies(){for(const done of waiting.splice(0))done(new Response('',{status:500}));}
 function replaceOnce(s,a,b){if(s.split(a).length!==2)throw Error('seed anchor must match once: '+a);return s.replace(a,b)}
 beforeAll(async()=>{
@@ -53,11 +55,29 @@ async function compare(mutate=s=>s,contained=false,journey=data){
       expect(mounted.filter(id=>id!==tail).length,'ordinary band beside the margin edge').toBeLessThanOrEqual(9);
     }
     if(contained){
-      await evaluate(`${list}.scrollTop=400`);await evaluate(frame);
-      const before=await evaluate(`({top:document.querySelector('[data-testid=row-10]').getBoundingClientRect().top,scroll:${list}.scrollTop})`);
-      await evaluate(`${list}.firstElementChild.style.height='80px'`);await evaluate(frame);
-      const after=await evaluate(`({top:document.querySelector('[data-testid=row-10]').getBoundingClientRect().top,scroll:${list}.scrollTop})`);
-      expect(after.top).toBe(before.top);expect(after.scroll).toBe(before.scroll+40);
+      const {before,after}=await evaluate(`(async()=>{
+        const scroller=${list},first=scroller.firstElementChild;
+        const row=scroller.querySelector('[data-testid=row-10]');
+        const view=()=>({top:row.getBoundingClientRect().top,scroll:scroller.scrollTop});
+        const landed=new Promise(done=>scroller.addEventListener('scroll',done,{once:true}));
+        scroller.scrollTop=400;
+        await landed;
+        const before=view();
+        const resized=new Promise(done=>{
+          const observer=new ResizeObserver(()=>{
+            if(first.getBoundingClientRect().height!==80)return;
+            observer.disconnect();
+            done();
+          });
+          observer.observe(first);
+        });
+        first.style.height='80px';
+        await resized;
+        return {before,after:view()};
+      })()`);
+      expect(before.scroll).toBe(400);
+      expect(after.top,'native anchoring keeps the visible row in place').toBe(before.top);
+      expect(after.scroll).toBe(before.scroll+40);
     }
     return states;
   });
@@ -76,7 +96,7 @@ const paging={
 test('window paging mounts the margin edge and repeats only after data grows',async()=>{
   await compare(s=>s,false,paging);
   const seed=replaceOnce(data.html,'windowEdgePins(state,first,end,offset,height,pins);','');
-  await expect(compare(()=>seed,false,paging)).rejects.toThrow('20|true|false|1');
+  expect(await refusalMessage(compare(()=>seed,false,paging))).toContain('20|true|false|1');
 },30000);
 test('window paging keeps a failed page settled while the same edge leaves and returns',async()=>{
   await compare(s=>s,false,{
@@ -86,17 +106,18 @@ test('window paging keeps a failed page settled while the same edge leaves and r
     requests:2,
   });
 },30000);
-for(const [name,from,to]of [
+for(const [name,from,to,reason=/expect\(/]of [
     ['every scroll','if(within&&armed)','if(within)'],
     ['never rearms','if(!within)armed=true;',''],
     ['margin ignored','after=px(parts[1]||parts[0])','after=0'],
     ['failed page never rearms','if(!within)armed=true;','if(!within&&false)armed=true;'],
     ['repeats without leaving the band','if(!within)armed=true;','armed=true;'],
     ['requests after last','((resources[0].value.length<60)?(!resources[0].pending):(resources[0].value.length<60))','(!resources[0].pending)'],
-    ['anchoring disabled','function listEdge(n,row){','function listEdge(n,row){n.style.overflowAnchor="none";'],
+    ['anchoring disabled','function listEdge(n,row){','function listEdge(n,row){n.style.overflowAnchor="none";',
+      'native anchoring keeps the visible row in place'],
 ])test('served journey refuses '+name,async()=>{
   const seed=replaceOnce(data.contained_html,from,to);
-  await expect(compare(()=>seed,true)).rejects.toThrow(/expect\(/);
+  expect(await refusalMessage(compare(()=>seed,true))).toMatch(reason);
   console.info('reach browser seed refused: '+name);
 },60000);
 test('arithmetic matches the runner boundary; observer includes the zero-area boundary',async()=>{
@@ -180,5 +201,5 @@ test('reach margins mount a bounded band at two list sizes',async()=>{
   for(const size of [200,2000])await readMarginBand(size);
   const seed=source=>replaceOnce(source,'pins.push(last);',
     'for(let row=0;row<next.length;row++)if(row<first||row>=end)pins.push(row);');
-  await expect(readMarginBand(200,seed)).rejects.toThrow('an authored margin keeps a bounded band');
+  expect(await refusalMessage(readMarginBand(200,seed))).toContain('an authored margin keeps a bounded band');
 });
