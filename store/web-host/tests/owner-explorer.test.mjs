@@ -77,6 +77,7 @@ export const seeds = [
   ['an owner that answers a reply owed at its worker\'s end', 'resolve({unknown: true});', 'resolve({ok: false, refusal: {kind: \'Closed\'}});', row('one page, 4 events'), 'a page is told the truth: a reply owed at a worker\'s end was not told as unknown'],
   ['an owner that leaves a reply owed at its worker\'s end', 'for (const resolve of [...pending.values()]) resolve({unknown: true});', '', row('one page, 4 events'), 'nothing hangs: a reply owed at a worker\'s end was not answered'],
   ['an owner that asks as it ends', 'if (!visible() || over) return;', 'if (!visible()) return;', row('two pages, 2 events'), 'an ended owner asks for nothing: an owner that was ending or ended'],
+  ['an owner that posts one open more than its bound', '(await sleep(50), worker === mine && performance.now() < until)', 'performance.now() < until && (await sleep(50), worker === mine)', row('two pages, 2 events'), 'an open is sent again within its bound: a grant posted 4 opens'],
   ['an owner that sends its destroy to a worker whose close was refused', '?.ok && state === \'destroying\') (stop(), begin());', '&& state === \'destroying\') (stop(), begin());', row('one page, 3 events, a fault and a late reply'), 'destroy: a destroy was posted to a worker that holds the store open'],
 ];
 export function seeded(index) {

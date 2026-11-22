@@ -407,8 +407,10 @@ for (const engine of engines) {
 // One page owns the store and yields it (INTERFACE.md, "The owner in the page"): two pages of
 // one profile in each engine, on the release and the development module. Every case passes,
 // each seed is refused by its case in the words of its own fault, and the stub owner, which
-// opens and never yields, is refused by every case that needs an owner. Safari's automation
-// session is one window, so it runs none of this.
+// opens and never yields, is refused by every case that needs an owner. The cases take their
+// bounds from the engine's clock, read first and printed as the least, the middle and the
+// most of its readings in ms, over `EXACT_STORE_OWNER_CLOCK` workers where that is set.
+// Safari's automation session is one window, so it runs none of this.
 const ownerModule = process.env.EXACT_STORE_OWNER ?? '/owner.mjs';
 for (const engine of engines.slice(0, 3)) {
   test(`${engine} pages hand the byte store over, and seeded owners are refused`, async () => {
@@ -437,10 +439,10 @@ for (const engine of engines.slice(0, 3)) {
         return () => said;
       };
       for (const dev of [false, true]) {
-        const suite = ownerSuite({context, origin, dev, tag: engine, module: ownerModule, reasons, fetched: () => fetches});
-        const sound = {}, seeds = {}, stub = {};
+        const suite = ownerSuite({context, origin, dev, tag: engine, module: ownerModule, reasons, fetched: () => fetches, samples: Number(process.env.EXACT_STORE_OWNER_CLOCK ?? 2)});
+        const sound = {}, seeds = {}, stub = {}, clock = (await suite.clock()).readings;
         for (const name of suite.names) sound[name] = await suite.run(name);
-        const quick = ownerSuite({context, origin, dev, tag: `${engine}-seeded`, module: ownerModule, wait: 1500});
+        const quick = ownerSuite({context, origin, dev, tag: `${engine}-seeded`, module: ownerModule, wait: 1500, clock: suite.clock});
         for (const [title, name, kinds, words] of suite.seeds) {
           seeds[title] = await refused(quick, name, kinds);
           if (!seeds[title].includes(words)) throw Error(`${title} was not refused by ${name} for its own reason: ${seeds[title]}`);
@@ -449,7 +451,7 @@ for (const engine of engines.slice(0, 3)) {
           stub[name] = await refused(quick, name, {a: {module: '/tests/owner-stub.mjs'}});
           if (stub[name] === 'passed') throw Error(`the stub owner, which never yields, passed ${name}`);
         }
-        result[dev ? 'development' : 'release'] = {sound, seeds, stub};
+        result[dev ? 'development' : 'release'] = {clock, sound, seeds, stub};
       }
       console.log(`${engine} owner checks ${JSON.stringify(result)}`);
     } finally {

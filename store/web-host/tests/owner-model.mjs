@@ -100,7 +100,7 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     };
     function start() {
       if (throws === 'start' && !p.threw) throw Error((p.threw = true, 'the worker did not start'));
-      const w = {page: p, alive: true, queue: [], held: null, loose: 0, memory: memory.includes(`${p.name}${p.workers.length}`), answered: new Set(), posted: 0};
+      const w = {page: p, alive: true, queue: [], held: null, loose: 0, memory: memory.includes(`${p.name}${p.workers.length}`), answered: new Set(), posted: 0, opens: 0};
       w.port = {
         onmessage: null,
         onerror: null,
@@ -108,6 +108,8 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
           w.posted++;
           w.last = message.id;
           if (!w.alive) return;
+          // A grant sends its open again each 50 ms while `opening` has not passed.
+          if (message.op === 'open' && ++w.opens > Math.ceil(bounds.opening / 50)) refuse('an open is sent again within its bound', `a grant posted ${w.opens} opens, where one for each 50 ms begun of its bound is ${Math.ceil(bounds.opening / 50)}`);
           if (message.op === 'close' && w.loose && !p.destroying) refuse('a yield is its barrier', 'a close was posted over a relaxed commit behind no strict commit that was acknowledged');
           if (message.op === 'commit' && !message.strict) w.loose = message.id;
           w.queue.push({...message, seq: ++serial, due: now + (message.op === 'open' ? slow : 0)});

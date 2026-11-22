@@ -9,6 +9,24 @@ const stamp = () => performance.timeOrigin + performance.now();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const shown = [];
 addEventListener('pageshow', event => shown.push(event.persisted));
+// A wait on the page's own timers: a timer the owner armed before this one, for no longer,
+// has run when it ends, and so has all that the owner did when its timer ran.
+const after = ms => sleep(ms).then(() => sleep(0));
+// What the owner does at once is noted as it does it: each word it posts on the store's
+// channel, in `said`, and the time of each request it makes for the lock, in `asked`.
+const Channel = BroadcastChannel, held = navigator.locks;
+let locks = held;
+globalThis.BroadcastChannel = class extends Channel {
+  mine = log;
+  postMessage(message) {
+    this.mine?.said.push(message);
+    super.postMessage(message);
+  }
+};
+Object.defineProperty(navigator, 'locks', {configurable: true, value: {
+  request: (...args) => (log?.asked.push(stamp()), locks.request(...args)),
+  query: () => held.query(),
+}});
 
 function keyFor(number) {
   const bytes = new Uint8Array(40);
@@ -47,20 +65,21 @@ const seeds = {
     };
   },
   unlocked() {
-    Object.defineProperty(navigator, 'locks', {configurable: true, value: {
-      request: (name, options, held) => Promise.resolve().then(() => (held ?? options)({name})),
-    }});
+    locks = {request: (name, options, held) => Promise.resolve().then(() => (held ?? options)({name}))};
   },
 };
 
 let store, log, sent = [];
-// The worker the owner is given: the shipped one, with each message it is posted noted, one
-// operation held at a gate where a case asks, and its end delayed where a case asks. The
-// owner's barrier is answered here, and not sent, where a case names its answer: `ok` under
-// the seed, or the refusal `barrier`. A worker's failure is the engine's own `error` event,
-// passed on unless the seed is a worker that fails without a word.
-function worker({path, seed, lag = 0, barrier, busy}) {
+// The worker the owner is given: the shipped one, with each message it is posted noted. Where
+// a case asks, the first of one operation is held at a gate with every message posted to that
+// worker behind it, until the case lets them pass; and a worker the owner ends goes on, as
+// one whose end lags, until the case releases it. The owner's barrier is answered here, and
+// not sent, where a case names its answer: `ok` under the seed, or the refusal `barrier`. A
+// worker's failure is the engine's own `error` event, counted, and passed on unless the seed
+// is a worker that fails without a word.
+function worker({path, seed, lag, barrier, busy}) {
   const real = new Worker(new URL(path, location.href), {type: 'module'});
+  let behind;
   const mine = log, ops = new Map(), own = [], port = {
     onmessage: null,
     onerror: null,
@@ -76,12 +95,19 @@ function worker({path, seed, lag = 0, barrier, busy}) {
         return void queueMicrotask(() => port.onmessage({data: {id: message.id, ...reply}}));
       }
       const send = () => real.postMessage(message, transfer);
-      if (mine.gate === message.op) mine.pass = send, mine.gate = `${message.op} reached`;
-      else send();
+      if (behind) behind.push(send);
+      else if (mine.gate === message.op) {
+        behind = [send];
+        mine.gate = `${message.op} reached`;
+        mine.pass = () => {
+          for (const each of behind) each();
+          behind = undefined;
+        };
+      } else send();
     },
     terminate() {
       mine.ended.push(stamp());
-      if (lag) setTimeout(() => real.terminate(), lag);
+      if (lag) mine.release = () => real.terminate();
       else real.terminate();
     },
   };
@@ -93,6 +119,7 @@ function worker({path, seed, lag = 0, barrier, busy}) {
   };
   real.onerror = event => {
     event.preventDefault();
+    mine.failed++;
     if (seed !== 'mute') port.onerror?.(event);
   };
   mine.real = real;
@@ -122,7 +149,7 @@ window.rig = {
   // `gate` holds the first of that operation from the owner's first worker on.
   async start(name, {module = '/owner.mjs', path = '/worker.mjs', seed, lag, slow, barrier, busy, gate, ...options} = {}) {
     seeds[seed]?.();
-    const mine = log = {posted: [], answered: [], workers: [], at: {}, ended: [], events: [], loose: 0, gate};
+    const mine = log = {posted: [], answered: [], workers: [], at: {}, ended: [], events: [], said: [], asked: [], failed: 0, loose: 0, gate};
     sent = [];
     const {owner} = await import(module);
     store = owner(name, () => worker({path, seed, lag, barrier, busy}), {...options,
@@ -130,7 +157,10 @@ window.rig = {
       change: ({owned, opened, refusal, unflushed}) => mine.events.push({owned, at: stamp(), made: opened?.made, fresh: opened?.fresh, storage: opened?.storage, refusal: refusal?.kind, unflushed})});
   },
   // `workers` are the operations each worker the owner started was posted, and `answered` the operations replied to.
-  log: () => ({posted: log.posted, answered: log.answered, workers: log.workers, at: log.at, ended: log.ended, events: log.events, gate: log.gate, loose: log.loose}),
+  // `said`, `asked` and `failed` are above; `destroyed` is how `destroys` was answered.
+  log: () => ({posted: log.posted, answered: log.answered, workers: log.workers, at: log.at, ended: log.ended, events: log.events, gate: log.gate, loose: log.loose,
+    said: log.said, asked: log.asked, failed: log.failed, destroyed: log.destroyed}),
+  after,
   // Waits until the page's last word is `owned`, and says whether it came.
   async until(owned, ms = 5000) {
     for (const end = performance.now() + ms; performance.now() < end; await sleep(5)) {
@@ -144,12 +174,14 @@ window.rig = {
   pass() { log.gate = undefined; log.pass(); },
   // Ends the worker behind the owner's back: it answers nothing more and says nothing.
   kill() { log.real.terminate(); },
+  // Ends, for the engine, the worker whose end lagged.
+  release() { log.release(); },
   // Ends a worker `bare` kept, and its lease with it.
   drop() { window.kept.port.terminate(); },
   // Every message an owner posts on the store's channel from here on, this page's included.
   listen(title) {
     window.heard = [];
-    window.listening = new BroadcastChannel(title);
+    window.listening = new Channel(title);
     window.listening.onmessage = event => window.heard.push(event.data);
   },
   heard: () => window.heard,
@@ -172,11 +204,47 @@ window.rig = {
     return {found, ms: performance.now() - began};
   },
   call: async (op, fields) => kind(await store.call(op, fields)),
+  // A request whose reply may never come: `sent` says how it was answered.
+  owe(op) {
+    const entry = {op, answer: 'pending'};
+    sent.push(entry);
+    store.call(op).then(reply => { entry.answer = kind(reply); });
+  },
   destroy: async () => kind(await store.destroy()),
+  // A destroy whose reply may never come: the log says how it was answered.
+  destroys() {
+    const mine = log;
+    mine.destroyed = 'pending';
+    store.destroy().then(reply => { mine.destroyed = kind(reply); });
+  },
   end: () => store.end(),
   locks: async name => {
-    const {held, pending} = await navigator.locks.query();
-    return {held: held.filter(lock => lock.name === name).length, pending: pending.filter(lock => lock.name === name).length};
+    const {held: has, pending} = await held.query();
+    return {held: has.filter(lock => lock.name === name).length, pending: pending.filter(lock => lock.name === name).length};
+  },
+  // The engine's clock: for each of `count` new names, a new worker timed from its start
+  // over the open that makes the store, a close and, where `whole`, a second open and its
+  // close; and where `whole` a second worker, over its open of the store that is there, a
+  // close and a destroy.
+  async clock(name, path, count, whole) {
+    const times = {made: [], close: [], again: [], open: [], destroy: []};
+    for (let i = 0; i < count; i++) {
+      for (const ops of whole ? [['made', 'close', 'again', 'close'], ['open', 'close', 'destroy']] : [['made', 'close']]) {
+        let began = performance.now(), id = 0;
+        const port = new Worker(new URL(path, location.href), {type: 'module'});
+        for (const as of ops) {
+          const op = as === 'close' || as === 'destroy' ? as : 'open', reply = await new Promise(resolve => {
+            port.onmessage = ({data}) => data.id === id && resolve(data);
+            port.postMessage({id: ++id, op, name: `${name}-${i}`, epoch: 1n});
+          });
+          if (!reply.ok) throw Error(`the clock's ${op} was answered ${kind(reply)}`);
+          times[as].push(performance.now() - began);
+          began = performance.now();
+        }
+        port.terminate();
+      }
+    }
+    return times;
   },
   // A worker with no owner: an open's answer, and the order of its calls where the worker records it.
   async bare(name, path, epoch = 1, keep = false) {
