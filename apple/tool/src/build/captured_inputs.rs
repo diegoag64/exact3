@@ -1,0 +1,224 @@
+#[derive(Clone, Copy)]
+pub(super) struct CapturedInputs {
+    pub clock: bool,
+    pub shown: bool,
+}
+impl CapturedInputs {
+    pub fn for_plan(
+        plan: &exact_plan::Plan,
+        clock: bool,
+        scroll: bool,
+        companion: bool,
+    ) -> Option<Self> {
+        use exact_plan::EventKind;
+        let shown = crate::selection::alerts(plan)
+            || crate::selection::native(plan, "Field")
+            || plan.handlers.iter().any(|h| {
+                matches!(
+                    h.event,
+                    EventKind::Press | EventKind::Input | EventKind::Change
+                )
+            });
+        (clock || shown || scroll || companion).then_some(Self { clock, shown })
+    }
+
+    pub fn prefix(self) -> &'static str {
+        "exact_clock_shown_"
+    }
+
+    pub fn image_prefix(self) -> &'static str {
+        "exact_images_clock_shown_"
+    }
+
+    pub fn emit(
+        self,
+        header: &mut String,
+        swift: &mut String,
+        native: bool,
+        reports: bool,
+        development: bool,
+        inspect: bool,
+        companion: bool,
+        accessible: bool,
+    ) {
+        let mut emit = |selected, name: &str, result: &str, args: &str| {
+            if selected {
+                let override_ = matches!(
+                    name,
+                    "take"
+                        | "free"
+                        | "acknowledge"
+                        | "refuse"
+                        | "press"
+                        | "text"
+                        | "run"
+                        | "run_shown"
+                        | "shown_identity"
+                        | "wake"
+                );
+                let mut symbol = format!(
+                    "{}{name}",
+                    if companion && override_ {
+                        self.image_prefix()
+                    } else {
+                        self.prefix()
+                    }
+                );
+                if companion && accessible && name == "take" {
+                    symbol += "_accessible";
+                }
+                *header += &format!("{result} {symbol}({args});\n");
+                *swift += &format!("let exact_session_{name} = {symbol}\n");
+            }
+        };
+        emit(true, "open", "bool", "void *, const uint8_t *, size_t");
+        emit(true, "resize", "bool", "void *, float, float, float");
+        emit(true, "back", "bool", "void *");
+        emit(true, "run", "bool", "void *");
+        emit(true, "take", "void *", "void *");
+        emit(true, "free", "void", "void *");
+        emit(true, "error", "const uint8_t *", "void *, size_t *");
+        emit(true, "url", "const uint8_t *", "void *, size_t *");
+        emit(
+            true,
+            "acknowledge",
+            "bool",
+            "void *, const ExactSceneAcknowledgement *",
+        );
+        emit(
+            true,
+            "refuse",
+            "bool",
+            "void *, const ExactSceneAcknowledgement *",
+        );
+        emit(
+            inspect || development,
+            "drive",
+            "const uint8_t *",
+            "void *, const uint8_t *, size_t, size_t *",
+        );
+        emit(true, "fixtures", "bool", "void *, const uint8_t *, size_t");
+        emit(
+            development,
+            "development_sites",
+            "bool",
+            "void *, const uint8_t *, size_t",
+        );
+        emit(
+            reports,
+            "scrolled",
+            "bool",
+            "void *, uint64_t, const ExactSceneTarget *, double",
+        );
+        emit(
+            native,
+            "native",
+            "bool",
+            "void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t",
+        );
+        emit(
+            native,
+            "native_decision",
+            "bool",
+            "void *, ExactSceneNativeDecision *",
+        );
+        emit(
+            native,
+            "resize_with_insets",
+            "int32_t",
+            "void *, float, float, float, ExactSafeAreaInsets",
+        );
+        emit(native, "viewport_cover", "bool", "void *");
+        emit(native, "viewport_layout_pass", "uint64_t", "void *");
+        emit(self.clock, "live_clock", "bool", "void *, ExactNow");
+        if self.clock {
+            emit(
+                true,
+                "deadline",
+                "bool",
+                "void *, double, double *, double *, ExactArmedDeadline **",
+            );
+            emit(
+                true,
+                "wake",
+                "bool",
+                "void *, const ExactArmedDeadline *, double, bool *",
+            );
+        }
+        if self.shown {
+            emit(
+                native,
+                "alert_target",
+                "bool",
+                "void *, const ExactSceneTarget *",
+            );
+            emit(true, "run_shown", "bool", "void *, bool *");
+            emit(true, "shown_identity", "ExactShownIdentity *", "void *");
+            emit(
+                true,
+                "press",
+                "bool",
+                "void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *",
+            );
+            emit(true, "text", "bool", "void *, const ExactSceneTarget *, const ExactShownIdentity *, const uint8_t *, size_t, bool *");
+        }
+        if companion {
+            let prefix = self.image_prefix();
+            if reports {
+                *header += &format!(
+                    "bool {prefix}scrolled(void *, uint64_t, const ExactSceneTarget *, double);\n"
+                );
+                *swift += &format!("let exact_images_scrolled = {prefix}scrolled\n");
+            }
+            *header += &format!("bool {prefix}sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);\n");
+            *swift += &format!("let exact_images_sizes = {prefix}sizes\n");
+        }
+    }
+}
+
+// Compile the same flags and select the same piece as the link. The companion cases
+// still carry a clock-capable runner even when the plan selects no wake handler.
+pub(super) fn check_clock(
+    clock: bool,
+    capture: Option<CapturedInputs>,
+    archive: &str,
+    args: &[String],
+) -> crate::Result<()> {
+    let defines = |flag| {
+        args.windows(2)
+            .any(|pair| pair[0] == "-D" && pair[1] == flag)
+    };
+    if defines("CLOCK") != clock
+        || defines("CAPTURED_CLOCK") != clock
+        || capture.is_some_and(|capture| capture.clock != clock)
+        || match archive {
+            "vectors" | "image_reports" => false,
+            "images" | "inputs" => !clock,
+            _ => clock,
+        }
+    {
+        return Err(format!(
+            "Swift clock and {archive} archive disagree with the plan clock selection"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[test]
+fn compile_clock_check_refuses_divergent_flags_and_archives() {
+    let flags = crate::strings(&["-D", "CLOCK", "-D", "CAPTURED_CLOCK"]);
+    let inputs = Some(CapturedInputs {
+        clock: true,
+        shown: true,
+    });
+    assert!(check_clock(true, inputs, "inputs", &flags).is_ok());
+    let wrong_swift = check_clock(true, inputs, "inputs", &flags[..2]).unwrap_err();
+    assert!(wrong_swift
+        .to_string()
+        .contains("disagree with the plan clock selection"));
+    let wrong_archive = check_clock(true, inputs, "shown", &flags).unwrap_err();
+    assert!(wrong_archive
+        .to_string()
+        .contains("disagree with the plan clock selection"));
+}

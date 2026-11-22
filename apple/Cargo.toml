@@ -10,6 +10,7 @@ name = "exact_apple_session"
 crate-type = ["staticlib", "rlib"]
 
 [features]
+captured-archive = []
 canvas-draw = ["dep:exact-engine-carrier", "dep:exact-canvas", "dep:exact-plan", "dep:exact-kernel", "dep:exact-runner", "dep:exact-textflow"]
 
 [dependencies]

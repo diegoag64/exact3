@@ -1,17 +1,79 @@
 use super::*;
-pub fn select(plan: &exact_plan::Plan, out: &Path, sdk: &str, triple: &str, development: bool, sources: &mut Vec<PathBuf>) -> Result<()> {
-    if plan.fetches.is_empty() { return Ok(()) }
-    sources.extend([archive(out,sdk,triple,development)?,root().join("apple/transport/TransportHost.swift")]);Ok(())
+pub fn select(
+    plan: &exact_plan::Plan,
+    out: &Path,
+    sdk: &str,
+    triple: &str,
+    development: bool,
+    selected: Option<&str>,
+    sources: &mut Vec<PathBuf>,
+) -> Result<()> {
+    if plan.fetches.is_empty() {
+        return Ok(());
+    }
+    sources.extend([
+        archive_with(out, sdk, triple, development, selected)?,
+        root().join("apple/transport/TransportHost.swift"),
+    ]);
+    Ok(())
 }
 pub fn archive(out: &Path, sdk: &str, triple: &str, development: bool) -> Result<PathBuf> {
-    let source=root().join("apple/transport/Carrier.swift");
-    let header=source.with_extension("h");
-    fs::copy(&header,out.join("Carrier.h")).map_err(|e|e.to_string())?;
-    let archive=out.join("libExactTransport.a");
-    let mut args=strings(&["swiftc","-Osize","-whole-module-optimization","-swift-version","5","-parse-as-library","-emit-library","-static","-emit-module","-module-name","ExactTransport","-sdk",sdk,"-target",triple,"-import-objc-header"]);
-    args.push(header.display().to_string());args.extend(strings(&["-I",out.to_str().unwrap(),"-I",root().join("apple/include").to_str().unwrap()]));
+    archive_with(out, sdk, triple, development, None)
+}
+fn archive_with(
+    out: &Path,
+    sdk: &str,
+    triple: &str,
+    development: bool,
+    selected: Option<&str>,
+) -> Result<PathBuf> {
+    let source = root().join("apple/transport/Carrier.swift");
+    let header = source.with_extension("h");
+    let header = if let Some(prefix) = selected {
+        let out_header = out.join("Carrier.h");
+        let contents = fs::read_to_string(header).map_err(|e| e.to_string())?;
+        let declarations = format!("void {prefix}carrier_poll(void *, void *, void (*)(void *, void *), void (*)(void *, uint64_t));\nconst uint8_t *{prefix}carrier_deliver(void *, const void *, void *, size_t *);\n");
+        fs::write(&out_header, contents + &declarations).map_err(|e| e.to_string())?;
+        out_header
+    } else {
+        fs::copy(&header, out.join("Carrier.h")).map_err(|e| e.to_string())?;
+        header
+    };
+    let archive = out.join("libExactTransport.a");
+    let mut args = strings(&[
+        "swiftc",
+        "-Osize",
+        "-whole-module-optimization",
+        "-swift-version",
+        "5",
+        "-parse-as-library",
+        "-emit-library",
+        "-static",
+        "-emit-module",
+        "-module-name",
+        "ExactTransport",
+        "-sdk",
+        sdk,
+        "-target",
+        triple,
+        "-import-objc-header",
+    ]);
+    args.push(header.display().to_string());
+    args.extend(strings(&[
+        "-I",
+        out.to_str().unwrap(),
+        "-I",
+        root().join("apple/include").to_str().unwrap(),
+    ]));
     source_paths(&mut args, out, sdk);
-    if development {args.extend(strings(&["-D","DEVELOPMENT"]));}
+    if development {
+        args.extend(strings(&["-D", "DEVELOPMENT"]));
+    }
+    if let Some(prefix) = selected {
+        let aliases = out.join("CarrierSelection.swift");
+        fs::write(&aliases, format!("let exact_carrier_poll = {prefix}carrier_poll\nlet exact_carrier_deliver = {prefix}carrier_deliver\n")).map_err(|e| e.to_string())?;
+        args.push(aliases.display().to_string());
+    }
     args.extend([
         source.display().to_string(),
         "-emit-module-path".into(),
@@ -22,6 +84,11 @@ pub fn archive(out: &Path, sdk: &str, triple: &str, development: bool) -> Result
     run_swift(&args, out)?;
     Ok(archive)
 }
-pub fn byte_specimens(options: Options) -> Result<(Product,Product,Product,Product)> {
-    Ok((app_product(options,"hello",false,false)?,app_product(options,"hello",true,true)?,app_product(options,"notes",false,false)?,app_product(options,"notes",true,false)?))
+pub fn byte_specimens(options: Options) -> Result<(Product, Product, Product, Product)> {
+    Ok((
+        app_product(options, "hello", false, false)?,
+        app_product(options, "hello", true, true)?,
+        app_product(options, "notes", false, false)?,
+        app_product(options, "notes", true, false)?,
+    ))
 }

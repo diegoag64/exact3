@@ -323,3 +323,9 @@ fn canvas_colour_admission_names_the_node_and_attribute() {
         "valid sRGB must reach roster selection: {srgb}"
     );
 }
+
+#[test]
+fn a_non_image_product_refuses_the_live_image_constructor() {
+    let symbols = "0000000100000040 T _exact_images_clock_shown_create_styled_inputs\n";
+    assert_eq!(image_roots(symbols), ["exact_images_clock_shown_create"]);
+}

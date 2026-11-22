@@ -465,7 +465,7 @@ pub fn image_roots(symbols: &str) -> Vec<&'static str> {
     [
         "SceneImageView",
         "ImageLoader",
-        "exact_images_create",
+        "exact_images_clock_shown_create",
         "exact_images_snapshot_source",
     ]
     .into_iter()

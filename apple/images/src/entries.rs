@@ -1,0 +1,215 @@
+use super::*;
+
+macro_rules! constructor {
+    ($prefix:literal, $name:ident, $symbol:literal, $factory:ident, $measure:ty, $scroll:literal) => {
+        /// # Safety
+        /// Plan and callback follow exact_session_create. Links transfers once.
+        #[export_name = concat!($prefix, $symbol)]
+        pub unsafe extern "C" fn $name(
+            bytes: *const u8,
+            len: usize,
+            id: u64,
+            width: f32,
+            height: f32,
+            font: f32,
+            measure: $measure,
+            links: *mut c_void,
+        ) -> *mut c_void {
+            SelectedSession::build::<true>(id, || {
+                captured::$factory::<Source, $scroll>(
+                    (bytes, len),
+                    id,
+                    Viewport {
+                        width,
+                        height,
+                        font,
+                    },
+                    measure,
+                    links,
+                )
+            })
+            .map_or(ptr::null_mut(), ImageSession::into_raw)
+        }
+    };
+}
+
+macro_rules! companion {
+    ($module:ident, $prefix:literal, $source:ty, $dispatch:expr; $($extra:ident),*) => {
+        pub mod $module {
+            use super::*;
+            type Source = $source;
+            type SelectedSession = ImageSession<Source>;
+            const DISPATCH: Option<Dispatch<Source>> = $dispatch;
+
+            constructor!($prefix, exact_images_create, "create", unstyled_engine, Option<Measure>, false);
+            constructor!($prefix, exact_images_create_styled, "create_styled", styled_engine, StyledMeasure, false);
+            constructor!($prefix, exact_images_create_inputs, "create_inputs", unstyled_engine, Option<Measure>, true);
+            constructor!($prefix, exact_images_create_styled_inputs, "create_styled_inputs", styled_engine, StyledMeasure, true);
+
+            #[export_name = concat!($prefix, "take")]
+            pub unsafe extern "C" fn exact_images_take(raw: *mut c_void) -> *mut c_void {
+                (*raw.cast::<SelectedSession>()).take(None)
+            }
+
+            #[export_name = concat!($prefix, "take_accessible")]
+            pub unsafe extern "C" fn exact_images_take_accessible(raw: *mut c_void) -> *mut c_void {
+                (*raw.cast::<SelectedSession>()).take(Some(scene::access::read))
+            }
+
+            #[export_name = concat!($prefix, "free")]
+            pub unsafe extern "C" fn exact_images_free(raw: *mut c_void) {
+                if !raw.is_null() {
+                    drop(Box::from_raw(raw.cast::<SelectedSession>()));
+                }
+            }
+
+            #[export_name = concat!($prefix, "acknowledge")]
+            pub unsafe extern "C" fn exact_images_acknowledge(raw: *mut c_void, ack: *const Acknowledgement) -> bool {
+                let s = &mut *raw.cast::<SelectedSession>();
+                match s.images.acknowledge(*ack) {
+                    Verdict::Accepted => s.base.record(Ok(())),
+                    v => s.base.record(Err(format!("image acknowledgement {v:?}; acknowledge the revision presented"))),
+                }
+            }
+
+            #[export_name = concat!($prefix, "refuse")]
+            pub unsafe extern "C" fn exact_images_refuse(raw: *mut c_void, ack: *const Acknowledgement) -> bool {
+                let s = &mut *raw.cast::<SelectedSession>();
+                match s.images.refuse(*ack) {
+                    Verdict::Accepted => s.base.record(Ok(())),
+                    v => s.base.record(Err(format!("image refusal {v:?}; refuse the revision in flight"))),
+                }
+            }
+
+            #[export_name = concat!($prefix, "sizes")]
+            pub unsafe extern "C" fn exact_images_sizes(
+                raw: *mut c_void, records: *const scene::NaturalImageSize, n: usize,
+                arena: *const u8, len: usize,
+            ) -> bool {
+                sizes(&mut *raw.cast::<SelectedSession>(), records, n, arena, len)
+            }
+
+            #[export_name = concat!($prefix, "run")]
+            pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
+                let s = &mut *raw.cast::<SelectedSession>();
+                match s.run::<0>(DISPATCH, &mut false) {
+                    Ok(Verdict::WrongSession | Verdict::StaleGeneration | Verdict::Dropped) => true,
+                    result => s.base.record(result.map(|_| ())),
+                }
+            }
+
+            #[cfg(any(feature = "reports", test))]
+            #[export_name = concat!($prefix, "scrolled")]
+            pub unsafe extern "C" fn scroll(
+                raw: *mut c_void, session: u64, target: *const Target, offset: f64,
+            ) -> bool {
+                scroll_input::<Source, 0>(&mut *raw.cast::<SelectedSession>(), DISPATCH, session, target, offset)
+            }
+
+            $(entry!($extra, $prefix);)*
+        }
+    };
+}
+
+macro_rules! entry {
+    (shown, $prefix:literal) => {
+        #[export_name = concat!($prefix, "run_shown")]
+        unsafe extern "C" fn run_shown(raw: *mut c_void, ran: *mut bool) -> bool {
+            let s = &mut *raw.cast::<SelectedSession>();
+            *ran = false;
+            match s.run::<0>(DISPATCH, &mut *ran) {
+                Ok(Verdict::WrongSession | Verdict::StaleGeneration | Verdict::Dropped) => true,
+                result => s.base.record(result.map(|_| ())),
+            }
+        }
+
+        #[export_name = concat!($prefix, "shown_identity")]
+        pub unsafe extern "C" fn exact_images_shown_identity(
+            raw: *mut c_void,
+        ) -> *mut ShownIdentity {
+            capture(&mut *raw.cast::<SelectedSession>())
+        }
+
+        #[export_name = concat!($prefix, "press")]
+        pub unsafe extern "C" fn exact_images_press(
+            raw: *mut c_void,
+            t: *const Target,
+            shown: *const ShownIdentity,
+            queued: *mut bool,
+        ) -> bool {
+            (*raw.cast::<SelectedSession>()).post_shown::<false>(
+                *shown,
+                *t,
+                Event::Press { node: (*t).node },
+                &mut *queued,
+            )
+        }
+
+        #[export_name = concat!($prefix, "text")]
+        pub unsafe extern "C" fn exact_images_text(
+            raw: *mut c_void,
+            t: *const Target,
+            shown: *const ShownIdentity,
+            bytes: *const u8,
+            len: usize,
+            queued: *mut bool,
+        ) -> bool {
+            let s = &mut *raw.cast::<SelectedSession>();
+            *queued = false;
+            match read(bytes, len) {
+                Ok(text) => s.post_shown::<false>(
+                    *shown,
+                    *t,
+                    Event::Text {
+                        node: (*t).node,
+                        text: text.into(),
+                    },
+                    &mut *queued,
+                ),
+                Err(error) => s.base.record(Err(error)),
+            }
+        }
+    };
+    (clock, $prefix:literal) => {
+        #[export_name = concat!($prefix, "wake")]
+        pub unsafe extern "C" fn exact_images_wake(
+            raw: *mut c_void,
+            arm: *const ArmedDeadline,
+            now: f64,
+            ran: *mut bool,
+        ) -> bool {
+            let s = &mut *raw.cast::<SelectedSession>();
+            *ran = false;
+            match s.drain::<0>(DISPATCH, &mut *ran) {
+                Ok(()) => captured::run_wake(&mut s.base, *arm, now, &mut *ran),
+                Err(error) => s.base.record(Err(error)),
+            }
+        }
+    };
+    (resident, $prefix:literal) => {
+        /// # Safety
+        /// Session is live and exclusive.
+        #[cfg(exact_native)]
+        pub unsafe fn admits_alert(raw: *mut c_void, target: Target, shown: ShownIdentity) -> bool {
+            let s = &mut *raw.cast::<SelectedSession>();
+            s.shown == Some(shown) && s.accepts_shown_target(target)
+        }
+
+        /// # Safety
+        /// Session is live and exclusive. Runs posted inputs in front of the caller.
+        pub unsafe fn drain_input(raw: *mut c_void) -> Result<(), String> {
+            let s = &mut *raw.cast::<SelectedSession>();
+            s.drain::<0>(DISPATCH, &mut false)
+        }
+    };
+}
+
+#[cfg(exact_app_calls)]
+use exact_engine_interim::CapturedAppSources as SourceInputs;
+#[cfg(not(exact_app_calls))]
+use exact_engine_interim::CapturedInputs as SourceInputs;
+
+#[cfg(not(feature = "shown-archive"))]
+companion!(selected, "exact_images_clock_shown_", SourceInputs<true, true>, Some(dispatch_shown); shown, clock, resident);
+#[cfg(feature = "shown-archive")]
+companion!(selected, "exact_images_clock_shown_", SourceInputs<false, true>, Some(dispatch_shown); shown);

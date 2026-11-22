@@ -1,0 +1,32 @@
+[package]
+name = "exact-apple-images-shown"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+build = "../images/build.rs"
+[lib]
+path = "../images/src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+[features]
+default = ["shown-archive"]
+shown-archive = []
+reports = ["exact-engine-images/reports"]
+[dependencies]
+exact-engine-images = { path = "../../engine/images" }
+exact-image-api = { path = "../../engine/api/images" }
+exact-apple-session = { path = ".." }
+exact-apple-inputs = { package = "exact-apple-shown", path = "../shown" }
+exact-loader = { path = "../../loader" }
+exact-engine-api = { path = "../../engine/api" }
+exact-engine-interim = { path = "../../engine/interim" }
+exact-scene = { package = "exact-scene-images", path = "../../scene/images" }
+exact-core-scene = { package = "exact-scene", path = "../../scene" }
+serde_json = "1"
+
+[dev-dependencies]
+contract = { path = "../../contract/cli" }
+exact-engine-images = { path = "../../engine/images", features = ["reports"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_app_calls)', 'cfg(exact_native)', 'cfg(exact_scene_admission)', 'cfg(exact_apple_canvas)', 'cfg(feature, values("shown-archive"))'] }

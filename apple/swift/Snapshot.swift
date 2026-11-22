@@ -16,7 +16,26 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
     var count = 0
     return String(decoding: UnsafeBufferPointer(start: read(&count), count: count), as: UTF8.self)
 }
+
+#if CAPTURED_SHOWN
+final class ShownAuthority {
+    let raw: OpaquePointer
+    init(_ raw: OpaquePointer) { self.raw = raw }
+    deinit { exact_shown_identity_release(raw) }
+}
+
+struct ShownTarget {
+    var target: ExactSceneTarget
+    let authority: ShownAuthority
+}
+#endif
 final class Snapshot {
+#if CAPTURED_SHOWN
+    var authority: ShownAuthority?
+    func shown(_ target: ExactSceneTarget) -> ShownTarget? {
+        authority.map { ShownTarget(target: target, authority: $0) }
+    }
+#endif
     let raw = exact_snapshot_create()!
     var header: ExactSceneHeader { exact_snapshot_header(raw).pointee }
     var order: [UInt32] { var n = 0; let p = exact_snapshot_order(raw, &n); return Array(UnsafeBufferPointer(start: p, count: n)) }

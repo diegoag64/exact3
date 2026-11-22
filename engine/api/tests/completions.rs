@@ -155,7 +155,8 @@ fn completion_matrix() {
             "one-shot reply" | "executor reply" | "browser reply" => {
                 ("replies", [true, true, true])
             }
-            "clock" => ("clock", [false, false, false]),
+            "clock" => ("clock", [true, true, true]),
+            "input" if row.id == "b-shown" => ("shown", [true, true, true]),
             "host fact" => ("images", [true, true, true]),
             "input" | "browser event"
                 if row

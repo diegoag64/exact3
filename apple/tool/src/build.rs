@@ -92,16 +92,38 @@ fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
     *admission_args.last_mut().unwrap() =
         "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
     for mut args in [native_args, admission_args] {
-        for package in ["transport", "session", "images", "inputs", "image-reports"] {
+        for package in [
+            "transport",
+            "session",
+            "images",
+            "inputs",
+            "image-reports",
+            "shown",
+            "images-shown",
+        ] {
             args[3] = format!("exact-apple-{package}");
             recipes.push(args.clone());
         }
     }
-    for package in ["session", "images", "image-reports"] {
+    for package in [
+        "session",
+        "images",
+        "image-reports",
+        "shown",
+        "images-shown",
+    ] {
         typography_args[3] = format!("exact-apple-{package}");
         recipes.push(typography_args.clone());
     }
-    for package in ["images", "inputs", "transport", "session", "image-reports"] {
+    for package in [
+        "images",
+        "inputs",
+        "transport",
+        "session",
+        "image-reports",
+        "shown",
+        "images-shown",
+    ] {
         args[3] = format!("exact-apple-{package}");
         recipes.push(args.clone());
     }
@@ -121,6 +143,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     )
 }
 mod canvas;
+mod captured_inputs;
 mod catalogue;
 mod images;
 mod paths;
@@ -325,6 +348,14 @@ fn build_at(
         };
     let appearance_acceptance = (development || simulator) && app == "apple-appearance";
     let notes_checks = development && app == "notes" && resident.is_none();
+    let captured_input_checks = simulator
+        && matches!(
+            app,
+            "apple-list-captured-inputs" | "apple-image-captured-inputs"
+        )
+        && resident.is_none();
+    let list_checks = (app == "apple-list-captured-inputs" || development && app == "apple-list")
+        && resident.is_none();
     let name = format!("{platform}-{app}-{flavor}");
     let matrix = compile_only.then(|| product_directory("compile-only"));
     let out = resident
@@ -368,6 +399,7 @@ fn build_at(
     let mut typography = resident.is_some();
     let mut input_catalogue = false;
     let mut request_catalogue = false;
+    let mut selected_inputs = None;
     let mut native_hints = resident.is_some() || !standalone_drawers.is_empty();
     let mut document_head = resident.is_some();
     let mut landmarks = resident.is_some();
@@ -479,7 +511,7 @@ fn build_at(
         if alerts {
             sources.push(root().join("apple/swift/Dialogs.swift"));
         }
-        if development && app == "apple-alerts" {
+        if (development || simulator) && app == "apple-alerts" {
             sources.push(root().join("apple/tool/tests/alerts/Checks.swift"));
         }
         typography |= crate::selection::typography(&plan) || native_hints;
@@ -504,27 +536,54 @@ fn build_at(
             let links = Interim::required_links(&bytes)?;
             links.requests.is_some() || links.transport.is_some()
         };
-        let inputs = Interim::required_inputs(&bytes)?;
-        input_catalogue = inputs;
-        let create = match (resident.is_some(), text_styles, inputs) {
-            (true, true, _) => "exact_host_styled_session",
-            (true, false, _) => "exact_host_session",
-            (false, true, false) => "exact_session_create_styled",
-            (false, true, true) => "exact_session_create_styled_inputs",
-            (false, false, false) => "exact_session_create",
-            (false, false, true) => "exact_session_create_inputs",
-        };
-        let create = if !canvas && (images || vectors) && resident.is_none() {
-            match (text_styles, inputs) {
-                (true, false) => "exact_images_create_styled",
-                (true, true) => "exact_images_create_styled_inputs",
-                (false, false) => "exact_images_create",
-                (false, true) => "exact_images_create_inputs",
-            }
+        reports = resident.is_some() || crate::selection::reports(&plan);
+        scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
+        clock = resident.is_some() || crate::selection::clock(&plan);
+        let companion = !canvas && (images || vectors);
+        image_reports = companion && resident.is_none() && reports;
+        selected_inputs = if canvas {
+            None
+        } else if resident.is_some() {
+            Some(captured_inputs::CapturedInputs {
+                clock: true,
+                shown: true,
+            })
         } else {
-            create
+            captured_inputs::CapturedInputs::for_plan(&plan, clock, scroll || reports, companion)
         };
-        if development && app == "apple-list" && resident.is_none() {
+        input_catalogue = selected_inputs.is_some();
+        if let Some(selected) = selected_inputs {
+            selected.emit(
+                &mut header,
+                &mut registry,
+                native_hints,
+                reports,
+                development,
+                simulator,
+                companion,
+                accessibility,
+            );
+        }
+        let create = match (resident.is_some(), selected_inputs, text_styles) {
+            (true, _, true) => "exact_host_styled_session".to_owned(),
+            (true, _, false) => "exact_host_session".to_owned(),
+            (false, Some(selected), _) => {
+                let prefix = if companion {
+                    selected.image_prefix()
+                } else {
+                    selected.prefix()
+                };
+                let style = if text_styles { "_styled" } else { "" };
+                let scroll = if scroll || reports { "_inputs" } else { "" };
+                format!("{prefix}create{style}{scroll}")
+            }
+            (false, None, true) => "exact_session_create_styled".to_owned(),
+            (false, None, false) => "exact_session_create".to_owned(),
+        };
+        if captured_input_checks {
+            sources.push(root().join("apple/tool/tests/list/CapturedChecks.swift"));
+        }
+        if list_checks {
             sources.push(root().join("apple/tool/tests/list/ListChecks.swift"));
             fs::write(bundle.join("fixtures.json"), list_fixtures(app_dir)?)
                 .map_err(|e| e.to_string())?;
@@ -532,13 +591,8 @@ fn build_at(
         if images && development && app == "apple-images" {
             sources.push(root().join("apple/tool/tests/images/ProductChecks.swift"));
         }
-        reports = resident.is_some() || crate::selection::reports(&plan);
-        image_reports = !canvas && resident.is_none() && (images || vectors) && reports;
-        clock = resident.is_some() || crate::selection::clock(&plan);
-        if !canvas && (images || vectors) {
-            let ordered_clock = clock && (image_reports || resident.is_some());
-            let (image_header, image_swift) =
-                images::image_api(accessibility, image_reports, ordered_clock)?;
+        if companion {
+            let (image_header, image_swift) = images::image_api()?;
             header += &image_header;
             registry += &image_swift;
         }
@@ -548,7 +602,7 @@ fn build_at(
                     .map(|n| root().join(format!("apple/swift/{n}.swift"))),
             );
         }
-        if resident.is_none() && inputs {
+        if resident.is_none() && selected_inputs.is_some() {
             let measure_type = if text_styles {
                 "ExactStyledMeasure"
             } else {
@@ -570,7 +624,6 @@ fn build_at(
         heading = navigation || crate::selection::heading(&plan);
         button = resident.is_some() || crate::selection::native(&plan, "Button");
         field = resident.is_some() || crate::selection::native(&plan, "Field");
-        scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
         if reports {
             sources.push(root().join("apple/swift/Reports.swift"));
         }
@@ -731,7 +784,15 @@ fn build_at(
             root().join("apple/swift/Snapshot.swift"),
         ]);
         if transport {
-            transport::select(&plan, &out, &sdk, triple, development, &mut sources)?;
+            transport::select(
+                &plan,
+                &out,
+                &sdk,
+                triple,
+                development,
+                selected_inputs.map(captured_inputs::CapturedInputs::prefix),
+                &mut sources,
+            )?;
         }
         if navigation {
             sources.push(root().join("apple/swift/Navigation.swift"));
@@ -871,6 +932,7 @@ fn build_at(
             (reports, "REPORTS"),
             (image_reports, "IMAGE_REPORTS"),
             (clock, "CLOCK"),
+            (captured_input_checks, "CAPTURED_INPUT_ACCEPTANCE"),
             (
                 sources.iter().any(|p| p.ends_with("TransportHost.swift")),
                 "TRANSPORT",
@@ -894,7 +956,10 @@ fn build_at(
             (navigation_acceptance, "NAVIGATION_ACCEPTANCE"),
             (appearance_acceptance, "APPEARANCE_ACCEPTANCE"),
             (development && app == "apple-tabs", "TABS_ACCEPTANCE"),
-            (development && app == "apple-alerts", "ALERTS_ACCEPTANCE"),
+            (
+                (development || simulator) && app == "apple-alerts",
+                "ALERTS_ACCEPTANCE",
+            ),
             (development && app == "apple-fields", "FIELDS_ACCEPTANCE"),
             (images, "IMAGES"),
             (image_control_hit, "IMAGE_CONTROL_HIT"),
@@ -916,10 +981,7 @@ fn build_at(
                 images && development && app == "apple-images",
                 "IMAGE_ACCEPTANCE",
             ),
-            (
-                development && app == "apple-list" && resident.is_none(),
-                "LIST_ACCEPTANCE",
-            ),
+            (list_checks, "LIST_ACCEPTANCE"),
             (navigation, "NAVIGATION"),
             (routed_paint, "ROUTED_PAINT"),
             (app == "notes", "NOTES"),
@@ -928,6 +990,15 @@ fn build_at(
             if needed {
                 args.extend(strings(&["-D", flag]));
             }
+        }
+    }
+    if let Some(selected) = selected_inputs {
+        args.extend(strings(&["-D", "CAPTURED_SESSION"]));
+        if selected.clock {
+            args.extend(strings(&["-D", "CAPTURED_CLOCK"]));
+        }
+        if selected.shown {
+            args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
         }
     }
     if simulator || notes_checks {
@@ -983,6 +1054,34 @@ fn build_at(
             })
             .map(|path| path.display().to_string()),
     );
+    let piece = if resident.is_some() {
+        "development"
+    } else if image_reports {
+        "image_reports"
+    } else if vectors {
+        "vectors"
+    } else if images {
+        if clock {
+            "images"
+        } else {
+            "images_shown"
+        }
+    } else if input_catalogue {
+        if !clock {
+            "shown"
+        } else if typography && !native_hints {
+            "images"
+        } else {
+            "inputs"
+        }
+    } else if request_catalogue {
+        "transport"
+    } else {
+        "session"
+    };
+    if compile_only && !reference {
+        captured_inputs::check_clock(clock, selected_inputs, piece, &args)?;
+    }
     if compile_only {
         args.extend(strings(&["-emit-object", "-o"]));
         args.push(out.join("ExactHello.o").display().to_string());
@@ -993,23 +1092,6 @@ fn build_at(
         args.push(canvas.archive.display().to_string());
     } else if !reference {
         let target = catalogue::target(simulator);
-        let piece = if resident.is_some() {
-            "development"
-        } else if image_reports {
-            "image_reports"
-        } else if vectors {
-            "vectors"
-        } else if images {
-            "images"
-        } else if input_catalogue {
-            // A list, a scroll view or a timer boots the engine's input part, and a list's
-            // reports and a timer's wake call their entries: all are linked by use (LLP 1172.006 E12).
-            "inputs"
-        } else if request_catalogue {
-            "transport"
-        } else {
-            "session"
-        };
         let catalogue = if vectors && scene_admission {
             "rust-vectors-admission"
         } else if vectors && native_hints {
@@ -1091,6 +1173,17 @@ fn build_at(
     // UIKit's protocol metadata names sceneDidBecomeActive in every build, so the handler is
     // looked for among the symbols; Swift keeps strings of up to 15 bytes in code, so the
     // markers are longer strings and the property's metadata name.
+    let sites_symbol = selected_inputs.map_or_else(
+        || "exact_session_development_sites".to_owned(),
+        |selected| format!("{}development_sites", selected.prefix()),
+    );
+    let sites_linked = if development {
+        symbols.contains(&sites_symbol)
+    } else {
+        symbols
+            .lines()
+            .any(|line| line.ends_with("_development_sites"))
+    };
     let markers = [
         (
             "exact_host_create",
@@ -1100,8 +1193,8 @@ fn build_at(
         ("--open-own-url", holds("--open-own-url"), development),
         ("ownURL", holds("ownURL"), development),
         (
-            "exact_session_development_sites",
-            symbols.contains("exact_session_development_sites"),
+            sites_symbol.as_str(),
+            sites_linked,
             development && !reference,
         ),
         (

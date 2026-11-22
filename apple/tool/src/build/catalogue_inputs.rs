@@ -11,13 +11,13 @@ const MANIFESTS: &str = ":(glob)**/Cargo.toml";
 fn declared_sources(package: &str) -> &'static [&'static str] {
     match package {
         "exact-apple-session" => &["apple/canvas/commands.rs", "apple/canvas/session.rs"],
-        "exact-apple-inputs" => &[
+        "exact-apple-inputs" | "exact-apple-shown" => &[
             "apple/link_table.rs",
             "apple/transport/carrier.rs",
             "apple/transport/tests/bridge.rs",
         ],
         "exact-apple-transport" => &["apple/link_table.rs", "apple/transport/tests/bridge.rs"],
-        "exact-apple-images" | "exact-apple-vectors" => &[
+        "exact-apple-images" | "exact-apple-images-shown" | "exact-apple-vectors" => &[
             "apple/src/observation.rs",
             "apple/src/revision.rs",
             "apple/src/snapshot.rs",

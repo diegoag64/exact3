@@ -244,3 +244,32 @@ exec /usr/bin/xcrun "${args[@]}"
         "Omitted Observation.swift seed refused by Comparison.swift: cannot find 'rect' in scope"
     );
 }
+
+#[test]
+#[ignore = "compiles and links a Canvas resident with its compatibility clock"]
+fn canvas_resident_simulator_links_its_clock() -> Result<()> {
+    use std::fs;
+    let root = exact_apple_tool::root();
+    let out = root
+        .join("target/compile-only/canvas-clock")
+        .join(std::process::id().to_string());
+    let fixture = root.join("apple/tool/tests/canvas/resident");
+    let staged = out.join("source");
+    fs::create_dir_all(staged.join("data/src")).map_err(|error| error.to_string())?;
+    for file in [
+        "app.contract",
+        "app.json",
+        "data/Cargo.toml",
+        "data/src/lib.rs",
+    ] {
+        fs::copy(fixture.join(file), staged.join(file)).map_err(|error| error.to_string())?;
+    }
+    let result = build::build_resident_from(
+        "canvas-clock",
+        &out.join("product"),
+        &staged.join("app.contract"),
+    )
+    .map(|product| assert!(product.executable.is_file(), "Canvas resident did not link"));
+    fs::remove_dir_all(&out).map_err(|error| error.to_string())?;
+    result
+}

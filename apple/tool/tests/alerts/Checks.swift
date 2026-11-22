@@ -11,6 +11,26 @@ final class AlertChecks {
     func press(_ label:String){guard let host=host,let id=id(label),let control=host.views[id] as? UIControl else{check(false,"missing \(label)");return};control.sendActions(for:.touchUpInside)}
     func update(_ label:String){guard let host=host,let id=id(label) else {check(false,"update target \(label)");return};host.nativeInput(id,.activate)}
     func action(_ label:String){guard let host=host,let id=id(label) else {check(false,"action target \(label)");return};do {check(try host.dialogues.press(id),"platform action \(label)")}catch{check(false,"platform action \(label): \(error)");if let owner=host.snapshot?.all.first(where:{host.dialogues.text($0)=="Remove item?"}){host.dialogues.close(owner)}}}
+    func retiredAction() {
+        guard let host, let action = id("Keep"),
+              let part: ExactSceneDialogPart = host.snapshot?.row(action, .dialogpart),
+              let retired = host.dialogues.handlers[action] else {
+            check(false, "missing installed alert action")
+            return
+        }
+        host.dialogues.refresh(replaced: [part.owner])
+        guard let replacement = host.dialogues.controllers[part.owner] else {
+            check(false, "alert controller was not replaced")
+            return
+        }
+        var deliveries = 0
+        retired { target, _ in
+            deliveries += 1
+            return host.nativeInput(target, .activate)
+        }
+        check(deliveries == 0, "retired alert action dispatched to the replacement")
+        check(host.dialogues.controllers[part.owner] === replacement, "retired alert action changed the controller")
+    }
     func state(_ expected:String){let actual=host?.views.values.compactMap{($0 as? UILabel)?.text}.first(where:{$0.contains("|")});check(actual==expected,"authored state \(actual ?? "missing") expected \(expected)")}
     func alert()->UIAlertController? {host?.dialogues.controllers.first(where:{host?.dialogues.row($0.key)?.kind==0 && host?.dialogues.text($0.key)=="Remove item?"})?.value as? UIAlertController}
     func compareAlert(){
@@ -39,7 +59,7 @@ final class AlertChecks {
             host.nativeInput(ExactSceneTarget(revision:host.snapshot!.header.revision,node:id,generation:node.generation+1),.activate)
         case 1:state("none|0");press("Open alert")
         case 2:compareAlert();action("Remove")
-        case 3:state("remove|1");check(alert()?.presentingViewController==nil,"action dismissed");press("Open alert")
+        case 3:state("remove|1");check(alert()?.presentingViewController==nil,"action dismissed");retiredAction();press("Open alert")
         case 4:compareAlert();action("Cancel")
         case 5:state("remove|2");press("Open alert")
         case 6:compareAlert();if let id=host.snapshot?.all.first(where:{host.dialogues.text($0)=="Remove item?"}){host.dialogues.requestClose(id)}else{check(false,"request close target")}
@@ -65,7 +85,11 @@ final class AlertChecks {
             state("remove|4")
             check(host.views.values.contains{($0 as? UILabel)?.text=="cancels:1"},"authored cancel ran")
             if let id=host.snapshot?.all.first(where:{host.dialogues.text($0)=="Guard close?"}) {check(host.dialogues.controllers[id]?.presentingViewController != nil,"prevented close stays presented");host.dialogues.close(id)}
+#if DEVELOPMENT
             press("Open alert")
+#else
+            finish(); return
+#endif
         case 12:update(CommandLine.arguments.contains("--alerts-disabled-update") ? "Disable action" : "Widen actions")
         case 13:
             check(host.failure?.text?.contains("open alert action list changed") == true,"live action update refused by name")

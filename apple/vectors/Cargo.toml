@@ -27,4 +27,4 @@ contract = { path = "../../contract/cli" }
 exact-engine-images = { path = "../../engine/images", features = ["reports"] }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_app_calls)', 'cfg(exact_native)', 'cfg(feature, values("shown-archive"))'] }

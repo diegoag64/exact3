@@ -193,7 +193,7 @@ macro_rules! styled_input_constructors {
     ($name:ident, $inputs:literal) => {
         /// # Safety
         /// Plan, callback and links have the ownership required by exact_session_create.
-        #[no_mangle]
+        #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
         pub unsafe extern "C" fn $name(
             bytes: *const u8,
             len: usize,

@@ -11,14 +11,14 @@ struct Scan {
     probes: usize,
     roots: Vec<String>,
 }
-fn scan(symbols: &str) -> Scan {
+fn scan(symbols: &str, entry: &str) -> Scan {
     let mut result = Scan::default();
     result.input_bytes = symbols.len();
     result.input_rows = symbols.lines().inspect(|_| result.rows += 1).count();
     for symbol in symbols.lines() {
         result.rows += 1;
         result.probes += 2;
-        result.export |= symbol.trim_start_matches('_') == "exact_session_create";
+        result.export |= symbol.trim_start_matches('_') == entry;
         let compiler = symbol.contains("_8contract");
         let mut refused = false;
         for reached in [
@@ -52,7 +52,12 @@ pub fn check() {
         let symbols = String::from_utf8(output.stdout).expect("nm outputs symbol names");
         // SDK readers can refuse bitcode members. An actual optimised object must still
         // supply its C export; reading only compiler builtins does not count as acceptance.
-        let found = scan(&symbols);
+        let entry = if seed {
+            "exact_host_create"
+        } else {
+            "exact_session_create"
+        };
+        let found = scan(&symbols, entry);
         assert!(
             found.export,
             "nm read no session export in {name}; run the unit's cargo rustc preparation"
@@ -92,7 +97,7 @@ mod tests {
             "__RNvXs_NtCs5lJP1A38sAb_10serde_core2deNtNvXsY_NtB4_5implshNtB4_11Deserialize11deserialize16PrimitiveVisitorNtB4_8Expected3fmtCs4Ze3Fk4zvXB_8contract",
             "__RNvNtCs0_11exact_style5table14SelectionTable4read",
         ] {
-            let found = scan(symbol);
+            let found = scan(symbol, "exact_session_create");
             assert_eq!(
                 found.roots.len(),
                 1,
@@ -101,6 +106,7 @@ mod tests {
         }
         let core = scan(
             "_exact_session_create\n__RNvNtCs0_8contract3map9SourceMap22read_development_table\n",
+            "exact_session_create",
         );
         assert!(core.roots.is_empty());
         assert_eq!(core.rows, 4);
@@ -114,7 +120,7 @@ mod tests {
             for rows in [64, 512, 4096] {
                 let symbols = record.repeat(rows);
                 let start = std::time::Instant::now();
-                let mut got = scan(&symbols);
+                let mut got = scan(&symbols, "exact_session_create");
                 assert_eq!((got.rows, got.probes), (2 * rows, 5 * rows));
                 assert_eq!(
                     got.roots.len(),
@@ -132,7 +138,7 @@ mod tests {
                     got.copied_bytes,
                     start.elapsed().as_micros()
                 );
-                let excess = scan(&symbols);
+                let excess = scan(&symbols, "exact_session_create");
                 got.rows += excess.rows;
                 got.probes += excess.probes;
                 got.copied_bytes += excess.copied_bytes;

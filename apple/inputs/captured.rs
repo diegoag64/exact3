@@ -1,0 +1,466 @@
+//! Direct UIKit publications borrow a construction token from their selected engine.
+use exact_apple_session::captured_session::{read, Session};
+use exact_apple_session::{Measure, PlatformMeasure, PlatformStyledMeasure, StyledMeasure};
+use exact_engine_api::*;
+use exact_engine_interim::{Answering, Calling, Linked};
+use exact_loader::Exchange;
+use exact_scene::Target;
+use serde_json::json;
+use std::{ffi::c_void, ptr, slice};
+
+#[cfg(not(exact_app_calls))]
+pub type SelectedSource<const CLOCK: bool, const SHOWN: bool> =
+    exact_engine_interim::CapturedInputs<CLOCK, SHOWN>;
+#[cfg(exact_app_calls)]
+pub type SelectedSource<const CLOCK: bool, const SHOWN: bool> =
+    exact_engine_interim::CapturedAppSources<CLOCK, SHOWN>;
+pub type Selected<const CLOCK: bool, const SHOWN: bool> = Calling<SelectedSource<CLOCK, SHOWN>>;
+pub type Now = unsafe extern "C" fn() -> f64;
+
+fn create<E: Engine>(engine: Result<E, String>) -> *mut c_void {
+    let session = engine
+        .and_then(Session::prepared::<true>)
+        .unwrap_or_else(Session::failed);
+    Box::into_raw(Box::new(session)).cast()
+}
+
+unsafe fn engine_from_plan<E>(
+    (bytes, len): (*const u8, usize),
+    links: *mut c_void,
+    construct: impl FnOnce(&[u8], Linked) -> Result<E, String>,
+) -> Result<E, String> {
+    let links = *Box::from_raw(links.cast::<Linked>());
+    if bytes.is_null() || len == 0 {
+        Err("empty plan; embed a compiled plan".into())
+    } else {
+        construct(slice::from_raw_parts(bytes, len), links)
+    }
+}
+
+/// # Safety
+/// Plan bytes and callback are live. Links transfers exactly once.
+pub unsafe fn unstyled_engine<S: Answering, const SCROLL: bool>(
+    plan: (*const u8, usize),
+    id: u64,
+    viewport: Viewport,
+    measure: Option<Measure>,
+    links: *mut c_void,
+) -> Result<Calling<S>, String> {
+    engine_from_plan(plan, links, |bytes, links| {
+        let measure = measure.ok_or("missing text measurer; supply the platform callback")?;
+        Calling::from_plan_inputs::<SCROLL>(
+            bytes,
+            id,
+            Box::new(PlatformMeasure(measure)),
+            viewport,
+            links,
+        )
+    })
+}
+
+/// # Safety
+/// Plan bytes and callback are live. Links transfers exactly once.
+pub unsafe fn styled_engine<S: Answering, const SCROLL: bool>(
+    plan: (*const u8, usize),
+    id: u64,
+    viewport: Viewport,
+    measure: StyledMeasure,
+    links: *mut c_void,
+) -> Result<Calling<S>, String> {
+    engine_from_plan(plan, links, |bytes, links| {
+        Calling::from_styled_plan_inputs::<SCROLL>(
+            bytes,
+            id,
+            Box::new(PlatformStyledMeasure(measure)),
+            viewport,
+            links,
+        )
+    })
+}
+
+pub fn capture_shown<E: ShownInputs>(session: &mut Session<E>) -> *mut ShownIdentity {
+    session.engine().map_or(ptr::null_mut(), |e| {
+        Box::into_raw(Box::new(e.engine.shown_identity()))
+    })
+}
+
+fn post_shown<E: ShownInputs>(
+    session: &mut Session<E>,
+    target: Target,
+    shown: ShownIdentity,
+    input: Event,
+    queued: &mut bool,
+) -> bool {
+    *queued = false;
+    let result = session.engine().map(|e| {
+        e.engine
+            .post_shown(shown, target.revision, target.generation, input)
+    });
+    match result {
+        Ok(Verdict::Queued) => {
+            *queued = true;
+            session.record(Ok(()))
+        }
+        Ok(Verdict::WrongSession | Verdict::StaleGeneration) => true,
+        Ok(v) => session.record(Err(format!(
+            "post shown {v:?}; check the displayed target and queue"
+        ))),
+        Err(error) => session.record(Err(error)),
+    }
+}
+
+pub fn lend<E: Deadlines>(session: &mut Session<E>, now: Now) -> bool {
+    let result = session.engine().and_then(|e| {
+        match e.engine.live_clock(Box::new(move || unsafe { now() })) {
+            Verdict::Accepted => Ok(()),
+            v => Err(format!(
+                "live clock {v:?}; lend the clock after the session opens"
+            )),
+        }
+    });
+    session.record(result)
+}
+
+pub fn deadline<E: Deadlines>(
+    session: &mut Session<E>,
+    now: f64,
+    when: &mut f64,
+    leeway: &mut f64,
+) -> *mut ArmedDeadline {
+    let Some(arm) = session
+        .engine()
+        .ok()
+        .and_then(|e| e.engine.armed_deadline())
+    else {
+        return ptr::null_mut();
+    };
+    (*when, *leeway) =
+        crate::entries::arm(Some(arm.time), now).expect("an armed deadline has timing");
+    Box::into_raw(Box::new(arm))
+}
+
+pub fn run_captured<S: Answering>(
+    session: &mut Session<Calling<S>>,
+    run: impl FnOnce(&mut exact_loader::Loaded<Calling<S>>) -> Verdict,
+) -> Result<(Verdict, bool), String> {
+    let settle = session.settler();
+    Ok(run_recorded(session.engine()?, settle, run))
+}
+
+pub fn run_recorded<S: Answering>(
+    loaded: &mut exact_loader::Loaded<Calling<S>>,
+    settle: fn(&mut exact_loader::Loaded<Calling<S>>),
+    run: impl FnOnce(&mut exact_loader::Loaded<Calling<S>>) -> Verdict,
+) -> (Verdict, bool) {
+    let before = loaded.engine.latest_turn().map(|turn| turn.index);
+    let verdict = run(loaded);
+    let recorded = loaded.engine.latest_turn().map(|turn| turn.index) != before;
+    if recorded {
+        settle(loaded);
+    }
+    (verdict, recorded)
+}
+
+/// Handle one queued clock or shown input at a time, leaving settlement to the session.
+pub fn drain<S: Answering>(
+    session: &mut Session<Calling<S>>,
+    ran: &mut bool,
+) -> Result<(), String> {
+    loop {
+        let (verdict, recorded) = run_captured(session, Engine::run)?;
+        *ran |= recorded;
+        match verdict {
+            Verdict::Idle => return Ok(()),
+            Verdict::Accepted
+            | Verdict::Dropped
+            | Verdict::WrongSession
+            | Verdict::StaleGeneration
+            | Verdict::OwnerGone => {}
+            v => return Err(format!("turn {v:?}; inspect the engine record")),
+        }
+    }
+}
+
+pub fn run_wake<S: Answering>(
+    session: &mut Session<Calling<S>>,
+    arm: ArmedDeadline,
+    now: f64,
+    ran: &mut bool,
+) -> bool
+where
+    Calling<S>: Deadlines,
+{
+    let result = (|| {
+        let verdict = session.engine()?.engine.post_deadline(arm, now);
+        let verdict = if verdict == Verdict::Queued {
+            let (verdict, recorded) = run_captured(session, Engine::run)?;
+            *ran |= recorded;
+            verdict
+        } else {
+            verdict
+        };
+        match verdict {
+            Verdict::Accepted => Ok(true),
+            Verdict::WrongSession | Verdict::StaleGeneration | Verdict::OwnerGone => Ok(false),
+            v => Err(format!("wake {v:?}; inspect the clock input and queue")),
+        }
+    })();
+    match result {
+        Ok(false) => true,
+        Ok(true) => session.record(Ok(())),
+        Err(error) => session.record(Err(error)),
+    }
+}
+
+/// Both tokens own a copy of the authority. The native source keeps its original token.
+#[cfg(not(feature = "shown-archive"))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_armed_deadline_same(
+    first: *const ArmedDeadline,
+    second: *const ArmedDeadline,
+) -> bool {
+    (*first).construction == (*second).construction && (*first).owner == (*second).owner
+}
+
+/// # Safety
+/// The pointer is an unfreed arm from the deadline query, or null when it returned no arm.
+#[cfg(not(feature = "shown-archive"))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_armed_deadline_release(raw: *mut ArmedDeadline) {
+    if !raw.is_null() {
+        drop(Box::from_raw(raw));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn exact_shown_identity_release(raw: *mut ShownIdentity) {
+    drop(Box::from_raw(raw));
+}
+
+/// # Safety
+/// Both identities are owned by live publications for the duration of this call.
+#[cfg(exact_native)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_shown_identity_same(
+    first: *const ShownIdentity,
+    second: *const ShownIdentity,
+) -> bool {
+    *first == *second
+}
+
+#[cfg(exact_native)]
+pub fn live_alert_target<S: Answering>(engine: &Calling<S>, target: Target) -> bool {
+    engine
+        .image_read(|kernel, _, _| {
+            kernel
+                .node(target.node)
+                .is_some_and(|node| node.key.generation == target.generation)
+        })
+        .unwrap_or(false)
+}
+
+macro_rules! constructors {
+    ($prefix:literal, $($name:ident: $suffix:literal, $factory:ident, $measure:ty, $scroll:literal);+ $(;)?) => {
+        $(
+            #[export_name = concat!($prefix, $suffix)]
+            pub unsafe extern "C" fn $name(
+                bytes: *const u8,
+                len: usize,
+                id: u64,
+                width: f32,
+                height: f32,
+                font: f32,
+                measure: $measure,
+                links: *mut c_void,
+            ) -> *mut c_void {
+                create($factory::<Source, $scroll>(
+                    (bytes, len), id, Viewport { width, height, font }, measure, links,
+                ))
+            }
+        )+
+    };
+}
+
+macro_rules! shown_entries {
+    ($prefix:literal, $e:ty) => {
+        #[cfg(exact_native)]
+        #[export_name = concat!($prefix, "alert_target")]
+        unsafe extern "C" fn alert_target(raw: *mut c_void, target: *const Target) -> bool {
+            (&mut *raw.cast::<Session<$e>>()).engine().is_ok_and(|e| live_alert_target(&e.engine, *target))
+        }
+
+        #[export_name = concat!($prefix, "run_shown")]
+        unsafe extern "C" fn run_shown(raw: *mut c_void, ran: *mut bool) -> bool {
+            let session = &mut *raw.cast::<Session<$e>>();
+            *ran = false;
+            match run_captured(session, Engine::run) {
+                Ok((Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration, _)) => true,
+                Ok((verdict, recorded)) => {
+                    *ran = recorded;
+                    session.record(match verdict {
+                        Verdict::Accepted | Verdict::Idle => Ok(()),
+                        v => Err(format!("turn {v:?}; inspect the engine record")),
+                    })
+                }
+                Err(error) => session.record(Err(error)),
+            }
+        }
+
+        #[export_name = concat!($prefix, "shown_identity")]
+        unsafe extern "C" fn shown_identity(raw: *mut c_void) -> *mut ShownIdentity {
+            capture_shown(&mut *raw.cast::<Session<$e>>())
+        }
+
+        #[export_name = concat!($prefix, "press")]
+        unsafe extern "C" fn press(raw: *mut c_void, target: *const Target, identity: *const ShownIdentity, queued: *mut bool) -> bool {
+            post_shown(&mut *raw.cast::<Session<$e>>(), *target, *identity, Event::Press { node: (*target).node }, &mut *queued)
+        }
+
+        #[export_name = concat!($prefix, "text")]
+        unsafe extern "C" fn text(raw: *mut c_void, target: *const Target, identity: *const ShownIdentity, bytes: *const u8, len: usize, queued: *mut bool) -> bool {
+            let session = &mut *raw.cast::<Session<$e>>();
+            *queued = false;
+            match read(bytes, len) {
+                Ok(value) => post_shown(session, *target, *identity, Event::Text { node: (*target).node, text: value.into() }, &mut *queued),
+                Err(error) => session.record(Err(error)),
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "shown-archive"))]
+macro_rules! clock_entries {
+    ($prefix:literal, $shown:literal) => {
+        #[export_name = concat!($prefix, "live_clock")]
+        unsafe extern "C" fn live(raw: *mut c_void, now: Now) -> bool {
+            lend(&mut *raw.cast::<Session<Selected<true, $shown>>>(), now)
+        }
+
+        #[export_name = concat!($prefix, "deadline")]
+        pub unsafe extern "C" fn read_deadline(
+            raw: *mut c_void,
+            now: f64,
+            at: *mut f64,
+            leeway: *mut f64,
+            arm: *mut *mut ArmedDeadline,
+        ) -> bool {
+            *arm = deadline(
+                &mut *raw.cast::<Session<Selected<true, $shown>>>(),
+                now,
+                &mut *at,
+                &mut *leeway,
+            );
+            !(*arm).is_null()
+        }
+
+        #[export_name = concat!($prefix, "wake")]
+        pub unsafe extern "C" fn fire(
+            raw: *mut c_void,
+            arm: *const ArmedDeadline,
+            now: f64,
+            ran: *mut bool,
+        ) -> bool {
+            let session = &mut *raw.cast::<Session<Selected<true, $shown>>>();
+            *ran = false;
+            match drain(session, &mut *ran) {
+                Ok(()) => run_wake(session, *arm, now, &mut *ran),
+                Err(error) => session.record(Err(error)),
+            }
+        }
+    };
+}
+
+macro_rules! host_entries {
+    ($prefix:literal, $e:ty) => {
+        #[export_name = concat!($prefix, "scrolled")]
+        pub unsafe extern "C" fn scrolled(raw: *mut c_void, session: u64, target: *const Target, offset: f64) -> bool {
+            let s = &mut *raw.cast::<Session<$e>>();
+            let t = *target;
+            let value = offset.to_string().into_bytes();
+            let record = Observation {
+                session,
+                revision: t.revision,
+                generation: 1,
+                node: t.node,
+                node_generation: t.generation,
+                interaction: 0,
+                kind: exact_scene::Observed::Scroll as u32,
+                phase: exact_scene::Phase::Changed as u32,
+                value_offset: 0,
+                value_count: value.len() as u32,
+            };
+            match drain(s, &mut false) {
+                Ok(()) => s.post(Event::Observed { record, value }) && s.run(),
+                Err(error) => s.record(Err(error)),
+            }
+        }
+
+        #[export_name = concat!($prefix, "carrier_poll")]
+        unsafe extern "C" fn carrier_poll(
+            raw: *mut c_void,
+            context: *mut c_void,
+            start: extern "C" fn(*mut c_void, *mut c_void),
+            abort: extern "C" fn(*mut c_void, u64),
+        ) {
+            let s = &mut *raw.cast::<Session<$e>>();
+            let e = s.engine().expect("transport session did not boot; recreate it with a valid plan");
+            for ticket in e.take_cancelled() {
+                abort(context, ticket);
+            }
+            for request in e.take_work() {
+                start(context, Box::into_raw(Box::new(request)).cast());
+            }
+        }
+
+        #[export_name = concat!($prefix, "carrier_deliver")]
+        unsafe extern "C" fn carrier_deliver(raw: *mut c_void, request: *const c_void, reply: *mut c_void, len: *mut usize) -> *const u8 {
+            let s = &mut *raw.cast::<Session<$e>>();
+            let reply = *Box::from_raw(reply.cast::<Reply>());
+            let value = match s.engine() {
+                Ok(e) => format!("{:?}", e.deliver(&(*request.cast::<Work<Exchange>>()).capability, reply)),
+                Err(e) => e,
+            };
+            let bytes = s.output(value);
+            *len = bytes.len();
+            bytes.as_ptr()
+        }
+    }
+}
+
+macro_rules! host {
+    ($module:ident, $prefix:literal, $clock:literal, $shown:literal; $($extra:ident $(($flag:literal))?),*) => {
+        pub mod $module {
+            use super::*;
+            pub type Source = SelectedSource<$clock, $shown>;
+            pub type E = Calling<Source>;
+            exact_apple_session::core_entries!($prefix, E);
+            host_entries!($prefix, E);
+            exact_apple_session::drive_entries!($prefix, E);
+            #[cfg(exact_native)]
+            exact_apple_session::native_entries!($prefix, E);
+            #[cfg(exact_native)]
+            exact_apple_session::viewport_entries!($prefix, E);
+            $(enable!($extra, $prefix $(, $flag)?);)*
+            constructors!($prefix,
+                plain: "create", unstyled_engine, Option<Measure>, false;
+                styled: "create_styled", styled_engine, StyledMeasure, false;
+                plain_scroll: "create_inputs", unstyled_engine, Option<Measure>, true;
+                styled_scroll: "create_styled_inputs", styled_engine, StyledMeasure, true;
+            );
+        }
+    }
+}
+
+macro_rules! enable {
+    (shown, $prefix:literal) => {
+        shown_entries!($prefix, E);
+    };
+    (clock, $prefix:literal, $shown:literal) => {
+        clock_entries!($prefix, $shown);
+    };
+}
+
+#[cfg(not(feature = "shown-archive"))]
+host!(both, "exact_clock_shown_", true, true; shown, clock(true));
+#[cfg(feature = "shown-archive")]
+host!(shown, "exact_clock_shown_", false, true; shown);

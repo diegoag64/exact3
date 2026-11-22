@@ -14,6 +14,7 @@ pub unsafe extern "C" fn exact_carrier_request_debug(raw:*const c_void,len:*mut 
 pub unsafe extern "C" fn exact_carrier_debug_free(bytes:*mut u8,len:usize) {drop(Box::from_raw(ptr::slice_from_raw_parts_mut(bytes,len)));}
 /// # Safety
 /// Session is exclusive, len writable. Debug output is borrowed until the next output.
+#[cfg(not(feature = "captured-carrier"))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_carrier_state(raw:*mut c_void,len:*mut usize)->*const u8 {
     let s=&mut *raw.cast::<Session>();let e=s.engine().unwrap();let mut texts=BTreeMap::new();

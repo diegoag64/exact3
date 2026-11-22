@@ -1,17 +1,12 @@
 //! Image-only session and consumer exports, selected by the app's generated registry.
-use exact_apple_inputs::entries::{
-    exact_session_create_inputs, exact_session_create_styled_inputs,
-};
-/// The transport and the list and timer entries: an image app with a list, a timer or a fetch
-/// reaches them through the input catalogue this one extends.
+pub use exact_apple_inputs::captured;
 pub use exact_apple_inputs::{entries as inputs, transport};
-use exact_apple_session::{
-    exact_session_create, exact_session_create_styled, exact_session_run, Measure, Session,
-    StyledMeasure,
-};
+use exact_apple_session::captured_session::{read, Session};
+use exact_apple_session::{Measure, StyledMeasure};
 pub use exact_core_scene::Target;
 use exact_engine_api::*;
 use exact_engine_images::ImageScene;
+use exact_engine_interim::{Answering, Calling, CapturesShown};
 use exact_image_api::*;
 use exact_scene as scene;
 use scene::{Array, Header, Revision};
@@ -25,204 +20,246 @@ pub mod revision {
 mod observation {
     include!(concat!(env!("OUT_DIR"), "/observation.rs"));
 }
+use captured::run_captured;
+use std::collections::VecDeque;
+
 #[repr(C)]
-struct ImageSession {
-    base: Session,
+struct ImageSession<S: Answering> {
+    // The shared exports borrow the base by its selected type.
+    base: Session<Calling<S>>,
     images: ImageScene,
-    #[cfg(not(any(feature = "reports", test)))]
-    pending: std::collections::VecDeque<(Target, Event)>,
-    #[cfg(any(feature = "reports", test))]
-    pending: std::collections::VecDeque<Pending>,
+    shown: Option<ShownIdentity>,
+    pending: VecDeque<Pending>,
 }
-#[cfg(any(feature = "reports", test))]
+
 enum Pending {
     Engine(Event),
-    Shown(Target, Event),
+    Shown(ShownIdentity, Target, Event),
 }
-impl ImageSession {
-    fn record(&mut self, result: Result<(), String>) -> bool {
-        let (accepted, error) = match result {
-            Ok(()) => (true, String::new()),
-            Err(error) => (false, error),
+
+type Dispatch<S> = fn(&ImageScene, &mut Calling<S>, ShownIdentity, Target, Event) -> Verdict;
+
+fn dispatch_shown<S: CapturesShown>(
+    images: &ImageScene,
+    engine: &mut Calling<S>,
+    shown: ShownIdentity,
+    target: Target,
+    event: Event,
+) -> Verdict {
+    images.dispatch_shown(engine, shown, target, event)
+}
+
+impl<S: Answering> ImageSession<S> {
+    fn build<const OPEN: bool>(
+        id: u64,
+        engine: impl FnOnce() -> Result<Calling<S>, String>,
+    ) -> Result<Self, String> {
+        let base = match engine().and_then(Session::prepared::<OPEN>) {
+            Err(error) if OPEN => Session::failed(error),
+            result => result?,
         };
-        *self.base.image_error() = error;
-        accepted
+        Ok(Self {
+            base,
+            images: ImageScene::new(id)?,
+            shown: None,
+            pending: VecDeque::new(),
+        })
     }
 
-    #[cfg(any(feature = "reports", test))]
-    fn post(&mut self, target: Target, event: Event) -> bool {
+    fn into_raw(self) -> *mut c_void {
+        Box::into_raw(Box::new(self)).cast()
+    }
+
+    fn post_shown<const SKIP_TARGET: bool>(
+        &mut self,
+        shown: ShownIdentity,
+        target: Target,
+        event: Event,
+        queued: &mut bool,
+    ) -> bool {
+        *queued = false;
+        if self.shown != Some(shown) || (!SKIP_TARGET && !self.accepts_shown_target(target)) {
+            return true;
+        }
+        *queued = self.post_pending(event, |event| Pending::Shown(shown, target, event));
+        *queued
+    }
+
+    fn accepts_shown_target(&mut self, target: Target) -> bool {
+        let held = scene::Target::new(target.revision, target.node, target.generation);
+        self.images.producer.snapshot().resolve(&held).is_ok()
+            && self.base.engine().is_ok_and(|engine| {
+                engine
+                    .engine
+                    .image_read(|kernel, _, _| {
+                        kernel
+                            .node(target.node)
+                            .is_some_and(|node| node.key.generation == target.generation)
+                    })
+                    .unwrap_or(false)
+            })
+    }
+
+    fn post_pending(&mut self, event: Event, pending: impl FnOnce(Event) -> Pending) -> bool {
         let engine = match self.base.engine() {
             Ok(engine) => engine,
-            Err(error) => return self.record(Err(error)),
+            Err(error) => return self.base.record(Err(error)),
         };
-        // Admit against the engine's queue before moving any of its earlier inputs.
+        // Reserve an ordinary queue position before moving any of the earlier records.
         let verdict = engine.post(event);
         if verdict != Verdict::Queued {
-            return self.record(Err(format!(
-                "post {verdict:?}; retry input when the queue has room"
-            )));
+            return self.base.record(Err(post_error(verdict)));
         }
         let posted = engine.engine.posted();
         let event = posted.pop_back().expect("queued input was appended");
         self.pending.extend(posted.drain(..).map(Pending::Engine));
-        self.pending.push_back(Pending::Shown(target, event));
-        true
+        self.pending.push_back(pending(event));
+        self.base.record(Ok(()))
     }
-}
-/// Add the image companion to a session booted by the development catalogue.
-/// # Safety
-/// Base transfers an owned Session exactly once; the result uses exact_images_free.
-pub unsafe fn image_session(base: *mut c_void, id: u64) -> *mut c_void {
-    let base = *Box::from_raw(base.cast::<Session>());
-    match ImageScene::new(id) {
-        Ok(images) => Box::into_raw(Box::new(ImageSession {
-            base,
-            images,
-            pending: Default::default(),
-        }))
-        .cast(),
-        Err(_) => ptr::null_mut(),
-    }
-}
-macro_rules! constructor {
-    ($name:ident, $core:ident, $measure:ty) => {
-        /// # Safety
-        /// Plan and callback follow exact_session_create; links transfers once.
-        #[no_mangle]
-        pub unsafe extern "C" fn $name(
-            bytes: *const u8,
-            len: usize,
-            id: u64,
-            w: f32,
-            h: f32,
-            font: f32,
-            measure: $measure,
-            links: *mut c_void,
-        ) -> *mut c_void {
-            image_session($core(bytes, len, id, w, h, font, measure, links), id)
+
+    fn run_next<const SEED: u8>(
+        &mut self,
+        dispatch: Option<Dispatch<S>>,
+    ) -> Result<(Verdict, bool), String> {
+        let Some(pending) = self.pending.front() else {
+            return run_captured(&mut self.base, Engine::run);
+        };
+        let engine = self.base.engine()?;
+        // Records arriving after the current front stay parked while it runs.
+        let ordered = !cfg!(test) || SEED != POP_THEN_POST;
+        #[allow(unused_mut)]
+        let mut later = ordered.then(|| std::mem::take(engine.engine.posted()));
+        let result = match pending {
+            Pending::Engine(event) => {
+                let verdict = engine.post(event.clone());
+                if verdict == Verdict::Queued {
+                    run_captured(&mut self.base, Engine::run)
+                } else {
+                    Err(post_error(verdict))
+                }
+            }
+            Pending::Shown(shown, target, event) => {
+                let (shown, target, event) = (*shown, *target, event.clone());
+                #[cfg(test)]
+                if SEED == POP_THEN_POST {
+                    let verdict = engine.post(event);
+                    if verdict != Verdict::Queued {
+                        return Err(post_error(verdict));
+                    }
+                    self.pending.pop_front();
+                    return run_captured(&mut self.base, Engine::run);
+                }
+                #[cfg(test)]
+                if SEED == DUPLICATE_INPUT {
+                    later
+                        .get_or_insert_with(Default::default)
+                        .push_front(event.clone());
+                }
+                let images = &self.images;
+                run_captured(&mut self.base, |loaded| {
+                    dispatch.expect("the companion selected shown input")(
+                        images,
+                        &mut loaded.engine,
+                        shown,
+                        target,
+                        event,
+                    )
+                })
+            }
+        };
+        if let Some(mut later) = later {
+            let posted = self.base.engine()?.engine.posted();
+            later.append(posted);
+            *posted = later;
         }
-    };
-}
-constructor!(exact_images_create, exact_session_create, Option<Measure>);
-constructor!(
-    exact_images_create_inputs,
-    exact_session_create_inputs,
-    Option<Measure>
-);
-constructor!(
-    exact_images_create_styled,
-    exact_session_create_styled,
-    StyledMeasure
-);
-constructor!(
-    exact_images_create_styled_inputs,
-    exact_session_create_styled_inputs,
-    StyledMeasure
-);
-/// # Safety
-/// Session is live, exclusive; release each returned revision once.
-#[no_mangle]
-pub unsafe extern "C" fn exact_images_take(raw: *mut c_void) -> *mut c_void {
-    take(raw, None)
-}
-/// The image publisher with accessibility state, selected by the generated registry.
-/// # Safety
-/// Session is live, exclusive; release each returned revision once.
-#[no_mangle]
-pub unsafe extern "C" fn exact_images_take_accessible(raw: *mut c_void) -> *mut c_void {
-    take(raw, Some(scene::access::read))
-}
-unsafe fn take(raw: *mut c_void, access: Option<scene::Access>) -> *mut c_void {
-    let s = &mut *raw.cast::<ImageSession>();
-    let result = s
-        .base
-        .engine()
-        .and_then(|e| s.images.take_with_access(&mut e.engine, access));
-    match result {
-        Ok(r) => r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast()),
-        Err(e) => {
-            s.record(Err(e));
-            ptr::null_mut()
+        if result
+            .as_ref()
+            .is_ok_and(|(v, _)| *v != Verdict::OutOfOrder)
+        {
+            self.pending.pop_front();
+        }
+        result
+    }
+
+    fn run<const SEED: u8>(
+        &mut self,
+        dispatch: Option<Dispatch<S>>,
+        ran: &mut bool,
+    ) -> Result<Verdict, String> {
+        let (verdict, recorded) = self.run_next::<SEED>(dispatch)?;
+        *ran |= recorded;
+        match verdict {
+            Verdict::Accepted
+            | Verdict::Idle
+            | Verdict::Dropped
+            | Verdict::WrongSession
+            | Verdict::StaleGeneration => Ok(verdict),
+            v => Err(format!("turn {v:?}; inspect the image input and queue")),
+        }
+    }
+
+    #[cfg(any(not(feature = "shown-archive"), feature = "reports", test))]
+    fn drain<const SEED: u8>(
+        &mut self,
+        dispatch: Option<Dispatch<S>>,
+        ran: &mut bool,
+    ) -> Result<(), String> {
+        while !self.pending.is_empty() || !self.base.engine()?.engine.posted().is_empty() {
+            self.run::<SEED>(dispatch, ran)?;
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, access: Option<scene::Access>) -> *mut c_void {
+        let result = self
+            .base
+            .engine()
+            .and_then(|e| self.images.take_with_access(&mut e.engine, access));
+        match result {
+            Ok(r) => r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast()),
+            Err(error) => {
+                self.base.record(Err(error));
+                ptr::null_mut()
+            }
         }
     }
 }
-/// # Safety
-/// Session is null or live and no longer used by its host.
-#[no_mangle]
-pub unsafe extern "C" fn exact_images_free(raw: *mut c_void) {
+
+fn post_error(verdict: Verdict) -> String {
+    format!("post {verdict:?}; retry input when the queue has room")
+}
+
+/// Construct the resident core and its image publication as one owner.
+pub fn resident_image_session<S: Answering>(
+    id: u64,
+    engine: impl FnOnce() -> Result<Calling<S>, String>,
+) -> Result<*mut c_void, String> {
+    ImageSession::<S>::build::<false>(id, engine).map(ImageSession::into_raw)
+}
+
+unsafe fn capture<S: CapturesShown>(s: &mut ImageSession<S>) -> *mut ShownIdentity {
+    let raw = captured::capture_shown(&mut s.base);
     if !raw.is_null() {
-        drop(Box::from_raw(raw.cast::<ImageSession>()));
+        s.shown = Some(*raw);
     }
+    raw
 }
-/// # Safety
-/// Session and acknowledgement are live, session exclusive.
-#[no_mangle]
-pub unsafe extern "C" fn exact_images_acknowledge(
-    raw: *mut c_void,
-    a: *const Acknowledgement,
-) -> bool {
-    let s = &mut *raw.cast::<ImageSession>();
-    let v = s.images.acknowledge(*a);
-    s.record(if v == Verdict::Accepted {
-        Ok(())
-    } else {
-        Err(format!(
-            "image acknowledgement {v:?}; acknowledge the presented revision"
-        ))
-    })
-}
-/// # Safety
-/// Session and acknowledgement are live, session exclusive.
-#[no_mangle]
-pub unsafe extern "C" fn exact_images_refuse(raw: *mut c_void, a: *const Acknowledgement) -> bool {
-    let s = &mut *raw.cast::<ImageSession>();
-    let v = s.images.refuse(*a);
-    s.record(if v == Verdict::Accepted {
-        Ok(())
-    } else {
-        Err(format!(
-            "image refusal {v:?}; refuse the revision in flight"
-        ))
-    })
-}
-/// # Safety
-/// Session and target are live, session exclusive. Input is validated again when run.
-#[no_mangle]
-pub unsafe extern "C" fn exact_images_press(raw: *mut c_void, t: *const Target) -> bool {
-    let s = &mut *raw.cast::<ImageSession>();
-    if !s
-        .base
-        .engine()
-        .ok()
-        .is_some_and(|e| s.images.target(&e.engine, *t))
-    {
-        return true;
-    }
-    #[cfg(any(feature = "reports", test))]
-    return s.post(*t, Event::Press { node: (*t).node });
-    #[cfg(not(any(feature = "reports", test)))]
-    {
-        s.pending.push_back((*t, Event::Press { node: (*t).node }));
-        true
-    }
-}
+
 /// # Safety
 /// Records and arena are readable; the session is exclusive. Called on a posted host turn.
-#[no_mangle]
-pub unsafe extern "C" fn exact_images_sizes(
-    raw: *mut c_void,
+unsafe fn sizes<S: Answering>(
+    s: &mut ImageSession<S>,
     records: *const scene::NaturalImageSize,
     n: usize,
     arena: *const u8,
     len: usize,
 ) -> bool {
-    let s = &mut *raw.cast::<ImageSession>();
     if n == 0 {
         return true;
     }
     // A batch of cleared sources has an empty arena, which may be null.
     if records.is_null() || (arena.is_null() && len != 0) {
-        return s.record(Err(
+        return s.base.record(Err(
             "image size records and source arena must be present; report the shown source".into(),
         ));
     }
@@ -238,7 +275,7 @@ pub unsafe extern "C" fn exact_images_sizes(
             .and_then(|b| b.get(..r.source_count as usize))
             .and_then(|b| std::str::from_utf8(b).ok());
         let Some(source) = text else {
-            return s.record(Err(
+            return s.base.record(Err(
                 "image size source is outside its UTF-8 arena; report the shown source".into(),
             ));
         };
@@ -255,7 +292,7 @@ pub unsafe extern "C" fn exact_images_sizes(
     let v = s.base.engine().ok().map_or(Verdict::Ended, |e| {
         s.images.sizes::<_, 0>(&mut e.engine, &sizes)
     });
-    s.record(match v {
+    s.base.record(match v {
         Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
         v => Err(format!(
             "image size {v:?}; report positive finite dimensions for the shown source, or zero for a cleared one"
@@ -278,174 +315,6 @@ pub unsafe extern "C" fn exact_images_snapshot_source(
     value.as_ptr()
 }
 
-/// # Safety
-/// Session, target and UTF-8 bytes are live, session exclusive.
-#[no_mangle]
-pub unsafe extern "C" fn exact_images_text(
-    raw: *mut c_void,
-    t: *const Target,
-    bytes: *const u8,
-    len: usize,
-) -> bool {
-    let s = &mut *raw.cast::<ImageSession>();
-    match read(bytes, len) {
-        #[cfg(any(feature = "reports", test))]
-        Ok(text) => s.post(
-            *t,
-            Event::Text {
-                node: (*t).node,
-                text: text.into(),
-            },
-        ),
-        #[cfg(not(any(feature = "reports", test)))]
-        Ok(text) => {
-            s.pending.push_back((
-                *t,
-                Event::Text {
-                    node: (*t).node,
-                    text: text.into(),
-                },
-            ));
-            true
-        }
-        Err(e) => s.record(Err(e)),
-    }
-}
-/// # Safety
-/// Session is live, exclusive; queued targets are checked against the current kernel.
-#[no_mangle]
-#[cfg(not(any(feature = "reports", test)))]
-pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
-    let s = &mut *raw.cast::<ImageSession>();
-    if let Some((target, event)) = s.pending.pop_front() {
-        if s.base
-            .engine()
-            .ok()
-            .is_some_and(|e| s.images.target(&e.engine, target))
-        {
-            let result = s.base.engine().and_then(|e| {
-                let v = e.post(event);
-                if v == Verdict::Queued {
-                    Ok(())
-                } else {
-                    Err(format!("post {v:?}; retry input when the queue has room"))
-                }
-            });
-            if !s.record(result) {
-                return false;
-            }
-        }
-    }
-    exact_session_run(raw)
-}
-
-/// # Safety
-/// Session is live and exclusive.
-#[no_mangle]
-#[cfg(any(feature = "reports", test))]
-pub unsafe extern "C" fn exact_images_run(raw: *mut c_void) -> bool {
-    run_pending::<0>(raw)
-}
-
-#[cfg(any(feature = "reports", test))]
-unsafe fn run_pending<const SEED: u8>(raw: *mut c_void) -> bool {
-    let s = &mut *raw.cast::<ImageSession>();
-    let Some(pending) = s.pending.front() else {
-        return exact_session_run(raw);
-    };
-    let engine = match s.base.engine() {
-        Ok(engine) => engine,
-        Err(error) => return s.record(Err(error)),
-    };
-    let event = match pending {
-        Pending::Engine(event) => event,
-        Pending::Shown(target, event) if s.images.target(&engine.engine, *target) => event,
-        Pending::Shown(..) => {
-            s.pending.pop_front();
-            return true;
-        }
-    };
-    // Posting a companion input captures the engine events ahead of it. Park any arrivals
-    // since then while transferring and running this front entry.
-    let ordered = !cfg!(test) || SEED != POP_THEN_POST;
-    let later = (ordered && !engine.engine.posted().is_empty())
-        .then(|| std::mem::take(engine.engine.posted()));
-    let verdict = engine.post(event.clone());
-    #[cfg(test)]
-    if SEED == DUPLICATE_INPUT && verdict == Verdict::Queued {
-        assert_eq!(engine.post(event.clone()), Verdict::Queued);
-    }
-    if verdict == Verdict::Queued || !ordered {
-        s.pending.pop_front();
-    }
-    let accepted = if verdict == Verdict::Queued {
-        exact_session_run(ptr::from_mut(&mut s.base).cast())
-    } else {
-        s.record(Err(format!(
-            "post {verdict:?}; retry input when the queue has room"
-        )))
-    };
-    if let Some(mut later) = later {
-        let posted = s
-            .base
-            .engine()
-            .expect("a posted turn retains its engine")
-            .engine
-            .posted();
-        later.append(posted);
-        *posted = later;
-    }
-    accepted
-}
-
-/// # Safety
-/// Session is live and exclusive. Runs the posted inputs that precede the caller's input.
-#[cfg(any(feature = "reports", test))]
-pub unsafe fn drain_input(raw: *mut c_void) -> bool {
-    drain_checked::<0>(raw)
-}
-
-#[cfg(any(feature = "reports", test))]
-unsafe fn drain_checked<const SEED: u8>(raw: *mut c_void) -> bool {
-    while {
-        let s = &mut *raw.cast::<ImageSession>();
-        !s.pending.is_empty() || s.base.engine().is_ok_and(|e| !e.engine.posted().is_empty())
-    } {
-        if !run_pending::<SEED>(raw) {
-            return false;
-        }
-    }
-    true
-}
-
-/// # Safety
-/// Session is live and exclusive. The clock reading follows earlier posted inputs.
-#[no_mangle]
-#[cfg(any(feature = "reports", test))]
-pub unsafe extern "C" fn exact_images_wake(raw: *mut c_void, now: f64) -> bool {
-    drain_input(raw) && inputs::exact_session_wake(raw, now)
-}
-
-unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
-    if bytes.is_null() {
-        return Err("text bytes are absent; supply UTF-8 input".into());
-    }
-    std::str::from_utf8(slice::from_raw_parts(bytes, len)).map_err(|e| e.to_string())
-}
-
-#[cfg(test)]
-#[path = "../export.rs"]
-mod export;
-
-/// Admit a scroll against the image publication, which has its own revision sequence.
-/// The standalone companion report archive and the resident host select this entry.
-/// # Safety
-/// The session is live and exclusive; target is readable.
-#[cfg(any(feature = "reports", test))]
-pub unsafe fn scroll(raw: *mut c_void, session: u64, target: *const Target, offset: f64) -> bool {
-    scroll_checked::<0>(raw, session, target, offset)
-}
-
 #[cfg(any(feature = "reports", test))]
 const SKIP_EARLIER_INPUT: u8 = 1;
 #[cfg(any(feature = "reports", test))]
@@ -454,30 +323,30 @@ const KERNEL_SLOT_ONLY: u8 = 2;
 const REFUSE_DROPPED_SCROLL: u8 = 3;
 #[cfg(any(feature = "reports", test))]
 const ALLOW_OLD_SCROLL: u8 = 4;
-#[cfg(any(feature = "reports", test))]
 const POP_THEN_POST: u8 = 5;
 #[cfg(test)]
 const DUPLICATE_INPUT: u8 = 6;
 
 #[cfg(any(feature = "reports", test))]
-unsafe fn scroll_checked<const SEED: u8>(
-    raw: *mut c_void,
+unsafe fn scroll_input<S: Answering, const SEED: u8>(
+    s: &mut ImageSession<S>,
+    dispatch: Option<Dispatch<S>>,
     session: u64,
     target: *const Target,
     offset: f64,
 ) -> bool {
     let t = *target;
-    let s = &mut *raw.cast::<ImageSession>();
     let header = s.images.producer.snapshot().header;
     if session != header.session || !offset.is_finite() {
-        return s.record(Err(
+        return s.base.record(Err(
             "invalid image scroll; report a finite offset from the current session".into(),
         ));
     }
-    if SEED != SKIP_EARLIER_INPUT && !drain_checked::<SEED>(raw) {
-        return false;
+    if SEED != SKIP_EARLIER_INPUT {
+        if let Err(error) = s.drain::<SEED>(dispatch, &mut false) {
+            return s.base.record(Err(error));
+        }
     }
-    let s = &mut *raw.cast::<ImageSession>();
     let result = s.base.engine().and_then(|e| {
         let resolved = if SEED == KERNEL_SLOT_ONLY {
             e.engine
@@ -508,13 +377,23 @@ unsafe fn scroll_checked<const SEED: u8>(
         Ok(e.engine.image_scroll(record, value, offset, resolved))
     });
     match result {
-        Ok(Verdict::Accepted | Verdict::Idle) => exact_session_run(raw),
+        Ok(Verdict::Accepted | Verdict::Idle) => s.base.run(),
         Ok(Verdict::Dropped) if SEED != REFUSE_DROPPED_SCROLL => true,
-        Ok(v) => s.record(Err(format!("scroll {v:?}; inspect the engine record"))),
-        Err(error) => s.record(Err(error)),
+        Ok(v) => s
+            .base
+            .record(Err(format!("scroll {v:?}; inspect the engine record"))),
+        Err(error) => s.base.record(Err(error)),
     }
 }
 
 #[cfg(test)]
+#[path = "../export.rs"]
+mod export;
+
+#[cfg(not(exact_apple_canvas))]
+mod entries;
+#[cfg(not(exact_apple_canvas))]
+pub use entries::selected::*;
+#[cfg(all(test, not(feature = "shown-archive")))]
 #[path = "../tests/scroll/check.rs"]
 mod scroll_tests;

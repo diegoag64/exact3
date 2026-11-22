@@ -33,6 +33,7 @@ exact-image-api = { path = "../../engine/api/images" }
 exact-engine-images = { path = "../../engine/images" }
 exact-apple-session = { path = ".." }
 exact-apple-images = { path = "../images" }
+exact-apple-images-shown = { path = "../images-shown" }
 png = "0.17"
 exact-engine-slice = { path = "../../engine/slice" }
 exact-loader = { path = "../../loader" }

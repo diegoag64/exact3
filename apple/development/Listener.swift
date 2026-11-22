@@ -234,13 +234,15 @@ final class HostListener {
                 }
                 do {
 #if ALERTS
-                    if try host.dialogues.press(node.uint32Value, deliver: { [self] target in
+                    if try host.dialogues.press(node.uint32Value, deliver: { [self] target, identity in
                         if seed == "last-alert-turn" {
-                            host.nativeInput(target, .activate)
-                        } else if let session = host.session {
-                            var address = target
-                            if exact_host_alert_action(state, session, &address) { host.hostWitness.delivered() }
+                            return host.nativeInput(target, .activate)
                         }
+                        guard let session = host.session else { return false }
+                        var address = target
+                        guard exact_host_alert_action(state, session, &address, identity) else { return false }
+                        host.hostWitness.delivered()
+                        return true
                     }, finished: finish) {
                         platform = true
                         return
@@ -256,7 +258,16 @@ final class HostListener {
                     if seed == "engine-input" {
                         let row = host.snapshot!.node(node.uint32Value)!
                         var address = ExactSceneTarget(revision: host.snapshot!.header.revision, node: node.uint32Value, generation: row.generation)
+#if CAPTURED_SHOWN
+                        if let shown = host.snapshot?.shown(address) {
+                            var queued = false
+                            if exact_session_press(host.session!, &address, shown.authority.raw, &queued), queued {
+                                _ = exact_session_run(host.session!)
+                            }
+                        }
+#else
                         _ = exact_session_press(host.session!, &address); _ = exact_session_run(host.session!)
+#endif
                     } else { try pointPress(control, in: window); platform = true }
                 } catch {
                     rejectInput("press", target, (error as NSError).domain); return

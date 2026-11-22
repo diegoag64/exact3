@@ -204,7 +204,7 @@ pub unsafe fn create<const INPUTS: bool>(
 }
 /// # Safety
 /// Session is live and exclusive; URL is readable for len.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_open(raw: *mut c_void, url: *const u8, len: usize) -> bool {
     let s = &mut *raw.cast::<Session>();
     match read(url, len) {
@@ -220,7 +220,7 @@ unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
 }
 /// # Safety
 /// Session is live and exclusive.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_resize(
     raw: *mut c_void,
     width: f32,
@@ -233,7 +233,7 @@ pub unsafe extern "C" fn exact_session_resize(
 }
 /// # Safety
 /// Session and target are live. This queues only, without running a handler.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_press(raw: *mut c_void, target: *const Target) -> bool {
     let t = *target;
     (*raw.cast::<Session>()).post(Event::Shown {
@@ -244,7 +244,7 @@ pub unsafe extern "C" fn exact_session_press(raw: *mut c_void, target: *const Ta
 }
 /// # Safety
 /// Session and target are live; text is readable for len. This posts without running a handler.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_text(
     raw: *mut c_void,
     target: *const Target,
@@ -265,13 +265,13 @@ pub unsafe extern "C" fn exact_session_text(
 }
 /// # Safety
 /// Session is live and exclusive. Called only after a completed platform pop.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_back(raw: *mut c_void) -> bool {
     (*raw.cast::<Session>()).post(Event::Back)
 }
 /// # Safety
 /// Session is live and exclusive. The posted turn is separate from the control's action.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_run(raw: *mut c_void) -> bool {
     let s = &mut *raw.cast::<Session>();
     let settle = s.settle;
@@ -287,7 +287,7 @@ pub unsafe extern "C" fn exact_session_run(raw: *mut c_void) -> bool {
 }
 /// # Safety
 /// Session and acknowledgement are live; session is exclusive.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_acknowledge(
     raw: *mut c_void,
     ack: *const Acknowledgement,
@@ -303,7 +303,7 @@ pub unsafe extern "C" fn exact_session_acknowledge(
 }
 /// # Safety
 /// Session is exclusive and len writable; drains the refusal, borrowed until the next output.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_error(raw: *mut c_void, len: *mut usize) -> *const u8 {
     let s = &mut *raw.cast::<Session>();
     s.output = std::mem::take(&mut s.error);
@@ -312,7 +312,7 @@ pub unsafe extern "C" fn exact_session_error(raw: *mut c_void, len: *mut usize) 
 }
 /// # Safety
 /// Session is live and exclusive. Release each nonnull revision once.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_take(raw: *mut c_void) -> *mut c_void {
     (*raw.cast::<Session>())
         .take()
@@ -320,7 +320,7 @@ pub unsafe extern "C" fn exact_session_take(raw: *mut c_void) -> *mut c_void {
 }
 /// # Safety
 /// Session is null or an unfreed pointer from create.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_free(raw: *mut c_void) {
     if !raw.is_null() {
         drop(Box::from_raw(raw.cast::<Session>()));
@@ -331,7 +331,7 @@ mod tests;
 
 /// # Safety
 /// Session and acknowledgement are live; session is exclusive.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_refuse(
     raw: *mut c_void,
     ack: *const Acknowledgement,
@@ -351,7 +351,7 @@ macro_rules! input_constructors {
     ($name:ident, $inputs:literal) => {
         /// # Safety
         /// Plan, callback and links have the ownership required by exact_session_create.
-        #[no_mangle]
+        #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
         pub unsafe extern "C" fn $name(
             bytes: *const u8,
             len: usize,
@@ -393,3 +393,6 @@ pub mod canvas;
 mod canvas_commands;
 #[cfg(exact_apple_canvas)]
 use canvas as exact_engine_selected;
+
+#[doc(hidden)]
+pub mod captured_session;

@@ -2,7 +2,7 @@ check = "cargo test -p exact-session-ios --lib -- --ignored --test-threads=1 --e
 
 exclusive = ["simulator"]
 
-prebuilt = ["cache:apple-resident"]
+prebuilt = ["cache:apple-resident", "cache:apple-simulator"]
 
 unavailable_exit = 77
 

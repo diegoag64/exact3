@@ -151,8 +151,25 @@ extension SessionView: UITextFieldDelegate {
         hostWitness.delivered()
 #endif
 #endif
+#if CAPTURED_SHOWN
+        if let shown = snapshot.shown(target) { deliverText(shown, delivered) }
+#else
         let bytes = Array(delivered.utf8)
         if !bytes.withUnsafeBufferPointer({ exact_session_text(session, &target, $0.baseAddress, $0.count) }) { refuse(sessionError()) }
         runPosted()
+#endif
     }
+#if CAPTURED_SHOWN
+    func deliverText(_ shown: ShownTarget, _ value: String) {
+        guard let session else { return }
+        var target = shown.target, queued = false
+        let bytes = Array(value.utf8)
+        if !bytes.withUnsafeBufferPointer({
+            exact_session_text(session, &target, shown.authority.raw, $0.baseAddress, $0.count, &queued)
+        }) {
+            refuse(sessionError())
+        }
+        if queued { runPosted(shown: true) }
+    }
+#endif
 }

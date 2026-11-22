@@ -10,7 +10,11 @@ func timingFixture(_ fixture:[String:Any], in parent:SessionView, completion:@es
     let view=SessionView(frame:parent.frame,holding:Snapshot()), expected=Snapshot()
     parent.superview?.addSubview(view)
     let bytes=try! Data(contentsOf:Bundle.main.url(forResource:"hello",withExtension:"plan")!)
+#if CAPTURED_SHOWN
+    let session=bytes.withUnsafeBytes {createAppSession($0.bindMemory(to:UInt8.self).baseAddress,$0.count,1,Float(view.bounds.width),Float(view.bounds.height),17)!}
+#else
     let session=bytes.withUnsafeBytes {exact_session_create($0.bindMemory(to:UInt8.self).baseAddress,$0.count,1,Float(view.bounds.width),Float(view.bounds.height),17,fixtureMeasure,appLinks())!}
+#endif
     let seedCoveredPress = argument("--applier-seed") == "covered-press-moves-url"
     var failures:[[String:Any]]=[], step=0, targets:[ExactSceneTarget]=[]
     func fail(_ diagnostic:String) {failures.append(["step":step,"observation":"timing","diagnostic":diagnostic])}
@@ -38,9 +42,18 @@ func timingFixture(_ fixture:[String:Any], in parent:SessionView, completion:@es
         let data=try JSONSerialization.data(withJSONObject:replies)
         if !data.withUnsafeBytes({exact_session_fixtures(session,$0.bindMemory(to:UInt8.self).baseAddress,$0.count)}) {fail("timing fixture carrier refused")}
         try apply()
+#if CAPTURED_SHOWN
+        guard let raw = exact_session_shown_identity(session) else { throw NSError(domain: "timing needs the shown identity", code: 1) }
+        let authority = ShownAuthority(raw)
+#endif
         view.pressSink={target in
             targets.append(target);var t=target
+#if CAPTURED_SHOWN
+            var queued = false
+            if !exact_session_press(session, &t, authority.raw, &queued) || !queued || !exact_session_run(session) { fail("timing press refused at the boundary") }
+#else
             if !exact_session_press(session,&t) || !exact_session_run(session) {fail("timing press refused at the boundary")}
+#endif
             if seedCoveredPress && targets.count == 2 {
                 let url = Array("/notes/1".utf8)
                 if !url.withUnsafeBufferPointer({ exact_session_open(session, $0.baseAddress, $0.count) }) {

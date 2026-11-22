@@ -16,14 +16,15 @@ fn alert_fixture_selects_native_presentation() {
 #[test]
 #[ignore = "presents native alerts and sheets on a dedicated simulator"]
 fn alerts_equal_independent_controllers_and_actions_return_through_the_door() -> Result<()> {
-    run()
-}
-fn run() -> Result<()> {
     build::prebuild(true)?;
+    run(true)?;
+    run(false)
+}
+fn run(development: bool) -> Result<()> {
     let product = build::build_app(
         Options {
             simulator: true,
-            development: true,
+            development,
             reference: false,
         },
         "apple-alerts",
@@ -31,7 +32,7 @@ fn run() -> Result<()> {
     let mut device = Simulator::named(&format!("afield1-alerts-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         device.install(&product)?;
-        for seed in [
+        let development_seeds = [
             "control",
             "alert-title",
             "alert-message",
@@ -45,7 +46,14 @@ fn run() -> Result<()> {
             "alert-keeps-action-update",
             "disabled-update",
             "disabled-update-accepted",
-        ] {
+            "retired-alert-handler",
+        ];
+        let seeds = if development {
+            &development_seeds[..]
+        } else {
+            &["control", "retired-alert-handler"][..]
+        };
+        for &seed in seeds {
             let report = device.documents(&product)?.join("alerts.json");
             let _ = fs::remove_file(&report);
             let disabled = seed.starts_with("disabled-update");
@@ -60,6 +68,9 @@ fn run() -> Result<()> {
             if disabled {
                 args.push("--alerts-disabled-update");
             }
+            if seed == "retired-alert-handler" {
+                args.push("--retired-alert-handler");
+            }
             let pid = device.start(&product, &args)?;
             let row = device.tree(&product, "alerts.json", pid);
             device.stop(pid)?;
@@ -67,6 +78,12 @@ fn run() -> Result<()> {
             let failures = row["failures"].as_array().ok_or("missing failures")?;
             if seed == "control" || seed == "disabled-update" {
                 assert!(failures.is_empty(), "{row}");
+            } else if seed == "retired-alert-handler" {
+                assert!(
+                    failures.iter().any(|failure| failure
+                        == "stage 3 retired alert action dispatched to the replacement"),
+                    "{seed} escaped: {row}"
+                );
             } else {
                 assert!(!failures.is_empty(), "{seed} escaped: {row}");
             }

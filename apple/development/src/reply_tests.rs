@@ -21,16 +21,19 @@ impl Platform for Measure {
 fn boot() -> Session {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("replies.contract");
     let plan = Compiled::new(&fixture).unwrap().plan().encode();
-    Session::boot::<false>(
+    let engine = exact_apple_images::captured::both::E::from_plan_inputs::<true>(
         &plan,
         SESSION,
-        390.,
-        844.,
-        17.,
         Box::new(Measure),
+        exact_engine_api::Viewport {
+            width: 390.,
+            height: 844.,
+            font: 17.,
+        },
         Links::ALL,
     )
-    .unwrap()
+    .unwrap();
+    Session::prepared::<false>(engine).unwrap()
 }
 
 #[derive(Default)]
@@ -136,6 +139,136 @@ fn shown(session: &mut Session, expected: &str) {
 
 fn turns(session: &mut Session) -> usize {
     session.engine().unwrap().engine.turns(0).len()
+}
+
+struct ImageOwner(*mut c_void);
+
+impl Drop for ImageOwner {
+    fn drop(&mut self) {
+        unsafe { exact_apple_images::exact_images_free(self.0) };
+    }
+}
+
+fn replacement_order<const SKIP_DRAIN: bool>(edits: usize) -> Result<(), String> {
+    use exact_apple_images::{revision::*, snapshot::*, *};
+    use sha2::{Digest, Sha256};
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-list/app.contract");
+    let plan = Compiled::new(&fixture).unwrap().plan().encode();
+    let raw = resident_image_session(SESSION, || {
+        captured::both::E::from_plan_inputs::<true>(
+            &plan,
+            SESSION,
+            Box::new(Measure),
+            exact_engine_interim::DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+    })
+    .unwrap();
+    let _owner = ImageOwner(raw);
+    let node = unsafe {
+        let s = &mut *raw.cast::<Session>();
+        s.engine().unwrap().open("/").unwrap();
+        Listener::node(s, "search".into()).unwrap().unwrap()
+    };
+    let before = turns(unsafe { &mut *raw.cast::<Session>() });
+    let snapshot = unsafe { exact_snapshot_create() };
+    let revision = unsafe { exact_images_take(raw) };
+    assert!(!revision.is_null());
+    assert!(unsafe { exact_snapshot_apply(snapshot, revision) });
+    let header = unsafe { &*exact_snapshot_header(snapshot) };
+    let shown_node = unsafe { exact_snapshot_node(snapshot, node).as_ref() }.unwrap();
+    let target = Target::new(header.revision, node, shown_node.generation);
+    let ack = exact_engine_api::Acknowledgement::new(SESSION, header.revision, header.generation);
+    assert!(unsafe { exact_images_acknowledge(raw, &ack) });
+    unsafe {
+        exact_revision_release(revision);
+        exact_snapshot_free(snapshot);
+    }
+    let shown = unsafe { exact_images_shown_identity(raw) };
+    assert!(!shown.is_null());
+    let values: Vec<_> = (0..edits).map(|index| format!("edit-{index}")).collect();
+    for value in &values {
+        let mut queued = false;
+        let accepted = unsafe {
+            exact_images_text(
+                raw,
+                &target,
+                shown,
+                value.as_ptr(),
+                value.len(),
+                &mut queued,
+            )
+        };
+        assert!(accepted && queued);
+    }
+    unsafe { captured::exact_shown_identity_release(shown) };
+
+    let mut table = b"XST\x02".to_vec();
+    table.extend(Sha256::digest(&plan));
+    table.extend(0u32.to_le_bytes());
+    table.extend(b"{}");
+    table.extend(Sha256::digest(&table));
+    let mut listener = Listener {
+        selections: Some(table),
+        ..Listener::default()
+    };
+    let mut wire = serde_json::to_value(Record::SetToken {
+        name: "ink".into(),
+        value: "blue".into(),
+        range: None,
+    })
+    .unwrap();
+    wire["set_token"]["publication"] = json!(plan);
+    let wire = serde_json::to_vec(&wire).unwrap();
+    let mut len = 0;
+    let started = std::time::Instant::now();
+    let answer: Value = unsafe {
+        let listener = (&mut listener as *mut Listener).cast();
+        let out = if SKIP_DRAIN {
+            host_begin::<true>(listener, raw, wire.as_ptr(), wire.len(), &mut len)
+        } else {
+            exact_host_begin(listener, raw, wire.as_ptr(), wire.len(), &mut len)
+        };
+        serde_json::from_slice(slice::from_raw_parts(out, len)).unwrap()
+    };
+    assert_eq!(answer, json!({"edited": true}));
+    assert!(listener.kept);
+    let s = unsafe { &mut *raw.cast::<Session>() };
+    let e = s.engine().unwrap();
+    let recorded = e.turns(before as u64);
+    eprintln!(
+        "replacement with {edits} queued edits: {} turns in {:?}",
+        recorded.len(),
+        started.elapsed()
+    );
+    if recorded.len() != edits || !recorded.iter().zip(&values).all(|(turn, text)| {
+        turn.verdict == Verdict::Accepted
+            && matches!(&turn.cause, Cause::Event(Event::Text { node: id, text: value }) if *id == node && value == text)
+    }) {
+        return Err("replacement reached the head before its queued edits".into());
+    }
+    assert!(matches!(
+        e.sync(Question::Text { node }),
+        Ok(Asked::Texts(texts)) if texts == [values.last().unwrap().clone()]
+    ));
+    assert!(unsafe { exact_images_run(raw) });
+    assert_eq!(
+        turns(unsafe { &mut *raw.cast::<Session>() }),
+        before + edits
+    );
+    Ok(())
+}
+
+#[test]
+fn design_replacement_settles_the_carriers_older_edits_in_order() {
+    for edits in [2, 16] {
+        replacement_order::<false>(edits).unwrap();
+        assert_eq!(
+            replacement_order::<true>(edits).unwrap_err(),
+            "replacement reached the head before its queued edits"
+        );
+    }
 }
 
 fn refusal_preserves_work(
@@ -377,4 +510,95 @@ fn legacy_lookup_visits_each_catalogue_row_at_most_once() {
         );
         assert_eq!(visits, size);
     }
+}
+
+#[cfg(exact_native)]
+fn resident_alert_refuses_a_reopened_publication(restamp: bool) -> Result<(), &'static str> {
+    use exact_apple_images::{revision::*, snapshot::*, *};
+
+    fn publication() -> (ImageOwner, Target, exact_engine_api::ShownIdentity) {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-alerts/app.contract");
+        let plan = Compiled::new(&fixture).unwrap().plan().encode();
+        let raw = resident_image_session(SESSION, || {
+            captured::both::E::from_plan_inputs::<false>(
+                &plan,
+                SESSION,
+                Box::new(Measure),
+                exact_engine_interim::DEFAULT_VIEWPORT,
+                Links::ALL,
+            )
+        })
+        .unwrap();
+        let owner = ImageOwner(raw);
+        unsafe {
+            let session = &mut *raw.cast::<Session>();
+            session.engine().unwrap().open("/").unwrap();
+            let node = Listener::node(session, "remove".into()).unwrap().unwrap();
+            let revision = exact_images_take(raw);
+            assert!(!revision.is_null());
+            let snapshot = exact_snapshot_create();
+            assert!(exact_snapshot_apply(snapshot, revision));
+            let header = &*exact_snapshot_header(snapshot);
+            let shown = exact_snapshot_node(snapshot, node)
+                .as_ref()
+                .expect("alert action was published");
+            let target = Target::new(header.revision, node, shown.generation);
+            assert!(exact_images_acknowledge(
+                raw,
+                &exact_engine_api::Acknowledgement::new(
+                    SESSION,
+                    header.revision,
+                    header.generation,
+                )
+            ));
+            exact_revision_release(revision);
+            exact_snapshot_free(snapshot);
+            let token = exact_images_shown_identity(raw);
+            assert!(!token.is_null());
+            let identity = *token;
+            captured::exact_shown_identity_release(token);
+            (owner, target, identity)
+        }
+    }
+
+    let (first, old, captured) = publication();
+    drop(first);
+    let (current, target, identity) = publication();
+    assert_eq!(
+        (old.revision, old.node, old.generation),
+        (target.revision, target.node, target.generation)
+    );
+    assert_ne!(captured, identity);
+    let mut listener = Listener::default();
+    let listener_raw = (&mut listener as *mut Listener).cast();
+    let session = || unsafe { &mut *current.0.cast::<Session>() };
+    let before = turns(session());
+    let token = if restamp { identity } else { captured };
+    let delivered = unsafe { exact_host_alert_action(listener_raw, current.0, &old, &token) };
+    if delivered || turns(session()) != before {
+        return Err("the retired alert action dispatched against the reopened session");
+    }
+    assert_eq!(listener.alert_verdict, Some(Verdict::Dropped));
+    assert!(unsafe { exact_images_take(current.0) }.is_null());
+    assert!(unsafe { exact_host_alert_action(listener_raw, current.0, &target, &identity) });
+    assert_eq!(turns(session()), before + 1);
+    assert_eq!(listener.alert_verdict, Some(Verdict::Accepted));
+    let revision = unsafe { exact_images_take(current.0) };
+    assert!(
+        !revision.is_null(),
+        "the current alert action did not publish"
+    );
+    unsafe { exact_revision_release(revision) };
+    Ok(())
+}
+
+#[cfg(exact_native)]
+#[test]
+fn resident_alert_checks_the_construction_before_running_a_turn() {
+    resident_alert_refuses_a_reopened_publication(false).unwrap();
+    assert_eq!(
+        resident_alert_refuses_a_reopened_publication(true),
+        Err("the retired alert action dispatched against the reopened session")
+    );
 }

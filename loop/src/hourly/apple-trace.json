@@ -1810,9 +1810,8 @@
   {
     "id": "apple-tool-publish-device",
     "command": "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact device_catalogue",
-    "recording": "9bd70c9ebd95904c5dc8c5117138dc77fb13b3a4c227917dd4b673ba5460cd34",
-    "writes": [],
-    "simctl": []
+    "recording": "1c30e510c07fa99738604d969d6cb0876d7458f8876ec1deddbb2bcdf2d3ffe3",
+    "writes": []
   },
   {
     "id": "session-ios-typed-ignored",
@@ -2109,9 +2108,8 @@
   {
     "id": "apple-tool-publish-simulator",
     "command": "cargo test -p exact-apple-tool --test hourly_prebuild -- --ignored --exact simulator_catalogue",
-    "recording": "0aa0c9b103ea979b6a2e4ce4a5c8d3ce6e6bbdb52c4def0004b9078dc8bf2563",
-    "writes": [],
-    "simctl": []
+    "recording": "74a918bb670996d1cf1e8ce944412964b790fb53c08a64bc8e9d3b23615cbf4b",
+    "writes": []
   },
   {
     "id": "session-ios-lib-ignored-subset",

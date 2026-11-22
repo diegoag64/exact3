@@ -6,12 +6,16 @@ use crate::calls_wire::{
 #[cfg(exact_apple_canvas)]
 use exact_apple_session::canvas::Interim as CallEngine;
 use exact_engine_api::{Call, Calls as _, Reply};
-use exact_engine_interim::{AppSources, Calling};
+use exact_engine_interim::Calling;
+#[cfg(exact_apple_canvas)]
+type Source = exact_engine_interim::AppSources;
 #[cfg(not(exact_apple_canvas))]
-type CallEngine = Calling<AppSources>;
+type Source = super::ResidentSource;
+#[cfg(not(exact_apple_canvas))]
+type CallEngine = Calling<Source>;
 type Capability = <CallEngine as Engine>::Capability;
 
-fn calling(engine: &CallEngine) -> &Calling<AppSources> {
+fn calling(engine: &CallEngine) -> &Calling<Source> {
     #[cfg(exact_apple_canvas)]
     return engine.calling();
     #[cfg(not(exact_apple_canvas))]
@@ -268,4 +272,12 @@ impl PressTurns for exact_loader::Loaded<CallEngine> {
     fn press_turns(&self) -> PressTurn<'_> {
         PressTurn(calling(&self.engine).latest_turn())
     }
+}
+
+#[cfg(all(test, not(exact_apple_canvas)))]
+#[test]
+fn resident_app_calls_keep_their_captured_input_source() {
+    use exact_engine_interim::CapturedAppSources;
+
+    let _: fn(&CallEngine) -> &Calling<CapturedAppSources<true, true>> = calling;
 }

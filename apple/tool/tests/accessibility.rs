@@ -132,7 +132,7 @@ fn the_product_screen_links_the_reader_of_state_and_hello_does_not() -> Result<(
     let images = build::build_app(options, "apple-images")?;
     for (product, expected) in [(&mixed, true), (&images, false), (&hello, false)] {
         assert_eq!(
-            live(&map(product), "_exact_images_take_accessible"),
+            live(&map(product), "_exact_images_clock_shown_take_accessible"),
             expected
         );
         assert_eq!(

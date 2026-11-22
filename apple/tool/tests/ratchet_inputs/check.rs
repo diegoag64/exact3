@@ -9,8 +9,8 @@ const INPUT_ROOTS: &[&str] = &[
 ];
 const IMAGE_ROOTS: &[&str] = &[
     "exact_scene_images::",
-    "exact_images_create",
-    "exact_images_take",
+    "exact_images_clock_shown_create",
+    "exact_images_clock_shown_take",
     "exact_images_snapshot_source",
 ];
 fn input_roots(symbols: &str) -> Vec<&'static str> {
@@ -117,6 +117,20 @@ fn no_inputs(symbols: &str) -> std::result::Result<(), Vec<&'static str>> {
         Err(reached)
     }
 }
+fn image_runner_matches(symbols: &str, clock: bool) -> bool {
+    let source = if clock {
+        "CapturedInputs<true, true>"
+    } else {
+        "CapturedInputs<false, true>"
+    };
+    let mut runners = symbols.lines().filter(|symbol| {
+        symbol.starts_with("<exact_runner::runner::Runner<")
+            && symbol.contains(">>::boot_inner::<")
+            && !symbol.contains("{closure")
+    });
+    runners.next().is_some_and(|runner| runner.contains(source)) && runners.next().is_none()
+}
+
 pub fn check() {
     let [core, used, images] = input_symbols(["input-core", "input-used", "image-used"]);
     let paid_inputs = input_roots(&images);
@@ -158,6 +172,16 @@ pub fn check() {
     let image_plan =
         contract::compile_path(&root().join("apple/tool/tests/ratchet_inputs/images.contract"))
             .unwrap();
+    let clock = exact_apple_tool::selection::clock(&image_plan);
+    assert!(
+        image_runner_matches(&images, clock),
+        "the image-only probe must link the runner its fixture selects"
+    );
+    let seed = images.replace("CapturedInputs<false, true>", "CapturedInputs<true, true>");
+    assert!(
+        !image_runner_matches(&seed, clock),
+        "a clock-enabled archive escaped the image-only probe"
+    );
     let image_file = out.join("images.plan");
     std::fs::write(&image_file, image_plan.encode()).unwrap();
     let image_run = std::process::Command::new(tools::peer(

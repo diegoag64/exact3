@@ -313,59 +313,127 @@ fn unchanged_feature_free_product(
 #[path = "ratchet_inputs/identity.rs"]
 mod identity;
 
-/// The list, scroll view and timer entries are linked by use (LLP 1172.006 E12): the session and
-/// transport catalogues, which an app with none of them links, export none of them, so neither
-/// they nor the engine's input part they boot are alive while that archive is optimised whole. The input catalogue exports each one,
-/// and is the seed this check must refuse by name.
+/// Only the input and image catalogues provide the captured scroll and timer entries.
 const INPUT_ENTRIES: [&str; 6] = [
-    "_exact_session_create_inputs",
-    "_exact_session_create_styled_inputs",
-    "_exact_session_scrolled",
-    "_exact_session_live_clock",
-    "_exact_session_deadline",
-    "_exact_session_wake",
+    "_exact_clock_shown_create_inputs",
+    "_exact_clock_shown_create_styled_inputs",
+    "_exact_clock_shown_scrolled",
+    "_exact_clock_shown_live_clock",
+    "_exact_clock_shown_deadline",
+    "_exact_clock_shown_wake",
 ];
-fn input_entries(archive: &str) -> Vec<&'static str> {
-    let path = build::catalogue_archive(false, "rust", archive).unwrap();
-    let output = std::process::Command::new("nm")
-        .args(["-gjU"])
-        .arg(&path)
+
+fn archive_symbols(archive: &std::path::Path) -> String {
+    let output = std::process::Command::new("xcrun")
+        .args(["llvm-nm", "-AjCU"])
+        .arg(archive)
         .output()
-        .expect("run nm on the prebuilt catalogue");
-    // The archive's bitcode members are newer than the SDK's reader, so nm reports them and
-    // exits nonzero; the optimised object it does read carries every export.
-    let symbols = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        symbols.lines().any(|line| line == "_exact_session_create"),
-        "nm read no session export from {}; run the unit's prepare command",
-        path.display()
-    );
+        .expect("read symbols from the prebuilt catalogue");
+    // SDK readers can refuse compiler builtins in newer bitcode. The native object must
+    // still provide the link registry.
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn input_entries(symbols: &str) -> Vec<&'static str> {
     INPUT_ENTRIES
         .into_iter()
-        .filter(|entry| symbols.lines().any(|line| line == *entry))
+        .filter(|entry| {
+            symbols
+                .lines()
+                .any(|line| line.ends_with(&format!(": {entry}")))
+        })
         .collect()
 }
+
+fn catalogue_runner(symbols: &str, source: &str) -> std::result::Result<(), String> {
+    let mut registry = Vec::new();
+    let mut runners = Vec::new();
+    for (object, symbol) in symbols.lines().filter_map(|line| line.split_once(": ")) {
+        if symbol == "_exact_links_create" {
+            registry.push(object);
+        }
+        if symbol.starts_with("<exact_runner::runner::Runner<")
+            && symbol.contains(">>::boot_inner::<")
+            && !symbol.contains("{closure")
+        {
+            runners.push((object, symbol));
+        }
+    }
+    match (registry.as_slice(), runners.as_slice()) {
+        ([registry], [(object, runner)]) if registry == object && runner.contains(source) => Ok(()),
+        _ => Err(format!(
+            "expected one {source} runner in the link registry object, found {runners:?}"
+        )),
+    }
+}
+
 #[test]
 #[ignore = "the gate row prepares the device catalogues before running this check"]
 fn only_a_catalogue_for_lists_and_timers_exports_their_entries() {
-    assert_eq!(
-        input_entries("inputs"),
-        INPUT_ENTRIES,
-        "the seed: the input catalogue must be refused naming every entry"
-    );
-    assert_eq!(
-        input_entries("images"),
-        INPUT_ENTRIES,
-        "an image app with a list needs them"
-    );
-    for archive in ["session", "transport"] {
-        let reached = input_entries(archive);
-        assert!(
-            reached.is_empty(),
-            "the {archive} catalogue exports {reached:?}; an app with no list and no timer links \
-             it, so keep those entries in the input catalogue"
-        );
+    let archive = build::catalogue_archive(false, "rust", "session").unwrap();
+    let directory = archive.ancestors().nth(4).unwrap();
+    let triple = archive.ancestors().nth(2).unwrap().file_name().unwrap();
+    let mut count = 0;
+    let mut failures = Vec::new();
+    for entry in directory.read_dir().unwrap().map(|entry| entry.unwrap()) {
+        if !entry.file_type().unwrap().is_dir() {
+            continue;
+        }
+        for archive in entry
+            .path()
+            .join(triple)
+            .join("release")
+            .read_dir()
+            .unwrap()
+        {
+            let archive = archive.unwrap().path();
+            if archive.extension().is_none_or(|extension| extension != "a") {
+                continue;
+            }
+            count += 1;
+            let name = archive.file_stem().unwrap().to_str().unwrap();
+            let (source, expected) = match name {
+                "libexact_apple_session" | "libexact_apple_transport" => {
+                    ("Declared", &INPUT_ENTRIES[..0])
+                }
+                "libexact_apple_shown" | "libexact_apple_images_shown" => {
+                    ("CapturedInputs<false, true>", &INPUT_ENTRIES[..3])
+                }
+                "libexact_apple_images"
+                | "libexact_apple_inputs"
+                | "libexact_apple_image_reports"
+                | "libexact_apple_vectors" => ("CapturedInputs<true, true>", &INPUT_ENTRIES[..]),
+                _ => {
+                    failures.push(format!(
+                        "{}: declare the archive's expected runner and roots",
+                        archive.display()
+                    ));
+                    continue;
+                }
+            };
+            let symbols = archive_symbols(&archive);
+            if let Err(error) = catalogue_runner(&symbols, source) {
+                failures.push(format!("{}: {error}", archive.display()));
+            }
+            let roots = input_entries(&symbols);
+            if roots != expected {
+                failures.push(format!(
+                    "{}: expected {expected:?}, found {roots:?}",
+                    archive.display()
+                ));
+            }
+            let seed = format!("{symbols}\nseed.o: <exact_runner::runner::Runner<ExtraRunner>>::boot_inner::<Plan>");
+            if !catalogue_runner(&seed, source).is_err_and(|error| error.contains("ExtraRunner")) {
+                failures.push(format!("{} accepted an extra runner", archive.display()));
+            }
+            if catalogue_runner(&symbols, "WrongSource").is_ok() {
+                failures.push(format!("{} accepted a different source", archive.display()));
+            }
+        }
     }
+    assert_eq!(count, 42, "{failures:#?}");
+    assert!(failures.is_empty(), "{failures:#?}");
+    eprintln!("{count} Apple catalogue objects each define one selected runner; refused both seeds on each");
 }
 
 #[path = "ratchet_inputs/catalogue.rs"]

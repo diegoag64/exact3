@@ -33,6 +33,15 @@ fn image_catalogue_owns_refusals_and_a_successful_turn_clears_them() {
             .unwrap()
             .encode();
     assert!(!Interim::required_inputs(&plan).unwrap());
+    type ErrorReader = unsafe extern "C" fn(*mut std::ffi::c_void, *mut usize) -> *const u8;
+    let read_error: ErrorReader = captured::both::exact_session_error;
+    assert!(
+        !std::ptr::fn_addr_eq(
+            read_error,
+            exact_apple_session::exact_session_error as ErrorReader
+        ),
+        "the plain error reader cannot read the captured image session"
+    );
     unsafe {
         let raw = exact_images_create(
             plan.as_ptr(),
@@ -53,14 +62,14 @@ fn image_catalogue_owns_refusals_and_a_successful_turn_clears_them() {
             0
         ));
         let mut count = 0;
-        let error = exact_apple_session::exact_session_error(raw, &mut count);
+        let error = read_error(raw, &mut count);
         assert!(
             std::str::from_utf8(std::slice::from_raw_parts(error, count))
                 .unwrap()
                 .contains("report the shown source")
         );
         assert!(exact_images_run(raw));
-        exact_apple_session::exact_session_error(raw, &mut count);
+        read_error(raw, &mut count);
         assert_eq!(count, 0);
         exact_images_free(raw);
     }

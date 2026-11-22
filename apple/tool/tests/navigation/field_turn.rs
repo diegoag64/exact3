@@ -304,6 +304,7 @@ fn field_queue_settles_editor() -> Result<()> {
                     vec![
                         json!({"press":"Arm clock"}),
                         json!({"edit":"hello!", "wake":"now"}),
+                        json!({"wake":"now"}),
                     ],
                     "CANCEL",
                 ),
@@ -342,7 +343,11 @@ fn field_queue_settles_editor() -> Result<()> {
                                 .is_some_and(|s| s.contains("QueueFull"))
                     }
                     "e" => shown_label(state, "Order: Clock, edit"),
-                    "edit-before-clock" => shown_label(state, "Order: Edit, clock"),
+                    "edit-before-clock" => {
+                        prior["edit"]["text"] == "hello!"
+                            && shown_label(prior, "Order: Edit")
+                            && shown_label(state, "Order: Edit, clock")
+                    }
                     "real-clock" => shown_label(state, "Order: Clock"),
                     "f" => {
                         prior["editsDuringBar"].as_u64().unwrap_or(0) > 0
@@ -885,8 +890,8 @@ fn check_scroll_entry(
             .lines()
             .any(|line| line.split_whitespace().next_back() == Some(name) && line.contains(" T "))
     };
-    let image = defines("_exact_images_scrolled");
-    let core = defines("_exact_session_scrolled");
+    let image = defines("_exact_images_clock_shown_scrolled");
+    let core = defines("_exact_clock_shown_scrolled");
     let companion = publisher != "core";
     if (image, core) != (companion, !companion || development) {
         return Err(format!(

@@ -148,14 +148,14 @@ explorer = ["restored-timer-instance-alias"]
 family = "C"
 kind = "clock"
 protocol = ["exact_engine_api::Event::Clock", "exact_engine_api::Deadlines::post_deadline", "exact_engine_api::Deadlines::deadline", "exact_engine_api::Deadlines::armed_deadline", "exact_engine_api::Deadlines::live_clock"]
-compares = { session = false, generation = false, owner = false }
+compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
 interim = "clock"
 shell = "absent; Clock and timer plans refused; no Deadlines trait"
-evidence = "engine/interim/src/input.rs: capture_arm, queue_deadline and fire_deadline; engine/shell/src/lib.rs: clock refusal; apple/inputs/entries.rs: exact_session_wake"
-scope = "The interim captured door compares session, construction generation and stamp, and arm owner, and refuses raw intervals on a live clock that selects captured arms. Apple still carries a legacy live interval without those comparisons. Session tools dispatch the trusted seek command. The shell refuses clocks."
-finding = ["clock-session", "clock-generation", "clock-owner"]
+evidence = "engine/interim/src/input.rs: capture_arm, queue_deadline and fire_deadline; engine/shell/src/lib.rs: clock refusal; apple/inputs/captured.rs: run_wake; apple/swift/Wake.swift: WakeArm"
+scope = "The interim captured door compares session, construction generation and stamp, and arm owner, and refuses raw intervals on a live clock that selects captured arms. The selected Apple timer carries the arm from its native source and compares session, construction generation and stamp, and arm owner. Session tools dispatch the trusted seek command. The shell refuses clocks."
+finding = []
 
 [[row]]
 configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
@@ -224,14 +224,14 @@ family = "B"
 kind = "input"
 protocol = ["exact_engine_api::Event::Shown", "exact_engine_api::ShownInputs::shown_identity", "exact_engine_api::ShownInputs::post_shown"]
 via = ["exact_engine_api::Event::Press", "exact_engine_api::Event::Text"]
-compares = { session = false, generation = true, owner = true }
+compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
 interim = "captured shown and legacy shown"
 shell = "legacy shown; no ShownInputs trait"
-evidence = "engine/interim/src/shown_input.rs: queue_shown; engine/host/src/lib.rs: Host::shown; apple/src/lib.rs: press and text"
-scope = "The interim captured door compares the session and construction before checking the displayed revision and node generations. Apple still posts legacy shown input without capture. Node generation is not construction generation."
-finding = ["shown-session"]
+evidence = "engine/interim/src/shown_input.rs: queue_shown; engine/host/src/lib.rs: Host::shown; apple/inputs/captured.rs: post_shown; apple/images/src/lib.rs: dispatch_shown"
+scope = "The interim captured door compares the session and construction before checking the displayed revision and node generations. The selected Apple publisher holds the construction with the snapshot. The core and image companion compare the construction and resolve against the issuing publication and live node. Node generation is not construction generation."
+finding = []
 
 [[row]]
 configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]

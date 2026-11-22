@@ -136,13 +136,15 @@ fn catalogue_log(log: &str, restored: usize, total: usize) -> std::result::Resul
             total - restored
         ));
     }
-    if (restored, total) == (1, 5) {
+    if (restored, total) == (1, 7) {
         builds.sort_unstable();
         if builds
             != [
                 "libexact_apple_image_reports.a",
                 "libexact_apple_images.a",
+                "libexact_apple_images_shown.a",
                 "libexact_apple_inputs.a",
+                "libexact_apple_shown.a",
                 "libexact_apple_transport.a",
             ]
         {
@@ -157,15 +159,15 @@ fn catalogue_log(log: &str, restored: usize, total: usize) -> std::result::Resul
 #[cfg(target_os = "macos")]
 #[test]
 fn catalogue_log_refuses_an_archive_build_on_a_warm_checkout() {
-    let warm = "Apple device catalogue restored 34/34 archives";
-    catalogue_log(warm, 34, 34).unwrap();
+    let warm = "Apple device catalogue restored 42/42 archives";
+    catalogue_log(warm, 42, 42).unwrap();
     let seed = format!("Apple device catalogue builds rust/aarch64-apple-ios/release/libexact_apple_session.a\n{warm}");
-    assert!(catalogue_log(&seed, 34, 34)
+    assert!(catalogue_log(&seed, 42, 42)
         .unwrap_err()
         .contains("saw 1 builds"));
-    assert!(catalogue_log("Finished release in 85s", 34, 34)
+    assert!(catalogue_log("Finished release in 85s", 42, 42)
         .unwrap_err()
-        .contains("restored 34/34"));
+        .contains("restored 42/42"));
 }
 
 #[cfg(target_os = "macos")]
@@ -174,12 +176,14 @@ fn carrier_check_refuses_a_build_of_the_unchanged_session() {
     let seed = "\
 Apple device catalogue builds libexact_apple_image_reports.a
 Apple device catalogue builds libexact_apple_images.a
+Apple device catalogue builds libexact_apple_images_shown.a
 Apple device catalogue builds libexact_apple_inputs.a
+Apple device catalogue builds libexact_apple_shown.a
 Apple device catalogue builds libexact_apple_session.a
-Apple device catalogue restored 1/5 archives";
+Apple device catalogue restored 1/7 archives";
     let control = seed.replace("libexact_apple_session.a", "libexact_apple_transport.a");
-    catalogue_log(&control, 1, 5).unwrap();
-    assert!(catalogue_log(seed, 1, 5)
+    catalogue_log(&control, 1, 7).unwrap();
+    assert!(catalogue_log(seed, 1, 7)
         .unwrap_err()
         .contains("wrong base archives"));
 }
@@ -447,9 +451,9 @@ fn device_products_reuse_checkout_catalogue() -> Result<()> {
         std::process::exit(77);
     }
     let count = if std::env::var_os("EXACT_TEST_CATALOGUE_BASE_ONLY").is_some() {
-        5
+        7
     } else {
-        34
+        42
     };
     check_capture(original, count, count);
 
@@ -458,7 +462,7 @@ fn device_products_reuse_checkout_catalogue() -> Result<()> {
     check_capture(
         capture_reuse(&first, &store, "edited", &edited_hashes),
         1,
-        5,
+        7,
     );
 
     let second = Checkout::named(&root, &temp, "catalogue-restore-with-a-longer-name").unwrap();
@@ -467,8 +471,8 @@ fn device_products_reuse_checkout_catalogue() -> Result<()> {
     let restored_hashes = second.path.join("target/restored-archives.json");
     check_capture(
         capture_reuse(&second, &store, "restored", &restored_hashes),
-        5,
-        5,
+        7,
+        7,
     );
 
     let read = |path| -> BTreeMap<String, String> {

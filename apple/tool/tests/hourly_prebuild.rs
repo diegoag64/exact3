@@ -29,7 +29,7 @@ fn check_catalogue(simulator: bool) -> Result<()> {
     build::prebuild(simulator)?;
     let archive = build::catalogue_archive(simulator, "rust", "session")?;
     let count = archives(archive.ancestors().nth(4).unwrap()).map_err(|e| e.to_string())?;
-    assert_eq!(count, 34, "prebuild must publish one set of Apple archives");
+    assert_eq!(count, 42, "prebuild must publish one set of Apple archives");
     eprintln!("Apple prebuild: {count} archives (simulator={simulator})");
     Ok(())
 }

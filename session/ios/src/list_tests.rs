@@ -115,6 +115,7 @@ fn walk(host: &mut dyn Host, app: &Path, platform: bool) -> Result<Vec<String>, 
     ] {
         match host.send(Record::Clock { by_ms: Some(by) }).result {
             Ok(Answered::Clocked { .. }) => {}
+            Err(refusal) => return Err(format!("clock +{by}: {}", refusal.message)),
             other => return Err(format!("clock +{by}: {other:?}")),
         }
         step(&format!("clock +{by}"), host)?;
@@ -140,6 +141,7 @@ fn ios(session: &str, app: &Path, root: &Path, seed: &str) -> Ios {
 #[test]
 #[ignore = "leases a simulator and runs the list fixture on the development host"]
 fn the_list_walk_agrees_on_the_engine_and_ios_and_a_live_development_clock_is_refused() {
+    captured_inputs_require_the_issuing_apple_callback();
     let root = PathBuf::from(format!("/tmp/ex3-list-{}", std::process::id()));
     let app = resident_tests::stage_app(
         &exact_apple_tool::root().join("apps/apple-list"),
@@ -175,7 +177,144 @@ fn the_list_walk_agrees_on_the_engine_and_ios_and_a_live_development_clock_is_re
     eprintln!("seeded live-clock: {refused:?}");
     assert_eq!(
         refused.unwrap_err(),
-        "clock +299 asked [\"https://list.example/search/a\"]"
+        "clock +299: clock advance refused; inspect the engine record"
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+// Development and release present the same inputs and refuse the same restamped seeds.
+fn captured_inputs_require_the_issuing_apple_callback() {
+    let root = exact_apple_tool::root();
+    let out = root.join("target/captured-inputs");
+    fs::create_dir_all(&out).unwrap();
+    exact_apple_tool::build::prebuild(true).unwrap();
+    let list = root.join("apps/apple-list/app.contract");
+    let image = root.join("apple/tool/tests/scene_admission/image-button.contract");
+    let mut unexpected = Vec::new();
+    for (variant, development) in [("development", true), ("release", false)] {
+        for (kind, fixture, counts, seeds) in [
+            (
+                "list",
+                &list,
+                serde_json::json!({
+                    "stale-press": [0, 0], "stale-text": [0, 0],
+                    "current-press": [1, 1], "current-text": [1, 1],
+                    "stale-wake": [0, 0], "current-wake": 1, "live-wake": 1,
+                }),
+                &["--relabel-shown", "--relabel-wake"][..],
+            ),
+            (
+                "image",
+                &image,
+                serde_json::json!({
+                    "stale-press": [0, 0], "current-press": [1, 1],
+                }),
+                &["--relabel-shown"][..],
+            ),
+        ] {
+            match capture_callbacks(&out, fixture, kind, variant, development, &[]) {
+                Ok(row)
+                    if row["failures"] == serde_json::json!([])
+                        && row["observations"] == counts => {}
+                Ok(row) => unexpected.push(format!("{kind} {variant}: {row}")),
+                Err(error) => unexpected.push(format!("{kind} {variant}: {error}")),
+            }
+            let name = format!("{variant}-seed");
+            match capture_callbacks(&out, fixture, kind, &name, development, seeds) {
+                Ok(row) => {
+                    let failures = row["failures"].as_array().cloned().unwrap_or_default();
+                    let refused = |message| failures.iter().any(|failure| failure == message);
+                    if !refused("reopened press delivered the old callback")
+                        || kind == "list"
+                            && (!refused("reopened text delivered the old callback")
+                                || !refused("equal-time re-arm delivered the old wake"))
+                    {
+                        unexpected.push(format!(
+                            "{kind} {name}: seed was not refused for its effect: {row}"
+                        ));
+                    }
+                }
+                Err(error) => unexpected.push(format!("{kind} {name}: {error}")),
+            }
+        }
+    }
+    for (variant, development) in [("development", true), ("release", false)] {
+        let name = format!("{variant}-retired-drain-seed");
+        match capture_callbacks(
+            &out,
+            &list,
+            "list",
+            &name,
+            development,
+            &["--retired-wake-drains"],
+        ) {
+            Ok(row)
+                if row["observations"]["stale-wake"] == serde_json::json!([1, 0])
+                    && row["failures"].as_array().is_some_and(|failures| {
+                        failures
+                            .iter()
+                            .any(|f| f == "equal-time re-arm delivered the old wake")
+                    }) => {}
+            Ok(row) => unexpected.push(format!(
+                "list {name}: seed did not drain the queued edit: {row}"
+            )),
+            Err(error) => unexpected.push(format!("list {name}: {error}")),
+        }
+    }
+    assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
+}
+
+fn capture_callbacks(
+    out: &Path,
+    fixture: &Path,
+    kind: &str,
+    variant: &str,
+    development: bool,
+    seeds: &[&str],
+) -> Result<Value, String> {
+    let product = checked(exact_apple_tool::build::build_app_from(
+        exact_apple_tool::build::Options {
+            simulator: true,
+            reference: false,
+            development,
+        },
+        &format!("apple-{kind}-captured-inputs"),
+        fixture,
+    ))?;
+    let name = format!("captured-inputs-{kind}-{variant}-{}", std::process::id());
+    let holder = exact_session_host::lease::Holder::current(&name, out)?;
+    let mut device = pool::Device::lease(holder, &product.identifier, false, |_| Ok(()))?;
+    device.install(&product)?;
+    let report = device.documents(&product)?.join("captured-inputs.json");
+    if report.exists() {
+        fs::remove_file(&report).map_err(|error| error.to_string())?;
+    }
+    let mut arguments = vec!["--captured-inputs-suite"];
+    arguments.extend_from_slice(seeds);
+    let pid = device.start(&product, &arguments)?;
+    let start = std::time::Instant::now();
+    let row = loop {
+        match fs::read(&report) {
+            Ok(bytes) => {
+                break serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if start.elapsed() >= Duration::from_secs(30) {
+                    return Err(format!("PID {pid} did not report a presented result"));
+                }
+                device.live(pid)?;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(format!("read input report: {error}")),
+        }
+    };
+    device.stop(pid)?;
+    device.delete()?;
+    fs::write(
+        out.join(format!("{kind}-{variant}.json")),
+        serde_json::to_vec_pretty(&row).unwrap(),
+    )
+    .map_err(|error| error.to_string())?;
+    eprintln!("{kind} {variant}, {:?}: {row}", start.elapsed());
+    Ok(row)
 }

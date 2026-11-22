@@ -2,7 +2,8 @@ use super::*;
 use exact_engine_interim::Links;
 use std::path::Path;
 
-const SCROLL_ENTRY: unsafe fn(*mut c_void, u64, *const Target, f64) -> bool = scroll;
+const SCROLL_ENTRY: unsafe extern "C" fn(*mut c_void, u64, *const Target, f64) -> bool = scroll;
+const SESSION: u64 = 28;
 
 struct Measure;
 
@@ -16,24 +17,126 @@ impl Platform for Measure {
     }
 }
 
+type Source = captured::both::Source;
+
 struct Host(*mut c_void);
+
+fn engine() -> Result<Calling<Source>, String> {
+    engine_for(&fixture(true))
+}
+
+fn engine_for(plan: &[u8]) -> Result<Calling<Source>, String> {
+    Calling::from_plan_inputs::<true>(
+        plan,
+        SESSION,
+        Box::new(Measure),
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 17.,
+        },
+        Links::ALL,
+    )
+}
+
+fn assert_press_discarded(host: &mut Host, target: Target, shown: ShownIdentity) {
+    let before = host.turns().len();
+    let mut queued = false;
+    assert!(unsafe { exact_images_press(host.0, &target, &shown, &mut queued) });
+    if queued {
+        assert!(unsafe { exact_images_run(host.0) });
+    }
+    assert_eq!(host.turns().len(), before, "the old press ran a turn");
+    assert!(
+        unsafe { exact_images_take(host.0) }.is_null(),
+        "the old press published"
+    );
+}
+
+#[test]
+fn the_owner_reopens_the_core_and_companion_together() {
+    let mut first = Host::new();
+    let old_target = first.target("replace");
+    let old_identity = first.session().shown.unwrap();
+    drop(first);
+
+    let owner = ImageSession::<Source>::build::<true>(SESSION, engine).unwrap();
+    let mut next = Host(owner.into_raw());
+    next.publish();
+    let target = next.target("replace");
+    assert_eq!(
+        (target.revision, target.node, target.generation),
+        (old_target.revision, old_target.node, old_target.generation)
+    );
+    assert_ne!(next.session().shown.unwrap(), old_identity);
+    assert_press_discarded(&mut next, old_target, old_identity);
+    assert!(next.press(target));
+    assert!(unsafe { exact_images_run(next.0) });
+    next.publish();
+}
+
+#[test]
+#[ignore = "awaits an identity for the image companion construction"]
+fn rebuilding_only_the_companion_discards_the_old_press() {
+    let mut host = Host::new();
+    let target = host.target("replace");
+    let shown = host.session().shown.unwrap();
+    host.session().images = ImageScene::new(SESSION).unwrap();
+    host.publish();
+    assert_press_discarded(&mut host, target, shown);
+}
+
+#[test]
+#[ignore = "awaits an identity for the image companion construction"]
+fn reopening_only_the_core_discards_an_old_target_with_fresh_identity() {
+    let mut host = Host::new();
+    let target = host.target("replace");
+    let old_identity = host.session().shown.unwrap();
+    host.session().base = Session::prepared::<true>(engine().unwrap()).unwrap();
+    let shown = unsafe { exact_images_shown_identity(host.0) };
+    assert!(!shown.is_null());
+    let fresh = unsafe { *Box::from_raw(shown) };
+    assert_ne!(old_identity, fresh);
+    assert_press_discarded(&mut host, target, fresh);
+}
+
+unsafe fn scroll_checked<const SEED: u8>(
+    raw: *mut c_void,
+    session: u64,
+    t: *const Target,
+    offset: f64,
+) -> bool {
+    scroll_input::<Source, SEED>(
+        &mut *raw.cast::<ImageSession<Source>>(),
+        Some(dispatch_shown),
+        session,
+        t,
+        offset,
+    )
+}
 
 impl Host {
     fn new() -> Self {
-        let base = boot(true);
-        let mut host = Self(unsafe { image_session(Box::into_raw(Box::new(base)).cast(), 28) });
+        let mut host = Self(
+            ImageSession::build::<true>(SESSION, engine)
+                .unwrap()
+                .into_raw(),
+        );
         host.publish();
         host
     }
 
-    fn session(&mut self) -> &mut ImageSession {
-        unsafe { &mut *self.0.cast::<ImageSession>() }
+    fn session(&mut self) -> &mut ImageSession<Source> {
+        unsafe { &mut *self.0.cast::<ImageSession<Source>>() }
     }
 
     fn publish(&mut self) {
         let raw = unsafe { exact_images_take(self.0) };
         assert!(!raw.is_null(), "expected a new publication");
         let revision = unsafe { Box::from_raw(raw.cast::<Revision>()) };
+        let shown = unsafe { exact_images_shown_identity(self.0) };
+        assert!(!shown.is_null());
+        unsafe { captured::exact_shown_identity_release(shown) };
         let h = revision.header;
         assert!(unsafe {
             exact_images_acknowledge(
@@ -62,6 +165,12 @@ impl Host {
             id,
             shown.item(id).unwrap().node.generation,
         )
+    }
+
+    fn press(&mut self, target: Target) -> bool {
+        let shown = self.session().shown.unwrap();
+        let mut queued = false;
+        unsafe { exact_images_press(self.0, &target, &shown, &mut queued) && queued }
     }
 
     fn report(&self, target: Target) -> bool {
@@ -94,7 +203,7 @@ impl Host {
     }
 }
 
-fn boot(image: bool) -> Session {
+fn fixture(image: bool) -> Vec<u8> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../images/tests/scroll/app.contract");
     let source = std::fs::read_to_string(fixture).unwrap();
     let image_row = "            image \"symbol:star\" width=16 height=16\n";
@@ -104,8 +213,7 @@ fn boot(image: bool) -> Session {
     } else {
         source.replacen(image_row, "", 1)
     };
-    let plan = contract::compile(&source).unwrap().encode();
-    Session::boot::<true>(&plan, 28, 390., 844., 17., Box::new(Measure), Links::ALL).unwrap()
+    contract::compile(&source).unwrap().encode()
 }
 
 impl Drop for Host {
@@ -119,7 +227,7 @@ fn replaced_rows<const SEED: u8>(publish_first: bool) -> Result<(), &'static str
     let first = host.target("first");
     let edges = host.target("edges");
     let replace = host.target("replace");
-    assert!(unsafe { exact_images_press(host.0, &replace) });
+    assert!(host.press(replace));
     if publish_first {
         assert!(unsafe { exact_images_run(host.0) });
         host.publish();
@@ -177,11 +285,20 @@ fn older_scroll_drops_when_the_same_list_replaces_its_rows() {
 #[test]
 fn core_also_drops_the_middle_offset_after_rows_are_replaced() {
     use exact_apple_inputs::entries::exact_session_scrolled;
-    use exact_apple_session::exact_session_press;
-    let mut base = boot(false);
-    let raw = (&mut base as *mut Session).cast();
+    use exact_apple_session::{exact_session_press, exact_session_run, Session as PlainSession};
+    let mut base = PlainSession::boot::<true>(
+        &fixture(false),
+        28,
+        390.,
+        844.,
+        17.,
+        Box::new(Measure),
+        Links::ALL,
+    )
+    .unwrap();
+    let raw = (&mut base as *mut PlainSession).cast();
     let mut shown = exact_core_scene::Snapshot::default();
-    let mut publish = |s: &mut Session| {
+    let mut publish = |s: &mut PlainSession| {
         let r = s.take().unwrap();
         shown.apply(&r).unwrap();
         let h = r.header;
@@ -196,7 +313,7 @@ fn core_also_drops_the_middle_offset_after_rows_are_replaced() {
         shown.clone()
     };
     let snapshot = publish(&mut base);
-    let target = |s: &mut Session, name: &str| {
+    let target = |s: &mut PlainSession, name: &str| {
         let Answered::Node(Some(node)) = s
             .engine()
             .unwrap()
@@ -238,7 +355,7 @@ fn ordered_scroll<const SEED: u8>() -> Result<(), &'static str> {
     let second = host.target("second");
     let remove = host.target("remove");
     let before = host.turns().len();
-    assert!(unsafe { exact_images_press(host.0, &remove) });
+    assert!(host.press(remove));
     host.seeded_report::<SEED>(second);
     if host.edges(edges) != ["First: 0 Second: 0"] {
         return Err("the second edge ran before the queued Remove action");
@@ -291,7 +408,7 @@ fn queued_input<const SEED: u8>(earlier: usize, later: usize) -> Result<(), &'st
     for _ in 0..earlier {
         post(&mut host);
     }
-    assert!(unsafe { exact_images_press(host.0, &press) });
+    assert!(host.press(press));
     for _ in 0..later {
         post(&mut host);
     }
@@ -364,8 +481,18 @@ fn companion_press_precedes_later_engine_inputs_even_at_capacity() {
 
 #[test]
 fn companion_edit_refuses_a_full_engine_queue_at_post() {
-    check_full_queue(|host, target, text| unsafe {
-        exact_images_text(host.0, &target, text.as_ptr(), text.len())
+    check_full_queue(|host, target, text| {
+        let shown = host.session().shown.unwrap();
+        unsafe {
+            exact_images_text(
+                host.0,
+                &target,
+                &shown,
+                text.as_ptr(),
+                text.len(),
+                &mut false,
+            )
+        }
     })
     .unwrap();
     let seed = check_full_queue(|host, target, text| {
@@ -375,6 +502,7 @@ fn companion_edit_refuses_a_full_engine_queue_at_post() {
             .pending
             .extend(queued.drain(..).map(Pending::Engine));
         session.pending.push_back(Pending::Shown(
+            session.shown.unwrap(),
             target,
             Event::Text {
                 node: target.node,
@@ -406,36 +534,149 @@ fn check_full_queue(
     assert!(session.base.image_error().contains("QueueFull"));
     assert!(session.pending.is_empty());
     assert_eq!(session.base.engine().unwrap().engine.posted().len(), count);
-    assert!(unsafe { drain_input(host.0) });
+    unsafe { drain_input(host.0) }.expect("the companion drains its full queue");
     assert_eq!(host.turns().len() - before, count);
     Ok(())
 }
 
+fn stale_press_with_a_full_queue<const SEED: bool>(
+    publish_removal: bool,
+    retained: usize,
+) -> Result<usize, &'static str> {
+    let plan = contract::compile(&format!(
+        r#"component App
+  state keep = true
+  action remove
+    keep = false
+  view
+    column
+      image "symbol:star" width=16 height=16
+      button "Remove" press=remove testId="remove"
+      button "Control" press=remove testId="replace"
+      if keep
+        button "Retire" press=remove testId="removed-action"
+      for row in range({retained}) key=row
+        text "retained"
+"#
+    ))
+    .unwrap()
+    .encode();
+    let mut host = Host(
+        ImageSession::build::<true>(SESSION, || engine_for(&plan))
+            .unwrap()
+            .into_raw(),
+    );
+    host.publish();
+    let stale = host.target("removed-action");
+    let remove = host.target("remove");
+    assert!(host.press(remove) && unsafe { exact_images_run(host.0) });
+    if publish_removal {
+        host.publish();
+    }
+    let control = host.target("replace");
+    let before = host.turns().len();
+    let engine = host.session().base.engine().unwrap();
+    while engine.post(Event::Press { node: control.node }) == Verdict::Queued {}
+    let count = engine.engine.posted().len();
+    assert_eq!(count, 16);
+    let session = host.session();
+    let held = session.images.producer.snapshot();
+    let shown_revision = held.header.revision;
+    let nodes = held.all_reading_order().len();
+    let shown = session.shown.unwrap();
+    let mut queued = true;
+    let accepted = if SEED {
+        host.session().post_shown::<true>(
+            shown,
+            stale,
+            Event::Press { node: stale.node },
+            &mut queued,
+        )
+    } else {
+        unsafe { exact_images_press(host.0, &stale, &shown, &mut queued) }
+    };
+    if !accepted || queued || !host.session().base.image_error().is_empty() {
+        return Err("a retired companion target reported QueueFull");
+    }
+    assert_eq!(host.turns().len(), before);
+    let session = host.session();
+    assert_eq!(
+        session.images.producer.snapshot().header.revision,
+        shown_revision
+    );
+    assert!(session.pending.is_empty());
+    assert_eq!(session.base.engine().unwrap().engine.posted().len(), count);
+    assert!(!unsafe { exact_images_press(host.0, &control, &shown, &mut queued) });
+    assert!(host.session().base.image_error().contains("QueueFull"));
+    Ok(nodes)
+}
+
+#[test]
+fn companion_checks_retired_targets_before_refusing_a_full_queue() {
+    // A retired target adds zero queue entries, turns and publications at either scene size.
+    for publish in [false, true] {
+        let mut measured = [0; 2];
+        for (output, retained) in measured.iter_mut().zip([8, 256]) {
+            let start = std::time::Instant::now();
+            *output = stale_press_with_a_full_queue::<false>(publish, retained).unwrap();
+            assert_eq!(
+                stale_press_with_a_full_queue::<true>(publish, retained),
+                Err("a retired companion target reported QueueFull")
+            );
+            eprintln!("full queue with removal published={publish}: {output} scene nodes, 16 retained inputs, 0 newly queued, run or published, {:?}", start.elapsed());
+        }
+        assert!(measured[1] >= measured[0] * 8, "{measured:?}");
+    }
+}
+
 fn wake_after_press(
-    wake: unsafe extern "C" fn(*mut c_void, f64) -> bool,
+    wake: unsafe extern "C" fn(*mut c_void, *const ArmedDeadline, f64, *mut bool) -> bool,
 ) -> Result<(), &'static str> {
     let mut host = Host::new();
     let arm = host.target("arm");
     let remove = host.target("remove");
-    assert!(unsafe { exact_images_press(host.0, &arm) && exact_images_run(host.0) });
-    let (mut at, mut leeway) = (0., 0.);
-    assert!(unsafe { inputs::exact_session_deadline(host.0, 0., &mut at, &mut leeway) });
+    assert!(host.press(arm) && unsafe { exact_images_run(host.0) });
+    let deadline = host
+        .session()
+        .base
+        .engine()
+        .unwrap()
+        .engine
+        .armed_deadline()
+        .unwrap();
     let before = host.turns().len();
-    assert!(unsafe { exact_images_press(host.0, &remove) && wake(host.0, at) });
-    if !matches!(&host.turns()[before..], [press, clock]
+    assert!(host.press(remove));
+    assert!(unsafe { wake(host.0, &deadline, deadline.time.at_ms, &mut false) });
+    if !matches!(&host.turns()[before..], [press]
         if matches!(press.cause, Cause::Event(Event::Press { node }) if node == remove.node)
-            && matches!(clock.cause, Cause::Event(Event::Clock { .. }))
-            && press.verdict == Verdict::Accepted && clock.verdict == Verdict::Accepted)
+            && press.verdict == Verdict::Accepted)
     {
         return Err("the clock overtook the queued companion press");
     }
+    let current = host
+        .session()
+        .base
+        .engine()
+        .unwrap()
+        .engine
+        .armed_deadline()
+        .unwrap();
+    assert_ne!(deadline.owner, current.owner);
+    assert_eq!(deadline.time.at_ms, current.time.at_ms);
+    let mut ran = false;
+    assert!(unsafe { wake(host.0, &current, current.time.at_ms, &mut ran) });
+    assert!(ran);
+    assert!(matches!(
+        host.turns().last().unwrap().cause,
+        Cause::ClockFired(_)
+    ));
     Ok(())
 }
 
 #[test]
 fn wake_keeps_its_order_after_companion_input() {
     wake_after_press(exact_images_wake).unwrap();
-    let cause = wake_after_press(inputs::exact_session_wake).unwrap_err();
+    let cause = wake_after_press(captured::both::fire).unwrap_err();
     assert_eq!(cause, "the clock overtook the queued companion press");
     eprintln!("direct clock seed refused: {cause}");
 }
@@ -506,7 +747,7 @@ fn malformed_scroll_refuses_before_running_earlier_input() {
     let mut host = Host::new();
     let first = host.target("first");
     let remove = host.target("remove");
-    assert!(unsafe { exact_images_press(host.0, &remove) });
+    assert!(host.press(remove));
     let before = host.turns().len();
     assert!(!unsafe { SCROLL_ENTRY(host.0, 28, &first, f64::NAN) });
     assert_eq!(host.turns().len(), before);

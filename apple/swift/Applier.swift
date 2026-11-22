@@ -445,6 +445,9 @@ final class SessionView: UIView {
 #endif
 #else
             try apply(revision)
+#if CAPTURED_SHOWN && !ALERTS
+            if let raw = exact_session_shown_identity(session) { snapshot?.authority = ShownAuthority(raw) }
+#endif
 #endif
         } catch {
 #if CANVAS_ACCEPTANCE
@@ -857,6 +860,9 @@ final class SessionView: UIView {
         announceModal()
 #endif
 #if ALERTS
+#if CAPTURED_SHOWN
+        if let session, let raw = exact_session_shown_identity(session) { snapshot.authority = ShownAuthority(raw) }
+#endif
         dialogues.refresh(replaced: Set(generations))
 #endif
 #if ROUTED_PAINT && OBSERVATION && DEVELOPMENT && !RESIDENT
@@ -1097,10 +1103,51 @@ final class SessionView: UIView {
         hostWitness.delivered()
 #endif
 #endif
+#if CAPTURED_SHOWN
+        if let shown = snapshot.shown(target) { deliverPress(shown) }
+#elseif !CAPTURED_SESSION
         guard let session = session else { return }
         if !exact_session_press(session, &target) { refuse(sessionError()) }
         runPosted()
+#endif
     }
+#if CAPTURED_SHOWN
+    func deliverPress(_ shown: ShownTarget) {
+        guard let session else { return }
+        var target = shown.target, queued = false
+        if !exact_session_press(session, &target, shown.authority.raw, &queued) {
+            refuse(sessionError())
+        }
+        if queued { runPosted(shown: true) }
+    }
+#endif
+#if CAPTURED_SHOWN
+    func runPosted(shown: Bool = false) {
+#if FIELD
+        postedRuns += 1
+#endif
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let session = self.session else { return }
+            var publish = true
+            let accepted = shown ? exact_session_run_shown(session, &publish) : exact_session_run(session)
+            if !accepted { self.refuse(self.sessionError()) }
+#if FIELD && DEVELOPMENT
+            self.worked("input-turn", 0)
+#endif
+            if publish { self.take() }
+#if ALERTS
+            self.dialogues.completeRequest()
+#endif
+#if FIELD
+            self.postedRuns -= 1
+            self.settleFields()
+#endif
+#if DEVELOPMENT
+            if self.presentationIsSettled { self.afterPresentation?() }
+#endif
+        }
+    }
+#else
     func runPosted() {
 #if FIELD
         postedRuns += 1
@@ -1124,6 +1171,7 @@ final class SessionView: UIView {
 #endif
         }
     }
+#endif
     func open(_ location: String) {
         guard let session = session else { return }
         let bytes = Array(location.utf8)

@@ -2,7 +2,7 @@ use super::*;
 
 /// # Safety
 /// The session is live and exclusive.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_resize_with_insets(
     raw: *mut c_void,
     width: f32,
@@ -36,7 +36,7 @@ pub unsafe extern "C" fn exact_session_resize_with_insets(
 
 /// # Safety
 /// The session is live and exclusive.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_viewport_cover(raw: *mut c_void) -> bool {
     (*raw.cast::<Session>())
         .engine
@@ -46,7 +46,7 @@ pub unsafe extern "C" fn exact_session_viewport_cover(raw: *mut c_void) -> bool 
 
 /// # Safety
 /// The session is live and exclusive.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_viewport_layout_pass(raw: *mut c_void) -> u64 {
     (*raw.cast::<Session>())
         .engine()

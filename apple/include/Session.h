@@ -45,6 +45,12 @@ const uint32_t *exact_snapshot_all(const void *, size_t *);
 bool exact_session_development_sites(void *, const uint8_t *, size_t);
 bool exact_session_scrolled(void *, uint64_t, const ExactSceneTarget *, double);
 typedef double (*ExactNow)(void);
+typedef struct ExactArmedDeadline ExactArmedDeadline;
+typedef struct ExactShownIdentity ExactShownIdentity;
+bool exact_armed_deadline_same(const ExactArmedDeadline *, const ExactArmedDeadline *);
+void exact_armed_deadline_release(ExactArmedDeadline *);
+bool exact_shown_identity_same(const ExactShownIdentity *, const ExactShownIdentity *);
+void exact_shown_identity_release(ExactShownIdentity *);
 bool exact_session_live_clock(void *, ExactNow);
 bool exact_session_deadline(void *, double, double *, double *);
 bool exact_session_wake(void *, double);
@@ -58,10 +64,6 @@ typedef void (*ExactStyledMeasure)(const ExactSceneMeasureRun *, size_t, const E
 void *exact_session_create_styled(const uint8_t *, size_t, uint64_t, float, float, float, ExactStyledMeasure, void *);
 
 #if defined(IMAGES) || defined(VECTORS)
-void *exact_images_create(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure, void *);
-void *exact_images_create_styled(const uint8_t *, size_t, uint64_t, float, float, float, ExactStyledMeasure, void *);
-void *exact_images_create_inputs(const uint8_t *, size_t, uint64_t, float, float, float, ExactMeasure, void *);
-void *exact_images_create_styled_inputs(const uint8_t *, size_t, uint64_t, float, float, float, ExactStyledMeasure, void *);
 bool exact_images_sizes(void *, const ExactSceneNaturalImageSize *, size_t, const uint8_t *, size_t);
 const uint8_t *exact_images_snapshot_source(const void *, uint32_t, size_t *);
 #endif

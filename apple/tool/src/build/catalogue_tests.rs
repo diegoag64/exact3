@@ -18,7 +18,7 @@ fn capture_reuse_catalogue() -> Result<()> {
         recipes.retain(|args| flag(args, "--target-dir") == Some("target/skelios/rust"));
     }
     let catalogue = Catalogue::load_recipes(false, recipes, |path| fs::read(path))?;
-    let count = if full { 34 } else { 5 };
+    let count = if full { 42 } else { 7 };
     assert_eq!(catalogue.entries.len(), count);
     if initial {
         let machine = store::Store::machine()?;
@@ -61,7 +61,7 @@ fn capture_reuse_catalogue() -> Result<()> {
             format!("{:x}", Sha256::digest(bytes)),
         );
     }
-    assert_eq!(hashes.len(), 5, "base device archives");
+    assert_eq!(hashes.len(), 7, "base device archives");
     let output = std::env::var_os("EXACT_TEST_CATALOGUE_HASHES").unwrap();
     fs::write(output, serde_json::to_vec(&hashes).unwrap()).map_err(|error| error.to_string())?;
     Ok(())
@@ -284,26 +284,26 @@ fn catalogue_keys_select_the_changed_archive_inputs() {
             assert_eq!(base.archive, edited.archive);
             if base.key != edited.key {
                 changed_inputs += 1;
-                if expected == 30 {
+                if expected == 38 {
                     assert_ne!(package(&base.args).unwrap(), "exact-apple-session");
                 }
             }
         }
-        assert_eq!(base.entries.len(), 34);
+        assert_eq!(base.entries.len(), 42);
         assert_eq!(changed_inputs, expected, "{path}");
         eprintln!(
             "{path}: {changed_inputs} misses, {} hits, {:?}",
-            34 - changed_inputs,
+            42 - changed_inputs,
             started.elapsed()
         );
     };
 
-    compare("apple/transport/carrier.rs", 30);
-    compare("apple/transport/tests/bridge.rs", 30);
-    compare("scene/src/lib.rs", 34);
-    compare("rust-toolchain.toml", 34);
-    compare("SDKSettings.json", 34);
-    compare("apple/tool/release.toml", 34);
+    compare("apple/transport/carrier.rs", 38);
+    compare("apple/transport/tests/bridge.rs", 38);
+    compare("scene/src/lib.rs", 42);
+    compare("rust-toolchain.toml", 42);
+    compare("SDKSettings.json", 42);
+    compare("apple/tool/release.toml", 42);
 
     let mut recipes = super::super::archive_recipes(false);
     let mut independent = recipes[0].clone();
@@ -312,7 +312,7 @@ fn catalogue_keys_select_the_changed_archive_inputs() {
     recipes.push(independent);
     let base = Catalogue::load_recipes(false, recipes.clone(), |file| fs::read(file)).unwrap();
     assert_eq!(base.inputs.bypass, None);
-    assert_eq!(base.entries.len(), 35);
+    assert_eq!(base.entries.len(), 43);
     let lock_path = root().join("Cargo.lock");
     let check_lock = |edit: &dyn Fn(&mut toml::Table), what, expected| {
         let edited = Catalogue::load_recipes(false, recipes.clone(), |file| {
@@ -326,7 +326,7 @@ fn catalogue_keys_select_the_changed_archive_inputs() {
         })
         .unwrap();
         assert_eq!(edited.inputs.bypass, None, "edited lockfile for {what}");
-        assert_eq!(edited.entries.len(), 35);
+        assert_eq!(edited.entries.len(), 43);
         let changed = base
             .entries
             .iter()
@@ -345,9 +345,9 @@ fn catalogue_keys_select_the_changed_archive_inputs() {
             })
             .count();
         assert_eq!(changed, expected, "Cargo.lock {what}");
-        eprintln!("Cargo.lock {what}: {changed} misses, {} hits", 35 - changed);
+        eprintln!("Cargo.lock {what}: {changed} misses, {} hits", 43 - changed);
     };
-    for (name, expected) in [("adler2", 0), ("itoa", 34)] {
+    for (name, expected) in [("adler2", 0), ("itoa", 42)] {
         check_lock(
             &|lock| {
                 let record = lock["package"]

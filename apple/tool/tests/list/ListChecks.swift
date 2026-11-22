@@ -43,6 +43,7 @@ final class ListChecks {
     var idleObserver: CFRunLoopObserver?
     init(_ host: SessionView) {
         self.host = host
+        if CommandLine.arguments.contains("--captured-inputs-suite") { return }
         // Every request is answered at once from the app's own data (fixtures.json).
         if let session = host.session, let url = Bundle.main.url(forResource: "fixtures", withExtension: "json"),
            let fixtures = try? Data(contentsOf: url),
@@ -78,7 +79,7 @@ final class ListChecks {
     }
     /// Clock turns that asked for something: the debounce's search.
     func searches() -> Int {
-        turns().filter { t in ((t["cause"] as? [String: Any])?["Event"] as? [String: Any])?["Clock"] != nil && !((t["released"] as? [Any]) ?? []).isEmpty }.count
+        turns().filter { t in (t["cause"] as? [String: Any])?["ClockFired"] != nil && !((t["released"] as? [Any]) ?? []).isEmpty }.count
     }
     func move(_ to: Double) {
         guard let scroll = scroll else { return }

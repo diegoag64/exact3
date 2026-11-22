@@ -3,7 +3,7 @@ use super::*;
 use exact_scene::{NativeDecision, NativeEvent};
 /// # Safety
 /// Session and target are live; value contains len readable UTF-8 bytes.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_native(
     raw: *mut c_void,
     target: *const Target,
@@ -37,7 +37,7 @@ pub unsafe extern "C" fn exact_session_native(
 }
 /// # Safety
 /// Session is live; output is writable for one typed decision.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_native_decision(
     raw: *mut c_void,
     out: *mut NativeDecision,

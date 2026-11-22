@@ -1,5 +1,9 @@
 //! Development-only records; no network transport is installed on this link path.
+#[cfg(exact_apple_canvas)]
 use exact_apple_session::Session;
+#[cfg(not(exact_apple_canvas))]
+type Session =
+    exact_apple_session::captured_session::Session<exact_apple_images::captured::both::E>;
 use exact_engine_api::{Answered as Asked, Cause, Engine, Event, Question};
 use exact_kernel::StyleId;
 use exact_loader::Exchange;
@@ -8,6 +12,8 @@ use exact_style::StyleRead;
 use serde_json::{json, Value};
 use std::{ffi::c_void, slice};
 mod selections;
+#[cfg(not(exact_apple_canvas))]
+type ResidentSource = exact_apple_images::captured::both::Source;
 #[derive(Default)]
 struct Listener {
     record: Option<Record>,
@@ -277,8 +283,17 @@ pub unsafe extern "C" fn exact_host_begin(
     len: usize,
     count: *mut usize,
 ) -> *const u8 {
+    host_begin::<false>(raw, session, bytes, len, count)
+}
+
+unsafe fn host_begin<const SKIP_DRAIN: bool>(
+    raw: *mut c_void,
+    session: *mut c_void,
+    bytes: *const u8,
+    len: usize,
+    count: *mut usize,
+) -> *const u8 {
     let l = &mut *raw.cast::<Listener>();
-    let s = &mut *session.cast::<Session>();
     let result = (|| -> Result<Value, String> {
         let wire: Value =
             serde_json::from_slice(slice::from_raw_parts(bytes, len)).map_err(|e| e.to_string())?;
@@ -288,15 +303,23 @@ pub unsafe extern "C" fn exact_host_begin(
         {
             let bytes: Vec<u8> = serde_json::from_value(wire["set_token"]["publication"].clone())
                 .map_err(|e| e.to_string())?;
-            let old = s
+            let old = (&mut *session.cast::<Session>())
                 .engine()?
                 .engine
                 .read_development(|_, plan, _| Ok(plan.encode()))?;
             let (table, _) = l.bound_selections(&old, &bytes, false)?;
-            s.engine()?.engine.replace_design_plan(&bytes)?;
+            #[cfg(not(exact_apple_canvas))]
+            if !cfg!(test) || !SKIP_DRAIN {
+                exact_apple_images::drain_input(session)?;
+            }
+            (&mut *session.cast::<Session>())
+                .engine()?
+                .engine
+                .replace_design_plan(&bytes)?;
             l.selections = Some(table);
             l.kept = true;
         }
+        let s = &mut *session.cast::<Session>();
         let action = match &record {
             Record::Press(id) => json!({"press":Listener::node(s,id.clone())?, "inputTarget":id}),
             Record::Type { test_id, text } => {
@@ -348,11 +371,23 @@ pub unsafe extern "C" fn exact_host_alert_action(
     raw: *mut c_void,
     session: *mut c_void,
     target: *const exact_scene::Target,
+    _shown: *const exact_engine_api::ShownIdentity,
 ) -> bool {
     let listener = &mut *raw.cast::<Listener>();
     #[cfg(not(exact_apple_canvas))]
-    if !exact_apple_images::drain_input(session) {
-        return false;
+    {
+        if _shown.is_null() || !exact_apple_images::admits_alert(session, *target, *_shown) {
+            listener.alert_verdict = Some(Verdict::Dropped);
+            return false;
+        }
+        let result = exact_apple_images::drain_input(session);
+        if !(&mut *session.cast::<Session>()).record(result) {
+            return false;
+        }
+        if !exact_apple_images::admits_alert(session, *target, *_shown) {
+            listener.alert_verdict = Some(Verdict::Dropped);
+            return false;
+        }
     }
     let session = &mut *session.cast::<Session>();
     let Ok(engine) = session.engine() else {
@@ -392,6 +427,7 @@ macro_rules! session_constructor {
     ($name:ident, $measure:ident, $platform:ident, $boot:ident) => {
         /// # Safety
         /// Same ownership and callback requirements as exact_session_create.
+        #[cfg(not(exact_apple_canvas))]
         #[no_mangle]
         pub unsafe extern "C" fn $name(
             bytes: *const u8,
@@ -404,16 +440,21 @@ macro_rules! session_constructor {
             links: *mut c_void,
         ) -> *mut c_void {
             let links = *Box::from_raw(links.cast::<exact_engine_interim::Linked>());
-            match Session::$boot::<false>(
-                slice::from_raw_parts(bytes, len),
-                id,
-                width,
-                height,
-                font,
-                Box::new(exact_apple_session::$platform(measure)),
-                links,
-            ) {
-                Ok(s) => exact_apple_images::image_session(Box::into_raw(Box::new(s)).cast(), id),
+            let result = exact_apple_images::resident_image_session::<ResidentSource>(id, || {
+                exact_apple_images::captured::both::E::$boot::<true>(
+                    slice::from_raw_parts(bytes, len),
+                    id,
+                    Box::new(exact_apple_session::$platform(measure)),
+                    exact_engine_api::Viewport {
+                        width,
+                        height,
+                        font,
+                    },
+                    links,
+                )
+            });
+            match result {
+                Ok(raw) => raw,
                 Err(e) => {
                     eprintln!("host session refused: {e}");
                     std::ptr::null_mut()
@@ -422,12 +463,17 @@ macro_rules! session_constructor {
         }
     };
 }
-session_constructor!(exact_host_session, Measure, PlatformMeasure, boot);
+session_constructor!(
+    exact_host_session,
+    Measure,
+    PlatformMeasure,
+    from_plan_inputs
+);
 session_constructor!(
     exact_host_styled_session,
     StyledMeasure,
     PlatformStyledMeasure,
-    boot_styled
+    from_styled_plan_inputs
 );
 #[cfg(exact_app_calls)]
 mod calls;

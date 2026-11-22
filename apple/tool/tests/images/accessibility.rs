@@ -41,7 +41,7 @@ unsafe fn states(take: unsafe extern "C" fn(*mut c_void) -> *mut c_void) -> Vec<
         }
         if revision.is_null() {
             let mut n = 0;
-            let error = exact_apple_session::exact_session_error(raw, &mut n);
+            let error = captured::both::exact_session_error(raw, &mut n);
             panic!(
                 "step {step}: {}",
                 std::str::from_utf8(std::slice::from_raw_parts(error, n)).unwrap()
@@ -83,7 +83,10 @@ unsafe fn states(take: unsafe extern "C" fn(*mut c_void) -> *mut c_void) -> Vec<
             tab,
             snapshot.item(tab).unwrap().node.generation,
         );
-        assert!(exact_images_press(raw, &target));
+        let shown = exact_images_shown_identity(raw);
+        let mut queued = false;
+        assert!(exact_images_press(raw, &target, shown, &mut queued) && queued);
+        captured::exact_shown_identity_release(shown);
         assert!(exact_images_run(raw));
         revision::exact_revision_release(revision as *const _ as *mut c_void);
     }

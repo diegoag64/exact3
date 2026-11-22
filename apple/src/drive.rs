@@ -105,7 +105,7 @@ impl Session {
 }
 /// # Safety
 /// Session is exclusive and bytes readable; output is borrowed until the next drive.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_drive(
     raw: *mut c_void,
     bytes: *const u8,
@@ -125,7 +125,7 @@ pub unsafe extern "C" fn exact_session_drive(
 }
 /// # Safety
 /// Session is exclusive, len is writable; result is borrowed until the next drive/url.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_url(raw: *mut c_void, len: *mut usize) -> *const u8 {
     let s = &mut *raw.cast::<Session>();
     s.output = s.engine.as_ref().map_or(String::new(), Engine::url);
@@ -134,7 +134,7 @@ pub unsafe extern "C" fn exact_session_url(raw: *mut c_void, len: *mut usize) ->
 }
 /// # Safety
 /// Session is exclusive and bytes readable for len. Install fixtures before carrying work.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_fixtures(
     raw: *mut c_void,
     bytes: *const u8,
@@ -181,7 +181,7 @@ pub unsafe extern "C" fn exact_session_fixtures(
 
 /// # Safety
 /// Session is exclusive and the development table is readable for len.
-#[no_mangle]
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_development_sites(
     raw: *mut c_void,
     bytes: *const u8,

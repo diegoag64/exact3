@@ -1,9 +1,12 @@
 //! Optional transport calls borrow the loader's own records; all calls are on its owner turn.
-use exact_apple_session::{Session, BODY_CEILING};
+#[cfg(not(feature = "captured-carrier"))]
+use exact_apple_session::Session;
+use exact_apple_session::BODY_CEILING;
 use exact_engine_api::*;
 use exact_loader::Exchange;
+#[cfg(not(feature = "captured-carrier"))]
+use std::collections::BTreeMap;
 use std::{
-    collections::BTreeMap,
     ffi::{c_char, c_void, CStr},
     ptr, slice,
 };
@@ -15,6 +18,7 @@ pub extern "C" fn exact_carrier_body_ceiling() -> usize {
 }
 /// # Safety
 /// Session is exclusive; start takes ownership of each request and abort borrows its ticket.
+#[cfg(not(feature = "captured-carrier"))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_carrier_poll(
     raw: *mut c_void,
@@ -138,6 +142,7 @@ pub unsafe extern "C" fn exact_carrier_failure(message: *const c_char, kind: u32
 }
 /// # Safety
 /// Session is exclusive on its owner turn; request is live; reply transfers ownership.
+#[cfg(not(feature = "captured-carrier"))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_carrier_deliver(
     raw: *mut c_void,

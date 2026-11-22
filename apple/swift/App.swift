@@ -151,6 +151,11 @@ final class ScreenController: UIViewController {
 #if VECTOR_ACCEPTANCE
         if CommandLine.arguments.contains("--vectors-suite"), let first = sessions.first { vectorChecks = VectorProductChecks(first) }
 #endif
+#if CAPTURED_INPUT_ACCEPTANCE
+        if CommandLine.arguments.contains("--captured-inputs-suite") {
+            Task { @MainActor in await capturedInputChecks(view, frame: area) }
+        }
+#endif
         handled(location)
 #if NOTES && DEVELOPMENT && !RESIDENT
         if CommandLine.arguments.contains("--notes-suite"), let first = sessions.first { notes = NotesDrive(first); notes?.start() }

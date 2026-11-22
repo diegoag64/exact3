@@ -2,9 +2,11 @@
 members = [
     "apple",
     "apple/images",
+    "apple/images-shown",
     "apple/image-reports",
     "apple/vectors",
     "apple/inputs",
+    "apple/shown",
     "apple/development",
     "apple/tool",
     "apple/transport",

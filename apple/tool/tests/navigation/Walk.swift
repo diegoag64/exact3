@@ -489,7 +489,16 @@ extension FrameObserver {
                     throw NSError(domain: "walk needs the presented Remove action", code: 1)
                 }
                 var target = ExactSceneTarget(revision: snapshot.header.revision, node: node.node, generation: node.generation)
+#if CAPTURED_SHOWN
+                guard let shown = snapshot.shown(target) else { throw NSError(domain: "missing shown identity", code: 1) }
+                var queued = false
+                guard exact_session_press(session, &target, shown.authority.raw, &queued), queued
+                else { throw NSError(domain: h.sessionError(), code: 1) }
+#elseif !CAPTURED_SESSION
                 guard exact_session_press(session, &target) else { throw NSError(domain: h.sessionError(), code: 1) }
+#else
+                throw NSError(domain: "this product has no shown press receiver", code: 1)
+#endif
                 reporting = reporting.dropFirst()
             }
             for scroll in reporting {
@@ -517,10 +526,13 @@ extension FrameObserver {
         }
 #if CLOCK
         func wakeClock() {
+#if CAPTURED_CLOCK
+            if let arm = h.wake.arm { h.wake.fire(h, arm, now: hostNow() + 60_000) }
+#else
             guard let session = h.session else { return }
-            // Deliver the deadline through the same entry and take as the timer.
             if !exact_session_wake(session, hostNow() + 60_000) { h.refuse(h.sessionError()) }
             h.take()
+#endif
         }
         if step["wake-before-edit"] != nil { wakeClock() }
 #endif

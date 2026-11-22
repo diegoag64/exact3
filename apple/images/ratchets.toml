@@ -3,8 +3,8 @@
 # Input-free construction excludes the scroll and clock roots.
 # The shared list-maximum code in 03bfc8d0 fits inside both recorded totals.
 [images]
-executable_bytes = 4612792 # 2831c737 resolves CSS logical insets from inherited direction.
-bundle_bytes = 4617895 # The 2831c737 logical-inset page and 5,103 resource bytes.
+executable_bytes = 4612864 # The shown image companion checks its target before queue admission.
+bundle_bytes = 4617967 # The shown image companion checks its target before queue admission.
 [images-control]
-executable_bytes = 4404928 # Reply admission crosses one 16,384-byte executable page.
-bundle_bytes = 4408636 # Reply admission crosses one 16,384-byte executable page.
+executable_bytes = 4388640 # The image-free control keeps its shown press in the clockless archive.
+bundle_bytes = 4392348 # The image-free control keeps its shown press in the clockless archive.
