@@ -12,8 +12,8 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
   const visible = () => document.visibilityState !== 'hidden';
   // A hidden page has no focus, whatever `hasFocus()` reads while it is being hidden.
   const focused = () => visible() && document.hasFocus();
-  // A `change` that throws is the page's to see, as an uncaught error, and the owner goes on.
-  const tell = word => { try { change(word); } catch (error) { reportError(error); } };
+  // A throw of `change` is the page's to see, reported or else thrown from a timer; the owner goes on.
+  const tell = word => { try { change(word); } catch (error) { try { reportError(error); } catch { setTimeout(() => { throw error; }); } } };
   // Every wait is the owner's to end: a grant and a grant's end wake them all, with no value.
   const sleep = (ms, value) => new Promise(resolve => {
     const id = setTimeout(() => (waits.delete(id), resolve(value)), ms);
@@ -22,11 +22,11 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
   const wake = () => waits.forEach((resolve, id) => (clearTimeout(id), waits.delete(id), resolve()));
   const doubled = ms => ms * 2 ** Math.min(failures, 6);
 
-  const post = (message, transfer = []) => new Promise(resolve => {
-    const id = message.id = ++serial;
-    pending.set(id, reply => (pending.delete(id), resolve(reply)));
+  // A message that cannot be cloned throws here, with nothing posted and no reply owed.
+  const post = (message, transfer = [], id = message.id = ++serial) => {
     worker.postMessage(message, transfer);
-  });
+    return new Promise(resolve => pending.set(id, reply => (pending.delete(id), resolve(reply))));
+  };
   // A strict commit answered `ok` covers every relaxed commit posted before it.
   const covers = (reply, at = serial) => reply.then(answer => (answer.ok && loose < at && (loose = 0), answer));
   function begin() {
@@ -152,15 +152,17 @@ export function owner(name, start, {epoch = 1n, options, grace = 30000, closing 
     state = 'destroying';
     try {
       if (!(await Promise.race([post({op: 'close'}), sleep(closing)]))?.ok && state === 'destroying') (stop(), begin());
-      return state === 'destroying' ? await sends({op: 'destroy', name}) : {unknown: true};
+      const reply = state === 'destroying' && await sends({op: 'destroy', name});
+      return state === 'destroying' ? reply : {unknown: true};
     } catch (error) { return {ok: false, refusal: {kind: 'HostFailure', reason: `the destroy threw: ${error}`}}; } finally { finish(); }
   }
   ask();
   return {
     call(op, fields = {}) {
       if (state !== 'owned' || op === 'open' || op === 'close' || op === 'destroy') return notOwner();
-      if (op === 'commit' && !fields.strict) loose = serial + 1;
-      const reply = post({op, ...fields}, fields.bytes ? [fields.bytes.buffer] : []);
+      let reply;
+      try { reply = post({op, ...fields}, fields.bytes ? [fields.bytes.buffer] : []); } catch (error) { return Promise.resolve({ok: false, refusal: {kind: 'HostFailure', reason: `the request was not posted: ${error}`}}); }
+      if (op === 'commit' && !fields.strict) loose = serial;
       return op === 'commit' && fields.strict ? covers(reply) : reply;
     },
     destroy: () => state === 'owned' ? left = destroys() : notOwner(),

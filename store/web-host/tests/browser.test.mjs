@@ -658,13 +658,13 @@ test('the optional store fits its source and shipped byte ceilings, including se
   check(size);
   lean(size);
   // The owner is a page's module, outside the worker's lines and the publication's bytes,
-  // within 170 lines of its own (INTERFACE.md, "The owner in the page").
+  // within 172 lines of its own (INTERFACE.md, "The owner in the page").
   const text = await Bun.file(new URL('../owner.mjs', import.meta.url)).text();
   const owner = {lines: text.split('\n').length - Number(text.endsWith('\n')), raw: Buffer.byteLength(text), brotli: brotli(Buffer.from(text))};
   const small = ({lines}) => {
-    if (lines > 170) throw Error('the owner exceeds 170 lines');
+    if (lines > 172) throw Error('the owner exceeds 172 lines');
   };
-  expect(() => small({lines: 171})).toThrow('the owner exceeds 170 lines');
+  expect(() => small({lines: 173})).toThrow('the owner exceeds 172 lines');
   console.log(`store owner ${JSON.stringify(owner)}`);
   small(owner);
   // A seed of the owner is its text with one expression changed (`owner-cases.mjs`): each

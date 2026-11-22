@@ -21,8 +21,9 @@ process.on('unhandledRejection', error => unhandled(error));
 // One world: the pages of `shapes`, each with an owner over the one store. `memory` names the
 // workers whose open says the store is their memory (`A0`: page A's first), `slow` the clock
 // time an open takes, `throws` which of a page's calls of `start` and of `change` throw
-// (`{start: [2]}`: each page's second), `refusals` the kinds a refused open is answered with,
-// and `without` the steps a generator is crippled of, by a part of their key.
+// (`{start: [2]}`: each page's second) and whether the platform's `reportError` throws or is
+// missing (`{report: 'throws'}`), `refusals` the kinds a refused open is answered with, and
+// `without` the steps a generator is crippled of, by a part of their key.
 export const REFUSALS = ['UnsupportedFormat', 'HostFailure', 'Full', 'CannotRecover', 'NotAByteStore'];
 export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults = 0, late = 1, slow = 0, memory = [], throws = {}, refusals = ['UnsupportedFormat'], without = []} = {}) {
   let now = 0, serial = 0, during = '';
@@ -95,6 +96,12 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
         return new Promise(resolve => things.push({id: ++serial, page: p, key: `${p.name}:query`, due: now, run: () => resolve(asked), asked, later: () => resolve(snapshot())}));
       },
     };
+    // A throw of the page's own `change` is the page's to see, once, and nothing else is: by
+    // the platform's report, or uncaught from a timer where that report throws or is missing.
+    const seen = error => {
+      p.reported++;
+      if (error?.message !== 'the page\'s change threw') refuse('the owner throws', `the owner reported an error that is not the page's: ${error?.message}`);
+    };
     const platform = {
       BroadcastChannel,
       document: {...target('document'), hasFocus: () => p.focused, get visibilityState() { return p.visible ? 'visible' : 'hidden'; }},
@@ -102,6 +109,12 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
       navigator: {locks},
       performance: {now: () => now},
       setTimeout(run, ms = 0, ...args) {
+        // A timer of no delay holds an error for the page and nothing of the owner's: the
+        // page sees it uncaught, which is taken here where the timer is armed.
+        if (!ms) {
+          try { run(...args); } catch (error) { return void seen(error); }
+          return void refuse('the owner throws', 'a timer of no delay threw nothing for its page to see');
+        }
         const id = ++serial, level = Math.log2(ms / bounds.opening), bound = Math.log2(ms / bounds.silent);
         // A wait of `opening`, doubled, is armed behind each open that gave no answer: `streak`
         // follows the owner's count of them, which nothing else on the platform shows, and
@@ -115,19 +128,20 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
         return id;
       },
       clearTimeout: id => void p.timers.delete(id),
-      // A throw of the page's own `change` is the page's to see, once, and nothing else is.
-      reportError(error) {
-        p.reported++;
-        if (error?.message !== 'the page\'s change threw') refuse('the owner throws', `the owner reported an error that is not the page's: ${error?.message}`);
+      reportError: throws.report === 'missing' ? undefined : error => {
+        if (throws.report) throw Error('the platform\'s report threw');
+        seen(error);
       },
     };
     function start() {
       if (throws.start?.includes(++p.starts)) throw Error((p.destroying || p.row++, 'the worker did not start'));
-      const w = {page: p, alive: true, queue: [], held: null, loose: 0, memory: memory.includes(`${p.name}${p.workers.length}`), answered: new Set(), posted: 0, opens: 0};
+      const w = {page: p, alive: true, queue: [], held: null, loose: 0, memory: memory.includes(`${p.name}${p.workers.length}`), answered: new Set(), posted: 0, uncloned: 0, opens: 0};
       w.port = {
         onmessage: null,
         onerror: null,
         postMessage(message) {
+          // A message that holds a function cannot be cloned, and nothing of it is posted.
+          if (Object.values(message).some(value => typeof value === 'function')) throw (w.uncloned++, new DOMException('a function could not be cloned', 'DataCloneError'));
           w.posted++;
           w.last = message.id;
           if (!w.alive) return;
@@ -237,16 +251,19 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     if (p.words.at(-1)?.final) p.words.at(-1).signal = true;
     for (const listener of [...(p.heard.get(key) ?? [])]) guard(key, () => listener(event));
   };
-  function commit(p, strict) {
-    const counts = p.workers.map(w => w.posted);
-    const promise = guard('call', () => p.api.call('commit', {bytes: new Uint8Array(8), strict}));
-    const worker = p.workers.find((w, at) => w.posted !== counts[at]) ?? null, call = {worker, id: worker?.last};
+  // A commit of the page's, or with `uncloned` one whose message the worker's `postMessage`
+  // throws at: `tried` is the worker the owner posted to, and `worker` the one that took it.
+  function commit(p, strict, uncloned) {
+    const counts = p.workers.map(w => w.posted + w.uncloned);
+    const promise = guard('call', () => p.api.call('commit', {bytes: new Uint8Array(8), strict, ...(uncloned && {hook() {}})}));
+    const tried = p.workers.find((w, at) => w.posted + w.uncloned !== counts[at]) ?? null, worker = uncloned ? null : tried, call = {worker, id: worker?.last, lost: uncloned && !!tried};
     p.calls.push(call);
     promise?.then(reply => {
       call.reply = reply;
       const not = reply?.refusal?.kind === 'NotOwner';
-      marks.add(not ? 'a call refused as NotOwner' : reply?.unknown ? 'a reply that is unknown' : reply?.ok ? 'a call answered ok' : 'a call refused by the worker');
-      if (not !== !worker) refuse('a page is told the truth', not ? 'a request answered NotOwner was posted' : 'a request that was not posted was not answered NotOwner');
+      marks.add(not ? 'a call refused as NotOwner' : call.lost ? 'a call whose message could not be cloned' : reply?.unknown ? 'a reply that is unknown' : reply?.ok ? 'a call answered ok' : 'a call refused by the worker');
+      if (not !== !tried) refuse('a page is told the truth', not ? 'a request answered NotOwner was posted' : 'a request that was not posted was not answered NotOwner');
+      if (call.lost && !(reply?.ok === false && reply.refusal?.kind === 'HostFailure' && reply.refusal.reason)) refuse('a page is told the truth', 'a request whose message could not be cloned was not answered as the host\'s failure, with its reason');
       if (worker && !!reply?.unknown === worker.answered.has(call.id)) refuse('a page is told the truth', reply?.unknown ? 'a request the worker answered was told as unknown' : 'a reply owed at a worker\'s end was not told as unknown');
     }, error => refuse('the owner throws', `call() was rejected: ${error.message}`));
   }
@@ -261,6 +278,8 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
       if (name === 'destroy' && reply?.refusal?.kind === 'NotOwner') return void (p.destroying = undefined);
       if (name === 'destroy' && reply?.ok && !memory && !destroyed.some(each => each.page === p && each.locked)) refuse('destroy', 'a destroy was answered ok and no worker of the page destroyed the store under the lock');
       if (name === 'destroy' && !reply?.ok && !reply?.unknown && !reply?.refusal) refuse('destroy', `a destroy was answered ${JSON.stringify(reply)}`);
+      if (mine.cut === 'between two sendings') marks.add('a destroy cut between two sendings');
+      if (name === 'destroy' && mine.cut && !reply?.unknown) refuse('destroy', 'a destroy in flight at a freeze or a pagehide was not answered as unknown');
       if (name === 'destroy' && reply?.refusal && destroyed.some(each => each.page === p && each.at > mine.at)) refuse('destroy', 'a destroy was answered with a refusal and a worker of the page had destroyed the store');
       p.over = true;
     }, error => (mine.settled = true, p.over = true, refuse('the owner throws', `${name}() was rejected: ${error.message}`)));
@@ -276,15 +295,18 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     for (let at = things.length; at--;) if (things[at].focus && things[at].page === q) things.splice(at, 1);
   }
   // The events a platform can deliver to a page, and the calls a page can make. The focus
-  // moves as a browser moves it: the incoming page's `focus` first, so that two pages read
-  // `hasFocus()` true until the outgoing page's `blur`, which always comes. A page is hidden
-  // in one of three ways: behind its `blur`; with no `blur` and `hasFocus()` false; and with
-  // `hasFocus()` still true, until a later step ends it with no event. A page hidden or shown
-  // can be told so twice.
+  // moves with the widest overlap a platform can give: the incoming page's `focus` first, so
+  // that two pages read `hasFocus()` true until the outgoing page's `blur`, which always
+  // comes. A page is hidden in one of three ways: behind its `blur`; with no `blur` and
+  // `hasFocus()` false; and with `hasFocus()` still true, until a later step ends it with no
+  // event. A page hidden or shown can be told so twice.
   function happenings(p) {
     const list = [], add = (key, run) => list.push({key: `${p.name}:${key}`, page: p, due: now, cost: 'events', run});
     const blur = quiet => (settled(p), p.focused && (p.focused = false, quiet || fire(p, 'window:blur')));
     const sight = visible => p.visible !== visible && (p.visible = visible, fire(p, 'document:visibilitychange'));
+    // A destroy that has not replied when its page is frozen or cached is cut there: behind
+    // a request, or in the 50 ms between two sendings of a destroy answered `Busy`.
+    const cut = () => p.destroying && !p.destroying.settled && (p.destroying.cut = [...p.timers.values()].some(timer => timer.ms === 50) ? 'between two sendings' : 'behind a request');
     if (p.life === 'closed') return list;
     add('closed', () => {
       Object.assign(p, {life: 'closed', visible: false, focused: false, owes: undefined});
@@ -300,7 +322,7 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
     if (p.life !== 'running') return list;
     if (!p.visible) add('shown', () => (blur(true), sight(true)));
     if (!p.visible) add('hidden:again', () => fire(p, 'document:visibilitychange'));
-    if (!p.visible) add('freeze', () => (fire(p, 'document:freeze'), p.life = 'frozen'));
+    if (!p.visible) add('freeze', () => (cut(), fire(p, 'document:freeze'), p.life = 'frozen'));
     if (p.visible) add('hidden', () => (blur(), sight(false)));
     if (p.visible && p.focused) add('hidden:quiet', () => (blur(true), sight(false)));
     if (p.visible && p.focused) add('hidden:focused', () => (settled(p), owe(p, true), sight(false)));
@@ -310,10 +332,11 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
       fire(p, 'window:focus');
     });
     if (p.focused && p.visible && !p.owes) add('blur', () => blur());
-    add('pagehide', () => (blur(), fire(p, 'window:pagehide', {persisted: true}), sight(false), p.life = 'cached'));
+    add('pagehide', () => (cut(), blur(), fire(p, 'window:pagehide', {persisted: true}), sight(false), p.life = 'cached'));
     if (!p.api) return list;
     add('relaxed', () => commit(p, false));
     add('strict', () => commit(p, true));
+    add('uncloned', () => commit(p, false, true));
     if (!p.destroying) add('destroy', () => ends(p, 'destroy'));
     if (!p.ending) add('end', () => ends(p, 'end'));
     return list;
@@ -381,6 +404,7 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
       const kept = still === 'ended' ? live : live.filter(w => w.held !== 'memory');
       if (still) for (const [what, has] of [['the lock', holds], ['a request for the lock', asks], ['a worker', kept.length], ['a timer', p.timers.size]]) if (has) refuse('the lock follows the worker', `a page that is ${still} holds ${what}`);
       if (p.calls.some(call => call.worker && !call.worker.alive && !call.reply)) refuse('nothing hangs', 'a reply owed at a worker\'s end was not answered');
+      if (p.calls.some(call => call.lost && !call.reply)) refuse('nothing hangs', 'a request whose message could not be cloned was not answered');
       if ([...p.timers.values()].filter(timer => timer.ms === bounds.grace).length > 1) refuse('one grace', 'a page holds two timers of the grace');
     }
   }
@@ -391,7 +415,8 @@ export function world(make, {pages: shapes, bounds = BOUNDS, events = 0, faults 
       const last = p.words.at(-1);
       // A page whose lock the manager granted to a page that cannot run waits for that page.
       const stuck = lock.held?.state === 'granted' && lock.held.page.life !== 'running';
-      if (p.visible && p.focused && !p.ending && !p.destroying && !last?.owned && !last?.final && !stuck) {
+      // A refusal its worker answered ends a page's asking only until a signal of the page.
+      if (p.visible && p.focused && !p.ending && !p.destroying && !last?.owned && !(last?.final && !last.signal) && !stuck) {
         refuse('the store follows the focus', `a page that is visible and focused came to rest without the store, told ${last ? JSON.stringify(last) : 'nothing'}`);
       }
       for (const name of ['ending', 'destroying']) if (p[name] && !p[name].settled) refuse('nothing hangs', `${name === 'ending' ? 'end()' : 'destroy()'} did not settle`);
