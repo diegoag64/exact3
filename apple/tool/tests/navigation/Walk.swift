@@ -194,6 +194,9 @@ extension FrameObserver {
             if walk.isEmpty && CommandLine.arguments.contains("--paint-references") {
                 reading["paintReferences"] = installPaintReferences(in: window)
             }
+            if argument("--delay-paint-at").flatMap(Int.init) == walkNext {
+                holdPaint(in: window, until: document("\(name).\(walkNext).paint-ready"))
+            }
             walk.append(reading)
             if walkNext < steps.count {
                 write("\(name).\(walkNext)", controller)
@@ -419,6 +422,19 @@ extension FrameObserver {
         return true
     }
 #endif
+
+    private func holdPaint(in window: UIWindow, until permit: URL) {
+        let cover = CALayer()
+        cover.frame = window.bounds
+        cover.backgroundColor = UIColor.magenta.cgColor
+        cover.zPosition = 2
+        window.layer.addSublayer(cover)
+        _ = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { timer in
+            guard FileManager.default.fileExists(atPath: permit.path) else { return }
+            cover.removeFromSuperlayer()
+            timer.invalidate()
+        }
+    }
 
     private func installPaintReferences(in window: UIWindow) -> [[Double]] {
         let points = [CGPoint(x: 16, y: 220), CGPoint(x: 40, y: 220)]

@@ -968,13 +968,29 @@ fn private_cargo_keeps_an_outside_fixture_in_its_own_target() {
     guard.own_target(&root.directory.path().join("target/private"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let cwd = fixture.directory.path().to_string_lossy().replace('\'', "'\\''");
-    let output =
-        guard.shell(&format!("cd '{cwd}' && cargo build --offline -p leaf"), deadline).unwrap();
+    let build = "cargo build --offline -p leaf --message-format=json";
+    let assert_artifact_in = |log: &str, target: &std::path::Path| {
+        let artifact = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == "leaf")
+            .unwrap_or_else(|| panic!("no Cargo artifact for leaf: {log}"));
+        let target = target.canonicalize().unwrap();
+        let files = artifact["filenames"].as_array().unwrap();
+        assert!(
+            files.iter().filter_map(serde_json::Value::as_str).any(|file| {
+                let file = std::path::Path::new(file);
+                file.extension().is_some_and(|ext| ext == "rlib")
+                    && file
+                        .canonicalize()
+                        .is_ok_and(|path| path.starts_with(&target) && path.is_file())
+            }),
+            "leaf must build inside {target:?}: {files:?}"
+        );
+    };
+    let output = guard.shell(&format!("cd '{cwd}' && {build}"), deadline).unwrap();
     assert!(output.success, "{}", output.log);
-    assert!(
-        fixture.directory.path().join("target/debug/libleaf.rlib").exists(),
-        "the outside fixture inherited the row's target"
-    );
+    assert_artifact_in(&output.log, &fixture.directory.path().join("target"));
     let shared = root.directory.path().join("target").to_string_lossy().replace('\'', "'\\''");
     let refused = guard
         .shell(
@@ -1013,15 +1029,10 @@ fn private_cargo_keeps_an_outside_fixture_in_its_own_target() {
     assert!(outside.success, "{}", outside.log);
     assert!(fixture.directory.path().join("own-target/debug/libleaf.rlib").is_file());
     let private = guard
-        .shell(
-            &format!(
-                "cd '{cwd}' && cargo build --offline -p leaf --target-dir '{shared}/private/explicit'"
-            ),
-            deadline,
-        )
+        .shell(&format!("cd '{cwd}' && {build} --target-dir '{shared}/private/explicit'"), deadline)
         .unwrap();
     assert!(private.success, "{}", private.log);
-    assert!(root.directory.path().join("target/private/explicit/debug/libleaf.rlib").is_file());
+    assert_artifact_in(&private.log, &root.directory.path().join("target/private/explicit"));
     assert!(
         admitted.is_empty() && !root.directory.path().join("target/debug").exists(),
         "admitted: {admitted:?}"

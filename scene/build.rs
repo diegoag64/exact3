@@ -50,15 +50,29 @@ fn stored(field: &Value) -> Vec<(String, &str)> {
 
 /// A `#[repr(u32)]` enum in Rust and Swift, read from the table's spelling or a record.
 fn enumeration(rust: &mut String, swift: &mut String, name: &str, values: &[Value]) {
+    enumeration_with_default(rust, swift, name, values, None);
+}
+
+fn enumeration_with_default(
+    rust: &mut String,
+    swift: &mut String,
+    name: &str,
+    values: &[Value],
+    default: Option<&str>,
+) {
     let values: Vec<(usize, &str)> = values.iter().map(s).enumerate().collect();
-    let cases = lines(&values, |(i, v)| format!("{} = {i},", camel(v)));
+    let cases = lines(&values, |&(i, v)| {
+        let attribute = if default == Some(v) { "#[default]\n" } else { "" };
+        format!("{attribute}{} = {i},", camel(v))
+    });
     // One string of every spelling, read by position: smaller than a match over each.
     let spellings = values.iter().map(|(_, v)| *v).collect::<Vec<_>>().join(" ");
     let of = lines(&values, |(i, v)| format!("{i} => Some(Self::{}),", camel(v)));
     let derive = "Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize";
+    let derive_default = if default.is_some() { ", Default" } else { "" };
     w!(
         rust,
-        "#[derive({derive})]\n#[repr(u32)]\npub enum {name} {{\n{cases}}}\nimpl {name} {{\n\
+        "#[derive({derive}{derive_default})]\n#[repr(u32)]\npub enum {name} {{\n{cases}}}\nimpl {name} {{\n\
          /// Every spelling, in the order of the values.\npub const SPELLINGS: &'static str = {spellings:?};\n\
          /// The table's spelling, compared ASCII case-insensitively.\npub fn named(name: &str) -> Option<Self> {{ Self::of(crate::spelled(Self::SPELLINGS, name)?) }}\n\
          /// This value's spelling in the table.\npub fn name(self) -> &'static str {{ crate::spelling(Self::SPELLINGS, self as u32) }}\n\
@@ -277,10 +291,9 @@ fn colour_roles(table: &Value, kernel: &Value, rust: &mut String) {
         .into_iter()
         .chain(list(&kernel["colors"]).iter().map(|role| role[0].clone()))
         .collect::<Vec<Value>>();
-    enumeration(rust, &mut String::new(), "ColourRole", &roles);
+    enumeration_with_default(rust, &mut String::new(), "ColourRole", &roles, Some("none"));
     let roles = lines(fields(), |f| format!("({:?}, self.{}),", s(&f[2]), s(&f[0])));
-    w!(rust, "impl Default for ColourRole {{ fn default() -> Self {{ Self::None }} }}\n\
-        impl ColourRoles {{\n\
+    w!(rust, "impl ColourRoles {{\n\
         /// The authored property and its role, in field order.\n\
         pub fn roles(&self) -> impl Iterator<Item = (&'static str, ColourRole)> {{\n\
         [{roles}].into_iter().filter(|&(_, role)| role != ColourRole::None)\n}}\n\
@@ -674,8 +687,16 @@ extension ExactSceneNode {
 "#,
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let drawing = list(&table["kinds"]).iter().filter(|row| row["uikit_drawer"] == true);
-    let drawing = lines(drawing, |row| format!("Kind::{} => true,", s(row)));
+    let drawers = list(&table["kinds"])
+        .iter()
+        .filter(|row| row["uikit_drawer"] == true)
+        .map(|row| format!("Kind::{}", s(row)))
+        .collect::<Vec<_>>();
+    let drawn = if drawers.is_empty() {
+        "false".into()
+    } else {
+        format!("host == Host::Uikit && matches!(k, {})", drawers.join(" | "))
+    };
     w!(
         rust,
         r#"
@@ -685,7 +706,7 @@ impl Revision {{
     pub fn presentable_with_canvas(&self, host: Host) -> Refusal {{
         let kinds = self.nodes.iter().map(|n| {{
             (Kind::of(n.kind).map(|k| {{
-                let drawn = host == Host::Uikit && match k {{ {drawing} _ => false }};
+                let drawn = {drawn};
                 (k.presented(host) || drawn, k.name())
             }}), n.node)
         }});

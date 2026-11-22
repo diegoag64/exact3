@@ -3,6 +3,8 @@
 mod dismissal;
 #[path = "navigation/field_turn.rs"]
 mod field_turn;
+#[path = "navigation/paint_capture.rs"]
+mod paint_capture;
 #[path = "navigation/painted_repairs.rs"]
 mod painted_repairs;
 #[path = "navigation/viewport_work.rs"]
@@ -15,6 +17,7 @@ use exact_apple_tool::{
 };
 use exact_engine_api::*;
 use exact_engine_interim::Interim;
+use paint_capture::{read_presented_pixels, rgb, Screenshot};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -158,7 +161,7 @@ fn walk_capturing(
         steps,
         seed,
         &[],
-        |device, name, _, index| {
+        |device, name, _, index, _| {
             capture_state(index)
                 .then(|| device.screenshot(name))
                 .transpose()
@@ -173,7 +176,7 @@ fn walk_with_capture(
     steps: &[Value],
     seed: &str,
     extra_arguments: &[&str],
-    capture_frame: impl Fn(&Simulator, &str, &Value, usize) -> Result<Option<PathBuf>>,
+    capture_frame: impl Fn(&Simulator, &str, &Value, usize, &Path) -> Result<Option<PathBuf>>,
 ) -> Result<Value> {
     fs::write(
         product.bundle.join("walk.json"),
@@ -232,7 +235,8 @@ fn walk_with_capture(
             return Err(format!("checkpoint {checkpoint}: {}", state["refusal"]).into());
         }
         let screenshot = format!("phase-{capture}-{index}.png");
-        match capture_frame(device, &screenshot, &record, index) {
+        let checkpoint_path = documents.join(&checkpoint);
+        match capture_frame(device, &screenshot, &record, index, &checkpoint_path) {
             Ok(Some(path)) => shots.push((index, path)),
             Ok(None) => {}
             Err(error) => {
@@ -255,71 +259,6 @@ fn walk_with_capture(
     .unwrap();
     device.stop(pid)?;
     Ok(record)
-}
-
-fn read_presented_pixels(shot: &Path, scale: f64, state: &mut Value) {
-    let image = Screenshot::open(shot);
-    state["screenshot"] = json!(shot);
-    for label in state["labels"].as_array_mut().unwrap() {
-        let raw = label["frame"].as_array().unwrap();
-        let frame = [0, 1, 2, 3].map(|i| raw[i].as_f64().unwrap());
-        let [x, y, width, height] = frame;
-        let x0 = ((x * scale).max(0.) as usize).min(image.width - 1);
-        let y0 = ((y * scale).max(0.) as usize).min(image.height - 1);
-        let x1 = (((x + width) * scale).ceil().max(0.) as usize).min(image.width);
-        let y1 = (((y + height) * scale).ceil().max(0.) as usize).min(image.height);
-        let background = image.pixel(x1.saturating_sub(2).max(x0), (y0 + 2).min(image.height - 1));
-        let mut ink = 0;
-        if label["shown"] == true && width > 0. && height > 0. {
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    if image
-                        .pixel(x, y)
-                        .into_iter()
-                        .zip(background)
-                        .any(|(a, b)| a.abs_diff(b) > 70)
-                    {
-                        ink += 1;
-                    }
-                }
-            }
-        }
-        label["ink"] = json!(ink);
-        label["presentedInk"] = json!(ink);
-        label["presentedRGB"] = json!(background);
-    }
-}
-
-struct Screenshot {
-    pixels: Vec<u8>,
-    width: usize,
-    height: usize,
-    channels: usize,
-}
-
-impl Screenshot {
-    fn open(path: &Path) -> Self {
-        let decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(path).unwrap()));
-        let mut reader = decoder.read_info().unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size()];
-        let info = reader.next_frame(&mut pixels).unwrap();
-        let channels = match info.color_type {
-            png::ColorType::Rgb => 3,
-            png::ColorType::Rgba => 4,
-            _ => panic!("RGB screenshot"),
-        };
-        Self {
-            pixels,
-            width: info.width as usize,
-            height: info.height as usize,
-            channels,
-        }
-    }
-    fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
-        assert!(x < self.width && y < self.height);
-        let i = (y * self.width + x) * self.channels;
-        self.pixels[i..i + 3].try_into().unwrap()
-    }
 }
 
 #[derive(Debug)]
@@ -406,13 +345,8 @@ fn compare(row: &Value, expected: &[Value]) -> Vec<Finding> {
                 if let (Some(wanted), Some(actual)) =
                     (expected.get("paint"), label.get("presentedRGB"))
                 {
-                    let wanted = wanted.as_array().unwrap();
-                    let actual = actual.as_array().unwrap();
-                    if wanted
-                        .iter()
-                        .zip(actual)
-                        .any(|(a, b)| a.as_i64().unwrap().abs_diff(b.as_i64().unwrap()) > 20)
-                    {
+                    let (actual, wanted) = (rgb(actual), rgb(wanted));
+                    if !paint_capture::near(actual, wanted) {
                         fail("root-paint", format!("{actual:?} expected {wanted:?}"));
                     }
                 }
@@ -478,17 +412,27 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
             )?;
             for (scheme, style) in ["light", "dark"].into_iter().enumerate() {
                 set_appearance(&device, style)?;
-                let row = walk(&mut device, &product, "/", &steps, "")?;
-                let states = row["walk"].as_array().unwrap();
-                let viewport = &row["sessions"][0]["viewport"];
                 let mut expected = oracle.clone();
-                for (i, state) in states.iter().enumerate() {
-                    let fill = if i >= 2 {
+                for (index, state) in expected.iter_mut().enumerate() {
+                    let fill = if index >= 2 {
                         changed[scheme]
                     } else {
                         fill[scheme]
                     };
-                    let visible = fill != "transparent";
+                    if fill != "transparent" {
+                        state["paint"] = json!([1, 3, 5].map(|start| {
+                            u8::from_str_radix(&fill[start..start + 2], 16).unwrap()
+                        }));
+                    }
+                }
+                let ready = |state: &Value, index, scale, shot: &Screenshot| {
+                    paint_capture::root_paint_is_ready(state, &expected[index], scale, shot)
+                };
+                let row = paint_capture::walk(&mut device, &product, &steps, None, ready)?;
+                let states = row["walk"].as_array().unwrap();
+                let viewport = &row["sessions"][0]["viewport"];
+                for (i, state) in states.iter().enumerate() {
+                    let visible = expected[i].get("paint").is_some();
                     let stack = &state["stack"];
                     let expected_parent = if visible { "SceneBox" } else { "SessionView" };
                     let presses = [0, 1, 1, 2, 2][i];
@@ -527,13 +471,6 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                             "{context} presented count label: actual none, expected Count: {presses}"
                         ));
                     }
-                    if visible {
-                        expected[i]["paint"] = json!([1, 3, 5].map(|start| u8::from_str_radix(
-                            &fill[start..start + 2],
-                            16
-                        )
-                        .unwrap()));
-                    }
                     if development && (1..=3).contains(&i) {
                         let reads = state["work"]["root-ancestors"].as_u64().unwrap_or(0);
                         let moves = state["work"]["navigation-insert"].as_u64().unwrap_or(0);
@@ -552,6 +489,13 @@ fn painted_tab_roots_match_the_hostless_engine() -> Result<()> {
                         .into_iter()
                         .map(|e| format!("{name} {style} development={development}: {e}")),
                 );
+                if style == "light" && name == "plain" {
+                    let delayed =
+                        paint_capture::walk(&mut device, &product, &steps[..2], Some(2), ready)?;
+                    failures.extend(compare(&delayed, &expected[..3]).into_iter().map(|error| {
+                        format!("delayed tab paint development={development}: {error}")
+                    }));
+                }
                 if development && style == "light" && name == "cover" {
                     let hidden_bar = "measure-caltrain-home-hidden-bar";
                     let seed = walk(&mut device, &product, "/", &[], hidden_bar)?;

@@ -16,7 +16,7 @@ fn paint_walk(
         steps,
         seed,
         &["--paint-references"],
-        |device, name, record, index| {
+        |device, name, record, index, _| {
             let points: [[f64; 2]; 2] = serde_json::from_value(
                 record["walk"][0]["paintReferences"].clone(),
             )

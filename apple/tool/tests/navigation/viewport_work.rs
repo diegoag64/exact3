@@ -83,7 +83,7 @@ fn viewport_cover_reads_follow_placed_outlets() -> Result<()> {
                             &steps,
                             seed,
                             &["--viewport-cover-work", "yes"],
-                            |_, _, _, _| Ok(None),
+                            |_, _, _, _, _| Ok(None),
                         )?;
                         let states = row["walk"].as_array().unwrap();
                         for (state, size) in states.iter().zip(sizes) {
