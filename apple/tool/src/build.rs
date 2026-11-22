@@ -412,8 +412,9 @@ fn build_at(
     let mut nav_chrome = resident.is_some();
     let mut hrefs = resident.is_some();
     let mut viewport = resident.is_some();
-    let navigation_acceptance =
-        simulator && matches!(app, "apple-navigation" | "navigation-inset-work");
+    let navigation_acceptance = simulator
+        && (matches!(app, "apple-navigation" | "navigation-inset-work")
+            || app.starts_with("navigation-late-scroll-"));
     let standalone_canvas = if standalone_drawers.is_empty() {
         None
     } else {
@@ -494,6 +495,7 @@ fn build_at(
         }
         if navigation_acceptance {
             sources.push(root().join("apple/tool/tests/navigation/Checks.swift"));
+            sources.push(root().join("apple/tool/tests/navigation/LateScroll.swift"));
         }
         alerts |= crate::selection::alerts(&plan);
         accessibility |= alerts;
@@ -797,7 +799,10 @@ fn build_at(
         if navigation {
             sources.push(root().join("apple/swift/Navigation.swift"));
         }
-        if resident.is_some() || development && matches!(app, "notes" | "apple-tabs") {
+        if resident.is_some()
+            || navigation_acceptance
+            || development && matches!(app, "notes" | "apple-tabs")
+        {
             sources.push(root().join("apple/development/Visibility.swift"));
         }
         if resident.is_some() {

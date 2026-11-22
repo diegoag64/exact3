@@ -1,6 +1,6 @@
 routes nav
   home "/"
-  loading "/loading"
+  invalid "/invalid"
 shape Message
   text: string
 source message() as shape Message
@@ -15,4 +15,5 @@ component App
             scroll id="content" flex=1
               text `Ready${message.text}` testId="ready"
           else
-            text "Loading"
+            scroll id="content" height=100
+            scroll id="content" height=100

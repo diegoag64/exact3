@@ -461,11 +461,11 @@ fn routed_tabs_show_and_wait_follow_visible_content() {
 }
 
 #[test]
-#[ignore = "opens an authored loading route on an iOS simulator"]
+#[ignore = "refuses an ambiguous scroller on an iOS simulator"]
 fn open_reports_the_frame_refusal() {
-    let app = tempfile_app("frame", include_str!("support/loading.contract"));
+    let app = tempfile_app("frame", include_str!("support/refused_frame.contract"));
     let at = |url| exact(&app.0, &["open", "ios", url]).unwrap();
-    let cold = at("/loading");
+    let cold = at("/invalid");
     assert_eq!(cold["findings"][0]["id"], "session.refused", "{cold}");
     assert!(
         cold["result"]["checkpoint"]
@@ -482,7 +482,7 @@ fn open_reports_the_frame_refusal() {
     assert_eq!(show()["result"]["texts"], serde_json::json!(["Ready"]));
     let before = requests();
     assert_eq!(before["result"]["outstanding"].as_array().unwrap().len(), 1);
-    let refused = at("/loading");
+    let refused = at("/invalid");
     assert_eq!(refused["exit_code"], 1, "{refused}");
     assert_eq!(
         refused["result"]["checkpoint"],
@@ -493,7 +493,7 @@ fn open_reports_the_frame_refusal() {
         refused["findings"][0]["message"]
             .as_str()
             .unwrap()
-            .contains("navigationScroll `content` names 0 nodes"),
+            .contains("navigationScroll `content` names 2 nodes"),
         "{refused}"
     );
     assert_eq!(requests()["result"], before["result"]);

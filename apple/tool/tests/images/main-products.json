@@ -175,9 +175,9 @@
     }
   },
   "navigation": {
-    "control_linked_text_bytes": 4257048,
-    "linked_text_bytes": 4257972,
-    "why": "The engine adds 1,436 linked text bytes over the pre-admission baseline. The Apple captured entries account for 920 bytes in the prior reading through exact_images_clock_shown_native, Snapshot.nativeTarget and SessionView.nativeInput. With the non-generic walk the measured Apple delta is 924 bytes."
+    "control_linked_text_bytes": 4257972,
+    "linked_text_bytes": 4258992,
+    "why": "A route follows its named scroller from the publication that mounts it and follows none while the name is absent. Recomputing the route row when a descendant changes adds 1,020 linked text bytes, most of them in the receipt publisher."
   },
   "text-line-height": {
     "executable_bytes": 4391176,

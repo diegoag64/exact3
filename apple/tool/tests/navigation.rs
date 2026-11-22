@@ -159,6 +159,9 @@ fn cover_with_native_bar_awaits_single_safe_area_inset() -> Result<()> {
 #[path = "navigation/inset_work.rs"]
 mod inset_work;
 
+#[path = "navigation/late_scroll.rs"]
+mod late_scroll;
+
 #[test]
 #[ignore = "compares tab stacks and resource content on an owned simulator"]
 fn selected_tab_content_matches_independent_uikit_stacks() -> Result<()> {

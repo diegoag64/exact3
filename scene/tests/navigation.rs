@@ -2,17 +2,20 @@
 #[path = "navigation/presented_stack.rs"]
 mod presented_stack;
 
+use exact_kernel::{Kernel, NodeType, Op, PropId};
 use exact_scene::*;
-fn tables(attrs: &str) -> Result<Tables, String> {
+fn tables(attrs: &str, children: &str) -> Result<Tables, String> {
+    route_tables("column", attrs, children)
+}
+fn route_tables(tag: &str, attrs: &str, children: &str) -> Result<Tables, String> {
     let source = format!(
         r#"routes nav
   home "/"
 component App
   view
     main navigationKey="1" navigationBack="back"
-      column navigationKey="1" {attrs}
-        text "Child"
-"#
+      {tag} navigationKey="1" {attrs}
+{children}"#
     );
     let plan = contract::compile(&source).map_err(|e| format!("{e:?}"))?;
     let r = exact_runner::Runner::boot(
@@ -24,6 +27,24 @@ component App
     )
     .unwrap();
     walk(r.kernel(), &Facts::default())
+}
+
+#[test]
+fn navigation_scroll_can_follow_the_route_itself() {
+    let t = route_tables("scroll", r#"id="body" navigationScroll="body" height=100"#, "").unwrap();
+    let entry = t.items[0].children[0];
+    assert_eq!(t.sides.chrome[&u64::from(entry)].0.scroll, entry);
+}
+
+#[test]
+fn navigation_scroll_counts_a_route_and_child_with_the_same_id() {
+    let error = route_tables(
+        "scroll",
+        r#"id="body" navigationScroll="body" height=100"#,
+        "        scroll id=\"body\" height=100\n",
+    )
+    .unwrap_err();
+    assert!(error.contains("navigationScroll `body` names 2 nodes"), "{error}");
 }
 #[test]
 fn navigation_records_destinations_and_refuses_ambiguous_platform_intent() {
@@ -41,16 +62,190 @@ fn navigation_records_destinations_and_refuses_ambiguous_platform_intent() {
     } = Chrome::default();
     let ViewportFit { node: _, cover: _ } = ViewportFit::default();
     let Covered { node: _, whole: _ } = Covered::default();
-    let t = tables("href=\"/detail\" viewport-fit=\"cover\" navigationBar=\"none\"").unwrap();
+    let t = tables(
+        "href=\"/detail\" viewport-fit=\"cover\" navigationBar=\"none\"",
+        "        text \"Child\"\n",
+    )
+    .unwrap();
     assert_eq!(t.sides.hrefs.values().next().unwrap().1, "/detail");
     assert_eq!(t.sides.viewports.values().next().unwrap().0.cover, 1);
     assert!(t.sides.chrome.values().any(|(r, _)| r.mode == 1));
     for (attrs, name) in [
         ("href=\"relative\"", "href"),
-        ("navigationScroll=\"absent\"", "navigationScroll"),
         ("navigationBar=\"unknown\"", "navigationBar"),
         ("viewport-fit=\"unknown\"", "viewport-fit"),
     ] {
-        assert!(tables(attrs).unwrap_err().contains(name));
+        assert!(tables(attrs, "        text \"Child\"\n").unwrap_err().contains(name));
     }
+}
+
+#[test]
+fn navigation_scroll_without_a_mounted_match_has_no_target() {
+    let t = tables(
+        r#"navigationScroll="body""#,
+        concat!(
+            "        if top(nav).url != \"/\"\n",
+            "          scroll id=\"body\" height=100\n",
+            "        else\n",
+            "          text \"Loading\"\n",
+        ),
+    )
+    .unwrap();
+    let entry = t.items[0].children[0];
+    assert_eq!(t.sides.chrome[&u64::from(entry)].0.scroll, 0);
+}
+
+#[test]
+fn navigation_scroll_still_refuses_duplicates_and_non_scrollers() {
+    for (children, refusal) in [
+        (
+            concat!(
+                "        scroll id=\"body\" height=100\n",
+                "        scroll id=\"body\" height=100\n"
+            ),
+            "names 2 nodes in its route",
+        ),
+        ("        text \"Body\" id=\"body\"\n", "is not a scroll node"),
+    ] {
+        let error = tables(r#"navigationScroll="body""#, children).unwrap_err();
+        assert!(error.contains("navigationScroll `body`") && error.contains(refusal), "{error}");
+    }
+}
+
+fn prop(id: u32, prop: PropId, value: &str) -> Op {
+    Op::SetProp { id, prop, value: value.into() }
+}
+
+fn children(id: u32, children: &[u32]) -> Op {
+    Op::SetChildren { id, children: children.to_vec() }
+}
+
+fn scroll_fixture(other_routes: u32, filler: u32) -> Kernel {
+    let mut kernel = Kernel::with_monospace();
+    let mut ops = (1..=6)
+        .map(|id| Op::CreateView {
+            id,
+            node_type: if id == 4 || id == 6 { NodeType::ScrollView } else { NodeType::View },
+        })
+        .collect::<Vec<_>>();
+    let mut routes = vec![2];
+    for route in 7..7 + other_routes {
+        ops.push(Op::CreateView { id: route, node_type: NodeType::ScrollView });
+        ops.push(prop(route, PropId::Id, "unrelated"));
+        ops.push(prop(route, PropId::NavigationScroll, "unrelated"));
+        routes.push(route);
+    }
+    let mut contents = vec![4];
+    for id in 7 + other_routes..7 + other_routes + filler {
+        ops.push(Op::CreateView { id, node_type: NodeType::View });
+        contents.push(id);
+    }
+    ops.extend([
+        Op::AttachRoot { id: 1 },
+        children(1, &routes),
+        children(2, &[3]),
+        children(3, &contents),
+        children(5, &[6]),
+        prop(2, PropId::NavigationScroll, "body"),
+        prop(4, PropId::Id, "elsewhere"),
+        prop(6, PropId::Id, "body"),
+    ]);
+    kernel.apply(0, 1, &ops).unwrap();
+    kernel
+}
+
+fn same_scroll(held: &Snapshot, fresh: &Tables, target: u32) -> Result<(), String> {
+    let current = held.row::<Chrome>(2).ok_or("missing published chrome")?;
+    let expected = &fresh.sides.chrome[&2];
+    if expected.0.scroll == target && current == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "published scroll {}, fresh {}, expected {target}",
+            current.0.scroll, expected.0.scroll
+        ))
+    }
+}
+
+fn acknowledge(producer: &mut Producer, held: &mut Snapshot, revision: &Revision) {
+    held.apply(revision).unwrap();
+    let h = revision.header;
+    producer.acknowledge(&Acknowledgement::new(h.session, h.revision, h.generation)).unwrap();
+}
+
+#[test]
+fn acknowledged_navigation_scroll_matches_the_fresh_walk_after_each_change() {
+    let mut findings = Vec::new();
+    let facts = Facts::default();
+    for (routes, filler) in [(1, 1), (8, 8)] {
+        let mut contents = vec![4];
+        contents.extend(7 + routes..7 + routes + filler);
+        let mut mounted = contents.clone();
+        mounted.push(5);
+        let label = |name: &str| prop(4, PropId::Id, name);
+        for (stage, setup, update, old_target, target) in [
+            ("id becomes body", None, label("body"), 0, 4),
+            ("id leaves body", Some(label("body")), label("elsewhere"), 4, 0),
+            ("mount a subtree", None, children(3, &mounted), 0, 6),
+            ("unmount a subtree", Some(children(3, &mounted)), children(3, &contents), 6, 0),
+        ] {
+            let mut kernel = scroll_fixture(routes, filler);
+            if let Some(op) = setup {
+                kernel.apply(0, 2, &[op]).unwrap();
+            }
+            let mut producer = Producer::new(1, 1).unwrap();
+            let mut held = Snapshot::default();
+            let first = producer.publish(&kernel, &facts).unwrap().unwrap();
+            acknowledge(&mut producer, &mut held, &first);
+            same_scroll(&held, &walk(&kernel, &facts).unwrap(), old_target).unwrap();
+
+            let receipt = kernel.apply(0, 3, &[update]).unwrap();
+            assert!(!receipt.touched.contains(&kernel.node(2).unwrap().key), "{stage}");
+            let fresh = walk(&kernel, &facts).unwrap();
+            let mut seed = held.clone();
+            if let Some(revision) = producer.publish(&kernel, &facts).unwrap() {
+                assert_eq!(revision.header.whole, 0);
+                acknowledge(&mut producer, &mut held, &revision);
+                let mut omitted = revision;
+                omitted.chrome.retain(|row| row.node != 2);
+                seed.apply(&omitted).unwrap();
+            }
+            let refusal = same_scroll(&seed, &fresh, target).expect_err("omitted chrome update");
+            eprintln!("{stage}: {refusal}");
+            if let Err(why) = same_scroll(&held, &fresh, target) {
+                findings.push(format!("{routes} routes, {stage}: {why}"));
+            }
+        }
+    }
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+#[test]
+fn a_refused_or_aborted_scroll_publication_preserves_the_presented_target() {
+    let facts = Facts::default();
+    let mut kernel = scroll_fixture(1, 0);
+    kernel.apply(0, 2, &[prop(4, PropId::Id, "body")]).unwrap();
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut held = Snapshot::default();
+    let first = producer.publish(&kernel, &facts).unwrap().unwrap();
+    acknowledge(&mut producer, &mut held, &first);
+    let before = held.tables();
+    let header = producer.snapshot().header;
+
+    kernel.apply(0, 3, &[children(3, &[4, 5])]).unwrap();
+    let error = producer.publish(&kernel, &facts).unwrap_err();
+    assert!(error.contains("navigationScroll `body` names 2 nodes"), "{error}");
+    assert_eq!(producer.snapshot().tables(), before);
+    assert_eq!(producer.snapshot().header, header);
+
+    kernel.apply(0, 4, &[children(3, &[4]), prop(4, PropId::Id, "elsewhere")]).unwrap();
+    let mut rejected = producer.publish(&kernel, &facts).unwrap().unwrap();
+    rejected.header.base = 0;
+    assert!(held.apply(&rejected).unwrap_err().contains("does not follow the held"));
+    assert_eq!(held.tables(), before);
+    producer.refused();
+    let recovered = producer.publish(&kernel, &facts).unwrap().unwrap();
+    assert_eq!(recovered.header.whole, 1);
+    acknowledge(&mut producer, &mut held, &recovered);
+    same_scroll(&held, &walk(&kernel, &facts).unwrap(), 0).unwrap();
 }

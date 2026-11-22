@@ -505,11 +505,7 @@ final class SessionView: UIView {
             return
         }
 #if SCENE_ADMISSION_ACCEPTANCE && VIEWPORT
-        if CommandLine.arguments.contains("--viewport-frames"), let window {
-            var row = safeAreaGeometry(window)
-            row["revision"] = revision.header.revision
-            viewportFrames.append(row)
-        }
+        captureViewportFrame(revision.header.revision)
 #endif
         // The acknowledgement is after this turn's layout and before another input turn.
         // It also waits for UIKit's bar chrome, which can still move after a pop's didShow.
@@ -517,6 +513,9 @@ final class SessionView: UIView {
             true, CFIndex.max - 1) { [weak self] observer, _ in
             guard let self = self, let session = self.session, let snapshot = self.snapshot else { CFRunLoopObserverInvalidate(observer); return }
             self.layoutIfNeeded()
+#if NAVIGATION_ACCEPTANCE
+            self.navigationAcceptance?.captureFirstLateScrollFrame()
+#endif
 #if NAVIGATION
             if self.barsMoving() && !self.seeded("answers-moving-bar") { return }
 #endif

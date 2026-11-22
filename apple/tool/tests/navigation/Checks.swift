@@ -4,6 +4,12 @@ final class NavigationChecks {
     var stage=0,ticks=0,comparisons=0,failures:[String]=[],finished=false
     var geometry: [[String: Any]] = []
     var geometryComparisons = 0
+    weak var originalEntry: UIViewController?
+    weak var retiredScroll: UIScrollView?
+    var expandedBarHeight: CGFloat = 0
+    var replyDeadline: CFTimeInterval = 0
+    var firstLateScrollFrame: (revision: UInt64, containsLoadingLabel: Bool, loadingVisible: Bool)?
+    var visitsBeforeSelectingOther: Set<UInt64>?
     let start = CACurrentMediaTime()
     init(_ host:SessionView){self.host=host;DispatchQueue.main.async{self.next()}}
     func check(_ ok:Bool,_ name:String){comparisons += 1;if !ok{failures.append("stage \(stage) \(name)")}}
@@ -88,6 +94,10 @@ final class NavigationChecks {
         }
         if argument("--scroll-inset-limit") != nil {
             insetLimit(h)
+            return
+        }
+        if argument("--late-navigation-scroll") != nil {
+            lateScroll(h)
             return
         }
         if stage <= 4 || stage == 6 { readScrollGeometry() }
@@ -193,11 +203,19 @@ final class NavigationChecks {
         finished = true
         let path = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("navigation.json")
-        try! JSONSerialization.data(withJSONObject: [
+        var report: [String: Any] = [
             "comparisons": comparisons,
             "geometryComparisons": geometryComparisons,
             "failures": failures,
             "geometry": geometry,
-        ]).write(to: path, options: .atomic)
+        ]
+        if let frame = firstLateScrollFrame {
+            report["firstFrame"] = [
+                "revision": frame.revision,
+                "containsLoadingLabel": frame.containsLoadingLabel,
+                "loadingVisible": frame.loadingVisible,
+            ]
+        }
+        try! JSONSerialization.data(withJSONObject: report).write(to: path, options: .atomic)
     }
 }

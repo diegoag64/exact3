@@ -476,6 +476,15 @@ private func scopeMounts(_ host: SessionView) throws -> [String: Any] {
 #endif
 
 extension SessionView {
+#if VIEWPORT
+    func captureViewportFrame(_ revision: UInt64) {
+        guard CommandLine.arguments.contains("--viewport-frames"), let window else { return }
+        var row = safeAreaGeometry(window)
+        row["revision"] = revision
+        viewportFrames.append(row)
+    }
+#endif
+
     func admissionObservation(_ window: UIWindow) -> [String: Any] {
         func nodes(_ objects: [Any]?) -> [[String: Any]] {
             (objects ?? []).compactMap {

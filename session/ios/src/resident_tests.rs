@@ -866,13 +866,13 @@ fn check_listener_seed(
 fn seeded_frame_refusal_is_not_an_open_success() {
     check_listener_seed(
         "frame-seed",
-        include_str!("../tests/support/loading.contract"),
+        include_str!("../tests/support/refused_frame.contract"),
         "ignores-open-frame-refusal",
         ("open succeeded without a frame", 1),
-        |host| match host.send(Record::Open("/loading".into())).result {
+        |host| match host.send(Record::Open("/invalid".into())).result {
             Err(d)
                 if d.message
-                    .contains("navigationScroll `content` names 0 nodes") =>
+                    .contains("navigationScroll `content` names 2 nodes") =>
             {
                 Ok(())
             }
@@ -959,7 +959,7 @@ fn a_refused_open_keeps_the_accepted_url() {
     fs::create_dir_all(&source).unwrap();
     fs::write(
         source.join("app.contract"),
-        include_str!("../tests/support/loading.contract"),
+        include_str!("../tests/support/refused_frame.contract"),
     )
     .unwrap();
     fs::write(
@@ -977,7 +977,7 @@ fn a_refused_open_keeps_the_accepted_url() {
     };
     let open = |host: &mut Ios, url: &str| host.send(Record::Open(url.into()));
     let check = |host: &mut Ios| {
-        let cold = open(host, "/loading");
+        let cold = open(host, "/invalid");
         let cold_url = state(host);
         let accepted = open(host, "/");
         assert!(
@@ -988,14 +988,14 @@ fn a_refused_open_keeps_the_accepted_url() {
             panic!("the accepted route did not answer requests");
         };
         assert_eq!(before.len(), 1);
-        let live = open(host, "/loading");
+        let live = open(host, "/invalid");
         let live_url = state(host);
         for refused in [&cold, &live] {
             let d = refused.result.as_ref().unwrap_err();
             assert_eq!(d.id, "session.refused");
             assert!(
                 d.message
-                    .contains("navigationScroll `content` names 0 nodes"),
+                    .contains("navigationScroll `content` names 2 nodes"),
                 "{d:?}"
             );
         }
@@ -1032,8 +1032,8 @@ fn a_refused_open_keeps_the_accepted_url() {
     host.seed = "leaves-refused-open".into();
     host.send(Record::Relaunch).result.unwrap();
     let (cold, live, _) = check(&mut host);
-    assert_eq!((cold.as_str(), live.as_str()), ("/loading", "/loading"));
-    eprintln!("seed refused: the cold and live routes both advanced to /loading");
+    assert_eq!((cold.as_str(), live.as_str()), ("/invalid", "/invalid"));
+    eprintln!("seed refused: the cold and live routes both advanced to /invalid");
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }

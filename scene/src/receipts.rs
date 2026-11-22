@@ -93,7 +93,7 @@ impl Receipts {
                         }
                         for key in r.created.into_iter().chain(r.touched) {
                             if let Some(n) = kernel.node_by_key(key) {
-                                dirty.insert(n.id);
+                                dirty_commit(kernel, &n, &mut dirty);
                             }
                         }
                     }
@@ -555,5 +555,29 @@ impl Visit for Install<'_> {
             R::of_mut(self.held).clear();
         }
         R::of_mut(self.held).extend(R::of(self.rows).iter().map(|(k, v)| (*k, v.clone())));
+    }
+}
+
+#[inline(always)]
+fn dirty_commit(_kernel: &Kernel, node: &exact_kernel::NodeRef<'_>, dirty: &mut Ids) {
+    dirty.insert(node.id);
+    // Structural receipts name the source and destination parents, including on destroy.
+    #[cfg(exact_native)]
+    dirty_scroll_routes(_kernel, node.parent, dirty, || {});
+}
+
+#[cfg(exact_native)]
+pub(crate) fn dirty_scroll_routes(
+    kernel: &Kernel,
+    mut at: Option<u32>,
+    dirty: &mut Ids,
+    mut visit: impl FnMut(),
+) {
+    while let Some(parent) = at.and_then(|id| kernel.node(id)) {
+        visit();
+        if parent.props.str(PropId::NavigationScroll).is_some() {
+            dirty.insert(parent.id);
+        }
+        at = parent.parent;
     }
 }
