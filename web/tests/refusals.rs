@@ -75,6 +75,70 @@ fn repeated_write_snapshot_is_a_declared_compile_refusal() {
     contract::compile(&repaired).unwrap();
 }
 
+#[test]
+fn release_refuses_navigation_with_a_windowed_row_without_a_site() {
+    let source = r#"routes nav
+  home "/"
+  notfound render=build
+component App
+  state draft = "initial"
+  action depart
+  view
+    main navigationKey=`${top(nav).id}`
+      for visit in stack(nav) key=visit.id
+        column navigationKey=`${visit.id}`
+        if visit.name == "home"
+          column navigationKey=`${visit.id}`
+            list virtualized=true height=120
+              for i in [0] key=draft
+                button press=depart
+                  text "Open detail"
+"#;
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Check","app":{"id":"dev.exact.web.check","name":"Check"}}"#,
+    )
+    .unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let mut request = support::options(&app, &temp.path().join("release"));
+    let release = exact_static_web::build(&request);
+    assert_eq!(release.exit_code, 1, "{:?}", release.findings);
+    assert!(
+        release.findings.iter().any(|finding| finding
+            .message
+            .contains("property navigationKey needs its structural projection")),
+        "{:?}",
+        release.findings
+    );
+    let row = release
+        .findings
+        .iter()
+        .find(|finding| {
+            finding
+                .message
+                .ends_with("A windowed list row needs its live web projection")
+        })
+        .unwrap_or_else(|| panic!("missing windowed list refusal: {:?}", release.findings));
+    assert_eq!(row.id, "web.static-required");
+    let range = row.range.as_ref().expect("the list has an authored range");
+    assert_eq!(range.file, "app/app.contract");
+    assert_eq!(range.line, 13);
+    assert!(row
+        .fixes
+        .iter()
+        .any(|fix| fix.title.contains("Remove virtualized=true")));
+    assert!(!request.out.exists(), "a refusal must leave no publication");
+
+    request.development = true;
+    request.out = temp.path().join("development");
+    let development = exact_static_web::build(&request);
+    assert_eq!(development.exit_code, 0, "{:?}", development.findings);
+    assert!(request.out.join("index.html").is_file());
+}
+
 /// A seed is refused when it adds a difference its unseeded case does not have.
 #[test]
 fn refused_turn_seeds_are_refused_hostless() {

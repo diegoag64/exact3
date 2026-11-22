@@ -434,12 +434,20 @@ fn emit(
     match emit_checked(node, path, runner, page, context, collect_links) {
         Ok(()) => Ok(()),
         Err(d) => {
-            let site = runner.site_of(node.id).unwrap().0 .0;
-            let message = d
-                .message
-                .strip_prefix(&format!("Node {site} needs "))
-                .unwrap_or(&d.message);
-            context.census.refuse(format!("node:{site}"), message);
+            if let Some((site, _)) = runner.site_of(node.id) {
+                let site = site.0;
+                let message = d
+                    .message
+                    .strip_prefix(&format!("Node {site} needs "))
+                    .unwrap_or(&d.message);
+                context.census.refuse(format!("node:{site}"), message);
+            } else {
+                let parent =
+                    |node: &NodeRef<'_>| node.parent.and_then(|id| runner.kernel().node(id));
+                let site = std::iter::successors(parent(&node), parent)
+                    .find_map(|ancestor| runner.site_of(ancestor.id).map(|(site, _)| site));
+                context.census.refuse_unmapped_node(site, *d);
+            }
             for (index, child) in node.child_nodes().enumerate() {
                 emit(
                     child,
@@ -477,7 +485,17 @@ fn emit_checked(
     } = context;
     let site = runner
         .site_of(node.id)
-        .ok_or_else(|| unsupported("A node lacks its plan site"))?
+        .ok_or_else(|| {
+            if node.props.str(PropId::ListItemKey).is_some() {
+                refusal(
+                    STATIC,
+                    "A windowed list row needs its live web projection",
+                    "Remove virtualized=true to render this as an ordinary list",
+                )
+            } else {
+                unsupported("A node lacks its plan site")
+            }
+        })?
         .0;
     if node.is_root {
         page.root_height |= styles::root_value(node.style);

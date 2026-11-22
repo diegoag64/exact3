@@ -110,6 +110,23 @@ impl Census {
                 .actual(site)
             });
     }
+    pub(crate) fn refuse_unmapped_node(
+        &mut self,
+        ancestor: Option<exact_plan::NodesId>,
+        mut diagnostic: exact_diag::Diagnostic,
+    ) {
+        let owner = ancestor.map_or_else(
+            || "node".into(),
+            |site| {
+                let owner = format!("node:{}", site.0);
+                diagnostic.actual = Some(owner.clone());
+                owner
+            },
+        );
+        self.refusals
+            .entry((owner, diagnostic.message.clone()))
+            .or_insert(diagnostic);
+    }
     pub fn take<T>(
         &mut self,
         site: impl Into<String>,

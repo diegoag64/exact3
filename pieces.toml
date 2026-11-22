@@ -403,6 +403,7 @@ grow = [
   [14, "Place measured slots before paint and defer rail sizing and membership changes until the next frame."],
   [32, "Track reads across lexical owners and include pane visibility in cached subtree inputs."],
   [3, "Keep the full router input on panes with no child route or authored router write."],
+  [35, "Keep a projection refusal for a node without a plan site and locate it at its nearest authored ancestor."],
 ]
 
 [[piece]]
