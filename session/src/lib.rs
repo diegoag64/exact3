@@ -24,6 +24,8 @@ pub mod authored;
 mod board;
 #[cfg(test)]
 mod calls_tests;
+#[cfg(test)]
+mod captured_calls_tests;
 mod carried;
 pub mod cli;
 pub mod client;
@@ -54,8 +56,8 @@ pub use exact_session_api as api;
 
 use api::{send, Code, Op, Refused, Reply, Request};
 use exact_engine_api::{Call, Calls, Engine, Verdict};
-use exact_engine_calls::AppSources;
-use exact_engine_interim::{Answering, Calling, Interim};
+use exact_engine_calls::{AppSources, CapturedAppSources};
+use exact_engine_interim::{Answering, Calling, CapturedInputs, Interim};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
 use std::collections::BTreeMap;
@@ -166,7 +168,16 @@ where
     }
 }
 
-impl Carries for Calling<AppSources> {
+trait SessionCalls: Answering {}
+
+impl SessionCalls for AppSources {}
+
+impl<const CLOCK: bool, const SHOWN: bool> SessionCalls for CapturedAppSources<CLOCK, SHOWN> where
+    CapturedInputs<CLOCK, SHOWN>: Answering
+{
+}
+
+impl<S: SessionCalls> Carries for Calling<S> {
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
         Interim::replay_clock_step(self, firing)
     }
@@ -211,7 +222,7 @@ where
     }
 }
 
-impl Resolved for Calling<AppSources> {
+impl<S: SessionCalls> Resolved for Calling<S> {
     fn style_trace(
         &mut self,
         node: u32,
@@ -234,7 +245,7 @@ impl Resolved for Calling<AppSources> {
     }
 }
 
-impl Provenance for Calling<AppSources> {
+impl<S: SessionCalls> Provenance for Calling<S> {
     fn detail(&self, turn: u64) -> Option<exact_engine_interim::Detail> {
         (**self).detail(turn).cloned()
     }

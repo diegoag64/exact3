@@ -6,6 +6,11 @@ use exact_engine_interim::{CapturedInputs, CapturesShown};
 pub struct CapturedAppSources<const CLOCK: bool, const SHOWN: bool>(AppSources);
 
 impl<const CLOCK: bool, const SHOWN: bool> CapturedAppSources<CLOCK, SHOWN> {
+    #[cfg(exact_app_calls)]
+    pub fn take_ticket_visits(&self, seed: bool) -> usize {
+        self.0.take_ticket_visits(seed)
+    }
+
     /// Why the delivery to `ticket` was refused, when its answer did not fit its call.
     pub fn refusal(&self, ticket: Ticket) -> Option<&str> {
         self.0.refusal(ticket)
