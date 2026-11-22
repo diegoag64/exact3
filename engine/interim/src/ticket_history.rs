@@ -10,7 +10,8 @@ pub trait TicketHistory {
     fn visit_ticket(&self);
 }
 
-impl TicketHistory for Declared {
+macro_rules! declared_history {
+    ($($head:tt)*) => { $($head)* {
     fn finished_ticket(&mut self, _: Ticket, _: Verdict) {}
     fn ticket_verdict(&self, _: Ticket) -> Option<Verdict> {
         None
@@ -21,7 +22,10 @@ impl TicketHistory for Declared {
     }
     #[cfg(exact_app_calls)]
     fn visit_ticket(&self) {}
+    } };
 }
+declared_history!(impl TicketHistory for Declared);
+declared_history!(impl<const CLOCK: bool, const SHOWN: bool> TicketHistory for CapturedInputs<CLOCK, SHOWN>);
 
 impl<S: Answering> Interim<S> {
     #[inline(always)]
@@ -32,7 +36,7 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline(always)]
-    pub(super) fn turn_effects(&mut self, cause: &Cause) -> (Vec<Ticket>, Vec<Ticket>) {
+    pub(super) fn turn_effects(&mut self, cause: &Cause<Firing<S>>) -> (Vec<Ticket>, Vec<Ticket>) {
         if S::CALLS {
             if let (Cause::Deliver(ticket), Some(runner)) = (cause, self.runner.as_mut()) {
                 if self.at.issued.get(ticket) == Some(&Verdict::Consumed) {
@@ -52,7 +56,7 @@ impl<S: Answering> Interim<S> {
     #[inline(always)]
     pub(super) fn keep_cancelled(
         at: &mut Ledger,
-        replies: &mut Option<Box<ReplyBook>>,
+        replies: &mut Option<Box<ReplyBook<S::Clock>>>,
         runner: Option<&mut Runner<S>>,
         tickets: &[Ticket],
     ) {
@@ -68,7 +72,7 @@ impl<S: Answering> Interim<S> {
 
     fn retire_ticket(
         at: &mut Ledger,
-        replies: &mut Option<Box<ReplyBook>>,
+        replies: &mut Option<Box<ReplyBook<S::Clock>>>,
         runner: &mut Runner<S>,
         ticket: Ticket,
         verdict: Verdict,

@@ -72,6 +72,12 @@ pub(super) fn declarations(json: &str, app: &Path) -> Declarations {
 }
 
 impl<S: Answering> Interim<S> {
+    #[inline(always)]
+    pub(super) fn record_turn(&mut self, turn: Turn<Firing<S>>) {
+        self.retire_after_commit(turn.verdict == Verdict::Accepted);
+        self.turns.push(turn);
+    }
+
     pub(super) fn record_delivery(
         &mut self,
         ticket: Ticket,
@@ -91,8 +97,8 @@ impl<S: Answering> Interim<S> {
                 ..Detail::default()
             });
         }
-        at.turns.push(Turn {
-            index: at.turns.len() as u64,
+        let turn = Turn {
+            index: self.turns.len() as u64,
             cause: Cause::Deliver(ticket),
             reads: vec![],
             writes: vec![],
@@ -100,7 +106,8 @@ impl<S: Answering> Interim<S> {
             released: vec![],
             cancelled: vec![],
             url: at.url.clone(),
-        });
+        };
+        self.record_turn(turn);
         verdict
     }
 
@@ -130,7 +137,7 @@ impl<S: Answering> Interim<S> {
     }
 
     /// The target and handler of an input aimed at a node, read before it runs.
-    pub(super) fn aimed(&self, cause: &Cause) -> (Option<String>, Option<String>) {
+    pub(super) fn aimed(&self, cause: &Cause<Firing<S>>) -> (Option<String>, Option<String>) {
         let (node, kind) = match cause {
             #[cfg(exact_native)]
             Cause::Event(Event::Native { target, kind, .. }) => (

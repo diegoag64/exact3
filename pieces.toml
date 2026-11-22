@@ -724,6 +724,9 @@ grow = [
   [417, "Read compiled style origins and declaration domains, verify one source splice, and keep the selected design in the captured graph."],
   [61, "Settle the saved source and journal before recovery, guard the selected frame, and lease staged writes."],
   [176, "Keep verified release aliases and the original app-call dispatch across rewind, and offer a current release after a legacy refusal."],
+  [20, "Replay each admitted wake against the reconstructed schedule and retain the originating arm in its turn."],
+  [9, "Replay captured clock and shown input with the selected engine."],
+  [4, "Checkpoint admitted spent clock callbacks and refuse a replay that observes different input."],
 ]
 # +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -784,6 +787,7 @@ grow = [
   [29, "Compare the verifier’s body visits with the compiler’s independent plan counts for every manifest entry."],
   [4, "Keep the receipt when Termination cannot place warnings and name coverage faults with their entry and counts."],
   [8, "The verifier seed forwards admission and journal capture through the real interim door."],
+  [3, "Forward captured clock replay through the verifier's interim adapter."],
 ]
 
 [[piece]]
@@ -920,6 +924,10 @@ grow = [
   [60, "Publish a construction generation, separate admission from an applied landing, and count the retained reply path."],
   [80, "Draw the construction generation with std and check its separation in one process and across processes."],
   [108, "Stamp HTTP work at carrier handoff, keep a verdict-only ledger and share the applied reply turn."],
+  [346, "Validate captured wake and shown identities, retire arms on accepted turns and viewport commits, and retain clock replay steps."],
+  [73, "Post captured wakes through the selected deadline receiver, reserve their shared FIFO slots, and verify the reservation bound."],
+  [148, "Select captured deadline and shown receivers at construction and verify independent selection."],
+  [324, "Protect captured FIFO positions, admit wakes before reserving space, and record live clock samples without a captured payload in plain turns."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -942,6 +950,7 @@ interface = "engine/api/src/lib.rs"
 ceiling = 168
 grow = [
   [29, "Record finished call verdicts by ticket and instrument the selected engine history seed."],
+  [1, "Declare the legacy clock selection for app-call sources."],
 ]
 
 [[piece]]

@@ -15,13 +15,37 @@ impl Capability {
 }
 
 #[derive(Default)]
-pub(super) struct ReplyBook {
-    epoch: ReplyEpoch,
+pub(super) struct ReplyBook<C: ClockStorage> {
+    pub(super) epoch: ReplyEpoch,
+    pub(super) clock: C,
+    #[cfg(test)]
+    pub(super) omit: Option<reply_authority::Comparison>,
+    #[cfg(test)]
+    pub(super) input_cost: std::cell::Cell<[usize; 2]>,
+    #[cfg(test)]
+    pub(super) read_owner_twice: bool,
+    #[cfg(test)]
+    pub(super) queue_seed: Option<super::input::QueueSeed>,
+    #[cfg(test)]
+    pub(super) queue_visits: usize,
     last_owner: u64,
     owners: BTreeMap<Ticket, u64>,
 }
 
-impl ReplyBook {
+impl<C: ClockStorage> ReplyBook<C> {
+    #[inline(always)]
+    pub(super) fn compares(&self, _field: reply_authority::Comparison) -> bool {
+        #[cfg(test)]
+        {
+            let mut cost = self.input_cost.get();
+            cost[0] += 1;
+            self.input_cost.set(cost);
+            self.omit != Some(_field)
+        }
+        #[cfg(not(test))]
+        true
+    }
+
     #[inline(never)]
     pub(super) fn issue(&mut self, capability: &mut Capability) {
         let ticket = capability.ticket;

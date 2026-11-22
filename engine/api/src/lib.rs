@@ -46,9 +46,9 @@ pub enum Event {
         motion: ScrollMotion,
         position: Option<ScrollPosition>,
     },
-    /// Move the session clock by this interval, or to the next deadline when absent. On a
-    /// live clock ([`Deadlines::live_clock`]) only an interval enters: the host's reading less
-    /// the deadline's `now_ms`.
+    /// Trusted development input: move the seek clock by this interval or to its next
+    /// deadline. A host that selects captured arms with [`Deadlines::armed_deadline`] cannot
+    /// post this command on a live clock. Legacy live carriers can post intervals only.
     Clock {
         by_ms: Option<f64>,
     },
@@ -59,6 +59,7 @@ pub enum Event {
         record: Observation,
         value: Vec<u8>,
     },
+    /// Compatibility input from a caller already bound to the current construction.
     /// A `Press` or `Text` aimed at a node as `revision` showed it (R14). It runs only if that
     /// identity was shown and the node still exists at that generation, is uncovered and takes
     /// input when dispatched; otherwise `Dropped`, with no handler and no write.
@@ -187,11 +188,26 @@ pub struct CallFailure {
     pub message: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Cause {
+pub enum Cause<F = Box<ClockFiring>> {
     Open(String),
     Event(Event),
     Deliver(Ticket),
     Edit(String),
+    /// One step of a native wake, with the arm captured when scheduling it.
+    ClockFired(F),
+}
+
+impl<F> Cause<F> {
+    #[doc(hidden)]
+    pub fn map_firing<G>(self, map: impl FnOnce(F) -> G) -> Cause<G> {
+        match self {
+            Self::Open(url) => Cause::Open(url),
+            Self::Event(event) => Cause::Event(event),
+            Self::Deliver(ticket) => Cause::Deliver(ticket),
+            Self::Edit(edit) => Cause::Edit(edit),
+            Self::ClockFired(firing) => Cause::ClockFired(map(firing)),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Write {
@@ -217,9 +233,9 @@ pub struct Read {
     pub scope: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Turn {
+pub struct Turn<F = Box<ClockFiring>> {
     pub index: u64,
-    pub cause: Cause,
+    pub cause: Cause<F>,
     pub reads: Vec<Read>,
     pub writes: Vec<Write>,
     pub verdict: Verdict,
@@ -227,10 +243,25 @@ pub struct Turn {
     pub cancelled: Vec<Ticket>,
     pub url: String,
 }
+impl<F> Turn<F> {
+    #[doc(hidden)]
+    pub fn map_firing<G>(self, map: impl FnOnce(F) -> G) -> Turn<G> {
+        Turn {
+            index: self.index,
+            cause: self.cause.map_firing(map),
+            reads: self.reads,
+            writes: self.writes,
+            verdict: self.verdict,
+            released: self.released,
+            cancelled: self.cancelled,
+            url: self.url,
+        }
+    }
+}
 pub trait Engine {
     type Capability: Clone + std::fmt::Debug;
     fn info(capability: &Self::Capability) -> CapabilityInfo;
-    /// Queue input: `Queued`, or `QueueFull` with nothing queued.
+    /// Queue input. A refusal leaves the queue unchanged.
     fn post(&mut self, event: Event) -> Verdict;
     /// Run the oldest queued input as one turn; `Idle` when none waits.
     fn run(&mut self) -> Verdict;
@@ -261,7 +292,7 @@ pub trait Engine {
     fn url(&self) -> String;
     fn turns(&self, from: u64) -> Vec<Turn>;
 }
-/// The session clock's earliest deadline (LLP 1172.005 E1, E13), read after each turn.
+/// The time and tolerance of the session clock's earliest deadline (LLP 1172.005 E1, E13).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deadline {
     /// When it is due, on the session clock, in milliseconds.
@@ -271,17 +302,95 @@ pub struct Deadline {
     /// How late a wake may come: the timers' declared tolerance.
     pub tolerance_ms: f64,
 }
+/// The issuing engine checked by the reply, clock and shown-input doors.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Construction {
+    pub session: u64,
+    pub generation: u64,
+    pub stamp: reply_authority::ReplyStamp,
+}
+
+/// A native arm: retain it from scheduling through firing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArmedDeadline {
+    pub time: Deadline,
+    #[doc(hidden)]
+    pub construction: Construction,
+    #[doc(hidden)]
+    pub owner: u64,
+}
+
+/// The wake and its reading. A turn record also names the scheduled work it reached.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClockFiring {
+    pub arm: ArmedDeadline,
+    /// The time settled by the firing.
+    pub now_ms: f64,
+    #[doc(hidden)]
+    pub step: Option<ClockStep>,
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<LiveClockStep>,
+}
+
+/// The cutoff and every observation a live callback made, in order.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveClockStep {
+    pub cutoff_ms: f64,
+    pub samples: Vec<f64>,
+}
+
+/// The portion of a wake that ran as one turn.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClockStep {
+    pub scheduled_ms: Option<f64>,
+    pub by_ms: f64,
+}
+
+/// Hold this beside a target from the issuing presentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownIdentity {
+    #[doc(hidden)]
+    pub construction: Construction,
+}
+
+/// A presentation carrier that captures the engine construction with its displayed target.
+pub trait ShownInputs: Engine {
+    /// Capture the construction before handing out displayed targets. The first capture
+    /// retires the legacy receiver on this engine.
+    fn shown_identity(&mut self) -> ShownIdentity;
+    /// Check the issuing construction before posting. Captured input stays in that
+    /// engine's queue. Dispatch checks the displayed revision and live node generation.
+    fn post_shown(
+        &mut self,
+        identity: ShownIdentity,
+        revision: u64,
+        generation: u32,
+        input: Event,
+    ) -> Verdict;
+}
+
 /// An engine whose plan has a timer. The host owns the wake-up: after each turn it reads
-/// [`Deadlines::deadline`] and keeps one native timer armed for it, or none; on firing it posts
-/// the clock's reading as an [`Event::Clock`]. A host whose plan has no timer names this trait
-/// nowhere and links no wake.
+/// [`Deadlines::armed_deadline`] and keeps one native timer armed for that identity, or
+/// none. The timer calls [`Deadlines::post_deadline`] with the host's monotonic reading. A host
+/// whose plan has no timer names this trait nowhere and links no wake.
 pub trait Deadlines: Engine {
     /// Make the session clock the host's monotonic clock, in milliseconds: every turn reads it
     /// as it starts. Without one (development, where the agent's `clock` moves time) the
     /// session clock is a seek clock that moves only on `Clock`. Refused before `open`.
     fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict;
-    /// The earliest deadline, or `None` when nothing is due and no wake may be armed.
+    /// Timing query for display and tooling. A callback carries [`ArmedDeadline`].
     fn deadline(&self) -> Option<Deadline>;
+    /// Read the current arm, or `None` when no wake may be armed or the engine has no captured
+    /// receiver. The first read on a captured live clock retires the legacy interval receiver.
+    fn armed_deadline(&mut self) -> Option<ArmedDeadline>;
+    /// Post a captured wake in input order. A full queue returns `QueueFull` without
+    /// consuming the arm. A receiver that has never selected captured arms refuses at
+    /// posting. Otherwise, the oldest queued wake is checked before it runs.
+    fn post_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict;
 }
 /// An engine whose plan has an app source (LLP 1172.005 E20). A host drains calls only when its
 /// plan has one, so a host whose plan has none names this trait nowhere and links no carrier.

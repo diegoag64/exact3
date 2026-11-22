@@ -10,9 +10,10 @@ impl<S: Answering> Interim<S> {
         let Some(runner) = self.runner.as_mut() else {
             return Ok(());
         };
-        let result = runner
-            .set_viewport(self.viewport.width as f64, self.viewport.height as f64)
-            .and_then(|_| runner.set_root_font_size(self.viewport.font as f64));
+        let viewport = runner.set_viewport(self.viewport.width as f64, self.viewport.height as f64);
+        let viewport_committed = matches!(&viewport, Ok(Some(_)));
+        let result = viewport.and_then(|_| runner.set_root_font_size(self.viewport.font as f64));
+        self.retire_after_commit(viewport_committed || matches!(&result, Ok(Some(_))));
         result.map_err(|e| format!("{e:?}"))?;
         let runner = self.runner.as_mut().expect("layout has a runner");
         #[cfg(exact_native)]

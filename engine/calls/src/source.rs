@@ -98,6 +98,7 @@ impl DataSource for AppSources {
 }
 
 impl Answering for AppSources {
+    type Clock = ();
     const CALLS: bool = true;
     fn fresh() -> Self {
         Self::default()

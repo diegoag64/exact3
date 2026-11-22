@@ -5,7 +5,7 @@ readings_ms = [332, 354, 334, 319, 288]
 
 gate = true
 
-paths = ["engine/api", "llp/1177.008-the-budget-for-the-edges.research.md", "explore-runner/known.toml"]
+paths = ["engine/api", "llp/1177.008-the-budget-for-the-edges.research.md", "explore-runner/known.toml", "explore-runner/apps/timer.contract"]
 
 package = "exact-engine-api"
 

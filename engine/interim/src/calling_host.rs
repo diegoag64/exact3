@@ -2,13 +2,13 @@ use super::*;
 
 impl<S: Answering> Calling<S> {
     /// The latest engine turn, without reading the retained journal.
-    pub fn latest_turn(&self) -> Option<&Turn> {
-        self.at.turns.last()
+    pub fn latest_turn(&self) -> Option<&Turn<Firing<S>>> {
+        self.turns.last()
     }
 
     /// The retained turns from `from`, borrowed by the development call listener.
-    pub fn call_turns(&self, from: u64) -> &[Turn] {
-        self.at.turns.get(from as usize..).unwrap_or_default()
+    pub fn call_turns(&self, from: u64) -> &[Turn<Firing<S>>] {
+        self.turns.get(from as usize..).unwrap_or_default()
     }
 
     /// Construct the calling engine with the host's resolved-run and paragraph measurer.

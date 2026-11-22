@@ -35,6 +35,10 @@ impl<S: Answering> Interim<S> {
         cause: Cause,
         act: impl FnOnce(&mut Kernel) -> Verdict,
     ) -> Verdict {
+        if matches!(&cause, Cause::ClockFired(_)) {
+            return Verdict::AppRefused;
+        }
+        let cause = cause.map_firing(|_| unreachable!("an image input is not a clock firing"));
         self.turn(cause, |e| {
             e.runner
                 .as_mut()

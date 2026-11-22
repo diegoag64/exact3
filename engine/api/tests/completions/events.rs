@@ -332,3 +332,66 @@ fn completion_focus_and_navigation_observations_check_identity() {
     check(|| interim(SOURCE, 7));
     check(|| shell(SOURCE, 7));
 }
+
+#[test]
+pub(super) fn captured_shown_refuses_an_equal_revision_from_another_session_or_construction() {
+    let mut target = Drive::new(captured::<false, true>(SOURCE, 7));
+    let node = node(&mut target.e, "field");
+    let generation = target.shown.item(node).unwrap().node.generation;
+    let revision = target.shown.header.revision;
+    let current = target.e.shown_identity();
+    let text = Event::Text {
+        node,
+        text: "here".into(),
+    };
+    for (session, expected) in [(8, Verdict::WrongSession), (7, Verdict::StaleGeneration)] {
+        let mut origin = Drive::new(captured::<false, true>(SOURCE, session));
+        assert_eq!(origin.shown.header.revision, revision);
+        assert_eq!(origin.shown.item(node).unwrap().node.generation, generation);
+        let old = origin.e.shown_identity();
+        let before = target.capture();
+        let turns = target.e.turns(0);
+        let verdict = target.e.post_shown(old, revision, generation, text.clone());
+        assert_eq!(verdict, expected);
+        assert_eq!(target.e.run(), Verdict::Idle);
+        unchanged(&before, &target.capture(), verdict).unwrap();
+        assert_eq!(target.e.turns(0), turns);
+    }
+    let raw = Event::Shown {
+        revision,
+        generation,
+        input: Box::new(text.clone()),
+    };
+    assert_eq!(target.e.post(raw), Verdict::WrongSession);
+    let dispatch = |target: &mut Drive<
+        exact_engine_interim::Interim<exact_engine_interim::CapturedInputs<false, true>>,
+    >,
+                    revision,
+                    generation| {
+        assert_eq!(
+            target
+                .e
+                .post_shown(current, revision, generation, text.clone()),
+            Verdict::Queued,
+        );
+        target.e.run()
+    };
+    assert_eq!(
+        dispatch(&mut target, revision + 1, generation),
+        Verdict::Dropped
+    );
+    assert_eq!(
+        dispatch(&mut target, revision, generation + 1),
+        Verdict::Dropped
+    );
+    assert_eq!(
+        dispatch(&mut target, revision, generation),
+        Verdict::Accepted
+    );
+    assert_eq!(target.e.state(&["draft".into()]).unwrap(), [r#""here""#]);
+    assert_eq!(press(&mut target.e, "hide"), Verdict::Accepted);
+    assert_eq!(
+        dispatch(&mut target, revision, generation),
+        Verdict::Dropped
+    );
+}

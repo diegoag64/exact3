@@ -4,7 +4,8 @@ use exact_canvas_fixture::Rectangle;
 use exact_engine_api::*;
 use exact_engine_carrier::{DrawCarrier, DrawWork};
 use exact_engine_interim::{
-    Calling, Declared, Drawing, DrawingCapability, Interim, DEFAULT_VIEWPORT,
+    Answering, Calling, CapturedInputs, Declared, Drawing, DrawingCapability, Interim,
+    DEFAULT_VIEWPORT,
 };
 use exact_runner::exact_canvas::list;
 use exact_scene::Snapshot;
@@ -38,15 +39,19 @@ fn engine_at(count: usize, incarnation: DrawIncarnation) -> Drawing {
 }
 
 fn engine_source(source: &str, incarnation: DrawIncarnation) -> Drawing {
+    drawing_source(source, incarnation)
+}
+
+fn drawing_source<S: Answering>(source: &str, incarnation: DrawIncarnation) -> Drawing<S> {
     let session = incarnation.session();
     let plan = contract::compile(source).unwrap().encode();
     let links = Interim::required_links(&plan).unwrap();
     let engine =
-        Calling::<Declared>::new(&plan, session, Box::new(Fixed), DEFAULT_VIEWPORT, links).unwrap();
+        Calling::<S>::new(&plan, session, Box::new(Fixed), DEFAULT_VIEWPORT, links).unwrap();
     Drawing::new(engine, incarnation, &["rectangle"], 2.).unwrap()
 }
 
-fn post(engine: &mut Drawing, name: &str) {
+fn post(engine: &mut Drawing<impl Answering>, name: &str) {
     let Answered::Node(Some(node)) = engine
         .sync(Question::Find {
             test_id: name.into(),
@@ -58,7 +63,7 @@ fn post(engine: &mut Drawing, name: &str) {
     assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
 }
 
-fn press(engine: &mut Drawing, name: &str, expected: Verdict) {
+fn press(engine: &mut Drawing<impl Answering>, name: &str, expected: Verdict) {
     post(engine, name);
     assert_eq!(engine.run(), expected, "{name}");
 }
@@ -68,7 +73,7 @@ fn raw_ack(scene: &Revision) -> Acknowledgement {
     Acknowledgement::new(h.session, h.revision, h.generation)
 }
 
-fn first(engine: &mut Drawing, shown: &mut Snapshot) -> u64 {
+fn first(engine: &mut Drawing<impl Answering>, shown: &mut Snapshot) -> u64 {
     engine.open("/").unwrap();
     let initial = engine.take_canvas_revision().unwrap().unwrap();
     assert!(initial.drawings.is_empty());
@@ -94,7 +99,7 @@ fn carrier() -> (
     (carrier, hear)
 }
 
-fn request(engine: &mut Drawing) -> DrawRequest<DrawingCapability> {
+fn request(engine: &mut Drawing<impl Answering>) -> DrawRequest<DrawingCapability> {
     let [request] = engine.take_draws().unwrap().try_into().expect("one draw");
     request
 }
@@ -894,11 +899,33 @@ fn closing_does_not_wait_for_a_parked_worker_and_the_late_reply_is_stale() {
 
 #[test]
 fn shown_press_resolves_the_acknowledged_and_in_flight_drawing_revisions() {
-    let mut engine = engine(1, 7);
+    shown_press_resolves_drawing_revisions(
+        engine(1, 7),
+        |_| (),
+        |engine, (), revision, generation, input| {
+            engine.post(Event::Shown {
+                revision,
+                generation,
+                input: Box::new(input),
+            })
+        },
+    );
+    shown_press_resolves_drawing_revisions(
+        drawing_source::<CapturedInputs<false, true>>(FIXTURE, DrawSession::new(7).advance()),
+        ShownInputs::shown_identity,
+        ShownInputs::post_shown,
+    );
+}
+
+fn shown_press_resolves_drawing_revisions<S: Answering, Identity: Copy>(
+    mut engine: Drawing<S>,
+    capture: impl FnOnce(&mut Drawing<S>) -> Identity,
+    post_shown: impl Fn(&mut Drawing<S>, Identity, u64, u32, Event) -> Verdict,
+) {
     let mut shown = Snapshot::default();
     let first_revision = first(&mut engine, &mut shown);
     let (carrier, replies) = carrier();
-    let mut publish_draw = |engine: &mut Drawing| {
+    let mut publish_draw = |engine: &mut Drawing<S>| {
         carrier.post(DrawWork::Draw(request(engine))).unwrap();
         let (capability, reply) = replies.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(engine.deliver(&capability, reply), Verdict::Accepted);
@@ -929,13 +956,11 @@ fn shown_press_resolves_the_acknowledged_and_in_flight_drawing_revisions() {
         panic!("missing press target");
     };
     let generation = shown.item(node).unwrap().node.generation;
-    let press_at = |engine: &mut Drawing, revision| {
-        let event = Event::Shown {
-            revision,
-            generation,
-            input: Box::new(Event::Press { node }),
-        };
-        assert_eq!(engine.post(event), Verdict::Queued);
+    let identity = capture(&mut engine);
+    let press_at = |engine: &mut Drawing<S>, revision| {
+        let input = Event::Press { node };
+        let posted = post_shown(engine, identity, revision, generation, input);
+        assert_eq!(posted, Verdict::Queued);
         engine.run()
     };
     assert_eq!(press_at(&mut engine, first_revision), Verdict::Dropped);
@@ -1279,4 +1304,54 @@ fn a_page_color_scheme_change_refreshes_live_drawing_environments() {
         #[cfg(not(debug_assertions))]
         let _ = start;
     }
+}
+
+#[test]
+fn viewport_scheme_and_accepted_draw_reply_retire_the_previous_clock_arm() {
+    let source = r#"shape Preferences
+  prefersColorScheme: string
+component App
+  resource appearance = exactViewport() as shape Preferences
+  state count = 0
+  action tick
+    count = count + 1
+  task timer when true key=appearance.prefersColorScheme
+    after(10, tick)
+  view
+    column
+      canvas surface=rectangle(2) width=20 height=10
+      text `${count}`
+"#;
+    let mut engine =
+        drawing_source::<CapturedInputs<true, false>>(source, DrawSession::new(7).advance());
+    first(&mut engine, &mut Snapshot::default());
+    let light = engine.armed_deadline().unwrap();
+    let (carrier, replies) = carrier();
+    for change in ["scheme", "reply"] {
+        let arm = if change == "scheme" {
+            assert!(engine.set_platform_dark(true).unwrap());
+            light
+        } else {
+            let arm = engine.armed_deadline().unwrap();
+            carrier.post(DrawWork::Draw(request(&mut engine))).unwrap();
+            let (capability, reply) = replies.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(engine.deliver(&capability, reply), Verdict::Accepted);
+            arm
+        };
+        let before = engine.turns(0);
+        let posted = engine.post_deadline(arm, 10.);
+        let verdict = if posted == Verdict::Queued {
+            engine.run()
+        } else {
+            posted
+        };
+        assert_eq!(verdict, Verdict::OwnerGone, "{change} must retire the arm");
+        assert_eq!(engine.turns(0), before);
+        let fresh = engine.armed_deadline().unwrap();
+        assert_eq!(fresh.time, arm.time);
+        assert_ne!(fresh.owner, arm.owner);
+    }
+    let current = engine.armed_deadline().unwrap();
+    assert_eq!(engine.post_deadline(current, 10.), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
 }

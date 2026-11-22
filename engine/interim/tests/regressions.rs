@@ -170,8 +170,9 @@ fn existing_plain_text_and_disabled_handler_take_no_input(seed: Option<Seed>, ta
     let r = e.take_revision().unwrap().unwrap();
     for id in targets {
         shown(&mut e, &r, id);
+        let before = e.turns(0);
         assert_eq!(e.run(), Verdict::Dropped);
-        assert!(e.turns(0).last().unwrap().writes.is_empty());
+        assert_eq!(e.turns(0), before);
     }
     let count = find(&mut e, "count");
     assert_eq!(
@@ -212,9 +213,10 @@ fn two_shown_presses_drop_the_row_covered_by_the_first(seed: Option<Seed>) {
         });
     }
     assert_eq!(e.run(), Verdict::Accepted);
+    let before = e.turns(0);
     assert_eq!(e.run(), Verdict::Dropped);
     assert_eq!(e.url(), "/notes/1");
-    assert!(e.turns(0).last().unwrap().writes.is_empty());
+    assert_eq!(e.turns(0), before);
 }
 
 #[test]

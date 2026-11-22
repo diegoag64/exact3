@@ -1,4 +1,5 @@
 //! Authority for one-shot work issued by a running engine (LLP 1172.005 E11).
+use crate::Construction;
 use exact_model::{CapabilityInfo, Kind, Ticket, Verdict};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::num::NonZeroU64;
@@ -6,8 +7,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The construction's process-local identity. The issuer never recycles an identity,
 /// even after the engine and all its carriers have been dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReplyStamp(NonZeroU64);
+
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Comparison {
+    Session,
+    Generation,
+    Stamp,
+    Owner,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ReplyEpoch {
@@ -23,6 +33,20 @@ impl ReplyEpoch {
         ticket: Ticket,
         owner: u64,
     ) -> (CapabilityInfo, ReplyStamp) {
+        let construction = self.construction(session);
+        (
+            CapabilityInfo {
+                ticket,
+                session,
+                generation: construction.generation,
+                owner,
+                kind: Kind::OneShot,
+            },
+            construction.stamp,
+        )
+    }
+
+    pub fn construction(&mut self, session: u64) -> Construction {
         let stamp = match self.stamp {
             Some(stamp) => stamp,
             None => {
@@ -42,16 +66,11 @@ impl ReplyEpoch {
                 stamp
             }
         };
-        (
-            CapabilityInfo {
-                ticket,
-                session,
-                generation: self.generation,
-                owner,
-                kind: Kind::OneShot,
-            },
+        Construction {
+            session,
+            generation: self.generation,
             stamp,
-        )
+        }
     }
 
     pub fn admit(
@@ -61,23 +80,41 @@ impl ReplyEpoch {
         stamp: &ReplyStamp,
         issued: impl FnOnce(Ticket) -> Option<(u64, Verdict)>,
     ) -> Verdict {
-        if info.session != session {
-            return Verdict::WrongSession;
-        }
-        let Some(current) = self.stamp.as_ref() else {
-            return Verdict::StaleGeneration;
+        let construction = Construction {
+            session: info.session,
+            generation: info.generation,
+            stamp: *stamp,
         };
-        if info.generation != self.generation {
-            return Verdict::StaleGeneration;
-        }
-        if current != stamp {
-            return Verdict::StaleGeneration;
+        if let Err(verdict) = self.check_construction(session, &construction, |_| true) {
+            return verdict;
         }
         match issued(info.ticket) {
             Some((owner, _)) if info.owner != owner => Verdict::OwnerGone,
             Some((_, status)) => status,
             None => Verdict::UnknownCapability,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn check_construction(
+        &self,
+        session: u64,
+        construction: &Construction,
+        compares: impl Fn(Comparison) -> bool,
+    ) -> Result<(), Verdict> {
+        if compares(Comparison::Session) && construction.session != session {
+            return Err(Verdict::WrongSession);
+        }
+        let Some(current) = self.stamp else {
+            return Err(Verdict::StaleGeneration);
+        };
+        if compares(Comparison::Generation) && construction.generation != self.generation {
+            return Err(Verdict::StaleGeneration);
+        }
+        if compares(Comparison::Stamp) && current != construction.stamp {
+            return Err(Verdict::StaleGeneration);
+        }
+        Ok(())
     }
 }
 

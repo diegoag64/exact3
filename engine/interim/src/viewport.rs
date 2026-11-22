@@ -68,6 +68,7 @@ impl<S: Answering> Interim<S> {
             return Verdict::AppRefused;
         };
         self.viewport = viewport;
+        self.retire_after_commit(receipt.is_some());
         if resize || dirty || receipt.is_some() {
             Verdict::Accepted
         } else {
@@ -128,3 +129,4 @@ macro_rules! inset_viewport {
 }
 inset_viewport!(impl InsetViewport for Interim);
 inset_viewport!(impl<S: Answering> InsetViewport for Calling<S>);
+inset_viewport!(impl<const CLOCK: bool, const SHOWN: bool> InsetViewport for Interim<CapturedInputs<CLOCK, SHOWN>> where CapturedInputs<CLOCK, SHOWN>: Answering);

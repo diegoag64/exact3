@@ -693,3 +693,392 @@ fn a_legacy_owner_reoffers_the_current_release_once() {
     assert_eq!(state.checkpoint(), before);
     assert_eq!(answer(&mut state, &current.capability), Verdict::Accepted);
 }
+
+type CapturedEngine =
+    exact_engine_interim::Interim<exact_engine_interim::CapturedInputs<true, true>>;
+
+fn clock_app(name: &str) -> (EditApp, State<CapturedEngine>) {
+    clock_fixture(
+        name,
+        r#"component App
+  state count = 0
+  action add
+    count = count + 1
+  task ticking mount
+    every(10, add)
+  view
+    button testId="x" press=add
+      text "Timer"
+"#,
+    )
+}
+
+fn clock_fixture(name: &str, source: &str) -> (EditApp, State<CapturedEngine>) {
+    let path = std::env::temp_dir().join(format!("hostless-clock-{name}-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let temp = EditApp(path);
+    let app = temp.0.canonicalize().unwrap();
+    let entry = app.join("app.contract");
+    std::fs::write(&entry, source).unwrap();
+    let make = move || CapturedEngine::from_captured_app(&entry, 7);
+    let mut state = State::new(make().unwrap(), Box::new(make), Some(&app), String::new());
+    assert!(matches!(
+        state.handle(Op::Open("/".into())).unwrap(),
+        Answer::Opened(Ok(_))
+    ));
+    (temp, state)
+}
+
+fn clock_input(
+    state: &mut State<CapturedEngine>,
+    arm: exact_engine_api::ArmedDeadline,
+    now_ms: f64,
+) -> Verdict {
+    use exact_engine_api::Deadlines;
+    let posted = state.engine.post_deadline(arm, now_ms);
+    if posted != Verdict::Queued {
+        return posted;
+    }
+    let wire = serde_json::to_vec(&Op::Run).unwrap();
+    let Answer::Verdict(verdict) = state
+        .handle(serde_json::from_slice(&wire).unwrap())
+        .unwrap()
+    else {
+        panic!("input should return a verdict");
+    };
+    verdict
+}
+
+#[test]
+fn captured_clock_replays_each_step_and_restores_the_pending_deadline_once() {
+    use exact_engine_api::Deadlines;
+    let (_app, mut state) = clock_app("restore");
+    let first = state.engine.armed_deadline().unwrap();
+    assert_eq!(first.time.at_ms, 10.);
+    assert_eq!(clock_input(&mut state, first, 25.), Verdict::Accepted);
+    // The one wake burns two ticks and stops at the reported reading.
+    let turns = state.engine.turns(0);
+    let steps: Vec<_> = turns[1..]
+        .iter()
+        .map(|turn| {
+            let Cause::ClockFired(firing) = &turn.cause else {
+                panic!("the admitted wake must keep its identity in each recorded step");
+            };
+            assert_eq!(firing.arm, first);
+            (firing.now_ms, firing.step.unwrap().scheduled_ms)
+        })
+        .collect();
+    assert_eq!(steps, [(10., Some(10.)), (20., Some(20.)), (25., None)]);
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
+    let pending = state.engine.armed_deadline().unwrap();
+    assert_eq!(pending.time.at_ms, 30.);
+    let checkpoint = state.checkpoint();
+    assert!(matches!(
+        state.handle(Op::Reopen(checkpoint.clone())).unwrap(),
+        Answer::Url(_)
+    ));
+    assert_eq!(state.engine.turns(0), turns);
+    let fresh = state.engine.armed_deadline().unwrap();
+    assert_eq!(fresh.time, pending.time);
+    assert_eq!(
+        clock_input(&mut state, pending, 30.),
+        Verdict::StaleGeneration
+    );
+    assert_eq!(state.checkpoint(), checkpoint);
+    assert_eq!(state.engine.armed_deadline(), Some(fresh));
+    assert_eq!(clock_input(&mut state, fresh, 30.), Verdict::Accepted);
+    assert_eq!(clock_input(&mut state, fresh, 30.), Verdict::OwnerGone);
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["3"]);
+    assert_eq!(state.engine.deadline().unwrap().at_ms, 40.);
+}
+
+#[test]
+fn clock_and_shown_callbacks_outlive_neither_a_typed_edit_nor_a_reopen() {
+    use exact_engine_api::{Deadlines, ShownInputs};
+    let (_app, mut state) = clock_app("typed-edit");
+    let Answer::Revision(Ok(Some(revision))) = state.handle(Op::TakeRevision).unwrap() else {
+        panic!("the first revision should be available");
+    };
+    let h = revision.header;
+    assert!(matches!(
+        state
+            .handle(Op::Acknowledge(Acknowledgement::new(
+                h.session,
+                h.revision,
+                h.generation
+            )))
+            .unwrap(),
+        Answer::Verdict(Verdict::Accepted)
+    ));
+    let Answered::Node(Some(node)) = state
+        .engine
+        .sync(Question::Find {
+            test_id: "x".into(),
+        })
+        .unwrap()
+    else {
+        panic!("the button should be mounted");
+    };
+    let mut snapshot = exact_scene::Snapshot::default();
+    snapshot.apply(&revision).unwrap();
+    let node_generation = snapshot.item(node).unwrap().node.generation;
+    let shown = state.engine.shown_identity();
+    let press = Event::Press { node };
+    assert_eq!(
+        state
+            .engine
+            .post_shown(shown, h.revision, node_generation, press.clone()),
+        Verdict::Queued
+    );
+    assert!(matches!(
+        state.handle(Op::Run).unwrap(),
+        Answer::Verdict(Verdict::Accepted)
+    ));
+    let old = state.engine.armed_deadline().unwrap();
+    assert_eq!(clock_input(&mut state, old, 10.), Verdict::Accepted);
+    let old = state.engine.armed_deadline().unwrap();
+    let before = state.checkpoint();
+    let refused = state.handle(edit_opacity("not-opacity")).unwrap();
+    assert!(matches!(refused, Answer::StyleSet(Err(_))), "{refused:?}");
+    assert_eq!(state.checkpoint(), before);
+    assert_eq!(state.engine.armed_deadline(), Some(old));
+
+    let edited = state.handle(edit_opacity("0.8")).unwrap();
+    assert!(matches!(edited, Answer::StyleSet(Ok(_))), "{edited:?}");
+    let fresh = state.engine.armed_deadline().unwrap();
+    let after = state.checkpoint();
+    assert_eq!(fresh.time, old.time);
+    assert_eq!(clock_input(&mut state, old, 20.), Verdict::StaleGeneration);
+    assert_eq!(
+        state
+            .engine
+            .post_shown(shown, h.revision, node_generation, press),
+        Verdict::StaleGeneration
+    );
+    assert_eq!(state.checkpoint(), after);
+    assert_eq!(state.engine.armed_deadline(), Some(fresh));
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
+    assert_eq!(clock_input(&mut state, fresh, 20.), Verdict::Accepted);
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["3"]);
+}
+
+#[test]
+fn late_live_wake_restores_the_live_repeat_deadline() {
+    use exact_engine_api::Deadlines;
+    let (_app, mut state) = clock_app("late-live");
+    let sample = std::rc::Rc::new(std::cell::Cell::new(0.));
+    let host = sample.clone();
+    assert_eq!(
+        state.engine.live_clock(Box::new(move || host.get())),
+        Verdict::Accepted
+    );
+    let arm = state.engine.armed_deadline().unwrap();
+    assert_eq!(arm.time.at_ms, 10.);
+    sample.set(25.);
+    assert_eq!(clock_input(&mut state, arm, 25.), Verdict::Accepted);
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["1"]);
+    let live = state.engine.deadline().unwrap();
+    assert_eq!((live.now_ms, live.at_ms), (25., 30.));
+    let checkpoint = state.checkpoint();
+    let turns = state.engine.turns(0);
+    assert!(matches!(
+        state.handle(Op::Reopen(checkpoint)).unwrap(),
+        Answer::Url(_)
+    ));
+    assert_eq!(state.engine.turns(0), turns);
+    assert_eq!(state.engine.deadline(), Some(live));
+    let next = state.engine.armed_deadline().unwrap();
+    assert_eq!(clock_input(&mut state, next, 30.), Verdict::Accepted);
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
+}
+
+fn refused_one_shot_checkpoint(reuse_digest: bool) -> Result<(), exact_engine_api::Deadline> {
+    use exact_engine_api::Deadlines;
+    let (_app, mut state) = clock_fixture(
+        "refused-one-shot",
+        r#"component App
+  state divisor = 1
+  action fail
+    divisor = 0
+  task once mount
+    after(10, fail)
+  view
+    column
+      for i in range(1 / divisor) key=i
+        text `${i}`
+"#,
+    );
+    let before = state.checkpoint();
+    let arm = state.engine.armed_deadline().unwrap();
+    assert_eq!(clock_input(&mut state, arm, 10.), Verdict::CommitRefused);
+    assert_eq!(state.engine.state(&["divisor".into()]).unwrap(), ["1"]);
+    assert_eq!(state.engine.deadline(), None);
+    if reuse_digest {
+        let fired = state.journal.len();
+        state.digests[fired] = state.digests[fired - 1];
+    }
+    let after = state.checkpoint();
+    let turns = state.engine.turns(0);
+    assert!(matches!(
+        state.handle(Op::Reopen(after.clone())).unwrap(),
+        Answer::Url(_)
+    ));
+    if let Some(rearmed) = state.engine.deadline() {
+        return Err(rearmed);
+    }
+    assert_ne!(before, after);
+    assert_eq!(state.engine.turns(0), turns);
+    assert_eq!(state.checkpoint(), after);
+    assert!(matches!(
+        state.handle(Op::Reopen(before)).unwrap(),
+        Answer::Url(_)
+    ));
+    assert_eq!(state.engine.deadline().unwrap().at_ms, 10.);
+    Ok(())
+}
+
+#[test]
+fn checkpoint_after_a_refused_one_shot_keeps_the_timer_spent() {
+    assert_eq!(refused_one_shot_checkpoint(false), Ok(()));
+    let restored = refused_one_shot_checkpoint(true).unwrap_err();
+    assert_eq!((restored.now_ms, restored.at_ms), (0., 10.));
+}
+
+fn wired_verdict<E: Carries + crate::Resolved + crate::Provenance>(
+    state: &mut State<E>,
+    op: Op,
+) -> Verdict {
+    let bytes = serde_json::to_vec(&op).unwrap();
+    let Answer::Verdict(verdict) = state
+        .handle(serde_json::from_slice(&bytes).unwrap())
+        .unwrap()
+    else {
+        panic!("a verdict is required");
+    };
+    verdict
+}
+
+fn serialized_raw_clock(bypass_post: bool) -> Result<(), Verdict> {
+    use exact_engine_api::Deadlines;
+    let (_app, mut state) = clock_app("raw-live");
+    assert_eq!(state.engine.live_clock(Box::new(|| 0.)), Verdict::Accepted);
+    let arm = state.engine.armed_deadline().unwrap();
+    let Answer::Answered(Answered::Node(Some(node))) = state
+        .handle(Op::Sync(Question::Find {
+            test_id: "x".into(),
+        }))
+        .unwrap()
+    else {
+        panic!("the press target is mounted");
+    };
+    assert_eq!(
+        wired_verdict(&mut state, Op::Post(Event::Press { node })),
+        Verdict::Queued
+    );
+    let before = state.checkpoint();
+    let turns = state.engine.turns(0);
+    let clock = Event::Clock { by_ms: Some(10.) };
+    let verdict = if bypass_post {
+        state.engine.posted().push_back(clock);
+        wired_verdict(&mut state, Op::Run)
+    } else {
+        wired_verdict(&mut state, Op::Input(clock))
+    };
+    if verdict != Verdict::AppRefused {
+        assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["1"]);
+        assert_eq!(state.engine.posted().len(), 1);
+        return Err(verdict);
+    }
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["0"]);
+    assert_eq!(state.checkpoint(), before);
+    assert_eq!(state.engine.turns(0), turns);
+    assert_eq!(state.engine.armed_deadline(), Some(arm));
+    assert_eq!(wired_verdict(&mut state, Op::Run), Verdict::Accepted);
+    assert_eq!(wired_verdict(&mut state, Op::Run), Verdict::Idle);
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["1"]);
+    Ok(())
+}
+
+#[test]
+fn forbidden_serialized_clock_does_not_dispatch_the_older_press() {
+    assert_eq!(serialized_raw_clock(false), Ok(()));
+    assert_eq!(serialized_raw_clock(true), Err(Verdict::Accepted));
+}
+
+#[test]
+fn shown_press_accepts_an_earlier_live_generation_and_refuses_future_without_a_turn() {
+    let path = std::env::temp_dir().join(format!("hostless-shown-history-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let dir = EditApp(path);
+    let source = dir.0.join("app.contract");
+    std::fs::write(
+        &source,
+        r#"component App
+  state count = 0
+  action add
+    count = count + 1
+  view
+    button testId="x" press=add
+      text `${count}`
+"#,
+    )
+    .unwrap();
+    let make = move || exact_engine_interim::Interim::new(&source, 7);
+    let mut state = State::new(make().unwrap(), Box::new(make), None, String::new());
+    state.handle(Op::Open("/".into())).unwrap();
+    let Answer::Answered(Answered::Node(Some(node))) = state
+        .handle(Op::Sync(Question::Find {
+            test_id: "x".into(),
+        }))
+        .unwrap()
+    else {
+        panic!("the press target is mounted");
+    };
+    let mut snapshot = exact_scene::Snapshot::default();
+    let mut present = |state: &mut State<_>| {
+        let Answer::Revision(Ok(Some(revision))) = state.handle(Op::TakeRevision).unwrap() else {
+            panic!("the new revision is available");
+        };
+        let h = revision.header;
+        snapshot.apply(&revision).unwrap();
+        assert_eq!(
+            wired_verdict(
+                state,
+                Op::Acknowledge(Acknowledgement::new(h.session, h.revision, h.generation))
+            ),
+            Verdict::Accepted
+        );
+        (h.revision, snapshot.item(node).unwrap().node.generation)
+    };
+    let (old, generation) = present(&mut state);
+    assert_eq!(
+        wired_verdict(&mut state, Op::Input(Event::Press { node })),
+        Verdict::Accepted
+    );
+    let (shown, still) = present(&mut state);
+    assert_eq!(shown, old + 1);
+    assert_eq!(generation, still);
+    let press = |revision, generation| {
+        Op::Input(Event::Shown {
+            revision,
+            generation,
+            input: Box::new(Event::Press { node }),
+        })
+    };
+    assert_eq!(
+        wired_verdict(&mut state, press(old, generation)),
+        Verdict::Accepted
+    );
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
+    let before = state.checkpoint();
+    let turns = state.engine.turns(0);
+    for (revision, generation) in [(shown + 1, generation), (old, generation + 1)] {
+        assert_eq!(
+            wired_verdict(&mut state, press(revision, generation)),
+            Verdict::Dropped
+        );
+        assert_eq!(state.engine.turns(0), turns, "refused target wrote a turn");
+        assert_eq!(state.checkpoint(), before);
+    }
+    assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
+}

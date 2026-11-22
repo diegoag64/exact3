@@ -1,6 +1,6 @@
 use exact_engine_api::*;
 use exact_engine_calls::AppSources;
-use exact_engine_interim::{Calling, Interim, Links, DEFAULT_VIEWPORT};
+use exact_engine_interim::{Answering, Calling, CapturedInputs, Interim, Links, DEFAULT_VIEWPORT};
 use exact_engine_shell::Shell;
 use exact_scene::Snapshot;
 use std::fmt::Debug;
@@ -34,7 +34,10 @@ fn interim_state<S: exact_engine_interim::Answering>(engine: &Interim<S>) -> Str
         .unwrap()
     )
 }
-impl Inspect for Interim {
+impl<S: Answering> Inspect for Interim<S>
+where
+    Interim<S>: Engine,
+{
     fn state(&self) -> String {
         interim_state(self)
     }
@@ -52,6 +55,23 @@ impl Inspect for Shell {
 pub fn interim(source: &str, session: u64) -> Interim {
     let plan = contract::compile(source).unwrap().encode();
     Interim::from_plan(
+        &plan,
+        session,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap()
+}
+pub fn captured<const CLOCK: bool, const SHOWN: bool>(
+    source: &str,
+    session: u64,
+) -> Interim<CapturedInputs<CLOCK, SHOWN>>
+where
+    CapturedInputs<CLOCK, SHOWN>: Answering,
+{
+    let plan = contract::compile(source).unwrap().encode();
+    Interim::from_captured_plan::<false>(
         &plan,
         session,
         Box::new(Fixed),

@@ -254,7 +254,14 @@ fn run_steps<E: Engine>(
         {
             fail("do", format!("{posted:?}"));
         }
-        while !step.posted && engine.run() != Verdict::Idle {}
+        if !step.posted {
+            loop {
+                match engine.run() {
+                    Verdict::Idle => break,
+                    verdict => verdicts.push(format!("{verdict:?}")),
+                }
+            }
+        }
         if let Some((width, height, font)) = step.resize {
             verdicts.push(format!(
                 "{:?}",
@@ -332,8 +339,10 @@ fn run_steps<E: Engine>(
             }
         }
         let turns = engine.turns(from);
-        let ran = turns.iter().filter(|t| matches!(t.cause, Cause::Event(_)));
-        verdicts.extend(ran.map(|t| format!("{:?}", t.verdict)));
+        if step.posted {
+            let ran = turns.iter().filter(|t| matches!(t.cause, Cause::Event(_)));
+            verdicts.extend(ran.map(|t| format!("{:?}", t.verdict)));
+        }
         let want = step.verdict.as_deref().unwrap_or("Accepted");
         let all = verdicts.len()
             == step.events.len()

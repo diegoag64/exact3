@@ -42,6 +42,7 @@ pub(crate) struct Asked {
 enum Entry {
     Open(String),
     Event(Event),
+    Clock(Box<exact_engine_api::ClockFiring>),
     /// `None`: the turn was a delivery the session did not make, so it cannot replay it.
     Deliver(Ticket, Option<Reply>),
     /// An edit the engine recorded as a turn; the session replays its own between turns.
@@ -164,8 +165,8 @@ pub(crate) struct State<E: Engine> {
     #[cfg(test)]
     ignore_cursor: bool,
     /// `digests[n]`: of the journal's first `n` entries, how many moved the session, and
-    /// their digest. A refused input is journaled, so that replay meets the same turns, but
-    /// moves nothing (LLP 1172.005 E12): its checkpoint is the one before it.
+    /// their digest. Replay sees refused commits too. A refused input that spent a
+    /// timer advances the checkpoint with the firing (LLP 1172.005 E12).
     digests: Vec<(u64, u64)>,
     books: Books<E::Capability>,
     #[cfg(test)]
@@ -545,15 +546,17 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let moved = !turns.is_empty();
         for turn in turns {
             let refused = turn.verdict == Verdict::CommitRefused;
-            let input = matches!(turn.cause, Cause::Event(_));
+            let unchanged = refused
+                && matches!(&turn.cause, Cause::Event(event) if !matches!(event, Event::Clock { .. }));
             let entry = match turn.cause {
                 Cause::Open(url) => Entry::Open(url),
                 Cause::Event(event) => Entry::Event(event),
+                Cause::ClockFired(firing) => Entry::Clock(firing),
                 Cause::Deliver(ticket) => Entry::Deliver(ticket, reply.take()),
                 Cause::Edit(_) => Entry::Edit,
             };
             let (moved, at) = self.digests[self.journal.len()];
-            self.digests.push(match refused && input {
+            self.digests.push(match unchanged {
                 true => (moved, at),
                 false => (
                     moved + 1,
@@ -1101,6 +1104,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Entry::Event(event) => {
                     engine.post(event.clone());
                     engine.run();
+                }
+                Entry::Clock(firing) => {
+                    let verdict = engine.replay_clock_step(firing);
+                    if !matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
+                        return Err(format!("clock step in turn {i} replays as {verdict:?}"));
+                    }
                 }
                 #[cfg(test)]
                 Entry::Deliver(_, Some(Reply::Called(_)))

@@ -1,5 +1,8 @@
 use super::harness::*;
 use exact_engine_api::*;
+use exact_engine_interim::{CapturedInputs, Interim};
+
+type CapturedClock = Interim<CapturedInputs<true, false>>;
 
 const TIMER: &str = r#"component App
   state identity = 1
@@ -24,8 +27,49 @@ const TIMER: &str = r#"component App
       text `${count}` testId="state"
 "#;
 
-fn clocks(real: bool) {
+fn wake(e: &mut impl Deadlines, arm: ArmedDeadline, now_ms: f64) -> Verdict {
+    let posted = e.post_deadline(arm, now_ms);
+    if posted == Verdict::Queued {
+        e.run()
+    } else {
+        posted
+    }
+}
+
+#[test]
+fn completion_plain_deadline_receiver_keeps_legacy_seek_without_capturing() {
     let mut d = Drive::new(interim(TIMER, 7));
+    assert_eq!(d.e.deadline().unwrap().at_ms, 10.);
+    assert_eq!(d.e.armed_deadline(), None);
+    let mut clock = Drive::new(captured::<true, false>(TIMER, 7));
+    let arm = clock.e.armed_deadline().unwrap();
+    assert_eq!(d.e.post_deadline(arm, 10.), Verdict::AppRefused);
+    assert_eq!(d.e.run(), Verdict::Idle);
+    assert_eq!(
+        event(&mut d.e, Event::Clock { by_ms: Some(10.) }),
+        Verdict::Accepted
+    );
+    assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
+}
+
+#[test]
+fn completion_accepted_turn_retires_an_arm_at_the_same_deadline() {
+    let mut d = Drive::new(captured::<true, false>(TIMER, 7));
+    let arm = d.e.armed_deadline().unwrap();
+    assert_eq!(
+        event(&mut d.e, Event::Clock { by_ms: Some(0.) }),
+        Verdict::Accepted
+    );
+    let next = d.e.armed_deadline().unwrap();
+    assert_eq!(next.time, arm.time);
+    assert_ne!(next.owner, arm.owner);
+    no_clock_change(&mut d, |e| wake(e, arm, 10.), Verdict::OwnerGone);
+    assert_eq!(wake(&mut d.e, next, 10.), Verdict::Accepted);
+    assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
+}
+
+fn clocks(real: bool) {
+    let mut d = Drive::new(captured::<true, false>(TIMER, 7));
     let start = std::time::Instant::now();
     if real {
         assert_eq!(
@@ -46,21 +90,13 @@ fn clocks(real: bool) {
     d.usable();
     assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
     if real {
-        let due = d.e.deadline().unwrap();
-        let wait = due.at_ms - (1000. + start.elapsed().as_secs_f64() * 1000.);
+        let due = d.e.armed_deadline().unwrap();
+        let wait = due.time.at_ms - (1000. + start.elapsed().as_secs_f64() * 1000.);
         if wait > 0. {
             std::thread::sleep(std::time::Duration::from_secs_f64(wait / 1000.));
         }
         let now = 1000. + start.elapsed().as_secs_f64() * 1000.;
-        assert_eq!(
-            event(
-                &mut d.e,
-                Event::Clock {
-                    by_ms: Some(now - due.now_ms)
-                }
-            ),
-            Verdict::Accepted
-        );
+        assert_eq!(wake(&mut d.e, due, now), Verdict::Accepted);
         assert_eq!(d.e.state(&["count".into()]).unwrap(), ["2"]);
         assert_eq!(d.e.deadline(), None);
     }
@@ -87,36 +123,32 @@ pub(super) fn completion_deadlines_use_both_seek_and_platform_monotonic_clocks()
 }
 
 #[test]
-pub(super) fn completion_known_clock_has_no_session_or_arming_generation() {
-    let mut origin = Drive::new(interim(TIMER, 8));
-    let mut target = Drive::new(interim(TIMER, 7));
-    let old = origin.e.deadline().unwrap();
-    // Re-arm target after a keystroke. An interval captured from the old session/arming is
-    // indistinguishable from a current input and can fire the replacement task.
-    let field = node(&mut target.e, "field");
+pub(super) fn completion_captured_clock_checks_session_and_keeps_the_current_arm() {
+    let mut origin = Drive::new(captured::<true, false>(TIMER, 8));
+    let mut target = Drive::new(captured::<true, false>(TIMER, 7));
+    let old = origin.e.armed_deadline().unwrap();
+    let unselected = target.e.turns(0);
     assert_eq!(
-        event(
-            &mut target.e,
-            Event::Text {
-                node: field,
-                text: "new".into()
-            }
-        ),
-        Verdict::Accepted
+        target.e.post_deadline(old, old.time.at_ms),
+        Verdict::WrongSession
     );
+    assert_eq!(target.e.run(), Verdict::Idle);
+    assert_eq!(target.e.turns(0), unselected);
+    let current = target.e.armed_deadline().unwrap();
     let before = target.capture();
+    let turns = target.e.turns(0);
     assert_eq!(
-        event(
-            &mut target.e,
-            Event::Clock {
-                by_ms: Some(old.at_ms - old.now_ms)
-            }
-        ),
-        Verdict::Accepted
+        wake(&mut target.e, old, old.time.at_ms),
+        Verdict::WrongSession
     );
     let after = target.capture();
-    assert_ne!(before.state, after.state);
-    assert!(after.scene.header.revision > before.scene.header.revision);
+    unchanged(&before, &after, Verdict::WrongSession).unwrap();
+    assert_eq!(target.e.turns(0), turns);
+    assert_eq!(target.e.armed_deadline(), Some(current));
+    assert_eq!(
+        wake(&mut target.e, current, current.time.at_ms),
+        Verdict::Accepted
+    );
     target.usable();
     // An invalid clock refusal did not poison either engine.
     origin.usable();
@@ -146,4 +178,247 @@ pub(super) fn completion_shell_names_clock_and_scroll_as_unimplemented_and_stays
         exact_engine_shell::Shell::refused_class(&plan),
         Some("timers and sequences")
     );
+}
+
+fn no_clock_change(
+    d: &mut Drive<CapturedClock>,
+    input: impl FnOnce(&mut CapturedClock) -> Verdict,
+    expected: Verdict,
+) {
+    let before = d.capture();
+    let arm = d.e.armed_deadline();
+    let turns = d.e.turns(0);
+    let verdict = input(&mut d.e);
+    assert_eq!(verdict, expected);
+    let after = d.capture();
+    unchanged(&before, &after, verdict).unwrap();
+    assert_eq!(d.e.turns(0), turns);
+    assert_eq!(d.e.armed_deadline(), arm);
+}
+
+#[test]
+fn completion_clock_refuses_aliased_reopen_and_consumes_each_repeating_arm_once() {
+    let timer = TIMER.replace("after(10, add)", "every(10, add)");
+    let mut origin = Drive::new(captured::<true, false>(&timer, 7));
+    let mut target = Drive::new(captured::<true, false>(&timer, 7));
+    let old = origin.e.armed_deadline().unwrap();
+    let first = target.e.armed_deadline().unwrap();
+    assert_eq!(first.time, old.time);
+    assert_eq!(first.owner, old.owner);
+    let at = old.time.at_ms;
+    no_clock_change(&mut target, |e| wake(e, old, at), Verdict::StaleGeneration);
+    for beat in 1..=3 {
+        let current = target.e.armed_deadline().unwrap();
+        let at = current.time.at_ms;
+        assert_eq!(at, 10. * f64::from(beat));
+        assert_eq!(wake(&mut target.e, current, at), Verdict::Accepted);
+        assert_eq!(
+            target.e.state(&["count".into()]).unwrap(),
+            [beat.to_string()]
+        );
+        no_clock_change(&mut target, |e| wake(e, current, at), Verdict::OwnerGone);
+    }
+}
+
+#[test]
+fn completion_clock_refuses_earlier_later_equal_and_cancelled_rearms() {
+    let timer = TIMER.replace(
+        "  task tick when visible key=draft
+    after(10, add)",
+        r#"  task base when visible key=draft
+    after(20, add)
+  task earlier when visible and draft == "early"
+    after(10, add)"#,
+    );
+    let mut d = Drive::new(captured::<true, false>(&timer, 7));
+    let field = node(&mut d.e, "field");
+    for (text, from, to) in [("early", 20., 10.), ("late", 10., 20.), ("same", 20., 20.)] {
+        let old = d.e.armed_deadline().unwrap();
+        assert_eq!(old.time.at_ms, from);
+        let edit = Event::Text {
+            node: field,
+            text: text.into(),
+        };
+        assert_eq!(d.e.post(edit), Verdict::Queued);
+        assert_eq!(d.e.post_deadline(old, from), Verdict::Queued);
+        assert_eq!(d.e.run(), Verdict::Accepted);
+        let current = d.e.armed_deadline().unwrap();
+        assert_eq!(current.time.at_ms, to);
+        let turns = d.e.turns(0);
+        assert_eq!(d.e.run(), Verdict::OwnerGone);
+        assert_eq!(d.e.turns(0), turns);
+        assert_eq!(d.e.armed_deadline(), Some(current));
+        assert_eq!(d.e.state(&["count".into()]).unwrap(), ["0"]);
+    }
+    let old = d.e.armed_deadline().unwrap();
+    assert_eq!(press(&mut d.e, "hide"), Verdict::Accepted);
+    assert_eq!(d.e.deadline(), None);
+    no_clock_change(&mut d, |e| wake(e, old, 20.), Verdict::OwnerGone);
+}
+
+#[test]
+fn completion_captured_live_clock_refuses_raw_and_invalid_firings() {
+    let mut d = Drive::new(captured::<true, false>(TIMER, 7));
+    assert_eq!(d.e.live_clock(Box::new(|| 10.)), Verdict::Accepted);
+    let current = d.e.armed_deadline().unwrap();
+    for by_ms in [None, Some(10.)] {
+        no_clock_change(
+            &mut d,
+            |e| e.post(Event::Clock { by_ms }),
+            Verdict::AppRefused,
+        );
+    }
+    no_clock_change(&mut d, |e| wake(e, current, -1.), Verdict::AppRefused);
+
+    let mut queued = 0;
+    while d.e.post(Event::Back) == Verdict::Queued {
+        queued += 1;
+    }
+    assert!(queued > 0);
+    assert_eq!(
+        d.e.post_deadline(current, current.time.at_ms),
+        Verdict::QueueFull
+    );
+    assert_eq!(d.e.armed_deadline(), Some(current));
+    for _ in 0..queued {
+        assert_eq!(d.e.run(), Verdict::Accepted);
+    }
+    assert_eq!(d.e.run(), Verdict::Idle);
+    let current = d.e.armed_deadline().unwrap();
+    let at = current.time.at_ms;
+    assert_eq!(wake(&mut d.e, current, at), Verdict::Accepted);
+    assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
+    assert_eq!(d.e.deadline(), None);
+    let turns = d.e.turns(0);
+    let Cause::ClockFired(firing) = &turns.last().unwrap().cause else {
+        panic!("the accepted native wake has a recorded clock step");
+    };
+    super::closed_clock((**firing).clone());
+    assert_eq!(d.e.replay_clock_step(firing), Verdict::AppRefused);
+    assert_eq!(d.e.turns(0), turns);
+
+    let mut quiet = Drive::new(captured::<true, false>(SOURCE, 7));
+    assert_eq!(quiet.e.live_clock(Box::new(|| 10.)), Verdict::Accepted);
+    assert_eq!(quiet.e.armed_deadline(), None);
+    no_clock_change(
+        &mut quiet,
+        |e| e.post(Event::Clock { by_ms: Some(10.) }),
+        Verdict::AppRefused,
+    );
+}
+
+#[test]
+pub(super) fn completion_explorer_restored_timer_instance_alias() {
+    use exact_model::{Answer, Call, Command, Schedule};
+    use std::collections::BTreeMap;
+    let known: toml::Value = include_str!("../../../../explore-runner/known.toml")
+        .parse()
+        .unwrap();
+    let row = known["finding"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"].as_str() == Some("restored-timer-instance-alias"))
+        .unwrap();
+    let source = include_str!("../../../../explore-runner/apps/timer.contract");
+    for (script, expected) in [
+        ("schedule", Verdict::StaleGeneration),
+        ("control", Verdict::Accepted),
+    ] {
+        let schedule = Schedule::from_text(row[script].as_str().unwrap()).unwrap();
+        let boot = || {
+            let mut e = captured::<true, false>(source, 7);
+            e.open("/").unwrap();
+            e
+        };
+        let mut engine = Some(boot());
+        let mut arms = BTreeMap::new();
+        let mut queued = None;
+        let mut deliveries = 0;
+        for command in schedule.commands {
+            match command {
+                Command::Create { .. } => {} // The named fixture mounts its own owner.
+                Command::Call {
+                    call: Call::Posted,
+                    action: 0,
+                    ..
+                } => {
+                    let e = engine.as_mut().unwrap();
+                    assert!(queued.replace(node(e, "ask")).is_none());
+                }
+                Command::Drain => {
+                    let e = engine.as_mut().unwrap();
+                    assert_eq!(
+                        event(
+                            e,
+                            Event::Press {
+                                node: queued.take().unwrap()
+                            }
+                        ),
+                        Verdict::Accepted
+                    );
+                    let arm = e.armed_deadline().unwrap();
+                    let ticket = arms.len() as u64 + 1;
+                    arms.insert(ticket, arm);
+                }
+                Command::End => assert!(engine.take().is_some()),
+                Command::Restore => assert!(engine.replace(boot()).is_none()),
+                Command::Deliver { ticket, completion } => {
+                    assert_eq!(completion.answer, Answer::Value(1));
+                    assert_eq!(completion.sequence, 0);
+                    assert_eq!(arms[&1].time, arms[&2].time);
+                    let e = engine.as_mut().unwrap();
+                    let arm = &arms[&ticket];
+                    let verdict = wake(e, *arm, arm.time.at_ms);
+                    assert_eq!(verdict, expected);
+                    let p0 = if verdict == Verdict::Accepted {
+                        "1"
+                    } else {
+                        "0"
+                    };
+                    assert_eq!(e.state(&["p0".into()]).unwrap(), [p0]);
+                    deliveries += 1;
+                }
+                other => panic!("unexpected clock explorer command {other:?}"),
+            }
+        }
+        assert_eq!(deliveries, 1);
+        println!("restored-timer-instance-alias {script}: {expected:?}");
+    }
+}
+
+#[test]
+fn completion_clock_refuses_an_arm_cancelled_by_a_viewport_commit() {
+    let timer = TIMER.replace(
+        "component App",
+        "shape Window\n  width: number\n\ncomponent App\n  resource viewport = exactViewport() as shape Window",
+    ).replace("when visible key=draft", "when viewport.width < 400 key=draft");
+    fn check(timer: &str, resize: impl Fn(&mut CapturedClock, Viewport) -> Verdict) {
+        let mut d = Drive::new(captured::<true, false>(timer, 7));
+        let old = d.e.armed_deadline().unwrap();
+        let at = old.time.at_ms;
+        let mut wide = exact_engine_interim::DEFAULT_VIEWPORT;
+        wide.width = 600.;
+        assert_eq!(resize(&mut d.e, wide), Verdict::Accepted);
+        assert_eq!(d.e.deadline(), None);
+        // The carrier has not yet read the cancellation or re-arm.
+        let turns = d.e.turns(0);
+        assert_eq!(wake(&mut d.e, old, at), Verdict::OwnerGone);
+        assert_eq!(d.e.turns(0), turns);
+        assert_eq!(
+            resize(&mut d.e, exact_engine_interim::DEFAULT_VIEWPORT),
+            Verdict::Accepted
+        );
+        let current = d.e.armed_deadline().unwrap();
+        assert_eq!(current.time, old.time);
+        assert_eq!(wake(&mut d.e, old, at), Verdict::OwnerGone);
+        assert_eq!(wake(&mut d.e, current, at), Verdict::Accepted);
+        assert_eq!(d.e.state(&["count".into()]).unwrap(), ["1"]);
+    }
+
+    check(&timer, Engine::resize);
+    #[cfg(exact_native)]
+    check(&timer, |engine, viewport| {
+        engine.resize_with_insets(viewport, SafeAreaInsets::default())
+    });
 }

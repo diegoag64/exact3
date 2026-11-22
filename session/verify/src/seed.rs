@@ -61,6 +61,10 @@ impl Engine for Panics {
 }
 
 impl exact_session::Carries for Panics {
+    fn replay_clock_step(&mut self, firing: &ClockFiring) -> Verdict {
+        self.0.replay_clock_step(firing)
+    }
+
     fn take_calls(&mut self) -> Vec<Call<Capability>> {
         vec![]
     }

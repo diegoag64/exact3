@@ -61,6 +61,49 @@ fn closed_input(event: exact_engine_api::Event) {
         }
     }
 }
+fn closed_clock(firing: exact_engine_api::ClockFiring) {
+    let exact_engine_api::ClockFiring {
+        arm,
+        now_ms,
+        step,
+        live,
+    } = firing;
+    if let Some(exact_engine_api::LiveClockStep { cutoff_ms, samples }) = live {
+        let _ = (cutoff_ms, samples);
+    }
+    let exact_engine_api::ArmedDeadline {
+        time,
+        construction,
+        owner,
+    } = arm;
+    let exact_engine_api::Deadline {
+        at_ms,
+        now_ms: sampled,
+        tolerance_ms,
+    } = time;
+    let exact_engine_api::Construction {
+        session,
+        generation,
+        stamp,
+    } = construction;
+    if let Some(exact_engine_api::ClockStep {
+        scheduled_ms,
+        by_ms,
+    }) = step
+    {
+        let _ = (scheduled_ms, by_ms);
+    }
+    let _ = (
+        at_ms,
+        sampled,
+        tolerance_ms,
+        session,
+        generation,
+        stamp,
+        owner,
+        now_ms,
+    );
+}
 fn closed_reply(reply: exact_engine_api::Reply) {
     use exact_engine_api::Reply;
     match reply {
@@ -146,10 +189,14 @@ fn completion_matrix() {
                     replies::draw_identity_matrix();
                 }
                 "replies" => { replies::reply_identity_matrix(); replies::reply_boot_aliases_are_refused(); replies::issuing_exposes_work_and_never_runs_a_reply_inline(); }
-                "clock" => { clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks(); clock::completion_known_clock_has_no_session_or_arming_generation(); clock::completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable(); }
+                "clock" => { clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks(); clock::completion_captured_clock_checks_session_and_keeps_the_current_arm(); clock::completion_explorer_restored_timer_instance_alias(); clock::completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable(); }
                 "images" => images::completion_image_observations_compare_identity_and_keep_the_session_usable(),
                 "observations" => { events::completion_observations_and_shown_inputs_check_identity_and_queue(); events::completion_live_scroll_observation_moves_only_the_interim_container(); events::completion_composition_waits_for_completion_and_cancellation_writes_nothing(); }
-                "shown" | "input" => events::completion_known_current_inputs_and_shown_records_have_no_session_identity(),
+                "shown" => {
+                    events::completion_known_current_inputs_and_shown_records_have_no_session_identity();
+                    events::captured_shown_refuses_an_equal_revision_from_another_session_or_construction();
+                }
+                "input" => events::completion_known_current_inputs_and_shown_records_have_no_session_identity(),
                 _ => unreachable!(),
             }
         }

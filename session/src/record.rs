@@ -187,6 +187,14 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                     Handler::Absent,
                 )
             }
+            Cause::ClockFired(firing) => {
+                return (
+                    Input::Clock {
+                        by_ms: firing.step.map(|step| step.by_ms.to_string()),
+                    },
+                    Handler::Absent,
+                )
+            }
             Cause::Event(Event::Press { node }) => (*node, None),
             Cause::Event(Event::Text { node, text }) => (*node, Some(text.clone())),
             Cause::Event(Event::Shown { .. }) => return other("shown"),

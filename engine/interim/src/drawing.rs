@@ -218,10 +218,11 @@ impl<S: Answering> Drawing<S> {
             return Ok(false);
         }
         preferences.dark = dark;
-        runner
+        let receipt = runner
             .set_preferences(preferences)
             .map_err(|error| format!("canvas appearance refused: {error:?}"))?;
         selection.dark = dark;
+        core.retire_after_commit(receipt.is_some());
         self.committed_inputs();
         Ok(true)
     }
@@ -484,7 +485,11 @@ impl<S: Answering> Engine for Drawing<S> {
             if matches!(kind, Focus | Blur)
                 && mounted.is_none_or(|stamp| stamp.outer != target.revision)
             {
-                let event = self.core.at.queue.pop_front().expect("queued native input");
+                let event = self
+                    .core
+                    .pop_posted()
+                    .expect("queued native input")
+                    .expect("native input bypasses shown capture");
                 return self.core.turn(Cause::Event(event), |_| Verdict::Dropped);
             }
         }
@@ -500,14 +505,18 @@ impl<S: Answering> Engine for Drawing<S> {
         };
         if let Some(revision) = revision {
             let Some(inner) = translate(*revision) else {
-                let event = self.core.at.queue.pop_front().expect("queued shown input");
-                return self.core.turn(Cause::Event(event), |_| Verdict::Dropped);
+                return match self.core.pop_posted().expect("queued revision input") {
+                    Ok(Event::Shown { .. }) => Verdict::Dropped,
+                    Ok(event) => self.core.turn(Cause::Event(event), |_| Verdict::Dropped),
+                    Err(verdict) => verdict,
+                };
             };
             *revision = inner;
         }
+        let before = self.core.turns.len();
         let verdict = self.core.run();
         // Earlier timers can stand when a later timer in the same clock event is refused.
-        if verdict == Verdict::Accepted || clock {
+        if verdict == Verdict::Accepted || (clock && self.core.turns.len() > before) {
             self.committed_inputs();
         }
         verdict
@@ -837,6 +846,14 @@ impl<S: Answering> Deadlines for Drawing<S> {
 
     fn deadline(&self) -> Option<Deadline> {
         self.core.deadline()
+    }
+
+    fn armed_deadline(&mut self) -> Option<ArmedDeadline> {
+        self.core.armed_deadline()
+    }
+
+    fn post_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict {
+        self.core.post_deadline(arm, now_ms)
     }
 }
 

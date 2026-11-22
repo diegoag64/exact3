@@ -4,6 +4,8 @@ mod build;
 mod checked;
 pub use checked::checked as checked_router;
 mod input;
+#[cfg(test)]
+mod input_identity_tests;
 pub use input::Selected;
 mod record;
 pub use record::{Declaration, Detail, Place};
@@ -29,6 +31,7 @@ use exact_runner::{
 };
 use exact_scene::{Facts, Tables};
 pub use host::{Publish, RECEIPTS, WALK};
+use input::Firing;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -51,6 +54,10 @@ impl DataSource for Declared {
 pub trait Answering: DataSource + Sized + TicketHistory {
     #[doc = "Whether this source issues calls; the hooks below run only where it does, so the engine\nover [`Declared`] compiles to what it was before them."]
     const CALLS: bool;
+    #[doc(hidden)]
+    type Clock: ClockStorage;
+    #[doc(hidden)]
+    const CAPTURES_SHOWN: bool = false;
     fn fresh() -> Self;
     /// Whether the runner's request is an app call this source asked; it is then released.
     fn issued(&mut self, out: &RequestOut, capability: &Capability) -> bool;
@@ -63,6 +70,7 @@ pub trait Answering: DataSource + Sized + TicketHistory {
 }
 impl Answering for Declared {
     const CALLS: bool = false;
+    type Clock = Clockless;
     #[inline(always)]
     fn fresh() -> Self {
         Declared
@@ -140,11 +148,11 @@ impl<S: Answering> Calling<S> {
     }
     /// Construct from an app directory's source, as [`Interim::new`] does.
     pub fn from_app(app: &Path, session: u64) -> Result<Self, String> {
-        Interim::new(app, session).map(Self)
+        Self::compiled(&Compiled::new(app)?, session)
     }
     /// Construct from an app compiled once, as [`Interim::compiled`] does.
     pub fn compiled(app: &Compiled, session: u64) -> Result<Self, String> {
-        Interim::compiled(app, session).map(Self)
+        Interim::compiled_with_source(app, session).map(Self)
     }
     /// The data source, once the app is open.
     pub fn source(&self) -> Option<&S> {
@@ -174,7 +182,7 @@ type Input<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Edit<S> = fn(&mut Interim<S>, String, String) -> Result<Answered, Verdict>;
 pub struct Interim<S: Answering = Declared> {
     app: PathBuf,
-    replies: Option<Box<ReplyBook>>,
+    replies: Option<Box<ReplyBook<S::Clock>>>,
     plan: Plan,
     links: Links,
     input: Input<S>,
@@ -185,6 +193,7 @@ pub struct Interim<S: Answering = Declared> {
     viewport: Viewport,
     runner: Option<Runner<S>>,
     at: Ledger,
+    turns: Vec<Turn<Firing<S>>>,
     scene: host::Host,
     declarations: record::Declarations,
     #[cfg(exact_native)]
@@ -205,7 +214,6 @@ struct Ledger {
     reply_cost: [usize; 3],
     work: Vec<Work<Capability>>,
     cancelled: Vec<Ticket>,
-    turns: Vec<Turn>,
     url: String,
     top: u64,
     visits: Vec<(u64, String)>,
@@ -217,6 +225,11 @@ struct Ledger {
     scrolls: BTreeMap<Node, f64>,
 }
 impl Interim<Declared> {
+    /// Read the identity of work issued by the plain interim.
+    pub fn info(capability: &Capability) -> CapabilityInfo {
+        capability.info()
+    }
+
     /// The optional links selected by a delivered plan, before construction.
     pub fn required_links(bytes: &[u8]) -> Result<Links, String> {
         Ok(Links::required(
@@ -383,6 +396,7 @@ impl<S: Answering> Interim<S> {
             viewport,
             runner: None,
             at: Ledger::default(),
+            turns: Vec::new(),
             scene: host::Host::publishing(session, publish)?,
             declarations: Default::default(),
             #[cfg(exact_native)]
@@ -413,7 +427,19 @@ impl<S: Answering> Interim<S> {
         };
         self.scene.walk(runner.kernel(), &facts).map(Some)
     }
+    /// Borrow the ordinary host queue for transfer after dispatching captured inputs.
+    #[inline]
     pub fn posted(&mut self) -> &mut VecDeque<Event> {
+        if S::Clock::SELECTED {
+            assert!(
+                self.replies
+                    .as_ref()
+                    .and_then(|book| book.clock.arm())
+                    .is_none_or(|arm| !arm.has_wakes()),
+                "run captured deadline inputs before moving the host queue"
+            );
+        }
+        self.transfer_shown();
         &mut self.at.queue
     }
     fn slots(&self) -> Vec<(String, String)> {
@@ -426,10 +452,8 @@ impl<S: Answering> Interim<S> {
             })
             .collect()
     }
-    // Inlined into each caller, as it was before the engine was generic: a host's code over
-    // `Declared` is then the code it was (the same functions at the same sizes).
     #[inline(always)]
-    fn turn(&mut self, cause: Cause, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
+    fn turn(&mut self, cause: Cause<Firing<S>>, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
         let before = self.slots();
         let (target, handler) = self.aimed(&cause);
         self.at.refusal = None;
@@ -480,8 +504,8 @@ impl<S: Answering> Interim<S> {
                 refusal: self.at.refusal.take(),
             });
         }
-        self.at.turns.push(Turn {
-            index: self.at.turns.len() as u64,
+        self.record_turn(Turn {
+            index: self.turns.len() as u64,
             cause,
             reads: Vec::new(),
             writes,
@@ -603,43 +627,45 @@ macro_rules! engine {
         capability.info()
     }
     fn post(&mut self, event: Event) -> Verdict {
-        if self.at.queue.len() == QUEUE_BOUND {
-            return Verdict::QueueFull;
+        if self.refuses_raw_shown(&event) {
+            return Verdict::WrongSession;
         }
-        self.at.queue.push_back(event);
-        Verdict::Queued
+        if self.refuses_raw_clock(&event) {
+            return Verdict::AppRefused;
+        }
+        self.enqueue(event)
     }
     fn run(&mut self) -> Verdict {
-        let Some(event) = self.at.queue.pop_front() else {
-            return Verdict::Idle;
+        let event = match self.pop_posted() {
+            Some(Ok(event)) => event,
+            Some(Err(verdict)) => return verdict,
+            None => return Verdict::Idle,
         };
         if matches!(event, Event::Clock { .. } | Event::Scroll { .. }) {
             return self.input_event(event, false);
         }
-        self.turn(Cause::Event(event.clone()), |me| {
-            let facts = me.at.scene_facts();
-            let event = match event {
-                Event::Shown {
-                    revision,
-                    generation,
-                    input,
-                } => {
-                    let Some(runner) = &me.runner else {
-                        return Verdict::Dropped;
-                    };
-                    match me
-                        .scene
-                        .shown(revision, generation, *input, runner.kernel(), &facts)
-                    {
-                        Ok(e) => e,
-                        Err(v) => return v,
-                    }
+        let (cause, event) = match event {
+            Event::Shown { revision, generation, input } => {
+                let Some(runner) = &self.runner else {
+                    return Verdict::Dropped;
+                };
+                let recorded = Event::Shown { revision, generation, input: input.clone() };
+                match self.scene.shown(
+                    revision, generation, *input, runner.kernel(), &self.at.scene_facts(),
+                ) {
+                    Ok(event) => (recorded, event),
+                    Err(verdict) => return verdict,
                 }
+            }
+            event => (event.clone(), event),
+        };
+        self.turn(Cause::Event(cause), |me| {
+            let event = match event {
                 Event::Observed { record, value } => {
                     let Some(runner) = &me.runner else {
                         return Verdict::Dropped;
                     };
-                    match me.scene.observed(record, &value, runner.kernel(), &facts) {
+                    match me.scene.observed(record, &value, runner.kernel(), &me.at.scene_facts()) {
                         Ok(Some(e)) => e,
                         Ok(None) => return Verdict::Accepted,
                         Err(v) => return v,
@@ -807,12 +833,18 @@ macro_rules! engine {
         self.at.url.clone()
     }
     fn turns(&self, from: u64) -> Vec<Turn> {
-        self.at.turns.iter().skip(from as usize).cloned().collect()
+        self.turns
+            .iter()
+            .skip(from as usize)
+            .cloned()
+            .map(|turn| turn.map_firing(ClockRecord::into_firing))
+            .collect()
     }
 } };
 }
 engine!(impl Engine for Interim);
 engine!(impl<S: Answering> Engine for Calling<S>);
+engine!(impl<const CLOCK: bool, const SHOWN: bool> Engine for Interim<CapturedInputs<CLOCK, SHOWN>> where CapturedInputs<CLOCK, SHOWN>: Answering);
 #[cfg(exact_native)]
 mod viewport;
 
@@ -859,3 +891,9 @@ mod drawing;
 pub use drawing::{requires_draws, Drawing, DrawingCapability};
 
 mod replies;
+mod shown_input;
+pub use input::{CapturedInputs, CapturesShown};
+#[doc(hidden)]
+pub use input::{ClockAndShown, ClockArm, ClockRecord, ClockStorage, Clockless};
+#[doc(hidden)]
+pub use shown_input::ShownQueue;

@@ -48,12 +48,26 @@ impl Compiled {
         &self.plan
     }
 }
-impl<S: Answering> Interim<S> {
+impl Interim {
     pub fn new(app: &Path, session: u64) -> Result<Self, String> {
         Self::compiled(&Compiled::new(app)?, session)
     }
     /// Construct from an app compiled once, as [`Interim::new`] does from its source.
     pub fn compiled(app: &Compiled, session: u64) -> Result<Self, String> {
+        Self::compiled_with_source(app, session)
+    }
+}
+impl<const CLOCK: bool, const SHOWN: bool> Interim<CapturedInputs<CLOCK, SHOWN>>
+where
+    CapturedInputs<CLOCK, SHOWN>: Answering,
+{
+    /// Compile an app for a carrier that records captured inputs.
+    pub fn from_captured_app(app: &Path, session: u64) -> Result<Self, String> {
+        Self::compiled_with_source(&Compiled::new(app)?, session)
+    }
+}
+impl<S: Answering> Interim<S> {
+    pub(super) fn compiled_with_source(app: &Compiled, session: u64) -> Result<Self, String> {
         let mut engine = Self::planned(
             app.plan.clone(),
             session,
@@ -79,6 +93,7 @@ impl<S: Answering> Interim<S> {
             .replace_design_plan(plan.clone())
             .map_err(|e| format!("{e:?}"))?;
         self.plan = plan;
+        self.retire_after_commit(true);
         Ok(())
     }
     /// Install the delivered plan's development table; release callers omit this operation.

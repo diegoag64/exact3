@@ -55,7 +55,7 @@ pub use exact_session_api as api;
 use api::{send, Code, Op, Refused, Reply, Request};
 use exact_engine_api::{Call, Calls, Engine, Verdict};
 use exact_engine_calls::AppSources;
-use exact_engine_interim::{Calling, Interim};
+use exact_engine_interim::{Answering, Calling, Interim};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
 use std::collections::BTreeMap;
@@ -132,6 +132,8 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
+    /// Replay a captured wake already admitted by the journal's original engine.
+    fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict;
     /// Save an admitted reply before its body moves to the runner.
     fn deliver_recorded(
         &mut self,
@@ -141,7 +143,14 @@ pub trait Carries: Engine {
     ) -> Result<Verdict, Verdict>;
 }
 
-impl Carries for Interim {
+impl<S: Answering> Carries for Interim<S>
+where
+    Interim<S>: Engine<Capability = exact_engine_interim::Capability>,
+{
+    fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
+        Interim::replay_clock_step(self, firing)
+    }
+
     /// None: the session builds this engine only for a plan with no app source.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         vec![]
@@ -158,6 +167,10 @@ impl Carries for Interim {
 }
 
 impl Carries for Calling<AppSources> {
+    fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
+        Interim::replay_clock_step(self, firing)
+    }
+
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         Calls::take_calls(self)
     }
@@ -172,7 +185,10 @@ impl Carries for Calling<AppSources> {
     }
 }
 
-impl Resolved for Interim {
+impl<S: Answering> Resolved for Interim<S>
+where
+    Interim<S>: Engine<Capability = exact_engine_interim::Capability>,
+{
     fn style_trace(
         &mut self,
         node: u32,
@@ -262,7 +278,10 @@ pub trait Provenance {
     fn excluded(&self, test_id: &str) -> Option<Vec<exact_engine_interim::Exclusion>>;
 }
 
-impl Provenance for Interim {
+impl<S: Answering> Provenance for Interim<S>
+where
+    Interim<S>: Engine<Capability = exact_engine_interim::Capability>,
+{
     fn detail(&self, turn: u64) -> Option<exact_engine_interim::Detail> {
         Interim::detail(self, turn).cloned()
     }

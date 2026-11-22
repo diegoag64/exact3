@@ -150,6 +150,7 @@ impl<const ADVERTISE: bool> TicketHistory for Source<ADVERTISE> {
     fn visit_ticket(&self) {}
 }
 impl<const ADVERTISE: bool> Answering for Source<ADVERTISE> {
+    type Clock = ();
     const CALLS: bool = false;
 
     fn fresh() -> Self {
@@ -1231,4 +1232,83 @@ fn an_admitted_cancelled_call_wakes_its_waiting_drawing() {
         .unwrap();
     assert_eq!(draws.len(), 1, "the draw woke before the next layout");
     assert_eq!(draws[0].surface, "tile");
+}
+
+#[test]
+fn seeded_live_arm_accepts_an_obsolete_scheme_and_draw_completion() {
+    let source = r#"shape Preferences
+  prefersColorScheme: string
+component App
+  resource appearance = exactViewport() as shape Preferences
+  state count = 0
+  action tick
+    count = count + 1
+  task timer when true key=appearance.prefersColorScheme
+    after(10, tick)
+  view
+    column
+      canvas surface=rectangle(2) width=20 height=10
+      text `${count}`
+"#;
+    let plan = contract::compile(source).unwrap().encode();
+    for draw in [false, true] {
+        for seed in [false, true] {
+            let core = Calling::<CapturedInputs<true, false>>::new(
+                &plan,
+                7,
+                Box::new(Fixed),
+                DEFAULT_VIEWPORT,
+                Interim::required_links(&plan).unwrap(),
+            )
+            .unwrap();
+            let mut engine =
+                Drawing::new(core, DrawSession::new(7).advance(), &["rectangle"], 1.).unwrap();
+            engine.open("/").unwrap();
+            let [request] = engine
+                .take_draws()
+                .unwrap()
+                .try_into()
+                .expect("one draw request");
+            let arm = engine.armed_deadline().unwrap();
+            if draw {
+                assert_eq!(
+                    engine.deliver(
+                        &request.capability,
+                        Reply::Drawn(Err(DrawFailure::Unavailable("fixture".into())))
+                    ),
+                    Verdict::Accepted
+                );
+            } else {
+                assert!(engine.set_platform_dark(true).unwrap());
+            }
+            if seed {
+                engine
+                    .core
+                    .replies
+                    .as_mut()
+                    .unwrap()
+                    .clock
+                    .arm_mut()
+                    .unwrap()
+                    .keep_retired_lease(arm);
+            }
+            let before = engine.turns(0);
+            let post = engine.post_deadline(arm, 10.);
+            let result = if post == Verdict::Queued {
+                engine.run()
+            } else {
+                post
+            };
+            assert_eq!(
+                result,
+                if seed {
+                    Verdict::Accepted
+                } else {
+                    Verdict::OwnerGone
+                }
+            );
+            assert_eq!(engine.turns(0).len(), before.len() + usize::from(seed));
+            println!("draw reply={draw}, retain obsolete arm={seed}: {result:?}");
+        }
+    }
 }

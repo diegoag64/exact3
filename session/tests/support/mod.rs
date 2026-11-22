@@ -700,6 +700,10 @@ pub fn revision() -> Revision {
 }
 
 impl exact_session::Carries for Stub {
+    fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
+        self.0.replay_clock_step(firing)
+    }
+
     fn take_calls(&mut self) -> Vec<exact_engine_api::Call<Self::Capability>> {
         vec![]
     }

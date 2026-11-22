@@ -1,6 +1,9 @@
 //! Virtual clock turns and runner-owned collection feedback (LLP 1172.025 A2a).
 use super::*;
-use exact_runner::{CollectionFeedback, RowMeasurement};
+use exact_runner::{CollectionFeedback, RowMeasurement, MAX_CLOCK_MS};
+use std::{cell::RefCell, rc::Rc};
+
+type Samples = Rc<RefCell<Option<Vec<f64>>>>;
 impl<S: Answering> Interim<S> {
     /// The lists and scroll views mounted now, in tree order: the nodes a scroll reaches,
     /// read from the kernel, so a walk finds them where the scene cannot be read.
@@ -55,7 +58,7 @@ impl<S: Answering> Interim<S> {
         );
         if verdict == Verdict::Accepted {
             let position = self.scroll_position(node, ScrollMotion::By(0.0)).ok();
-            self.at.turns.last_mut().expect("scroll turn").cause = Cause::Event(Event::Scroll {
+            self.turns.last_mut().expect("scroll turn").cause = Cause::Event(Event::Scroll {
                 node,
                 motion,
                 position,
@@ -233,35 +236,37 @@ impl<S: Answering> Interim<S> {
             .map(|by| now + by)
             .or_else(|| r.timer_due_ms())
             .unwrap_or(now);
-        if refused.is_some() || !end.is_finite() || end < now || end > 9007199254740991.0 {
+        if refused.is_some() || !end.is_finite() || end < now || end > MAX_CLOCK_MS {
             return self.turn(Cause::Event(Event::Clock { by_ms }), |me| {
                 me.at.refusal = refused.map(String::from);
                 Verdict::AppRefused
             });
         }
+        self.clock_steps(end, |me, next, step| {
+            me.clock_step(
+                Cause::Event(Event::Clock {
+                    by_ms: Some(step.by_ms),
+                }),
+                next,
+            )
+        })
+    }
+
+    fn clock_steps(
+        &mut self,
+        end: f64,
+        mut fire: impl FnMut(&mut Self, f64, ClockStep) -> Verdict,
+    ) -> Verdict {
         for _ in 0..10000 {
             let r = self.runner.as_ref().expect("open");
             let now = r.now_ms();
-            let next = r
-                .timer_due_ms()
-                .filter(|due| *due <= end)
-                .map(|due| due.max(now))
-                .unwrap_or(end);
-            let verdict = self.turn(
-                Cause::Event(Event::Clock {
-                    by_ms: Some(next - now),
-                }),
-                |me| {
-                    let a = me.runner.as_mut().expect("open").advance_one_timed(next);
-                    match a.error {
-                        None => Verdict::Accepted,
-                        Some(e) => {
-                            me.at.refusal = Some(format!("{e:?}"));
-                            Verdict::CommitRefused
-                        }
-                    }
-                },
-            );
+            let scheduled_ms = r.timer_due_ms().filter(|due| *due <= end);
+            let next = scheduled_ms.map_or(end, |due| due.max(now));
+            let step = ClockStep {
+                scheduled_ms,
+                by_ms: next - now,
+            };
+            let verdict = fire(self, next, step);
             if verdict != Verdict::Accepted {
                 return verdict;
             }
@@ -271,6 +276,19 @@ impl<S: Answering> Interim<S> {
             }
         }
         Verdict::AppRefused
+    }
+
+    pub(super) fn clock_step(&mut self, cause: Cause<Firing<S>>, next: f64) -> Verdict {
+        self.turn(cause, |me| {
+            let a = me.runner.as_mut().expect("open").advance_one_timed(next);
+            match a.error {
+                None => Verdict::Accepted,
+                Some(e) => {
+                    me.at.refusal = Some(format!("{e:?}"));
+                    Verdict::CommitRefused
+                }
+            }
+        })
     }
 }
 
@@ -308,57 +326,627 @@ impl<const INPUTS: bool> Selected<INPUTS> {
     }
 }
 impl<S: Answering> Interim<S> {
+    fn captured_input(&mut self, event: Event, within: bool) -> Verdict {
+        if let Event::Clock { by_ms } = event {
+            let book = self
+                .replies
+                .as_deref_mut()
+                .expect("the deadline receiver owns a book");
+            let clock = book
+                .clock
+                .arm_mut()
+                .expect("captured deadlines are selected");
+            if let Some((arm, now_ms)) = clock.take_wake(by_ms) {
+                return self.fire_deadline(arm, now_ms);
+            }
+            if clock.live.is_some() {
+                if clock.selected {
+                    return Verdict::AppRefused;
+                }
+                return self.live_input(event, within);
+            }
+        }
+        self.input(event, within)
+    }
+
     /// A live clock's input part: an interval moves the session clock to the host's reading;
     /// a settle to the next deadline would move it past that reading, so it is refused.
     fn live_input(&mut self, event: Event, within: bool) -> Verdict {
         if let Event::Clock { by_ms: None } = event {
-            let why = "a live clock moves to the host's reading: post `Clock` with the reading less the deadline's `now_ms`";
+            let why = "a live clock moves to the host's reading: post Clock with the reading less the deadline's now_ms, or capture the arm";
             return self.clock(None, Some(why));
         }
         self.input(event, within)
     }
 }
-// Inline, so that only a host that lends a clock or reads a deadline instantiates these: an
-// unused copy would take part in the release link's function merging.
-impl Deadlines for Interim {
+// Only a host that lends a clock or reads a deadline instantiates these.
+macro_rules! deadlines {
+    ($($head:tt)*) => { $($head)* {
     #[inline]
     fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict {
-        let Some(runner) = self.runner.as_mut() else {
-            return Verdict::Ended;
-        };
-        runner.set_live_clock(Some(now_ms));
-        self.input = Self::live_input;
-        Verdict::Accepted
+        self.lend_clock(now_ms)
     }
+
     #[inline]
     fn deadline(&self) -> Option<Deadline> {
-        let r = self.runner.as_ref()?;
-        Some(Deadline {
-            at_ms: r.timer_due_ms()?,
-            now_ms: r.now_ms(),
-            tolerance_ms: r.timer_tolerance_ms(),
-        })
+        self.deadline_time()
+    }
+
+    #[inline]
+    fn armed_deadline(&mut self) -> Option<ArmedDeadline> {
+        self.capture_arm()
+    }
+
+    #[inline]
+    fn post_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict {
+        self.queue_deadline(arm, now_ms)
+    }
+    } };
+}
+deadlines!(impl Deadlines for Interim);
+deadlines!(impl<const CLOCK: bool, const SHOWN: bool> Deadlines for Interim<CapturedInputs<CLOCK, SHOWN>> where CapturedInputs<CLOCK, SHOWN>: Answering);
+
+impl<S: Answering> Deadlines for Calling<S> {
+    fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict {
+        self.interim().lend_clock(now_ms)
+    }
+
+    fn deadline(&self) -> Option<Deadline> {
+        self.deadline_time()
+    }
+
+    fn armed_deadline(&mut self) -> Option<ArmedDeadline> {
+        self.interim().capture_arm()
+    }
+
+    fn post_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict {
+        self.interim().queue_deadline(arm, now_ms)
     }
 }
 
-/// The calling engine lends the selected timer the same clock and deadline as the core engine.
-impl<S: Answering> Deadlines for Calling<S> {
-    fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict {
-        let me = self.interim();
-        let Some(runner) = me.runner.as_mut() else {
+/// Storage selected for a data source whose carrier captures deadline arms.
+#[derive(Default)]
+pub struct ClockArm {
+    serial: u64,
+    active: bool,
+    selected: bool,
+    wakes: Option<Box<[Option<(ArmedDeadline, f64)>; QUEUE_BOUND]>>,
+    live: Option<Samples>,
+}
+
+/// The plain engine has no deadline arm storage or settlement work.
+pub trait ClockStorage: Default {
+    const SELECTED: bool;
+    type Firing: ClockRecord;
+    fn arm(&self) -> Option<&ClockArm>;
+    fn arm_mut(&mut self) -> Option<&mut ClockArm>;
+    fn shown(&self) -> Option<&ShownQueue>;
+    fn shown_mut(&mut self) -> Option<&mut ShownQueue>;
+}
+
+pub(super) type Firing<S> = <<S as Answering>::Clock as ClockStorage>::Firing;
+
+#[doc(hidden)]
+pub trait ClockRecord: Clone {
+    fn from_firing(firing: ClockFiring) -> Option<Self>;
+    fn firing_mut(&mut self) -> &mut ClockFiring;
+    fn into_firing(self) -> Box<ClockFiring>;
+}
+
+impl ClockRecord for std::convert::Infallible {
+    fn from_firing(_: ClockFiring) -> Option<Self> {
+        None
+    }
+    fn firing_mut(&mut self) -> &mut ClockFiring {
+        match *self {}
+    }
+    fn into_firing(self) -> Box<ClockFiring> {
+        match self {}
+    }
+}
+
+impl ClockRecord for Box<ClockFiring> {
+    fn from_firing(firing: ClockFiring) -> Option<Self> {
+        Some(Box::new(firing))
+    }
+    fn firing_mut(&mut self) -> &mut ClockFiring {
+        self
+    }
+    fn into_firing(self) -> Box<ClockFiring> {
+        self
+    }
+}
+
+/// An engine that has no captured receivers or clock causes in its retained turns.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Clockless;
+
+macro_rules! uncaptured_clock {
+    ($storage:ty, $firing:ty) => {
+        impl ClockStorage for $storage {
+            const SELECTED: bool = false;
+            type Firing = $firing;
+            fn arm(&self) -> Option<&ClockArm> {
+                None
+            }
+            fn arm_mut(&mut self) -> Option<&mut ClockArm> {
+                None
+            }
+            fn shown(&self) -> Option<&ShownQueue> {
+                None
+            }
+            fn shown_mut(&mut self) -> Option<&mut ShownQueue> {
+                None
+            }
+        }
+    };
+}
+uncaptured_clock!(Clockless, std::convert::Infallible);
+// The calling listener borrows the public turn record.
+uncaptured_clock!((), Box<ClockFiring>);
+
+impl ClockStorage for ClockArm {
+    const SELECTED: bool = true;
+    type Firing = Box<ClockFiring>;
+    fn arm(&self) -> Option<&ClockArm> {
+        Some(self)
+    }
+    fn arm_mut(&mut self) -> Option<&mut ClockArm> {
+        Some(self)
+    }
+    fn shown(&self) -> Option<&ShownQueue> {
+        None
+    }
+    fn shown_mut(&mut self) -> Option<&mut ShownQueue> {
+        None
+    }
+}
+
+impl ClockStorage for ShownQueue {
+    const SELECTED: bool = false;
+    type Firing = std::convert::Infallible;
+    fn arm(&self) -> Option<&ClockArm> {
+        None
+    }
+    fn arm_mut(&mut self) -> Option<&mut ClockArm> {
+        None
+    }
+    fn shown(&self) -> Option<&ShownQueue> {
+        Some(self)
+    }
+    fn shown_mut(&mut self) -> Option<&mut ShownQueue> {
+        Some(self)
+    }
+}
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ClockAndShown {
+    clock: ClockArm,
+    shown: ShownQueue,
+}
+
+impl ClockStorage for ClockAndShown {
+    const SELECTED: bool = true;
+    type Firing = Box<ClockFiring>;
+    fn arm(&self) -> Option<&ClockArm> {
+        Some(&self.clock)
+    }
+    fn arm_mut(&mut self) -> Option<&mut ClockArm> {
+        Some(&mut self.clock)
+    }
+    fn shown(&self) -> Option<&ShownQueue> {
+        Some(&self.shown)
+    }
+    fn shown_mut(&mut self) -> Option<&mut ShownQueue> {
+        Some(&mut self.shown)
+    }
+}
+
+// The queue reserves NaN payloads only for slots it actually holds. Raw inputs can
+// supply the same bits, so reserve a slot whose tag cannot already precede the wake.
+pub(super) const WAKE_TAG: u64 = 0x7ff8_0000_0000_0000;
+const _: () = assert!(QUEUE_BOUND <= u32::BITS as usize);
+
+fn wake_slot(by_ms: Option<f64>) -> Option<usize> {
+    let slot = by_ms?.to_bits() ^ WAKE_TAG;
+    (slot < QUEUE_BOUND as u64).then_some(slot as usize)
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QueueSeed {
+    ReuseRawTag,
+    ScanTwice,
+    SkipAdmission,
+}
+
+impl ClockArm {
+    pub(super) fn has_wakes(&self) -> bool {
+        self.wakes
+            .as_deref()
+            .is_some_and(|slots| slots.iter().any(Option::is_some))
+    }
+
+    fn take_wake(&mut self, by_ms: Option<f64>) -> Option<(ArmedDeadline, f64)> {
+        self.wakes.as_deref_mut()?[wake_slot(by_ms)?].take()
+    }
+
+    #[inline(always)]
+    pub(super) fn retire(&mut self) {
+        self.active = false;
+    }
+
+    #[cfg(all(test, exact_canvas_draw))]
+    pub(super) fn keep_retired_lease(&mut self, arm: ArmedDeadline) {
+        assert_eq!(self.serial, arm.owner);
+        assert!(!self.active);
+        self.active = true;
+    }
+
+    fn owner(&self) -> Option<u64> {
+        self.active.then_some(self.serial)
+    }
+
+    fn lease(&mut self) -> u64 {
+        if !self.active {
+            self.serial = self
+                .serial
+                .checked_add(1)
+                .expect("clock arm identities exhausted");
+            self.active = true;
+        }
+        self.serial
+    }
+}
+
+impl<S: Answering> Interim<S> {
+    #[inline(always)]
+    pub(super) fn retire_after_commit(&mut self, committed: bool) {
+        if S::Clock::SELECTED && committed {
+            if let Some(clock) = self.replies.as_mut().and_then(|book| book.clock.arm_mut()) {
+                clock.retire();
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn refuses_raw_clock(&self, event: &Event) -> bool {
+        S::Clock::SELECTED
+            && matches!(event, Event::Clock { .. })
+            && self
+                .replies
+                .as_ref()
+                .and_then(|book| book.clock.arm())
+                .is_some_and(|clock| clock.selected && clock.live.is_some())
+    }
+
+    #[inline]
+    fn lend_clock(&mut self, mut sample: Box<dyn FnMut() -> f64>) -> Verdict {
+        let Some(runner) = self.runner.as_mut() else {
             return Verdict::Ended;
         };
-        runner.set_live_clock(Some(now_ms));
-        me.input = Interim::live_input;
+        self.input = Self::live_input;
+        if S::Clock::SELECTED {
+            let book = self.replies.get_or_insert_with(Default::default);
+            let clock = book.clock.arm_mut().expect("selected deadline receiver");
+            let capture = Samples::default();
+            clock.live = Some(capture.clone());
+            let mut host = sample;
+            sample = Box::new(move || {
+                let read = host();
+                if let Some(samples) = capture.borrow_mut().as_mut() {
+                    // The runner ignores an invalid sample and cannot move backwards.
+                    samples.push(if read <= MAX_CLOCK_MS {
+                        read.max(0.)
+                    } else {
+                        0.
+                    });
+                }
+                read
+            });
+            if clock.selected {
+                self.input = Self::captured_input;
+            }
+            clock.retire();
+        }
+        runner.set_live_clock(Some(sample));
         Verdict::Accepted
     }
 
-    fn deadline(&self) -> Option<Deadline> {
+    #[inline]
+    fn deadline_time(&self) -> Option<Deadline> {
         let runner = self.runner.as_ref()?;
         Some(Deadline {
             at_ms: runner.timer_due_ms()?,
             now_ms: runner.now_ms(),
             tolerance_ms: runner.timer_tolerance_ms(),
         })
+    }
+
+    fn capture_arm(&mut self) -> Option<ArmedDeadline> {
+        if !S::Clock::SELECTED {
+            return None;
+        }
+        let time = self.deadline_time();
+        self.input = Self::captured_input;
+        let session = self.scene.session();
+        let book = self.replies.get_or_insert_with(Default::default);
+        let clock = book
+            .clock
+            .arm_mut()
+            .expect("captured deadlines are selected");
+        clock.selected = true;
+        let Some(time) = time else {
+            clock.retire();
+            return None;
+        };
+        Some(ArmedDeadline {
+            time,
+            construction: book.epoch.construction(session),
+            owner: clock.lease(),
+        })
+    }
+
+    #[inline(never)]
+    fn queue_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict {
+        if !S::Clock::SELECTED {
+            return Verdict::AppRefused;
+        }
+        #[cfg(test)]
+        let check = self
+            .replies
+            .as_ref()
+            .is_none_or(|book| book.queue_seed != Some(QueueSeed::SkipAdmission));
+        #[cfg(not(test))]
+        let check = true;
+        if check {
+            if let Err(verdict) = self.admit_wake(&arm, now_ms) {
+                return verdict;
+            }
+        }
+        if self.at.queue.len() >= QUEUE_BOUND {
+            return Verdict::QueueFull;
+        }
+        let book = self.replies.as_deref_mut().expect("selected deadline book");
+        let queued = self.at.queue.iter();
+        #[cfg(test)]
+        let queued = queued.clone().chain(
+            (book.queue_seed == Some(QueueSeed::ScanTwice))
+                .then_some(queued)
+                .into_iter()
+                .flatten(),
+        );
+        let used = queued.fold(0u32, |used, event| {
+            #[cfg(test)]
+            {
+                book.queue_visits += 1;
+                if book.queue_seed == Some(QueueSeed::ReuseRawTag) {
+                    return used;
+                }
+            }
+            match event {
+                Event::Clock { by_ms } => wake_slot(*by_ms).map_or(used, |slot| used | (1 << slot)),
+                _ => used,
+            }
+        });
+        let slot = used.trailing_ones() as usize;
+        let clock = book
+            .clock
+            .arm_mut()
+            .expect("captured deadlines are selected");
+        clock.wakes.get_or_insert_with(Default::default)[slot] = Some((arm, now_ms));
+        self.enqueue(Event::Clock {
+            by_ms: Some(f64::from_bits(WAKE_TAG | slot as u64)),
+        })
+    }
+
+    fn admit_wake(&self, arm: &ArmedDeadline, end: f64) -> Result<(), Verdict> {
+        let book = self.construction(&arm.construction)?;
+        self.check_wake(book, arm, end)
+    }
+
+    fn check_wake(
+        &self,
+        book: &ReplyBook<S::Clock>,
+        arm: &ArmedDeadline,
+        end: f64,
+    ) -> Result<(), Verdict> {
+        let clock = book.clock.arm().expect("captured deadlines are selected");
+        #[cfg(test)]
+        {
+            let mut cost = book.input_cost.get();
+            cost[1] += 1;
+            if book.read_owner_twice {
+                std::hint::black_box(clock.owner());
+                cost[1] += 1;
+            }
+            book.input_cost.set(cost);
+        }
+        if book.compares(reply_authority::Comparison::Owner) && (clock.owner() != Some(arm.owner)) {
+            return Err(Verdict::OwnerGone);
+        }
+        let now = self.runner.as_ref().ok_or(Verdict::Ended)?.now_ms();
+        if !end.is_finite() || end < now || end < arm.time.at_ms || end > MAX_CLOCK_MS {
+            return Err(Verdict::AppRefused);
+        }
+        Ok(())
+    }
+
+    fn fire_deadline(&mut self, arm: ArmedDeadline, end: f64) -> Verdict {
+        let book = self
+            .replies
+            .as_deref()
+            .expect("the wake belongs to this queue");
+        if let Err(verdict) = self.check_wake(book, &arm, end) {
+            return verdict;
+        }
+        let samples = self
+            .replies
+            .as_ref()
+            .and_then(|book| book.clock.arm())
+            .and_then(|clock| clock.live.clone());
+        let verdict = self.clock_steps(end, |me, cutoff_ms, step| {
+            if let Some(samples) = &samples {
+                *samples.borrow_mut() = Some(Vec::new());
+            }
+            let firing = Firing::<S>::from_firing(ClockFiring {
+                arm,
+                now_ms: cutoff_ms,
+                step: Some(step),
+                live: None,
+            })
+            .expect("a selected deadline records its firing");
+            let verdict = me.clock_step(Cause::ClockFired(firing), cutoff_ms);
+            if let Some(samples) = &samples {
+                let now = me.runner.as_ref().expect("an open runner").now_ms();
+                let Some(Cause::ClockFired(firing)) =
+                    me.turns.last_mut().map(|turn| &mut turn.cause)
+                else {
+                    unreachable!("the firing wrote its turn");
+                };
+                let firing = firing.firing_mut();
+                firing.now_ms = now;
+                firing.live = Some(LiveClockStep {
+                    cutoff_ms,
+                    samples: samples.borrow_mut().take().expect("recording live samples"),
+                });
+            }
+            verdict
+        });
+        self.retire_after_commit(verdict == Verdict::CommitRefused);
+        verdict
+    }
+
+    /// Replay one journal step against the new runner's schedule. The old arm remains
+    /// in the turn record as its provenance and is never offered to the live door.
+    #[doc(hidden)]
+    pub fn replay_clock_step(&mut self, firing: &ClockFiring) -> Verdict {
+        if !S::Clock::SELECTED
+            || self
+                .replies
+                .as_ref()
+                .and_then(|book| book.clock.arm())
+                .is_some_and(|clock| clock.live.is_some())
+        {
+            return Verdict::AppRefused;
+        }
+        if firing.arm.construction.session != self.scene.session() {
+            return Verdict::WrongSession;
+        }
+        let Some(r) = self.runner.as_ref() else {
+            return Verdict::Ended;
+        };
+        let cutoff = firing
+            .live
+            .as_ref()
+            .map_or(firing.now_ms, |live| live.cutoff_ms);
+        let scheduled = r.timer_due_ms().filter(|due| *due <= cutoff);
+        let Some(step) = firing.step else {
+            return Verdict::AppRefused;
+        };
+        if scheduled != step.scheduled_ms || cutoff - r.now_ms() != step.by_ms {
+            return Verdict::StaleGeneration;
+        }
+        let record = Firing::<S>::from_firing(firing.clone()).expect("replay records its firing");
+        let Some(live) = &firing.live else {
+            return self.clock_step(Cause::ClockFired(record), cutoff);
+        };
+
+        let observations = Rc::new(RefCell::new(live.samples.clone().into_iter()));
+        let read = observations.clone();
+        let extra_reads = Rc::new(std::cell::Cell::new(0));
+        let extra = extra_reads.clone();
+        self.runner
+            .as_mut()
+            .expect("an open runner")
+            .set_live_clock(Some(Box::new(move || {
+                read.borrow_mut().next().unwrap_or_else(|| {
+                    extra.set(extra.get() + 1);
+                    0.
+                })
+            })));
+        let verdict = self.clock_step(Cause::ClockFired(record), cutoff);
+        let runner = self.runner.as_mut().expect("an open runner");
+        let reproduced = observations.borrow().len() == 0
+            && extra_reads.get() == 0
+            && runner.now_ms() == firing.now_ms;
+        runner.set_live_clock(None);
+        if reproduced {
+            verdict
+        } else {
+            Verdict::StaleGeneration
+        }
+    }
+}
+
+/// Runner-owned sources with the captured input receivers selected by a carrier.
+pub struct CapturedInputs<const CLOCK: bool, const SHOWN: bool>;
+
+impl<const CLOCK: bool, const SHOWN: bool> DataSource for CapturedInputs<CLOCK, SHOWN> {
+    fn query(&mut self, name: &str, args: &[Value]) -> Result<Value, DataError> {
+        Declared.query(name, args)
+    }
+}
+
+macro_rules! declared_answers {
+    ($clock:ty, $shown:expr; $($head:tt)*) => { $($head)* {
+    const CALLS: bool = false;
+    type Clock = $clock;
+    const CAPTURES_SHOWN: bool = $shown;
+    #[inline(always)]
+    fn fresh() -> Self {
+        Self
+    }
+    #[inline(always)]
+    fn issued(&mut self, _: &RequestOut, _: &Capability) -> bool {
+        false
+    }
+    fn released(&mut self) -> Vec<Call<Capability>> {
+        vec![]
+    }
+    fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
+        http(reply)
+    }
+    #[inline(always)]
+    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+    } };
+}
+declared_answers!(ClockAndShown, true; impl Answering for CapturedInputs<true, true>);
+declared_answers!(ClockArm, false; impl Answering for CapturedInputs<true, false>);
+declared_answers!(ShownQueue, true; impl Answering for CapturedInputs<false, true>);
+declared_answers!(Clockless, false; impl Answering for CapturedInputs<false, false>);
+
+/// An engine source selected with the captured shown-input receiver.
+pub trait CapturesShown: Answering {}
+impl<const CLOCK: bool> CapturesShown for CapturedInputs<CLOCK, true> where
+    CapturedInputs<CLOCK, true>: Answering
+{
+}
+impl<const CLOCK: bool, const SHOWN: bool> Interim<CapturedInputs<CLOCK, SHOWN>>
+where
+    CapturedInputs<CLOCK, SHOWN>: Answering,
+{
+    /// Construct from a plan with the captured receivers named by the source type.
+    pub fn from_captured_plan<const INPUTS: bool>(
+        plan: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: impl Into<Linked>,
+    ) -> Result<Self, String> {
+        Self::calling_with_input(
+            plan,
+            session,
+            host,
+            viewport,
+            links,
+            if CLOCK || INPUTS {
+                Self::input
+            } else {
+                |_, _, _| Verdict::AppRefused
+            },
+        )
     }
 }

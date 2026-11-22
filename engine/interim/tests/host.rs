@@ -222,11 +222,9 @@ fn shown_input_keeps_its_cause_and_drops_unresolvable_or_noninput_targets() {
             input: Box::new(input),
         };
         let from = e.turns(0).len() as u64;
-        e.post(event.clone());
+        e.post(event);
         assert_eq!(e.run(), Verdict::Dropped);
-        let turn = &e.turns(from)[0];
-        assert_eq!(turn.cause, Cause::Event(event));
-        assert!(turn.writes.is_empty());
+        assert!(e.turns(from).is_empty());
     }
 }
 
