@@ -8,8 +8,8 @@ import { tool } from '../../tools/browser/paths.mjs';
 import { once } from './support/differential.mjs';
 import { fragmentLanding, fragmentCost } from './support/list-window-fragments.mjs';
 import { registerFirstMeasuredPaint } from './support/list-window-paint.mjs';
+import { registerMountedControls } from './support/list-window-controls.mjs';
 import { brotliCompressSync, constants } from 'node:zlib';
-
 const root = resolve(import.meta.dir, '../..');
 const engine = process.env.EXACT_WINDOW_BROWSER ?? 'chromium';
 const fixture = join(root, 'apps/web-fixture/list-window');
@@ -355,7 +355,7 @@ test('an excess retained-row walk fails the counted scroll acceptance', async ()
 });
 
 registerFirstMeasuredPaint(withPage, seed, engine);
-
+registerMountedControls({ cli, engine });
 async function layoutsDuringCrossing(page, port) {
   const cdp = await page.context().newCDPSession(page);
   const framesAndLayouts = [];
@@ -1221,9 +1221,9 @@ test('seed refuses a document window in a constrained column', async () => {
   })).rejects.toThrow('the element port has a row at its offset');
 });
 
-test('seed leaves the removed input connected until the band', async () => {
+test('seed drops a removed row only on the band frame', async () => {
   seed('element','release','stale-press',
-    'if(!keys.has(slot.dataset.k.slice(2)))windowRemoveSlot(state,i,slot);','void slot;');
+    'windowPatchBand(state,rows,keys);','{}');
   await expect(withPage('element','release',retiredInput,'-stale-press')).rejects.toThrow(
     'a removed row cannot commit its action');
 });

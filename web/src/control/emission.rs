@@ -66,6 +66,10 @@ pub(crate) fn row_binding() -> String {
     )
 }
 
+pub(crate) fn window_draft_binding() -> String {
+    format!("if(name==='value'){{const model=String(value),changed=!row.windowDraft||model!==(node.model??node.defaultValue);node.model=model;if(changed&&!node.composing&&node.{VALUE}!==model)node.{VALUE}=model;}}else ")
+}
+
 pub(crate) struct RowHooks {
     pub attrs: String,
     pub record: String,
@@ -75,6 +79,7 @@ pub(crate) struct RowHooks {
     pub retain_events: bool,
     pub control_dispatch: Option<bool>,
     pub window_rows: bool,
+    pub window_items: bool,
     pub window_reach: bool,
     pub window_measured_reach: bool,
     pub window_scroll: bool,
@@ -98,6 +103,7 @@ impl Default for RowHooks {
             retain_events: false,
             control_dispatch: None,
             window_rows: false,
+            window_items: false,
             window_reach: false,
             window_measured_reach: false,
             window_scroll: false,
@@ -135,7 +141,10 @@ impl RowHooks {
                 ("record", &self.record),
                 (
                     "window-children",
-                    if self.window_rows {
+                    if self.window_items {
+                        // A band can place existing slots without replaying their accepted contents.
+                        "else if(row.windowPitch!==undefined)windowRows(node,row);else if(row.windowItem)windowPatchItem(node,row.windowItem);"
+                    } else if self.window_rows {
                         "else if(row.windowPitch!==undefined)windowRows(node,row);"
                     } else {
                         ""

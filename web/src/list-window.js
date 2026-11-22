@@ -15,7 +15,7 @@ function windowRows(node,row){
       windowBand(node,state);
       /*control.queue-edge*//*control.report-scroll*/
     });};
-    state={rail,node,port,pitch,slots:new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,
+    state={rail,node,port,pitch,slots:new Map(),keys:new Map(),first:0,end:0,offset:0,lead:1,queue,/*control.item-selection*/
       /*control.make-extent*//*control.scroll-record*//*control.edge-margin*/
       close(){abort.abort();observer.disconnect();cancelAnimationFrame(state.frame);/*control.fragment-close*/}
     };
@@ -41,8 +41,7 @@ function windowRows(node,row){
   state.next=rows;
   /*control.mark-keys*/
   state.shorter||=rows.length<before.length;
-  if(changed[0]<before.length)for(const [i,slot]of state.slots)
-    if(!keys.has(slot.dataset.k.slice(2)))windowRemoveSlot(state,i,slot);
+  /*control.mounted-items*/
   if(rows.length>=before.length){
     /*control.prepare-extent*/
   }
@@ -56,14 +55,14 @@ function windowRemoveSlot(state,i,slot){
   slot.remove();
   state.slots.delete(i);
 }
-function windowOutside(first,end,keepFirst,keepEnd,visit){
+/*control.item-runtime*/function windowOutside(first,end,keepFirst,keepEnd,visit){
   for(let i=end-1;i>=Math.max(first,keepEnd);i--)visit(i);
   for(let i=Math.min(end,keepFirst)-1;i>=first;i--)visit(i);
 }
 function windowSlot(state,i){
   const row=state.next[i];
   return {tag:'div',key:'w:'+row.key,attrs:{role:'listitem','aria-posinset':i+1,'aria-setsize':state.next.length,
-    style:'position:absolute;inset-inline:0;top:'+state.offsetAt(i)+'px'},children:[row]};
+    style:'position:absolute;inset-inline:0;top:'+state.offsetAt(i)+'px'},/*control.slot-item*/};
 }
 function windowBand(node,state/*control.fragment-argument*//*control.placement-argument*/){
   const {rail,port,slots,next:rows,rowAt,offsetAt}=state;

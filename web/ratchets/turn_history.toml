@@ -7,4 +7,6 @@ raw = 88
 # Distinguishing a fresh entry in the cached reader changes how the history guard compresses.
 # The measured window and fresh-entry placement set the merged margin.
 # Spending the opening mark changes the history guard compression.
-brotli = 27
+# Synchronous mounted item updates change the fixture's compression of the same history guard.
+# Synchronous band placement and retirement change that compressed delta.
+brotli = 42

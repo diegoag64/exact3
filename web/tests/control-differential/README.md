@@ -27,6 +27,9 @@ shapes.
 For authored buttons and routes, the replay dispatches the operation from the
 schedule. A missing DOM handler can therefore disagree with the oracle.
 The accepted slot on the web is read through its authored text projection.
+The windowed fixtures record whether their first keyed slot intersects its
+port before scrolling or focusing it. The synthetic input step records a
+readonly refusal without assigning a value or dispatching a notification.
 Singles and the selected interruption and reconciliation schedules also
 check the DOM without test counters. Settled state changes are published
 again from the runner's accepted slot values and checked before and after
@@ -63,8 +66,7 @@ to the untriaged merged run.
 
 | Class | Cause | Shortest prefix | Fixtures × modes | Prefixes | Rule and likely repair |
 | --- | --- | --- | --- | --- | --- |
-| PRODUCT | Cold virtual list omits the first window | Initial document | 20 × 2 | 352 | The fixtures know the rows, the 240 px port and the 160 px row estimate at publication. LLP 1172.011 E3 and E4 require the known snapshot and a bounded window. Publish the initial estimated window and adopt its keyed rows. |
-| PRODUCT | An authored write leaves a native text draft in a list | g, write | 5 release, 2 development | 19 | The runner's bound text value is `Write`. Release can leave `gBeta` visible. Development also leaves a draft on some repeated equal writes. Reconcile edited list text to the accepted value even when the row model is equal. LLP 1172.011 E16. |
+| PRODUCT | An authored write leaves a native text draft in an unwindowed list | g, write | 4 release, 1 development | 15 | The runner's bound text value is `Write`. Release can leave `gBeta` visible. Development also leaves a draft on some repeated equal writes. LLP 1172.011 E16 governs text drafts. |
 | PRODUCT | An unrelated accepted action leaves an unread text draft visible | input, bump | 3 × 1 | 9 | The runner commits the count and keeps the bound value. The release flat editor keeps the offered value. Track the edited controlled field for reconciliation after the accepted action. LLP 1172.011 E16. |
 | PRODUCT | Retiring a range reads the same observation twice | down, toggle | 1 × 2 | 2 | Chromium emits a change during removal after the input was read. The runtime clears the observation before DOM removal and reads again. Keep the observation through synchronous removal and clear it at retirement. LLP 1172.011 E16 counts one read for the pair. |
 | UNDECIDED | Bare change follows a cancelled observation | input, cancel, change | 15 × 2 | 136 | A fresh external change could be accepted without a preceding input. A late notification from the cancelled gesture should be suppressed. The identical payload carries no identity. Specify the boundary for a fresh change after cancellation. |

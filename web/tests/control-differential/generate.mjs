@@ -31,7 +31,7 @@ export function fixtures() {
     // gated placements also tests admission without multiplying the browser runs.
     for (const [i, placement] of placements.entries()) {
       if (kind === 'text' && !['plain', 'list', 'virtual'].includes(placement)) continue;
-      add(kind, placement, 'open', readers[i % readers.length]);
+      add(kind, placement, 'open', kind === 'text' && placement === 'virtual' ? 'input' : readers[i % readers.length]);
       add(kind, placement, 'open', 'none', {routed: placement === 'conditional'});
       for (const [j, gate] of gates.slice(1).entries()) {
         add(kind, placement, gate, readers[(i + j) % readers.length]);

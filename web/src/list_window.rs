@@ -16,6 +16,7 @@ pub(crate) struct Window {
     pub start: bool,
     pub scroll: bool,
     pub fragments: bool,
+    patch_items: bool,
     fragment_children: bool,
     pub edge_margin: bool,
     margin: Option<EdgeMargin>,
@@ -41,6 +42,10 @@ impl Window {
             (self.pins && mixed(|w| w.pins), ",windowPins:true"),
             (self.scroll, ",windowScroll:true"),
             (self.fragments, ",windowFragment:true"),
+            (
+                self.patch_items && mixed(|w| w.patch_items),
+                ",windowPatch:true",
+            ),
             (
                 self.edge_margin && mixed(|w| w.edge_margin),
                 ",windowMargin:true",
@@ -239,6 +244,19 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     };
     let parent = Some(NodesId(root as u32));
     let fragment_children = descendants(plan, parent, row.arm, 0, &row_id);
+    let changing = |node: &NodesRow, depth| {
+        depth != 0
+            || !node.handlers.is_empty()
+            || matches!(
+                NodeType::from_wire(node.node_type),
+                Some(NodeType::TextInput | NodeType::Control | NodeType::Video)
+            )
+            || node.bindings.iter().any(|id| {
+                let binding = plan.binding(id);
+                !exact_runner::vm::is_literal(plan, plan.code(binding.expr))
+            })
+    };
+    let patch_items = changing(&row, 0) || descendants(plan, parent, row.arm, 0, &changing);
     let end = node
         .handlers
         .iter()
@@ -261,6 +279,7 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         start,
         scroll,
         fragments: fragment_children || row_id(&row, 0),
+        patch_items,
         fragment_children,
         end,
         edge_margin,
@@ -337,24 +356,30 @@ pub(crate) fn contains_region(plan: &Plan, id: usize) -> bool {
         return false;
     }
     let region = plan.region(RegionsId(id as u32));
-    contains(plan, region.parent, region.arm, true)
+    contains(plan, region.parent, region.arm, true, true)
 }
 
 pub(crate) fn contains_node(plan: &Plan, node: &NodesRow) -> bool {
-    contains(plan, node.parent, node.arm, false)
+    contains(plan, node.parent, node.arm, false, false)
+}
+
+pub(crate) fn owns_intersection(plan: &Plan, node: &NodesRow) -> bool {
+    contains(plan, node.parent, node.arm, true, false)
 }
 
 fn contains(
     plan: &Plan,
     mut parent: Option<NodesId>,
     mut arm: Option<exact_plan::ArmsId>,
+    stop_at_list: bool,
     stop_at_scroll: bool,
 ) -> bool {
     while parent.is_some() || arm.is_some() {
         if let Some(site) = parent {
             let node = plan.node(site);
             match NodeType::from_wire(node.node_type) {
-                Some(NodeType::List) => return pitch(plan, site).is_some(),
+                Some(NodeType::List) if pitch(plan, site).is_some() => return true,
+                Some(NodeType::List) if stop_at_list => return false,
                 Some(NodeType::ScrollView) if stop_at_scroll => return false,
                 _ => {}
             }
@@ -402,6 +427,8 @@ pub(crate) struct Selection {
     end: bool,
     pub scroll: bool,
     pub(crate) fragments: bool,
+    pub(crate) patch_items: bool,
+    literal_items: bool,
     fragment_children: bool,
     pub edge_margin: bool,
     pub margin: Option<EdgeMargin>,
@@ -429,6 +456,8 @@ impl Selection {
         self.end |= window.end;
         self.scroll |= window.scroll;
         self.fragments |= window.fragments;
+        self.patch_items |= window.patch_items;
+        self.literal_items |= !window.patch_items;
         self.fragment_children |= window.fragment_children;
         self.edge_margin |= window.edge_margin;
         self.no_edge_margin |= !window.edge_margin;
@@ -471,6 +500,23 @@ pub(crate) fn runtime(
     let mixed_extent = selection.proven && selection.estimated;
     let mixed_pins = selection.pins && selection.unpinned;
     let mixed_margin = selection.edge_margin && selection.no_edge_margin;
+    let mixed_items = selection.patch_items && selection.literal_items;
+    let remove_items = "if(changed[0]<before.length)for(const [i,slot]of state.slots)\n    if(!keys.has(slot.dataset.k.slice(2)))windowRemoveSlot(state,i,slot);";
+    let patch_items = concat!(
+        "if(changed[0]<before.length&&state.slots.size)windowPatchBand(state,rows,keys);\n",
+        "  else for(const [i,slot]of state.slots){\n",
+        "    const next=rows[keys.get(slot.dataset.k.slice(2))];\n",
+        "    if(next)windowPatchItem(slot,next);\n",
+        "    else windowRemoveSlot(state,i,slot);\n",
+        "  }"
+    );
+    let mounted_items = if mixed_items {
+        format!("if(state.patchItems){{{patch_items}}}else {remove_items}")
+    } else if selection.patch_items {
+        patch_items.to_owned()
+    } else {
+        remove_items.to_owned()
+    };
     let port_part = |element, document, both| {
         if either_port {
             both
@@ -527,6 +573,12 @@ pub(crate) fn runtime(
             ("make-extent", if selection.proven {
                 "offsetAt:i=>i*pitch,rowAt:y=>Math.max(0,Math.floor(y/pitch)),"
             } else { "" }),
+            ("item-selection", if mixed_items { "patchItems:row.windowPatch," } else { "" }),
+            ("mounted-items", &mounted_items),
+            ("item-runtime", if selection.patch_items { include_str!("list-window-patch.js") } else { "" }),
+            ("slot-item", if mixed_items {
+                "...(state.patchItems?{windowItem:row}:{children:[row]})"
+            } else if selection.patch_items { "windowItem:row" } else { "children:[row]" }),
             // Resize delivery can move existing slots. Band membership and rail size wait for the frame.
             (
                 "resize",

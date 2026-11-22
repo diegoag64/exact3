@@ -327,6 +327,7 @@ pub(crate) fn script(
     let head_helpers = plan.facts.expr_helpers.take();
     census.mode_children = false;
     census.list_windows = Default::default();
+    census.window_drafts = false;
     let view = view(plan, None, None, census, instances);
     page.view_helpers = plan.facts.expr_helpers.get();
     plan.facts
@@ -561,6 +562,10 @@ pub(crate) fn script(
     let remove_tree = format!("{retire_window}{retire_row}");
     let mut row_hooks = controls.rows(&remove_tree);
     row_hooks.window_rows = census.list_windows.enabled();
+    row_hooks.window_items = census.list_windows.patch_items;
+    if census.window_drafts {
+        row_hooks.attrs = crate::control_emission::window_draft_binding();
+    }
     row_hooks.window_reach = census.list_windows.reach;
     row_hooks.window_measured_reach = census.list_windows.measured_reach;
     row_hooks.window_scroll = census.list_windows.scroll;

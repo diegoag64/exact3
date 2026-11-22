@@ -713,7 +713,7 @@ fn nested(
             use exact_plan::EventKind::{Intersect, Reachstart};
             let in_window = match h.event {
                 Reachstart => crate::list_window::pitch(plan, node_site).is_some(),
-                Intersect => crate::list_window::contains_node(plan, &node),
+                Intersect => crate::list_window::owns_intersection(plan, &node),
                 _ => false,
             };
             let event = match crate::active::events::admit_for(h.event, in_window) {
@@ -962,8 +962,11 @@ fn nested(
         let window = window
             .map(|window| window.row_fields(plan))
             .unwrap_or_default();
+        let draft = crate::control::window_draft(plan, id, &node);
+        census.window_drafts |= draft;
+        let draft = if draft { ",windowDraft:true" } else { "" };
         let row = format!(
-            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{split_row}{scroll_frame}{choice}{pins}{pin}{window}}}",
+            "{{tag:'{tag}'{}{},key:{key},attrs:{{{}}},{content}{interaction}{event}{inert}{split_row}{scroll_frame}{choice}{pins}{pin}{window}{draft}}}",
             if namespace == crate::projection::nodes::SVG {
                 format!(",ns:{}", quote(namespace))
             } else {

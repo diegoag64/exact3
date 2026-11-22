@@ -23,6 +23,9 @@ export const mutations = {
     [/kept\('n0',k,\[((?:hostStyles,)?s0,)s1,(s2,s3)\]/, "kept('n0',k,[$1$2]"],
     [/kept\('n1',k,\[((?:hostStyles,)?s0,)s1,(s2)\]/, "kept('n1',k,[$1$2]"],
   ],
+  'readonly window reader': [["'data-testid':\"target\"", "'data-testid':\"target\",'readonly':''"],
+    ['data-testid="target"', 'data-testid="target" readonly']],
+  'window starts below its port': [['</head>', '<style>[aria-posinset="1"]{transform:translateY(240px)}</style></head>']],
 };
 
 export function site(root) {
@@ -244,9 +247,9 @@ export async function driver(browser) {
     // A change without a reader can finish an edit. It cannot supply a second,
     // independent property assignment without an input notification.
     const edit = op === 'input' || f.reader === 'both' || f.reader === 'change';
-    await evaluate(`(()=>{const n=${target};if(!n)return;if(${edit}&&!n.matches(':disabled')&&!n.closest('[inert]')){
+    return evaluate(`(()=>{const n=${target};if(!n)return 'absent';if(n.readOnly)return 'readonly';if(${edit}&&!n.matches(':disabled')&&!n.closest('[inert]')){
       ${isMark(f.kind) ? 'n.checked=!n.checked' : `n.value=${JSON.stringify(value)}`};
-    }n.dispatchEvent(new Event(${JSON.stringify(op)},{bubbles:true}))})()`);
+    }n.dispatchEvent(new Event(${JSON.stringify(op)},{bubbles:true}));return 'sent'})()`);
   }
   async function perform(op, f) {
     if (keys.has(op)) return key(op);
@@ -324,7 +327,7 @@ export async function driver(browser) {
       const trace = {fixture:f.id, mode, seed, steps, events:[], actual:[], errors:[], signals:[], elapsed:[]};
       const read = `(${snapshot})(${JSON.stringify(f.kind)},${f.siblings})`;
       let counts = {turns:0, reads:0};
-      async function save(initial = false, settle = false, navigation = false) {
+      async function save(initial = false, settle = false, navigation = false, offer) {
         const probe = await evaluate(`(()=>{
           const snapshot=()=>{
           ${initial ? 'diff.turns=diff.reads=0;' : ''}
@@ -335,6 +338,7 @@ export async function driver(browser) {
           return ${settle ? 'new Promise(done=>setTimeout(()=>done(snapshot()),0))' : 'snapshot()'};
         })()`);
         const current = probe.frame;
+        if (offer !== undefined) current['input offer'] = offer;
         for (const name of ['turns', 'reads']) {
           if (!navigation || name !== 'turns') counts[name] += current[name];
           if (observed) current[name] = counts[name];
@@ -351,23 +355,33 @@ export async function driver(browser) {
         const request = await send('Page.navigate', {url});
         if (request.errorText) throw Error(request.errorText);
         await ready(url, previous);
-        if (f.placement === 'virtual' && !cold) {
-          await fixtureReady({evaluate}, `${f.id} first window`, `!!${target}?.getClientRects().length`);
+        let inBand;
+        if (f.placement === 'virtual') {
+          const slot = `${target}?.closest('[aria-posinset="1"]')`;
+          if (!cold) await fixtureReady({evaluate}, `${f.id} first window`, `!!${slot}?.getClientRects().length`);
+          inBand = await evaluate(`(()=>{const row=${slot},list=row?.closest('[role=list]');
+            if(!list)return false;
+            const box=row.getBoundingClientRect(),port=list.getBoundingClientRect();
+            return box.height>0&&box.bottom>Math.max(0,port.top)&&box.top<Math.min(innerHeight,port.bottom);
+          })()`);
+          await evaluate(`${slot}?.scrollIntoView({block:'nearest',inline:'nearest'});void 0`);
         }
         await focus();
         await save(true);
+        if (inBand !== undefined) trace.actual[0]['initial window band'] = inBand;
         for (const op of steps) {
           const started = performance.now();
           const before = trace.actual.at(-1).route;
           const departing = op === 'away' && before === '/' || op === 'back' && before === '/away';
-          await perform(op, f);
+          const result = await perform(op, f);
           if (departing) {
             const next = op === 'back' ? '/' : '/away';
             await fixtureReady({evaluate}, `${f.id} ${op}`,
               `location.pathname===${JSON.stringify(next)}&&document.readyState==='complete'&&!!document.querySelector('[data-testid=accepted]')`);
           }
           // Let cancellation's queued repaint and native updates settle before sampling.
-          trace.events.push({op, events:await save(false, !departing, op === 'away' || op === 'back')});
+          const offer = op === 'input' || op === 'change' ? result : undefined;
+          trace.events.push({op, events:await save(false, !departing, op === 'away' || op === 'back', offer)});
           trace.elapsed.push(Number((performance.now() - started).toFixed(2)));
         }
       } catch (error) {

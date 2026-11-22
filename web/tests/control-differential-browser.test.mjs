@@ -218,6 +218,8 @@ const regressions = [
   ['hexadecimal step', 'range-plain-open-input-hex', ['ArrowRight'], 'accepted', 1, 0],
   ['closed select Escape', 'select-list-open-change', ['Escape', 'change'], 'accepted', 'c', 'b'],
   ['copied list count', 'checkbox-list-static-open-both', ['bump'], 'count text', '1', '0'],
+  ['readonly window reader', 'text-virtual-open-input', ['input'], 'input offer', 'sent', 'readonly'],
+  ['window starts below its port', 'checkbox-virtual-open-none', [], 'initial window band', true, false],
 ];
 
 function table(rows) {
@@ -331,6 +333,7 @@ async function rebuild(root, host, browser, fixtures, main, answers) {
     for (const {trace, step} of variants.get(rebuilt.key).references) {
       if (trace.mode !== rebuilt.mode) continue;
       for (const [cause, expected] of Object.entries(rebuilt.actual[0])) {
+        if (cause === 'initial window band') continue;
         const actual = trace.actual[step][cause];
         if (identical(actual, expected)) continue;
         rows.push({cause:`rebuild ${rebuilt.cold ? 'before' : 'after'} activation / ${cause}`,

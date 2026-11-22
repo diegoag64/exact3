@@ -13,6 +13,7 @@ use differential::fixture_jobs;
 struct Fixture {
     id: String,
     kind: String,
+    placement: String,
     gate: String,
     reader: String,
     routed: bool,
@@ -63,9 +64,27 @@ fn control_differential_exchange() {
             let f = by_id[t.fixture.as_str()];
             let mut model = Model::new(f, plans[t.fixture.as_str()].clone());
             let mut frames = vec![model.snapshot()];
+            if f.placement == "virtual" {
+                frames[0]["initial window band"] = json!(true);
+            }
             for step in &t.events {
+                let offer = (f.placement == "virtual"
+                    && matches!(step.op.as_str(), "input" | "change"))
+                .then(|| {
+                    if node(model.runner.kernel(), "target").is_none() {
+                        "absent"
+                    } else if f.kind == "text" && f.reader == "none" {
+                        "readonly"
+                    } else {
+                        "sent"
+                    }
+                });
                 model.step(step);
-                frames.push(model.snapshot());
+                let mut frame = model.snapshot();
+                if let Some(offer) = offer {
+                    frame["input offer"] = json!(offer);
+                }
+                frames.push(frame);
             }
             frames
         });

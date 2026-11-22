@@ -16,6 +16,7 @@ pub(crate) struct Census {
     pub(crate) member_tables: Option<String>,
     pub events_multiple: bool,
     pub(crate) list_windows: crate::list_window::Selection,
+    pub(crate) window_drafts: bool,
     pub regions: Option<serde_json::Value>,
     pub split_regions: bool,
     pub route_launch: bool,

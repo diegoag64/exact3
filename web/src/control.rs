@@ -100,10 +100,20 @@ pub(crate) fn row_kind(plan: &Plan, site: usize, node: &exact_plan::NodesRow) ->
 }
 
 pub(crate) fn readonly(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
-    row_kind(plan, site, node) == 2
+    node.node_type == NodeType::TextInput as u8
         && bound_value(plan, node)
         && !reads_control(plan, node)
         && !props::has_prop(plan, site, PropId::Editable)
+        && (crate::projection::nodes::controlled(plan)
+            || crate::list_window::contains_node(plan, node))
+}
+
+pub(crate) fn window_draft(plan: &Plan, site: usize, node: &exact_plan::NodesRow) -> bool {
+    node.node_type == NodeType::TextInput as u8
+        && !crate::projection::nodes::controlled(plan)
+        && bound_value(plan, node)
+        && editable(plan, site)
+        && crate::list_window::contains_node(plan, node)
 }
 
 #[derive(Default)]
