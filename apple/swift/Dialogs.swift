@@ -1,6 +1,6 @@
 import UIKit
 // UIKit owns the live presentation. The scene owns its words, actions and invoker targets.
-typealias AlertDelivery = (ExactSceneTarget, OpaquePointer?) -> Bool
+typealias AlertDelivery = (NativeTarget, @escaping () -> Void) -> Bool
 
 final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     weak var host: SessionView?
@@ -13,8 +13,8 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     var actionShapes: [UInt32: [String]] = [:]
     var pending: (UInt64, UInt32)?
     var request: UInt64 = 0
-    private var deferredRetirements: [ExactSceneTarget] = []
-    private var presented: [UInt32: (target: ExactSceneTarget, order: Int)] = [:]
+    private var deferredRetirements: [NativeTarget] = []
+    private var presented: [UInt32: (target: NativeTarget, order: Int)] = [:]
     private var presentationOrder = 0
     private var sheetInvokers: [UInt32: (UInt32, UInt32)] = [:]
     var moving: Bool {controllers.values.contains {$0.isBeingPresented || $0.isBeingDismissed}}
@@ -54,11 +54,10 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             let alert=UIAlertController(title:host.seeded("alert-title") ? "wrong" : text(id),message:host.seeded("alert-message") ? "wrong" : message,preferredStyle:r.kind == 0 ? .alert : .actionSheet)
             for part in parts(id) where part.part == 4 {
                 let style=host.seeded("alert-action-style") ? UIAlertAction.Style.default : UIAlertAction.Style(rawValue:Int(part.style))!
-                guard let node=s.node(part.node) else {host.refuse("alert action disappeared; publish a whole revision");return nil}
-                let target=ExactSceneTarget(revision:s.header.revision,node:part.node,generation:node.generation)
-#if CAPTURED_SHOWN
-                guard let shown = s.shown(target) else { return nil }
-#endif
+                guard let captured = s.nativeTarget(part.node) else {
+                    host.refuse("alert action disappeared; publish a whole revision"); return nil
+                }
+                let target = captured.target
                 let handler: (AlertDelivery) -> Void = { [weak self, weak alert] deliver in
                     guard let self, let host = self.host else { return }
                     let current = host.snapshot
@@ -66,13 +65,11 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
                         && current?.node(target.node).map {
                             $0.generation == target.generation && $0.flags & SceneFlag.disabled == 0
                         } == true && current?.inert(target.node) == false
-#if CAPTURED_SHOWN
-                    let authority = shown.authority.raw
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
                     let valid = validTarget && current?.authority.map {
-                        exact_shown_identity_same($0.raw, authority)
+                        $0.same(as: captured.authority)
                     } == true
 #else
-                    let authority: OpaquePointer? = nil
                     let valid = validTarget
 #endif
 #if ALERTS_ACCEPTANCE
@@ -83,12 +80,16 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 #if DEVELOPMENT || ALERTS_ACCEPTANCE
                     self.handlerPresentations.append(alert?.presentingViewController != nil)
 #endif
-                    if !host.seeded("alert-loses-action") && !deliver(target, authority) { return }
-                    self.close(part.owner)
+                    let close = { [weak self, weak alert] in
+                        guard let self, let alert, self.controllers[part.owner] === alert else { return }
+                        self.close(part.owner)
+                    }
+                    if host.seeded("alert-loses-action") { close() }
+                    else { _ = deliver(captured, close) }
                 }
                 handlers[part.node] = handler
                 let action = UIAlertAction(title: s.name(part.node), style: style) { [weak self] _ in
-                    handler { target, _ in self?.deliverAlert(target) == true }
+                    handler { target, close in self?.deliverAlert(target, then: close) == true }
                 }
                 action.isEnabled = s.node(part.node).map {$0.flags & SceneFlag.disabled == 0} ?? false
                 alert.addAction(action)
@@ -120,14 +121,16 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         controller.preferredContentSize=s.node(id).map {CGSize(width:CGFloat($0.width),height:CGFloat($0.height))} ?? .zero
         return controller
     }
-    func deliverAlert(_ target: ExactSceneTarget) -> Bool {
+    func deliverAlert(_ target: NativeTarget, then close: @escaping () -> Void) -> Bool {
         guard let host else { return false }
-#if CAPTURED_SHOWN
-        guard let session = host.session else { return false }
-        var aimed = target
-        guard exact_session_alert_target(session, &aimed) else { return false }
-#endif
-        return host.nativeInput(target, .activate)
+        let next = request + 1
+        guard host.nativeInput(target, .activate, request: next) else { return false }
+        request = next
+        DispatchQueue.main.async { [weak self] in
+            let address = target.target
+            if self?.decision(next, address.node)?.generation == address.generation { close() }
+        }
+        return true
     }
     func refresh(replaced: Set<UInt32>) {
         guard let host=host,let s=host.snapshot else {return}
@@ -144,7 +147,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 #endif
         let active = Set(ids).subtracting(replaced)
         let retired = controllers.keys.filter { !active.contains($0) }
-        let closing = Dictionary(uniqueKeysWithValues: retired.compactMap { id -> (UInt32, ExactSceneTarget)? in
+        let closing = Dictionary(uniqueKeysWithValues: retired.compactMap { id -> (UInt32, NativeTarget)? in
             guard let controller = controllers[id], let target = presented[id]?.target,
                   controller.presentingViewController != nil, !controller.isBeingDismissed else { return nil }
             return (id, target)
@@ -158,7 +161,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             if closing[id] != nil { auditDialogTree("detached", host) }
 #endif
             dismiss(id, controller, throughPresenter: true)
-            if let target = closing[id], !host.seeded("dialog-skips-retired-close") { retire(target) }
+            if let target = closing[id] { retire(target) }
             actionShapes[id] = nil
         }
         for id in ids {
@@ -169,6 +172,10 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             }
             let fresh=controllers[id] == nil
             if fresh {controllers[id]=make(id);actionShapes[id]=shape}
+            if let held = presented[id], let target = s.nativeTarget(id),
+               target.target.generation == held.target.target.generation {
+                presented[id] = (target, held.order)
+            }
             if let root=host.views[id],let parent=parent(id),root.superview !== parent {
 #if NAVIGATION
                 for (outlet, nav) in host.navigation where nav.view.isDescendant(of: root) {
@@ -187,9 +194,12 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         }
     }
     func show(_ id: UInt32, invoker: UInt32? = nil) {
-        guard let controller = controllers[id], controller.presentingViewController == nil,
-              let owner = owner(), let snapshot = host?.snapshot, let node = snapshot.node(id) else { return }
-        let presentedTarget = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: node.generation)
+        guard var controller = controllers[id], controller.presentingViewController == nil,
+              let owner = owner(), let presentedTarget = host?.snapshot?.nativeTarget(id) else { return }
+        if controller is UIAlertController, let replacement = make(id) {
+            controllers[id] = replacement
+            controller = replacement
+        }
         controller.view.tag = Int(id)
         if row(id)?.kind == 1 {
             let target = invoker.flatMap { node in host?.snapshot?.node(node).map { (node, $0.generation) } }
@@ -238,8 +248,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         let target = presented.removeValue(forKey: id)?.target
         dismiss(id, controller)
         if let target {
-            if host.seeded("dialog-reuses-current-generation") { host.nativeInput(id, .close) }
-            else { host.nativeInput(target, .close) }
+            let captured = host.seeded("dialog-reuses-current-generation")
+                ? host.snapshot?.nativeTarget(id) ?? target : target
+            host.nativeInput(captured, .close)
         }
     }
     @discardableResult func activate(_ id: UInt32) -> Bool {
@@ -248,10 +259,11 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         if let part=part,row(part.owner) == nil,invocation == nil {return false}
         guard part?.part == 4 || invocation != nil else {return false}
         if let part, part.part == 4, let owner = row(part.owner), owner.kind == 0 || owner.kind == 2 {
-            handlers[id]? { [weak self] target, _ in self?.deliverAlert(target) == true }
+            handlers[id]? { [weak self] target, close in self?.deliverAlert(target, then: close) == true }
             return true
         }
-        if !host.seeded("alert-loses-action") {host.nativeInput(id,.activate)}
+        guard let captured = s.nativeTarget(id) else { return false }
+        if !host.seeded("alert-loses-action") { host.nativeInput(captured, .activate) }
         if let part, part.part == 4 {close(part.owner);return true}
         if let i=invocation {
             switch i.command {
@@ -265,34 +277,43 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         return true
     }
     func requestClose(_ id: UInt32) {
+        guard let target = presented[id]?.target else { return }
+        requestClose(target)
+    }
+    func requestClose(_ target: NativeTarget) {
+        let id = target.target.node
         guard pending == nil,row(id)?.closedby != 0 else {return}
         let next = request + 1
-        if host?.nativeInput(id, .requestclose, request: next) == true { request = next; pending = (next, id) }
+        if host?.nativeInput(target, .requestclose, request: next) == true {
+            request = next
+            pending = (next, id)
+            DispatchQueue.main.async { [weak self] in self?.completeRequest(next) }
+        }
     }
-    private func retire(_ target: ExactSceneTarget) {
-        if pending != nil && host?.seeded("dialog-clobbers-pending-dismissal") != true {
-            host?.worked("dialog-retirement-deferred", target.node)
+    private func retire(_ target: NativeTarget) {
+        if pending != nil {
+            host?.worked("dialog-retirement-deferred", target.target.node)
             deferredRetirements.append(target)
         } else {
             postRetirement(target)
         }
     }
-    private func postRetirement(_ captured: ExactSceneTarget) {
-        guard let host, let session = host.session else { return }
-        var target = captured
-        host.worked("dialog-retirement-post", target.node)
-        if exact_session_native(session, &target, SceneNativeEvent.close.rawValue, 0, nil, 0) {
-#if RESIDENT
-            host.hostWitness.delivered()
+    private func postRetirement(_ captured: NativeTarget) {
+        guard let host else { return }
+        host.worked("dialog-retirement-post", captured.target.node)
+        let reportsRefusal = host.seeded("dialog-labels-retirement-refusal")
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+        // A retained generation can still receive Close after the publication advances.
+        let address = captured.target
+        guard reportsRefusal || (host.snapshot?.node(address.node)?.generation == address.generation
+                                  && host.snapshot?.inert(address.node) == false) else { return }
 #endif
-            host.runPosted()
-        } else if host.seeded("dialog-labels-retirement-refusal") {
-            host.refuse(host.sessionError())
-        }
+        host.nativeInput(captured, .close, reportError: reportsRefusal)
     }
     private func flushRetirements() {
         guard pending == nil, !deferredRetirements.isEmpty else { return }
-        for target in deferredRetirements where presented[target.node]?.target.generation != target.generation {
+        for target in deferredRetirements
+            where presented[target.target.node]?.target.target.generation != target.target.generation {
             postRetirement(target)
             if host?.seeded("dialog-repeats-retirement-post") == true { postRetirement(target) }
         }
@@ -302,14 +323,22 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         pending = nil
         deferredRetirements.removeAll()
     }
-    func completeRequest() {
+    private func completeRequest(_ completed: UInt64) {
+        guard let pending, pending.0 == completed else { return }
+        let answer = decision(pending.0, pending.1)
+        if answer == nil && host?.seeded("dialog-keeps-stale-request") == true { return }
+        self.pending = nil
         defer { flushRetirements() }
-        guard let host=host,let session=host.session,let pending=pending else {return}
-        var answer=ExactSceneNativeDecision()
-        guard exact_session_native_decision(session,&answer),answer.request == pending.0,answer.node == pending.1 else {return}
-        self.pending=nil
-        guard answer.generation == host.snapshot?.node(pending.1)?.generation else {return}
+        guard let host, let answer,
+              answer.generation == presented[pending.1]?.target.target.generation else { return }
         if answer.allowed != 0 || host.seeded("cancel-request-ignored") {close(pending.1)}
+    }
+    private func decision(_ request: UInt64, _ node: UInt32) -> ExactSceneNativeDecision? {
+        guard let session = host?.session else { return nil }
+        var answer=ExactSceneNativeDecision()
+        guard exact_session_native_decision(session,&answer),answer.request == request,answer.node == node
+        else { return nil }
+        return answer
     }
     func presentationControllerShouldDismiss(_ presentationController: UIPresentationController) -> Bool {false}
     func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
@@ -344,7 +373,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
               let handler=handlers[id] else {throw NSError(domain:"alert action is disabled or retired; inspect the presented action",code:1)}
         // UIKit dismisses before invoking its action handler. The session uses that same closure.
         let action = { [weak self] in
-            handler(deliver ?? { target, _ in self?.deliverAlert(target) == true })
+            handler(deliver ?? { target, close in self?.deliverAlert(target, then: close) == true })
             finished()
         }
         if host.seeded("alert-handler-before-dismiss") || host.seeded("alert-keeps-open") {action()}

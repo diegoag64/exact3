@@ -3,6 +3,7 @@ use super::*;
 use exact_scene::{NativeDecision, NativeEvent};
 /// # Safety
 /// Session and target are live; value contains len readable UTF-8 bytes.
+#[cfg(not(exact_canvas_field_events))]
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_native(
     raw: *mut c_void,

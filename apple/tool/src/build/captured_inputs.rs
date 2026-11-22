@@ -12,6 +12,7 @@ impl CapturedInputs {
     ) -> Option<Self> {
         use exact_plan::EventKind;
         let shown = crate::selection::alerts(plan)
+            || crate::selection::hrefs(plan)
             || crate::selection::native(plan, "Field")
             || plan.handlers.iter().any(|h| {
                 matches!(
@@ -51,6 +52,7 @@ impl CapturedInputs {
                         | "refuse"
                         | "press"
                         | "text"
+                        | "native"
                         | "run"
                         | "run_shown"
                         | "shown_identity"
@@ -111,10 +113,10 @@ impl CapturedInputs {
             "void *, uint64_t, const ExactSceneTarget *, double",
         );
         emit(
-            native,
+            native && self.shown,
             "native",
             "bool",
-            "void *, const ExactSceneTarget *, uint32_t, uint64_t, const uint8_t *, size_t",
+            "void *, const ExactSceneTarget *, const ExactShownIdentity *, uint32_t, uint64_t, const uint8_t *, size_t, bool *",
         );
         emit(
             native,

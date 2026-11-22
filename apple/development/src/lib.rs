@@ -376,32 +376,45 @@ pub unsafe extern "C" fn exact_host_alert_action(
     let listener = &mut *raw.cast::<Listener>();
     #[cfg(not(exact_apple_canvas))]
     {
-        if _shown.is_null() || !exact_apple_images::admits_alert(session, *target, *_shown) {
-            listener.alert_verdict = Some(Verdict::Dropped);
-            return false;
-        }
-        let result = exact_apple_images::drain_input(session);
-        if !(&mut *session.cast::<Session>()).record(result) {
-            return false;
-        }
-        if !exact_apple_images::admits_alert(session, *target, *_shown) {
-            listener.alert_verdict = Some(Verdict::Dropped);
-            return false;
-        }
+        let verdict = if _shown.is_null() {
+            Verdict::Dropped
+        } else {
+            match exact_apple_images::deliver_alert(session, *target, *_shown) {
+                Ok(verdict) => verdict,
+                Err(error) => return (&mut *session.cast::<Session>()).record(Err(error)),
+            }
+        };
+        listener.alert_verdict = Some(verdict);
+        verdict == Verdict::Accepted
     }
-    let session = &mut *session.cast::<Session>();
-    let Ok(engine) = session.engine() else {
-        return false;
-    };
-    let queued = engine.post(Event::Native {
-        target: *target,
-        kind: exact_scene::NativeEvent::Activate,
-        request: 0,
-        value: String::new(),
-    });
-    let delivered = queued == Verdict::Queued;
-    listener.alert_verdict = Some(if delivered { engine.run() } else { queued });
-    delivered
+    #[cfg(exact_apple_canvas)]
+    {
+        let session = &mut *session.cast::<Session>();
+        let Ok(engine) = session.engine() else {
+            return false;
+        };
+        let event = Event::Native {
+            target: *target,
+            kind: exact_scene::NativeEvent::Activate,
+            request: 0,
+            value: String::new(),
+        };
+        #[cfg(exact_canvas_field_events)]
+        let queued = if let Some(shown) = _shown.as_ref() {
+            use exact_engine_api::ShownInputs;
+            let target = *target;
+            engine
+                .engine
+                .post_shown(*shown, target.revision, target.generation, event)
+        } else {
+            Verdict::Dropped
+        };
+        #[cfg(not(exact_canvas_field_events))]
+        let queued = engine.post(event);
+        let delivered = queued == Verdict::Queued;
+        listener.alert_verdict = Some(if delivered { engine.run() } else { queued });
+        delivered
+    }
 }
 /// # Safety
 /// Owners exclusive on main; texts is readable JSON, count writable; output borrowed until next call.

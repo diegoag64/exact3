@@ -169,6 +169,28 @@ macro_rules! entry {
                 Err(error) => s.base.record(Err(error)),
             }
         }
+
+        #[cfg(exact_native)]
+        #[export_name = concat!($prefix, "native")]
+        pub unsafe extern "C" fn exact_images_native(
+            raw: *mut c_void,
+            target: *const Target,
+            shown: *const ShownIdentity,
+            kind: u32,
+            request: u64,
+            value: *const u8,
+            len: usize,
+            queued: *mut bool,
+        ) -> bool {
+            let s = &mut *raw.cast::<SelectedSession>();
+            *queued = false;
+            match exact_apple_session::captured_session::native_input(
+                *target, kind, request, value, len,
+            ) {
+                Ok(input) => s.post_native(*shown, *target, input, &mut *queued),
+                Err(error) => s.base.record(Err(error)),
+            }
+        }
     };
     (clock, $prefix:literal) => {
         #[export_name = concat!($prefix, "wake")]
@@ -190,9 +212,26 @@ macro_rules! entry {
         /// # Safety
         /// Session is live and exclusive.
         #[cfg(exact_native)]
-        pub unsafe fn admits_alert(raw: *mut c_void, target: Target, shown: ShownIdentity) -> bool {
+        pub unsafe fn deliver_alert(
+            raw: *mut c_void,
+            target: Target,
+            shown: ShownIdentity,
+        ) -> Result<Verdict, String> {
             let s = &mut *raw.cast::<SelectedSession>();
-            s.shown == Some(shown) && s.accepts_shown_target(target)
+            if s.shown != Some(shown) {
+                return Ok(Verdict::Dropped);
+            }
+            s.drain::<0>(DISPATCH, &mut false)?;
+            let event = Event::Native {
+                target,
+                kind: exact_core_scene::NativeEvent::Activate,
+                request: 0,
+                value: String::new(),
+            };
+            run_captured(&mut s.base, |loaded| {
+                dispatch_shown(&s.images, &mut loaded.engine, shown, target, event)
+            })
+            .map(|(verdict, _)| verdict)
         }
 
         /// # Safety

@@ -1019,6 +1019,13 @@ fn build_at(
         if navigation && resident.is_none() {
             sources.push(root().join("apple/tool/tests/navigation/Walk.swift"));
         }
+        if app == "phase-urls" {
+            args.extend(strings(&["-D", "NAV_POP_ACCEPTANCE"]));
+        }
+        if app == "native-callbacks" {
+            sources.push(root().join("apple/tool/tests/navigation/NativeCallbacks.swift"));
+            args.extend(strings(&["-D", "NATIVE_CALLBACK_ACCEPTANCE"]));
+        }
         if !reference {
             sources.push(root().join("apple/swift/AppliedTree.swift"));
         }

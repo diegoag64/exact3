@@ -46,25 +46,34 @@ fn source(name: &str, paint: &str, cover: bool, inner: bool) -> PathBuf {
     )
 }
 
+fn fixture_attributes(source: &str, anchor: &str, attributes: &str) -> Option<String> {
+    (source.matches(anchor).count() == 1)
+        .then(|| source.replacen(anchor, &format!("{anchor} {attributes}"), 1))
+}
+
+#[test]
+fn fixture_attributes_refuse_absent_and_repeated_anchors() {
+    assert_eq!(
+        fixture_attributes("column", "column", "width=100").as_deref(),
+        Some("column width=100")
+    );
+    assert!(fixture_attributes("row", "column", "width=100").is_none());
+    assert!(fixture_attributes("column\ncolumn", "column", "width=100").is_none());
+}
+
 fn source_with(template: &str, name: &str, paint: &str, cover: bool, inner: bool) -> PathBuf {
     let dir = root().join("target/aphase1").join(name);
     fs::create_dir_all(&dir).unwrap();
-    let mut text = template.to_owned();
     let anchor = if inner {
         "column flex=1 min-height=0 position=\"relative\""
     } else {
         "main display=\"flex\""
     };
-    assert_eq!(text.matches(anchor).count(), 1);
-    let attributes = paint.to_string();
-    text = text.replacen(anchor, &format!("{anchor} {attributes}"), 1);
+    let mut text = fixture_attributes(template, anchor, paint)
+        .expect("the fixture attributes need one anchor");
     if cover {
-        assert_eq!(text.matches("main display=\"flex\"").count(), 1);
-        text = text.replacen(
-            "main display=\"flex\"",
-            "main display=\"flex\" viewport-fit=\"cover\"",
-            1,
-        );
+        text = fixture_attributes(&text, "main display=\"flex\"", "viewport-fit=\"cover\"")
+            .expect("the viewport fixture needs one root");
     }
     fs::write(dir.join("app.contract"), text).unwrap();
     fs::copy(root().join("apps/hello/app.json"), dir.join("app.json")).unwrap();
@@ -569,11 +578,57 @@ fn finish(case: &str, failures: &[Checkpoint]) {
     eprintln!("{case}: {} mismatches", observed.len());
 }
 
+fn retired_outlet_did_show_posts_no_back(
+    device: &mut Simulator,
+    product: &Product,
+    development: bool,
+) -> Result<()> {
+    let steps = [
+        json!({"remember-navigation": "yes"}),
+        json!({"open": "/second"}),
+        json!({"open": "/detail"}),
+        json!({"retired-pop": "yes"}),
+    ];
+    let check = |row: &Value| {
+        row["turns"] == 0
+            && row["publications"] == 0
+            && row["url"] == "/detail"
+            && (!development || row["posts"] == 0)
+    };
+    let control = walk_capturing(device, product, "/detail", &steps, "", |_| false)?;
+    let observed = &control["walk"][3]["retiredPop"];
+    assert!(check(observed), "retired outlet posted Back: {observed}");
+    eprintln!("retired outlet didShow development={development}: {observed}");
+    if development {
+        let seeded = walk_capturing(
+            device,
+            product,
+            "/detail",
+            &steps,
+            "ignores-pop-outlet",
+            |_| false,
+        )?;
+        let observed = &seeded["walk"][3]["retiredPop"];
+        assert!(
+            !check(observed) && observed["posts"] == 1,
+            "outlet identity seed: {observed}"
+        );
+        eprintln!("ignores-pop-outlet refused: retired outlet posted Back: {observed}");
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "compares three cold URLs and six live ordered pairs on an owned simulator"]
 fn live_and_cold_tab_urls_match_the_hostless_engine() -> Result<()> {
     prepare_native()?;
-    let source = source("urls", "", false, false);
+    let outlets = fixture_attributes(
+        include_str!("navigation/tabbed.contract"),
+        "column role=\"tabpanel\"",
+        "navigationBack=\"back\"",
+    )
+    .expect("the outlet witness needs one tab panel template");
+    let source = source_with(&outlets, "urls", "", false, false);
     let mut device = Simulator::named(&format!("phase-url-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         let mut failures = vec![];
@@ -587,6 +642,7 @@ fn live_and_cold_tab_urls_match_the_hostless_engine() -> Result<()> {
                 "phase-urls",
                 &source,
             )?;
+            retired_outlet_did_show_posts_no_back(&mut device, &product, development)?;
             for cold in ["/", "/second", "/detail"] {
                 let targets = ["/", "/second", "/detail"]
                     .into_iter()
@@ -815,7 +871,7 @@ fn visit_dialog_follows_its_tab_and_session_dialog_stays_presented() -> Result<(
             let actual = walk_capturing(&mut device, &product, "/", &steps, "", |_| false)?;
             assert_eq!(actual["walk"][1]["alert"], alert, "{control}");
             for (index, row) in actual["walk"].as_array().unwrap().iter().enumerate() {
-                if let Err(why) = check_dialog_count(row, [u64::from(!stays && !alert && index >= 3), u64::from(alert && index >= 3), 0]) {
+                if let Err(why) = check_dialog_count(row, [0; 3]) {
                     findings.push(format!("development={development}, {control}, checkpoint {index}: {why}"));
                 }
                 let expected_work = if index == 3 { 2 } else { 0 };
@@ -842,13 +898,6 @@ fn visit_dialog_follows_its_tab_and_session_dialog_stays_presented() -> Result<(
                     "{why}"
                 );
                 eprintln!("keeps-inactive-dialog refused: {why}");
-                let skipped = walk_capturing(&mut device, &product, "/", &steps, "dialog-skips-retired-close", |_| false)?;
-                if let Err(why) = check_dialog_count(&skipped["walk"][3], [1, 0, 0]) {
-                    assert!(why.to_string().contains("Closes: 0, 0, 0, cancels: 0"), "{why}");
-                    eprintln!("dialog-skips-retired-close refused: {why}");
-                } else {
-                    findings.push("dialog-skips-retired-close escaped the close count".into());
-                }
             }
         }
         if development {
@@ -1306,7 +1355,7 @@ fn nested_dialog_retirements_deliver_each_close_once() -> Result<()> {
                         json!({"open":"/second"}),
                         json!({"open":"/"}),
                     ],
-                    [1, 1, 0],
+                    [0; 3],
                     2,
                 ),
                 (
@@ -1365,7 +1414,11 @@ fn nested_dialog_retirements_deliver_each_close_once() -> Result<()> {
                 eprintln!("dialog-retries-refused-retirement refused: {error}");
                 let old = walk_capturing(&mut device, &product, "/", &steps, "dialog-labels-retirement-refusal", |_| false)?;
                 let error = check_reopen(&old).expect_err("a retirement refusal showed a label");
-                assert!(error.to_string().contains("retirement showed \"native input QueueFull"), "{error}");
+                assert!(
+                    error.to_string().contains("retirement showed")
+                        && error.to_string().contains("QueueFull"),
+                    "{error}"
+                );
                 eprintln!("dialog-labels-retirement-refusal refused: {error}");
             }
             let disposed = walk_capturing(

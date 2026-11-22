@@ -2,8 +2,8 @@
 # apple/ledger.toml attributes these bytes by group. The shared list-maximum code
 # in 03bfc8d0 changes attribution within these totals.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 3024 # Deferred UIKit alert actions keep the authority and target of their installed handler.
-swift_lines = 4306 # Alert authority checks and the retired timer callback guard.
+applier_lines = 3125 # UIKit keeps the installed alert action's authority and matches a dismissal to its dispatched request.
+swift_lines = 4413 # Native input carries the mounted target, and the simulator retains the earlier outlet for its pop comparison.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

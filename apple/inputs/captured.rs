@@ -437,8 +437,6 @@ macro_rules! host {
             host_entries!($prefix, E);
             exact_apple_session::drive_entries!($prefix, E);
             #[cfg(exact_native)]
-            exact_apple_session::native_entries!($prefix, E);
-            #[cfg(exact_native)]
             exact_apple_session::viewport_entries!($prefix, E);
             $(enable!($extra, $prefix $(, $flag)?);)*
             constructors!($prefix,
@@ -454,6 +452,8 @@ macro_rules! host {
 macro_rules! enable {
     (shown, $prefix:literal) => {
         shown_entries!($prefix, E);
+        #[cfg(exact_native)]
+        exact_apple_session::native_entries!($prefix, E);
     };
     (clock, $prefix:literal, $shown:literal) => {
         clock_entries!($prefix, $shown);

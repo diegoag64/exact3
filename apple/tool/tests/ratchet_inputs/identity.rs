@@ -380,6 +380,39 @@ pub struct Artifact<'a> {
     pub link_map: &'a Path,
 }
 
+pub(super) fn text_growth(
+    control: Artifact<'_>,
+    candidate: Artifact<'_>,
+) -> Comparison<(u64, u64, Vec<String>)> {
+    let read = |path: &Path| fs::read(path).map_err(|error| format!("read {path:?}: {error}"));
+    let before = Image::read(read(control.executable)?)?;
+    let after = Image::read(read(candidate.executable)?)?;
+    let code = |image: &Image| {
+        image
+            .sections
+            .get("__TEXT,__text")
+            .copied()
+            .ok_or_else(|| "device product has no linked text".to_owned())
+    };
+    let before_code = code(&before)?;
+    let after_code = code(&after)?;
+    let before_map = read(control.link_map)?;
+    let after_map = read(candidate.link_map)?;
+    let in_text = |code: Section, symbol: &Symbol<'_>| {
+        code.file_offset(symbol.address, symbol.size).is_some()
+    };
+    let changed = symbol_differences(
+        symbols(&before_map)?
+            .into_iter()
+            .filter(|symbol| in_text(before_code, symbol)),
+        symbols(&after_map)?
+            .into_iter()
+            .filter(|symbol| in_text(after_code, symbol)),
+        before.bytes == after.bytes,
+    );
+    Ok((before_code.size, after_code.size, changed))
+}
+
 pub fn compare(control: Artifact<'_>, candidate: Artifact<'_>) -> Comparison<String> {
     let read = |path| fs::read(path).map_err(|error| format!("read {path:?}: {error}"));
     let before = Image::read(read(control.executable)?)?;

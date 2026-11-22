@@ -1,21 +1,75 @@
 import UIKit
-extension SessionView {
-    @discardableResult func nativeInput(_ id: UInt32,_ kind:SceneNativeEvent,request:UInt64=0,value:String="") -> Bool {
-        guard let s=snapshot,let node=s.node(id) else {return false}
-        return nativeInput(ExactSceneTarget(revision:s.header.revision,node:id,generation:node.generation),kind,request:request,value:value)
-    }
-    @discardableResult func nativeInput(_ aimed:ExactSceneTarget,_ kind:SceneNativeEvent,request:UInt64=0,value:String="") -> Bool {
-        guard let session=session else {return false}
-        var target=aimed
-#if DEVELOPMENT
-        if seeded("stale-generation-accepted"),let generation=snapshot?.node(target.node)?.generation {target.generation=generation}
+
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+typealias NativeTarget = ShownTarget
+#else
+struct NativeTarget {
+    var target: ExactSceneTarget
+}
 #endif
-        let bytes=Array(value.utf8)
-        if !bytes.withUnsafeBufferPointer({exact_session_native(session,&target,kind.rawValue,request,$0.baseAddress,$0.count)}) {refuse(sessionError());return false}
+
+extension Snapshot {
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+    func publishNativeInputs(_ session: UnsafeMutableRawPointer) {
+#if CANVAS_FIELD_EVENTS
+        authority = exact_canvas_shown_identity(session).map(ShownAuthority.init)
+#else
+        authority = exact_session_shown_identity(session).map(ShownAuthority.init)
+#endif
+    }
+#endif
+    func nativeTarget(_ id: UInt32) -> NativeTarget? {
+        guard let node = node(id) else { return nil }
+        let target = ExactSceneTarget(revision: header.revision, node: id, generation: node.generation)
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+        return shown(target)
+#else
+        return NativeTarget(target: target)
+#endif
+    }
+}
+
+extension SessionView {
+    @discardableResult func nativeInput(
+        _ input: NativeTarget, _ kind: SceneNativeEvent, request: UInt64 = 0,
+        value: String = "", reportError: Bool = true
+    ) -> Bool {
+        guard let session else { return false }
+        var target = input.target
+#if DEVELOPMENT
+        if seeded("stale-generation-accepted"), let generation = snapshot?.node(target.node)?.generation {
+            target.generation = generation
+        }
+#endif
+        let bytes = Array(value.utf8)
+#if CANVAS_FIELD_EVENTS
+        var queued = false
+        let accepted = bytes.withUnsafeBufferPointer {
+            exact_canvas_post_native(session, &target, input.authority.raw, kind.rawValue, request,
+                                     $0.baseAddress, $0.count, &queued)
+        }
+#elseif CAPTURED_SHOWN
+        var queued = false
+        let accepted = bytes.withUnsafeBufferPointer {
+            exact_session_native(session, &target, input.authority.raw, kind.rawValue, request,
+                                 $0.baseAddress, $0.count, &queued)
+        }
+#else
+        let accepted = bytes.withUnsafeBufferPointer {
+            exact_session_native(session, &target, kind.rawValue, request, $0.baseAddress, $0.count)
+        }
+        let queued = accepted
+#endif
+        if !accepted && reportError { refuse(sessionError()) }
+        guard queued else { return false }
 #if RESIDENT
         hostWitness.delivered()
 #endif
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+        runPosted(shown: true)
+#else
         runPosted()
+#endif
         return true
     }
 }

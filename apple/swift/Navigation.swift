@@ -270,7 +270,7 @@ extension SessionView: UINavigationControllerDelegate {
     }
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
         guard !installing,
-              let outlet = navigation.first(where: { $0.value === navigationController })?.key else { return }
+              let outlet = navigation.first(where: { $0.value === navigationController || seeded("ignores-pop-outlet") })?.key else { return }
         let entries = entriesForPop(outlet)
         // Compare the shown platform destination with the entries; the native array is never the stack.
         guard let top = entries.last, controllers[top.visit] !== viewController else { return }

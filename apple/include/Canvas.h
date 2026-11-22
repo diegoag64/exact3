@@ -28,3 +28,9 @@ bool exact_canvas_appearance(void *, bool);
 uint32_t exact_canvas_test_node(void *, const uint8_t *, size_t);
 void exact_canvas_work(const void *, size_t *);
 bool exact_canvas_apply_drawing(void *, void *, const void *, bool);
+ExactShownIdentity *exact_canvas_shown_identity(void *);
+bool exact_canvas_shown_identity_same(const ExactShownIdentity *, const ExactShownIdentity *);
+void exact_canvas_shown_identity_release(ExactShownIdentity *);
+bool exact_canvas_post_native(void *, const ExactSceneTarget *, const ExactShownIdentity *,
+                              uint32_t, uint64_t, const uint8_t *, size_t, bool *);
+bool exact_canvas_run_native(void *, bool *);

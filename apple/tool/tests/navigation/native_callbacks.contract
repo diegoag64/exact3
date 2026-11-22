@@ -1,0 +1,72 @@
+routes nav
+  tab first "/"
+    detail "/detail"
+  tab second "/second"
+component App
+  state callbacks = 0
+  state publications = 0
+  state divisor = 1
+  state sheetKey = 0
+  state closeDivisor = 1
+  action navigate(url: string)
+    nav = url == "/" ? back(nav) : go(nav, url)
+    callbacks = callbacks + 1
+  action record
+    callbacks = callbacks + 1
+  action cancel
+    callbacks = callbacks + 1
+    preventDefault()
+  action publish
+    publications = publications + 1
+  action abort
+    let denominator = divisor - 1
+    callbacks = callbacks + 1
+    divisor = 1 / denominator
+  action replaceSheet
+    sheetKey = sheetKey + 1
+  action armAbort
+    closeDivisor = 0
+  action permitClose
+    closeDivisor = 1
+  action retryClose
+    callbacks = callbacks + 1
+    divisor = 1 / closeDivisor
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%" navigate=navigate color="#000000"
+      for e in stack(nav) key=e.id
+        column width="100%"
+          text e.name
+      column position="absolute" top=140 left=10
+        text `Callbacks: ${callbacks}, publications: ${publications}`
+        link href="/second" aria-label="Navigate Tab" color="#007aff"
+          text "Navigate Tab"
+        link href="/" aria-label="Navigate Back" color="#007aff"
+          text "Navigate Back"
+        button press=record
+          text "Activate"
+        button press=abort
+          text "Abort"
+        button press=publish
+          text "Publish step"
+        button commandfor="sheet" command="show-modal"
+          text "Show native sheet"
+      dialog id="sheet" aria-label="Native sheet" width=320 height=220 close=record cancel=cancel
+        text "Native sheet"
+        button press=publish
+          text "Publish in sheet"
+      button commandfor="allowed" command="show-modal"
+        text "Show allowed sheet"
+      dialog id="allowed" aria-label="Allowed sheet" width=320 height=220
+        text "Allowed sheet"
+      for key in [sheetKey] key=key
+        button commandfor="retry-sheet" command="show-modal"
+          text "Show retry sheet"
+        dialog id="retry-sheet" aria-label="Retry sheet" width=320 height=220 close=record cancel=retryClose
+          text "Retry sheet"
+          text `Request mode: ${closeDivisor}`
+          button press=replaceSheet
+            text "Replace request sheet"
+          button press=armAbort
+            text "Arm request abort"
+          button press=permitClose
+            text "Permit request"

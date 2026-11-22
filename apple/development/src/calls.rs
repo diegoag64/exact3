@@ -8,7 +8,7 @@ use exact_apple_session::canvas::Interim as CallEngine;
 use exact_engine_api::{Call, Calls as _, Reply};
 use exact_engine_interim::Calling;
 #[cfg(exact_apple_canvas)]
-type Source = exact_engine_interim::AppSources;
+type Source = exact_apple_session::canvas::InputSource;
 #[cfg(not(exact_apple_canvas))]
 type Source = super::ResidentSource;
 #[cfg(not(exact_apple_canvas))]

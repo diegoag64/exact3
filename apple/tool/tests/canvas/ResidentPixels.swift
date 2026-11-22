@@ -23,6 +23,19 @@ final class ResidentCanvasPixels {
     private var rows: [String: [String: Any]] = [:]
     private var scheduled = false
     private var seeded = false
+#if CANVAS_FIELD_EVENTS
+    private var fieldOrigin: NativeTarget?
+    private var fieldBefore: (turns: Int, revision: UInt64)?
+
+    private func fieldTurns(_ session: UnsafeMutableRawPointer) -> Int? {
+        let bytes = Array(#"{"inspect":true}"#.utf8)
+        let read = bytes.withUnsafeBufferPointer { bytes in
+            stringBytes { exact_session_drive(session, bytes.baseAddress, bytes.count, $0) }
+        }
+        let record = (try? JSONSerialization.jsonObject(with: Data(read.utf8))) as? [String: Any]
+        return (record?["turns"] as? [[String: Any]])?.count
+    }
+#endif
 #if IMAGES
     private var firstImageRevision: UInt64 = 0
     private var firstImagePaintedPixels = 0
@@ -162,6 +175,9 @@ final class ResidentCanvasPixels {
                   let drawing = canvas("drawing", host), !drawing.drawing.bounds.isEmpty else { return }
             switch phase {
             case "mount":
+#if CANVAS_FIELD_EVENTS
+                fieldOrigin = host.snapshot?.nativeTarget(id)
+#endif
                 guard field.becomeFirstResponder() else { return finish("UIKit refused first responder") }
                 phase = "focus"
                 published()
@@ -172,6 +188,23 @@ final class ResidentCanvasPixels {
                 published()
             case "blur":
                 rows["blur"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder]
+#if CANVAS_FIELD_EVENTS
+                guard let origin = fieldOrigin, let revision = host.snapshot?.header.revision,
+                      origin.target.revision < revision, let turns = fieldTurns(session) else {
+                    return finish("field witness needs a replaced publication and its held callback")
+                }
+                fieldBefore = (turns, revision)
+                host.nativeInput(origin, .focus)
+                phase = "stale-field"
+                published()
+#endif
+            case "stale-field":
+#if CANVAS_FIELD_EVENTS
+                guard let before = fieldBefore, let revision = host.snapshot?.header.revision,
+                      let turns = fieldTurns(session) else { return finish("field witness lost the turn record") }
+                rows["stale"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder,
+                                 "turns": turns - before.turns, "publications": revision - before.revision]
+#endif
 #if DEVELOPMENT
                 host.seedOverride = "field-drops-authored-focus"
                 guard field.becomeFirstResponder() else { return finish("UIKit refused seeded first responder") }

@@ -27,4 +27,4 @@ exact-kernel = { path = "../../kernel" }
 sha2 = "0.10"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_app_calls)', 'cfg(exact_canvas_draw)', 'cfg(exact_apple_canvas)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact_app_calls)', 'cfg(exact_canvas_draw)', 'cfg(exact_apple_canvas)', 'cfg(exact_canvas_field_events)'] }

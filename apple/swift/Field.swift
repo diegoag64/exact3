@@ -9,7 +9,7 @@ extension SessionView: UITextFieldDelegate {
         guard views[id] === field, let snapshot, let node = snapshot.node(id),
               !snapshot.inert(id), node.flags & SceneFlag.disabled == 0 else { return }
         if kind == .focus && seeded("field-drops-authored-focus") { return }
-        nativeInput(id, kind)
+        if let target = snapshot.nativeTarget(id) { nativeInput(target, kind) }
     }
 #endif
     func installField(_ field: UITextField) {

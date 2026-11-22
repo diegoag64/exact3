@@ -104,6 +104,27 @@ extension FrameObserver {
 #if ALERTS
             if h.dialogues.moving || controller.presentedViewController?.isBeingDismissed == true { return true }
 #endif
+#if NAV_POP_ACCEPTANCE
+            if walkNext > 0, var pop = walk[walk.count - 1]["retiredPop"] as? [String: Any] {
+                pop["turns"] = try turns(h).count - (pop["turnsBefore"] as! Int)
+                pop["publications"] = h.snapshot!.header.revision - (pop["revisionBefore"] as! UInt64)
+                pop["url"] = h.session.map { session in stringBytes { exact_session_url(session, $0) } }
+                walk[walk.count - 1]["retiredPop"] = pop
+            }
+#endif
+#if NATIVE_CALLBACK_ACCEPTANCE
+            if walkNext > 0, steps[walkNext - 1]["native-request-ui"] != nil {
+                let checkpoint = walk.count - 1
+                if var request = walk[checkpoint]["nativeRequest"] as? [String: Any] {
+                    request["turns"] = try turns(h).count - (request["turnsBefore"] as! Int)
+                    request["publications"] = h.snapshot!.header.revision - (request["revisionBefore"] as! UInt64)
+                    request["pending"] = h.dialogues.pending != nil
+                    request["presented"] =
+                        h.dialogues.controllers[request["node"] as! UInt32]?.presentingViewController != nil
+                    walk[checkpoint]["nativeRequest"] = request
+                }
+            }
+#endif
             let labels = h.views.compactMap { id, v -> [String: Any]? in
                 guard v is UILabel || v is UIButton else { return nil }
                 let text = (v as? UILabel)?.text ?? (v as? UIButton)?.title(for: .normal) ?? ""
@@ -245,7 +266,9 @@ extension FrameObserver {
                 "milliseconds": (CACurrentMediaTime() - start) * 1000]
     }
 
-    private func turns(_ h: SessionView) throws -> [[String: Any]] {
+#endif
+#if DEVELOPMENT || NATIVE_CALLBACK_ACCEPTANCE || NAV_POP_ACCEPTANCE
+    func turns(_ h: SessionView) throws -> [[String: Any]] {
         guard let session = h.session else {
             throw NSError(domain: "walk has no session to inspect", code: 1)
         }
@@ -460,7 +483,63 @@ extension FrameObserver {
         return points.map { [Double($0.x), Double($0.y)] }
     }
 
+#if NAV_POP_ACCEPTANCE
+    private func deliverRetiredPop(_ h: SessionView) throws -> [String: Any] {
+        guard let retired = retiredNavigation, let snapshot = h.snapshot,
+              h.navigation.count == 1, let live = h.navigation.values.first, live !== retired,
+              let previous = live.viewControllers.dropLast().last, live.topViewController !== previous else {
+            throw NSError(domain: "the tab switch must retire the outlet and present a previous entry", code: 1)
+        }
+        let turnsBefore = try turns(h).count, start = CACurrentMediaTime()
+        let revisionBefore = snapshot.header.revision
+#if DEVELOPMENT
+        let postsBefore = h.navigationTrace.count
+#endif
+        h.navigationController(retired, didShow: previous, animated: true)
+        var sample: [String: Any] = ["turnsBefore": turnsBefore, "revisionBefore": revisionBefore,
+                                     "milliseconds": (CACurrentMediaTime() - start) * 1000]
+#if DEVELOPMENT
+        sample["posts"] = h.navigationTrace.count - postsBefore
+#endif
+        return sample
+    }
+#endif
+
     private func drive(_ step: [String: String], _ controller: ScreenController, _ h: SessionView, _ window: UIWindow) throws {
+#if NAV_POP_ACCEPTANCE
+        if step["remember-navigation"] != nil {
+            guard h.navigation.count == 1, let nav = h.navigation.values.first, nav.viewControllers.count == 2 else {
+                throw NSError(domain: "retired pop needs one outlet with a previous entry", code: 1)
+            }
+            retiredNavigation = nav
+        }
+        if step["retired-pop"] != nil {
+            walk[walk.count - 1]["retiredPop"] = try deliverRetiredPop(h)
+        }
+#endif
+#if NATIVE_CALLBACK_ACCEPTANCE
+        if let step = step["native-request-setup"] { try prepareNativeRequest(h, step) }
+        if let name = step["native-capture"] {
+            let fixture = try NativeCallbackFixture.named(name)
+            let previous = try fixture.target(h)
+            let retired = SessionView(frame: h.frame, identity: h.identity)
+            defer { retired.dispose() }
+            if name == "back" { retired.open("/detail") } else { retired.take() }
+            nativeCallbackCapture = (previous, try fixture.target(retired))
+        }
+        if let name = step["native-callback"] {
+            guard let capture = nativeCallbackCapture else {
+                throw NSError(domain: "native callback comparison needs a captured publication", code: 1)
+            }
+            walk[walk.count - 1]["nativeCallbacks"] = try checkNativeCallback(h, name, capture.shown, capture.retired)
+        }
+        if let mode = step["native-request-ui"], let capture = nativeCallbackCapture {
+            walk[walk.count - 1]["nativeRequest"] = try startNativeRequest(h, capture.shown, mode: mode)
+        }
+        if step["native-abort"] != nil {
+            walk[walk.count - 1]["nativeAbort"] = try checkNativeAbort(h)
+        }
+#endif
         if let url = step["open"] { controller.open(url) }
         if step["back"] != nil {
             guard let nav = h.navigation.values.first, let entering = nav.viewControllers.dropLast().last else {
@@ -547,7 +626,7 @@ extension FrameObserver {
             }
             var target = ExactSceneTarget(revision: snapshot.header.revision, node: node.node, generation: node.generation)
             for _ in 0..<count {
-                guard postActivation(session, &target) else { throw NSError(domain: h.sessionError(), code: 1) }
+                guard postActivation(h, session, &target) else { throw NSError(domain: h.sessionError(), code: 1) }
             }
             walk[walk.count - 1]["fillTarget"] = ["accepted": count, "button": control is UIButton, "node": node.node]
         }
@@ -713,6 +792,9 @@ extension FrameObserver {
             guard replacement.node(node.node)?.generation == node.generation + 1 else {
                 throw NSError(domain: "replacement generation did not apply", code: 1)
             }
+#if CAPTURED_SHOWN
+            replacement.authority = held.authority
+#endif
             h.snapshot = replacement
             h.dialogues.close(node.node)
             h.snapshot = held
@@ -743,9 +825,19 @@ extension FrameObserver {
         }
     }
 #if NATIVE_HINTS
-    private func postActivation(_ session: UnsafeMutableRawPointer, _ target: inout ExactSceneTarget) -> Bool {
+    private func postActivation(_ h: SessionView, _ session: UnsafeMutableRawPointer, _ target: inout ExactSceneTarget) -> Bool {
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+        guard let authority = h.snapshot?.authority else { return false }
+        var queued = false
+#if CANVAS_FIELD_EVENTS
+        return exact_canvas_post_native(session, &target, authority.raw, SceneNativeEvent.activate.rawValue, 0, nil, 0, &queued) && queued
+#else
+        return exact_session_native(session, &target, authority.raw, SceneNativeEvent.activate.rawValue, 0, nil, 0, &queued) && queued
+#endif
+#else
         var empty: UInt8 = 0
         return exact_session_native(session, &target, SceneNativeEvent.activate.rawValue, 0, &empty, 0)
+#endif
     }
 #endif
 #if FIELD && ALERTS
@@ -757,13 +849,13 @@ extension FrameObserver {
         }
         var target = ExactSceneTarget(revision: snapshot.header.revision, node: node.node, generation: node.generation)
         for _ in 0..<16 {
-            guard postActivation(session, &target) else {
+            guard postActivation(h, session, &target) else {
                 throw NSError(domain: h.sessionError(), code: 1)
             }
         }
         // Hold the real queue until the tab switch, or until the sheet is presented again.
         let checkpoint = walk.count - 1
-        walk[checkpoint]["fullAtRetirement"] = !postActivation(session, &target) && h.sessionError().contains("QueueFull")
+        walk[checkpoint]["fullAtRetirement"] = !postActivation(h, session, &target) && h.sessionError().contains("QueueFull")
         h.open("/second")
         walk[checkpoint]["retirementRefusal"] = h.failure?.text
         guard draft != nil else {
@@ -774,14 +866,15 @@ extension FrameObserver {
             h.open("/")
             self.walk[checkpoint]["sameSheet"] = h.snapshot?.node(dialog.node)?.generation == dialog.generation
             var probe = ExactSceneTarget(revision: snapshot.header.revision, node: node.node, generation: node.generation)
-            self.walk[checkpoint]["fullAtReopen"] = !self.postActivation(session, &probe) && h.sessionError().contains("QueueFull")
+            self.walk[checkpoint]["fullAtReopen"] = !self.postActivation(h, session, &probe) && h.sessionError().contains("QueueFull")
             h.dialogues.show(dialog.node)
             self.walk[checkpoint]["reopened"] = h.dialogues.controllers[dialog.node]?.presentingViewController != nil
             for _ in 0..<16 { h.runPosted() }
 #if DEVELOPMENT
             if h.seeded("dialog-retries-refused-retirement") {
-                let retired = ExactSceneTarget(revision: snapshot.header.revision, node: dialog.node, generation: dialog.generation)
-                DispatchQueue.main.async { h.nativeInput(retired, .close) }
+                if let retired = snapshot.nativeTarget(dialog.node) {
+                    DispatchQueue.main.async { h.nativeInput(retired, .close) }
+                }
             }
 #endif
         }

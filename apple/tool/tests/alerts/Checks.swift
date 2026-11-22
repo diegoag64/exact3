@@ -9,7 +9,7 @@ final class AlertChecks {
     func check(_ value:Bool,_ name:String){comparisons += 1;if !value{failures.append("stage \(stage) \(name)")}}
     func id(_ label:String)->UInt32? {host?.views.first(where:{$0.value is UIControl && $0.value.accessibilityLabel==label})?.key}
     func press(_ label:String){guard let host=host,let id=id(label),let control=host.views[id] as? UIControl else{check(false,"missing \(label)");return};control.sendActions(for:.touchUpInside)}
-    func update(_ label:String){guard let host=host,let id=id(label) else {check(false,"update target \(label)");return};host.nativeInput(id,.activate)}
+    func update(_ label:String){guard let host=host,let id=id(label),let target=host.snapshot?.nativeTarget(id) else {check(false,"update target \(label)");return};host.nativeInput(target,.activate)}
     func action(_ label:String){guard let host=host,let id=id(label) else {check(false,"action target \(label)");return};do {check(try host.dialogues.press(id),"platform action \(label)")}catch{check(false,"platform action \(label): \(error)");if let owner=host.snapshot?.all.first(where:{host.dialogues.text($0)=="Remove item?"}){host.dialogues.close(owner)}}}
     func retiredAction() {
         guard let host, let action = id("Keep"),
@@ -55,8 +55,9 @@ final class AlertChecks {
         ticks=0
         switch stage {
         case 0:
-            guard let id=id("Remove"),let node=host.snapshot?.node(id) else {check(false,"stale target");finish();return}
-            host.nativeInput(ExactSceneTarget(revision:host.snapshot!.header.revision,node:id,generation:node.generation+1),.activate)
+            guard let id=id("Remove"),var target=host.snapshot?.nativeTarget(id) else {check(false,"stale target");finish();return}
+            target.target.generation += 1
+            host.nativeInput(target,.activate)
         case 1:state("none|0");press("Open alert")
         case 2:compareAlert();action("Remove")
         case 3:state("remove|1");check(alert()?.presentingViewController==nil,"action dismissed");retiredAction();press("Open alert")

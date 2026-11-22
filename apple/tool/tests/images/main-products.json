@@ -2,9 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 4168040,
-    "sha256": "bb49afa5e25011f2d846717a3ca1139789439d1c1c0169588e6cb5f93b7f1c57",
-    "content_sha256": "353ab7888b634272b8aaa19b8abf86f18e490bdffbfda259a2e99c76803c5ceb",
-    "why": "The plain session selects no captured input. Its device executable matches current main after the engine deadline query changes Rust outlining.",
+    "sha256": "13a8b6082cdf3eaa905f3a92cfb4a2ec2303bb3b4ecf6a39bba6b000d42084dc",
+    "content_sha256": "8d63f0b0a6c62d7c91c1c389ad38d1ac4b20bade5e3e942d90c0cde66d389e15",
+    "why": "Formatting moves two engine host panic source-location bytes. The plain session matches the control built with the same engine.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9312,
@@ -43,9 +43,9 @@
   },
   "notes": {
     "executable_bytes": 4609456,
-    "sha256": "4b24c1f5a00608fa95183ed6d6f656029f663b16cbcddb1aaeb51571894a9be9",
-    "content_sha256": "f7b85d6614fbdbfc827372952a148be55f6b6a592044c60f046a17417d7ad5be",
-    "why": "The shown-only field and press paths carry their publication identity. Runner teardown and outlining increase linked text. The data-constant segment crosses one file page.",
+    "sha256": "6e22c5d0b7593158dfa396cd97c8d05fccfdc39c1cc7f613b6701db68b0d296e",
+    "content_sha256": "68e6f9f552f2b4f4573cd9b1c0ae019e068a07162f08e0e072152f470df1ed5d",
+    "why": "Formatting moves four panic source-location bytes in the engine host and shown input. The shown editor matches the control built with the same engine.",
     "sections": {
       "__DATA,__bss": 944,
       "__DATA,__data": 10656,
@@ -81,15 +81,16 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1614,
       "__TEXT,__swift5_types": 92,
-      "__TEXT,__text": 3983024,
+      "__TEXT,__text": 3983012,
       "__TEXT,__unwind_info": 25320
     }
   },
   "images": {
     "executable_bytes": 4612864,
-    "sha256": "80babf383dd083a8cd4c2abb1a291b2147ed262771bc8fb1f74dde1afa2bc23d",
-    "content_sha256": "06762054f1b2ef7e1a5be19c2d9611be45cdb9c22a53adeb74fef096fc40d177",
-    "why": "The clockless image companion validates shown targets before posting them. Its dispatch and publication paths land in the captured image archive.",
+    "sha256": "1985df5a72055c5748a03d9b39668798d6fbcc2def5aa13cb150158319f6da46",
+    "content_sha256": "0115fb87706ee912ba6af716951bad8cbb27fa0e67bee2eeb57956878bbcc1dd",
+    "control_content_sha256": "34a841cbd13711dda08fdfaa6cfe9f07baa0c3aef98115d763ebee84ccf9f316",
+    "why": "Named exception. The image target routine's shared closure from the native entry adds 52 linked text bytes. The engine's non-generic walk removes the closure and returns this ceiling to 3,995,020. The captured companion still moves 24 instruction bytes in ImageSession::post_shown at equal size. Formatting moves six panic source-location bytes.",
     "sections": {
       "__DATA,__bss": 656,
       "__DATA,__data": 11208,
@@ -125,14 +126,63 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1362,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3995020,
+      "__TEXT,__text": 3995072,
       "__TEXT,__unwind_info": 26584
     }
   },
+  "list": {
+    "executable_bytes": 4769944,
+    "sha256": "0401ed2a97551817ef7f72a57967c1be10ec109ffc1f41fe8fe6da06168be03d",
+    "content_sha256": "a4d456c64a6d3df49f9b8f78bd6c2fea2f025155e05f237c2f9c5f644686f256",
+    "why": "Formatting moves four panic source-location bytes in the engine host and shown input. The list executable matches the control built with the same engine.",
+    "sections": {
+      "__DATA,__bss": 176,
+      "__DATA,__data": 10736,
+      "__DATA,__objc_classrefs": 176,
+      "__DATA,__objc_const": 5952,
+      "__DATA,__objc_data": 1512,
+      "__DATA,__objc_protorefs": 72,
+      "__DATA,__objc_selrefs": 1960,
+      "__DATA,__thread_bss": 672,
+      "__DATA,__thread_data": 608,
+      "__DATA,__thread_vars": 552,
+      "__DATA_CONST,__const": 129424,
+      "__DATA_CONST,__got": 2560,
+      "__DATA_CONST,__objc_classlist": 112,
+      "__DATA_CONST,__objc_imageinfo": 8,
+      "__DATA_CONST,__objc_protolist": 72,
+      "__TEXT,__const": 256204,
+      "__TEXT,__constg_swiftt": 1032,
+      "__TEXT,__cstring": 38898,
+      "__TEXT,__eh_frame": 27584,
+      "__TEXT,__gcc_except_tab": 3468,
+      "__TEXT,__objc_classname": 773,
+      "__TEXT,__objc_methlist": 3004,
+      "__TEXT,__objc_methname": 9236,
+      "__TEXT,__objc_methtype": 6047,
+      "__TEXT,__objc_stubs": 2848,
+      "__TEXT,__stubs": 3108,
+      "__TEXT,__swift5_capture": 96,
+      "__TEXT,__swift5_entry": 8,
+      "__TEXT,__swift5_fieldmd": 160,
+      "__TEXT,__swift5_proto": 4,
+      "__TEXT,__swift5_protos": 4,
+      "__TEXT,__swift5_reflstr": 90,
+      "__TEXT,__swift5_typeref": 968,
+      "__TEXT,__swift5_types": 80,
+      "__TEXT,__text": 4146724,
+      "__TEXT,__unwind_info": 26216
+    }
+  },
+  "navigation": {
+    "control_linked_text_bytes": 4257440,
+    "linked_text_bytes": 4258360,
+    "why": "The engine's captured native admission adds 1,828 linked text bytes over main. The Apple captured callbacks add 920 linked text bytes over that control through exact_images_clock_shown_native, Snapshot.nativeTarget and SessionView.nativeInput."
+  },
   "text-line-height": {
-    "executable_bytes": 4391104,
-    "sha256": "eea5c454eb04f4a468f1e3658b71430bc802855084728f4afc30d4fbbecdb5f2",
-    "content_sha256": "ac68fed8a52a6763cce1a5820749630b696b174fe4336f61e5ce2434eadcfd39",
-    "why": "The line-height fixture selects neither captured receiver. The shared engine changes outlining. The executable stays within its existing pages."
+    "executable_bytes": 4391176,
+    "sha256": "446207f44552e066494e20b20b25a16966be69b71204059fc3d7248e79c9f942",
+    "content_sha256": "aec4a0b70d7c09f82a9d211bf54394e0232ac3e8abceced1132ff54174662ad9",
+    "why": "The shown-only line-height fixture matches the 4,391,176-byte ledger. Formatting moves four panic source-location bytes in the engine host and shown input."
   }
 }

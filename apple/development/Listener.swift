@@ -234,14 +234,21 @@ final class HostListener {
                 }
                 do {
 #if ALERTS
-                    if try host.dialogues.press(node.uint32Value, deliver: { [self] target, identity in
+                    if try host.dialogues.press(node.uint32Value, deliver: { [self] target, close in
                         if seed == "last-alert-turn" {
-                            return host.nativeInput(target, .activate)
+                            return host.dialogues.deliverAlert(target, then: close)
                         }
                         guard let session = host.session else { return false }
-                        var address = target
+                        var address = target.target
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+                        let identity: OpaquePointer? = target.authority.raw
+#else
+                        let identity: OpaquePointer? = nil
+#endif
                         guard exact_host_alert_action(state, session, &address, identity) else { return false }
                         host.hostWitness.delivered()
+                        host.take()
+                        close()
                         return true
                     }, finished: finish) {
                         platform = true

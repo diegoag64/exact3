@@ -17,11 +17,26 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
     return String(decoding: UnsafeBufferPointer(start: read(&count), count: count), as: UTF8.self)
 }
 
-#if CAPTURED_SHOWN
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
 final class ShownAuthority {
     let raw: OpaquePointer
     init(_ raw: OpaquePointer) { self.raw = raw }
-    deinit { exact_shown_identity_release(raw) }
+    deinit {
+#if CANVAS_FIELD_EVENTS
+        exact_canvas_shown_identity_release(raw)
+#else
+        exact_shown_identity_release(raw)
+#endif
+    }
+#if HREFS || ALERTS || CANVAS_FIELD_EVENTS
+    func same(as other: ShownAuthority) -> Bool {
+#if CANVAS_FIELD_EVENTS
+        exact_canvas_shown_identity_same(raw, other.raw)
+#else
+        exact_shown_identity_same(raw, other.raw)
+#endif
+    }
+#endif
 }
 
 struct ShownTarget {
@@ -30,7 +45,7 @@ struct ShownTarget {
 }
 #endif
 final class Snapshot {
-#if CAPTURED_SHOWN
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     var authority: ShownAuthority?
     func shown(_ target: ExactSceneTarget) -> ShownTarget? {
         authority.map { ShownTarget(target: target, authority: $0) }

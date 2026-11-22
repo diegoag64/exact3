@@ -334,6 +334,7 @@ fn field_queue_settles_editor() -> Result<()> {
                         prior["edit"]["marked"] == true && state["edit"]["marked"] == false
                     }
                     "d" => {
+                        // Each queued fill keeps the same enabled target as the publication advances.
                         shown_label(state, "Fills: 16")
                             && prior["fillTarget"]["button"] == true
                             && prior["fillTarget"]["accepted"] == 16

@@ -435,6 +435,9 @@ final class SessionView: UIView {
                 guard exact_canvas_apply_drawing(session, snapshot.raw, revision.raw, seed) else {
                     throw NSError(domain: stringBytes { exact_snapshot_error(snapshot.raw, $0) }, code: 1)
                 }
+#if CANVAS_FIELD_EVENTS
+                snapshot.publishNativeInputs(session)
+#endif
             } else {
                 try apply(revision)
             }
@@ -445,7 +448,7 @@ final class SessionView: UIView {
 #endif
 #else
             try apply(revision)
-#if CAPTURED_SHOWN && !ALERTS
+#if CAPTURED_SHOWN && !ALERTS && !HREFS
             if let raw = exact_session_shown_identity(session) { snapshot?.authority = ShownAuthority(raw) }
 #endif
 #endif
@@ -699,6 +702,9 @@ final class SessionView: UIView {
 #if NAVIGATION
         if navChanged { try presentEntries() }
 #endif
+#if (CAPTURED_SHOWN && (HREFS || ALERTS)) || CANVAS_FIELD_EVENTS
+        if let session { snapshot.publishNativeInputs(session) }
+#endif
         var touched = Set(revision.nodes.map { $0.node })
         touched.formUnion(revision.presented)
 #if VECTORS
@@ -860,9 +866,6 @@ final class SessionView: UIView {
         announceModal()
 #endif
 #if ALERTS
-#if CAPTURED_SHOWN
-        if let session, let raw = exact_session_shown_identity(session) { snapshot.authority = ShownAuthority(raw) }
-#endif
         dialogues.refresh(replaced: Set(generations))
 #endif
 #if ROUTED_PAINT && OBSERVATION && DEVELOPMENT && !RESIDENT
@@ -1093,7 +1096,7 @@ final class SessionView: UIView {
         if followHref(n.node){return}
 #endif
 #if ALERTS
-        if dialogues.activate(n.node) {return}
+        if dialogues.activate(n.node) { return }
 #endif
         var target = ExactSceneTarget(revision: snapshot.header.revision, node: n.node, generation: n.generation)
         if seeded("press-without-generation") { target.generation = 0 }
@@ -1121,7 +1124,7 @@ final class SessionView: UIView {
         if queued { runPosted(shown: true) }
     }
 #endif
-#if CAPTURED_SHOWN
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     func runPosted(shown: Bool = false) {
 #if FIELD
         postedRuns += 1
@@ -1129,15 +1132,16 @@ final class SessionView: UIView {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let session = self.session else { return }
             var publish = true
+#if CANVAS_FIELD_EVENTS
+            let accepted = shown ? exact_canvas_run_native(session, &publish) : exact_session_run(session)
+#else
             let accepted = shown ? exact_session_run_shown(session, &publish) : exact_session_run(session)
+#endif
             if !accepted { self.refuse(self.sessionError()) }
 #if FIELD && DEVELOPMENT
             self.worked("input-turn", 0)
 #endif
             if publish { self.take() }
-#if ALERTS
-            self.dialogues.completeRequest()
-#endif
 #if FIELD
             self.postedRuns -= 1
             self.settleFields()
@@ -1159,9 +1163,6 @@ final class SessionView: UIView {
             self.worked("input-turn", 0)
 #endif
             self.take()
-#if ALERTS
-            self.dialogues.completeRequest()
-#endif
 #if FIELD
             self.postedRuns -= 1
             self.settleFields()

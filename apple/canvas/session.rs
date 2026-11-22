@@ -14,10 +14,19 @@ use std::{
     },
 };
 
+#[cfg(all(exact_app_calls, exact_canvas_field_events))]
+pub type InputSource = exact_engine_interim::CapturedAppSources<false, true>;
+#[cfg(all(exact_app_calls, not(exact_canvas_field_events)))]
+pub type InputSource = exact_engine_interim::AppSources;
+#[cfg(all(not(exact_app_calls), exact_canvas_field_events))]
+type InputSource = exact_engine_interim::CapturedInputs<false, true>;
+#[cfg(all(not(exact_app_calls), not(exact_canvas_field_events)))]
+type InputSource = exact_engine_interim::Declared;
+
 #[cfg(exact_app_calls)]
-pub type Interim = Drawing<exact_engine_interim::AppSources>;
+pub type Interim = Drawing<InputSource>;
 #[cfg(not(exact_app_calls))]
-pub(crate) type Interim = Drawing<exact_engine_interim::Declared>;
+pub(crate) type Interim = Drawing<InputSource>;
 
 type WakeCallback = extern "C" fn(usize);
 type ReplyChannel = (DrawingCapability, Reply);
@@ -532,4 +541,101 @@ pub unsafe extern "C" fn exact_canvas_image_sizes(
         }
     });
     session.record(result)
+}
+
+#[cfg(exact_canvas_field_events)]
+mod shown_native {
+    use super::*;
+    use exact_engine_api::{ShownIdentity, ShownInputs};
+    use exact_scene::Target;
+
+    /// # Safety
+    /// The session is live and exclusive. Release the returned identity once.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_shown_identity(raw: *mut c_void) -> *mut ShownIdentity {
+        let session = &mut *raw.cast::<Session>();
+        session.engine().map_or(ptr::null_mut(), |engine| {
+            Box::into_raw(Box::new(engine.engine.shown_identity()))
+        })
+    }
+
+    /// # Safety
+    /// Both identities refer to live records.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_shown_identity_same(
+        first: *const ShownIdentity,
+        second: *const ShownIdentity,
+    ) -> bool {
+        *first == *second
+    }
+
+    /// # Safety
+    /// The identity was returned by exact_canvas_shown_identity and has not been released.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_shown_identity_release(raw: *mut ShownIdentity) {
+        drop(Box::from_raw(raw));
+    }
+
+    /// # Safety
+    /// Session is exclusive. Target and identity are live, value is readable for len, and queued is writable.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_post_native(
+        raw: *mut c_void,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        kind: u32,
+        request: u64,
+        value: *const u8,
+        len: usize,
+        queued: *mut bool,
+    ) -> bool {
+        let session = &mut *raw.cast::<Session>();
+        *queued = false;
+        let target = *target;
+        let result = crate::captured_session::native_input(target, kind, request, value, len)
+            .and_then(|event| {
+                Ok(session.engine()?.engine.post_shown(
+                    *identity,
+                    target.revision,
+                    target.generation,
+                    event,
+                ))
+            });
+        match result {
+            Ok(Verdict::Queued) => {
+                *queued = true;
+                true
+            }
+            Ok(Verdict::WrongSession | Verdict::StaleGeneration) => true,
+            Ok(verdict) => session.record(Err(format!(
+                "native input {verdict:?}; inspect the event record"
+            ))),
+            Err(error) => session.record(Err(error)),
+        }
+    }
+
+    /// # Safety
+    /// Session is exclusive and ran is writable.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_run_native(raw: *mut c_void, ran: *mut bool) -> bool {
+        let session = &mut *raw.cast::<Session>();
+        *ran = false;
+        let settle = session.settle;
+        let result = session.engine().map(|engine| {
+            let verdict = engine.run();
+            *ran = verdict == Verdict::Accepted;
+            if *ran || verdict == Verdict::CommitRefused {
+                settle(engine);
+            }
+            verdict
+        });
+        match result {
+            Ok(Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration) => true,
+            Ok(Verdict::Accepted | Verdict::Idle) => session.record(Ok(())),
+            Ok(verdict) => {
+                session.record(Err(format!("turn {verdict:?}; inspect the engine record")))
+            }
+            Err(error) => session.record(Err(error)),
+        }
+    }
 }

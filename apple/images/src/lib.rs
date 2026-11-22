@@ -106,7 +106,7 @@ impl<S: Answering> ImageSession<S> {
             Err(error) => return self.base.record(Err(error)),
         };
         // Reserve an ordinary queue position before moving any of the earlier records.
-        let verdict = engine.post(event);
+        let verdict = reserve_input(engine, self.pending.len(), event);
         if verdict != Verdict::Queued {
             return self.base.record(Err(post_error(verdict)));
         }
@@ -397,3 +397,80 @@ pub use entries::selected::*;
 #[cfg(all(test, not(feature = "shown-archive")))]
 #[path = "../tests/scroll/check.rs"]
 mod scroll_tests;
+
+#[cfg(exact_native)]
+impl<S: Answering> ImageSession<S> {
+    fn post_native(
+        &mut self,
+        shown: ShownIdentity,
+        target: Target,
+        event: Event,
+        queued: &mut bool,
+    ) -> bool {
+        *queued = false;
+        if self.shown != Some(shown) {
+            return true;
+        }
+        let result = (|| {
+            let engine = self.base.engine()?;
+            let verdict = reserve_input(
+                engine,
+                self.pending.len(),
+                Event::Press { node: target.node },
+            );
+            if verdict != Verdict::Queued {
+                return Err(post_error(verdict));
+            }
+            let queue = engine.engine.posted();
+            queue
+                .pop_back()
+                .expect("the native reservation was appended");
+            self.pending.extend(queue.drain(..).map(Pending::Engine));
+            self.pending.push_back(Pending::Shown(shown, target, event));
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                *queued = true;
+                true
+            }
+            Err(error) => self.base.record(Err(error)),
+        }
+    }
+}
+
+#[cfg(exact_native)]
+fn reserve_input<S: Answering>(
+    engine: &mut exact_loader::Loaded<Calling<S>>,
+    held: usize,
+    event: Event,
+) -> Verdict {
+    if held == 0 {
+        return engine.post(event);
+    }
+    let posted = engine.engine.posted().len();
+    // Account for earlier companion records using the engine's queue limit.
+    // The temporary entries never leave this borrow or reach dispatch.
+    for _ in 0..held {
+        if engine.post(Event::Back) != Verdict::Queued {
+            break;
+        }
+    }
+    let verdict = engine.post(event);
+    let queue = engine.engine.posted();
+    let input = (verdict == Verdict::Queued)
+        .then(|| queue.pop_back().expect("the reserved input was appended"));
+    queue.truncate(posted);
+    queue.extend(input);
+    verdict
+}
+
+#[cfg(not(exact_native))]
+#[inline(always)]
+fn reserve_input<S: Answering>(
+    engine: &mut exact_loader::Loaded<Calling<S>>,
+    _held: usize,
+    event: Event,
+) -> Verdict {
+    engine.post(event)
+}

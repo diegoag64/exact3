@@ -8,7 +8,9 @@ extension SessionView {
         guard let s=snapshot,let r:ExactSceneHref=s.row(id,.href) else{return false}
         if seeded("href-lost"){return true}
         let destination=stringBytes {exact_snapshot_side_text(s.raw,SceneTable.href.rawValue,UInt64(id),$0)}
-        if r.external == 0 {nativeInput(id,.navigate,value:destination)}
+        if r.external == 0 {
+            if let target = s.nativeTarget(id) { nativeInput(target, .navigate, value: destination) }
+        }
         else {
             guard let url=URL(string:destination) else{refuse("href is not a URL; include its scheme");return true}
             UIApplication.shared.open(url,options:[:]) {[weak self] opened in

@@ -42,11 +42,7 @@ fn retirement_preserves_pending_dismissal() -> Result<()> {
                 json!({"dismiss-sheet":"again"}),
             ];
             let seeds = if development {
-                &[
-                    "",
-                    "dialog-clobbers-pending-dismissal",
-                    "dialog-repeats-retirement-post",
-                ][..]
+                &["", "dialog-repeats-retirement-post"][..]
             } else {
                 &[""][..]
             };
@@ -75,25 +71,19 @@ fn retirement_preserves_pending_dismissal() -> Result<()> {
                     first["milliseconds"],
                 );
                 let correct = match seed {
-                    "dialog-clobbers-pending-dismissal" => {
-                        pending["decisionAtResize"] == 0
-                            && first["dismissalPending"] == true
-                            && states[4]["dismissalPosted"] == 0
-                            && first_events == "Closes: 1, 0, 0, cancels: 1"
-                    }
                     "dialog-repeats-retirement-post" => {
-                        pending["decisionAtResize"] == 1 && work == [1, 2]
+                        pending["decisionAtResize"] == 0 && work == [1, 2]
                     }
                     _ => {
-                        pending["decisionAtResize"] == 1
-                            && first["modalDepth"] == 0
+                        pending["decisionAtResize"] == 0
                             && first["dismissalPending"] == false
-                            && first_events == "Closes: 1, 0, 1, cancels: 1"
+                            && first["modalDepth"] == 0
+                            && first_events == "Closes: 0, 0, 1, cancels: 1"
                             && states[4]["modalDepth"] == 1
                             && states[4]["dismissalPosted"] == 2
                             && second["modalDepth"] == 0
                             && second["dismissalPending"] == false
-                            && second_events == "Closes: 1, 0, 2, cancels: 2"
+                            && second_events == "Closes: 0, 0, 2, cancels: 2"
                             && (!development || work == [1, 1])
                     }
                 };

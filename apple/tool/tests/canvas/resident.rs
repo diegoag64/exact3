@@ -246,6 +246,14 @@ fn release_canvas_presents_only_accepted_drawings() -> Result<(), String> {
 }
 
 fn release(staged: &Path, name: &str) -> Result<Value, String> {
+    release_checked(staged, name, |_| Ok(()))
+}
+
+fn release_checked(
+    staged: &Path,
+    name: &str,
+    check_link: impl FnOnce(&Product) -> Result<(), String>,
+) -> Result<Value, String> {
     let product = build_app_from(
         Options {
             simulator: true,
@@ -256,6 +264,7 @@ fn release(staged: &Path, name: &str) -> Result<Value, String> {
         &staged.join("app.contract"),
     )
     .map_err(|error| error.to_string())?;
+    check_link(&product)?;
     let mut device = Simulator::named(&format!("canvas-release-{}", std::process::id()))
         .map_err(|error| error.to_string())?;
     let result = (|| {
@@ -999,12 +1008,31 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
 "##,
     )
     .map_err(|error| error.to_string())?;
+    let published = release_checked(&staged, "canvas-field-focus-release", |product| {
+        let bytes =
+            fs::read(product.bundle.with_file_name("link.map")).map_err(|e| e.to_string())?;
+        let map = String::from_utf8_lossy(&bytes);
+        let (_, symbols) = map
+            .split_once("# Symbols:\n")
+            .ok_or("Canvas link map has no live symbols")?;
+        check_canvas_field_entries(symbols)?;
+        let seeded = format!("0x1000\t0x4\t[  3] _exact_session_native\n{symbols}");
+        let refusal =
+            check_canvas_field_entries(&seeded).expect_err("raw native link seed escaped");
+        assert!(
+            refusal.contains("links the raw exact_session_native entry"),
+            "{refusal}"
+        );
+        eprintln!("Canvas link seed refused: {refusal}");
+        Ok(())
+    })?;
     let (host, witness) = resident(&staged, &out, "field-focus")?;
     let mut development = read_witness(&witness)?;
     drop(host);
     let expected = serde_json::json!({
         "focus": {"text": "focused", "firstResponder": true},
         "blur": {"text": "blurred", "firstResponder": false},
+        "stale": {"text": "blurred", "firstResponder": false, "turns": 0, "publications": 0},
     });
     let seed = development.as_object_mut().unwrap().remove("seed").unwrap();
     let check = |phase, reading: &Value| {
@@ -1016,7 +1044,7 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
             ))
         }
     };
-    for phase in ["focus", "blur"] {
+    for phase in ["focus", "blur", "stale"] {
         check(phase, &development[phase])?;
     }
     assert_eq!(
@@ -1024,9 +1052,27 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
         serde_json::json!({"text": "blurred", "firstResponder": true})
     );
     eprintln!("field seed refused: {}", check("focus", &seed).unwrap_err());
-    let published = release(&staged, "canvas-field-focus-release")?;
-    for phase in ["focus", "blur"] {
+    for phase in ["focus", "blur", "stale"] {
         check(phase, &published[phase])?;
+    }
+    Ok(())
+}
+
+fn check_canvas_field_entries(symbols: &str) -> Result<(), String> {
+    let contains = |symbol| {
+        symbols
+            .lines()
+            .take_while(|line| *line != "# Dead Stripped Symbols:")
+            .any(|line| {
+                line.rsplit_once("] ")
+                    .is_some_and(|(_, name)| name == symbol)
+            })
+    };
+    if contains("_exact_session_native") {
+        return Err("captured Canvas links the raw exact_session_native entry".into());
+    }
+    if !contains("_exact_canvas_post_native") {
+        return Err("captured Canvas needs the exact_canvas_post_native entry".into());
     }
     Ok(())
 }

@@ -24,6 +24,12 @@ final class FrameObserver: NSObject {
 #endif
 #if NAVIGATION && !RESIDENT
     var walk: [[String: Any]] = [], walkStart = CACurrentMediaTime(), walkKeyboard: WalkKeyboard?, walkNext = 0
+#if NAV_POP_ACCEPTANCE
+    var retiredNavigation: UINavigationController?
+#endif
+#if NATIVE_CALLBACK_ACCEPTANCE
+    var nativeCallbackCapture: (shown: NativeTarget, retired: NativeTarget)?
+#endif
 #endif
     init(controller: ScreenController) { self.controller = controller }
     deinit {
