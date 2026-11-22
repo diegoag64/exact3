@@ -19,12 +19,18 @@ final class ControlSession: XCTestCase {
     func testControlSession() throws {
         let cases = try JSONDecoder().decode([ControlCase].self, from: XCTUnwrap(Data(base64Encoded: controlCases)))
         continueAfterFailure = false
-        if cases.contains(where: { $0.keyboard != nil }) { installJapaneseKeyboards() }
+        let layouts = Set(cases.compactMap(\.keyboard)).sorted()
+        if !layouts.isEmpty { installJapaneseKeyboards() }
         for flavor in ["release", "development"] {
             let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.\(flavor)")
             app.launch()
             let next = app.buttons["Next case"]
             XCTAssertTrue(next.waitForExistence(timeout: 10), app.debugDescription)
+            let setup = app.textFields["Blur field"]
+            setup.tap()
+            for layout in layouts + ["english"] {
+                selectKeyboard(layout, in: app, field: setup)
+            }
             for (number, sequence) in cases.enumerated() {
                 if number > 0 { next.tap() }
                 try observe(sequence, in: app, flavor: flavor)
@@ -119,36 +125,98 @@ final class ControlSession: XCTestCase {
         print("CONTROL-CENSUS " + String(decoding: data, as: UTF8.self))
     }
 
-    private func installJapaneseKeyboards() {
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        settings.launch()
-        for name in ["General", "Keyboard", "Keyboards"] {
-            let item = settings.cells.containing(.staticText, identifier: name).firstMatch
-            XCTAssertTrue(item.waitForExistence(timeout: 8), settings.debugDescription)
-            item.tap()
-            let general = settings.navigationBars["General"]
-            if name == "General" && !general.waitForExistence(timeout: 3) {
-                settings.navigationBars.firstMatch.buttons["BackButton"].tap()
-                item.tap()
-                XCTAssertTrue(general.waitForExistence(timeout: 3), settings.debugDescription)
-            }
+    func testSettingsTitleCannotStandInForARow() {
+        continueAfterFailure = false
+        let settings = openSettings()
+        defer { settings.terminate() }
+        settingsRow("General", in: settings).tap()
+        settingsRow("Keyboard", in: settings).tap()
+        _ = settingsRow("Keyboards", in: settings)
+        let bar = settings.navigationBars.firstMatch
+        let title = bar.staticTexts.firstMatch
+        let missing = title.exists ? title.label : "Missing keyboard row"
+        let prefix = "Settings step \"\(missing)\" on iOS \(UIDevice.current.systemVersion)"
+        let options = XCTExpectedFailure.Options()
+        options.issueMatcher = { issue in
+            let header = issue.compactDescription.split(separator: "\n").first ?? ""
+            return header.contains(prefix)
+                && (header.contains("title: Keyboard") || header.contains("back: General"))
         }
-        settings.cells["AddNewKeyboard"].tap()
+        XCTExpectFailure("Navigation without the row reports the step and current navigation.", options: options) {
+            _ = settingsRow(missing, in: settings, scope: bar, timeout: 1)
+        }
+    }
+
+    private func openSettings() -> XCUIApplication {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.terminate()
+        settings.launch()
+        waitInSettings(settings.navigationBars["Settings"], step: "Settings root", in: settings)
+        return settings
+    }
+
+    private func settingsRow(
+        _ name: String, identifier: String? = nil, in settings: XCUIApplication,
+        scope: XCUIElement? = nil, timeout: TimeInterval = 60
+    ) -> XCUIElement {
+        let labels = [name, name + "…", name + "..."]
+        let types = [XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue]
+        let rows = (scope ?? settings).descendants(matching: .any).matching(NSPredicate(
+            format: "elementType IN %@ AND identifier != %@", types, "BackButton"
+        ))
+        let named = rows.matching(NSPredicate(
+            format: "label IN[c] %@ OR identifier == %@", labels, identifier ?? name
+        )).firstMatch
+        let containingLabel = rows.containing(NSPredicate(
+            format: "elementType == %@ AND label IN[c] %@",
+            NSNumber(value: XCUIElement.ElementType.staticText.rawValue), labels
+        )).firstMatch
+        var row: XCUIElement?
+        let appears = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            row = [named, containingLabel].first { $0.exists }
+            return row != nil
+        }, object: nil)
+        if XCTWaiter.wait(for: [appears], timeout: timeout) == .completed, let row {
+            return row
+        }
+        failSettingsStep(name, in: settings)
+        return named
+    }
+
+    private func waitInSettings(_ element: XCUIElement, step: String, in settings: XCUIApplication) {
+        if !element.waitForExistence(timeout: 60) {
+            failSettingsStep(step, in: settings)
+        }
+    }
+
+    private func failSettingsStep(_ step: String, in settings: XCUIApplication) {
+        let bar = settings.navigationBars.firstMatch
+        var navigation = "unavailable"
+        if bar.exists {
+            let title = [bar.label, bar.identifier].first { !$0.isEmpty } ?? "unavailable"
+            let back = bar.buttons["BackButton"].firstMatch
+            navigation = "title: \(title), back: \(back.exists ? back.label : "unavailable")"
+        }
+        XCTFail("Settings step \"\(step)\" on iOS \(UIDevice.current.systemVersion), \(navigation)\n\(settings.debugDescription)")
+    }
+
+    private func installJapaneseKeyboards() {
+        let settings = openSettings()
+        defer { settings.terminate() }
+        for name in ["General", "Keyboard", "Keyboards"] {
+            settingsRow(name, in: settings).tap()
+        }
+        settingsRow("Add New Keyboard", identifier: "AddNewKeyboard", in: settings).tap()
         let search = settings.searchFields.firstMatch
+        waitInSettings(search, step: "Search for Japanese", in: settings)
         search.tap()
         search.typeText("Japanese")
-        let japanese = settings.cells["Japanese"]
-        XCTAssertTrue(japanese.waitForExistence(timeout: 5), settings.debugDescription)
-        japanese.tap()
-        if !settings.cells["Kana"].waitForExistence(timeout: 3) {
-            japanese.tap()
-        }
+        settingsRow("Japanese", in: settings).tap()
         for name in ["Kana", "Romaji"] {
-            let layout = settings.cells[name]
+            let layout = settingsRow(name, in: settings)
             if !layout.isSelected { layout.tap() }
         }
-        settings.buttons["Done"].tap()
-        settings.terminate()
+        settingsRow("Done", in: settings).tap()
     }
 
     private func selectKeyboard(_ mode: String, in app: XCUIApplication, field: XCUIElement) {
@@ -165,7 +233,7 @@ final class ControlSession: XCTestCase {
             if current == mode { return }
             field.typeKey(XCUIKeyboardKey.space, modifierFlags: .control)
         }
-        XCTFail("UIKit did not offer the \(mode) keyboard")
+        XCTFail("UIKit did not offer the \(mode) keyboard on iOS \(UIDevice.current.systemVersion). \(board.debugDescription)")
     }
 
 }
