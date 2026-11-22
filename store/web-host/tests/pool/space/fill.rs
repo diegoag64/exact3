@@ -741,13 +741,107 @@ fn sizes(variable: &str, default: &str) -> Vec<u64> {
         .collect()
 }
 
-/// Every shape at each size of `EXACT_FILL_ROWS`, and of `EXACT_FILL_BATCHES` relaxed
-/// batches of other sizes: each fill is whole at rest and its rest is within the space
-/// mark. Then a person beside the shapes named in `EXACT_FILL_BESIDE`, by their place, on
+/// The fills judged beside each shape of a person: the cases behind the first `alone`
+/// are a fill on each of four clocks for each shape, in the order the shapes were named.
+fn judged_beside(
+    alone: usize,
+    people: usize,
+    cases: impl Iterator<Item = (usize, bool)>,
+) -> Vec<usize> {
+    let mut each = vec![0; people];
+    for (place, _) in cases.filter(|case| case.1) {
+        each[(place - alone) / 4] += 1;
+    }
+    each
+}
+
+/// Every shape of `shapes` at `rows` rows: each fill is whole at rest and its rest is
+/// within the space mark. Then a person beside the shapes of `people`, by their place, on
 /// each clock: the person's law holds wherever the person posted a window and an edit,
-/// which is beside each of those shapes on one clock at the least. A fill that ends
-/// before the person's first edit has nothing for the law to hold. Every failure is
-/// stated.
+/// which is on one clock at the least beside each of those shapes, counted for each
+/// shape. A fill that ends before the person's first edit has nothing for the law to
+/// hold. Every failure is returned.
+fn fills(rows: u64, shapes: &[Shape], people: &[u64]) -> Vec<String> {
+    let mut failed = Vec::new();
+    let cases: Vec<(Shape, Option<usize>)> = shapes
+        .iter()
+        .map(|shape| (*shape, None))
+        .chain(
+            people
+                .iter()
+                .flat_map(|place| [0, 1, 2, 3].map(|clock| (shapes[*place as usize], Some(clock)))),
+        )
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let lines = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| loop {
+                let place = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&(shape, person)) = cases.get(place) else {
+                    break;
+                };
+                let (mut failed, mut judged) = (Vec::new(), false);
+                let text = match fill(rows, shape, person) {
+                    Err(refusal) => {
+                        failed.push(refusal);
+                        format!("{rows} rows, {} rows a batch", shape.batch)
+                    }
+                    Ok(counted) => {
+                        let mut text = line(rows, shape, &counted);
+                        if let Some(clock) = person {
+                            let law = person_law(&counted.0);
+                            text = format!(
+                                "{text}\n{}\n    the person's law: {law:?}",
+                                beside(&counted.0, clock)
+                            );
+                            judged = !counted.0.windows.is_empty() && !counted.0.edits.is_empty();
+                            failed.extend(law.err().filter(|_| judged));
+                        }
+                        if counted.1.disk * 2 > counted.1.live * 3 {
+                            failed.push("the rest is over the space mark".into());
+                        }
+                        text
+                    }
+                };
+                lines.lock().unwrap().push((place, text, failed, judged));
+            });
+        }
+    });
+    let mut lines = lines.into_inner().unwrap();
+    lines.sort();
+    let judged = judged_beside(
+        shapes.len(),
+        people.len(),
+        lines.iter().map(|line| (line.0, line.3)),
+    );
+    for (_, text, refusals, _) in lines {
+        println!("{text}");
+        failed.extend(
+            refusals
+                .iter()
+                .map(|refusal| format!("{text}\n    {refusal}")),
+        );
+    }
+    println!(
+        "{rows} rows: the person's law was held to in {judged:?} of 4 fills beside each of the shapes {people:?}"
+    );
+    let total: usize = judged.iter().sum();
+    for (place, _) in people.iter().zip(&judged).filter(|each| *each.1 == 0) {
+        let shape = shapes[*place as usize];
+        failed.push(format!(
+            "{rows} rows: a person posted a window and an edit in 0 of the 4 fills beside shape {place} \
+             ({}, {} rows a batch), where the check needs one, and in {total} beside the {} shapes",
+            shape.name,
+            shape.batch,
+            people.len()
+        ));
+    }
+    failed
+}
+
+/// Every shape at each size of `EXACT_FILL_ROWS`, and of `EXACT_FILL_BATCHES` relaxed
+/// batches of other sizes, with a person beside each shape named in `EXACT_FILL_BESIDE`.
 #[test]
 #[ignore = "hourly: a fill by its shape at 8,000 rows, and at the sizes of EXACT_FILL_ROWS"]
 fn hourly_a_fill_by_its_shape() {
@@ -758,74 +852,31 @@ fn hourly_a_fill_by_its_shape() {
     let people = sizes("EXACT_FILL_BESIDE", "0,3,4");
     let mut failed = Vec::new();
     for rows in sizes("EXACT_FILL_ROWS", "8000") {
-        let cases: Vec<(Shape, Option<usize>)> =
-            shapes
-                .iter()
-                .map(|shape| (*shape, None))
-                .chain(people.iter().flat_map(|place| {
-                    [0, 1, 2, 3].map(|clock| (shapes[*place as usize], Some(clock)))
-                }))
-                .collect();
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let lines = std::sync::Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for _ in 0..6 {
-                scope.spawn(|| loop {
-                    let place = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(&(shape, person)) = cases.get(place) else {
-                        break;
-                    };
-                    let (mut failed, mut judged) = (Vec::new(), false);
-                    let text = match fill(rows, shape, person) {
-                        Err(refusal) => {
-                            failed.push(refusal);
-                            format!("{rows} rows, {} rows a batch", shape.batch)
-                        }
-                        Ok(counted) => {
-                            let mut text = line(rows, shape, &counted);
-                            if let Some(clock) = person {
-                                let law = person_law(&counted.0);
-                                text = format!(
-                                    "{text}\n{}\n    the person's law: {law:?}",
-                                    beside(&counted.0, clock)
-                                );
-                                judged =
-                                    !counted.0.windows.is_empty() && !counted.0.edits.is_empty();
-                                failed.extend(law.err().filter(|_| judged));
-                            }
-                            if counted.1.disk * 2 > counted.1.live * 3 {
-                                failed.push("the rest is over the space mark".into());
-                            }
-                            text
-                        }
-                    };
-                    lines.lock().unwrap().push((place, text, failed, judged));
-                });
-            }
-        });
-        let mut lines = lines.into_inner().unwrap();
-        lines.sort();
-        let judged = lines.iter().filter(|line| line.3).count();
-        for (_, text, refusals, _) in lines {
-            println!("{text}");
-            failed.extend(
-                refusals
-                    .iter()
-                    .map(|refusal| format!("{text}\n    {refusal}")),
-            );
-        }
-        println!(
-            "{rows} rows: the person's law was held to in {judged} of {} fills beside a person",
-            4 * people.len()
-        );
-        if judged < people.len() {
-            failed.push(format!(
-                "{rows} rows: a person posted a window and an edit beside {judged} fills, where the check needs {}",
-                people.len()
-            ));
-        }
+        failed.extend(fills(rows, &shapes, &people));
     }
     assert_eq!(failed, Vec::<String>::new());
+}
+
+/// A count of the judged fills in total passes four beside one shape and none beside
+/// two; counted for each shape, the two are found. And at 3,700 rows a person beside a
+/// fill of one batch posts no edit on any clock, since the fill ends first, while one
+/// beside strict batches of ten rows is judged on three clocks: three judged fills are
+/// more than the two shapes, and the check refuses the shape of one batch by its place.
+#[test]
+#[ignore = "hourly: the fill's instrument refuses a shape beside which no person's fill is judged"]
+fn hourly_seeded_fill_beside_a_shape_that_posts_nothing_is_refused() {
+    let cases = (10..22).map(|place| (place, place < 14));
+    assert_eq!(judged_beside(10, 3, cases), [4, 0, 0]);
+    let shapes = [
+        shape("strict", 10, 1),
+        shape("relaxed, one batch", 4_000, 0),
+    ];
+    let failed = fills(3_700, &shapes, &[0, 1]);
+    assert_eq!(
+        failed,
+        ["3700 rows: a person posted a window and an edit in 0 of the 4 fills beside shape 1 \
+          (relaxed, one batch, 4000 rows a batch), where the check needs one, and in 3 beside the 2 shapes"]
+    );
 }
 
 /// The instrument's own check. A batch at the limit sent behind one of 100 rows, which

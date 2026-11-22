@@ -196,3 +196,288 @@ fn seeded_job_that_sums_a_key_again_as_it_writes_it_is_refused() {
     assert_eq!(joined(3, 250, 0, Defect::HashesAtEachWrite), Err(SUMMED));
     assert_eq!(joined(3, 2_000, 0, Defect::HashesAtEachWrite), Err(SUMMED));
 }
+
+/// The keys every input may hold, and the inputs: three runs, oldest first, and the
+/// frozen memtable.
+const SHARED: u32 = 243;
+const HOLDERS: usize = 4;
+const OLDER: &str = "a read answered what is not the newest holder's";
+const ABSENT: &str = "a get answered absent for a key that is there";
+const TWICE: &str = "a range showed a key twice";
+
+/// What input `holder` holds for the key `row`, by the digits of `row % 81` in base
+/// three: nothing, a put of a value of its own, or a delete. So each order of age (a
+/// put over a delete over a put, a delete over two puts, a key of one input alone) is
+/// there three times, 81 keys apart, in blocks of some eight keys.
+fn held(row: u32, holder: usize) -> Option<Option<Vec<u8>>> {
+    match row % 81 / 3u32.pow(holder as u32) % 3 {
+        0 => None,
+        1 => Some(Some(vec![holder as u8 + 1; 300 - 7 * holder])),
+        _ => Some(None),
+    }
+}
+
+/// What a read answers for `row`: the value of its newest holder, where that is a put.
+fn newest(row: u32) -> Option<Vec<u8>> {
+    ((0..HOLDERS).rev().find_map(|holder| held(row, holder))).flatten()
+}
+
+/// A `get` of every key and a range over all, against the newest holder of each: every
+/// kind of failure found. A key a block holds and its filter does not admit is absent.
+fn shown(store: &WebStore<Volume>) -> Vec<String> {
+    let mut failed = Vec::new();
+    for row in 0..SHARED {
+        match (store.get(&super::run_law::key_bytes(row)), newest(row)) {
+            (Err(refusal), _) => failed.push(format!("a get was refused: {refusal:?}")),
+            (Ok(None), Some(_)) => failed.push(ABSENT.into()),
+            (Ok(found), newest) if found != newest => failed.push(OLDER.into()),
+            _ => {}
+        }
+    }
+    let mut rows = Vec::new();
+    let all = exact_store_api::Range {
+        lo: exact_store_api::Bound::Unbounded,
+        hi: exact_store_api::Bound::Unbounded,
+        limit: usize::MAX,
+        reverse: false,
+    };
+    let ranged = store.range(all, &mut |key, value| {
+        rows.push((key.to_vec(), value.to_vec()));
+        true
+    });
+    let live = |row| Some((super::run_law::key_bytes(row).to_vec(), newest(row)?));
+    if let Err(refusal) = ranged {
+        failed.push(format!("a range was refused: {refusal:?}"));
+    } else if rows.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+        failed.push(TWICE.into());
+    } else if rows != (0..SHARED).filter_map(live).collect::<Vec<_>>() {
+        failed.push(OLDER.into());
+    }
+    failed.sort_unstable();
+    failed.dedup();
+    failed
+}
+
+/// The flush of the frozen memtable with the newest `runs` of three runs, in slices of
+/// `slice` bytes, where every input holds the keys `held` gives it. The law is the
+/// join's, with each key chosen once: for E entries read from I inputs of B blocks, D
+/// keys among them and an output of O blocks, at most E + (I - 1) D + (I + 2) (B + O)
+/// + I pairs of keys are put in order; and the bytes summed are at most the files read
+/// and written, the key of each entry read from a run, and the key of each entry that
+/// the memtable alone holds.
+fn flushed(
+    runs: usize,
+    slice: usize,
+    defect: Defect,
+) -> Result<(Volume, WebStore<Volume>), &'static str> {
+    let volume = Volume::new();
+    let options = super::tree_law::options();
+    let directory = WebDirectory::with_options(volume.clone(), options).unwrap();
+    let mut store = directory.open(Path::new(""), 1).unwrap();
+    for holder in 0..HOLDERS {
+        let edit = |row| {
+            let key = super::run_law::key_bytes(row).to_vec();
+            Some(match held(row, holder)? {
+                Some(value) => Operation::Put(key, value),
+                None => Operation::Delete(key),
+            })
+        };
+        let batch = Batch::new((0..SHARED).filter_map(edit)).unwrap();
+        store.commit(&batch, Durability::Strict).unwrap();
+        if holder + 1 < HOLDERS {
+            assert!(store.choose_job(Chosen::Flush(0)));
+            while {
+                volume.serve(&store);
+                store.maintain().unwrap()
+            } {}
+            volume.serve(&store);
+        }
+    }
+    assert_eq!(store.runs.len(), HOLDERS - 1);
+    (store.options.slice_bytes, store.defect) = (slice, defect);
+    let blocks = |store: &WebStore<Volume>, runs: usize| -> Vec<u64> {
+        let files = &mut *store.files.borrow_mut();
+        let blocks = |run: &crate::run::Run| run.blocks(files).len() as u64;
+        store.runs[..runs].iter().map(blocks).collect()
+    };
+    let lengths = |store: &WebStore<Volume>, runs: usize| -> u64 {
+        store.runs[..runs].iter().map(|run| run.file.length).sum()
+    };
+    let (read, files) = (blocks(&store, runs), lengths(&store, runs));
+    let from = HOLDERS - 1 - runs;
+    let holds = |row: u32, holder: usize| held(row, holder).is_some();
+    let count = |held: &dyn Fn(u32) -> bool| (0..SHARED).filter(|&row| held(row)).count() as u64;
+    let entries: u64 = store.runs[..runs].iter().map(|run| run.rows).sum();
+    let frozen = count(&|row| holds(row, HOLDERS - 1));
+    let alone = count(&|row| (from..HOLDERS).all(|at| holds(row, at) == (at == HOLDERS - 1)));
+    let keys = count(&|row| (from..HOLDERS).any(|holder| holds(row, holder)));
+    assert!(store.choose_job(Chosen::Flush(runs)));
+    (super::parts::compares(), super::parts::taken());
+    let mut calls = 0;
+    while {
+        volume.serve(&store);
+        calls += 1;
+        store.maintain().unwrap()
+    } {}
+    let (ordered, [_, summed]) = (super::parts::compares(), super::parts::taken());
+    let (written, inputs) = (blocks(&store, 1)[0], runs as u64 + 1);
+    // The equal keys cross the blocks of every input and of the output, and the slices.
+    assert!(read.iter().all(|&blocks| blocks >= 4) && written >= 4 && calls >= 4);
+    let pairs = entries
+        + frozen
+        + (inputs - 1) * keys
+        + (inputs + 2) * (read.iter().sum::<u64>() + written)
+        + inputs;
+    let key = super::run_law::key_bytes(0).len() as u64;
+    let bytes = files + lengths(&store, 1) + key * (entries + alone);
+    println!(
+        "a flush with {runs} runs of {entries} entries and {frozen} of the memtable, {keys} keys, in {calls} calls \
+         of {slice} B: {ordered} pairs of keys of {pairs}, {summed} B summed of {bytes}"
+    );
+    if ordered > pairs {
+        return Err(ORDERED);
+    }
+    if summed > bytes {
+        return Err(SUMMED);
+    }
+    Ok((volume, store))
+}
+
+/// A key every input holds is taken once, from its newest holder, at the least slice
+/// and at the default's: with every run the output is the oldest and holds the newest
+/// puts and no delete; with the oldest run left behind the output holds each delete
+/// whose key that run holds, so no read shows what the delete hid.
+#[test]
+fn a_job_takes_a_key_its_inputs_share_once_from_the_newest_holder() {
+    let none = Vec::<String>::new();
+    for slice in [manifest::MAX_BYTES, 32 << 10] {
+        let (_, store) = flushed(3, slice, Defect::None).unwrap();
+        assert_eq!(shown(&store), none);
+        let live = (0..SHARED).filter(|&row| newest(row).is_some()).count() as u64;
+        let run = &store.runs[0];
+        assert_eq!((store.runs.len(), run.rows, run.deletes), (1, live, 0));
+        let (_, store) = flushed(2, slice, Defect::None).unwrap();
+        assert_eq!(shown(&store), none);
+        let hides = |row: &u32| {
+            let above = (1..HOLDERS).rev().find_map(|holder| held(*row, holder));
+            above == Some(None) && held(*row, 0).is_some_and(|held| held.is_some())
+        };
+        let (hidden, run) = ((0..SHARED).filter(hides).count() as u64, &store.runs[0]);
+        assert!(store.runs.len() == 2 && hidden > 0 && run.deletes >= hidden);
+    }
+}
+
+#[test]
+fn seeded_jobs_over_shared_keys_that_order_in_three_passes_or_sum_at_each_write_are_refused() {
+    for runs in [3, 2] {
+        let ordered = flushed(runs, 32 << 10, Defect::ComparesEachPass).map(drop);
+        assert_eq!(ordered, Err(ORDERED));
+        let summed = flushed(runs, 32 << 10, Defect::HashesAtEachWrite).map(drop);
+        assert_eq!(summed, Err(SUMMED));
+    }
+}
+
+/// How a writer chooses among the inputs that hold one key, and whose checksum it takes.
+#[derive(Clone, Copy, PartialEq)]
+enum Wrote {
+    /// As the job does: the newest holder, once, under its own key's checksum.
+    Sound,
+    /// A selection that keeps the first holder of an equal key and leaves the others
+    /// where they are: each is the least in its turn.
+    EachHolder,
+    /// The same where it writes no key twice: the put under the newest holder's delete.
+    UnderADelete,
+    /// The checksum of the entry the newest run's cursor is on, whatever its key.
+    FirstCursor,
+}
+
+/// The run that the flush of every input writes, built entry by entry as `wrote` says
+/// and read in the place of the run the job published. The job's selection and its
+/// choice of checksum have no seam, so the seeds are in what it would write.
+fn rewritten(wrote: Wrote) -> Result<Vec<String>, Refusal> {
+    let (volume, mut store) = flushed(3, 32 << 10, Defect::None).unwrap();
+    let sum = |row: u32| crate::format::checksum(&[&super::run_law::key_bytes(row)]);
+    let mut tree = crate::run::Tree::default();
+    let (mut bytes, mut rows) = (crate::format::header(3), 0);
+    let mut block = crate::run::BlockBuilder::default();
+    for row in 0..SHARED {
+        let key = super::run_law::key_bytes(row);
+        let holders = (0..HOLDERS).rev().filter_map(|holder| held(row, holder));
+        let taken = [1, HOLDERS][usize::from(wrote == Wrote::EachHolder)];
+        let puts = [HOLDERS, 1][usize::from(wrote == Wrote::UnderADelete)];
+        let taken = [taken, HOLDERS][usize::from(wrote == Wrote::UnderADelete)];
+        // No run is behind the output, so a delete is dropped.
+        for value in holders.take(taken).flatten().take(puts) {
+            let cursor = (row..SHARED).find(|&next| held(next, HOLDERS - 2).is_some());
+            let other = cursor.filter(|_| wrote == Wrote::FirstCursor);
+            if !block.fits(&key, Some(&value)) {
+                let full = std::mem::take(&mut block);
+                bytes.extend(full.finish(bytes.len() as u64, &mut tree, None)?);
+            }
+            block.push(&key, Some(&value), Some(sum(other.unwrap_or(row))), None);
+            rows += 1;
+        }
+    }
+    bytes.extend(block.finish(bytes.len() as u64, &mut tree, None)?);
+    while let Some(page) = tree.page(bytes.len() as u64) {
+        bytes.extend(page);
+    }
+    let (number, last) = (store.runs[0].file.number, store.runs[0].last);
+    let key = super::run_law::key_bytes(0).len();
+    let (footer, checksum) = tree
+        .footer(bytes.len() as u64, (rows, 0), key, last)
+        .unwrap();
+    bytes.extend(footer);
+    let length = bytes.len() as u64;
+    volume.bytes.borrow_mut().insert(number, bytes);
+    let file = crate::run::File {
+        number,
+        length,
+        checksum,
+    };
+    let (newer, cache) = ((Err(last + 1), true), store.options.index_cache_bytes);
+    let run = crate::run::Run::open(
+        &mut *store.files.borrow_mut(),
+        file,
+        newer,
+        cache,
+        Defect::None,
+    )?;
+    store.runs[0] = run;
+    Ok(shown(&store))
+}
+
+fn refused(read: &str, reason: &str) -> String {
+    format!("a {read} was refused: CannotRecover({reason:?})")
+}
+
+/// The run built as the job writes it is read as the job's own. One built by a
+/// selection that takes each holder of a shared key in its turn holds a key twice and
+/// is refused as it is read, since a block's keys rise; and where it writes no key
+/// twice it writes the put under a delete, which a `get` and the range then answer.
+#[test]
+fn seeded_writer_that_takes_each_holder_of_a_shared_key_in_its_turn_is_refused() {
+    assert_eq!(rewritten(Wrote::Sound), Ok(Vec::new()));
+    let bounds = "run block entries are out of bounds";
+    assert_eq!(
+        rewritten(Wrote::EachHolder),
+        Ok(vec![refused("get", bounds), refused("range", bounds)])
+    );
+    assert_eq!(rewritten(Wrote::UnderADelete), Ok(vec![OLDER.into()]));
+}
+
+/// A key written under the checksum of the entry another input's cursor is on is not
+/// admitted by its block's filter where the keys differ: a `get` answers absent for a
+/// key the block holds, and a read that takes the block refuses it by that filter.
+#[test]
+fn seeded_writer_that_sums_the_key_of_another_inputs_entry_is_refused() {
+    let filter = "run block is empty or its filter is not its keys'";
+    assert_eq!(
+        rewritten(Wrote::FirstCursor),
+        Ok(vec![
+            ABSENT.into(),
+            refused("get", filter),
+            refused("range", filter)
+        ])
+    );
+}
