@@ -3,11 +3,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { openCorpus, raster, trial } from '../../../../trials/vectors/browser.mjs';
-import { build, simulator, pixelTolerance } from '../../../../trials/vectors/simulator.mjs';
+import { pixelTolerance } from '../../../../trials/vectors/simulator.mjs';
 import { decodePng } from '../../../../tools/browser/png.mjs';
-import { platformRuntime, pixelDevices } from './runtime.mjs';
-const runtime = platformRuntime();
-if (process.env.VECTORS_RUNTIME !== runtime) throw Error(`vectors pixels requires ${runtime}; select it with VECTORS_RUNTIME=${runtime} bun apple/tool/tests/vectors/pixels.mjs`);
+import { pixelRuntime, pixelDevices } from './runtime.mjs';
+const runtime = pixelRuntime();
 const root = resolve(import.meta.dir, '../../../..');
 const product = JSON.parse(readFileSync(resolve(process.env.EXACT_HOURLY_PRODUCTS ?? resolve(root, 'target/skelios'), 'simulator-apple-vectors-development/product.json')));
 const records = JSON.parse(trial('corpus', '../../apps/apple-vectors')).records;
@@ -31,12 +30,16 @@ function difference(a,b) {
   const pixels=a.data.length/4;
   return {fraction:differ/pixels,mean:sum/(pixels*3)};
 }
-build();
 const page=await openCorpus();
 const report=[];
 try {
   for(const [scale,type] of pixelDevices) {
-    await simulator(type,`avec1-pixels-${scale}`,async udid=>{
+    const udid = run(['create', `avec1-pixels-${scale}`, type, runtime]);
+    try {
+      run(['boot', udid]);
+      run(['bootstatus', udid, '-b']);
+      // Wait for the setup notification to clear before capturing the app.
+      await Bun.sleep(10000);
       run(['install',udid,product.bundle]);
       for(const dark of [false,true]) {
         await page.scale(scale,dark);
@@ -75,7 +78,10 @@ try {
         console.log(JSON.stringify(leg));
         if(matched<2) throw Error('product pixels disagree with Chrome');
       }
-    });
+    } finally {
+      spawnSync('xcrun', ['simctl', 'shutdown', udid]);
+      spawnSync('xcrun', ['simctl', 'delete', udid]);
+    }
   }
 } finally {
   await page.close();

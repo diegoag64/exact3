@@ -230,7 +230,11 @@ impl<B: Simctl> Pool<B> {
     fn devices(&self) -> Result<Value, String> {
         serde_json::from_str(&self.sim.run(&["list", "devices", "-j"])?).map_err(|e| e.to_string())
     }
-    fn device<'a>(&self, row: &Row, list: &'a Value) -> Result<Option<&'a Value>, String> {
+    fn device<'a>(
+        &self,
+        row: &Row,
+        list: &'a Value,
+    ) -> Result<Option<(&'a str, &'a Value)>, String> {
         // A test device may only be reaped after its creation returned an id.
         if row.disposable && row.id.is_empty() {
             return Ok(None);
@@ -238,17 +242,18 @@ impl<B: Simctl> Pool<B> {
         let found = list["devices"]
             .as_object()
             .ok_or("simulator list has no devices")?
-            .values()
-            .filter_map(Value::as_array)
-            .flatten()
-            .find(|d| {
-                if row.id.is_empty() {
-                    d["name"] == row.name
-                } else {
-                    d["udid"] == row.id
-                }
+            .iter()
+            .find_map(|(runtime, rows)| {
+                let device = rows.as_array()?.iter().find(|d| {
+                    if row.id.is_empty() {
+                        d["name"] == row.name
+                    } else {
+                        d["udid"] == row.id
+                    }
+                })?;
+                Some((runtime.as_str(), device))
             });
-        if found.is_some_and(|d| d["name"] != row.name) || !row.name.starts_with(PREFIX) {
+        if found.is_some_and(|(_, d)| d["name"] != row.name) || !row.name.starts_with(PREFIX) {
             return Err(
                 "simulator ownership differs from its creation intent; inspect the pool record"
                     .into(),
@@ -344,8 +349,8 @@ impl<B: Simctl> Pool<B> {
         fs::remove_file(self.path(row)).map_err(|e| e.to_string())
     }
 
-    fn delete(&self, row: &Row, device: Option<&Value>) -> Result<(), String> {
-        if let Some(device) = device {
+    fn delete(&self, row: &Row, device: Option<(&str, &Value)>) -> Result<(), String> {
+        if let Some((_, device)) = device {
             let id = device["udid"].as_str().ok_or("simulator id is missing")?;
             let shutdown = if device["state"] != "Shutdown" {
                 self.sim.run(&["shutdown", id]).map(drop)
@@ -362,13 +367,13 @@ impl<B: Simctl> Pool<B> {
         self.forget(row)
     }
 
-    fn reaping(&self, row: &Row, device: Option<&Value>) -> Result<bool, String> {
+    fn reaping(&self, row: &Row, device: Option<(&str, &Value)>) -> Result<bool, String> {
         let holder = Holder::current("pool-cleanup", &self.root)?;
         let Some(_claim) = self.claim_row(row, holder.clone())? else {
             return Ok(false);
         };
         // A recovered creation intent is keyed by name until it acquires its device id.
-        let _device_claim = if let Some(device) = device.filter(|_| row.id.is_empty()) {
+        let _device_claim = if let Some((_, device)) = device.filter(|_| row.id.is_empty()) {
             let id = device["udid"].as_str().ok_or("simulator id is missing")?;
             Some(
                 self.registry
@@ -387,7 +392,8 @@ impl<B: Simctl> Pool<B> {
         now: u64,
         disposable: bool,
         fresh: bool,
-    ) -> Result<(Row, Claim, Option<Value>, Value), TakeError> {
+        pin: simulator::SimulatorPin<'_>,
+    ) -> Result<(Row, Claim, Option<Value>), TakeError> {
         let mut started = Instant::now();
         loop {
             if started.elapsed() >= LOCK_WAIT {
@@ -408,27 +414,36 @@ impl<B: Simctl> Pool<B> {
                     continue;
                 }
                 let device = self.device(row, &list)?;
-                if device.is_none() || row.disposable || Self::expired(row, now) {
-                    changed |= self.reaping(row, device)?;
-                } else {
-                    free.push((row, device.expect("present device")));
+                if let Some((runtime, device)) = device {
+                    if runtime == pin.runtime
+                        && device["deviceTypeIdentifier"] == pin.device_type
+                        && device["isAvailable"] == true
+                        && !row.disposable
+                        && !Self::expired(row, now)
+                    {
+                        free.push((row, runtime, device));
+                        continue;
+                    }
                 }
+                changed |= self.reaping(row, device)?;
             }
             if changed {
                 started = Instant::now();
                 continue;
             }
             // Prefer a clean idle record, then prefer avoiding a boot.
-            free.sort_by_key(|(r, d)| u8::from(r.idle == 0) + 2 * u8::from(d["state"] != "Booted"));
-            if let Some((row, device)) = free.first() {
+            free.sort_by_key(|(r, _, d)| {
+                u8::from(r.idle == 0) + 2 * u8::from(d["state"] != "Booted")
+            });
+            if let Some((row, runtime, device)) = free.first() {
                 if !disposable && !fresh {
                     if let Some(claim) = self.claim_row(row, holder.clone())? {
-                        return Ok(((*row).clone(), claim, Some((*device).clone()), list));
+                        return Ok(((*row).clone(), claim, Some((*device).clone())));
                     }
                     continue;
                 }
                 if rows.len() >= LIMIT {
-                    if self.reaping(row, Some(device))? {
+                    if self.reaping(row, Some((runtime, device)))? {
                         started = Instant::now();
                     }
                     continue;
@@ -472,31 +487,12 @@ impl<B: Simctl> Pool<B> {
                 }
                 self.write_row(&row)?;
             }
-            return Ok((row, claim, None, list));
+            return Ok((row, claim, None));
         }
     }
 
     fn expired(row: &Row, now: u64) -> bool {
         row.idle != 0 && now.saturating_sub(row.idle) >= IDLE_MS
-    }
-
-    fn create(&self, row: &Row, list: &Value) -> Result<String, String> {
-        let (runtime, device) = list["devices"]
-            .as_object()
-            .ok_or("simulator list is missing")?
-            .iter()
-            .filter(|(r, _)| r.contains("iOS"))
-            .find_map(|(r, d)| {
-                d.as_array()?
-                    .iter()
-                    .find(|d| d["isAvailable"] != false)
-                    .map(|d| (r, d))
-            })
-            .ok_or("no available iOS simulator; install an iOS runtime in Xcode")?;
-        let model = device["deviceTypeIdentifier"]
-            .as_str()
-            .ok_or("simulator model is missing")?;
-        self.sim.run(&["create", &row.name, model, runtime])
     }
 
     fn boot(
@@ -530,9 +526,13 @@ impl<B: Simctl> Pool<B> {
         disposable: bool,
         mut stage: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<(Row, Claim), TakeError> {
+        let pin = simulator::pin();
+        let selection = pin
+            .validate(&self.sim.run(simulator::INVENTORY_ARGS)?)
+            .map_err(|error| error.to_string())?;
         for retry in [false, true] {
-            let (mut row, mut claim, device, list) =
-                self.reserve(&holder, now, disposable, retry)?;
+            let (mut row, mut claim, device) =
+                self.reserve(&holder, now, disposable, retry, pin)?;
             let created = device.is_none();
             let pending = row.id.is_empty();
             let booted = if let Some(device) = device {
@@ -548,7 +548,9 @@ impl<B: Simctl> Pool<B> {
                     self.forget(&row)?;
                     return Err(error.into());
                 }
-                row.id = self.create(&row, &list)?;
+                row.id = self
+                    .sim
+                    .run(&["create", &row.name, pin.device_type, pin.runtime])?;
                 false
             };
             if pending {
@@ -562,6 +564,7 @@ impl<B: Simctl> Pool<B> {
                     row.app = Some(app.into());
                     row.idle = 0;
                     self.save(&row)?;
+                    eprintln!("{selection}");
                     return Ok((row, claim));
                 }
                 Err(error) if !created => return Err(error.into()),

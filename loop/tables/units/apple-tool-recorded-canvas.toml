@@ -11,7 +11,7 @@ platform = "macos"
 
 package = "exact-apple-tool"
 
-paths = ["apple/canvas", "apple/tool/src/recorded_canvas.rs", "apple/tool/tests/canvas", "apple/tool/tests/canvas_2d.rs", "canvas"]
+paths = ["apple/tool/simulator-pin.json", "apple/canvas", "apple/tool/src/recorded_canvas.rs", "apple/tool/tests/canvas", "apple/tool/tests/canvas_2d.rs", "canvas"]
 
 requires = ["xcrun --find simctl", "xcrun --sdk iphonesimulator --show-sdk-path"]
 

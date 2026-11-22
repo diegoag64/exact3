@@ -1,5 +1,5 @@
 prepare = "cargo run -p exact-apple-tool -- prebuild simulator && cargo run -p exact-apple-tool -- prebuild device && cargo build -p exact-cli --bins && bun install --frozen-lockfile"
-check = "VECTORS_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-5 cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture --test-threads=1"
+check = "cargo test -p exact-apple-tool --test vectors -- --ignored --nocapture --test-threads=1"
 
 builds = "The row builds the CLI and the standalone vectors trial in their respective Cargo workspaces."
 
@@ -16,4 +16,4 @@ exclusive = ["simulator", "browser", "build:apple-catalogue", "build:trial:vecto
 
 prebuilt = ["cache:apple-device", "cache:apple-simulator"]
 
-reason = "The row owns one simulator at a time. It checks native presentation, accessibility and counted work, and compares both publications with Chrome on the calibrated iOS 26.5 runtime."
+reason = "The row owns one simulator at a time. It checks native presentation, accessibility and counted work, and compares both publications with Chrome on the pinned iOS runtime."

@@ -42,16 +42,13 @@ fn state(device: &str) -> String {
         .unwrap(),
     )
     .unwrap();
-    let found = list["devices"]
-        .as_object()
-        .unwrap()
-        .values()
-        .flat_map(|rows| rows.as_array().unwrap())
-        .find(|row| row["udid"] == device);
-    found.expect("the leased device is listed")["state"]
-        .as_str()
-        .unwrap()
-        .into()
+    let pin = exact_apple_tool::simulator::pin();
+    let found = list["devices"][pin.runtime]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["udid"] == device))
+        .expect("the leased device is listed on the pinned runtime");
+    assert_eq!(found["deviceTypeIdentifier"], pin.device_type);
+    found["state"].as_str().unwrap().into()
 }
 
 fn launch(id: &str, app: &Path, root: &Path) -> (Ios, u128) {

@@ -7,6 +7,7 @@ struct World {
     devices: BTreeMap<String, Value>,
     effects: Vec<Vec<String>>,
     boot_failures: usize,
+    missing_runtime: bool,
     containers: BTreeMap<String, PathBuf>,
     clipboards: BTreeMap<String, String>,
 }
@@ -15,13 +16,25 @@ struct Fake(Rc<RefCell<World>>);
 impl Simctl for Fake {
     fn run(&self, a: &[&str]) -> Result<String, String> {
         let mut w = self.0.borrow_mut();
+        let pin = simulator::pin();
+        if a == simulator::INVENTORY_ARGS {
+            let types = json!([{"identifier":pin.device_type}]);
+            let runtimes = if w.missing_runtime {
+                json!([])
+            } else {
+                json!([{"identifier":pin.runtime,"isAvailable":true,"version":"fixture",
+                    "buildversion":"fixture","supportedDeviceTypes":types}])
+            };
+            return Ok(json!({"runtimes":runtimes,"devicetypes":types}).to_string());
+        }
         if a[0] == "list" {
-            let devices: Vec<_> = w
-                .devices
-                .values()
-                .filter(|d| !a.contains(&"available") || d["isAvailable"] != false)
-                .collect();
-            return Ok(json!({"devices":{"iOS":devices}}).to_string());
+            assert_eq!(a, ["list", "devices", "-j"]);
+            let mut devices = BTreeMap::<&str, Vec<_>>::new();
+            for device in w.devices.values() {
+                let runtime = device["runtime"].as_str().unwrap_or(pin.runtime);
+                devices.entry(runtime).or_default().push(device);
+            }
+            return Ok(json!({"devices":devices}).to_string());
         }
         w.effects.push(a.iter().map(|a| a.to_string()).collect());
         match a[0] {
@@ -30,7 +43,8 @@ impl Simctl for Fake {
                 w.devices.insert(
                     id.clone(),
                     json!({"name":a[1],"udid":id,
-                    "deviceTypeIdentifier":"model","state":"Shutdown"}),
+                    "deviceTypeIdentifier":a[2],"runtime":a[3],"isAvailable":true,
+                    "state":"Shutdown"}),
                 );
                 return Ok(id);
             }
@@ -112,6 +126,65 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn creation_uses_the_pin_without_an_existing_device_of_that_type() {
+    let f = Fixture::new("pinned-create");
+    let (row, _claim) = f.take("first", 1);
+    let world = f.pool.sim.0.borrow();
+    let pin = simulator::pin();
+    assert_eq!(
+        world.effects[0],
+        ["create", &row.name, pin.device_type, pin.runtime]
+    );
+}
+
+#[test]
+fn a_missing_pinned_runtime_leaves_no_pool_record_or_simulator_effect() {
+    let f = Fixture::new("missing-runtime");
+    f.pool.sim.0.borrow_mut().missing_runtime = true;
+    let result = f.pool.take(
+        Holder::current("refused", Path::new("app")).unwrap(),
+        "app",
+        1,
+        false,
+        |_| Ok(()),
+    );
+    let error = match result {
+        Err(TakeError::Failed(message)) => message,
+        _ => panic!("expected a missing runtime refusal"),
+    };
+    assert!(
+        error.contains(simulator::pin().runtime) && error.contains("install"),
+        "{error}"
+    );
+    assert!(!f.pool.root.exists());
+    assert!(f.pool.sim.0.borrow().effects.is_empty());
+}
+
+#[test]
+fn stale_owned_devices_are_replaced_without_touching_the_foreign_device() {
+    for (label, key) in [
+        ("old-runtime", "runtime"),
+        ("old-model", "deviceTypeIdentifier"),
+    ] {
+        let f = Fixture::new(label);
+        let (old, claim) = f.take("first", 1);
+        drop(claim);
+        f.pool.sim.0.borrow_mut().devices.get_mut(&old.id).unwrap()[key] = json!("obsolete");
+        let (next, _claim) = f.take("next", 2);
+        assert_ne!(next.id, old.id);
+        let world = f.pool.sim.0.borrow();
+        assert!(!world.devices.contains_key(&old.id));
+        assert!(world.devices.contains_key("foreign"));
+        let pin = simulator::pin();
+        assert_eq!(world.devices[&next.id]["runtime"], pin.runtime);
+        assert_eq!(
+            world.devices[&next.id]["deviceTypeIdentifier"],
+            pin.device_type
+        );
     }
 }
 

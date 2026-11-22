@@ -159,6 +159,126 @@ fn wait_for_simctl(
     }
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct SimulatorPin<'a> {
+    pub runtime: &'a str,
+    pub device_type: &'a str,
+}
+
+/// The common simulator selection used by the tool and session pool.
+pub const INVENTORY_ARGS: &[&str] = &["list", "devicetypes", "runtimes", "-j"];
+
+pub fn pin() -> SimulatorPin<'static> {
+    serde_json::from_str(include_str!("../simulator-pin.json")).expect("valid simulator pin")
+}
+
+impl SimulatorPin<'_> {
+    pub fn validate(self, inventory: &str) -> Result<String> {
+        let list: Value = serde_json::from_str(inventory).map_err(|e| e.to_string())?;
+        let runtime = list["runtimes"]
+            .as_array()
+            .ok_or("simctl inventory has no runtime list")?
+            .iter()
+            .find(|row| row["identifier"] == self.runtime && row["isAvailable"] == true)
+            .ok_or_else(|| {
+                Failure::environment(format!(
+                    "simulator requires {}; install it in Xcode Settings > Components",
+                    self.runtime,
+                ))
+            })?;
+        let includes_device = |rows: &Value| {
+            rows.as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["identifier"] == self.device_type))
+        };
+        if !includes_device(&list["devicetypes"])
+            || !includes_device(&runtime["supportedDeviceTypes"])
+        {
+            return Err(Failure::environment(format!(
+                "simulator requires {} on {}; install Xcode and the simulator components that support it",
+                self.device_type, self.runtime,
+            )));
+        }
+        Ok(format!(
+            "Simulator iOS {} ({}) on {}",
+            runtime["version"]
+                .as_str()
+                .ok_or("simulator runtime has no version")?,
+            runtime["buildversion"]
+                .as_str()
+                .ok_or("simulator runtime has no build version")?,
+            self.device_type,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+
+    const INVENTORY: &str = include_str!("../tests/fixtures/simctl-inventory.json");
+
+    #[test]
+    fn selects_the_pinned_runtime_and_device_from_the_recorded_inventory() {
+        let expected =
+            "Simulator iOS 26.5 (23F77) on com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
+        let pin = pin();
+        assert_eq!(pin.validate(INVENTORY).unwrap(), expected);
+
+        let list: Value = serde_json::from_str(INVENTORY).unwrap();
+        let first = SimulatorPin {
+            runtime: list["runtimes"][0]["identifier"].as_str().unwrap(),
+            ..pin
+        };
+        assert_ne!(first.validate(INVENTORY).unwrap(), expected);
+    }
+
+    #[test]
+    fn missing_or_unavailable_runtime_is_an_environment_refusal_by_name() {
+        let pin = pin();
+        for unavailable in [false, true] {
+            let mut list: Value = serde_json::from_str(INVENTORY).unwrap();
+            let runtimes = list["runtimes"].as_array_mut().unwrap();
+            if unavailable {
+                runtimes
+                    .iter_mut()
+                    .find(|row| row["identifier"] == pin.runtime)
+                    .unwrap()["isAvailable"] = false.into();
+            } else {
+                runtimes.retain(|row| row["identifier"] != pin.runtime);
+            }
+            let error = pin.validate(&list.to_string()).unwrap_err();
+            assert!(matches!(error, Failure::Environment(ref message)
+                if message.contains(pin.runtime) && message.contains("install")));
+        }
+    }
+
+    #[test]
+    fn missing_or_unsupported_device_type_is_an_environment_refusal_by_name() {
+        let pin = pin();
+        for unsupported in [false, true] {
+            let mut list: Value = serde_json::from_str(INVENTORY).unwrap();
+            let types = if unsupported {
+                let row = list["runtimes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|row| row["identifier"] == pin.runtime)
+                    .unwrap();
+                &mut row["supportedDeviceTypes"]
+            } else {
+                &mut list["devicetypes"]
+            };
+            types
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["identifier"] != pin.device_type);
+            let error = pin.validate(&list.to_string()).unwrap_err();
+            assert!(matches!(error, Failure::Environment(ref message)
+                if message.contains(pin.device_type) && message.contains("install")));
+        }
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
@@ -208,8 +328,7 @@ pub struct Simulator {
     pids: Vec<i32>,
     bundles: Mutex<Vec<PathBuf>>,
     name: String,
-    model: String,
-    runtime: String,
+    pin: SimulatorPin<'static>,
 }
 
 impl Simulator {
@@ -217,27 +336,15 @@ impl Simulator {
         Self::named(&format!("applier-{}", std::process::id()))
     }
     pub fn named(session: &str) -> Result<Self> {
-        let list: Value = serde_json::from_str(&simctl(&["list", "devices", "available", "-j"])?)
-            .map_err(|e| e.to_string())?;
-        let (runtime, devices) = list["devices"]
-            .as_object()
-            .ok_or("simulator device list is missing")?
-            .iter()
-            .filter(|(name, _)| name.contains("iOS"))
-            .find(|(_, rows)| rows.as_array().is_some_and(|a| !a.is_empty()))
-            .ok_or_else(|| {
-                Failure::environment("no available iOS simulator; install an iOS runtime in Xcode")
-            })?;
-        let model = devices[0]["deviceTypeIdentifier"]
-            .as_str()
-            .ok_or("simulator model is missing")?;
+        let pin = pin();
+        let selection = pin.validate(&simctl(INVENTORY_ARGS)?)?;
+        eprintln!("{selection}");
         let mut simulator = Self {
             id: String::new(),
             pids: Vec::new(),
             bundles: Mutex::new(Vec::new()),
             name: format!("exact3-{session}"),
-            model: model.into(),
-            runtime: runtime.into(),
+            pin,
         };
         simulator.fresh_boot(2)?;
         Ok(simulator)
@@ -251,7 +358,7 @@ impl Simulator {
 
     fn fresh_boot(&mut self, attempts: usize) -> Result<()> {
         for attempt in 1..=attempts {
-            self.id = simctl(&["create", &self.name, &self.model, &self.runtime])?;
+            self.id = simctl(&["create", &self.name, self.pin.device_type, self.pin.runtime])?;
             let Err(error) = self.boot() else {
                 return Ok(());
             };

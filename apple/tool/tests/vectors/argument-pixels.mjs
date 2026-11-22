@@ -5,6 +5,8 @@ import {resolve} from 'node:path';
 import {cdpBrowser} from '../../../../tools/browser/launch.mjs';
 import {decodePng} from '../../../../tools/browser/png.mjs';
 import {trial} from '../../../../trials/vectors/browser.mjs';
+import {pixelRuntime, pixelDevices} from './runtime.mjs';
+const runtime = pixelRuntime();
 const root = resolve(import.meta.dir,'../../../..');
 const run = (program,args) => execFileSync(program,args,{cwd:root,encoding:'utf8',maxBuffer:1<<28}).trim();
 const sim = (...args) => run('xcrun',['simctl',...args]);
@@ -42,10 +44,7 @@ function difference(a,b) {
 }
 const report=[];
 try {
-  for(const [scale,type] of [[2,'iPhone-SE-3rd-generation'],[3,'iPhone-17']]) {
-    const deviceType=`com.apple.CoreSimulator.SimDeviceType.${type}`;
-    const runtime=JSON.parse(run('xcrun',['simctl','list','runtimes','-j'])).runtimes.filter(r=>(!process.env.VECTORS_RUNTIME||r.identifier===process.env.VECTORS_RUNTIME)&&r.isAvailable&&r.platform==='iOS'&&(r.supportedDeviceTypes??[]).some(t=>t.identifier===deviceType)).at(0)?.identifier;
-    if(!runtime) throw Error(`no runtime for ${type}`);
+  for(const [scale,deviceType] of pixelDevices) {
     const udid=sim('create',`avec2-argument-pixels-${scale}`,deviceType,runtime);
     try {
       sim('boot',udid); sim('bootstatus',udid,'-b');

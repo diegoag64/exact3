@@ -469,17 +469,12 @@ fn assert_test_device_reaped(id: &str, app: &Path, dead: &str) {
     let devices =
         || -> Value { serde_json::from_str(&simctl(&["list", "devices", "-j"])).unwrap() };
     let list = devices();
-    let (runtime, device) = list["devices"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .find_map(|(runtime, rows)| {
-            rows.as_array()?
-                .iter()
-                .find(|row| row["udid"] == dead)
-                .map(|row| (runtime, row))
-        })
-        .expect("the killed test held a simulator");
+    let pin = exact_apple_tool::simulator::pin();
+    let device = list["devices"][pin.runtime]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["udid"] == dead))
+        .expect("the killed test held a simulator on the pinned runtime");
+    assert_eq!(device["deviceTypeIdentifier"], pin.device_type);
     assert_eq!(device["state"], "Booted");
     let registry = exact_session_host::lease::Registry::machine().unwrap();
     assert!(
@@ -503,13 +498,13 @@ fn assert_test_device_reaped(id: &str, app: &Path, dead: &str) {
     let foreign = Foreign(simctl(&[
         "create",
         device["name"].as_str().unwrap(),
-        device["deviceTypeIdentifier"].as_str().unwrap(),
-        runtime,
+        pin.device_type,
+        pin.runtime,
     ]));
     let scratch = caltrain::Scratch::new();
     let mut next = scratch.launch_from(id, app).unwrap();
     let has = |list: &Value, id: &str| {
-        list["devices"][runtime]
+        list["devices"][pin.runtime]
             .as_array()
             .unwrap()
             .iter()
