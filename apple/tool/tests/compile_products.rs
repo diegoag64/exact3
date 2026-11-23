@@ -190,54 +190,11 @@ fixture!(product_tabs, "product-tabs");
 #[test]
 #[ignore = "type-checks the Caltrain simulator development archive"]
 fn caltrain_development_typechecks_both_input_sources() -> Result<()> {
-    use exact_apple_tool::{root, run, strings};
     let compiler = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| root().join("target/skelios"))
+        .unwrap_or_else(|| exact_apple_tool::root().join("target/skelios"))
         .join("rust-caltrain-typecheck");
-    let compiler = compiler
-        .to_str()
-        .ok_or("Caltrain compiler path must be UTF-8")?;
-    let flags = concat!(
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native',",
-        "'--cfg','exact_scene_admission','--cfg','exact_canvas_draw','--cfg','exact_apple_canvas',",
-        "'--cfg','exact_app_calls','--cfg','exact_canvas_measure','--cfg','exact_canvas_images',",
-        "'--cfg','exact_canvas_field_events'",
-    );
-    let mut failures = Vec::new();
-    for (source, seek) in [
-        ("clockless", ""),
-        ("seek clock", ",'--cfg','exact_canvas_seek'"),
-    ] {
-        let cfg = format!("{flags}{seek}]");
-        let args = strings(&[
-            "check",
-            "--locked",
-            "-p",
-            "exact-apple-development",
-            "--release",
-            "--lib",
-            "--target",
-            "aarch64-apple-ios-sim",
-            "--target-dir",
-            compiler,
-            "--features",
-            "canvas-draw,app-calls",
-            "--config",
-            "apple/tool/release.toml",
-            "--config",
-            &cfg,
-        ]);
-        match run("cargo", &args) {
-            Ok(_) => eprintln!("Caltrain {source} type-check passed"),
-            Err(error) => failures.push(format!("Caltrain {source}: {error}")),
-        }
-    }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n").into())
-    }
+    build::typecheck_caltrain_canvas_inputs(&compiler)
 }
 
 #[cfg(target_os = "macos")]

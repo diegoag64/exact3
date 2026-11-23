@@ -251,42 +251,43 @@
 "system-imports" = 6680
 
 [images-control]
+# Retained test identifiers add UIKit projection, a Rust cursor and its allocation routines.
 # 2831c737 resolves CSS logical insets from inherited direction in the shared layout kernel.
 # The image-free plan still requests data. Reply admission adds 1,052 linked text bytes.
 # The image-free control retains the shown press and selects the shown-only archive.
 # Removing the clock carrier and changing outlined groups saves one executable page.
 # The non-generic target walk restores 12 interim bytes within the same executable size.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 70058
-"linker-synthesized" = 31807
+"headers-alignment-and-linkedit" = 74996
+"linker-synthesized" = 32177
 "resource:Info.plist" = 1319
 "resource:hello.plan" = 2389
-"rust-unnamed-data" = 548835
+"rust-unnamed-data" = 552099
 "rust:___rust" = 472
 "rust:addr2line" = 10620
-"rust:alloc" = 290172
+"rust:alloc" = 292348
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
-"rust:core" = 532305
+"rust:core" = 532429
 "rust:cssparser" = 25892
 "rust:dtoa" = 112
-"rust:exact_apple_session" = 960
+"rust:exact_apple_session" = 1320
 "rust:exact_apple_shown" = 1236
-"rust:exact_color" = 10144
+"rust:exact_color" = 10128
 "rust:exact_engine_api" = 868
 "rust:exact_engine_host" = 8864
-"rust:exact_engine_interim" = 25448
-"rust:exact_grants" = 14236
+"rust:exact_engine_interim" = 25456
+"rust:exact_grants" = 14224
 "rust:exact_js_value" = 4800
-"rust:exact_kernel" = 893556
+"rust:exact_kernel" = 894572
 "rust:exact_loader" = 16464
 "rust:exact_location" = 15156
 "rust:exact_model" = 28
-"rust:exact_motion" = 22608
+"rust:exact_motion" = 22604
 "rust:exact_num" = 12256
-"rust:exact_plan" = 48512
+"rust:exact_plan" = 48504
 "rust:exact_route" = 2072 # Independent captured-input selection changes route instantiations.
-"rust:exact_runner" = 968768
+"rust:exact_runner" = 968676
 "rust:exact_scene" = 36160
 "rust:exact_textflow" = 7080
 "rust:gimli" = 28088
@@ -301,7 +302,7 @@
 "rust:percent_encoding" = 336
 "rust:rustc_demangle" = 17068
 "rust:serde_core" = 24
-"rust:serde_json" = 37168
+"rust:serde_json" = 37152
 "rust:slotmap" = 3176
 "rust:smallvec" = 5744
 "rust:smol_str" = 1228
@@ -312,46 +313,47 @@
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1460
-"swift:ExactHello" = 61467
-"system-imports" = 5032
+"swift:ExactHello" = 66079
+"system-imports" = 5232
 [text-line-height]
+# Retained test identifiers add UIKit projection, a Rust cursor and its allocation routines.
 # 2831c737 resolves CSS logical insets from inherited direction and carries that direction to UIKit text.
 # Optional reply-book teardown and outlining shifts add 28 linked text bytes.
 # The typography product selects the shown-only archive for its editor.
 # Field admission and the specialized runner change the measured groups.
 # The non-generic target walk restores 12 interim bytes within the same executable size.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 80638
-"linker-synthesized" = 36808
+"headers-alignment-and-linkedit" = 85700
+"linker-synthesized" = 37231
 "resource:Info.plist" = 1317
 "resource:hello.plan" = 3506
-"rust-unnamed-data" = 523097
+"rust-unnamed-data" = 526537
 "rust:___rust" = 472
 "rust:addr2line" = 10620
-"rust:alloc" = 288872
+"rust:alloc" = 291164
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
-"rust:core" = 535849
+"rust:core" = 535913
 "rust:cssparser" = 25892
 "rust:dtoa" = 112
-"rust:exact_apple_session" = 1892
+"rust:exact_apple_session" = 2252
 "rust:exact_apple_shown" = 1236
-"rust:exact_color" = 10140
+"rust:exact_color" = 10124
 "rust:exact_engine_api" = 688
 "rust:exact_engine_host" = 8944
-"rust:exact_engine_interim" = 30068
-"rust:exact_grants" = 14112
+"rust:exact_engine_interim" = 30080
+"rust:exact_grants" = 14100
 "rust:exact_js_value" = 4800
-"rust:exact_kernel" = 895460
-"rust:exact_loader" = 7524
+"rust:exact_kernel" = 896024
+"rust:exact_loader" = 7520
 "rust:exact_location" = 15156
 "rust:exact_model" = 28
-"rust:exact_motion" = 22596
+"rust:exact_motion" = 22592
 "rust:exact_num" = 12220
-"rust:exact_plan" = 48396
+"rust:exact_plan" = 48424
 "rust:exact_route" = 17400
-"rust:exact_runner" = 873392
-"rust:exact_scene" = 58092
+"rust:exact_runner" = 873288
+"rust:exact_scene" = 57500
 "rust:exact_textflow" = 7080
 "rust:gimli" = 28088
 "rust:hashbrown" = 67244
@@ -365,7 +367,7 @@
 "rust:percent_encoding" = 336
 "rust:rustc_demangle" = 17068
 "rust:serde_core" = 24
-"rust:serde_json" = 37156
+"rust:serde_json" = 37140
 "rust:slotmap" = 3176
 "rust:smallvec" = 5740
 "rust:smol_str" = 1228
@@ -376,8 +378,8 @@
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1460
-"swift:ExactHello" = 131860
-"system-imports" = 5240
+"swift:ExactHello" = 137083
+"system-imports" = 5440
 
 # The input-slot table (6ed55dfd1) adds 1,236 linked text bytes with no
 # field-policy, key, or hover receiver selected.

@@ -8,5 +8,6 @@ gate = true
 package = "exact-canvas-fixture"
 
 builds = "Cargo compiles the rectangle fixture and supplies its test executable."
+exclusive = ["build-directory"]
 
 reason = "The rectangle fixture checks its declared surface, recorded geometry, frame request and refusal of invalid geometry."

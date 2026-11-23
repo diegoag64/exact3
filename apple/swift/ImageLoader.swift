@@ -140,7 +140,6 @@ final class ImageLoader {
 #endif
                     if case .success(let loaded) = accepted {
                         self.remember(loaded, key)
-                        // Keep the first 1,024 delivered URLs for this loader's lifetime.
                         // Further URLs use normal HTTP freshness after decoded eviction.
                         if statusError == nil, (self.delivered?.count ?? 0) < 1024 {
 #if DEVELOPMENT
@@ -192,7 +191,6 @@ final class ImageLoader {
     }
     // UIKit permits off-main named asset lookup on iOS 9 and later. Immutable images are safe on any thread.
     // https://developer.apple.com/documentation/uikit/uiimage/init(named:)
-    // https://developer.apple.com/documentation/uikit/uiimage
     func loadAsset(_ name: String, pixels: CGSize, done: @escaping (Result<LoadedImage, Error>) -> Void) {
         worker.async {
             let result: Result<LoadedImage, Error> = Result {

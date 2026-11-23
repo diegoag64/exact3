@@ -71,6 +71,7 @@ grow = [
   [11, "The core-only capability layer's eleven blocking and hourly rows build in the game workspace's build directory."],
   [2, "The browser host's native and browser rows build in the game workspace's build directory."],
   [9, "The added game crate tests and hourly architecture and browser rows build in the game workspace's build directory."],
+  [3, "The image report, shown input and Canvas fixture checks own their shared build directory."],
 ]
 
 [measured_seconds]

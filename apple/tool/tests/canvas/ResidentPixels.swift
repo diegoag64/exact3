@@ -265,8 +265,12 @@ final class ResidentCanvasPixels {
                 phase = "seed"
                 published()
 #else
-                finish(nil)
+                phase = "field-deadline"
 #endif
+            case "field-deadline":
+                guard inputLabel.text == "settled" else { return }
+                rows["deadline"] = ["text": "settled"]
+                finish(nil)
             case "seed":
 #if DEVELOPMENT
                 rows["seed"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder]

@@ -6,6 +6,42 @@ use exact_session_host::lease::Holder;
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
+fn control_test_command(test: &str, developer: &str) -> Result<Command, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = Command::new(executable);
+    command
+        .args(["--include-ignored", "--exact", "--nocapture"])
+        .arg(format!("control_session_tests::{test}"))
+        .env("DEVELOPER_DIR", developer);
+    Ok(command)
+}
+
+fn control_developer_directory(test: &str) -> Result<Option<String>, String> {
+    if let Ok(developer) = std::env::var("DEVELOPER_DIR") {
+        if !developer.is_empty() {
+            return Ok(Some(developer));
+        }
+    }
+    let xcodebuild =
+        run("xcrun", &strings(&["--find", "xcodebuild"])).map_err(|error| error.to_string())?;
+    let developer = Path::new(&xcodebuild)
+        .ancestors()
+        .nth(3)
+        .and_then(Path::to_str)
+        .ok_or("xcrun returned no developer directory; set DEVELOPER_DIR")?;
+    // Start the row with the resolved environment so tool libraries and their own
+    // subprocesses inherit it without mutating the test harness's environment.
+    let status = control_test_command(test, developer)?
+        .status()
+        .map_err(|error| format!("cannot restart the control check with DEVELOPER_DIR: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "the control check with the resolved DEVELOPER_DIR refused ({status})"
+        ));
+    }
+    Ok(None)
+}
+
 fn xcode_command(
     developer: &str,
     project: &Path,
@@ -82,7 +118,40 @@ fn xcodebuild_inherits_resolved_developer_directory() {
     assert_eq!(tools, Some(Path::new(developer).join("usr/bin")));
 }
 
-fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
+#[test]
+fn control_row_passes_the_directory_to_a_non_xcodebuild_child() {
+    const PROBE: &str = "EXACT_CONTROL_DEVELOPER_PROBE";
+    const DEVELOPER: &str = "/Test Xcode.app/Contents/Developer";
+    if std::env::var_os(PROBE).is_some() {
+        let child = run("/usr/bin/printenv", &strings(&["DEVELOPER_DIR"]));
+        assert_eq!(
+            child.as_deref().ok(),
+            Some(DEVELOPER),
+            "control row child did not inherit the resolved developer directory: {child:?}"
+        );
+        return;
+    }
+    let probe = |remove| {
+        let mut command = control_test_command(
+            "control_row_passes_the_directory_to_a_non_xcodebuild_child",
+            DEVELOPER,
+        )
+        .unwrap();
+        command.env(PROBE, "1");
+        if remove {
+            command.env_remove("DEVELOPER_DIR");
+        }
+        command.output().unwrap()
+    };
+    let control = probe(false);
+    assert!(control.status.success(), "{control:?}");
+    let seed = probe(true);
+    assert!(!seed.status.success(), "the missing directory seed escaped");
+    assert!(String::from_utf8_lossy(&seed.stderr)
+        .contains("control row child did not inherit the resolved developer directory"));
+}
+
+fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
     let root = root();
     let fixture = root.join("apple/tool/tests/control_session");
     let base = std::env::var_os("EXACT_HOURLY_PRODUCTS")
@@ -111,21 +180,8 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
     swift.extend(fs::read(source.join("cases.swift"))?);
     fs::write(scratch.join("Observe.swift"), swift)?;
     let derived = scratch.join("Derived");
-    let developer = match std::env::var("DEVELOPER_DIR") {
-        Ok(path) if !path.is_empty() => path,
-        _ => {
-            let xcodebuild = run("xcrun", &strings(&["--find", "xcodebuild"]))
-                .map_err(|error| error.to_string())?;
-            Path::new(&xcodebuild)
-                .ancestors()
-                .nth(3)
-                .and_then(Path::to_str)
-                .ok_or("xcrun returned no developer directory; set DEVELOPER_DIR")?
-                .into()
-        }
-    };
     xcode(xcode_command(
-        &developer,
+        developer,
         &project,
         &derived,
         "generic/platform=iOS Simulator",
@@ -155,7 +211,7 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
         device.install(&release)?;
         device.install(&development)?;
         xcode(xcode_command(
-            &developer,
+            developer,
             &project,
             &derived,
             &format!("id={}", device.id),
@@ -183,7 +239,10 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
 #[test]
 #[ignore = "drives both native publications with XCTest on an owned simulator"]
 fn native_control_sequences() {
-    let (census, mut observed) = observe().unwrap_or_else(|error| panic!("{error}"));
+    let Some(developer) = control_developer_directory("native_control_sequences").unwrap() else {
+        return;
+    };
+    let (census, mut observed) = observe(&developer).unwrap_or_else(|error| panic!("{error}"));
     let seeds = observed
         .extract_if(.., |row| {
             row["flavor"] != "release" && row["flavor"] != "development"
@@ -311,6 +370,12 @@ fn control_census_reports_every_disagreement_even_after_an_editor_only_differenc
 fn unrelated_turns_skip_pending_fields() {
     use std::time::{Duration, Instant};
 
+    if control_developer_directory("unrelated_turns_skip_pending_fields")
+        .unwrap()
+        .is_none()
+    {
+        return;
+    }
     let repo = root();
     let base = std::env::var_os("EXACT_HOURLY_PRODUCTS")
         .map(Into::into)

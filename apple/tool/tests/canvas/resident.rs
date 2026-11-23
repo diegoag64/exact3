@@ -1005,6 +1005,10 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
     entered = "pressed"
   action editing(value: string)
     entered = value
+  action settle
+    entered = "settled"
+  task deadline when entered == "Palo"
+    after(250, settle)
   view
     column
       input focus=focusing blur=blurring input=editing aria-label="Station" width=100 height=40 testId="field"
@@ -1033,7 +1037,36 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
         eprintln!("Canvas link seed refused: {refusal}");
         Ok(())
     })?;
-    let (host, witness) = resident(&staged, &out, "field-focus")?;
+    let (mut host, witness) = resident(&staged, &out, "field-focus")?;
+    let Ok(Answered::Build(record)) = host.send(Record::Build).result else {
+        return Err("the resident Canvas product did not report its build selection".into());
+    };
+    let selection = record
+        .publication
+        .ok_or("missing Canvas publication")?
+        .selection;
+    let flags = selection
+        .get("rust flag selection")
+        .ok_or("missing Canvas Rust flags")?;
+    let check_clock = |flags: &str| {
+        if flags
+            .split(',')
+            .any(|flag| flag.trim_end_matches(']') == "'exact_canvas_seek'")
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "the Canvas publication omits its selected clock: {flags}"
+            ))
+        }
+    };
+    check_clock(flags)?;
+    let clock = ",'--cfg','exact_canvas_seek'";
+    assert_eq!(flags.matches(clock).count(), 1);
+    let seed = flags.replacen(clock, "", 1);
+    let refusal = check_clock(&seed).expect_err("the base recipe seed escaped");
+    assert!(refusal.contains("omits its selected clock"), "{refusal}");
+    eprintln!("Canvas build record seed refused: {refusal}");
     let mut development = read_witness(&witness)?;
     drop(host);
     let expected = serde_json::json!({
@@ -1064,6 +1097,10 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
     for phase in ["focus", "blur", "stale", "press", "edit"] {
         check(phase, &published[phase])?;
     }
+    assert_eq!(
+        published["deadline"],
+        serde_json::json!({"text": "settled"})
+    );
     Ok(())
 }
 

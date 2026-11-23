@@ -2,8 +2,8 @@
 # apple/ledger.toml attributes these bytes by group. The shared list-maximum code
 # in 03bfc8d0 changes attribution within these totals.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 3470 # Includes captured form settlement and the selected pointer gate.
-swift_lines = 4939 # Includes captured form settlement and the selected pointer gate.
+applier_lines = 3492 # Includes named-scroller bounds, captured form settlement and the pointer gate.
+swift_lines = 5029 # Includes named-scroller bounds, image reuse, same-turn flight retention and the list launch check.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

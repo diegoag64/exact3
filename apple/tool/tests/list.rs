@@ -4,18 +4,68 @@
 //! search disarms it; an idle app arms no timer and wakes nothing for five seconds.
 #[path = "hourly/mod.rs"]
 mod hourly;
+#[allow(dead_code)]
+#[path = "carrier/server.rs"]
+mod server;
 use exact_apple_tool::{
     build::{self, Options},
     root,
     simulator::Simulator,
     Result,
 };
+use serde_json::{json, Value};
 use std::fs;
+
+fn release_list_without_the_suite_asks_for_its_first_page() -> Result<()> {
+    let mut http = server::Server::new();
+    let source = root().join(format!(
+        "target/alist1-list/live-source-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&source).map_err(|error| error.to_string())?;
+    let fixture = root().join("apps/apple-list");
+    fs::copy(fixture.join("app.json"), source.join("app.json"))
+        .map_err(|error| error.to_string())?;
+    if !source.join("data").exists() {
+        std::os::unix::fs::symlink(fixture.join("data"), source.join("data"))
+            .map_err(|error| error.to_string())?;
+    }
+    let authored = fs::read_to_string(fixture.join("app.contract")).map_err(|e| e.to_string())?;
+    let page = "https://list.example/rows/{n}";
+    assert_eq!(authored.matches(page).count(), 1);
+    let path = source.join("app.contract");
+    fs::write(
+        &path,
+        authored.replace(page, &format!("{}/rows/{{n}}", http.origin)),
+    )
+    .map_err(|e| e.to_string())?;
+    let product = build::build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "apple-list",
+        &path,
+    )?;
+    let mut device = Simulator::named_for_automation(&format!("list-live-{}", std::process::id()))?;
+    device.install(&product)?;
+    let pid = device.start(&product, &[])?;
+    let mut request = http.accept("/rows/1");
+    let page = fs::read(fixture.join("data/page-1.json")).map_err(|e| e.to_string())?;
+    server::Server::answer(&mut request, 200, &page);
+    assert_eq!(http.received.len(), 1);
+    assert_eq!(http.received[0]["method"], "GET");
+    eprintln!("release list without --list-suite: GET /rows/1");
+    device.stop(pid)?;
+    device.delete()
+}
 
 #[test]
 #[ignore = "builds the list fixture and runs it on a dedicated simulator"]
 fn the_list_asks_where_a_hand_built_table_asks_and_the_wake_is_one_timer() -> Result<()> {
     hourly::catalogue(true)?;
+    release_list_without_the_suite_asks_for_its_first_page()?;
     let options = Options {
         simulator: true,
         development: true,

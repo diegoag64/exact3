@@ -3,10 +3,49 @@ use std::os::fd::AsRawFd;
 
 pub(super) struct CanvasProduct {
     pub archive: PathBuf,
+    pub rust_flags: String,
     pub drawers: Vec<String>,
     pub fixture: bool,
     pub images: bool,
     pub field_events: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Configuration {
+    images: bool,
+    field_events: bool,
+    seek_clock: bool,
+}
+
+impl Configuration {
+    fn for_plan(plan: &exact_plan::Plan) -> Self {
+        use exact_plan::EventKind::{Blur, Change, Focus, Hover, Key};
+        let field_events = [Blur, Change, Focus, Key]
+            .iter()
+            .any(|&event| crate::selection::field_handles(plan, event))
+            || plan.handlers.iter().any(|handler| handler.event == Hover);
+        Self {
+            images: crate::selection::native(plan, "Image"),
+            field_events,
+            seek_clock: field_events && crate::selection::clock(plan),
+        }
+    }
+
+    fn rust_flags(self, kind: ResidentKind, development: bool) -> String {
+        let mut flags = prebuilt::Recipe::new(kind).rust_flags(development);
+        flags.pop();
+        for (selected, flag) in [
+            (self.images, "exact_canvas_images"),
+            (self.field_events, "exact_canvas_field_events"),
+            (self.seek_clock, "exact_canvas_seek"),
+        ] {
+            if selected {
+                flags.push_str(&format!(",'--cfg','{flag}'"));
+            }
+        }
+        flags.push(']');
+        flags
+    }
 }
 
 pub(super) fn prepare(
@@ -19,12 +58,58 @@ pub(super) fn prepare(
     has_undrawn: bool,
     plan: &exact_plan::Plan,
 ) -> Result<CanvasProduct> {
-    let images = crate::selection::native(plan, "Image");
-    use exact_plan::EventKind::{Blur, Change, Focus, Hover, Key};
-    let field_events = [Blur, Change, Focus, Key]
-        .iter()
-        .any(|&event| crate::selection::field_handles(plan, event))
-        || plan.handlers.iter().any(|handler| handler.event == Hover);
+    let configuration = Configuration::for_plan(plan);
+    let manifest = write_shim(app, out, kind, has_undrawn)?;
+    let target = catalogue::target(simulator);
+    let flags = configuration.rust_flags(kind, development);
+    // The hourly guard owns one compiler directory per row. Outside the tier,
+    // keep the worktree's Cargo cache for repeated local Canvas builds.
+    let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map(|target| PathBuf::from(target).join("rust-canvas-product"))
+        .or_else(|| {
+            std::env::var_os("EXACT_HOURLY_PRODUCTS")
+                .map(|products| PathBuf::from(products).with_file_name("rust-canvas-product"))
+        })
+        .unwrap_or_else(|| product_directory("rust-canvas-product"));
+    fs::create_dir_all(&target_dir).map_err(|error| error.to_string())?;
+    let build_lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(target_dir.join("archive.lock"))
+        .map_err(|error| error.to_string())?;
+    // Cargo releases its target lock before the caller can copy the named archive.
+    if unsafe { libc::flock(build_lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(format!(
+            "lock the Canvas archive: {}",
+            std::io::Error::last_os_error()
+        )
+        .into());
+    }
+    let output = run(
+        "cargo",
+        &cargo_args(
+            &["build", "--message-format=json-render-diagnostics"],
+            target,
+            &target_dir,
+            &manifest,
+            &flags,
+        )?,
+    )?;
+    let archive = out.join("libexact_canvas_product.a");
+    fs::copy(product_archive(&output, &manifest)?, &archive)
+        .map_err(|e| format!("stage the Canvas product archive: {e}"))?;
+    Ok(CanvasProduct {
+        archive,
+        rust_flags: flags,
+        drawers,
+        images: configuration.images,
+        field_events: configuration.field_events,
+        fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
+    })
+}
+
+fn write_shim(app: &Path, out: &Path, kind: ResidentKind, has_undrawn: bool) -> Result<PathBuf> {
     let workspace = root();
     let (data, package, source) = exact_engine_carrier::drawing_module(app)?;
     let patches = exact_engine_carrier::patches(
@@ -71,82 +156,83 @@ pub unsafe extern "C" fn exact_host_canvas_session(
         ),
     )
     .map_err(|e| e.to_string())?;
-    let target = catalogue::target(simulator);
-    let mut flags = prebuilt::Recipe::new(kind).rust_flags(development);
-    if images {
-        flags.pop();
-        flags.push_str(",'--cfg','exact_canvas_images']");
-    }
-    if field_events {
-        flags.pop();
-        flags.push_str(",'--cfg','exact_canvas_field_events']");
-    }
-    if field_events && development && crate::selection::clock(plan) {
-        flags.pop();
-        flags.push_str(",'--cfg','exact_canvas_seek']");
-    }
-    // The hourly guard owns one compiler directory per row. Outside the tier,
-    // keep the worktree's Cargo cache for repeated local Canvas builds.
-    let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
-        .map(|target| PathBuf::from(target).join("rust-canvas-product"))
-        .or_else(|| {
-            std::env::var_os("EXACT_HOURLY_PRODUCTS")
-                .map(|products| PathBuf::from(products).with_file_name("rust-canvas-product"))
-        })
-        .unwrap_or_else(|| product_directory("rust-canvas-product"));
-    fs::create_dir_all(&target_dir).map_err(|error| error.to_string())?;
-    let build_lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(target_dir.join("archive.lock"))
-        .map_err(|error| error.to_string())?;
-    // Cargo releases its target lock before the caller can copy the named archive.
-    if unsafe { libc::flock(build_lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(format!(
-            "lock the Canvas archive: {}",
-            std::io::Error::last_os_error()
-        )
-        .into());
-    }
-    let manifest = shim
-        .join("Cargo.toml")
+    shim.join("Cargo.toml")
         .canonicalize()
-        .map_err(|e| e.to_string())?;
-    let output = run(
-        "cargo",
-        &strings(&[
-            "build",
-            "--offline",
-            "--release",
-            "--lib",
-            "--target",
-            target,
-            "--target-dir",
-            target_dir
-                .to_str()
-                .ok_or("canvas build output path is not UTF-8")?,
-            "--manifest-path",
-            manifest
-                .to_str()
-                .ok_or("canvas manifest path is not UTF-8")?,
-            "--message-format=json-render-diagnostics",
-            "--config",
-            "apple/tool/release.toml",
-            "--config",
-            &format!("build.rustflags={flags}"),
-        ]),
-    )?;
-    let archive = out.join("libexact_canvas_product.a");
-    fs::copy(product_archive(&output, &manifest)?, &archive)
-        .map_err(|e| format!("stage the Canvas product archive: {e}"))?;
-    Ok(CanvasProduct {
-        archive,
-        drawers,
-        images,
-        field_events,
-        fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
-    })
+        .map_err(|e| e.to_string().into())
+}
+
+fn cargo_args(
+    command: &[&str],
+    target: &str,
+    target_dir: &Path,
+    manifest: &Path,
+    flags: &str,
+) -> Result<Vec<String>> {
+    let mut args = strings(command);
+    args.extend(strings(&[
+        "--offline",
+        "--release",
+        "--lib",
+        "--target",
+        target,
+        "--target-dir",
+        target_dir
+            .to_str()
+            .ok_or("canvas build output path is not UTF-8")?,
+        "--manifest-path",
+        manifest
+            .to_str()
+            .ok_or("canvas manifest path is not UTF-8")?,
+        "--config",
+        "apple/tool/release.toml",
+        "--config",
+        &format!("build.rustflags={flags}"),
+    ]));
+    Ok(args)
+}
+
+#[doc(hidden)]
+pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
+    let app = root().join("apps/caltrain");
+    let (plan, map) = contract::compile_path_mapped(&app.join("app.contract"))
+        .map_err(|error| Failure::Compile(Box::new(error)))?;
+    let staged = compiler.join("caltrain");
+    fs::create_dir_all(&staged).map_err(|error| error.to_string())?;
+    let staged_data = staged.join("data");
+    if !staged_data.exists() {
+        std::os::unix::fs::symlink(app.join("data"), &staged_data)
+            .map_err(|error| error.to_string())?;
+    }
+    let (canvas, _) = resident::admit(&plan, &map, &app, &staged)?;
+    let kind = ResidentKind::for_plan(&plan.encode(), !canvas.drawers.is_empty())?;
+    let configuration = Configuration::for_plan(&plan);
+    if !kind.draws() || !configuration.seek_clock {
+        return Err("Caltrain type-check requires its Canvas field and deadline selection".into());
+    }
+    let manifest = write_shim(&staged, compiler, kind, canvas.has_undrawn)?;
+    let clockless = Configuration {
+        seek_clock: false,
+        ..configuration
+    };
+    let mut failures = Vec::new();
+    for (name, case) in [("clockless", clockless), ("seek clock", configuration)] {
+        let args = cargo_args(
+            &["check"],
+            catalogue::target(true),
+            compiler,
+            &manifest,
+            &case.rust_flags(kind, true),
+        )?;
+        match run("cargo", &args) {
+            Ok(_) => eprintln!("Caltrain {name} type-check passed"),
+            Err(error) => failures.push(format!("Caltrain {name}: {error}")),
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
 }
 
 fn product_archive(output: &str, manifest: &Path) -> Result<PathBuf> {

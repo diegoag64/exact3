@@ -141,10 +141,14 @@ final class ScreenController: UIViewController {
 #if !RESIDENT
             session.open(location)
 #endif
-#if TRANSPORT && !LIST_ACCEPTANCE
-#if !TABS_ACCEPTANCE
-            if !CommandLine.arguments.contains("--notes-suite") { carriers.append(TransportOwner(session)) }
+#if TRANSPORT && !TABS_ACCEPTANCE
+#if LIST_ACCEPTANCE
+            if CommandLine.arguments.contains("--list-suite") { continue }
+#if CAPTURED_INPUT_ACCEPTANCE
+            if CommandLine.arguments.contains("--captured-inputs-suite") { continue }
 #endif
+#endif
+            if !CommandLine.arguments.contains("--notes-suite") { carriers.append(TransportOwner(session)) }
 #endif
         }
 #if RESIDENT

@@ -55,6 +55,16 @@ pub(super) enum ResidentKind {
 }
 
 impl ResidentKind {
+    pub(super) fn for_plan(bytes: &[u8], draws: bool) -> Result<Self> {
+        let calls = !Interim::app_sources(bytes)?.is_empty();
+        Ok(match (draws, calls) {
+            (false, false) => Self::Core,
+            (false, true) => Self::Calls,
+            (true, false) => Self::Canvas,
+            (true, true) => Self::CanvasCalls,
+        })
+    }
+
     pub(super) fn draws(self) -> bool {
         matches!(self, Self::Canvas | Self::CanvasCalls)
     }
@@ -751,13 +761,7 @@ pub(super) fn stamp_with<'a>(
     let output = output()?;
     let drawers = surfaces.drawers;
     let bytes = plan.encode();
-    let calls = !Interim::app_sources(&bytes)?.is_empty();
-    let kind = match (drawers.is_empty(), calls) {
-        (true, false) => ResidentKind::Core,
-        (true, true) => ResidentKind::Calls,
-        (false, false) => ResidentKind::Canvas,
-        (false, true) => ResidentKind::CanvasCalls,
-    };
+    let kind = ResidentKind::for_plan(&bytes, !drawers.is_empty())?;
     let mut plan_step = step(
         "hello.plan",
         BuildStatus::Rebuilt,
@@ -800,10 +804,12 @@ pub(super) fn stamp_with<'a>(
         let identity = recipe.key(|path| fs::read(path))?;
         let key =
             digest(&fs::read(host.join("Hello.app/Hello")).map_err(|error| error.to_string())?);
+        let mut selection = recipe.selection(identity.sdk);
+        selection.insert("rust flag selection".into(), canvas.rust_flags);
         Prepared {
             host,
             key,
-            selection: recipe.selection(identity.sdk),
+            selection,
             steps: [
                 step(
                     ARCHIVE,

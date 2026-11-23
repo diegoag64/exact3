@@ -41,7 +41,6 @@ extension SessionView: UINavigationControllerDelegate {
         let entries = snapshot.entries
 #if NATIVE_HINTS
         // A realised visit can keep content while its stack is off screen.
-        // Its controller holds that content outside the presented hierarchy.
         for entry in entries where entry.node != 0 && entry.presented_stack == 0 && controllers[entry.visit] == nil {
             _ = entryController(entry)
         }

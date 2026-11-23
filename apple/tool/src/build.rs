@@ -150,6 +150,7 @@ pub fn build_app(options: Options, app: &str) -> Result<Product> {
     )
 }
 mod canvas;
+pub use canvas::typecheck_caltrain_canvas_inputs;
 mod captured_inputs;
 mod catalogue;
 mod images;

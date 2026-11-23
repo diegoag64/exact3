@@ -38,7 +38,6 @@ final class SceneImageView: UIImageView {
 #if COLOUR_SCOPES
     var scopeTint: UIColor? { didSet { applyImageTint() } }
     private func applyImageTint() {
-        // Authored foreground wins for a symbol or template; the scope supplies the default tint.
         tintColor = (kind == 2 || image?.renderingMode == .alwaysTemplate ? authoredTint : nil) ?? scopeTint
     }
 #endif
