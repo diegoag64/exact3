@@ -4,6 +4,7 @@ use std::os::fd::AsRawFd;
 pub(super) struct CanvasProduct {
     pub archive: PathBuf,
     pub rust_flags: String,
+    pub rust_features: String,
     pub drawers: Vec<String>,
     pub fixture: bool,
     pub images: bool,
@@ -70,7 +71,7 @@ pub(super) fn prepare(
     plan: &exact_plan::Plan,
 ) -> Result<CanvasProduct> {
     let configuration = Configuration::for_plan(plan);
-    let manifest = write_shim(app, out, kind, has_undrawn)?;
+    let (manifest, features) = write_shim(app, out, kind, has_undrawn)?;
     let target = catalogue::target(simulator);
     let flags = configuration.rust_flags(kind, development);
     // The hourly guard owns one compiler directory per row. Outside the tier,
@@ -113,6 +114,7 @@ pub(super) fn prepare(
     Ok(CanvasProduct {
         archive,
         rust_flags: flags,
+        rust_features: features.join(" "),
         drawers,
         images: configuration.images,
         field_events: configuration.field_events,
@@ -123,7 +125,12 @@ pub(super) fn prepare(
     })
 }
 
-fn write_shim(app: &Path, out: &Path, kind: ResidentKind, has_undrawn: bool) -> Result<PathBuf> {
+fn write_shim(
+    app: &Path,
+    out: &Path,
+    kind: ResidentKind,
+    has_undrawn: bool,
+) -> Result<(PathBuf, &'static [&'static str])> {
     let workspace = root();
     let (data, package, source) = exact_engine_carrier::drawing_module(app)?;
     let patches = exact_engine_carrier::patches(
@@ -132,13 +139,17 @@ fn write_shim(app: &Path, out: &Path, kind: ResidentKind, has_undrawn: bool) -> 
     )?;
     let shim = out.join("canvas-link");
     fs::create_dir_all(&shim).map_err(|e| e.to_string())?;
-    let app_calls = if kind.calls() { ", \"app-calls\"" } else { "" };
+    let features: &[_] = if kind.calls() {
+        &["canvas-draw", "app-calls"]
+    } else {
+        &["canvas-draw"]
+    };
     let manifest = format!(
         "[package]\nname = \"exact-canvas-product\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\
          [lib]\npath = \"link.rs\"\ncrate-type = [\"staticlib\"]\n\
          [dependencies]\napp-data = {{ path = {data:?}, package = {package:?} }}\n\
          exact-apple-session = {{ path = {:?}, features = [\"canvas-draw\"] }}\n\
-         exact-apple-development = {{ path = {:?}, features = [\"canvas-draw\"{app_calls}] }}\n\
+         exact-apple-development = {{ path = {:?}, features = {features:?} }}\n\
          exact-engine-api = {{ path = {:?} }}\n\
          [workspace]\n\n{patches}",
         workspace.join("apple"),
@@ -172,6 +183,7 @@ pub unsafe extern "C" fn exact_host_canvas_session(
     .map_err(|e| e.to_string())?;
     shim.join("Cargo.toml")
         .canonicalize()
+        .map(|manifest| (manifest, features))
         .map_err(|e| e.to_string().into())
 }
 
@@ -223,7 +235,7 @@ pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
     if !kind.draws() || !configuration.seek_clock {
         return Err("Caltrain type-check requires its Canvas field and deadline selection".into());
     }
-    let manifest = write_shim(&staged, compiler, kind, canvas.has_undrawn)?;
+    let (manifest, _) = write_shim(&staged, compiler, kind, canvas.has_undrawn)?;
     let clockless = Configuration {
         seek_clock: false,
         ..configuration

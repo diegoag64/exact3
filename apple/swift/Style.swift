@@ -1,6 +1,13 @@
 import UIKit
-final class SceneScroll: UIScrollView {
+#if SCROLL_AUTOMATION
+typealias SceneScrollBase = AccessibleScroll
+#else
+typealias SceneScrollBase = UIScrollView
+#endif
+final class SceneScroll: SceneScrollBase {
+#if !SCROLL_AUTOMATION
     weak var host: SessionView?
+#endif
     override var bounds: CGRect { didSet { host?.clip(UInt32(tag),self) } }
     override func layoutSubviews() { super.layoutSubviews(); host?.clip(UInt32(tag), self) }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self,point,event) }
@@ -14,7 +21,6 @@ final class SceneBox: UIView {
     weak var host: SessionView?
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self,point,event) }
 }
-// UIKit descends only inside a parent's bounds; scene overflow is clipped only where authored or scrolled.
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
 #if VISUAL_STYLE
     guard cssCanTraverse(view) else {return nil}
@@ -23,7 +29,6 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
 #endif
     let inside = view.point(inside:point,with:event)
     if !inside && view.clipsToBounds { return nil }
-    // A ClipRect bounds descendants only (R16); a view's mask is that clip, in its own box.
     var mask = view.layer.mask as? CAShapeLayer
 #if DEVELOPMENT
     var host = view.superview; while let at = host, !(at is SessionView) { host = at.superview }

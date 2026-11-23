@@ -1,29 +1,17 @@
 import UIKit
-// The UIKit presentation of the accessibility roles and states (scene/tables/scene.json, each
-// role's `uikit` mapping and each state's): compiled into an app whose plan uses one. Elements
-// and containers are answered from the snapshot when UIKit asks; a state change updates the
-// element that shows it, so VoiceOver keeps its focus.
+// The scene's roles are projected on demand. An element keeps its identity across state changes.
 extension SessionView {
     func authored(_ id: UInt32) -> ExactSceneAuthored? { snapshot?.row(id, .authored) }
     func accessState(_ id: UInt32) -> UInt32 { authored(id)?.state ?? 0 }
-    /// A progress bar's value: the row carries millionths of its range.
     func accessValue(_ id: UInt32) -> Float { Float(authored(id)?.value ?? 0) / 1_000_000 }
-
-    /// The platform control a progress bar is drawn as: UIProgressView with a value, else
-    /// UIActivityIndicatorView.
     func progressType(_ n: ExactSceneNode) -> UIView.Type? {
         guard n.kind == SceneKind.progress.rawValue else { return nil }
         return accessState(n.node) & SceneState.valued != 0 ? UIProgressView.self : UIActivityIndicatorView.self
     }
-
-    /// Seed `recreates-on-state`: a state change replaces the view that shows it.
     func recreatesOnState(_ id: UInt32) -> Bool {
         guard seeded("recreates-on-state"), views[id] != nil else { return false }
         return presentedStates[id].map { $0 != accessState(id) } ?? false
     }
-
-    /// The role's traits, the state's and the platform's not-enabled trait on a view the core
-    /// applier made; a container role's view is no element.
     func presentAccess(_ view: UIView, _ id: UInt32) {
         guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
         let role = snapshot.role(id), state = accessState(id)
@@ -54,9 +42,7 @@ extension SessionView {
         view.accessibilityElementsHidden = snapshot.inert(id) || (state & SceneState.hidden != 0 && !seeded("hidden-reachable"))
     }
 
-    /// The elements under `root` (every root when nil) in reading order: a container role is
-    /// one container holding its children, a control's content names it and is not read apart,
-    /// a hidden subtree is absent, and an open modal leaves its siblings unreachable.
+    /// The scene's reading order under this root, with each control's content grouped under its name.
     func accessibleTree(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
         guard let snapshot = snapshot else { return [] }
         let content = accessContent(root.map { [$0] } ?? snapshot.all.filter { snapshot.parent($0) < 0 }, within: root, forAutomation: forAutomation)
@@ -64,7 +50,6 @@ extension SessionView {
         if let modal = modal, !seeded("dialog-behind-reachable") { return [modal] }
         return content
     }
-
     private func nativeDialogOwnsAccessibility(_ id: UInt32) -> Bool {
 #if ALERTS
         return dialogues.row(id)?.commanded == 1 && !seeded("closed-dialog-reachable")
@@ -72,7 +57,6 @@ extension SessionView {
         return false
 #endif
     }
-
     private func accessContent(_ ids: [UInt32], within root: UInt32?, forAutomation: Bool) -> [Any] {
         guard let snapshot = snapshot else { return [] }
         return ids.flatMap { id -> [Any] in
@@ -88,7 +72,6 @@ extension SessionView {
                 return children()
             }
 #if LANDMARKS
-            // VoiceOver can navigate to the named landmark and read its children in order.
             // https://developer.apple.com/documentation/uikit/uiaccessibilitycontainertype/landmark
             if role == .region && seeded("region-flattens") { return children() }
 #endif
@@ -101,7 +84,6 @@ extension SessionView {
 #endif
                     return children()
                 }
-                // A container role on a view: the view is the container (presentAccess).
                 if let view = views[id] {
 #if TEST_IDENTIFIERS
                     setContainerElements(view, children(), forAutomation: forAutomation)
@@ -139,9 +121,7 @@ extension SessionView {
             return [element] + (role.control ? [] : children())
         }
     }
-
-    /// The element answering for a node without a view, kept while its node is, so a state
-    /// change updates it in place.
+    /// Keep the object that speaks for a viewless node across changes to its state.
     func accessObject(_ id: UInt32) -> UIAccessibilityElement? {
         guard let snapshot = snapshot, let n = snapshot.node(id), let (parent, frame) = placement(id) else { return nil }
         let held = accessObjects[id].flatMap { $0.0 == n.generation ? $0.1 : nil }
@@ -155,9 +135,7 @@ extension SessionView {
 #endif
         return element
     }
-
-    /// Focus moves into a modal when it opens and back to the screen when it closes, as a
-    /// hand-built screen posts it (UIAccessibility.Notification.screenChanged).
+    /// Announce each change in which modal owns focus.
     func announceModal() {
         guard let snapshot = snapshot else { return }
         let open = snapshot.order.last { snapshot.role($0).access?.modal == true && !nativeDialogOwnsAccessibility($0) && !snapshot.inert($0) && accessState($0) & SceneState.hidden == 0 }
@@ -177,3 +155,25 @@ extension SessionView {
 #endif
     }
 }
+
+#if SCROLL_AUTOMATION
+// UIKit independently enumerates an identified scroller's mounted subviews.
+class AccessibleScroll: UIScrollView {
+    weak var host: SessionView?
+    @available(iOS 17.0, *)
+    override var automationElements: [Any]? {
+        get { host?.scrollAutomationContent(self) ?? super.automationElements }
+        set { super.automationElements = newValue }
+    }
+}
+extension SessionView {
+    func scrollAutomationContent(_ scroll: UIScrollView) -> [Any]? {
+        let id = UInt32(scroll.tag)
+        guard let snapshot, snapshot.role(id) == SceneRole.none, testIdentifier(id) != nil else { return nil }
+        let ancestors = sequence(first: id, next: { UInt32(exactly: snapshot.parent($0)) })
+        guard !snapshot.inert(id),
+              seeded("hidden-reachable") || !ancestors.contains(where: { accessState($0) & SceneState.hidden != 0 }) else { return [] }
+        return accessibleTree(id, forAutomation: true).filter { ($0 as? UIView) !== scroll }
+    }
+}
+#endif

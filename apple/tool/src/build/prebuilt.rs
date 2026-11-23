@@ -135,6 +135,7 @@ impl Recipe {
         [
             "RESIDENT",
             "SCROLL",
+            "SCROLL_AUTOMATION",
             "REPORTS",
             "IMAGE_REPORTS",
             "CLOCK",
@@ -228,6 +229,17 @@ impl Recipe {
             ("swift flag selection".into(), swift),
         ])
     }
+}
+
+pub(super) fn swift_flag_selection(args: &[String]) -> String {
+    std::iter::once(SWIFT_OPTIMIZATION)
+        .chain(
+            args.windows(2)
+                .filter(|pair| matches!(pair[0].as_str(), "-D" | "-Xcc" | "-framework"))
+                .flat_map(|pair| pair.iter().map(String::as_str)),
+        )
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(super) struct Identity {
@@ -786,6 +798,7 @@ pub(super) fn stamp_with<'a>(
             surfaces.has_undrawn,
             &plan,
         )?;
+        let mut swift_selection = String::new();
         app_product_at(
             Options {
                 simulator: true,
@@ -797,7 +810,7 @@ pub(super) fn stamp_with<'a>(
             false,
             Some(("host", &host, kind)),
             &root().join("apple/development/app.contract"),
-            BuildAction::Link,
+            BuildAction::RecordSwift(&mut swift_selection),
             Some(&canvas),
         )?;
         let recipe = Recipe::new(kind);
@@ -805,7 +818,11 @@ pub(super) fn stamp_with<'a>(
         let key =
             digest(&fs::read(host.join("Hello.app/Hello")).map_err(|error| error.to_string())?);
         let mut selection = recipe.selection(identity.sdk);
-        selection.insert("rust flag selection".into(), canvas.rust_flags);
+        selection.extend([
+            ("rust flag selection".into(), canvas.rust_flags),
+            ("rust features".into(), canvas.rust_features),
+            ("swift flag selection".into(), swift_selection),
+        ]);
         Prepared {
             host,
             key,

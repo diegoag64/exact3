@@ -1047,6 +1047,8 @@ final class SessionView: UIView {
 #endif
 #if APPEARANCE
                 (view as? SceneScroll)?.host = self; (view as? SceneBox)?.host = self
+#elseif SCROLL_AUTOMATION
+                (view as? AccessibleScroll)?.host = self
 #endif
 #if REPORTS || SNAP
                 (view as? UIScrollView)?.delegate = self
@@ -1307,7 +1309,6 @@ final class SceneContent: UIView {
         }
         set { super.accessibilityElements = newValue }
     }
-
 #if TEST_IDENTIFIERS
     @available(iOS 17.0, *)
     override var automationElements: [Any]? {

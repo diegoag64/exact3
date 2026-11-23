@@ -267,8 +267,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             let captured = host.seeded("dialog-reuses-current-generation")
                 ? host.snapshot?.nativeTarget(id) ?? target : target
             if timing == .afterPostedTurn && !host.seeded("alert-drops-full-close") {
-                // The scheduled input run frees a slot before Close posts, even if
-                // Activate took the last slot. Keep the dismissed dialog's target.
+                // The posted turn frees queue room before Close delivers the dismissed dialog's target.
                 DispatchQueue.main.async { [weak host] in
                     host?.nativeInput(captured, .close)
                 }
@@ -395,7 +394,6 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         }
         guard host.snapshot?.node(id).map({$0.flags & SceneFlag.disabled == 0}) == true,
               let handler=handlers[id] else {throw NSError(domain:"alert action is disabled or retired; inspect the presented action",code:1)}
-        // UIKit dismisses before invoking its action handler. The session uses that same closure.
         let action = { [weak self] in
             handler(deliver ?? { target, close in self?.deliverAlert(target, then: close) == true })
             finished()

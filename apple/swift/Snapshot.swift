@@ -16,7 +16,6 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
     var count = 0
     return String(decoding: UnsafeBufferPointer(start: read(&count), count: count), as: UTF8.self)
 }
-
 #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
 final class ShownAuthority {
     let raw: OpaquePointer
@@ -38,7 +37,6 @@ final class ShownAuthority {
     }
 #endif
 }
-
 struct ShownTarget {
     var target: ExactSceneTarget
     let authority: ShownAuthority

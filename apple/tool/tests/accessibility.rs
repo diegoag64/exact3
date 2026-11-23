@@ -4,9 +4,9 @@
 mod hourly;
 use exact_apple_tool::{
     build::{self, Options},
-    root,
+    root, run,
     simulator::Simulator,
-    Result,
+    strings, Result,
 };
 use std::fs;
 
@@ -276,4 +276,80 @@ fn mixed_source() -> Result<std::path::PathBuf> {
     fs::copy(root().join("apps/hello/app.json"), source.join("app.json"))
         .map_err(|e| e.to_string())?;
     Ok(source.join("app.contract"))
+}
+
+#[test]
+#[ignore = "XCTest reads the mounted leaves of a hidden row from outside both publications"]
+fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
+    hourly::catalogue(true)?;
+    let tests = root().join("apple/tool/tests");
+    let fixture = tests.join("accessibility");
+    let temp = root()
+        .join("target/hidden-row-xctest")
+        .join(std::process::id().to_string());
+    let project = temp.join("Observe.xcodeproj");
+    let scheme = "xcshareddata/xcschemes/Observe.xcscheme";
+    fs::create_dir_all(project.join(scheme).parent().unwrap()).map_err(|e| e.to_string())?;
+    let template = tests.join("dialog_access/Observe.xcodeproj");
+    for path in ["project.pbxproj", scheme] {
+        fs::copy(template.join(path), project.join(path)).map_err(|e| e.to_string())?;
+    }
+    fs::copy(fixture.join("Observe.swift"), temp.join("Observe.swift"))
+        .map_err(|e| e.to_string())?;
+    let products = [true, false].map(|development| {
+        build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "hidden-row-access",
+            &fixture.join("hidden-row.contract"),
+        )
+    });
+    let derived = temp.join("build");
+    let common = strings(&[
+        "-project",
+        project.to_str().unwrap(),
+        "-scheme",
+        "Observe",
+        "-derivedDataPath",
+        derived.to_str().unwrap(),
+        "-jobs",
+        "6",
+        "-parallel-testing-enabled",
+        "NO",
+        "ARCHS=arm64",
+        "CODE_SIGNING_ALLOWED=NO",
+    ]);
+    let mut command = common.clone();
+    command.extend(strings(&[
+        "-destination",
+        "generic/platform=iOS Simulator",
+        "-quiet",
+        "build-for-testing",
+    ]));
+    run("xcodebuild", &command)?;
+    let mut device =
+        Simulator::named_for_automation(&format!("hidden-row-{}", std::process::id()))?;
+    for product in products {
+        device.install(&product?)?;
+    }
+    let mut command = common;
+    command.extend(strings(&[
+        "-destination",
+        &format!("id={}", device.id),
+        "test-without-building",
+    ]));
+    let report = run("xcodebuild", &command);
+    let deleted = device.delete();
+    let report = report?;
+    for line in report.lines().filter(|line| line.contains("Test Case")) {
+        eprintln!("{line}");
+    }
+    assert!(
+        report.contains("Executed 3 tests, with 0 failures"),
+        "{report}"
+    );
+    deleted
 }

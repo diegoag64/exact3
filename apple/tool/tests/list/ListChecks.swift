@@ -41,6 +41,7 @@ final class ListChecks {
     var tick: Timer?, typedAt = 0.0, wakesBefore = 0, idleWakes = 0, loopWakes = 0
     var report: [String: Any] = [:]
     var idleObserver: CFRunLoopObserver?
+    var closeWakeArmed: Bool?
     init(_ host: SessionView) {
         self.host = host
         if CommandLine.arguments.contains("--captured-inputs-suite") { return }
@@ -152,14 +153,28 @@ final class ListChecks {
                 func says(_ v: UIView) -> Bool { (v as? UILabel)?.text == "Close search" || (v as? UIButton)?.title(for: .normal) == "Close search" || v.subviews.contains(where: says) }
                 let button = host.views.values.compactMap { $0 as? UIControl }.first(where: says)
                 if button == nil { failures.append("no close button") }
-                button?.sendActions(for: .touchUpInside); return
+                button?.sendActions(for: .touchUpInside)
+                // The action posts its turn to main. Sample immediately behind that turn.
+                DispatchQueue.main.async { [weak self, weak host] in
+                    guard let self, let host else { return }
+                    self.closeWakeArmed = host.wake.timer != nil
+                    if host.seeded("keeps-wake") { Thread.sleep(forTimeInterval: 0.45) }
+                }
+                return
             }
+            // Read the later frame after the delayed main-queue handler runs.
+            if host.seeded("keeps-wake") && host.wake.timer != nil && stepFrames <= 30 { return }
             if field != nil || host.acknowledgement != nil {
                 guard stepFrames > 30 else { return }
                 failures.append("the search did not close")
             }
-            // A retained one-shot timer can cancel itself when its stale wake arrives.
-            if host.wake.timer != nil { failures.append("a wake armed after the search closed") }
+            guard let closeWakeArmed else {
+                if stepFrames <= 30 { return }
+                failures.append("the Close turn did not sample its wake")
+                return finish()
+            }
+            report["closeWakeArmed"] = closeWakeArmed
+            if closeWakeArmed { failures.append("a wake armed after the search closed") }
             wakesBefore = host.wake.wakes
             idleObserver = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, 0) { [weak self] _, _ in self?.loopWakes += 1 }
             CFRunLoopAddObserver(CFRunLoopGetMain(), idleObserver, .commonModes)
@@ -201,7 +216,7 @@ final class ListChecks {
     func write() {
         report["failures"] = failures
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("list.json")
-        do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]).write(to: url) }
+        do { try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]).write(to: url, options: .atomic) }
         catch { NSLog("Exact refused: list report: %@", String(describing: error)) }
     }
 }

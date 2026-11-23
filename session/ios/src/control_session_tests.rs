@@ -475,7 +475,13 @@ fn control_test_command(test: &str, developer: &str) -> Result<Command, String> 
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(executable);
     command
-        .args(["--include-ignored", "--exact", "--nocapture"])
+        .args([
+            "--include-ignored",
+            "--exact",
+            "--show-output",
+            "--color",
+            "never",
+        ])
         .arg(format!("control_session_tests::{test}"))
         .env("DEVELOPER_DIR", developer);
     Ok(command)
@@ -496,14 +502,26 @@ fn control_developer_directory(test: &str) -> Result<Option<String>, String> {
         .ok_or("xcrun returned no developer directory; set DEVELOPER_DIR")?;
     // Start the row with the resolved environment so tool libraries and their own
     // subprocesses inherit it without mutating the test harness's environment.
-    let status = control_test_command(test, developer)?
-        .status()
+    let output = control_test_command(test, developer)?
+        .output()
         .map_err(|error| format!("cannot restart the control check with DEVELOPER_DIR: {error}"))?;
-    if !status.success() {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let name = format!("control_session_tests::{test}");
+    if !output.status.success() {
         return Err(format!(
-            "the control check with the resolved DEVELOPER_DIR refused ({status})"
+            "the restarted control check {name} refused ({}):\n{stdout}\n{stderr}",
+            output.status
         ));
     }
+    let success = format!("test {name} ... ok");
+    if !stdout.lines().any(|line| line == success) {
+        return Err(format!(
+            "the restarted control check did not run {name}:\n{stdout}\n{stderr}"
+        ));
+    }
+    print!("{stdout}");
+    eprint!("{stderr}");
     Ok(None)
 }
 
@@ -583,37 +601,44 @@ fn xcodebuild_inherits_resolved_developer_directory() {
     assert_eq!(tools, Some(Path::new(developer).join("usr/bin")));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn control_row_passes_the_directory_to_a_non_xcodebuild_child() {
     const PROBE: &str = "EXACT_CONTROL_DEVELOPER_PROBE";
-    const DEVELOPER: &str = "/Test Xcode.app/Contents/Developer";
-    if std::env::var_os(PROBE).is_some() {
-        let child = run("/usr/bin/printenv", &strings(&["DEVELOPER_DIR"]));
-        assert_eq!(
-            child.as_deref().ok(),
-            Some(DEVELOPER),
-            "control row child did not inherit the resolved developer directory: {child:?}"
-        );
+    const TEST: &str = "control_row_passes_the_directory_to_a_non_xcodebuild_child";
+    if let Ok(probe) = std::env::var(PROBE) {
+        let test = if probe == "missing-test" {
+            "missing_control_child"
+        } else {
+            TEST
+        };
+        if let Some(developer) = control_developer_directory(test).unwrap() {
+            let child = run("/usr/bin/printenv", &strings(&["DEVELOPER_DIR"]));
+            assert_eq!(child.as_deref().ok(), Some(developer.as_str()), "{child:?}");
+            assert!(
+                Path::new(&developer).join("usr/bin/xcodebuild").is_file(),
+                "{developer}"
+            );
+        }
         return;
     }
-    let probe = |remove| {
-        let mut command = control_test_command(
-            "control_row_passes_the_directory_to_a_non_xcodebuild_child",
-            DEVELOPER,
-        )
-        .unwrap();
-        command.env(PROBE, "1");
-        if remove {
-            command.env_remove("DEVELOPER_DIR");
-        }
+    let probe = |value| {
+        let mut command = control_test_command(TEST, "").unwrap();
+        command.env_remove("DEVELOPER_DIR").env(PROBE, value);
         command.output().unwrap()
     };
-    let control = probe(false);
+    let control = probe("control");
     assert!(control.status.success(), "{control:?}");
-    let seed = probe(true);
-    assert!(!seed.status.success(), "the missing directory seed escaped");
-    assert!(String::from_utf8_lossy(&seed.stderr)
-        .contains("control row child did not inherit the resolved developer directory"));
+    let seed = probe("missing-test");
+    assert!(
+        !seed.status.success(),
+        "the missing child test seed escaped: {seed:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&seed.stdout)
+            .contains("did not run control_session_tests::missing_control_child"),
+        "{seed:?}"
+    );
 }
 
 fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {

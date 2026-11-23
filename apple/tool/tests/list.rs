@@ -45,9 +45,15 @@ fn release_list_without_the_suite_asks_for_its_first_page() -> Result<()> {
             development: false,
             reference: false,
         },
-        "apple-list",
+        "apple-list-loopback",
         &path,
     )?;
+    let ordinary = build::product_directory("simulator-apple-list-release");
+    assert_ne!(
+        product.bundle.parent(),
+        Some(ordinary.as_path()),
+        "the loopback list probe shares the ordinary release directory"
+    );
     let mut device = Simulator::named_for_automation(&format!("list-live-{}", std::process::id()))?;
     device.install(&product)?;
     let pid = device.start(&product, &[])?;

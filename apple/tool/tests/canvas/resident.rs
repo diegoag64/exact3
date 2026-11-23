@@ -983,6 +983,81 @@ fn check_image_revision(row: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn check_canvas_field_build(record: &exact_session_host::BuildRecord) -> Result<(), String> {
+    let selection = &record
+        .publication
+        .as_ref()
+        .ok_or("missing Canvas publication")?
+        .selection;
+    let check = |selection: &std::collections::BTreeMap<String, String>| {
+        let rust = selection
+            .get("rust flag selection")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let swift = selection
+            .get("swift flag selection")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let features = selection
+            .get("rust features")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let swift: Vec<_> = swift.split_whitespace().collect();
+        let missing = [
+            (
+                rust.split(',')
+                    .any(|flag| flag.trim_end_matches(']') == "'exact_canvas_seek'"),
+                "selected clock",
+            ),
+            (
+                swift
+                    .windows(2)
+                    .any(|flags| flags == ["-D", "CANVAS_FIELD_EVENTS"]),
+                "Swift field events",
+            ),
+            (
+                features
+                    .split_whitespace()
+                    .any(|feature| feature == "canvas-draw"),
+                "Rust drawing feature",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(present, label)| (!present).then_some(label))
+        .collect::<Vec<_>>();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the Canvas publication omits {}",
+                missing.join(", ")
+            ))
+        }
+    };
+    check(selection)?;
+    for (key, flag, label) in [
+        (
+            "rust flag selection",
+            ",'--cfg','exact_canvas_seek'",
+            "selected clock",
+        ),
+        (
+            "swift flag selection",
+            "-D CANVAS_FIELD_EVENTS",
+            "Swift field events",
+        ),
+        ("rust features", "canvas-draw", "Rust drawing feature"),
+    ] {
+        let mut seed = selection.clone();
+        assert_eq!(seed[key].matches(flag).count(), 1);
+        seed.insert(key.into(), seed[key].replacen(flag, "", 1));
+        let refusal = check(&seed).expect_err("the incomplete build record seed escaped");
+        assert_eq!(refusal, format!("the Canvas publication omits {label}"));
+        eprintln!("Canvas build record seed refused: {refusal}");
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "changes the UIKit field's first responder in resident and release Canvas hosts"]
 fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
@@ -1041,32 +1116,7 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
     let Ok(Answered::Build(record)) = host.send(Record::Build).result else {
         return Err("the resident Canvas product did not report its build selection".into());
     };
-    let selection = record
-        .publication
-        .ok_or("missing Canvas publication")?
-        .selection;
-    let flags = selection
-        .get("rust flag selection")
-        .ok_or("missing Canvas Rust flags")?;
-    let check_clock = |flags: &str| {
-        if flags
-            .split(',')
-            .any(|flag| flag.trim_end_matches(']') == "'exact_canvas_seek'")
-        {
-            Ok(())
-        } else {
-            Err(format!(
-                "the Canvas publication omits its selected clock: {flags}"
-            ))
-        }
-    };
-    check_clock(flags)?;
-    let clock = ",'--cfg','exact_canvas_seek'";
-    assert_eq!(flags.matches(clock).count(), 1);
-    let seed = flags.replacen(clock, "", 1);
-    let refusal = check_clock(&seed).expect_err("the base recipe seed escaped");
-    assert!(refusal.contains("omits its selected clock"), "{refusal}");
-    eprintln!("Canvas build record seed refused: {refusal}");
+    check_canvas_field_build(&record)?;
     let mut development = read_witness(&witness)?;
     drop(host);
     let expected = serde_json::json!({

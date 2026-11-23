@@ -155,7 +155,7 @@ mod captured_inputs;
 mod catalogue;
 mod images;
 mod paths;
-use paths::source_paths;
+use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
 pub mod resident;
@@ -213,9 +213,10 @@ const SWIFT_NATIVE_HINTS: &[&str] = &["-Xcc", "-DNATIVE_HINTS"];
 const SWIFT_SCENE_ADMISSION: &[&str] = &["-Xcc", "-DSCENE_ADMISSION"];
 const SWIFT_OBSERVATION: &[&str] = &["-D", "OBSERVATION"];
 
-enum BuildAction {
+enum BuildAction<'a> {
     Compile,
     Link,
+    RecordSwift(&'a mut String),
     PrepareAndLink(fn(bool) -> Result<PathBuf>),
 }
 
@@ -235,7 +236,7 @@ fn app_product_at(
     unused: bool,
     resident: Option<(&str, &Path, ResidentKind)>,
     source: &Path,
-    action: BuildAction,
+    action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Product> {
     build_at(
@@ -265,7 +266,7 @@ fn build_at(
     unused: bool,
     resident: Option<(&str, &Path, ResidentKind)>,
     source: &Path,
-    action: BuildAction,
+    action: BuildAction<'_>,
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
     let compile_only = matches!(action, BuildAction::Compile);
@@ -364,7 +365,7 @@ fn build_at(
         )
         && resident.is_none();
     let list_checks = (app == "apple-list-captured-inputs"
-        || (development || simulator) && app == "apple-list")
+        || (development || simulator) && matches!(app, "apple-list" | "apple-list-loopback"))
         && resident.is_none();
     let name = format!("{platform}-{app}-{flavor}");
     let matrix = compile_only.then(|| product_directory("compile-only"));
@@ -403,7 +404,7 @@ fn build_at(
     ) = (
         false, false, false, false, false, false, false, false, false, false, false,
     );
-    let mut test_identifiers = false;
+    let (mut test_identifiers, mut scroll_automation) = (false, false);
     let mut vectors = false;
     let (mut field_policy, mut field_input, mut field_keys, mut hover) =
         (false, false, false, false);
@@ -577,6 +578,11 @@ fn build_at(
         };
         reports = resident.is_some() || crate::selection::reports(&plan);
         scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
+        scroll_automation = crate::selection::scroll_automation(
+            &plan,
+            scroll && test_identifiers,
+            resident.is_some(),
+        );
         clock = resident.is_some() || crate::selection::clock(&plan);
         let companion = !canvas && (images || vectors);
         image_reports = companion && resident.is_none() && reports;
@@ -717,7 +723,7 @@ fn build_at(
         registry += &format!(
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}\n",
             if appearance { "SceneControl" } else { "UIControl" },
-            if appearance { "SceneScroll" } else { "UIScrollView" },
+            crate::selection::scroll_class(appearance, scroll_automation),
             if appearance { "SceneBox" } else { "UIView" },
             if typography { "TypographyLabel" } else if button || field { "ControlLabel" } else { "UILabel" }
         );
@@ -1017,6 +1023,7 @@ fn build_at(
     } else {
         for (needed, flag) in [
             (scroll, "SCROLL"),
+            (scroll_automation, "SCROLL_AUTOMATION"),
             (reports, "REPORTS"),
             (image_reports, "IMAGE_REPORTS"),
             (clock, "CLOCK"),
@@ -1272,6 +1279,9 @@ fn build_at(
     args.push(out.join("link.map").display().to_string());
     args.extend(["-o".into(), executable.display().to_string()]);
     run_swift(&args, &out)?;
+    if let BuildAction::RecordSwift(selection) = action {
+        *selection = prebuilt::swift_flag_selection(&args);
+    }
     let symbols = run("xcrun", &["nm".into(), executable.display().to_string()])?;
     fs::write(out.join("symbols.txt"), &symbols).map_err(|e| e.to_string())?;
     let binary = fs::read(&executable).map_err(|e| e.to_string())?;
@@ -1474,23 +1484,3 @@ fn launch_link(manifest: &serde_json::Value) -> Result<bool> {
 #[cfg(test)]
 #[path = "launch_link_tests.rs"]
 mod launch_link_tests;
-
-/// The list fixture's answers for its in-process check: each page and the search, from the
-/// app's own data, answered at once.
-fn list_fixtures(app_dir: &Path) -> Result<String> {
-    let row = |prefix: &str, file: &str| -> Result<serde_json::Value> {
-        let body =
-            fs::read_to_string(app_dir.join("data").join(file)).map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({"prefix": prefix, "method": "GET", "body": body}))
-    };
-    let mut rows = (1..=4)
-        .map(|n| {
-            row(
-                &format!("https://list.example/rows/{n}"),
-                &format!("page-{n}.json"),
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-    rows.push(row("https://list.example/search/", "search.json")?);
-    Ok(serde_json::Value::Array(rows).to_string())
-}

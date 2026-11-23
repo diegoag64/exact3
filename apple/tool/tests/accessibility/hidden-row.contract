@@ -1,0 +1,18 @@
+component App
+  state concealed = false
+  state presses = 0
+  action toggle
+    concealed = not concealed
+  action pressLeaf
+    presses = presses + 1
+  view
+    column width=320 height=280
+      button press=toggle width=160 height=44
+        text (concealed ? "Show row" : "Hide row")
+      scroll testId="leaf-scroll" width=320 height=180 overflow-y="scroll"
+        row aria-hidden=concealed width=320 height=44
+          button testId="first-leaf" press=pressLeaf width=160 height=44
+            text "First leaf"
+          button testId="second-leaf" press=pressLeaf width=160 height=44
+            text "Second leaf"
+        text `Leaf presses: ${presses}` width=320 height=180

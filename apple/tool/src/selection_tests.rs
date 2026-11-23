@@ -361,3 +361,22 @@ fn test_identifier_selection_reads_the_compiled_property() {
         assert_eq!(test_identifiers(&plan), expected);
     }
 }
+
+#[test]
+fn scroll_automation_follows_the_hidden_state_binding() {
+    let fixture = crate::root().join("apple/tool/tests/accessibility/hidden-row.contract");
+    let (hidden, _) = contract::compile_path_mapped(&fixture).unwrap();
+    assert!(scroll_automation(&hidden, true, false));
+    assert!(!scroll_automation(&hidden, false, false));
+    for name in [
+        "hello",
+        "notes",
+        "apple-images",
+        "apple-list",
+        "apple-navigation",
+    ] {
+        let source = crate::root().join(format!("apps/{name}/app.contract"));
+        let plan = contract::compile_path(&source).unwrap();
+        assert!(!scroll_automation(&plan, true, false), "{name}");
+    }
+}

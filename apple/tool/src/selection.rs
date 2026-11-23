@@ -321,6 +321,35 @@ fn selects_style(
     })
 }
 
+pub(crate) fn scroll_automation(
+    plan: &exact_plan::Plan,
+    identified_scroll: bool,
+    resident: bool,
+) -> bool {
+    resident
+        || identified_scroll
+            && plan.nodes.iter().any(|node| {
+                node.node_type == exact_kernel::NodeType::View as u8
+                    && node
+                        .bindings
+                        .iter()
+                        .map(|id| plan.binding(id))
+                        .any(|binding| {
+                            binding.kind == exact_plan::BindingKind::Prop
+                                && binding.id
+                                    == exact_kernel::PropId::AccessibilityElementsHidden as u16
+                        })
+            })
+}
+
+pub(crate) fn scroll_class(appearance: bool, automation: bool) -> &'static str {
+    match (appearance, automation) {
+        (true, _) => "SceneScroll",
+        (false, true) => "AccessibleScroll",
+        (false, false) => "UIScrollView",
+    }
+}
+
 /// A dynamic role can produce a heading; the property id comes from the kernel table.
 pub fn heading(plan: &exact_plan::Plan) -> bool {
     let schema: serde_json::Value =
