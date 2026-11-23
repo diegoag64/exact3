@@ -122,14 +122,10 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         return controller
     }
     func deliverAlert(_ target: NativeTarget, then close: @escaping () -> Void) -> Bool {
-        guard let host else { return false }
-        let next = request + 1
-        guard host.nativeInput(target, .activate, request: next) else { return false }
-        request = next
-        DispatchQueue.main.async { [weak self] in
-            let address = target.target
-            if self?.decision(next, address.node)?.generation == address.generation { close() }
-        }
+        guard let host, host.nativeInput(target, .activate) else { return false }
+        // UIKit dismisses before it invokes the alert action. Report that dismissal
+        // after the activation in the input queue, including when its commit aborts.
+        close()
         return true
     }
     func refresh(replaced: Set<UInt32>) {
@@ -359,7 +355,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         return nil
     }
 #endif
-#if DEVELOPMENT || ALERTS_ACCEPTANCE
+#if DEVELOPMENT || ALERTS_ACCEPTANCE || NATIVE_CALLBACK_ACCEPTANCE
     func press(_ id: UInt32, deliver: AlertDelivery? = nil, finished: @escaping () -> Void = {}) throws -> Bool {
         guard let host=host,let part: ExactSceneDialogPart=host.snapshot?.row(id,.dialogpart),part.part == 4,
               let controller=controllers[part.owner], controller.presentingViewController != nil, owner() === controller else {return false}

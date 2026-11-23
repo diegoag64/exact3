@@ -385,7 +385,7 @@ pub unsafe extern "C" fn exact_host_alert_action(
             }
         };
         listener.alert_verdict = Some(verdict);
-        verdict == Verdict::Accepted
+        matches!(verdict, Verdict::Accepted | Verdict::CommitRefused)
     }
     #[cfg(exact_apple_canvas)]
     {

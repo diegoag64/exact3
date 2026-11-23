@@ -9,18 +9,23 @@ use std::{fs, path::PathBuf};
 
 fn fixture(rows: usize, images: bool) -> Result<PathBuf> {
     let dir = root().join(format!("target/native-callbacks/{rows}-{images}"));
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    fs::copy(root().join("apps/hello/app.json"), dir.join("app.json"))
-        .map_err(|e| e.to_string())?;
     let mut source = include_str!("navigation/native_callbacks.contract").to_owned();
     if images {
         source += "      image \"symbol:star\" width=16 height=16\n";
     }
     source += &format!("      for i in range({rows}) key=i\n        text `retained ${{i}}`\n");
-    let path = dir.join("app.contract");
-    fs::write(&path, source).map_err(|e| e.to_string())?;
+    let path = write_fixture(dir, &source)?;
     let plan = contract::compile_path(&path).map_err(|e| format!("{e:?}"))?;
     assert_eq!(exact_apple_tool::selection::native(&plan, "Image"), images);
+    Ok(path)
+}
+
+fn write_fixture(dir: PathBuf, source: &str) -> Result<PathBuf> {
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::copy(root().join("apps/hello/app.json"), dir.join("app.json"))
+        .map_err(|e| e.to_string())?;
+    let path = dir.join("app.contract");
+    fs::write(&path, source).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -43,6 +48,33 @@ fn read(device: &mut Simulator, product: &Product, case: &str, seed: &str) -> Re
             json!({"native-request-ui": "retry-abort"}),
         ],
         "abort" => vec![json!({"native-abort": "yes"})],
+        "dialog-cycle" => vec![
+            json!({"show-dialog": "Native sheet"}),
+            json!({"press": "Close native sheet"}),
+            json!({"show-dialog": "Native sheet"}),
+            json!({"press": "Close native sheet"}),
+            json!({"show-dialog": "Native sheet"}),
+            json!({"native-request-setup": "Publish outside sheet"}),
+            json!({"press": "Close native sheet"}),
+            json!({"show-dialog": "Native sheet"}),
+            json!({"native-request-setup": "Publish in sheet"}),
+            json!({"press": "Close native sheet"}),
+        ],
+        "alert-abort" => vec![
+            json!({"show-dialog": "Aborting alert"}),
+            json!({"alert-action": "Abort alert action"}),
+        ],
+        "retained-controls" => vec![
+            json!({"press": "Show detail"}),
+            json!({"press": "Publish step"}),
+            json!({"back": "yes", "record-native-turns": "yes"}),
+        ],
+        "repeat-activate" => vec![
+            json!({"show-dialog": "Native sheet"}),
+            json!({"press": "Close native sheet", "record-native-turns": "yes"}),
+            json!({"show-dialog": "Native sheet"}),
+            json!({"press": "Close native sheet", "record-native-turns": "yes"}),
+        ],
         _ => vec![
             json!({"native-capture": case}),
             json!({"press": "Publish step"}),
@@ -87,14 +119,23 @@ fn read(device: &mut Simulator, product: &Product, case: &str, seed: &str) -> Re
             if (expected_abort && !refusal.contains("CommitRefused"))
                 || (!expected_abort && !refusal.is_empty())
             {
-                return Err(format!("{case} checkpoint {index}: {refusal}").into());
+                let prior = index.checked_sub(1).map(|i| &observed["walk"][i]);
+                return Err(format!(
+                    "{case} checkpoint {index}: {refusal}; previous hits {:?}",
+                    prior.map(|frame| (&frame["modal"], &frame["hits"]))
+                )
+                .into());
             }
             fs::write(documents.join(format!("{checkpoint}.advance")), [])
                 .map_err(|e| e.to_string())?;
         }
         let result = device.tree_in(&documents, &filename, pid)?;
         let end = &result["walk"][steps.len()]["refusal"];
-        if end != "" {
+        let alert_abort = case == "alert-abort"
+            && end
+                .as_str()
+                .is_some_and(|message| message.contains("CommitRefused"));
+        if end != "" && !alert_abort {
             return Err(format!("{case} final checkpoint: {end}").into());
         }
         Ok(result)
@@ -103,6 +144,229 @@ fn read(device: &mut Simulator, product: &Product, case: &str, seed: &str) -> Re
     let result = result?;
     stopped?;
     Ok(result)
+}
+
+fn label(frame: &Value, text: &str) -> bool {
+    frame["labels"].as_array().is_some_and(|labels| {
+        labels
+            .iter()
+            .any(|label| label["text"] == text && label["shown"] == true)
+    })
+}
+
+fn alert_close_findings(record: &Value) -> Vec<String> {
+    let action = &record["walk"][1];
+    let settled = &record["walk"][2];
+    let turns = &action["nativeTurns"];
+    let mut failures = Vec::new();
+    if action["alert"] != true
+        || settled["modal"] != false
+        || turns[0]["verdict"] != "CommitRefused"
+        || turns[0]["cause"]["Event"]["Native"]["kind"] != "Activate"
+        || turns[0]["writes"] != json!([])
+    {
+        failures.push(format!(
+            "UIKit must dismiss the alert and record the aborted activation: {turns}; modal={}",
+            settled["modal"]
+        ));
+    }
+    if turns.as_array().map(Vec::len) != Some(2)
+        || turns[1]["verdict"] != "Accepted"
+        || turns[1]["cause"]["Event"]["Native"]["kind"] != "Close"
+        || !label(settled, "Callbacks: 1, publications: 0")
+    {
+        failures.push(format!(
+            "UIKit dismissal must deliver one separate Close: {turns}"
+        ));
+    }
+    failures
+}
+
+#[test]
+#[ignore = "pops and repeats a native activation across UIKit publications"]
+fn native_controls_remain_live_across_publications() -> Result<()> {
+    build::prebuild(true)?;
+    let source = write_fixture(
+        root().join("target/native-callbacks/retained-controls"),
+        include_str!("navigation/retained_controls.contract"),
+    )?;
+    let dialogs = fixture(8, false)?;
+    let mut device = Simulator::named(&format!("native-controls-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        let mut failures = Vec::new();
+        for development in [true, false] {
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "phase-urls",
+                &source,
+            )?;
+            let record = read(&mut device, &product, "retained-controls", "control")?;
+            let frames = &record["walk"];
+            let pop = &frames[2]["nativeTurns"];
+            if pop.as_array().map(Vec::len) != Some(1)
+                || pop[0]["cause"]["Event"] != "Back"
+                || pop[0]["verdict"] != "Accepted"
+                || pop[0]["url"] != "/"
+                || !label(&frames[2], "Detail route")
+                || !label(&frames[2], "Publications: 1")
+                || !label(&frames[3], "Home route")
+            {
+                failures.push(format!(
+                    "development={development}: published detail did not pop to first: {pop}"
+                ));
+            }
+            let product = build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "native-callbacks",
+                &dialogs,
+            )?;
+            let repeated = read(&mut device, &product, "repeat-activate", "control")?;
+            let frames = &repeated["walk"];
+            let mut targets = Vec::new();
+            for (step, settled) in [
+                (1, "Callbacks: 1, publications: 0"),
+                (3, "Callbacks: 2, publications: 0"),
+            ] {
+                let turns = &frames[step]["nativeTurns"];
+                let event = &turns[0]["cause"]["Event"]["Native"];
+                if turns.as_array().map(Vec::len) != Some(2)
+                    || event["kind"] != "Activate"
+                    || turns[0]["verdict"] != "Accepted"
+                    || turns[1]["cause"]["Event"]["Native"]["kind"] != "Close"
+                    || turns[1]["verdict"] != "Accepted"
+                    || frames[step + 1]["modal"] != false
+                    || !label(&frames[step + 1], settled)
+                {
+                    failures.push(format!("development={development}, step {step}: activation and Close did not settle: {turns}"));
+                }
+                targets.push(&event["target"]);
+            }
+            let (first, second) = (targets[0], targets[1]);
+            if first["node"].is_null()
+                || first["node"] != second["node"]
+                || first["generation"].is_null()
+                || first["generation"] != second["generation"]
+                || !first["revision"]
+                    .as_u64()
+                    .zip(second["revision"].as_u64())
+                    .is_some_and(|(a, b)| a < b)
+            {
+                failures.push(format!("development={development}: repeated activation requires one control across two revisions: {first} and {second}"));
+            }
+            eprintln!(
+                "development={development}: Back {pop}; Activate targets {first} and {second}"
+            );
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
+#[ignore = "exercises UIKit dialog close on development and release simulator products"]
+fn native_dialogs_close_after_dismissal_and_publication() -> Result<()> {
+    build::prebuild(true)?;
+    let mut device = Simulator::named(&format!("native-dialogs-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        let mut failures = Vec::new();
+        for rows in [8, 64] {
+            for images in [false, true] {
+                let source = fixture(rows, images)?;
+                for development in [true, false] {
+                    let product = build::build_app_from(
+                        Options {
+                            simulator: true,
+                            development,
+                            reference: false,
+                        },
+                        "native-callbacks",
+                        &source,
+                    )?;
+                    let context =
+                        format!("{rows} retained, images={images}, development={development}");
+                    let started = std::time::Instant::now();
+                    let record = read(&mut device, &product, "alert-abort", "control")?;
+                    eprintln!(
+                        "{context}: alert turns {}, walk {:?}",
+                        record["walk"][1]["nativeTurns"],
+                        started.elapsed()
+                    );
+                    failures.extend(
+                        alert_close_findings(&record)
+                            .into_iter()
+                            .map(|why| format!("{context}: {why}")),
+                    );
+                    let record = read(&mut device, &product, "dialog-cycle", "control")?;
+                    for (index, modal, state, content) in [
+                        (
+                            1,
+                            true,
+                            "Callbacks: 0, publications: 0",
+                            Some("Sheet content: 0"),
+                        ),
+                        (2, false, "Callbacks: 1, publications: 0", None),
+                        (4, false, "Callbacks: 2, publications: 0", None),
+                        (
+                            6,
+                            true,
+                            "Callbacks: 2, publications: 1",
+                            Some("Sheet content: 0"),
+                        ),
+                        (7, false, "Callbacks: 3, publications: 1", None),
+                        (
+                            9,
+                            true,
+                            "Callbacks: 3, publications: 1",
+                            Some("Sheet content: 1"),
+                        ),
+                        (10, false, "Callbacks: 4, publications: 1", None),
+                    ] {
+                        let frame = &record["walk"][index];
+                        if frame["modal"] != modal
+                            || !label(frame, state)
+                            || content.is_some_and(|text| !label(frame, text))
+                        {
+                            failures.push(format!("{context}, sheet checkpoint {index}: {frame}"));
+                        }
+                    }
+                    let request = read(&mut device, &product, "request-abort", "control")?;
+                    failures.extend(
+                        request_retry_findings("request-abort", &request)
+                            .into_iter()
+                            .map(|why| format!("{context}: {why}")),
+                    );
+                    if development && rows == 8 {
+                        let seed = read(&mut device, &product, "alert-abort", "alert-skips-close")?;
+                        let findings = alert_close_findings(&seed);
+                        if findings.len() == 1
+                            && findings[0]
+                                .starts_with("UIKit dismissal must deliver one separate Close:")
+                        {
+                            eprintln!("alert-skips-close refused: {}", findings[0]);
+                        } else {
+                            failures.push(format!("{context}: alert-skips-close did not fail at delivery: {findings:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    })();
+    let deleted = device.delete();
+    result?;
+    deleted
 }
 
 fn request_retry_findings(case: &str, record: &Value) -> Vec<String> {

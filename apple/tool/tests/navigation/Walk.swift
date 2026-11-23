@@ -112,6 +112,14 @@ extension FrameObserver {
                 walk[walk.count - 1]["retiredPop"] = pop
             }
 #endif
+#if NATIVE_CALLBACK_ACCEPTANCE || NAV_POP_ACCEPTANCE
+            if walkNext > 0 {
+                let checkpoint = walk.count - 1
+                if let before = walk[checkpoint].removeValue(forKey: "nativeTurnsBefore") as? Int {
+                    walk[checkpoint]["nativeTurns"] = Array(try turns(h).dropFirst(before))
+                }
+            }
+#endif
 #if NATIVE_CALLBACK_ACCEPTANCE
             if walkNext > 0, steps[walkNext - 1]["native-request-ui"] != nil {
                 let checkpoint = walk.count - 1
@@ -517,6 +525,11 @@ extension FrameObserver {
             walk[walk.count - 1]["retiredPop"] = try deliverRetiredPop(h)
         }
 #endif
+#if NATIVE_CALLBACK_ACCEPTANCE || NAV_POP_ACCEPTANCE
+        if step["record-native-turns"] != nil {
+            walk[walk.count - 1]["nativeTurnsBefore"] = try turns(h).count
+        }
+#endif
 #if NATIVE_CALLBACK_ACCEPTANCE
         if let step = step["native-request-setup"] { try prepareNativeRequest(h, step) }
         if let name = step["native-capture"] {
@@ -538,6 +551,18 @@ extension FrameObserver {
         }
         if step["native-abort"] != nil {
             walk[walk.count - 1]["nativeAbort"] = try checkNativeAbort(h)
+        }
+        if let name = step["alert-action"] {
+            guard let snapshot = h.snapshot,
+                  let id = snapshot.all.first(where: { snapshot.name($0) == name }) else {
+                throw NSError(domain: "walk alert action absent: \(name)", code: 1)
+            }
+            walk[walk.count - 1]["nativeTurnsBefore"] = try turns(h).count
+            let deliver: AlertDelivery? = h.seeded("alert-skips-close")
+                ? { target, _ in h.nativeInput(target, .activate) } : nil
+            guard try h.dialogues.press(id, deliver: deliver) else {
+                throw NSError(domain: "walk alert action was not presented: \(name)", code: 1)
+            }
         }
 #endif
         if let url = step["open"] { controller.open(url) }

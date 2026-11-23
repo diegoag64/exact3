@@ -8,6 +8,7 @@ component App
   state divisor = 1
   state sheetKey = 0
   state closeDivisor = 1
+  state sheetContent = 0
   action navigate(url: string)
     nav = url == "/" ? back(nav) : go(nav, url)
     callbacks = callbacks + 1
@@ -18,6 +19,8 @@ component App
     preventDefault()
   action publish
     publications = publications + 1
+  action publishSheet
+    sheetContent = sheetContent + 1
   action abort
     let denominator = divisor - 1
     callbacks = callbacks + 1
@@ -51,9 +54,17 @@ component App
         button commandfor="sheet" command="show-modal"
           text "Show native sheet"
       dialog id="sheet" aria-label="Native sheet" width=320 height=220 close=record cancel=cancel
-        text "Native sheet"
-        button press=publish
-          text "Publish in sheet"
+        column width="100%" height="100%"
+          text `Sheet content: ${sheetContent}`
+          button press=publish width=220 height=44
+            text "Publish outside sheet"
+          button press=publishSheet width=220 height=44
+            text "Publish in sheet"
+          button commandfor="sheet" command="close" width=220 height=44
+            text "Close native sheet"
+      dialog id="aborting-alert" role="alertdialog" aria-label="Aborting alert" close=record
+        button press=abort commandfor="aborting-alert" command="close"
+          text "Abort alert action"
       button commandfor="allowed" command="show-modal"
         text "Show allowed sheet"
       dialog id="allowed" aria-label="Allowed sheet" width=320 height=220
