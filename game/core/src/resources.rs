@@ -81,18 +81,12 @@ impl Resources {
     }
 
     fn slot<R: Resource>(&self) -> &Slot {
-        let base = self
-            .bases
-            .iter()
-            .find(|(list, _)| *list == R::LIST)
-            .unwrap_or_else(|| {
-                panic!(
-                    "`{}` belongs to a list this game does not register; add its crate's \
-                 `list()` to the game's registration",
-                    type_name::<R>()
-                )
-            });
-        &self.slots[(base.1 + R::INDEX) as usize]
+        &self.slots[exact_game_store::listed_slot(
+            &self.bases,
+            R::LIST,
+            R::INDEX,
+            exact_game_data::shown(type_name::<R>()),
+        )]
     }
 
     #[track_caller]

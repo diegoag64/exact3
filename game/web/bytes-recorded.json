@@ -5,7 +5,8 @@
       {"bytes": 1006, "for": "page-run pose sync and inline single-record pose subscribers"},
       {"bytes": 5649, "for": "A scope reruns only when something it read changed, and a present is published whole: read recording, the index from a read to its scopes, staging."},
       {"bytes": 3048, "for": "Prepared row values and indexes make publication infallible, with replaced values retired after commit."},
-      {"bytes": 141, "for": "Contracted indexes retire their obsolete spare storage after publication."}
+      {"bytes": 141, "for": "Contracted indexes retire their obsolete spare storage after publication."},
+      {"bytes": 552, "for": "A warm changed declaration writes through a slot its scope retained, and presentation's scratch contracts."}
     ]
   },
   "stable": {
@@ -13,7 +14,8 @@
     "grow": [
       {"bytes": 1505, "for": "page-run pose sync and inline single-record pose subscribers"},
       {"bytes": 7197, "for": "A scope reruns only when something it read changed, and a present is published whole: read recording, the index from a read to its scopes, staging."},
-      {"bytes": 3059, "for": "Prepared row values and indexes make publication infallible, with replaced values retired after commit."}
+      {"bytes": 3059, "for": "Prepared row values and indexes make publication infallible, with replaced values retired after commit."},
+      {"bytes": 553, "for": "A warm changed declaration writes through a slot its scope retained, and presentation's scratch contracts."}
     ]
   },
   "lantern-field": {

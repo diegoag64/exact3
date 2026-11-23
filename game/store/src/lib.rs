@@ -114,7 +114,7 @@ mod watch;
 mod work;
 
 pub use column::Column;
-pub use component::{Class, Component, Entity, ListId, Listed, Stored};
+pub use component::{listed_slot, Class, Component, Entity, ListId, Listed, Stored};
 pub use guard::{Mut, Ref};
 pub use holds::At;
 pub use page::{Kind, Rows, RowsOwned};
@@ -334,18 +334,12 @@ impl Store {
     /// Where `C`'s column is. A component of a list that is not registered has no
     /// column, and asking for one is refused.
     pub fn slot<C: Component>(&self) -> usize {
-        let base = self
-            .bases
-            .iter()
-            .find(|(list, _)| *list == C::LIST)
-            .unwrap_or_else(|| {
-                panic!(
-                    "`{}` belongs to a list this game does not register; add its crate's \
-                 `list()` to the game's registration",
-                    type_name::<C>()
-                )
-            });
-        let slot = (base.1 + C::INDEX) as usize;
+        let slot = listed_slot(
+            &self.bases,
+            C::LIST,
+            C::INDEX,
+            exact_game_data::shown(type_name::<C>()),
+        );
         assert!(
             self.columns
                 .get(slot)
@@ -522,8 +516,8 @@ impl Store {
     }
 
     #[track_caller]
-    fn hold<C: Stored>(&self, entity: Entity, mutable: bool) -> Option<(&Column, u32)> {
-        let column = self.column::<C>();
+    fn hold(&self, slot: usize, entity: Entity, mutable: bool) -> Option<(&Column, u32)> {
+        let column = &self.columns[slot];
         if !(self.alive(entity) && column.has(entity.index)) {
             return None;
         }
@@ -542,14 +536,14 @@ impl Store {
     /// An entity's component, read. `None` when the entity is stale or lacks it.
     #[track_caller]
     pub fn get<C: Stored>(&self, entity: Entity) -> Option<Ref<'_, C>> {
-        let (column, hold) = self.hold::<C>(entity, false)?;
+        let (column, hold) = self.hold(self.slot::<C>(), entity, false)?;
         Some(Ref::new(column, entity.index, hold))
     }
 
     /// An entity's component, held for writing.
     #[track_caller]
     pub fn get_mut<C: Stored>(&self, entity: Entity) -> Option<Mut<'_, C>> {
-        let (column, hold) = self.hold::<C>(entity, true)?;
+        let (column, hold) = self.hold(self.slot::<C>(), entity, true)?;
         Some(Mut::new(column, entity.index, hold))
     }
 

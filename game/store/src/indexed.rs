@@ -52,18 +52,27 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
     }
     pub fn locate(&self, key: &K) -> Option<usize> {
         #[cfg(debug_assertions)]
-        self.searches.set(self.searches.get() + 1);
-        self.index.get(key).copied()
+        let before = self.index.comparisons();
+        let found = self.index.get(key).copied();
+        #[cfg(debug_assertions)]
+        self.searches.set(
+            self.searches
+                .get()
+                .saturating_add(self.index.comparisons() - before),
+        );
+        found
     }
     pub fn searches(&self) -> u64 {
         #[cfg(debug_assertions)]
-        {
-            self.searches.get()
-        }
+        return self.searches.get();
         #[cfg(not(debug_assertions))]
-        {
-            0
-        }
+        0
+    }
+    /// Probes a retained slot; removal leaves it empty until reuse.
+    pub fn probe(&self, slot: usize) -> Option<&V> {
+        #[cfg(debug_assertions)]
+        self.searches.set(self.searches.get().saturating_add(1));
+        self.values.get(slot)?.as_ref()
     }
     pub fn at(&self, slot: usize) -> &V {
         self.values[slot].as_ref().expect("a live indexed slot")
@@ -73,9 +82,6 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
     }
     pub fn get(&self, key: &K) -> Option<&V> {
         self.locate(key).map(|slot| self.at(slot))
-    }
-    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
-        self.locate(key).map(|slot| self.at_mut(slot))
     }
     pub fn prepare(&mut self) {
         self.epoch += 1;
@@ -121,23 +127,6 @@ impl<K: Ord + Clone, V> Indexed<K, V> {
     pub fn publish(&mut self) {
         self.index.commit(self.epoch);
     }
-    pub fn insert(&mut self, key: K, value: V) {
-        if let Some(slot) = self.locate(&key) {
-            self.values[slot] = Some(value);
-            return;
-        }
-        self.prepare();
-        let slot = self.prepare_insert(key);
-        self.publish_insert(slot, value);
-        self.publish();
-    }
-    pub fn remove(&mut self, key: &K) -> Option<V> {
-        self.prepare();
-        let slot = self.prepare_remove(key)?;
-        let value = self.publish_remove(slot);
-        self.publish();
-        Some(value)
-    }
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.index.iter().map(|(key, slot)| (key, self.at(*slot)))
     }
@@ -171,6 +160,26 @@ impl<K: Ord + Clone, V: Clone> Clone for Indexed<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl<K: Ord + Clone, V> Indexed<K, V> {
+        pub fn insert(&mut self, key: K, value: V) {
+            if let Some(slot) = self.locate(&key) {
+                self.values[slot] = Some(value);
+                return;
+            }
+            self.prepare();
+            let slot = self.prepare_insert(key);
+            self.publish_insert(slot, value);
+            self.publish();
+        }
+        pub fn remove(&mut self, key: &K) -> Option<V> {
+            self.prepare();
+            let slot = self.prepare_remove(key)?;
+            let value = self.publish_remove(slot);
+            self.publish();
+            Some(value)
+        }
+    }
+
     #[test]
     fn located_rows_survive_growth_and_neighbor_removal() {
         let mut rows = Indexed::new();

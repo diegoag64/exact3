@@ -2,7 +2,7 @@
 //! when what they read changed.
 
 use crate::data::Writer;
-use crate::looks::{boxed, Buffer, Declaration, Delta, Looks, Owner, RowKey};
+use crate::looks::{boxed, Buffer, Declaration, Delta, Erased, Looks, Owner, RowKey};
 use crate::read::{Dependencies, Dependency as Dep, Read, Recorder, Recording};
 use crate::registry::{Look, Resource};
 use crate::resources::Res;
@@ -40,8 +40,7 @@ pub struct PresentReport {
     pub outside_read: Option<(&'static str, crate::read::Dependency)>,
 }
 
-/// A proof run found a row the incremental present left stale: a scope read
-/// something it did not declare.
+/// A proof found a stale look caused by an unrecorded scope input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresentMismatch {
     pub owner: Owner,
@@ -94,7 +93,7 @@ pub(crate) struct Scopes {
     staging: exact_game_store::Staging<Run>,
     active: Vec<usize>,
     since: Revision,
-    settings: Option<Settings>,
+    pub(crate) settings: Option<Settings>,
     /// A restored store runs every scope.
     pub stale: bool,
     /// An interrupted present leaves this set, forcing the next to start over.
@@ -132,16 +131,6 @@ impl Group {
         .get_or_insert_with(Scope::default)
     }
 }
-impl Scopes {
-    pub(crate) fn proof(&self) -> Self {
-        let mut twin = self.clone();
-        twin.settings = None;
-        #[cfg(debug_assertions)]
-        twin.faults.set(0);
-        twin
-    }
-}
-
 /// What a running scope has declared so far.
 #[derive(Clone, Default)]
 pub(crate) struct Run {
@@ -153,6 +142,8 @@ pub(crate) struct Run {
     reads_changed: bool,
     pub used: usize,
     writer: Writer,
+    key_peak: usize,
+    key_used: usize,
 }
 
 impl Run {
@@ -164,29 +155,35 @@ impl Run {
     }
 
     pub fn set<L: Look>(&mut self, owner: Owner, value: L) {
-        let key = (owner, L::ID);
+        let stored = self.declare((owner, L::ID), || Box::new(Buffer::<L>(None)));
+        if let Some(buffer) = (&mut **stored as &mut dyn std::any::Any).downcast_mut::<Buffer<L>>()
+        {
+            buffer.0 = Some(value);
+        } else {
+            *stored = boxed(value);
+        }
+    }
+
+    fn declare(&mut self, key: RowKey, empty: fn() -> Erased) -> &mut Erased {
         let at = self.rows[..self.used]
             .iter()
             .position(|(k, _, _)| *k == key)
             .unwrap_or(self.used);
-        if at == self.used {
-            self.used += 1;
+        self.used += usize::from(at == self.used);
+        if at == self.rows.len() {
+            self.rows.push((key, empty(), Default::default()));
+        } else if self.rows[at].0 != key {
+            self.rows[at].0 = key;
+            self.rows[at].2.born = 0;
         }
-        if let Some((old, stored, _)) = self.rows.get_mut(at) {
-            *old = key;
-            if let Some(stored) = stored.as_any_mut().downcast_mut::<Buffer<L>>() {
-                stored.0 = Some(value);
-            } else {
-                *stored = boxed(value);
-            }
-        } else {
-            self.rows.push((key, boxed(value), Default::default()));
-        }
+        &mut self.rows[at].1
     }
 
     pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
         self.writer.clear();
         key.write(&mut self.writer);
+        self.key_used = self.key_used.max(self.writer.as_bytes().len());
+        self.key_peak = self.key_peak.max(self.key_used);
         let owner = self
             .rows
             .iter()
@@ -221,14 +218,12 @@ pub struct GlobalOut<'a> {
 }
 
 impl GlobalOut<'_> {
-    /// A look instance under a key. Declaring it again replaces it; a scope that
-    /// stops declaring it removes it.
+    /// A keyed instance, replaced when redeclared and removed when omitted.
     pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
         self.run.instance(key)
     }
 
-    /// Reads a resource and declares the scope's dependency on it: the scope
-    /// reruns when the resource is written.
+    /// Reads a resource, recording a dependency that reruns this scope on writes.
     #[track_caller]
     pub fn resource<'w, R: Resource>(&mut self, w: &Read<'w>) -> Res<'w, R> {
         w.resource()
@@ -268,8 +263,7 @@ pub struct Present<'a> {
     read: Read<'a>,
     looks: &'a mut Looks,
     scopes: &'a mut Scopes,
-    /// Every scope runs: the first present after a load or a restore, or a change
-    /// of settings.
+    /// A restore, settings change or unfinished present runs every scope.
     all: bool,
     work: Work,
     report: PresentReport,
@@ -312,9 +306,11 @@ impl Present<'_> {
             if run.live {
                 change_reads(&mut g.columns, &mut g.kinds, &run.reads, true);
             }
+            std::mem::swap(&mut old.reads, &mut run.reads);
         }
-        std::mem::swap(&mut old.rows, &mut run.keys);
-        std::mem::swap(&mut old.reads, &mut run.reads);
+        if !run.keys.is_empty() || run.used == 0 {
+            std::mem::swap(&mut old.rows, &mut run.keys);
+        }
         let removed = !run.live;
         if removed {
             *entry = None;
@@ -324,7 +320,13 @@ impl Present<'_> {
             if removed {
                 g.scopes.resize(key, false, true);
             }
-            self.scopes.count(|c| c.scope_slots += 1);
+            self.scopes.count(|c| {
+                c.scope_slots = if self.scopes.fault(PresentFault::CheckedCounters) {
+                    c.scope_slots + 1
+                } else {
+                    c.scope_slots.saturating_add(1)
+                };
+            });
             #[cfg(debug_assertions)]
             self.scopes.seed_scope_work(group, key);
         }
@@ -342,8 +344,13 @@ impl Present<'_> {
         for &(i, r) in &judging {
             self.scopes.count(|c| c.judgments += 1);
             let run = &self.scopes.staging[i];
-            let (key, value, _) = &run.rows[r];
-            let slot = self.looks.locate(key);
+            let (key, value, resolved) = &run.rows[r];
+            let slot = self.looks.resolve(
+                key,
+                resolved,
+                self.scopes.fault(PresentFault::StaleLookSlot),
+                self.scopes.fault(PresentFault::SearchRetainedSlot),
+            );
             if self.scopes.fault(PresentFault::SecondLookup) {
                 std::hint::black_box(self.looks.locate(key));
             }
@@ -395,6 +402,8 @@ impl Present<'_> {
                 }
             }
             let late = self.scopes.fault(PresentFault::CloneDuringPublish);
+            #[cfg(debug_assertions)]
+            let serial_birth = self.scopes.fault(PresentFault::PublicationSerialBirth);
             let run = &mut self.scopes.staging[i];
             run.rows[r].2 = self.looks.prepare_row(
                 &run.rows[r].0,
@@ -403,6 +412,10 @@ impl Present<'_> {
                 Some(run.scope),
                 late,
             );
+            #[cfg(debug_assertions)]
+            if serial_birth {
+                self.looks.seed_publication_birth(&mut run.rows[r].2);
+            }
             previous = Some((i, r));
         }
         for &i in &self.scopes.active {
@@ -420,12 +433,15 @@ impl Present<'_> {
             self.report.added += delta.added;
             self.report.changed += delta.changed;
             self.report.kept += delta.kept;
-            run.keys.clear();
-            run.keys
-                .extend(run.rows[..run.used].iter().map(|(key, _, _)| key.clone()));
             let g = &mut self.scopes.groups[run.scope.0 as usize];
             let old = g.scope(run.scope.1).unwrap();
-            if old.rows != run.keys {
+            if !old
+                .rows
+                .iter()
+                .eq(run.rows[..run.used].iter().map(|(key, _, _)| key))
+            {
+                run.keys
+                    .extend(run.rows[..run.used].iter().map(|(key, _, _)| key.clone()));
                 for key in &old.rows {
                     self.looks.remove(key, Some(run.scope), &mut delta);
                 }
@@ -461,6 +477,10 @@ impl Present<'_> {
         if !self.scopes.fault(PresentFault::RetainDeclarations) {
             for &i in &self.scopes.active {
                 let run = &mut self.scopes.staging[i];
+                if run.key_peak > 4 * run.key_used.max(1) {
+                    run.writer = Writer::default();
+                    run.key_peak = 0;
+                }
                 contract(&mut run.rows, run.used);
                 contract(&mut run.keys, run.used);
                 run.reads
@@ -762,14 +782,9 @@ impl Present<'_> {
         self.scopes.targets = targets;
     }
 
-    /// Runs `scope` once for each entity with `C`, as that entity's scope.
-    ///
-    /// A scope reruns when a component, entity life, resource or tick it read
-    /// changed, when its membership changed,
-    /// when the settings changed, and on the first present after a load or a
-    /// restore. When it reruns, what it declares replaces what it declared before.
-    /// A scope that does not rerun keeps its looks, and a scope whose entity is
-    /// gone is removed with them.
+    /// Runs one scope per entity with `C`, replacing its declarations on each
+    /// rerun and removing them when the entity loses `C` or dies. Recorded reads,
+    /// membership, settings and restores select reruns (see [`Read`]).
     #[track_caller]
     pub fn each<C: Stored>(&mut self, w: &Read, scope: impl FnMut(Entity, &C, &mut Out<'_>)) {
         self.run(w, Location::caller(), false, scope);
@@ -841,6 +856,7 @@ impl Present<'_> {
         run.live = live;
         run.scope = (group as u32, key);
         run.used = 0;
+        run.key_used = 0;
         run.keys.clear();
         run.reads.clear();
         if added && key != u32::MAX {
@@ -916,16 +932,8 @@ pub(crate) fn present(
         reads: Default::default(),
         outside: std::cell::RefCell::new(outside_reads),
         aborted: Default::default(),
-        faults: {
-            #[cfg(debug_assertions)]
-            {
-                scopes.faults.get()
-            }
-            #[cfg(not(debug_assertions))]
-            {
-                0
-            }
-        },
+        #[cfg(debug_assertions)]
+        faults: scopes.faults.get(),
     };
     let read = Read {
         recorder: Some(&recorder),
@@ -994,9 +1002,28 @@ pub(crate) fn present(
     p.judge_publish();
     let after = p.work.counters();
     p.scopes.count(|c| {
-        c.lookups += p.looks.searches() - searches;
-        c.page_probes += after.mark_pages_probed() - probes.mark_pages_probed();
-        c.row_probes += after.row_marks_probed() - probes.row_marks_probed();
+        let add = |value: u64, delta, fault| {
+            if p.scopes.fault(fault) {
+                value + delta
+            } else {
+                value.saturating_add(delta)
+            }
+        };
+        c.lookups = add(
+            c.lookups,
+            p.looks.searches() - searches,
+            PresentFault::CheckedLookups,
+        );
+        c.page_probes = add(
+            c.page_probes,
+            after.mark_pages_probed() - probes.mark_pages_probed(),
+            PresentFault::CheckedPageProbes,
+        );
+        c.row_probes = add(
+            c.row_probes,
+            after.row_marks_probed() - probes.row_marks_probed(),
+            PresentFault::CheckedRowProbes,
+        );
     });
     let report = p.report;
     scopes.unfinished = false;
@@ -1109,16 +1136,19 @@ impl Scopes {
             let entry = self.groups[group].scopes.entry(key);
             let old = entry.take();
             *entry = std::hint::black_box(old);
-            self.count(|c| c.scope_slots += 2);
+            self.count(|c| c.scope_slots = c.scope_slots.saturating_add(2));
         }
         if self.fault(PresentFault::DenseScopes) {
             let mut dense = vec![false; key as usize + 1];
             dense[key as usize] = true;
-            self.count(|c| c.scope_slots += std::hint::black_box(dense).len() as u64);
+            self.count(|c| {
+                c.scope_slots = c
+                    .scope_slots
+                    .saturating_add(std::hint::black_box(dense).len() as u64)
+            });
         }
     }
-    /// The revision the last present read up to: zero when the next present runs
-    /// every scope.
+    /// Last presented revision, or zero when the next present runs every scope.
     pub(crate) fn since(&self) -> Revision {
         match self.stale {
             true => Revision(0),

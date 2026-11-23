@@ -16,7 +16,6 @@ pub struct Staging<T> {
     retired: Vec<T>,
     order: Vec<(usize, usize)>,
     sort: SortScratch,
-    sort_peak: usize,
 }
 impl<T> std::ops::Deref for Staging<T> {
     type Target = [T];
@@ -86,23 +85,21 @@ impl<T: Default> Staging<T> {
         if !retain && self.order.capacity() > 4 * self.order.len().max(1) {
             self.order.shrink_to_fit();
             self.sort = SortScratch::default();
-            self.sort_peak = 0;
         }
         let rows = &self.rows;
         let at = |&(i, r): &(usize, usize)| key(&rows[i], r);
         if !self.order.windows(2).all(|w| at(&w[0]) <= at(&w[1])) {
-            self.sort_peak = self.sort_peak.max(self.order.len());
             shared_sort_by_with(&mut self.order, &mut self.sort, |a, b| at(a).cmp(at(b)));
         }
         std::mem::take(&mut self.order)
     }
     /// Retained inline bytes plus a conservative ceiling for the shared sorter
-    /// (two u32 vectors, each below twice its largest request).
+    /// (two u32 vectors, each below twice the ordering capacity).
+    #[cfg(debug_assertions)]
     pub fn retained_bytes(&self) -> usize {
         (self.rows.capacity() + self.retired.capacity()) * std::mem::size_of::<T>()
             + self.free.capacity() * std::mem::size_of::<usize>()
-            + self.order.capacity() * std::mem::size_of::<(usize, usize)>()
-            + self.sort_peak * 16
+            + self.order.capacity() * (std::mem::size_of::<(usize, usize)>() + 16)
     }
     pub fn recycle_order(&mut self, order: Vec<(usize, usize)>) {
         self.order = order;

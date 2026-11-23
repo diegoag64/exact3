@@ -92,3 +92,36 @@ fn seeded_second_lookup_and_fresh_vector_are_refused() {
         }
     }
 }
+
+#[cfg(debug_assertions)]
+fn lookup_work(n: u32, seed: bool) -> bool {
+    let mut sim = Sim::new::<Field>(n, 1, Identity::default()).unwrap();
+    for _ in 0..8 {
+        sim.step(1);
+        sim.present(&Settings::default());
+    }
+    if seed {
+        sim.inject_present(PresentFault::SearchRetainedSlot);
+    }
+    sim.step(1);
+    sim.reset_counters();
+    sim.present(&Settings::default());
+    let steps = sim.present_work().lookups;
+    println!("lookup work N={n} steps={steps} bound={n} seed={seed}");
+    steps <= u64::from(n)
+}
+#[cfg(debug_assertions)]
+#[test]
+fn a_warm_declaration_uses_one_index_step() {
+    const PENDING: bool = false;
+    for n in [1_000, 64_000] {
+        assert_eq!(lookup_work(n, false), !PENDING);
+    }
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_researching_a_retained_slot_is_refused() {
+    for n in [1_000, 64_000] {
+        assert!(!lookup_work(n, true));
+    }
+}

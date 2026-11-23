@@ -53,6 +53,14 @@ pub enum PresentFault {
     RepackProof,
     RetainDeclarations,
     ScanHandoff,
+    CheckedCounters,
+    StaleLookSlot,
+    SearchRetainedSlot,
+    /// An insertion uses the publication serial as its lifetime, including after an abort.
+    PublicationSerialBirth,
+    CheckedLookups,
+    CheckedPageProbes,
+    CheckedRowProbes,
 }
 
 /// Work `present` counts in a development build; zero in a release.
@@ -79,6 +87,7 @@ pub struct PresentWork {
     pub row_probes: u64,
     pub full_slots: u64,
     pub watermarks: u64,
+    /// Index comparisons and cached row probes.
     pub lookups: u64,
     /// Staged ownership comparisons, excluding look equality, sorting and index probes.
     pub judgments: u64,

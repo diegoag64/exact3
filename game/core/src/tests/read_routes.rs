@@ -263,3 +263,52 @@ fn an_unregistered_resource_read_keeps_the_registration_fix() {
         .unwrap();
     assert!(message.contains("registration"), "{message}");
 }
+
+#[cfg(debug_assertions)]
+fn mask_contracts(slot: usize, retain: bool) -> bool {
+    use super::*;
+    let sim = Sim::new::<Routes>(0, 1, Identity::default()).unwrap();
+    let e = Entity {
+        index: 0,
+        generation: 0,
+    };
+    let recorder = Recorder {
+        world: &sim.world,
+        active: true.into(),
+        owner: Some(e).into(),
+        reads: Default::default(),
+        outside: Default::default(),
+        aborted: false.into(),
+        faults: 0,
+    };
+    recorder.row(slot, e);
+    let mut old = recorder.reads.take();
+    old.clear();
+    recorder.reads.replace(old);
+    recorder.row(0, e);
+    let mut reads = recorder.reads.take();
+    if !retain {
+        reads.contract(reads.own.len(), reads.other.len());
+    }
+    println!(
+        "read mask slot={slot} words={} capacity={} bound=4 retain={retain}",
+        reads.own.len(),
+        reads.own.capacity()
+    );
+    reads.has(0) && !reads.has(slot) && reads.own.capacity() <= 4
+}
+#[cfg(debug_assertions)]
+#[test]
+fn trailing_mask_words_follow_current_reads() {
+    const PENDING: bool = false;
+    for slot in [511, 4095] {
+        assert_eq!(mask_contracts(slot, false), !PENDING);
+    }
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_uncontracted_read_mask_is_refused() {
+    for slot in [511, 4095] {
+        assert!(!mask_contracts(slot, true));
+    }
+}

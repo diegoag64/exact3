@@ -1257,7 +1257,10 @@ impl Sim {
     /// Presents, then runs every scope into a store of its own and compares. A
     /// difference is a scope that read something it did not declare.
     pub fn present_all(&mut self, settings: &Settings) -> Result<PresentReport, PresentMismatch> {
-        let (mut looks, mut scopes) = (self.looks.clone(), self.scopes.proof());
+        let (mut looks, mut scopes) = (self.looks.clone(), self.scopes.clone());
+        scopes.settings = None;
+        #[cfg(debug_assertions)]
+        scopes.faults.set(0);
         #[cfg(all(test, debug_assertions))]
         {
             if self.scopes.faults.get() & (1 << crate::PresentFault::RepackProof as u32) != 0 {

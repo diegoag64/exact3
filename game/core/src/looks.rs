@@ -4,9 +4,7 @@
 use crate::math::Lerp;
 use crate::registry::Look;
 use crate::Tick;
-use exact_game_store::Entity;
-use exact_game_store::Indexed;
-use exact_game_store::PreparedMap;
+use exact_game_store::{Entity, Indexed, PreparedMap};
 use std::any::Any;
 use std::rc::Rc;
 
@@ -15,14 +13,15 @@ pub(crate) trait LookValue: Any {
     fn same(&self, other: &dyn LookValue) -> bool;
     fn boxed(&self) -> Box<dyn LookValue>;
     fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
     fn clear(&mut self);
     #[cfg(debug_assertions)]
     fn until(&self) -> Option<Tick>;
 }
 
+pub(crate) type Erased = Box<dyn LookValue>;
+
 pub(crate) struct Buffer<L>(pub Option<L>);
-pub(crate) fn boxed<L: Look>(value: L) -> Box<dyn LookValue> {
+pub(crate) fn boxed<L: Look>(value: L) -> Erased {
     Box::new(Buffer(Some(value)))
 }
 impl<L: Look> LookValue for Buffer<L> {
@@ -34,9 +33,6 @@ impl<L: Look> LookValue for Buffer<L> {
     }
     fn as_any(&self) -> &dyn Any {
         self.0.as_ref().expect("a committed look holds its value")
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
     fn clear(&mut self) {
         self.0.take();
@@ -52,17 +48,17 @@ impl Clone for Box<dyn LookValue> {
         self.boxed()
     }
 }
-pub(crate) type Declaration = (RowKey, Box<dyn LookValue>, Resolved);
+pub(crate) type Declaration = (RowKey, Erased, Resolved);
 #[derive(Clone, Default)]
 pub(crate) struct Resolved {
-    pub slot: Option<usize>,
+    slot: usize,
+    pub born: u64,
+    added: bool,
     pub changed: bool,
-    insert: usize,
     spare: Option<Box<dyn LookValue>>,
 }
 
-/// What a look is on: an entity, or an instance a scope declared under a key. An
-/// instance is not an entity and takes no entity index.
+/// A look's entity or keyed instance; instances never allocate entity indexes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Owner {
     Entity(Entity),
@@ -104,6 +100,8 @@ pub(crate) type RowKey = (Owner, u64);
 #[derive(Clone)]
 struct Row {
     value: Box<dyn LookValue>,
+    /// Insertion epoch: a retained slot is valid only for this row lifetime.
+    born: u64,
     /// The value before the present numbered `changed` replaced it.
     before: Option<Box<dyn LookValue>>,
     changed: u64,
@@ -133,12 +131,9 @@ pub(crate) struct Delta {
     pub kept: u64,
 }
 
-/// Looks by owner. A frame interpolates a row between the value it had before the
-/// latest present and the value it has now.
-///
-/// A consumer that draws them keeps the serial it has read up to and asks for
-/// what changed since ([`Looks::changes`]), so its work follows the rows a present
-/// changed and not the rows there are.
+/// Looks by owner, retaining each changed row's previous value for interpolation.
+/// Consumers keep the serial they read and use [`Looks::changes`] to visit only
+/// changed rows.
 #[derive(Clone, Default)]
 pub struct Looks {
     rows: Indexed<RowKey, Row>,
@@ -160,8 +155,7 @@ pub struct Looks {
 }
 
 impl Looks {
-    /// Starts a present: rows changed by the one before no longer have a value
-    /// before, and what the present before that one did is forgotten.
+    /// Advances the serial and expires previous values and old change records.
     pub(crate) fn begin(&mut self, breaks: Vec<Entity>) {
         self.serial += 1;
         let forgotten = self.log.partition_point(|e| e.serial + 1 < self.serial);
@@ -169,8 +163,7 @@ impl Looks {
         self.breaks = breaks;
     }
 
-    /// Empties the store, as a restore does. The serial advances, so a consumer
-    /// that read up to any earlier serial starts over.
+    /// Empties the store and advances the serial so every consumer starts over.
     pub(crate) fn clear(&mut self) {
         self.rows.clear();
         self.instances = PreparedMap::default();
@@ -206,21 +199,16 @@ impl Looks {
         self.serial
     }
 
-    /// Whether a consumer that read up to `since` must start over: drop the rows it
-    /// holds and take every row as added. That is so when the store was emptied
-    /// after `since` (a restore), or when more than two presents have run since,
-    /// because a removed row is remembered through the present after the one that
-    /// removed it and no longer.
+    /// Whether `since` predates a clear or the two-present log window. Such a
+    /// consumer must discard its rows and read every current row as added.
     pub fn starts_over(&self, since: u64) -> bool {
         since < self.emptied || since + 2 < self.serial
     }
 
-    /// The rows that presents after `since` added, changed and removed, in the
-    /// order they did, each once. A consumer calls it after each present, or after
-    /// each `Sim::advance` (which presents twice), with the serial it read up to,
-    /// and then keeps [`Looks::serial`]. It costs the rows that changed.
-    ///
-    /// When [`Looks::starts_over`], it yields every row there is, as added.
+    /// Changes after `since`, in publication order. Read after each present or
+    /// `Sim::advance`, then retain [`Looks::serial`]. An advance may present twice;
+    /// this log includes both. When [`Looks::starts_over`], yields every current
+    /// row as added. Work follows the returned records.
     pub fn changes(&self, since: u64) -> impl Iterator<Item = LookChange<'_>> {
         let over = self.starts_over(since);
         let all = over.then(|| self.rows.keys()).into_iter().flatten();
@@ -271,9 +259,8 @@ impl Looks {
         keys
     }
 
-    /// A row's value, and the value it had before the latest present changed it:
-    /// `None` when that present left the row as it was, or added it. The owner is
-    /// an entity or an instance.
+    /// A row's current value and its value before the latest present changed it.
+    /// The previous value is absent for added or unchanged rows.
     pub fn row<L: Look>(&self, owner: &Owner) -> Option<(&L, Option<&L>)> {
         let row = self.rows.get(&(owner.clone(), L::ID))?;
         let before = row.before.as_ref().filter(|_| row.changed == self.serial);
@@ -320,6 +307,25 @@ impl Looks {
     }
     pub(crate) fn locate(&self, key: &RowKey) -> Option<usize> {
         self.rows.locate(key)
+    }
+    pub(crate) fn resolve(
+        &self,
+        key: &RowKey,
+        hint: &Resolved,
+        stale: bool,
+        search: bool,
+    ) -> Option<usize> {
+        if !search
+            && hint.born != 0
+            && self
+                .rows
+                .probe(hint.slot)
+                .is_some_and(|row| stale || row.born == hint.born)
+        {
+            Some(hint.slot)
+        } else {
+            self.locate(key)
+        }
     }
     pub(crate) fn judge(&self, slot: usize, value: &dyn LookValue) -> (Option<(u32, u32)>, bool) {
         let row = self.rows.at(slot);
@@ -380,9 +386,10 @@ impl Looks {
                 .insert(self.epoch, key.0.clone(), (scope, count));
         }
         Resolved {
-            slot,
+            slot: insert,
+            born: slot.map_or(self.epoch, |i| self.rows.at(i).born),
+            added: slot.is_none(),
             changed,
-            insert,
             spare,
         }
     }
@@ -392,39 +399,43 @@ impl Looks {
         resolved: &mut Resolved,
         scope: Option<(u32, u32)>,
     ) {
-        match resolved.slot {
-            Some(slot) => {
-                let row = self.rows.at_mut(slot);
-                row.scope = scope;
-                if resolved.changed {
-                    #[cfg(debug_assertions)]
-                    if row.before.is_none() && resolved.spare.is_none() {
-                        resolved.spare = Some(row.value.boxed());
-                    }
-                    std::mem::swap(&mut row.value, value);
-                    if let Some(before) = &mut row.before {
-                        std::mem::swap(before, value);
-                    } else {
-                        row.before = resolved.spare.take();
-                    }
-                    row.changed = self.preparing;
-                }
-            }
-            None => {
+        if !resolved.added {
+            let row = self.rows.at_mut(resolved.slot);
+            row.scope = scope;
+            if resolved.changed {
                 #[cfg(debug_assertions)]
-                if resolved.spare.is_none() {
-                    resolved.spare = Some(value.boxed());
+                if row.before.is_none() && resolved.spare.is_none() {
+                    resolved.spare = Some(row.value.boxed());
                 }
-                self.rows.publish_insert(
-                    resolved.insert,
-                    Row {
-                        value: resolved.spare.take().expect("an insertion is prepared"),
-                        before: None,
-                        changed: self.preparing,
-                        scope,
-                    },
-                );
+                std::mem::swap(&mut row.value, value);
+                if let Some(before) = &mut row.before {
+                    std::mem::swap(before, value);
+                } else {
+                    row.before = resolved.spare.take();
+                }
+                row.changed = self.preparing;
             }
+        } else {
+            #[cfg(debug_assertions)]
+            if resolved.spare.is_none() {
+                resolved.spare = Some(value.boxed());
+            }
+            self.rows.publish_insert(
+                resolved.slot,
+                Row {
+                    born: resolved.born,
+                    value: resolved.spare.take().expect("an insertion is prepared"),
+                    before: None,
+                    changed: self.preparing,
+                    scope,
+                },
+            );
+        }
+    }
+    #[cfg(debug_assertions)]
+    pub(crate) fn seed_publication_birth(&self, resolved: &mut Resolved) {
+        if resolved.added {
+            resolved.born = self.preparing;
         }
     }
     pub(crate) fn reserve_publish(&mut self) {
@@ -457,8 +468,8 @@ impl Looks {
         delta: &mut Delta,
         log_kept: bool,
     ) {
-        let (count, change) = match (resolved.slot, resolved.changed) {
-            (None, _) => (&mut delta.added, Some(Change::Added)),
+        let (count, change) = match (resolved.added, resolved.changed) {
+            (true, _) => (&mut delta.added, Some(Change::Added)),
             (_, true) => (&mut delta.changed, Some(Change::Changed)),
             _ => (&mut delta.kept, log_kept.then_some(Change::Changed)),
         };

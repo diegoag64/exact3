@@ -5,6 +5,9 @@ use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 const PENDING: &[&str] = &[];
+#[cfg(debug_assertions)]
+#[path = "present_publication.rs"]
+mod publication;
 fn acceptance(name: &str, passes: bool) {
     assert_eq!(passes, !PENDING.contains(&name), "{name}");
 }
@@ -352,7 +355,8 @@ fn staged_bytes(s: &Scopes) -> usize {
         + s.staging
             .iter()
             .map(|r| {
-                r.rows.capacity() * std::mem::size_of::<Declaration>()
+                r.key_peak.saturating_mul(2).max(8)
+                    + r.rows.capacity() * std::mem::size_of::<Declaration>()
                     + r.keys.capacity() * std::mem::size_of::<RowKey>()
                     + r.rows
                         .iter()
@@ -477,4 +481,121 @@ fn seeded_uncontracted_staging_is_refused() {
 #[test]
 fn seeded_clone_in_publication_is_refused() {
     assert!(!preparation_atomic(false, true));
+}
+
+#[cfg(debug_assertions)]
+fn key_scratch_contracts(n: usize, seed: bool) -> bool {
+    let mut sim = harness();
+    if seed {
+        sim.scopes.inject(PresentFault::RetainDeclarations);
+    }
+    let large = "k".repeat(n);
+    for key in [large.as_str(), "k", "k"] {
+        sim.scopes.settings = None;
+        drive(&mut sim, |_, p, _| {
+            p.global(|out| {
+                out.instance(key).look(Seen(1));
+            });
+        });
+    }
+    let capacity = std::mem::take(&mut sim.scopes.staging[0].writer)
+        .into_bytes()
+        .capacity();
+    println!("key scratch N={n} capacity={capacity} bound=32 seed={seed}");
+    capacity <= 32
+}
+#[cfg(debug_assertions)]
+#[test]
+fn a_short_key_releases_a_large_writing_scratch() {
+    for n in [131_072, 1_048_576] {
+        acceptance("key scratch", key_scratch_contracts(n, false));
+    }
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_retained_key_scratch_is_refused() {
+    for n in [131_072, 1_048_576] {
+        assert!(!key_scratch_contracts(n, true));
+    }
+}
+#[cfg(debug_assertions)]
+fn exhausted_diagnostics(seed: bool) -> bool {
+    let mut sim = harness();
+    let mut clean = harness();
+    for s in [&mut sim, &mut clean] {
+        drive(s, |w, p, _| read_scene(w, p, 0));
+        s.sim.edit(|w| {
+            w.resource_mut::<Amount>().0 += 1;
+        });
+    }
+    sim.scopes.work.set(PresentWork {
+        scope_slots: u64::MAX - 1,
+        lookups: u64::MAX,
+        page_probes: u64::MAX,
+        row_probes: u64::MAX,
+        ..PresentWork::default()
+    });
+    if seed {
+        sim.scopes.inject(PresentFault::CheckedCounters);
+    }
+    drive(&mut clean, |_, _, _| {});
+    let result = catch_unwind(AssertUnwindSafe(|| drive(&mut sim, |_, _, _| {})));
+    result.is_ok()
+        && !sim.scopes.unfinished
+        && observable(&sim.looks, &clean.looks)
+        && dependencies(&sim.scopes) == dependencies(&clean.scopes)
+        && sim.scopes.work().scope_slots == u64::MAX
+}
+#[cfg(debug_assertions)]
+#[test]
+fn diagnostic_exhaustion_cannot_interrupt_publication() {
+    acceptance("diagnostics", exhausted_diagnostics(false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_checked_diagnostics_are_refused() {
+    assert!(!exhausted_diagnostics(true));
+}
+
+#[cfg(debug_assertions)]
+fn reused_look_slot(seed: bool) -> bool {
+    let mut sim = harness();
+    if seed {
+        sim.scopes.inject(PresentFault::StaleLookSlot);
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        for state in 0..4 {
+            sim.scopes.settings = None;
+            drive(&mut sim, |_, p, _| {
+                p.global(|out| {
+                    if state == 0 || state == 3 {
+                        out.instance("a").look(Seen(10));
+                    }
+                });
+                p.global(|out| {
+                    if state >= 2 {
+                        out.instance("b").look(Seen(20));
+                    }
+                });
+            });
+        }
+    }));
+    result.is_ok()
+        && sim
+            .looks
+            .instances::<Seen>()
+            .map(|(_, v)| v.0)
+            .collect::<Vec<_>>()
+            == [10, 20]
+}
+#[cfg(debug_assertions)]
+#[test]
+fn a_declaration_cannot_reuse_another_rows_slot() {
+    assert!(reused_look_slot(false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_stale_slot_is_refused() {
+    const PENDING: bool = false;
+    assert_eq!(reused_look_slot(true), PENDING);
 }

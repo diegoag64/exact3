@@ -158,3 +158,31 @@ impl Looks {
         self.rows = rows;
     }
 }
+
+trait ImmediateRows {
+    fn insert(&mut self, key: RowKey, value: Row);
+    fn remove(&mut self, key: &RowKey) -> Option<Row>;
+    fn get_mut(&mut self, key: &RowKey) -> Option<&mut Row>;
+}
+impl ImmediateRows for Indexed<RowKey, Row> {
+    fn get_mut(&mut self, key: &RowKey) -> Option<&mut Row> {
+        self.locate(key).map(|slot| self.at_mut(slot))
+    }
+    fn insert(&mut self, key: RowKey, value: Row) {
+        if let Some(slot) = self.locate(&key) {
+            *self.at_mut(slot) = value;
+            return;
+        }
+        self.prepare();
+        let slot = self.prepare_insert(key);
+        self.publish_insert(slot, value);
+        self.publish();
+    }
+    fn remove(&mut self, key: &RowKey) -> Option<Row> {
+        self.prepare();
+        let slot = self.prepare_remove(key)?;
+        let value = self.publish_remove(slot);
+        self.publish();
+        Some(value)
+    }
+}

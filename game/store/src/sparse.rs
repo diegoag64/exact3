@@ -100,6 +100,7 @@ impl<T> Default for Sparse<T> {
 }
 impl<T> Sparse<T> {
     /// Bytes retained by directories and pages, excluding allocations inside T.
+    #[cfg(debug_assertions)]
     pub fn retained_bytes(&self) -> usize {
         let mut bytes = self.roots.capacity() * std::mem::size_of::<Option<Box<Branches<T>>>>()
             + (self.pages.capacity() + self.inactive.capacity()) * std::mem::size_of::<u32>();

@@ -72,13 +72,16 @@ impl<K: Ord + Clone, V: Clone> PreparedMap<K, V> {
         self.editing = true;
         self.epoch = epoch;
     }
+    fn planned_index(&self, epoch: u64) -> &OrderedMap<K, V> {
+        if self.editing && self.epoch == epoch {
+            &self.next
+        } else {
+            &self.current
+        }
+    }
     /// The result of edits in this epoch, or the committed value before editing.
     pub fn planned(&self, epoch: u64, key: &K) -> Option<&V> {
-        if self.editing && self.epoch == epoch {
-            self.next.get(key)
-        } else {
-            self.current.get(key)
-        }
+        self.planned_index(epoch).get(key)
     }
     pub fn insert(&mut self, epoch: u64, key: K, value: V) {
         self.prepare(epoch);
@@ -92,11 +95,7 @@ impl<K: Ord + Clone, V: Clone> PreparedMap<K, V> {
         self.next.remove(key)
     }
     pub fn planned_len(&self, epoch: u64) -> usize {
-        if self.editing && self.epoch == epoch {
-            self.next.len()
-        } else {
-            self.current.len()
-        }
+        self.planned_index(epoch).len()
     }
     pub fn commit(&mut self, epoch: u64) {
         if self.editing && self.epoch == epoch {
@@ -106,7 +105,6 @@ impl<K: Ord + Clone, V: Clone> PreparedMap<K, V> {
     }
     pub fn contract(&mut self, epoch: u64, retain: bool) {
         let held = self.planned_len(epoch);
-        self.peak = self.peak.max(held);
         if !retain && self.peak > 4 * held {
             self.compact(epoch);
             self.peak = held;

@@ -33,20 +33,12 @@ use exact_game_store::{Entity, Pages, Query, Reads, Ref, Revision, Stored};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
-/// A world that can only be read. Nothing reached through it writes a row, a
-/// resource or the outbox: there is no `get_mut`, and a query takes terms that
-/// read (`&C`, `Option<&C>`), so a `&mut C` term does not compile. It also reads
-/// what only presentation sees: the world's marks and pages, and the pose epochs
-/// ([`Read::pose_epoch`]).
+/// A world read without write access, including presentation's marks and epochs.
+/// Queries accept only reading terms, and no method reaches a capability whose
+/// interior mutability could change saved state. Capabilities publish readable
+/// facts as derived components. Change saved state through `World` in a tick or
+/// through `Sim::edit` between ticks.
 ///
-/// It reaches no capability. A capability may keep what it saves behind interior
-/// mutability, which a shared reference would let `present` change, and the hash
-/// with it. A capability that presentation reads publishes what it shows as
-/// derived components, written where it steps; a `Read` reads those as it reads
-/// any component (`get`, `query`, `changed`, `pages`).
-///
-/// Saved state is changed in `tick`, through `&mut World`; between ticks, a test or
-/// a tool changes it through `Sim::edit`.
 /// A game cannot replace the engine's query observer.
 /// ```compile_fail
 /// use exact_game_core::{Read, Transform};
@@ -78,18 +70,7 @@ impl<'w> Read<'w> {
     }
     pub(crate) fn row<C: Stored>(&self, entity: Entity) {
         if let Some(r) = self.recorder {
-            if r.misses(PresentFault::MissRow) {
-                return;
-            }
-            let slot = self.world.store.slot::<C>();
-            if r.active.get() && r.owner.get() == Some(entity) {
-                let mut reads = r.reads.borrow_mut();
-                let len = reads.own.len().max(slot / 64 + 1);
-                reads.own.resize(len, 0);
-                reads.own[slot / 64] |= 1 << (slot % 64);
-            } else {
-                r.record(Dependency::Row(slot, entity.index));
-            }
+            r.row(self.world.store.slot::<C>(), entity);
         }
     }
 
@@ -184,10 +165,8 @@ impl<'w> Read<'w> {
         marks(self.world, &self.world.key).changed::<C>(since)
     }
 
-    /// Each row of `C` marked after `since`, in entity order: its index, and
-    /// whether it holds a value now. A row that was written and a row that was
-    /// removed are both marked, so a consumer that keeps something for each row
-    /// learns here that one is gone. It yields the marked rows and no other.
+    /// Rows of `C` marked after `since`, in entity order: index and current
+    /// presence. Removed rows remain marked so consumers can remove their copies.
     pub fn marked<C: Stored>(&self, since: Revision) -> impl Iterator<Item = (u32, bool)> + 'w {
         self.column::<C>();
         let store = &self.world.store;
@@ -276,7 +255,7 @@ impl Dependencies {
         exact_game_store::contract(&mut self.other, other);
     }
     pub fn clear(&mut self) {
-        self.own.fill(0);
+        self.own.clear();
         self.other.clear();
     }
 }
@@ -285,13 +264,30 @@ pub(crate) struct Recorder<'w> {
     pub active: Cell<bool>,
     pub owner: Cell<Option<Entity>>,
     pub reads: RefCell<Dependencies>,
+    #[cfg(debug_assertions)]
     pub faults: u64,
     pub outside: RefCell<Dependencies>,
     pub aborted: Cell<bool>,
 }
 impl Recorder<'_> {
-    fn misses(&self, fault: PresentFault) -> bool {
-        cfg!(debug_assertions) && self.faults & (1 << fault as u32) != 0
+    fn row(&self, slot: usize, entity: Entity) {
+        if self.misses(PresentFault::MissRow) {
+            return;
+        }
+        if self.active.get() && self.owner.get() == Some(entity) {
+            let mut reads = self.reads.borrow_mut();
+            let len = reads.own.len().max(slot / 64 + 1);
+            reads.own.resize(len, 0);
+            reads.own[slot / 64] |= 1 << (slot % 64);
+        } else {
+            self.record(Dependency::Row(slot, entity.index));
+        }
+    }
+    fn misses(&self, _fault: PresentFault) -> bool {
+        #[cfg(debug_assertions)]
+        return self.faults & (1 << _fault as u32) != 0;
+        #[cfg(not(debug_assertions))]
+        false
     }
     pub fn record(&self, dep: Dependency) {
         let fault = match dep {
