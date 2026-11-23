@@ -235,7 +235,10 @@ final class SessionView: UIView {
     lazy var dialogues = DialogHost(self)
 #if FIELD
     var adoptedPromptFields: Set<UInt32> = []
-    func adoptPromptField(_ id: UInt32,_ field:UITextField) {
+    func adoptPromptField(_ id: UInt32, _ field: UITextField) {
+#if ACCESSIBILITY_HIDDEN
+        field.accessibilityElementsHidden = !seeded("prompt-loses-hidden") && views[id]?.accessibilityElementsHidden == true
+#endif
         if let replaced = views[id] as? UITextField { retireField(id, replaced) }
         views[id]?.removeFromSuperview();views[id]=field;field.tag=Int(id)
         adoptedPromptFields.insert(id)
@@ -628,7 +631,7 @@ final class SessionView: UIView {
 #endif
         let whole = revision.header.whole != 0
 #if ACCESSIBILITY_HIDDEN
-        let (hiddenRoots, projectHidden) = hiddenProjection(snapshot, revision)
+        let (projectHidden, projectUnmountedHidden) = hiddenProjection(snapshot, revision)
 #endif
         guard revision.nodes.allSatisfy({ SceneKind(rawValue: $0.kind) != nil && Int($0.children_offset) + Int($0.children_count) <= revision.children.count }) else { throw NSError(domain: "invalid node or child range; republish valid scene records", code: 1) }
         var geometry: [UInt32] = [], replaced: [UInt32] = [], generations: [UInt32] = [], reordered: [UInt32] = []; var gates = Set<UInt32>()
@@ -825,7 +828,7 @@ final class SessionView: UIView {
         for id in scrolls { if let scroll = views[id] as? UIScrollView { refresh(scroll) } }
         #endif
 #if ACCESSIBILITY_HIDDEN
-        if !whole { snapshot.subtree(hiddenRoots).forEach(projectHidden) }
+        if !whole { projectUnmountedHidden() }
 #if NAVIGATION
         if navChanged { gates.formUnion(snapshot.subtree(entryNodes.filter { snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0) })) }
 #endif

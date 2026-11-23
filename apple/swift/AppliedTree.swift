@@ -1,5 +1,4 @@
 import UIKit
-// The applied tree as the test mode reports it, compiled into simulator builds of hello only.
 extension SessionView {
 #if !APPEARANCE
     var layers: [UInt32: CALayer] { [:] }
@@ -16,7 +15,7 @@ extension SessionView {
                     why = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) ?? NSNull()
                 }
 #endif
-                nodes.append(["node": n.node, "sceneFrame": rect(n.frame),
+                nodes.append(["node": n.node, "generation": n.generation, "sceneFrame": rect(n.frame),
                               "class": object.map { String(describing: type(of: $0)) } ?? "nothing",
                               "frame": rect(views[n.node]?.frame ?? layers[n.node]?.frame ?? .zero),
                               "text": (views[n.node] as? UILabel)?.text ?? "", "why": why,

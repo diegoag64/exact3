@@ -2,7 +2,13 @@ import UIKit
 import XCTest
 
 final class Observe: XCTestCase {
-    func testCaltrainCensus() {
+    private struct ObservationFailure: LocalizedError {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+        var errorDescription: String? { reason }
+    }
+
+    func testCaltrainCensus() throws {
         let app = XCUIApplication(bundleIdentifier: bundleIdentifier)
         continueAfterFailure = false
         XCTAssertNotEqual(app.state, .notRunning, "the resident must already have opened Home")
@@ -14,71 +20,92 @@ final class Observe: XCTestCase {
         // The side margin is outside the content whose text colour changes with the material.
         let sky = app.frame.insetBy(dx: 2, dy: 80)
         let edge = CGRect(x: sky.minX, y: sky.minY, width: 4, height: sky.height)
-        let glassPixels = comparison(in: edge, relativeTo: app.frame) {
-            guard ink.isHittable else { return false }
-            ink.tap()
-            return true
-        }
-        if glass.isHittable { glass.tap() }
-
-        let deckToggle = app.buttons["deck-toggle"]
-        if deckToggle.isHittable { deckToggle.tap() }
-        let deck = app.descendants(matching: .any)["deck"].firstMatch
-        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "card-")).firstMatch
-        for _ in 0..<3 where !card.isHittable && scroll.exists { scroll.swipeUp() }
-        let deckPixels = deck.exists ? comparison(in: deck.frame.intersection(app.frame), relativeTo: app.frame) {
-            guard card.isHittable else { return false }
-            card.tap()
-            return true
-        } : nil
-        for _ in 0..<4 where !app.buttons["change-station"].isHittable && scroll.exists { scroll.swipeDown() }
-        let picker = app.buttons["change-station"]
-        var station = false
-        if picker.isHittable {
-            picker.tap()
-            let field = app.textFields["station-search"]
-            if field.waitForExistence(timeout: 5) {
-                field.tap()
-                field.typeKey(.downArrow, modifierFlags: [])
-                let hint = app.staticTexts["search-hint"].firstMatch
-                let expected = NSPredicate(format: "label == %@", "searching · last key ArrowDown")
-                let observed = XCTNSPredicateExpectation(predicate: expected, object: hint)
-                station = XCTWaiter.wait(for: [observed], timeout: 5) == .completed
+        let glassReading = observe {
+            try comparison(in: edge, relativeTo: app.frame) {
+                try tap(ink, "Ink button")
             }
         }
-        let glassReport = glassPixels.map(String.init) ?? "null"
-        let deckReport = deckPixels.map(String.init) ?? "null"
-        print("CALTRAIN-CENSUS {\"station\":\(station),\"glass\":\(glassReport),\"stack\":\(deckReport)}")
+
+        let deckReading = observe {
+            try tap(glass, "Glass button")
+            try tap(app.buttons["deck-toggle"], "Deck toggle")
+            let deck = app.descendants(matching: .any)["deck"].firstMatch
+            let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "card-")).firstMatch
+            for _ in 0..<3 where !card.isHittable && scroll.exists { scroll.swipeUp() }
+            guard deck.exists else { throw ObservationFailure("the deck did not appear") }
+            return try comparison(in: deck.frame.intersection(app.frame), relativeTo: app.frame) {
+                try tap(card, "departure card")
+            }
+        }
+        let stationReading = observe {
+            let picker = app.buttons["change-station"]
+            for _ in 0..<4 where !picker.isHittable && scroll.exists { scroll.swipeDown() }
+            try tap(picker, "Change station button")
+            let field = app.textFields["station-search"]
+            guard field.waitForExistence(timeout: 5) else {
+                throw ObservationFailure("the station search field did not appear")
+            }
+            try tap(field, "station search field")
+            field.typeKey(.downArrow, modifierFlags: [])
+            let hint = app.staticTexts["search-hint"].firstMatch
+            let expected = NSPredicate(format: "label == %@", "searching · last key ArrowDown")
+            let observed = XCTNSPredicateExpectation(predicate: expected, object: hint)
+            return XCTWaiter.wait(for: [observed], timeout: 5) == .completed
+        }
+        let census = try JSONSerialization.data(withJSONObject: [
+            "station": stationReading, "glass": glassReading, "stack": deckReading,
+        ])
+        print("CALTRAIN-CENSUS \(String(decoding: census, as: UTF8.self))")
     }
 
-    private func comparison(in region: CGRect, relativeTo window: CGRect, change: () -> Bool) -> Int? {
-        guard !region.isNull, !region.isEmpty,
-              let control = settledPixels(region, window), change(),
-              let candidate = settledPixels(region, window), candidate.count == control.count else { return nil }
+    private func observe<T>(_ reading: () throws -> T) -> Any {
+        do { return try reading() }
+        catch { return ["error": error.localizedDescription] }
+    }
+
+    private func tap(_ element: XCUIElement, _ name: String) throws {
+        guard element.isHittable else { throw ObservationFailure("\(name) is not hittable") }
+        element.tap()
+    }
+
+    private func comparison(in region: CGRect, relativeTo window: CGRect, change: () throws -> Void) throws -> Int {
+        guard !region.isNull, !region.isEmpty, window.width > 0 else {
+            throw ObservationFailure("the screenshot region is empty")
+        }
+        let control = try settledPixels(region, window, phase: "before interaction")
+        try change()
+        let candidate = try settledPixels(region, window, phase: "after interaction")
+        guard candidate.count == control.count else {
+            throw ObservationFailure("the screenshot dimensions changed after interaction")
+        }
         return stride(from: 0, to: control.count, by: 4).reduce(into: 0) { changed, pixel in
             if control[pixel..<pixel + 3] != candidate[pixel..<pixel + 3] { changed += 1 }
         }
     }
 
-    private func settledPixels(_ region: CGRect, _ window: CGRect) -> [UInt8]? {
+    private func settledPixels(_ region: CGRect, _ window: CGRect, phase: String) throws -> [UInt8] {
         var before: [UInt8]?
         for _ in 0..<8 {
-            guard let after = pixels(region, window) else { return nil }
+            let after = try pixels(region, window, phase: phase)
             if before == after { return after }
             before = after
             Thread.sleep(forTimeInterval: 0.15)
         }
-        return nil
+        throw ObservationFailure("the surface kept changing \(phase)")
     }
 
-    private func pixels(_ region: CGRect, _ window: CGRect) -> [UInt8]? {
-        guard let screen = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+    private func pixels(_ region: CGRect, _ window: CGRect, phase: String) throws -> [UInt8] {
+        guard let screen = XCUIScreen.main.screenshot().image.cgImage else {
+            throw ObservationFailure("no screenshot image \(phase)")
+        }
         let scale = CGFloat(screen.width) / window.width
         let crop = region.offsetBy(dx: -window.minX, dy: -window.minY)
             .applying(CGAffineTransform(scaleX: scale, y: scale)).integral
-        guard let image = screen.cropping(to: crop) else { return nil }
+        guard let image = screen.cropping(to: crop) else {
+            throw ObservationFailure("the screenshot crop failed \(phase)")
+        }
         var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
-        return bytes.withUnsafeMutableBytes { buffer in
+        let drawn = bytes.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(
                 data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
                 bytesPerRow: image.width * 4, space: CGColorSpaceCreateDeviceRGB(),
@@ -86,6 +113,8 @@ final class Observe: XCTestCase {
             ) else { return false }
             context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
             return true
-        } ? bytes : nil
+        }
+        guard drawn else { throw ObservationFailure("the screenshot could not be decoded \(phase)") }
+        return bytes
     }
 }

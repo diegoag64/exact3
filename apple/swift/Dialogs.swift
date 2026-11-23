@@ -2,7 +2,6 @@ import UIKit
 // UIKit owns the live presentation. The scene owns its words, actions and invoker targets.
 enum AlertClose { case immediate, afterPostedTurn }
 typealias AlertDelivery = (NativeTarget, @escaping (AlertClose) -> Void) -> Bool
-
 final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     weak var host: SessionView?
     let storage = UIView()
@@ -107,10 +106,8 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
                 alert.addAction(action)
             }
 #if FIELD
-            if let fieldID=s.subtree([id]).first(where:{s.node($0)?.kind == SceneKind.field.rawValue}) {
-                alert.addTextField { field in
-                    host.adoptPromptField(fieldID,field)
-                }
+            if let fieldID = s.subtree([id]).first(where: { s.node($0)?.kind == SceneKind.field.rawValue }) {
+                alert.addTextField { host.adoptPromptField(fieldID, $0) }
             }
 #endif
             alert.popoverPresentationController?.sourceView=host;alert.popoverPresentationController?.sourceRect=host.bounds

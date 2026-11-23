@@ -249,29 +249,81 @@ fn seed_automatic_insets(host: &mut Ios) {
 
 #[test]
 fn caltrain_census_requires_changed_pixels_and_the_observed_key() {
+    use serde_json::json;
+
+    let findings = |row| census_findings(serde_json::from_value(row).unwrap());
     assert_eq!(
-        census_findings(true, Some(0), Some(25)),
-        ["glass pixels", "result hover"],
+        findings(json!({"station":true, "glass":0, "stack":25})),
+        (vec!["glass pixels", "result hover"], Vec::<String>::new()),
     );
     assert_eq!(
-        census_findings(false, Some(25), None),
-        ["station key", "stack pixels", "result hover"],
+        findings(json!({"station":false, "glass":25, "stack":0})),
+        (
+            vec!["station key", "stack pixels", "result hover"],
+            Vec::<String>::new(),
+        ),
+    );
+    assert_eq!(
+        findings(json!({
+            "station":{"error":"search field is not hittable"},
+            "glass":{"error":"no screenshot image before interaction"},
+            "stack":{"error":"the surface kept changing after interaction"},
+        })),
+        (
+            vec!["result hover"],
+            vec![
+                "station key: search field is not hittable".to_owned(),
+                "glass pixels: no screenshot image before interaction".to_owned(),
+                "stack pixels: the surface kept changing after interaction".to_owned(),
+            ],
+        ),
+    );
+    assert_eq!(
+        findings(json!({"station":true, "glass":25, "stack":{"error":"card is not hittable"}})),
+        (
+            vec!["result hover"],
+            vec!["stack pixels: card is not hittable".to_owned()]
+        ),
+    );
+    assert!(
+        serde_json::from_value::<Census>(json!({"station":true, "glass":25, "stack":null}))
+            .is_err()
     );
 }
 
-fn census_findings(station: bool, glass: Option<u64>, stack: Option<u64>) -> Vec<&'static str> {
-    let mut remaining = Vec::new();
-    if !station {
-        remaining.push("station key");
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum Observation<T> {
+    Observed(T),
+    Failed { error: String },
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Census {
+    station: Observation<bool>,
+    glass: Observation<u64>,
+    stack: Observation<u64>,
+}
+
+fn census_findings(census: Census) -> (Vec<&'static str>, Vec<String>) {
+    let (mut remaining, mut failures) = (Vec::new(), Vec::new());
+    match census.station {
+        Observation::Observed(true) => {}
+        Observation::Observed(false) => remaining.push("station key"),
+        Observation::Failed { error } => failures.push(format!("station key: {error}")),
     }
-    if !glass.is_some_and(|changed| changed > 0) {
-        remaining.push("glass pixels");
-    }
-    if !stack.is_some_and(|changed| changed > 0) {
-        remaining.push("stack pixels");
+    for (name, observation) in [
+        ("glass pixels", census.glass),
+        ("stack pixels", census.stack),
+    ] {
+        match observation {
+            Observation::Observed(0) => remaining.push(name),
+            Observation::Observed(_) => {}
+            Observation::Failed { error } => failures.push(format!("{name}: {error}")),
+        }
     }
     remaining.push("result hover");
-    remaining
+    (remaining, failures)
 }
 
 fn check_remaining_coverage(host: &mut Ios) {
@@ -284,13 +336,12 @@ fn check_remaining_coverage(host: &mut Ios) {
     let home = host.send(Record::Open("/".into()));
     assert!(matches!(home.result, Ok(Answered::Opened(Ok(ref url))) if url == "/"));
     let observation = observe_caltrain(host).expect("read Caltrain pixels and key through XCTest");
-    eprintln!("Caltrain UIKit census: {observation}");
-    let mut remaining = census_findings(
-        observation["station"]
-            .as_bool()
-            .expect("the station-key result"),
-        observation["glass"].as_u64(),
-        observation["stack"].as_u64(),
+    eprintln!("Caltrain UIKit census: {observation:?}");
+    let (mut remaining, failures) = census_findings(observation);
+    assert!(
+        failures.is_empty(),
+        "UIKit census observation failed:\n{}",
+        failures.join("\n"),
     );
     if !web_view {
         remaining.push("WebView");
@@ -302,15 +353,40 @@ fn check_remaining_coverage(host: &mut Ios) {
     );
 }
 
-fn observe_caltrain(host: &Ios) -> Result<Value, String> {
+fn census_observer_path() -> Result<PathBuf, String> {
+    let parent = exact_apple_tool::build::product_directory("caltrain-census-observer");
+    let stamp = checked(std::time::SystemTime::UNIX_EPOCH.elapsed())?.as_nanos();
+    let path = parent.join(format!("{}-{stamp}", std::process::id()));
+    checked(fs::create_dir_all(&parent))?;
+    fs::create_dir(&path).map_err(|error| format!("create census observer {path:?}: {error}"))?;
+    Ok(path)
+}
+
+#[test]
+fn caltrain_census_observers_own_distinct_projects() {
+    let first = census_observer_path().unwrap();
+    let second = census_observer_path().unwrap();
+    assert_ne!(first, second, "separate runs may not share DerivedData");
+    let first = Scratch::at(first);
+    let second = Scratch::at(second);
+    let witness = second.0.join("build");
+    fs::create_dir(&witness).unwrap();
+    drop(first);
+    assert!(
+        witness.is_dir(),
+        "releasing one project removed the next run's DerivedData"
+    );
+}
+
+fn observe_caltrain(host: &Ios) -> Result<Census, String> {
     use crate::control_session_tests::{xcode, xcode_command};
-    use exact_apple_tool::{build, root, run, strings};
+    use exact_apple_tool::{root, run, strings};
 
     let developer = match std::env::var("DEVELOPER_DIR") {
         Ok(directory) => directory,
         Err(_) => checked(run("xcode-select", &strings(&["-p"])))?,
     };
-    let dir = Scratch::at(build::product_directory("caltrain-census-observer"));
+    let dir = Scratch::at(census_observer_path()?);
     let project = dir.0.join("Observe.xcodeproj");
     let scheme = "xcshareddata/xcschemes/Observe.xcscheme";
     checked(fs::create_dir_all(project.join(scheme).parent().unwrap()))?;

@@ -581,7 +581,10 @@ fn build_at(
         };
         reports = resident.is_some() || crate::selection::reports(&plan);
         scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
-        accessibility_hidden = crate::selection::accessibility_hidden(&plan);
+        accessibility_hidden = canvas_product.map_or_else(
+            || crate::selection::accessibility_hidden(&plan),
+            |canvas| canvas.accessibility_hidden,
+        );
         clock = resident.is_some() || crate::selection::clock(&plan);
         let companion = !canvas && (images || vectors);
         image_reports = companion && resident.is_none() && reports;
@@ -1015,6 +1018,9 @@ fn build_at(
     }
     if let Some((_, _, kind)) = resident.filter(|(_, _, kind)| kind.draws()) {
         args.extend(prebuilt::Recipe::new(kind).swift_defines());
+        if accessibility_hidden {
+            args.extend(strings(&["-D", "ACCESSIBILITY_HIDDEN"]));
+        }
         args.extend(strings(&["-D", "FIELD_POLICY", "-D", "FIELD_INPUT"]));
         if field_keys {
             args.extend(strings(&["-D", "FIELD_KEYS"]));

@@ -153,7 +153,7 @@ extension SessionView {
 #endif
     }
 #if ACCESSIBILITY_HIDDEN
-    func hiddenProjection(_ scene: Snapshot, _ revision: Revision) -> ([UInt32], (UInt32) -> Void) {
+    func hiddenProjection(_ scene: Snapshot, _ revision: Revision) -> ((UInt32) -> Void, () -> Void) {
         func ownHidden(_ id: UInt32) -> Bool { accessState(id) & SceneState.hidden != 0 }
         let changed = revision.roles.filter { ($0.state & SceneState.hidden != 0) != ownHidden($0.node) }.map(\.node)
             + revision.removals.compactMap {
@@ -169,10 +169,20 @@ extension SessionView {
             resolved[id] = hidden
             return hidden
         }
-        return (seeded("hidden-visits-retained") ? scene.all : changed, { id in
-            guard let view = self.views[id], projected.insert(id).inserted else { return }
-            let hidden = scene.inert(id) || (!self.seeded("hidden-reachable") && concealed(Int64(id)))
+        func project(_ id: UInt32) -> Bool {
+            guard projected.insert(id).inserted else { return false }
+            worked("hidden-visit", id)
+            guard let view = views[id] else { return true }
+            let hidden = scene.inert(id) || (!seeded("hidden-reachable") && concealed(Int64(id)))
             if view.accessibilityElementsHidden != hidden { view.accessibilityElementsHidden = hidden }
+            return true
+        }
+        return ({ _ = project($0) }, {
+            if self.seeded("hidden-rewalks-mounted") { projected.removeAll() }
+            var pending = self.seeded("hidden-visits-retained") ? scene.all : changed
+            while let id = pending.popLast() {
+                if project(id) { pending.append(contentsOf: scene.children(id)) }
+            }
         })
     }
 #endif

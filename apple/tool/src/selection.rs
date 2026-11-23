@@ -49,21 +49,31 @@ pub(crate) fn resident_canvas(
 }
 
 fn drawing_worker(app: &std::path::Path) -> Result<std::path::PathBuf> {
-    use sha2::{Digest, Sha256};
-    use std::{fs, os::unix::fs::symlink, path::PathBuf};
-
     let Some(target) = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET") else {
         return Ok(exact_engine_carrier::built_drawing(app)?);
     };
+    let worker = stage_drawing_worker(app, std::path::Path::new(&target))?;
+    Ok(exact_engine_carrier::built_drawing(&worker)?)
+}
+
+fn stage_drawing_worker(
+    app: &std::path::Path,
+    target: &std::path::Path,
+) -> Result<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::symlink};
+
     let app = app.canonicalize().map_err(|error| error.to_string())?;
     let data = app
         .join("data")
         .canonicalize()
         .map_err(|error| error.to_string())?;
-    let key = Sha256::digest(app.as_os_str().as_encoded_bytes());
-    let worker = PathBuf::from(target)
-        .join("canvas-workers")
-        .join(format!("{key:x}"));
+    let key = Sha256::new()
+        .chain_update(app.as_os_str().as_encoded_bytes())
+        .chain_update([0])
+        .chain_update(data.as_os_str().as_encoded_bytes())
+        .finalize();
+    let worker = target.join("canvas-workers").join(format!("{key:x}"));
     fs::create_dir_all(&worker).map_err(|error| error.to_string())?;
     let linked_data = worker.join("data");
     if let Err(error) = symlink(&data, &linked_data) {
@@ -77,7 +87,7 @@ fn drawing_worker(app: &std::path::Path) -> Result<std::path::PathBuf> {
             .into());
         }
     }
-    Ok(exact_engine_carrier::built_drawing(&worker)?)
+    Ok(worker)
 }
 
 /// A Canvas surface is 2D when the app data source registers its name.
@@ -358,6 +368,7 @@ pub(crate) fn accessibility_hidden(plan: &exact_plan::Plan) -> bool {
     plan.nodes
         .iter()
         .filter_map(|node| node.parent)
+        .chain(plan.regions.iter().filter_map(|region| region.parent))
         .any(|parent| {
             plan.node(parent)
                 .bindings

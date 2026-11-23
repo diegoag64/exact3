@@ -2,8 +2,11 @@ component App
   state concealed = false
   state presses = 0
   state retained = 8
+  state resized = false
   action retainMore
     retained = 64
+  action resizeRows
+    resized = not resized
   action toggle
     concealed = not concealed
   action pressLeaf
@@ -38,6 +41,8 @@ component App
           text "Cold leaf"
       button press=retainMore position="absolute" top=350 height=44
         text "Retain more"
-      column position="absolute" top=1200
+      button press=resizeRows position="absolute" top=400 height=44
+        text (resized ? "Restore retained rows" : "Resize and hide retained rows")
+      column position="absolute" top=1200 width=(resized ? 240 : 320) aria-hidden=resized
         for n in range(retained) key=n
-          text `Retained ${n}` width=160 height=24
+          text `Retained ${n}` width="100%" height=24

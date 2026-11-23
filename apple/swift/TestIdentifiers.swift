@@ -36,7 +36,6 @@ extension SessionView {
         }
         testIdentifiers.cursor = cursor
     }
-
     private func receiveTestIdentifier(_ slot: UInt32, _ id: UInt32, _ bytes: UnsafePointer<UInt8>?, _ count: Int) {
 #if DEVELOPMENT
         if bytes == nil && seeded("keeps-removed-test-identifiers") { return }
@@ -53,7 +52,6 @@ extension SessionView {
         testIdentifiers.names[id] = (slot, String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self))
         updateTestIdentifier(id)
     }
-
     func setContainerElements(_ container: NSObject, _ children: [Any]?, forAutomation: Bool) {
         if !forAutomation {
             container.accessibilityElements = children
@@ -61,7 +59,6 @@ extension SessionView {
             container.automationElements = children
         }
     }
-
     /// UIKit's automation tree can include a container without adding a VoiceOver stop.
     func identifiedContainer(_ id: UInt32, forAutomation: Bool, children: () -> [Any]) -> [Any]? {
         guard forAutomation, #available(iOS 17.0, *) else { return nil }

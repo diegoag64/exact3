@@ -336,18 +336,40 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
     let development = development?;
     device.install(&development)?;
     device.install(&release?)?;
-    for seed in ["control", "hidden-visits-retained"] {
+    for (name, contract) in [
+        ("hidden-region-access", "hidden-region.contract"),
+        ("hidden-prompt-access", "hidden-prompt.contract"),
+    ] {
+        for development in [true, false] {
+            device.install(&build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                name,
+                &fixture.join(contract),
+            )?)?;
+        }
+    }
+    for (seed, resize) in [
+        ("control", false),
+        ("hidden-visits-retained", false),
+        ("control", true),
+        ("hidden-rewalks-mounted", true),
+    ] {
         let path = device.documents(&development)?.join("accessibility.json");
         let _ = fs::remove_file(path);
-        let pid = device.start(
-            &development,
-            &[
-                "--accessibility-suite",
-                "--visibility-work",
-                "--applier-seed",
-                seed,
-            ],
-        )?;
+        let mut args = vec![
+            "--accessibility-suite",
+            "--visibility-work",
+            "--applier-seed",
+            seed,
+        ];
+        if resize {
+            args.push("--visibility-resize");
+        }
+        let pid = device.start(&development, &args)?;
         let result = device.tree(&development, "accessibility.json", pid);
         device.stop(pid)?;
         let result = result?;
@@ -355,7 +377,7 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
             .as_array()
             .expect("visibility work findings");
         eprintln!(
-            "hidden work {seed}: {}, failures {failures:?}",
+            "hidden work {seed}, resize={resize}: {}, failures {failures:?}",
             result["steps"]
         );
         let steps = result["steps"]
@@ -366,8 +388,23 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
             assert_eq!(step["retained"], retained, "{result}");
             assert_eq!(step["publications"], 1, "{result}");
         }
+        if resize {
+            for (step, retained) in steps.iter().zip([8, 64]) {
+                assert_eq!(
+                    step["visits"],
+                    retained * if seed == "control" { 1 } else { 2 },
+                    "{result}"
+                );
+            }
+        }
         if seed == "control" {
             assert!(failures.is_empty(), "{result}");
+        } else if resize {
+            assert_eq!(failures.len(), 2, "{result}");
+            assert!(failures.iter().all(|failure| failure
+                .as_str()
+                .unwrap()
+                .starts_with("combined resize and hide")));
         } else {
             assert!(
                 steps[1]["reads"].as_u64().is_some_and(|reads| reads > 42),
@@ -395,7 +432,7 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
         eprintln!("{line}");
     }
     assert!(
-        report.contains("Executed 3 tests, with 0 failures"),
+        report.contains("Executed 9 tests, with 0 failures"),
         "{report}"
     );
     device.delete()

@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn retargeted_canvas_data_stages_a_distinct_worker() {
+    use std::{fs, os::unix::fs::symlink, time::SystemTime};
+
+    let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("exact-canvas-data-{}-{stamp}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let result = (|| -> Result<()> {
+        let app = root.join("app");
+        let data = app.join("data");
+        let first = root.join("first");
+        let second = root.join("second");
+        for path in [&app, &first, &second] {
+            fs::create_dir(path).unwrap();
+        }
+        symlink(&first, &data).unwrap();
+        let old = stage_drawing_worker(&app, &root)?;
+        assert_eq!(stage_drawing_worker(&app, &root)?, old);
+        fs::remove_file(&data).unwrap();
+        symlink(&second, &data).unwrap();
+        let new = stage_drawing_worker(&app, &root)?;
+        assert_ne!(new, old);
+        assert_eq!(
+            fs::canonicalize(old.join("data")).unwrap(),
+            first.canonicalize().unwrap()
+        );
+        assert_eq!(
+            fs::canonicalize(new.join("data")).unwrap(),
+            second.canonicalize().unwrap()
+        );
+        Ok(())
+    })();
+    fs::remove_dir_all(&root).unwrap();
+    result.unwrap();
+}
+
+#[test]
 fn image_hit_selection_follows_control_ancestry() {
     let nested = contract::compile(include_str!(
         "../tests/scene_admission/image-button.contract"
@@ -407,4 +444,17 @@ fn accessibility_hidden_follows_the_hidden_state_binding() {
         let plan = contract::compile(&source).unwrap();
         assert_eq!(accessibility_hidden(&plan), selected, "{body}");
     }
+}
+
+#[test]
+fn accessibility_hidden_follows_region_parents() {
+    let plan = contract::compile(include_str!(
+        "../tests/accessibility/hidden-region.contract"
+    ))
+    .expect("compile both region forms");
+    assert_eq!(plan.regions.len(), 2);
+    assert!(
+        accessibility_hidden(&plan),
+        "rows with only region children need projection"
+    );
 }

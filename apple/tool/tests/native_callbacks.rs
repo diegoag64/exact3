@@ -7,6 +7,8 @@ use exact_apple_tool::{
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
+const QUEUE_ACTION_STEP: usize = 2;
+
 fn invocation(suite: &str) -> String {
     let stamp = std::time::SystemTime::UNIX_EPOCH
         .elapsed()
@@ -72,7 +74,8 @@ fn read(device: &mut Simulator, product: &Product, case: &str, seed: &str) -> Re
             json!({"alert-action": "Abort alert action"}),
         ],
         "alert-queue" => vec![
-            json!({"show-dialog": "Queue alert"}),
+            json!({"native-request-setup": "Replace alert action"}),
+            json!({"native-request-setup": "Replace alert action", "show-dialog": "Queue alert"}),
             json!({
                 "alert-action": "Dismiss queue alert",
                 "alert-queue-fill": "15",
@@ -219,22 +222,24 @@ fn queue_report_refuses_reordered_turns_and_wrong_targets() {
                     "revision": 8, "generation": 1, "input": {"Press": {"node": 12}}
                 }})
             };
-            let native = |kind, node| {
+            let native = |kind, node, generation| {
                 json!({"verdict": "Accepted", "cause": {"Event": {"Native": {
-                    "kind": kind, "target": {"node": node, "generation": 1, "revision": 8}
+                    "kind": kind, "target": {"node": node, "generation": generation, "revision": 8}
                 }}}})
             };
             let mut turns = vec![json!({"verdict": "Accepted", "cause": {"Event": fill}}); 15];
-            turns.push(native("Activate", 25));
+            turns.push(native("Activate", 25, 2));
             if !seeded {
-                turns.push(native("Close", 24));
+                turns.push(native("Close", 24, 4));
             }
             let callbacks = if seeded { 1 } else { 2 };
             let sample = json!({
                 "alertQueueBefore": {"generation": 1, "revision": 8, "nodes": [
-                    {"node": 12, "class": "SceneButton"}, {"node": 25, "class": "SceneButton"}
+                    {"node": 12, "class": "SceneButton", "generation": 1},
+                    {"node": 25, "class": "SceneButton", "generation": 2},
+                    {"node": 24, "class": "UIView", "generation": 4},
                 ]},
-                "walk": [{}, {
+                "walk": [{}, {}, {
                     "alert": true, "alertQueueFill": 15, "alertActivateQueued": true,
                     "alertPostError": if seeded { "QueueFull" } else { "" },
                     "nativeTurns": turns,
@@ -246,8 +251,20 @@ fn queue_report_refuses_reordered_turns_and_wrong_targets() {
                 }]
             });
             assert!(alert_queue_findings(&sample, seeded, images).is_empty());
+            for (turn, target) in [("Activate", 15), ("Close", 16)] {
+                if seeded && turn == "Close" {
+                    continue;
+                }
+                let mut stale = sample.clone();
+                stale["walk"][QUEUE_ACTION_STEP]["nativeTurns"][target]["cause"]["Event"]
+                    ["Native"]["target"]["generation"] = 1.into();
+                assert!(
+                    !alert_queue_findings(&stale, seeded, images).is_empty(),
+                    "accepted a stale {turn} generation matching the session generation"
+                );
+            }
             let mut reordered = sample.clone();
-            reordered["walk"][1]["nativeTurns"]
+            reordered["walk"][QUEUE_ACTION_STEP]["nativeTurns"]
                 .as_array_mut()
                 .unwrap()
                 .swap(14, 15);
@@ -256,8 +273,8 @@ fn queue_report_refuses_reordered_turns_and_wrong_targets() {
                 "accepted Activate ahead of a queued press"
             );
             let mut wrong_target = sample;
-            wrong_target["walk"][1]["nativeTurns"][15]["cause"]["Event"]["Native"]["target"]
-                ["node"] = 26.into();
+            wrong_target["walk"][QUEUE_ACTION_STEP]["nativeTurns"][15]["cause"]["Event"]
+                ["Native"]["target"]["node"] = 26.into();
             assert!(
                 !alert_queue_findings(&wrong_target, seeded, images).is_empty(),
                 "accepted the wrong alert action"
@@ -267,7 +284,7 @@ fn queue_report_refuses_reordered_turns_and_wrong_targets() {
 }
 
 fn queue_order_matches(record: &Value, seeded: bool, images: bool) -> bool {
-    let action = &record["walk"][1];
+    let action = &record["walk"][QUEUE_ACTION_STEP];
     let [presses @ .., activate] = action["nativeTurns"]
         .as_array()
         .map(Vec::as_slice)
@@ -284,14 +301,16 @@ fn queue_order_matches(record: &Value, seeded: bool, images: bool) -> bool {
         (presses, activation, Some(activate))
     };
     let before = &record["alertQueueBefore"];
+    let Some(nodes) = before["nodes"].as_array() else {
+        return false;
+    };
+    let target = |id: &Value| nodes.iter().find(|node| node["node"] == *id);
     let button = |name: &str| -> Option<&Value> {
-        let nodes = before["nodes"].as_array()?;
         action["labels"].as_array()?.iter().find_map(|label| {
-            (label["text"] == name
-                && nodes
-                    .iter()
-                    .any(|node| node["class"] == "SceneButton" && node["node"] == label["node"]))
-            .then_some(&label["node"])
+            if label["text"] != name {
+                return None;
+            }
+            target(&label["node"]).filter(|node| node["class"] == "SceneButton")
         })
     };
     let (Some(fill), Some(dismiss), Some(generation), Some(revision)) = (
@@ -302,20 +321,26 @@ fn queue_order_matches(record: &Value, seeded: bool, images: bool) -> bool {
     ) else {
         return false;
     };
-    let press = json!({"Press": {"node": fill}});
+    let press = json!({"Press": {"node": fill["node"]}});
     let event = if images {
         press
     } else {
         json!({"Shown": {"revision": revision, "generation": generation, "input": press}})
     };
     let native = |turn: &Value, kind: &str, node: &Value| {
+        let Some(node_generation) = node["generation"].as_u64() else {
+            return false;
+        };
         let event = &turn["cause"]["Event"]["Native"];
         turn["verdict"] == "Accepted"
             && event["kind"] == kind
             && event["target"]
-                == json!({"node": node, "generation": generation, "revision": revision})
+                == json!({
+                    "node": node["node"], "generation": node_generation, "revision": revision
+                })
     };
     if presses.len() != 15
+        || dismiss["generation"] == generation
         || !presses
             .iter()
             .all(|press| press["verdict"] == "Accepted" && press["cause"]["Event"] == event)
@@ -326,7 +351,7 @@ fn queue_order_matches(record: &Value, seeded: bool, images: bool) -> bool {
     close.is_none_or(|close| {
         let (Some(presented), Some(settled)) = (
             action["dialogCoverage"].as_array(),
-            record["walk"][2]["dialogCoverage"].as_array(),
+            record["walk"][QUEUE_ACTION_STEP + 1]["dialogCoverage"].as_array(),
         ) else {
             return false;
         };
@@ -337,13 +362,13 @@ fn queue_order_matches(record: &Value, seeded: bool, images: bool) -> bool {
                     && settled.iter().all(|kept| kept["node"] != dialog["node"])
             })
             .collect();
-        matches!(retired.as_slice(), [dialog] if native(close, "Close", &dialog["node"]))
+        matches!(retired.as_slice(), [dialog] if target(&dialog["node"]).is_some_and(|node| native(close, "Close", node)))
     })
 }
 
 fn alert_queue_findings(record: &Value, seeded: bool, images: bool) -> Vec<String> {
-    let action = &record["walk"][1];
-    let settled = &record["walk"][2];
+    let action = &record["walk"][QUEUE_ACTION_STEP];
+    let settled = &record["walk"][QUEUE_ACTION_STEP + 1];
     let expected_label = if seeded {
         "Callbacks: 1, publications: 0"
     } else {

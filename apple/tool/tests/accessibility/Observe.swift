@@ -44,4 +44,51 @@ final class Observe: XCTestCase {
     func testDevelopmentHiddenRows() { hiddenRows("development") }
     func testReleaseHiddenRows() { hiddenRows("release") }
     func testHiddenRowsSeed() { hiddenRows("development", seed: true) }
+
+    func hiddenRegions(_ flavor: String, seed: Bool = false) {
+        let subject = XCUIApplication(bundleIdentifier: "org.exact.skeleton.hidden-region-access.\(flavor)")
+        if seed { subject.launchArguments = ["--applier-seed", "hidden-reachable"] }
+        subject.launch()
+        defer { subject.terminate() }
+        let hide = subject.buttons["Hide regions"], show = subject.buttons["Show regions"]
+        let conditional = subject.buttons.matching(NSPredicate(format: "label == %@", "Conditional leaf"))
+        let repeated = subject.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Repeated leaf "))
+        for (step, button) in [show, hide, show].enumerated() {
+            guard button.waitForExistence(timeout: 5) else { return XCTFail("the region state did not commit") }
+            let visible = step == 1
+            XCTAssertEqual(conditional.count, visible || seed ? 1 : 0, "conditional region at \(button.label)")
+            XCTAssertEqual(repeated.count, visible || seed ? 2 : 0, "repeated region at \(button.label)")
+            if step < 2 { button.tap() }
+        }
+    }
+
+    func testDevelopmentHiddenRegions() { hiddenRegions("development") }
+    func testReleaseHiddenRegions() { hiddenRegions("release") }
+    func testHiddenRegionsSeed() { hiddenRegions("development", seed: true) }
+
+    func hiddenPrompt(_ flavor: String, seed: Bool = false) {
+        let subject = XCUIApplication(bundleIdentifier: "org.exact.skeleton.hidden-prompt-access.\(flavor)")
+        if seed { subject.launchArguments = ["--applier-seed", "prompt-loses-hidden"] }
+        subject.launch()
+        defer { subject.terminate() }
+        let open = subject.buttons["Open prompt"]
+        let alert = subject.alerts["Field visibility"]
+        let cancel = alert.buttons["Cancel"]
+        let field = alert.textFields["prompt-field"]
+        guard open.waitForExistence(timeout: 5) else { return XCTFail("the prompt invoker is missing") }
+        open.tap()
+        guard cancel.waitForExistence(timeout: 5) else { return XCTFail("the hidden prompt did not open") }
+        XCTAssertEqual(alert.textFields.count, seed ? 1 : 0, "adopted field under a hidden row")
+        cancel.tap()
+        let reveal = subject.buttons["Reveal prompt field"]
+        guard reveal.waitForExistence(timeout: 5) else { return XCTFail("the prompt did not close") }
+        reveal.tap()
+        open.tap()
+        guard cancel.waitForExistence(timeout: 5) else { return XCTFail("the visible prompt did not open") }
+        XCTAssertTrue(field.exists, "adopted field under a visible row")
+    }
+
+    func testDevelopmentHiddenPrompt() { hiddenPrompt("development") }
+    func testReleaseHiddenPrompt() { hiddenPrompt("release") }
+    func testHiddenPromptSeed() { hiddenPrompt("development", seed: true) }
 }

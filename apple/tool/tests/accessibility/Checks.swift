@@ -10,6 +10,7 @@ final class AccessibilityChecks {
     var failures: [String] = [], records: [[String: Any]] = []
     var step = 0, attempts = 0, waitingFor: UInt64 = 0
     private let visibilityWork = CommandLine.arguments.contains("--visibility-work")
+    private let visibilityResize = CommandLine.arguments.contains("--visibility-resize")
     private var visibilityStarted = 0.0
     /// Each press, by the name of the control pressed: tab, check, press, busy off and on, a
     /// progress value, hide and show, open and dismiss the dialog.
@@ -64,17 +65,25 @@ final class AccessibilityChecks {
             let retained = Set(host.views.values.compactMap { ($0 as? UILabel)?.text }).intersection(expected)
             let reads = host.revisionWork["hidden-read"]?.count ?? 0
             let publications = snapshot.header.revision - waitingFor
+            let leaves = Set(host.views.compactMap { id, view in
+                ((view as? UILabel)?.text).map(expected.contains) == true ? id : nil
+            })
+            let visits = (host.revisionWork["hidden-visit"] ?? []).filter(leaves.contains).count
             // The affected controls and their ancestor paths fit under 42 reads.
-            if retained.count != count || !(1...42).contains(reads) || publications != 1 {
+            if visibilityResize && (visits != count || publications != 1 || retained.count != count) {
+                failures.append("combined resize and hide with \(count) leaves: \(visits) visits, \(publications) publications")
+            } else if !visibilityResize && (retained.count != count || !(1...42).contains(reads) || publications != 1) {
                 failures.append("hidden work with \(count) retained: \(reads) reads, \(publications) publications, \(retained.count) retained")
             }
             records.append([
-                "retained": retained.count, "reads": reads, "publications": publications,
+                "retained": retained.count, "reads": reads, "publications": publications, "visits": visits,
                 "milliseconds": (CACurrentMediaTime() - visibilityStarted) * 1000,
             ])
         }
         if step == 4 { return finish() }
-        let name = ["Hide rows", "Show rows", "Retain more", "Hide rows"][step]
+        let resize = "Resize and hide retained rows"
+        let name = (visibilityResize ? [resize, "Restore retained rows", "Retain more", resize] :
+                                       ["Hide rows", "Show rows", "Retain more", "Hide rows"])[step]
         guard let control = host.views.first(where: { snapshot.name($0.key) == name && $0.value is UIControl })?.value as? UIControl else {
             failures.append("visibility work needs the control \(name)")
             return finish()

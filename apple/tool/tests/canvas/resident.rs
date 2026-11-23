@@ -1003,6 +1003,12 @@ fn check_canvas_field_build(record: &exact_session_host::BuildRecord) -> Result<
             .map(String::as_str)
             .unwrap_or_default();
         let swift: Vec<_> = swift.split_whitespace().collect();
+        if swift
+            .windows(2)
+            .any(|flags| flags == ["-D", "ACCESSIBILITY_HIDDEN"])
+        {
+            return Err("the Canvas fixture compiles hidden projection without a binding".into());
+        }
         let missing = [
             (
                 rust.split(',')
@@ -1035,6 +1041,15 @@ fn check_canvas_field_build(record: &exact_session_host::BuildRecord) -> Result<
         }
     };
     check(selection)?;
+    let key = "swift flag selection";
+    let mut seed = selection.clone();
+    seed.insert(key.into(), format!("{} -D ACCESSIBILITY_HIDDEN", seed[key]));
+    let refusal = check(&seed).expect_err("the unused hidden projection seed escaped");
+    assert_eq!(
+        refusal,
+        "the Canvas fixture compiles hidden projection without a binding"
+    );
+    eprintln!("Canvas build record seed refused: {refusal}");
     for (key, flag, label) in [
         (
             "rust flag selection",

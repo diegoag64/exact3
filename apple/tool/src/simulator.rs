@@ -209,6 +209,25 @@ impl SimulatorPin<'_> {
             self.device_type,
         ))
     }
+
+    fn validate_booted(self, inventory: &Value, id: &str) -> Result<()> {
+        let booted = inventory["devices"][self.runtime]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["udid"] == id
+                        && row["state"] == "Booted"
+                        && row["deviceTypeIdentifier"] == self.device_type
+                })
+            });
+        if !booted {
+            return Err(Failure::environment(format!(
+                "test simulator {id} must be a booted {} on {}; point EXACT_TEST_BOOTED_SIMULATOR at that device",
+                self.device_type, self.runtime
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -216,6 +235,25 @@ mod pin_tests {
     use super::*;
 
     const INVENTORY: &str = include_str!("../tests/fixtures/simctl-inventory.json");
+
+    #[test]
+    fn booted_override_requires_the_pinned_device_type() {
+        let pin = pin();
+        let tablet = "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5";
+        let inventory = serde_json::json!({"devices": {(pin.runtime): [
+            {"udid": "phone", "state": "Booted", "deviceTypeIdentifier": pin.device_type},
+            {"udid": "tablet", "state": "Booted", "deviceTypeIdentifier": tablet},
+        ]}});
+        pin.validate_booted(&inventory, "phone").unwrap();
+        let error = pin
+            .validate_booted(&inventory, "tablet")
+            .expect_err("a booted tablet does not satisfy the phone pin")
+            .to_string();
+        assert!(
+            error.contains("tablet") && error.contains(pin.device_type),
+            "{error}"
+        );
+    }
 
     #[test]
     fn selects_the_pinned_runtime_and_device_from_the_recorded_inventory() {
@@ -386,19 +424,7 @@ impl Simulator {
             Ok(id) => {
                 let raw = simctl(&["list", "devices", "-j"])?;
                 let inventory: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-                let booted = inventory["devices"][pin.runtime]
-                    .as_array()
-                    .is_some_and(|rows| {
-                        rows.iter()
-                            .any(|row| row["udid"] == id && row["state"] == "Booted")
-                    });
-                if !booted {
-                    return Err(format!(
-                        "test simulator {id} is not booted on {}; boot it before running the check",
-                        pin.runtime
-                    )
-                    .into());
-                }
+                pin.validate_booted(&inventory, &id)?;
                 id
             }
             Err(std::env::VarError::NotPresent) => String::new(),

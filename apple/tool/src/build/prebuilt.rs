@@ -172,7 +172,8 @@ impl Recipe {
             !self.kind.draws()
                 || !matches!(
                     *flag,
-                    "IMAGE_REPORTS"
+                    "ACCESSIBILITY_HIDDEN"
+                        | "IMAGE_REPORTS"
                         | "IMAGES"
                         | "IMAGE_CONTROL_HIT"
                         | "VECTORS"

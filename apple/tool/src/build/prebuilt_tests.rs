@@ -1,5 +1,24 @@
 use super::*;
 
+#[test]
+fn app_specific_canvas_hosts_omit_the_shared_hidden_projection() {
+    let caltrain = contract::compile_path(&root().join("apps/caltrain/app.contract")).unwrap();
+    assert!(!crate::selection::accessibility_hidden(&caltrain));
+    for (kind, expected) in [
+        (ResidentKind::Core, true),
+        (ResidentKind::Calls, true),
+        (ResidentKind::Canvas, false),
+        (ResidentKind::CanvasCalls, false),
+    ] {
+        let flags: Vec<_> = Recipe::new(kind).swift_defines().collect();
+        assert_eq!(
+            flags.windows(2).any(|pair| pair == ["-D", "ACCESSIBILITY_HIDDEN"]),
+            expected,
+            "Caltrain and other app-specific hosts decide hidden projection from the plan: {flags:?}",
+        );
+    }
+}
+
 fn workspace_failures(name: &str, create: impl Fn(&Path) -> Result<()>) -> Vec<&'static str> {
     let root =
         std::env::temp_dir().join(format!("exact-ios-workspace-{}-{name}", std::process::id()));

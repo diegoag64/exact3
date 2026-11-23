@@ -110,7 +110,6 @@ final class FrameObserver: NSObject {
         data.merge(proxy) { kept, _ in kept }
         writeRecord(name, data)
     }
-
     private func writeRecord(_ name: String, _ data: [String: Any]) {
         do {
             guard !name.contains("/") else { throw NSError(domain: "--tree requires a document filename", code: 1) }
@@ -119,12 +118,10 @@ final class FrameObserver: NSObject {
         } catch { NSLog("tree write refused: %@", String(describing: error)) }
     }
 }
-
 #if VIEWPORT && DEVELOPMENT
 private enum ViewportSample: String {
     case portrait, unchanged, landscape, plain, inset, repeated
 }
-
 extension FrameObserver {
     private func sampleViewport(_ controller: ScreenController, _ name: String) {
 #if RESIDENT
@@ -139,7 +136,6 @@ extension FrameObserver {
               session.acknowledgement == nil, let window = session.window,
               let scene = window.windowScene, controller.transitionCoordinator == nil
         else { return }
-
         let landscape = window.bounds.width > window.bounds.height
         if viewportSample == .portrait && landscape {
             if !viewportPortraitRequested {
@@ -151,7 +147,6 @@ extension FrameObserver {
             if viewportError == nil { return }
         }
         if viewportSample == .landscape && !landscape && viewportError == nil { return }
-
         let step = viewportSample
         let milliseconds = (CACurrentMediaTime() - viewportSampleStart) * 1000
         let geometry = session.safeAreaGeometry(window)
@@ -198,7 +193,6 @@ extension FrameObserver {
     }
 }
 #endif
-
 #if SCENE_ADMISSION_ACCEPTANCE || (VIEWPORT && DEVELOPMENT)
 extension SessionView {
     func safeAreaGeometry(_ window: UIWindow) -> [String: Any] {
