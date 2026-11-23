@@ -1,5 +1,5 @@
 //! Development warning policy and sentences (LLP 1183.001 A10).
-use crate::{data::Writer, sim::Sim, Tick};
+use crate::{sim::Sim, Tick};
 use exact_game_store::At;
 
 /// A mistake diagnosed at its source location.
@@ -77,8 +77,9 @@ pub(crate) fn after_tick(sim: &mut Sim, tick: Tick) {
         let Some(at) = world.resources.written_at(slot).filter(|_| consecutive) else {
             continue;
         };
-        let mut bytes = Writer::new();
-        world.resources.encode(slot, &mut bytes);
+        let bytes = &mut sim.tools.resource_bytes;
+        bytes.clear();
+        world.resources.encode(slot, bytes);
         let size = bytes.as_bytes().len();
         if size > 64 * 1024 {
             let name = world.schema.resources[slot].name;

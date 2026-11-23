@@ -610,3 +610,74 @@ fn a_store_refuses_a_column_made_for_pages_of_another_size() {
         "{why}"
     );
 }
+
+fn lending_refusal(seed: bool) -> bool {
+    let mut s = store();
+    s.spawn(Place(1));
+    #[cfg(debug_assertions)]
+    if seed {
+        // SAFETY: this check does not dereference its writer, so the seeded copy
+        // cannot alias a live reference. The Miri-only seed below does so.
+        unsafe { s.work().inject_unsound(Fault::ReadCurrentRow) };
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = seed;
+    let mut refused = false;
+    s.for_each_with::<Place>(|e, writer, reader| {
+        let result = catch_unwind(AssertUnwindSafe(|| reader.get(e)));
+        refused = result.is_err_and(|e| said(e).contains("read it through the writer"));
+        drop(writer);
+    });
+    refused
+}
+#[test]
+fn lending_refuses_its_current_row() {
+    assert!(lending_refusal(false));
+}
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_current_row_copy_is_refused_by_the_same_check() {
+    assert!(!lending_refusal(true));
+    let s = store();
+    assert!(catch_unwind(AssertUnwindSafe(|| s.work().inject(Fault::ReadCurrentRow))).is_err());
+}
+#[test]
+fn lending_checks_presence_generation_and_live_pages_after_copy_on_write() {
+    let mut s = store();
+    let a = s.spawn(Place(1));
+    let b = s.spawn(Place(2));
+    let gone = s.spawn(Place(3));
+    s.despawn(gone);
+    let absent = s.spawn(());
+    let captured = s.capture();
+    s.for_each_with::<Place>(|e, mut writer, reader| {
+        if e == a {
+            writer.0 = 17;
+        }
+        if e == b {
+            let held = &mut writer.0;
+            *held += reader.get(a).unwrap().0;
+            assert_eq!(*held, 19);
+        }
+        assert!(reader.get(gone).is_none());
+        assert!(reader.get(absent).is_none());
+        assert_eq!(reader.iter().count(), 1);
+    });
+    assert_eq!(Store::open(&captured).get::<Place>(a).unwrap().0, 1);
+}
+#[test]
+#[cfg(all(miri, debug_assertions))]
+#[ignore = "intentional undefined behavior, run separately and require Miri to refuse"]
+fn seeded_current_copy_aliases_a_live_writer() {
+    let mut s = store();
+    s.spawn(Place(1));
+    // SAFETY: deliberately violated only in this ignored Miri counterexample.
+    unsafe { s.work().inject_unsound(Fault::ReadCurrentRow) };
+    s.for_each_with::<Place>(|e, mut writer, reader| {
+        let held = &mut writer.0;
+        *held = 7;
+        std::hint::black_box(reader.get(e));
+        *held += 1;
+        std::hint::black_box(held);
+    });
+}

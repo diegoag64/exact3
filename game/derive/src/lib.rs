@@ -32,11 +32,14 @@ pub fn derive_data(input: TokenStream) -> TokenStream {
 ///     derived: [Reach],
 ///     engine: [Contact],
 ///     looks: [Tint],
+///     tracks: [Flash(alpha, scale)],
 ///     resources: [Wind],
 ///     cues: [CROSSED],
 /// }
 /// ```
 ///
+/// `tracks:` names every track field and generates the latest finite `Look::until`.
+/// Empty track lists and ends beyond the tick range return `None`.
 /// Each type gets its `Component` identity (this crate's list, its place in it, its
 /// class) and its class's marker trait, and the crate gets `fn list() -> &'static
 /// List` for a game's registration. A saved component or a resource derives `Data`;

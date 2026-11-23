@@ -388,12 +388,14 @@ impl Index {
                 c.compared += cost.compared;
                 c.shifted += cost.moved;
                 c.growth_bytes += cost.growth;
+                c.capacity_growths += cost.allocations;
             })
         };
         let corner = |v: Vec3| [v.x, v.y, v.z];
         let (min, max) = (corner(entry.aabb.min), corner(entry.aabb.max));
         let spread = entry.span.is_some_and(|(lo, hi)| lo != hi);
         let cleared = self.seeded(Seed::SpreadCleared);
+        let keep_empty = self.seeded(Seed::EmptyRuns);
         let mut item = Item {
             min,
             max,
@@ -412,6 +414,7 @@ impl Index {
         let Some((lo, hi)) = entry.span else {
             let forgets = self.seeded(Seed::Unmoved);
             let kept = (&mut self.entries, &mut self.spots, None, forgets);
+            self.coarse.keep_empty = keep_empty;
             let (at, edited) = alter(&mut self.coarse, edit, entry.at, item, entry.layers, kept);
             entry.at = at;
             return cost(self, edited);
@@ -442,16 +445,20 @@ impl Index {
                             .find_mut(&key)
                             .expect("an entry's cells are held"),
                     };
+                    cell.keep_empty = keep_empty;
                     let at = match spread {
                         true => self.spots[i].get(ord).copied().unwrap_or(0),
                         false => entry.at,
                     };
                     let kept = (&mut self.entries, &mut self.spots, Some(&key), forgets);
-                    let runs = cell.runs.len();
-                    let (at, edited) = alter(cell, edit, at, item, entry.layers, kept);
-                    let masks = runs != cell.runs.len();
+                    let (at, mut edited) = alter(cell, edit, at, item, entry.layers, kept);
                     match (spread, edit) {
-                        (true, Edit::Add) => self.spots[i].push(at),
+                        (true, Edit::Add) => {
+                            if self.spots[i].len() == self.spots[i].capacity() {
+                                edited.allocations += 1;
+                            }
+                            self.spots[i].push(at);
+                        }
                         (false, _) => entry.at = at,
                         _ => {}
                     }
@@ -460,7 +467,7 @@ impl Index {
                         if !grows {
                             occupy(&mut self.axes, key, false);
                         }
-                    } else if masks {
+                    } else if edited.masks && !self.seeded(Seed::StaleMasks) {
                         self.cells.touch(&key);
                     }
                     cost(self, edited);

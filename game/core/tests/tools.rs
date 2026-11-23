@@ -85,35 +85,7 @@ pub struct Glint(pub Track<f32>);
 components! {
     saved: [Crown, Gauge],
     resources: [Ledger],
-}
-
-// This explicit list exercises the core interface until the list macro can
-// generate a look's deadline accessor.
-impl Component for Glint {
-    const ID: u64 = data::fnv1a(b"Glint");
-    const LIST: ListId = ListId(99);
-    const INDEX: u32 = 0;
-    const CLASS: Class = Class::Look;
-    const LISTED: Listed = Listed::by_the_list_macro();
-}
-impl Look for Glint {
-    fn until(&self) -> Option<Tick> {
-        Some(self.0.ends())
-    }
-}
-fn glints() -> &'static List {
-    static LIST: List = List {
-        id: ListId(99),
-        name: "glints",
-        columns: &[],
-        resources: &[],
-        cues: &[],
-        looks: &[LookEntry {
-            id: Glint::ID,
-            name: "Glint",
-        }],
-    };
-    &LIST
+    tracks: [Glint(0)],
 }
 
 // 1. Reductions name their key, and the order test finds what depends on the walk.
@@ -283,7 +255,7 @@ pub struct Meter;
 impl Game for Meter {
     type Args = ();
     fn registration() -> Registration {
-        Registration::new().list(list()).list(glints())
+        Registration::new().list(list())
     }
     fn setup(w: &mut World, _: &()) {
         for level in [0, 100] {
@@ -587,7 +559,7 @@ pub struct Probe;
 impl Game for Probe {
     type Args = Probing;
     fn registration() -> Registration {
-        Registration::new().list(list()).list(glints())
+        Registration::new().list(list())
     }
     fn setup(w: &mut World, args: &Probing) {
         for _ in 0..20 {

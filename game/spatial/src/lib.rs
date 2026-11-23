@@ -325,6 +325,8 @@ pub struct Work {
     pub shifted: u64,
     /// Initialized bytes possibly relocated by growing set storage.
     pub growth_bytes: u64,
+    /// Run storage and per-entry cell locations growing past their retained capacity.
+    pub capacity_growths: u64,
     /// Keys of cells a query generated from a range, held or not.
     pub keys: u64,
     /// Most distinct keys retained together in one batch round.
@@ -383,6 +385,10 @@ pub fn reset_work(w: &World, _: &EngineKey) {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seed {
+    /// Empty runs remain in the active list.
+    EmptyRuns,
+    /// A mask change leaves the dense cell mask stale.
+    StaleMasks,
     /// Every refresh builds the index whole.
     RebuildEveryRefresh,
     /// A query tests every entry, not the cells it reaches.

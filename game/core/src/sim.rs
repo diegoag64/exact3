@@ -629,6 +629,7 @@ impl Sim {
                     sim.args = args;
                     sim.args_paused = paused;
                 }
+                sim.world.scratch.begin();
                 (sim.calls.tick)(&mut sim.world, &sim.input, &*sim.args);
                 sim.input.finish_tick();
                 sim.propagate();
@@ -644,6 +645,17 @@ impl Sim {
                 self.hash();
             }
         }
+    }
+
+    fn step_settings(&mut self, settings: &Settings, n: u64) {
+        #[cfg(debug_assertions)]
+        if settings.prove_scratch {
+            self.prove_scratch(n)
+                .unwrap_or_else(|error| panic!("{error}"));
+            return;
+        }
+        let _ = settings;
+        self.step(n);
     }
 
     /// What a host calls: runs `n` ticks and presents after the last two of them
@@ -702,10 +714,10 @@ impl Sim {
         let n = self.unpaused_steps(n);
         if n > 1 {
             if views.is_empty() {
-                self.step(n - 1);
+                self.step_settings(settings, n - 1);
             } else {
                 for _ in 0..n - 2 {
-                    self.step(1);
+                    self.step_settings(settings, 1);
                     if self.is_paused() {
                         #[cfg(all(test, debug_assertions))]
                         for view in views.iter_mut() {
@@ -717,7 +729,7 @@ impl Sim {
                     }
                     step_views(self, views);
                 }
-                self.step(1);
+                self.step_settings(settings, 1);
             }
             let report = self.present(settings);
             if !self.world.store.work().fault(Fault::ReadAfterLastPresent) {
@@ -732,7 +744,7 @@ impl Sim {
                 return report;
             }
         }
-        self.step(n.min(1));
+        self.step_settings(settings, n.min(1));
         let report = self.present(settings);
         present_views(self, views);
         report
@@ -926,6 +938,7 @@ impl Sim {
     /// tool's setup. A replay of this simulation's inputs does not repeat it.
     pub fn edit<T>(&mut self, edit: impl FnOnce(&mut World) -> T) -> T {
         self.changing("`edit`", |sim| {
+            sim.world.scratch.begin();
             let out = edit(&mut sim.world);
             sim.edit_serial += 1;
             sim.view_edits = sim.edit_serial;
@@ -939,6 +952,7 @@ impl Sim {
     pub fn rebuild_derived(&mut self) {
         let schema = self.world.schema.clone();
         self.changing("`rebuild_derived`", |sim| {
+            sim.world.scratch.begin();
             for (slot, entry) in schema.columns.iter().enumerate() {
                 if let Some(rebuild) = entry.rebuild {
                     sim.world.store.clear(slot);
@@ -996,6 +1010,7 @@ impl Sim {
         }
         let revision = self.world.store.mark();
         let resources = self.world.resources.restore(&state.resources, revision);
+        self.world.scratch.begin();
         self.world.tick = state.tick;
         self.world.seed = state.seed;
         *self.world.outbox.get_mut() = state.outbox.clone();

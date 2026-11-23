@@ -26,6 +26,7 @@ use std::rc::Rc;
 /// ([`crate::engine`]). It writes saved components and the derived ones a game
 /// keeps ([`Writable`]); an engine-owned component is written by its step alone.
 pub struct World {
+    pub(crate) scratch: crate::scratch::Scratches,
     pub(crate) store: Store,
     pub(crate) schema: Rc<Schema>,
     pub(crate) resources: Resources,
@@ -46,6 +47,7 @@ pub struct World {
 impl World {
     pub(crate) fn new(schema: Rc<Schema>, store: Store, seed: u64) -> World {
         World {
+            scratch: Default::default(),
             resources: Resources::new(&schema),
             capabilities: schema
                 .registration
@@ -293,5 +295,16 @@ impl World {
             .as_any_mut()
             .downcast_mut()
             .expect("found by its type")
+    }
+}
+
+impl World {
+    /// Lends one writer and a reader copying the other rows of a `Copy` component.
+    /// Read the current row through the writer; non-`Copy` rows use guarded access.
+    pub fn for_each_with<C: Writable + Copy>(
+        &self,
+        each: impl for<'a> FnMut(Entity, Mut<'a, C>, exact_game_store::OtherRows<'a, C>),
+    ) {
+        self.store.for_each_with(each);
     }
 }

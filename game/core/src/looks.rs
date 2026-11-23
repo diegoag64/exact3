@@ -687,6 +687,11 @@ impl<T: Lerp> Track<T> {
         Tick(self.start.0 + self.ticks as u64 + u64::from(self.phase != Phase::ZERO))
     }
 
+    /// The finite end, or None when it lies beyond the tick range.
+    pub fn deadline(&self) -> Option<Tick> {
+        self.start.0.checked_add(u64::from(self.ticks)).map(Tick)
+    }
+
     /// The track's value at a tick and a phase between it and the next, in `0..1`.
     pub fn at(&self, tick: Tick, phase: f32) -> T {
         self.sample::<false>(tick, phase, 0)

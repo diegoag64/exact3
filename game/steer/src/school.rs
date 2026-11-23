@@ -21,6 +21,9 @@ pub struct SchoolScratch {
     found: Vec<Vec<Near>>,
     sort: SortScratch,
 }
+impl exact_game_core::Scratch for SchoolScratch {
+    fn clear(&mut self) {} // Every use overwrites its projection and result lists before reading.
+}
 impl SchoolScratch {
     /// Creates empty scratch; call once and keep it between school ticks, restores, and worlds.
     pub fn new() -> Self {

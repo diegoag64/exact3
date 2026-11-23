@@ -48,7 +48,7 @@ The one thing to know is that `components!` declares both storage and authority.
 
 A saved component belongs to an entity; a resource is one saved value for the world; a look is presentation only; a cue is output. Register the generated `list()`. Spawn bundles with `spawn`, add and remove one component with `insert` and `remove`, and remove an entity with `despawn`. Queries run in entity order.
 
-A borrow or query guard remains live until it is dropped. End a write guard before any read that can touch its column. When a loop writes a column it also needs to read, collect entity ids or plain values first, let that query end, then make the writes in a second pass. The example contains both working patterns.
+A borrow or query guard remains live until it is dropped. For a `Copy` component, `for_each_with::<C>` lends each callback one writer and `OtherRows<C>`: `get(entity)` copies another row, and `iter()` walks the other rows for a search. Earlier writes in the loop are visible immediately. Pass that reader into a function to read while holding the writer. Stale generations and missing rows return `None`; the current row is refused with “read it through the writer”. This does not permit an arbitrary `get_mut` guard across a function taking `&World` to read that same component. Pass the lending reader instead; read the same row through the writer. Non-`Copy` components keep guarded access: collect ids or values, end that query, then write in a second pass.
 
 ```rust
 use exact_game_audio::{self as audio, SoundId, Voice};
@@ -196,6 +196,14 @@ pub fn end_a_guard_before_another_read(world: &mut World, entity: Entity) -> Vec
     world.require::<Transform>(entity).0.translation
 }
 
+pub fn follow_other_actors(world: &World, target: Entity) {
+    world.for_each_with::<Actor>(|entity, mut actor, others| {
+        if entity != target {
+            actor.velocity = others.get(target).unwrap().velocity;
+        }
+    });
+}
+
 pub fn remove_dot(world: &mut World, entity: Entity) {
     if world.has::<Dot>(entity) {
         assert!(world.despawn(entity));
@@ -274,7 +282,7 @@ The one thing to know is that `present` declares the complete appearance from sa
 
 A sprite chooses region, size, tint, layer, order, blend, pivot, and flips. A shape chooses kind, fill, outline, layer, order, and blend. A number chooses value and digit styling. Draw order is blend class, layer, order mode, order value, then a stable owner/part tie-break. Use `Blend::Alpha` for translucent colour.
 
-Write a `Track` once when its cause happens instead of rewriting a look every tick. Today the only built-in look fields that directly take tracks are `audio::Voice.gain` and `audio::Voice.pitch`; `gain_track` and `pitch_track` set them. Built-in `Sprite`, `Shape`, and `Number` have no tracked fields. A custom look may hold tracks, but its producer must evaluate them.
+Write a `Track` once when its cause happens instead of rewriting a look every tick. Today the only built-in look fields that directly take tracks are `audio::Voice.gain` and `audio::Voice.pitch`; `gain_track` and `pitch_track` set them. Built-in `Sprite`, `Shape`, and `Number` have no tracked fields. A custom look may hold tracks, but its producer must evaluate them. Declare its track fields with `tracks: [Flash(alpha, scale), Glow(0)]` instead of `looks:`. The macro generates the development-only `Look::until` as their latest finite deadline; it returns `None` for an empty field list or an end beyond the tick range. Name every field: tracks before a semicolon and ordinary fields after it, for example `tracks: [Flash(alpha, scale; tint)]`. An omitted field fails compilation by name; track types are checked in both profiles. Full type paths match, and a type listed in both sections is emitted once. Ordinary `looks: [Still]` declarations retain their empty implementation and `None` deadline.
 
 `each::<C>` reruns for an owner when its declared component changes. `out.resource` declares a resource dependency. `each_always` and `global` always rerun. Reads made outside a scope are not dependencies. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.
 
@@ -357,11 +365,27 @@ The one thing to know is that a spatial query costs the occupants of every cell 
 
 Choose `Grid::CELL` near the common query radius and collider size at the game's actual density. A much larger cell scans crowds; a much smaller cell makes one request reach many keys. `COARSE` moves very broad boxes to a shared coarse list. `Layers` are bits; `Filter::layers(mask)` keeps shared bits and `.except(entity)` removes an owner.
 
-Use the batched forms—`within_each`, `in_box_each`, `nearest_each`, `ray_each`, and `ray_first_each`—as the ordinary path. Supply one result vector per request. Single-request `*_into` forms also reuse a vector; convenience forms such as `within` allocate. The index keeps its own scratch, but the public `Game` interface currently has no unsaved game-owned scratch slot across ticks. Keep result buffers in a host/tool or capability; store them as a resource only when their contents really are saved state. The example allocates because it is deliberately tiny.
+Use the batched forms—`within_each`, `in_box_each`, `nearest_each`, `ray_each`, and `ray_first_each`—as the ordinary path. Supply one result vector per request. Single-request `*_into` forms also reuse a vector; convenience forms such as `within` allocate. Keep game buffers with `world.with_scratch::<T, _>(|world, scratch| ...)`, where `T: Scratch + Default`. The first use each tick calls `clear`; later uses share that tick's contents. An unused scratch is not cleared. The callback can propagate and query the world. Use distinct wrapper types for distinct buffers; nesting the same type is refused.
+
+Scratch is never saved, hashed, captured or available to presentation. `clear` must erase everything a tick could read from an earlier tick. A buffer may retain contents only if every use overwrites them before reading, as `SchoolScratch` does. Capacity survives. Saved causes belong in components and resources, never scratch. The spatial index remains a separate derived capability with its own rebuild proof.
+
+In development, `sim.prove_scratch(n)` compares every tick with a reference made by saving and loading, rebuilding derived and capability state, then resetting scratch to `Default`. This costs a save/load, a second tick and two hashes per checked tick, so a development scenario can leave it on at that cost. `Settings { prove_scratch: true, ..Settings::default() }` does this during advance; a scenario opts in with `.prove_scratch()`. A mismatch names the first tick and every scratch type used there; when several were used the report does not isolate the culprit. These controls are absent from delivery builds.
 
 A game may count returned candidates, as this one does. It cannot read spatial's internal `Work` because that requires the capability's private engine key.
 
 ```rust
+#[derive(Default)]
+struct NearbyScratch {
+    requests: Vec<Within>,
+    found: Vec<Vec<Entity>>,
+}
+impl Scratch for NearbyScratch {
+    fn clear(&mut self) {
+        self.requests.clear();
+        // within_each overwrites each used result list; preserve their capacities.
+    }
+}
+
 fn count_nearby(world: &mut World, args: &GuideArgs, entity: Entity) {
     world.propagate();
     collide::refresh(world);
@@ -376,11 +400,16 @@ fn count_nearby(world: &mut World, args: &GuideArgs, entity: Entity) {
     } else {
         1
     };
-    let requests = vec![request; batches];
-    let mut found = vec![Vec::new(); batches];
-    spatial::of(world).within_each(&requests, &mut found);
-    world.resource_mut::<GuideClock>().candidates =
-        found.iter().map(|batch| batch.len() as u64).sum();
+    world.with_scratch::<NearbyScratch, _>(|world, scratch| {
+        scratch.requests.resize(batches, request);
+        scratch
+            .found
+            .resize_with(scratch.found.len().max(batches), Vec::new);
+        let found = &mut scratch.found[..batches];
+        spatial::of(world).within_each(&scratch.requests, found);
+        world.resource_mut::<GuideClock>().candidates =
+            found.iter().map(|batch| batch.len() as u64).sum();
+    });
 }
 ```
 
@@ -558,13 +587,16 @@ fn ticked(read: &Read) -> ConditionValue {
 pub fn scenario() -> Scenario {
     let start = Start::new(&GuideArgs::default(), 7, Identity::default())
         .player(PlayerStart::new(Player(0), &["move", "chime"]));
-    Scenario::new("the guide game ticks", start)
+    let scenario = Scenario::new("the guide game ticks", start)
         .step(Step::advance(2))
         .expect(Expect::world(Condition::new("two ticks", ticked)))
         .expect(Expect::budget(Budget {
             kind: BudgetKind::RowsWritten,
             at_most: 32,
-        }))
+        }));
+    #[cfg(debug_assertions)]
+    let scenario = scenario.prove_scratch();
+    scenario
 }
 ```
 
@@ -600,7 +632,7 @@ First inspect scenario budgets and core counters for rows written, rows propagat
 
 1. A cell far from the common query radius scans crowds or many keys. Match the cell to radius and density, then batch.
 2. A look rewritten every tick makes presentation and uploads dirty. Save its cause once and use a track or a scope dependency.
-3. Allocation every tick obscures and enlarges work. Reuse caller result vectors where an owner exists; today, report the missing game-owned unsaved scratch instead of hiding buffers in process-wide state.
+3. Allocation every tick obscures and enlarges work. Use `World::with_scratch` for game buffers and `school_each_buffered` for schools. Spatial cells retain empty run capacity and reuse it for new layer masks. Cell slots and run vectors keep their peak capacities until the index is rebuilt or dropped; a shrinking world does not give them back. New occupancy peaks can still allocate. The allocation law warms the whole digest script, restores and replays it, and checks the maximum over its warm ticks.
 
 The executable law below checks one spatial batch at 8 and 64 dots. Its retained seed repeats the batch once per dot.
 

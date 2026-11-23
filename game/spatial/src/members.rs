@@ -13,6 +13,8 @@ pub(crate) struct Cost {
     pub compared: u64,
     pub moved: u64,
     pub growth: u64,
+    pub allocations: u64,
+    pub masks: bool,
 }
 
 /// One entry as a cell keeps it: its box, its index, and which of the cell's
@@ -54,11 +56,17 @@ pub(crate) struct Run {
     pub items: Vec<Item>,
 }
 
+/// Empty run buffers are pooled outside the active list and reused. Their count
+/// is bounded by the peak simultaneously occupied masks in this cell slot; each
+/// vector retains its peak occupancy rounded by doubling. A shrinking world
+/// keeps this storage until the index is dropped or rebuilt.
 /// A cell's entries, in runs by mask. Under its seed, taking one shifts every
 /// entry after it in its run.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Members {
     pub runs: Vec<Run>,
+    spare: Vec<Vec<Item>>,
+    pub keep_empty: bool,
     len: u32,
     shifting: bool,
     growth: Growth,
@@ -72,14 +80,18 @@ struct Growth {
     linear: bool,
 }
 impl Growth {
-    fn push<T>(&self, v: &mut Vec<T>, value: T, cost: &mut Cost) {
+    fn reserve<T>(&self, v: &mut Vec<T>, cost: &mut Cost) {
         if v.len() == v.capacity() {
+            cost.allocations += 1;
             cost.growth += (v.len() * std::mem::size_of::<T>()) as u64;
             let extra = v.capacity().max(4);
             #[cfg(test)]
             let extra = if self.linear { 1 } else { extra };
             v.reserve_exact(extra);
         }
+    }
+    fn push<T>(&self, v: &mut Vec<T>, value: T, cost: &mut Cost) {
+        self.reserve(v, cost);
         v.push(value);
     }
 }
@@ -99,7 +111,10 @@ impl Members {
 
     /// The union of its runs' masks.
     pub fn layers(&self) -> u32 {
-        self.runs.iter().fold(0, |all, r| all | r.mask)
+        self.runs
+            .iter()
+            .filter(|r| !r.items.is_empty())
+            .fold(0, |all, r| all | r.mask)
     }
 
     /// The run of a mask, if the cell holds one; and the masks compared.
@@ -114,13 +129,26 @@ impl Members {
         let r = match self.run(mask, &mut cost) {
             Ok(r) => r,
             Err(r) => {
-                let items = Vec::new();
+                let items = self.spare.pop().unwrap_or_else(|| {
+                    // Reserve a spare slot before making a new run: taking the
+                    // last entry then never allocates to keep its buffer.
+                    let needed = self.runs.len() + 1;
+                    if self.spare.capacity() < needed {
+                        cost.allocations += 1;
+                        cost.growth += (self.spare.len() * std::mem::size_of::<Vec<Item>>()) as u64;
+                        self.spare
+                            .reserve_exact(needed.max(self.spare.capacity() * 2));
+                    }
+                    Vec::new()
+                });
+                self.growth.reserve(&mut self.runs, &mut cost);
                 self.runs.insert(r, Run { mask, items });
                 r
             }
         };
         let items = &mut self.runs[r].items;
         let at = items.len() as u32;
+        cost.masks = at == 0;
         self.growth.push(items, item, &mut cost);
         self.len += 1;
         (at, cost)
@@ -146,8 +174,9 @@ impl Members {
             cost.moved += 1;
             moved(&items[place], place as u32);
         }
-        if items.is_empty() {
-            self.runs.remove(r);
+        cost.masks = items.is_empty();
+        if cost.masks && !self.keep_empty {
+            self.spare.push(self.runs.remove(r).items);
         }
         self.len -= 1;
         cost

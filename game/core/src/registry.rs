@@ -32,9 +32,8 @@ pub trait Derived: Stored + Rebuild {}
 )]
 pub trait Look: Component + Clone + PartialEq {
     /// When this value stops changing; `None` for a value without running tracks.
-    /// A composite look can return the latest end among its tracks. `components!`
-    /// generates the default `None`, even for a look made of tracks; reporting
-    /// its end currently requires a handwritten `Look` implementation.
+    /// `components!` generates the latest finite end for a `tracks:` declaration.
+    /// Plain `looks:` declarations keep the default `None`.
     #[cfg(debug_assertions)]
     fn until(&self) -> Option<crate::Tick> {
         None

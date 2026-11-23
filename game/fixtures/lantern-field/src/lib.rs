@@ -453,138 +453,182 @@ fn ring_bell(w: &mut World, input: &Input, args: &Args) {
     }
 }
 
-fn steer_moths(w: &mut World, args: &Args) {
-    w.propagate();
-    collide::refresh(w);
-    let (mut rows, mut entities, mut requests) = (Vec::new(), Vec::new(), Vec::new());
-    w.query::<(&Moth, &WorldPose)>()
-        .for_each_entity(|e, (m, p)| {
-            rows.push((e, *m, p.0));
-            entities.push(e);
-            requests.push(Within {
-                center: p.0.translation,
-                radius: SENSE_RADIUS,
-                filter: Filter::layers(LANTERN_LAYER),
-            });
-        });
-    let mut nearby = vec![Vec::new(); rows.len()];
-    let mut school = vec![Steer::ZERO; rows.len()];
-    let mut school_scratch = SchoolScratch::new();
-    let limits = SteerLimits::new(2.8, 4.0, HZ).in_plane(Plane::Xy);
-    let rule = SchoolRule::new(3.5, 8, limits).with_weights(1.6, 0.35, 0.25);
-    {
-        let view = spatial::of(w);
-        view.within_each(&requests, &mut nearby);
-        school_each_buffered(&view, &entities, &rule, &mut school_scratch, &mut school);
+#[derive(Default)]
+struct SchoolBuffers {
+    rows: Vec<(Entity, Moth, Pose)>,
+    entities: Vec<Entity>,
+    requests: Vec<Within>,
+    nearby: Vec<Vec<Entity>>,
+    school: Vec<Steer>,
+    school_scratch: SchoolScratch,
+}
+impl Scratch for SchoolBuffers {
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.entities.clear();
+        self.requests.clear();
+        self.school.clear();
+        // Each batch overwrites its lists. Keep their individual capacities.
+        self.school_scratch.clear();
     }
-    let keeper = find_keeper(w);
-    let keeper_point = w.require::<Transform>(keeper).0.translation;
-    let mut entries = 0u32;
-    for (i, &(entity, moth, pose)) in rows.iter().enumerate() {
-        entries = entries.wrapping_add(nearby[i].len() as u32);
-        let mut brightest: Option<(Entity, u16)> = None;
-        for &e in &nearby[i] {
-            if let Some(l) = w.get::<Lantern>(e) {
-                let better = brightest
-                    .is_none_or(|(be, bf)| l.fuel > bf || (l.fuel == bf && e.index < be.index));
-                if better {
-                    brightest = Some((e, l.fuel));
+}
+#[derive(Default)]
+struct LanternBuffers {
+    beside: Vec<(Entity, Entity)>,
+    moths: Vec<Vec3>,
+    lanterns: Vec<(Entity, Lantern, Vec3)>,
+}
+impl Scratch for LanternBuffers {
+    fn clear(&mut self) {
+        self.beside.clear();
+        self.moths.clear();
+        self.lanterns.clear();
+    }
+}
+
+fn steer_moths(w: &mut World, args: &Args) {
+    w.with_scratch::<SchoolBuffers, _>(|w, scratch| {
+        let SchoolBuffers {
+            rows,
+            entities,
+            requests,
+            nearby,
+            school,
+            school_scratch,
+        } = scratch;
+        w.propagate();
+        collide::refresh(w);
+        w.query::<(&Moth, &WorldPose)>()
+            .for_each_entity(|e, (m, p)| {
+                rows.push((e, *m, p.0));
+                entities.push(e);
+                requests.push(Within {
+                    center: p.0.translation,
+                    radius: SENSE_RADIUS,
+                    filter: Filter::layers(LANTERN_LAYER),
+                });
+            });
+        nearby.resize_with(nearby.len().max(rows.len()), Vec::new);
+        school.resize(rows.len(), Steer::ZERO);
+        let limits = SteerLimits::new(2.8, 4.0, HZ).in_plane(Plane::Xy);
+        let rule = SchoolRule::new(3.5, 8, limits).with_weights(1.6, 0.35, 0.25);
+        {
+            let view = spatial::of(w);
+            view.within_each(requests, &mut nearby[..rows.len()]);
+            school_each_buffered(&view, entities, &rule, school_scratch, school);
+        }
+        let keeper = find_keeper(w);
+        let keeper_point = w.require::<Transform>(keeper).0.translation;
+        let mut entries = 0u32;
+        for (i, &(entity, moth, pose)) in rows.iter().enumerate() {
+            entries = entries.wrapping_add(nearby[i].len() as u32);
+            let mut brightest: Option<(Entity, u16)> = None;
+            for &e in &nearby[i] {
+                if let Some(l) = w.get::<Lantern>(e) {
+                    let better = brightest
+                        .is_none_or(|(be, bf)| l.fuel > bf || (l.fuel == bf && e.index < be.index));
+                    if better {
+                        brightest = Some((e, l.fuel));
+                    }
                 }
             }
+            let seek_light = brightest.map_or(Steer::ZERO, |(e, _)| {
+                seek(pose, w.require::<WorldPose>(e).0.translation, 0.45, limits)
+            });
+            let roll = |n| match args.seeded {
+                Seeded::ChanceOutsideWorld => (i as u64).wrapping_mul(17).wrapping_add(n as u64),
+                _ => w.roll_n(entity, "lantern.moth.wander", n),
+            };
+            let roaming = wander(pose, roll, limits);
+            let drawn = blend_weighted(
+                pose,
+                &[(seek_light, 1.8), (school[i], 0.7), (roaming, 0.25)],
+                limits,
+            );
+            let escaping = flee(pose, keeper_point, BELL_RADIUS + 2.0, limits);
+            let steer = if moth.scatter > 0 {
+                blend_priority(pose, &[escaping, drawn], 0.05, limits)
+            } else {
+                blend_priority(pose, &[seek_light, drawn], 0.05, limits)
+            };
+            let next = pose.translation + steer.velocity * (1.0 / HZ as f32);
+            *w.require_mut::<Transform>(entity) = Transform(Pose {
+                translation: next,
+                rotation: steer.facing,
+                ..pose
+            });
+            let mut state = w.require_mut::<Moth>(entity);
+            state.velocity = Vec2::new(steer.velocity.x, steer.velocity.y);
+            state.scatter = state.scatter.saturating_sub(1);
         }
-        let seek_light = brightest.map_or(Steer::ZERO, |(e, _)| {
-            seek(pose, w.require::<WorldPose>(e).0.translation, 0.45, limits)
-        });
-        let roll = |n| match args.seeded {
-            Seeded::ChanceOutsideWorld => (i as u64).wrapping_mul(17).wrapping_add(n as u64),
-            _ => w.roll_n(entity, "lantern.moth.wander", n),
-        };
-        let roaming = wander(pose, roll, limits);
-        let drawn = blend_weighted(
-            pose,
-            &[(seek_light, 1.8), (school[i], 0.7), (roaming, 0.25)],
-            limits,
-        );
-        let escaping = flee(pose, keeper_point, BELL_RADIUS + 2.0, limits);
-        let steer = if moth.scatter > 0 {
-            blend_priority(pose, &[escaping, drawn], 0.05, limits)
-        } else {
-            blend_priority(pose, &[seek_light, drawn], 0.05, limits)
-        };
-        let next = pose.translation + steer.velocity * (1.0 / HZ as f32);
-        *w.require_mut::<Transform>(entity) = Transform(Pose {
-            translation: next,
-            rotation: steer.facing,
-            ..pose
-        });
-        let mut state = w.require_mut::<Moth>(entity);
-        state.velocity = Vec2::new(steer.velocity.x, steer.velocity.y);
-        state.scatter = state.scatter.saturating_sub(1);
-    }
-    let mut round = w.resource_mut::<Round>();
-    round.steering_calls = (entities.len() as u32).wrapping_mul(6);
-    round.spatial_entries = entries;
+        let mut round = w.resource_mut::<Round>();
+        round.steering_calls = (entities.len() as u32).wrapping_mul(6);
+        round.spatial_entries = entries;
+    });
 }
 
 fn update_lanterns(w: &mut World, args: &Args) {
-    let _changes = touching::update(w);
-    let pairs = w.resource::<touching::Touching>().pairs().to_vec();
-    let mut beside = Vec::new();
-    for &pair in &pairs {
-        let (a_lantern, b_keeper) = (w.has::<Lantern>(pair.low), w.has::<Keeper>(pair.high));
-        let (b_lantern, a_keeper) = (w.has::<Lantern>(pair.high), w.has::<Keeper>(pair.low));
-        if a_lantern && b_keeper {
-            beside.push((pair.low, pair.high));
-        } else if b_lantern && a_keeper {
-            beside.push((pair.high, pair.low));
-        }
-    }
-    w.propagate();
-    let mut moths = Vec::new();
-    w.query::<(&Moth, &WorldPose)>()
-        .for_each(|(_, p)| moths.push(p.0.translation));
-    let mut lanterns = Vec::new();
-    w.query::<(&Lantern, &WorldPose)>()
-        .for_each_entity(|e, (l, p)| lanterns.push((e, *l, p.0.translation)));
-    for &(entity, before, position) in &lanterns {
-        let mut attackers = 0u16;
-        for &m in &moths {
-            if (m - position).length_squared() <= 0.75 * 0.75 {
-                attackers = attackers.wrapping_add(1);
+    w.with_scratch::<LanternBuffers, _>(|w, scratch| {
+        let LanternBuffers {
+            beside,
+            moths,
+            lanterns,
+        } = scratch;
+        let _changes = touching::update(w);
+        for &pair in w.resource::<touching::Touching>().pairs() {
+            let (a_lantern, b_keeper) = (w.has::<Lantern>(pair.low), w.has::<Keeper>(pair.high));
+            let (b_lantern, a_keeper) = (w.has::<Lantern>(pair.high), w.has::<Keeper>(pair.low));
+            if a_lantern && b_keeper {
+                beside.push((pair.low, pair.high));
+            } else if b_lantern && a_keeper {
+                beside.push((pair.high, pair.low));
             }
         }
-        let mut keeper = None;
-        for &(lantern, k) in &beside {
-            if lantern == entity {
-                keeper = Some((lantern, k));
-                break;
-            }
-        }
-        let mut next = before;
-        next.beside = if keeper.is_some() {
-            next.beside.saturating_add(1)
-        } else {
-            0
-        };
-        if args.seeded != Seeded::LanternNeverBurns {
-            next.fuel = next.fuel.saturating_sub(1u16.saturating_add(attackers));
-        }
-        if args.seeded != Seeded::KeeperCannotRelight && next.beside >= RELIGHT_TICKS {
-            if next.fuel < LANTERN_MAX {
-                next.fuel = LANTERN_MAX;
-                if let Some((_, keeper)) = keeper {
-                    w.cue(RELIGHT, Some(entity), ());
-                    let mut state = w.require_mut::<Keeper>(keeper);
-                    state.lanterns_relit |= 1u16 << (entity.index % 16);
+        w.propagate();
+        w.query::<(&Moth, &WorldPose)>()
+            .for_each(|(_, p)| moths.push(p.0.translation));
+        w.query::<(&Lantern, &WorldPose)>()
+            .for_each_entity(|e, (l, p)| lanterns.push((e, *l, p.0.translation)));
+        for &(entity, before, position) in lanterns.iter() {
+            let mut attackers = 0u16;
+            for &m in moths.iter() {
+                if (m - position).length_squared() <= 0.75 * 0.75 {
+                    attackers = attackers.wrapping_add(1);
                 }
             }
-            next.beside = 0;
+            let mut keeper = None;
+            for &(lantern, k) in beside.iter() {
+                if lantern == entity {
+                    keeper = Some((lantern, k));
+                    break;
+                }
+            }
+            let mut next = before;
+            next.beside = if keeper.is_some() {
+                next.beside.saturating_add(1)
+            } else {
+                0
+            };
+            if args.seeded != Seeded::LanternNeverBurns {
+                next.fuel = next.fuel.saturating_sub(1u16.saturating_add(attackers));
+            }
+            if args.seeded != Seeded::KeeperCannotRelight && next.beside >= RELIGHT_TICKS {
+                if next.fuel < LANTERN_MAX {
+                    next.fuel = LANTERN_MAX;
+                    if let Some((_, keeper)) = keeper {
+                        w.cue(RELIGHT, Some(entity), ());
+                        let mut state = w.require_mut::<Keeper>(keeper);
+                        state.lanterns_relit |= 1u16 << (entity.index % 16);
+                    }
+                }
+                next.beside = 0;
+            }
+            if before.fuel > 0 && next.fuel == 0 {
+                w.cue(DARK, Some(entity), ());
+            }
+            *w.require_mut::<Lantern>(entity) = next;
         }
-        if before.fuel > 0 && next.fuel == 0 {
-            w.cue(DARK, Some(entity), ());
-        }
-        *w.require_mut::<Lantern>(entity) = next;
-    }
+    });
 }
 
 fn finish_tick(w: &mut World, args: &Args) {

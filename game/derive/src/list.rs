@@ -3,7 +3,7 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
-use syn::{bracketed, Error, Ident, Path, Result, Token};
+use syn::{bracketed, parenthesized, Error, Ident, Member, Path, Result, Token};
 
 /// The sections of a list, each a bracketed run of paths.
 #[derive(Default)]
@@ -12,6 +12,7 @@ struct Sections {
     derived: Vec<Path>,
     engine: Vec<Path>,
     looks: Vec<Path>,
+    tracks: Vec<(Path, Vec<Member>, Vec<Member>)>,
     resources: Vec<Path>,
     cues: Vec<Path>,
 }
@@ -19,32 +20,83 @@ struct Sections {
 impl Parse for Sections {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut out = Sections::default();
+        let mut tracks_seen = false;
         while !input.is_empty() {
             let section: Ident = input.parse()?;
             input.parse::<Token![:]>()?;
             let body;
             bracketed!(body in input);
-            let paths = body
-                .parse_terminated(Path::parse, Token![,])?
-                .into_iter()
-                .collect();
-            let into = match section.to_string().as_str() {
-                "saved" => &mut out.saved,
-                "derived" => &mut out.derived,
-                "engine" => &mut out.engine,
-                "looks" => &mut out.looks,
-                "resources" => &mut out.resources,
-                "cues" => &mut out.cues,
-                _ => {
-                    let message =
-                        "expected `saved`, `derived`, `engine`, `looks`, `resources` or `cues`";
-                    return Err(Error::new(section.span(), message));
+            if section == "tracks" {
+                if tracks_seen {
+                    return Err(Error::new(
+                        section.span(),
+                        "tracks section is given twice; combine its declarations",
+                    ));
                 }
-            };
-            if !into.is_empty() {
-                return Err(Error::new(section.span(), "this section is given twice"));
+                tracks_seen = true;
+                out.tracks = body
+                    .parse_terminated(
+                        |input| {
+                            let path = input.parse()?;
+                            let fields;
+                            parenthesized!(fields in input);
+                            let mut tracks = Vec::new();
+                            while !fields.is_empty() && !fields.peek(Token![;]) {
+                                tracks.push(fields.parse()?);
+                                if !fields.peek(Token![,]) {
+                                    break;
+                                }
+                                fields.parse::<Token![,]>()?;
+                            }
+                            let plain = if fields.is_empty() {
+                                Vec::new()
+                            } else {
+                                fields.parse::<Token![;]>()?;
+                                fields
+                                    .parse_terminated(Member::parse, Token![,])?
+                                    .into_iter()
+                                    .collect()
+                            };
+                            Ok((path, tracks, plain))
+                        },
+                        Token![,],
+                    )?
+                    .into_iter()
+                    .collect();
+                let mut paths = Vec::new();
+                for (path, _, _) in &out.tracks {
+                    let written = quote!(#path).to_string();
+                    if paths.contains(&written) {
+                        return Err(Error::new_spanned(
+                            path,
+                            "tracked path is given twice; classify its fields once",
+                        ));
+                    }
+                    paths.push(written);
+                }
+            } else {
+                let paths = body
+                    .parse_terminated(Path::parse, Token![,])?
+                    .into_iter()
+                    .collect();
+                let into = match section.to_string().as_str() {
+                    "saved" => &mut out.saved,
+                    "derived" => &mut out.derived,
+                    "engine" => &mut out.engine,
+                    "looks" => &mut out.looks,
+                    "resources" => &mut out.resources,
+                    "cues" => &mut out.cues,
+                    _ => {
+                        let message =
+                            "expected `saved`, `derived`, `engine`, `looks`, `resources` or `cues`";
+                        return Err(Error::new(section.span(), message));
+                    }
+                };
+                if !into.is_empty() {
+                    return Err(Error::new(section.span(), "this section is given twice"));
+                }
+                *into = paths;
             }
-            *into = paths;
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
             }
@@ -55,10 +107,7 @@ impl Parse for Sections {
 
 /// A type's name as written: the last segment of its path.
 fn written(path: &Path) -> String {
-    path.segments
-        .last()
-        .map(|s| s.ident.to_string())
-        .unwrap_or_default()
+    path.segments.last().expect("a type path").ident.to_string()
 }
 
 pub fn expand(input: TokenStream) -> Result<TokenStream> {
@@ -83,9 +132,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         impls.push(quote! {
             impl #core::Stored for #ty {}
             impl #core::Saved for #ty {}
-            impl #core::WrittenBy for #ty {
-                type Writer = #core::ByGame;
-            }
+            impl #core::WrittenBy for #ty { type Writer = #core::ByGame; }
         });
         columns.push(quote! {
             #core::ColumnEntry {
@@ -110,9 +157,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         impls.push(quote! {
             impl #core::Stored for #ty {}
             impl #core::Derived for #ty {}
-            impl #core::WrittenBy for #ty {
-                type Writer = #core::#writer;
-            }
+            impl #core::WrittenBy for #ty { type Writer = #core::#writer; }
         });
         columns.push(quote! {
             #core::ColumnEntry {
@@ -128,11 +173,40 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
             }
         });
     }
-    for ty in &sections.looks {
+    let mut emitted = Vec::new();
+    for ty in sections
+        .looks
+        .iter()
+        .chain(sections.tracks.iter().map(|(ty, _, _)| ty))
+    {
+        let path = quote!(#ty).to_string();
+        if emitted.contains(&path) {
+            continue;
+        }
+        emitted.push(path.clone());
         let name = written(ty);
         let name = quote!(#name);
         impls.push(component(ty, &name, looks.len(), quote!(Look)));
-        impls.push(quote!(impl #core::Look for #ty {}));
+        let fields = sections
+            .tracks
+            .iter()
+            .find(|(ty, _, _)| quote!(#ty).to_string() == path);
+        let deadline = fields.map(|(_, fields, plain)| {
+            impls.push(quote! {
+                const _: fn(&#ty) = |value| {
+                    let #ty { #(#fields: _,)* #(#plain: _,)* } = value;
+                    #(let _: &::exact_game_core::Track<_> = &value.#fields;)*
+                };
+            });
+            quote! {
+                #[cfg(debug_assertions)]
+                fn until(&self) -> Option<::exact_game_core::Tick> {
+                    let ends: &[::exact_game_core::Tick] = &[#(::exact_game_core::Track::deadline(&self.#fields)?),*];
+                    ends.iter().copied().max()
+                }
+            }
+        });
+        impls.push(quote!(impl #core::Look for #ty { #deadline }));
         looks.push(quote!(#core::LookEntry { id: <#ty as #core::Component>::ID, name: #core::data::shown(#name) }));
     }
     for ty in &sections.resources {
@@ -164,3 +238,10 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         }
     })
 }
+
+#[cfg(test)]
+#[path = "tests/classified.rs"]
+mod classified;
+#[cfg(all(test, debug_assertions))]
+#[path = "tests/deadline.rs"]
+mod tests;

@@ -216,3 +216,54 @@ fn seeded_queries_that_work_in_fresh_scratch_are_refused() {
         assert!(all > 0, "a query in fresh scratch allocated nothing at {n}");
     }
 }
+
+#[cfg(debug_assertions)]
+fn refresh_allocations(n: u32, seeded: bool) -> u64 {
+    let mut sim = Sim::new::<Plane>(n, 1, Identity::default()).unwrap();
+    let movers: Vec<_> = sim
+        .world()
+        .query::<&Extent>()
+        .iter()
+        .step_by(100)
+        .map(|r| r.0)
+        .collect();
+    let mut maximum = 0;
+    for tick in 0..12 {
+        sim.edit(|w| {
+            for e in &movers {
+                w.require_mut::<Transform>(*e).0.translation.x +=
+                    if tick % 2 == 0 { 4.0 } else { -4.0 };
+            }
+            w.propagate();
+            if seeded {
+                spatial::inject(w, spatial::Seed::RebuildEveryRefresh);
+            }
+            let before = made();
+            spatial::of(w);
+            if tick >= 4 {
+                maximum = maximum.max(made() - before);
+            }
+        });
+    }
+    eprintln!("refresh {n}, 1% moved, fresh={seeded}: {maximum} allocations");
+    maximum
+}
+#[test]
+#[cfg(debug_assertions)]
+fn warmed_refresh_allocates_nothing_at_two_sizes() {
+    for n in [1_000, 64_000] {
+        let count = refresh_allocations(n, false);
+        assert_eq!(count, 0, "warm refresh at {n} allocated {count} times");
+    }
+}
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_refresh_discards_capacity_and_is_refused() {
+    for n in [1_000, 64_000] {
+        let count = refresh_allocations(n, true);
+        assert!(
+            count > n as u64 / 100,
+            "fresh refresh seed at {n}: {count} allocations"
+        );
+    }
+}

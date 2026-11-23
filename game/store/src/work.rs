@@ -44,6 +44,8 @@ macro_rules! counts {
 }
 
 counts! {
+    /// Scratch values cleared on first use in a tick.
+    scratch_clears = ScratchClears;
     /// Rows a write reached: a first mutable dereference, an insert or a remove.
     rows_written = RowsWritten;
     /// Rows given a mark.
@@ -105,6 +107,12 @@ impl Counters {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
+    /// A lending reader copies the row its writer can hold mutably.
+    ReadCurrentRow,
+    /// Scratch discards its capacity before each tick.
+    FreshScratch,
+    /// Scratch clears on every use instead of once per tick.
+    RepeatedScratchClear,
     /// Entity marks omit deaths.
     SkipEntityDeaths,
     /// Discovery inspects each page stamp twice.
@@ -218,7 +226,8 @@ impl Fault {
     fn unsound(self) -> bool {
         matches!(
             self,
-            Fault::NoHoldCheck
+            Fault::ReadCurrentRow
+                | Fault::NoHoldCheck
                 | Fault::KeepPartialHolds
                 | Fault::ForgetPoison
                 | Fault::NoFilterHold

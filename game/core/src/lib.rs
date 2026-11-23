@@ -166,6 +166,10 @@ mod read;
 mod registry;
 mod resources;
 mod save;
+mod scratch;
+pub use scratch::Scratch;
+#[cfg(debug_assertions)]
+pub use scratch::ScratchMismatch;
 mod sim;
 mod view;
 #[cfg(debug_assertions)]
@@ -341,3 +345,6 @@ mod release_tool_contract {
         fs::remove_file(source).unwrap();
     }
 }
+
+/// Copies other component rows during `World::for_each_with`.
+pub use exact_game_store::OtherRows;

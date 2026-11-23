@@ -31,7 +31,7 @@ fn growth(linear: bool) -> Result<(), String> {
     for _ in 0..64_000 {
         moved += set.take(0, u32::MAX, |_, _| {}).moved;
     }
-    assert!(moved < 64_000 && set.len() == 0 && set.runs.is_empty());
+    assert!(moved < 64_000 && set.len() == 0 && set.runs.iter().all(|r| r.items.is_empty()));
     Ok(())
 }
 #[test]
@@ -41,4 +41,26 @@ fn set_growth_is_counted_and_amortized() {
 #[test]
 fn seeded_linear_growth_is_refused() {
     assert_eq!(growth(true).unwrap_err(), "growth exceeds twice final size");
+}
+
+fn mask_changes() -> bool {
+    let mut set = Members::new(false);
+    let item = Item {
+        min: [0.0; 3],
+        max: [1.0; 3],
+        index: 0,
+        sides: 0,
+    };
+    let changed = |cost: Cost| cost.masks;
+    changed(set.add(item, 1).1)
+        && !changed(set.add(item, 1).1)
+        && !changed(set.reshape(0, 1, [1.0; 3], [2.0; 3]))
+        && !changed(set.take(1, 1, |_, _| {}))
+        && changed(set.take(0, 1, |_, _| {}))
+        && changed(set.add(item, 2).1)
+        && set.layers() == 2
+}
+#[test]
+fn edits_name_only_run_occupancy_changes() {
+    assert!(mask_changes());
 }

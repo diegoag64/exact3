@@ -74,6 +74,8 @@ No cargo features, no `build.rs`, no other dependency but the device's commands 
 - A clip a tick reads is in the `Library` resource, so in every save and hash, and its digest is the content's in the game's `Identity`; a clip only presentation samples is art, kept outside it.
 - Work that follows change is counted (`Sim::counters`, development builds only), and a check states its bound at sizes eightfold apart.
 - A seeded failure is a `Fault` (engine) or a `Seeded` (fixture); add one with each behaviour a check claims.
+- Game buffers use `World::with_scratch<T: Scratch + Default>`: clear on first use of each tick, edit or rebuild, never save or hash, and never expose through `Read`. Kept fields must be overwritten before use. Development `Sim::prove_scratch` and `Settings::prove_scratch` compare with fresh scratch; scenarios opt in with `.prove_scratch()`.
+- A tracked look declares its track fields in `tracks: [Look(track, ...; plain, ...)]`; every field is classified, and the list generates its latest finite deadline. Plain `looks:` expansions stay unchanged.
 - Steering is pure (`exact-game-steer`): nothing is saved, stepped or written to the world; callers write each `Steer` into their own state, and `school_each` reads a tick's poses before movers advance.
 - Planar steering (`Plane::Xy`, `Plane::Xz`) keeps velocity along the normal and facing tilt out of the plane at exact zero; steering durations are ticks (`u32`, LLP 1183.003 T10).
 

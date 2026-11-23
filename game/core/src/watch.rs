@@ -90,6 +90,7 @@ mod dev {
         /// The world's revision when the last tick began.
         pub began: Revision,
         pub streaks: Vec<bool>,
+        pub resource_bytes: crate::data::Writer,
         pub warnings: Vec<crate::warn::Warning>,
     }
 

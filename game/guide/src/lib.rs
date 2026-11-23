@@ -178,6 +178,14 @@ pub fn end_a_guard_before_another_read(world: &mut World, entity: Entity) -> Vec
     world.require::<Transform>(entity).0.translation
 }
 
+pub fn follow_other_actors(world: &World, target: Entity) {
+    world.for_each_with::<Actor>(|entity, mut actor, others| {
+        if entity != target {
+            actor.velocity = others.get(target).unwrap().velocity;
+        }
+    });
+}
+
 pub fn remove_dot(world: &mut World, entity: Entity) {
     if world.has::<Dot>(entity) {
         assert!(world.despawn(entity));
@@ -288,6 +296,18 @@ fn guide_view(read: &Read, view: &mut ViewTick) {
 // guide:cameras:end
 
 // guide:spatial
+#[derive(Default)]
+struct NearbyScratch {
+    requests: Vec<Within>,
+    found: Vec<Vec<Entity>>,
+}
+impl Scratch for NearbyScratch {
+    fn clear(&mut self) {
+        self.requests.clear();
+        // within_each overwrites each used result list; preserve their capacities.
+    }
+}
+
 fn count_nearby(world: &mut World, args: &GuideArgs, entity: Entity) {
     world.propagate();
     collide::refresh(world);
@@ -302,11 +322,16 @@ fn count_nearby(world: &mut World, args: &GuideArgs, entity: Entity) {
     } else {
         1
     };
-    let requests = vec![request; batches];
-    let mut found = vec![Vec::new(); batches];
-    spatial::of(world).within_each(&requests, &mut found);
-    world.resource_mut::<GuideClock>().candidates =
-        found.iter().map(|batch| batch.len() as u64).sum();
+    world.with_scratch::<NearbyScratch, _>(|world, scratch| {
+        scratch.requests.resize(batches, request);
+        scratch
+            .found
+            .resize_with(scratch.found.len().max(batches), Vec::new);
+        let found = &mut scratch.found[..batches];
+        spatial::of(world).within_each(&scratch.requests, found);
+        world.resource_mut::<GuideClock>().candidates =
+            found.iter().map(|batch| batch.len() as u64).sum();
+    });
 }
 // guide:spatial:end
 
@@ -428,13 +453,16 @@ fn ticked(read: &Read) -> ConditionValue {
 pub fn scenario() -> Scenario {
     let start = Start::new(&GuideArgs::default(), 7, Identity::default())
         .player(PlayerStart::new(Player(0), &["move", "chime"]));
-    Scenario::new("the guide game ticks", start)
+    let scenario = Scenario::new("the guide game ticks", start)
         .step(Step::advance(2))
         .expect(Expect::world(Condition::new("two ticks", ticked)))
         .expect(Expect::budget(Budget {
             kind: BudgetKind::RowsWritten,
             at_most: 32,
-        }))
+        }));
+    #[cfg(debug_assertions)]
+    let scenario = scenario.prove_scratch();
+    scenario
 }
 // guide:testing:end
 
@@ -556,6 +584,11 @@ mod tests {
         assert!(bindings().to_text().contains("chime"));
         exercise_state_boundaries();
         scenario().run::<super::GuideGame>().assert();
+        #[cfg(debug_assertions)]
+        scenario()
+            .prove_scratch()
+            .run::<super::GuideGame>()
+            .assert();
         check_candidate_cost_at_two_sizes();
 
         let mut sim =
@@ -573,6 +606,7 @@ mod tests {
             super::two_pass_update(world);
             let actor = super::actor(world);
             let _ = super::end_a_guard_before_another_read(world, actor);
+            super::follow_other_actors(world, actor);
             let dot = world.query::<&super::Dot>().iter().next().unwrap().0;
             super::remove_dot(world, dot);
             exact_game_collide::refresh(world);
@@ -616,3 +650,5 @@ mod tests {
         assert!(message.contains("candidate visits 64 exceed the one-batch bound 8"));
     }
 }
+#[cfg(test)]
+mod lending_tests;

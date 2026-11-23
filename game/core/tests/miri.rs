@@ -210,3 +210,6 @@ fn a_component_that_is_not_copy_is_cloned_for_a_fork_and_dropped_once() {
     assert_eq!(fork.world().require::<Fragile>(entities[2]).0, "fragile 2");
     assert_eq!((sim.hash(), sim.hash_uncached()), (before, before));
 }
+
+#[path = "lending.rs"]
+mod lending;

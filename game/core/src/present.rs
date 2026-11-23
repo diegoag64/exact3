@@ -20,6 +20,9 @@ pub struct Settings {
     /// Compare incremental presentation with a full run at every present.
     #[cfg(debug_assertions)]
     pub prove_present: bool,
+    /// Compare every tick with a run whose scratch starts from Default.
+    #[cfg(debug_assertions)]
+    pub prove_scratch: bool,
 }
 
 /// What one present did: look rows by what happened to them, and scopes run.

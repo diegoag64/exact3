@@ -322,6 +322,8 @@ pub struct Scenario {
     start: Option<Start>,
     lines: Vec<Line>,
     renderer: fn() -> Renderer,
+    #[cfg(debug_assertions)]
+    prove_scratch: bool,
 }
 impl Scenario {
     pub fn named(name: &str) -> Self {
@@ -330,6 +332,8 @@ impl Scenario {
             start: None,
             lines: Vec::new(),
             renderer: || Renderer::new(Default::default(), 0, 1),
+            #[cfg(debug_assertions)]
+            prove_scratch: false,
         }
     }
     pub fn new(name: &str, mut start: Start) -> Self {
@@ -342,6 +346,12 @@ impl Scenario {
     /// Supplies the game's hostless render producers for look expectations.
     pub fn renderer(mut self, make: fn() -> Renderer) -> Self {
         self.renderer = make;
+        self
+    }
+    /// Proves that kept scratch cannot change any tick's hash.
+    #[cfg(debug_assertions)]
+    pub fn prove_scratch(mut self) -> Self {
+        self.prove_scratch = true;
         self
     }
     pub fn step(mut self, step: Step) -> Self {
@@ -532,7 +542,15 @@ impl Runner {
             sim,
             views,
             specs: start.views.clone(),
-            settings: start.settings.into(),
+            settings: {
+                let settings: exact_game_core::Settings = start.settings.into();
+                #[cfg(debug_assertions)]
+                let settings = exact_game_core::Settings {
+                    prove_scratch: scenario.prove_scratch,
+                    ..settings
+                };
+                settings
+            },
             renderer,
             delivery,
             cue_names,
@@ -866,9 +884,19 @@ impl Runner {
             self.sim.reset_counters();
             let before = self.renderer.counters().bytes_uploaded;
             let tick_before = self.sim.tick();
+            let advance = 1;
+            #[cfg(debug_assertions)]
+            let advance = if self.settings.prove_scratch {
+                self.sim
+                    .prove_scratch(1)
+                    .map_err(|error| error.to_string())?;
+                0
+            } else {
+                advance
+            };
             let mut views: Vec<&mut View> = self.views.iter_mut().collect();
             self.renderer
-                .advance(&mut self.sim, &mut views, 1, &self.settings);
+                .advance(&mut self.sim, &mut views, advance, &self.settings);
             let tick_after = self.sim.tick();
             let advanced = tick_after.0.saturating_sub(tick_before.0);
             if advanced == 0 {

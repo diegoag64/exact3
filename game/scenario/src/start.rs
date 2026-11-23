@@ -84,6 +84,8 @@ impl From<PersonSettings> for Settings {
             dark: value.dark,
             #[cfg(debug_assertions)]
             prove_present: true,
+            #[cfg(debug_assertions)]
+            prove_scratch: false,
         }
     }
 }

@@ -321,6 +321,8 @@ fn run_digest_600_inner(
                 dark: false,
                 #[cfg(debug_assertions)]
                 prove_present: false,
+                #[cfg(debug_assertions)]
+                prove_scratch: false,
             },
         );
         if t == 180 {

@@ -106,3 +106,108 @@ fn seeded_a_walk_that_filters_after_visiting_is_refused() {
         );
     }
 }
+
+struct Masks;
+impl Game for Masks {
+    type Args = u32;
+    fn registration() -> Registration {
+        meter::register::<Two>(Registration::new())
+    }
+    fn setup(w: &mut World, masks: &u32) {
+        for mask in 1..=*masks {
+            spawn_mask(w, mask);
+        }
+    }
+    fn tick(_: &mut World, _: &Input, _: &u32) {}
+}
+fn spawn_mask(w: &mut World, mask: u32) -> Entity {
+    w.spawn((
+        Transform(Pose {
+            translation: Vec3::splat(0.5),
+            ..Pose::IDENTITY
+        }),
+        Extent { half: Vec3::ZERO },
+        Layers(mask),
+    ))
+}
+#[cfg(debug_assertions)]
+fn shrunk(masks: u32, seeds: &[Seed]) -> Check {
+    let mut sim = Sim::new::<Masks>(masks, 1, Identity::default()).map_err(text)?;
+    inject(&mut sim, seeds);
+    let entities = sim.edit(|w| spatial::of(w).within(Vec3::splat(0.5), 0.1, Filter::ALL));
+    sim.edit(|w| {
+        for e in &entities[1..] {
+            w.despawn(*e);
+        }
+    });
+    let mut rebuilt = Sim::load::<Masks>(&sim.save()).map_err(text)?;
+    let mut visits = Vec::new();
+    for sim in [&mut sim, &mut rebuilt] {
+        sim.edit(|w| -> Check {
+            proven(w, "after masks shrink")?;
+            meter::reset_work(w);
+            let found = spatial::of(w).within(Vec3::splat(0.5), 0.1, Filter::ALL);
+            visits.push(meter::work(w).runs);
+            ensure!(found == entities[..1], "shrink changed the answer");
+            Ok(())
+        })?;
+    }
+    // Bound before the run: one live mask costs one run, as after a rebuild.
+    ensure!(
+        visits == [1, 1],
+        "shrink walked {visits:?} runs after {masks} masks; bound is one"
+    );
+    eprintln!("shrink from {masks} masks: kept/rebuilt runs={visits:?}");
+    Ok(())
+}
+#[test]
+#[cfg(debug_assertions)]
+fn emptied_runs_do_not_cost_queries() {
+    for masks in [8, 64] {
+        shrunk(masks, &[]).unwrap();
+    }
+}
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_empty_runs_in_the_active_list_are_refused() {
+    for masks in [8, 64] {
+        refused(shrunk(masks, &[Seed::EmptyRuns]), "shrink walked");
+    }
+}
+fn changed_mask(reuse: bool, seeds: &[Seed]) -> Check {
+    let mut sim = Sim::new::<Masks>(2, 1, Identity::default()).map_err(text)?;
+    let e = sim.edit(|w| spatial::of(w).within(Vec3::splat(0.5), 0.1, Filter::layers(2))[0]);
+    inject(&mut sim, seeds);
+    let changed = if reuse {
+        sim.edit(|w| {
+            w.despawn(e);
+        });
+        sim.edit(|w| {
+            spatial::of(w);
+        });
+        sim.edit(|w| spawn_mask(w, 4))
+    } else {
+        sim.edit(|w| {
+            w.require_mut::<Layers>(e).0 = 4;
+        });
+        e
+    };
+    sim.edit(|w| {
+        let found = spatial::of(w).within(Vec3::splat(0.5), 0.1, Filter::layers(4));
+        ensure!(found == [changed], "stale mask hid the changed entity");
+        proven(w, "after mask refresh")
+    })
+}
+#[test]
+fn masks_refresh_after_layer_edits_and_empty_run_reuse() {
+    for reuse in [false, true] {
+        changed_mask(reuse, &[]).unwrap();
+    }
+}
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_stale_masks_are_refused() {
+    for reuse in [false, true] {
+        refused(changed_mask(reuse, &[Seed::StaleMasks]), "stale mask");
+    }
+}
