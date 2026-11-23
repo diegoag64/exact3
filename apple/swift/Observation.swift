@@ -22,6 +22,9 @@ final class FrameObserver: NSObject {
 #if SCENE_ADMISSION_ACCEPTANCE
     let sceneAdmission = SceneAdmissionObserver()
 #endif
+#if NESTED_PAGING_FIXTURE
+    let paging = PagingWitness()
+#endif
 #if NAVIGATION && !RESIDENT
     var walk: [[String: Any]] = [], walkStart = CACurrentMediaTime(), walkKeyboard: WalkKeyboard?, walkNext = 0
 #if NAV_POP_ACCEPTANCE
@@ -60,6 +63,9 @@ final class FrameObserver: NSObject {
         ticks += 1
         // Later ticks give the system time to present before the checks screenshot from outside.
         guard ticks >= 3, let controller = controller, let name = argument("--tree") else { return }
+#if NESTED_PAGING_FIXTURE
+        if paging.read(self, controller) { return }
+#endif
 #if VIEWPORT && DEVELOPMENT
         if CommandLine.arguments.contains("--safe-area-work") {
             sampleViewport(controller, name)

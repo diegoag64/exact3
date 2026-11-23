@@ -1010,6 +1010,17 @@ fn build_at(
         sources.push(root().join("apple/swift/Observation.swift"));
     }
     if simulator {
+        let paging_fixture = matches!(
+            app,
+            "nested-paging" | "nested-paging-direct" | "nested-paging-placements"
+        );
+        if paging_fixture {
+            sources.extend(
+                ["Witness.swift", "PlacementWitness.swift"]
+                    .map(|file| root().join("apple/tool/tests/nested_paging").join(file)),
+            );
+            args.extend(strings(&["-D", "NESTED_PAGING_FIXTURE"]));
+        }
         if app == "scene-admission" || (canvas && development) {
             sources.push(root().join("apple/tool/tests/scene_admission/ScrollGeometry.swift"));
         }
