@@ -105,7 +105,12 @@ fn law(n: u32, seeds: &[Seed]) -> Check {
         spatial::of(w);
         meter::work(w)
     });
-    let none = spatial::Work::default();
+    // The crowded reading is of the cells as they are, not work.
+    let none = spatial::Work {
+        crowded: idle.crowded,
+        crowded_cell: idle.crowded_cell,
+        ..spatial::Work::default()
+    };
     ensure!(
         idle == none,
         "a refresh with nothing moved at {n} entities did {idle:?}"

@@ -14,7 +14,7 @@ fn raise(code: &'static str, arguments: Vec<Argument>) -> ! {
         broken.clear();
         broken
     };
-    std::panic::panic_any(Refusal { code, arguments });
+    exact_game_render_core::refusal::raise_refusal(Refusal { code, arguments })
 }
 
 macro_rules! refusals {

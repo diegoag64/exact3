@@ -62,14 +62,7 @@ pub(crate) fn check_quat(q: Quat, what: &str) -> Quat {
 }
 
 pub(crate) fn check_lens(lens: Lens) {
-    match lens {
-        Lens::Orthographic { height, .. } => check_pos(height, "orthographic height"),
-        Lens::Perspective { fov_y, near, .. } => {
-            assert!(fov_y > 0.0 && fov_y < core::f32::consts::PI, "bad fov_y");
-            check_pos(near, "perspective near");
-        }
-        other => panic!("unsupported lens: {other:?}"),
-    }
+    lens.validate();
 }
 
 /// Validates `at`, refusing negative or non-finite values by name; returns `Some(held_shot)`
@@ -103,20 +96,10 @@ pub(crate) fn ndc_box(s: Size, r: Rect, m: f32) -> [f32; 4] {
     ]
 }
 
-/// Translation shifting camera centre to `safe`'s centre while `Lens` lacks shift.
-pub(crate) fn safe_shift(rot: Quat, lens: Lens, s: Size, safe: Rect, depth: f32) -> Vec3 {
+/// Frames the safe rectangle with a depth-independent optical offset.
+pub(crate) fn safe_lens(lens: Lens, s: Size, safe: Rect) -> Lens {
     let [x0, x1, y0, y1] = ndc_box(s, safe, 0.0);
-    let (cx, cy) = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
-    if cx == 0.0 && cy == 0.0 {
-        return Vec3::ZERO;
-    }
-    let hh = match lens {
-        Lens::Orthographic { height, .. } => height * 0.5,
-        Lens::Perspective { fov_y, .. } => depth.max(0.0) * tan(fov_y * 0.5),
-        _ => 0.0,
-    };
-    let (r, u, _) = basis(rot);
-    -(r * (cx * hh * (s.width / s.height)) + u * (cy * hh))
+    lens.with_shift(lens.shift() + Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1)))
 }
 
 /// Projects `world` to NDC (`[-1, 1]`, `+y` up); `None` if behind perspective near plane.
@@ -124,13 +107,14 @@ pub(crate) fn project_ndc(cam: &Camera, s: Size, world: Vec3) -> Option<Vec2> {
     let (d, asp) = (world - cam.pose.translation, s.width / s.height);
     let (r, u, b) = basis(cam.pose.rotation);
     let (dx, dy) = (r.dot(d), u.dot(d));
+    let shift = cam.lens.shift();
     match cam.lens {
         Lens::Orthographic { height: h, .. } => {
-            Some(Vec2::new(dx / (h * 0.5 * asp), dy / (h * 0.5)))
+            Some(Vec2::new(dx / (h * 0.5 * asp), dy / (h * 0.5)) + shift)
         }
         Lens::Perspective { fov_y, near, .. } => {
             let (depth, f) = (-b.dot(d), 1.0 / tan(fov_y * 0.5));
-            (depth > near).then(|| Vec2::new(dx * (f / asp) / depth, dy * f / depth))
+            (depth > near).then(|| Vec2::new(dx * (f / asp) / depth, dy * f / depth) + shift)
         }
         _ => None,
     }
@@ -177,6 +161,8 @@ pub(crate) fn smooth_angle(cur: f32, tgt: f32, hl: f32, snap: f32) -> f32 {
 
 pub(crate) fn blend_camera(a: Camera, b: Camera, curve: Curve, t: f32, short_arc: bool) -> Camera {
     use Lens::*;
+    a.lens.validate();
+    b.lens.validate();
     let w = match curve {
         Curve::Linear => t,
         Curve::EaseIn => t * t,
@@ -206,7 +192,7 @@ pub(crate) fn blend_camera(a: Camera, b: Camera, curve: Curve, t: f32, short_arc
     };
     let lens = match (a.lens, b.lens) {
         (Orthographic { height: x, .. }, Orthographic { height: y, .. }) => {
-            Lens::orthographic(x.lerp(y, w))
+            Lens::orthographic(x.lerp(y, w)).with_shift(a.lens.shift().lerp(b.lens.shift(), w))
         }
         (
             Perspective {
@@ -219,7 +205,8 @@ pub(crate) fn blend_camera(a: Camera, b: Camera, curve: Curve, t: f32, short_arc
                 near: nb,
                 ..
             },
-        ) => Lens::perspective(fa.lerp(fb, w), na.lerp(nb, w)),
+        ) => Lens::perspective(fa.lerp(fb, w), na.lerp(nb, w))
+            .with_shift(a.lens.shift().lerp(b.lens.shift(), w)),
         _ if w >= 0.5 => b.lens,
         _ => a.lens,
     };

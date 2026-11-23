@@ -7,33 +7,56 @@ import { input, argumentsShape, tickRate, seed } from './schema.mjs';
 
 const cap = 4, step = 1000 / tickRate;
 export function serve() {
-let wasm, pointer, device, submitFrame, raw, refusals = {}, held = true, suspended = false, failed = false;
+let wasm, pointer, device, submitFrame, raw, refusals, held = true, suspended = false, failed = false;
 let resting = false;
 let callback, last = 0, remainder = 0, inputPending = false, submission = 0n;
 let chain = Promise.resolve();
 const output = () => new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wasm.output_len(pointer));
-const refusal = raw => refusals[raw] ? `${raw}: ${refusals[raw].template}` : raw;
-const message = () => {
+// The refusal table is fetched at the first refusal that needs it, once while it is
+// held; a fetch that fails, or a table that is not an object, is fetched at the next.
+const table = () => refusals ??= fetch(new URL('./refusals.json', import.meta.url))
+  .then(r => r.ok ? r.json() : null).then(rows => rows instanceof Object ? rows : Promise.reject())
+  .catch(() => { refusals = undefined; return null; });
+// A receipt's sentence: any fault of the table gives the code and says so.
+async function sentence(bytes) {
+  const text = new TextDecoder().decode(bytes), typed = bytes[0] === 0;
+  if (!typed && !/^E\d{4}$/.test(text)) return text;
+  const code = typed ? text.slice(1, 6) : text, rows = await table();
+  try {
+    const found = typed ? decodeRefusal(bytes, rows) : typeof rows[code].template === 'string' && `${code}: ${rows[code].template}`;
+    if (typeof found === 'string') return found;
+  } catch {}
+  return `${code}: the refusal table could not be read; fix: reload the page`;
+}
+// A refusal's bytes are copied at once; its sentence is made once, where it is first reported.
+const refused = (prefix = '') => {
   const length = wasm.panic_len();
   const bytes = length
     ? new Uint8Array(wasm.memory.buffer, wasm.panic_message(), length)
     : new Uint8Array(wasm.memory.buffer, wasm.message(pointer), wasm.message_len(pointer));
-  return decodeRefusal(bytes, refusals) ?? refusal(new TextDecoder().decode(bytes));
+  return Object.assign(Error(prefix), { bytes: new Uint8Array(bytes) });
 };
+let poison;
+const poisoned = () => poison ??= refused('poisoned session: ');
+const describe = async error => error?.bytes ? (error.described ??= sentence(error.bytes).then(text => Error(error.message + text))) : error;
 const invoke = (name, ...args) => {
-  if (failed || wasm.panicked(pointer)) throw Error(`poisoned session: ${message()}`);
-  try { if (wasm[name](pointer, ...args) !== 0) throw Error(message()); }
-  catch (error) { if (wasm.panicked(pointer)) throw Error(message()); throw error; }
+  if (failed || wasm.panicked(pointer)) throw poisoned();
+  try { if (wasm[name](pointer, ...args) !== 0) throw refused(); }
+  catch (error) { if (wasm.panicked(pointer)) throw poisoned(); throw error; }
 };
 const read = name => { invoke(name); return JSON.parse(new TextDecoder().decode(output())); };
 const state = () => { const s = read('state'); if (s.game.x_bits !== undefined) { const b = new ArrayBuffer(4), v = new DataView(b); v.setUint32(0, s.game.x_bits, true); s.game.x = v.getFloat32(0, true); delete s.game.x_bits; } return { ...s, ...s.game, cap }; };
 const put = bytes => {
-  if (wasm.panicked(pointer)) throw Error(`poisoned session: ${message()}`);
-  const ptr = wasm.allocate(pointer, bytes.length); if (!ptr) throw Error(message());
+  if (wasm.panicked(pointer)) throw poisoned();
+  const ptr = wasm.allocate(pointer, bytes.length); if (!ptr) throw refused();
   new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
 };
 const stopCallback = () => { if (callback !== undefined) cancelAnimationFrame(callback); callback = undefined; };
-const fail = error => { if (failed) return; failed = true; stopCallback(); if (wasm?.panicked(pointer)) error = Error(`poisoned session: ${message()}`); console.error(error); postMessage(record('failure', { error: String(error) })); };
+const fail = async error => {
+  if (failed) return; failed = true; stopCallback();
+  if (wasm?.panicked(pointer)) error = poisoned();
+  error = await describe(error); console.error(error); postMessage(record('failure', { error: String(error) }));
+};
 const enqueue = fn => { chain = chain.then(fn).catch(fail); };
 const drain = async () => {
   while (device.pending()) {
@@ -86,7 +109,6 @@ async function dispatch(data) {
     case 'start': {
       if (wasm) throw Error('session exists; fix: start a fresh worker');
       const { canvas, facts, options } = data;
-      refusals = await (await fetch(new URL('./refusals.json', import.meta.url))).json();
       const request = async () => {
         if (!navigator.gpu) throw Error('WebGPU unavailable; fix: enable WebGPU in a secure browser');
         const adapter = await navigator.gpu.requestAdapter();
@@ -133,7 +155,8 @@ async function dispatch(data) {
 onmessage = ({ data }) => enqueue(async () => {
   try { data = record(data.type, data); postMessage(record('reply', { id: data.id, result: await dispatch(data), error: '' })); }
   catch (error) {
-    if (wasm?.panicked(pointer)) error = Error(`poisoned session: ${message()}`);
+    if (wasm?.panicked(pointer)) error = poisoned();
+    error = await describe(error);
     postMessage(record('reply', { id: data.id, result: undefined, error: String(error) }));
     if (wasm?.panicked(pointer)) fail(error);
   }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
-export const seeds = ['encoder-token', 'queued-borrow', 'rest-wake', 'held-recovery', 'picture', 'clock-picture', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save', 'encoder-module', 'encoder-pointer', 'arena-borrow', 'arena-copy', 'rate', 'suspended-advance', 'contact-capture', 'contact-blur', 'contact-suspend', 'atomic-resize', 'panic-message', 'one-session', 'rest-callback', 'wake', 'typed-refusal'];
+export const seeds = ['encoder-token', 'queued-borrow', 'rest-wake', 'held-recovery', 'picture', 'clock-picture', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save', 'encoder-module', 'encoder-pointer', 'arena-borrow', 'arena-copy', 'rate', 'suspended-advance', 'contact-capture', 'contact-blur', 'contact-suspend', 'atomic-resize', 'panic-message', 'one-session', 'rest-callback', 'wake', 'typed-refusal', 'eager-table', 'table-per-refusal', 'table-failure', 'table-fault', 'receipt-twice', 'raise-unwritten'];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const cleanRefusal = value => String(value)
@@ -64,7 +64,78 @@ async function pageRefusal(browser, url, trigger, expected, label) {
   } finally { await page.close(); }
 }
 
-export async function acceptance(browser, origin, seed, profile = 'release', directory = 'game/web/dist') {
+export const STOPPED = 'E0003: the game stopped; run the development build to read why';
+const PANICKED = 'E0001: game panicked; fix: open a new session from a save';
+/** Whether the build in `directory` aborts at once on a panic: a delivery on a nightly. */
+export async function builtAborts(directory) {
+  const built = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8'));
+  return built.profile === 'release' && built.toolchain.name !== 'stable';
+}
+
+/** What the check's server answers for the refusal table's faults; any other path is served from the build. */
+export function tableFaults(directory) {
+  const asked = new Set();
+  const real = async () => new Response(await readFile(`${directory}/refusals.json`));
+  return async path => {
+    if (path === '/check/no-code.json') return new Response('{}');
+    if (path === '/check/not-json.json') return new Response('the refusal table');
+    // Each page asks for a path of its own, which fails the first time it is asked for.
+    if (/^\/check\/flaky-\d+\.json$/.test(path)) return asked.has(path) ? real() : (asked.add(path), new Response('', { status: 503 }));
+    if (path === '/check/slow.json') { await new Promise(resolve => setTimeout(resolve, 1500)); return real(); }
+  };
+}
+
+/** A panic is shown once, and every reply says what the page shows, whatever the refusal table does. */
+let pages = 0;
+async function shownOnce(browser, origin, aborts, served) {
+  const fallback = `${aborts ? 'E0003' : 'E0001'}: the refusal table could not be read; fix: reload the page`;
+  const requests = table => served.filter(path => path === `/check/${table}`).length;
+  const cases = {};
+  for (const [name, table, expected, second] of [['withoutCode', 'no-code.json', fallback], ['notJson', 'not-json.json', fallback], ['failsThenSucceeds', `flaky-${++pages}.json`, fallback], ['inFlight', 'slow.json', aborts ? STOPPED : PANICKED, true]]) {
+    const page = await browser.newPage(), before = requests(table);
+    try {
+      await page.goto(`${origin}/check/index.html?held&panic=3&table=${table}`); await page.evaluate(() => window.game);
+      const seen = await page.evaluate(async second => {
+        const status = document.querySelector('#status'), shown = [], game = await window.game;
+        new MutationObserver(records => shown.push(...records.map(() => status.textContent))).observe(status, { childList: true, characterData: true, subtree: true });
+        const settle = call => Promise.race([call.then(() => 'no refusal', String), new Promise(resolve => setTimeout(() => resolve('no reply'), 5000))]);
+        const replies = await Promise.all([settle(game.advance(3)), ...(second ? [settle(game.advance(1))] : [])]);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        return { replies, shown };
+      }, !!second);
+      const shown = seen.shown.map(cleanRefusal), replies = seen.replies.map(cleanRefusal);
+      assert.deepEqual(shown, [expected], `${name}: the page shows the refusal once`);
+      assert(replies.every(reply => reply === expected), `${name}: every reply says what the page shows: ${JSON.stringify(replies)}`);
+      if (second) assert.equal(requests(table) - before, 1, `${name}: one request for two refusals`);
+      cases[name] = shown[0];
+    } finally { await page.close(); }
+  }
+  return cases;
+}
+
+/** A delivery fetches its refusal table at the first refusal, once, and says so when it cannot. */
+async function tableFetches(browser, origin, served, aborts) {
+  const fetched = () => served.filter(path => path.endsWith('/refusals.json')).length;
+  const counted = async (run, unreachable = false) => {
+    const page = await browser.newPage(), before = fetched();
+    try {
+      await page.goto(`${origin}/check/index.html?held${unreachable ? '&table=missing.json' : ''}`); await page.evaluate(() => window.game);
+      const shown = await run(page);
+      return { requests: fetched() - before, shown };
+    } finally { await page.close(); }
+  };
+  const refuse = async (page, bytes) => { let text = ''; await assert.rejects(call(page, 'load', bytes), e => { text = cleanRefusal(e); return true; }); return text; };
+  const quiet = await counted(async page => { await call(page, 'advance', 60); await call(page, 'draw', 1); await call(page, 'save'); });
+  assert.equal(quiet.requests, 0, 'no request for the refusal table in a run without a refusal');
+  const two = await counted(async page => [await refuse(page, []), await refuse(page, [...Buffer.from('EXACT3GS'), 99, 0, 0, 0])]);
+  assert.equal(two.requests, 1, 'one request for the refusal table for two refusals');
+  const lost = await counted(page => refuse(page, []), true);
+  assert.equal(lost.shown, 'E0114: the refusal table could not be read; fix: reload the page', 'a failed fetch shows the code and says so');
+  return { withoutRefusal: quiet.requests, twoRefusals: two.requests, unreachable: lost.shown, faults: await shownOnce(browser, origin, aborts, served) };
+}
+
+/** The refusal and panic cases, run on every toolchain a delivery is built with. */
+export async function refusalCases(browser, origin, profile, aborts, served) {
   const atlas = await pageRefusal(
     browser,
     `${origin}/check/index.html?held&panic=4294967295`,
@@ -108,6 +179,71 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
         'E0002: refusal receipt exceeded 1,024 bytes; fix: see the console or reproduce in a development build',
         'oversized typed refusal reports distinct overflow code',
       );
+  const page = await browser.newPage({ viewport: { width: 800, height: 800 } });
+  try {
+    await page.goto(`${origin}/check/index.html?held`); await page.evaluate(() => window.game);
+    await call(page, 'advance', 60);
+    let loadEmpty = '';
+    await assert.rejects(call(page, 'load', []), error => {
+      loadEmpty = cleanRefusal(error);
+      return loadEmpty === 'the bytes are not a save of this engine; fix: load a compatible save';
+    });
+    let saveVersion = '';
+    await assert.rejects(call(page, 'load', [...Buffer.from('EXACT3GS'), 99, 0, 0, 0]), error => {
+      saveVersion = cleanRefusal(error);
+      return saveVersion === "the save's format is version 99; this build reads 5; fix: load a compatible save";
+    });
+    // A save whose header holds the receipt as [f32; 2]: its type id is in the sentence, its name in the sidecar.
+    const names = await (await fetch(`${origin}/names.json`)).json(), id = Object.keys(names).find(k => names[k] === 'Receipt');
+    const save = Buffer.from(await call(page, 'save')), key = Buffer.alloc(8); key.writeBigUInt64LE(BigInt(id));
+    const at = save.indexOf(Buffer.concat([Buffer.from([15]), key]));
+    assert(at > 0 && save[at + 17] === 13 && save[at + 22] === 7, 'the receipt shape is [i32; 2] in the header');
+    save[at + 22] = 9;
+    let incompatible = '';
+    await assert.rejects(call(page, 'load', [...save]), error => { incompatible = cleanRefusal(error); return true; });
+    assert.equal(incompatible, `type ${id} was saved in a shape it no longer has; register a migration; fix: load a compatible save`, 'an incompatible save names its type');
+    const pastBytes = await page.evaluate(async () => {
+      const { encode } = await import('/wire.mjs');
+      const { input } = await import('/schema.mjs');
+      return [...encode({ at: 0n, player: 0, kind: { name: 'Pressed', 0: 'right' } }, input)];
+    });
+    let pastInput = '';
+    await assert.rejects(call(page, 'rawInput', pastBytes), error => {
+      pastInput = cleanRefusal(error);
+      return pastInput === 'an input for tick 0 cannot be admitted at tick 60: stamp it with a tick that has not run';
+    });
+    await page.close();
+    const table = profile === 'release' ? await tableFetches(browser, origin, served, aborts) : 'the development build carries its sentences';
+    return { refusals: { loadEmpty, saveVersion, incompatible, badArg, pastInput, drawRange, atlas, circleRadius }, receiptOverflow, table, incompatible: { id, name: names[id] } };
+  } finally { if (!page.isClosed()) await page.close(); }
+}
+
+/** A panic is reported once, the loop stops and the page stays responsive. */
+export async function panicCase(browser, origin, profile, aborts) {
+  const doomed = await browser.newPage({ viewport: { width: 800, height: 800 } });
+  try {
+    await doomed.goto(`${origin}/check/index.html?held&panic=3`); await doomed.evaluate(() => window.game);
+    let panicMessage;
+    await doomed.evaluate(() => {
+      window.panicNotifications = 0;
+      new MutationObserver(() => window.panicNotifications++).observe(document.querySelector('#status'), { childList: true });
+    });
+    const panicPattern = profile === 'development' ? /fixture panic at tick 3/ : aborts ? /E0003: the game stopped; run the development build to read why/ : /E0001: game panicked/;
+    await assert.rejects(call(doomed, 'advance', 3), error => { panicMessage = String(error); return panicPattern.test(panicMessage); });
+    await frames(doomed, 3); await call(doomed, 'barrier');
+    assert.equal(await doomed.evaluate(() => window.panicNotifications), 1, 'panic reported once');
+    assert.match(await doomed.locator('#status').textContent(), panicPattern, 'the page shows the panic');
+    await assert.rejects(call(doomed, 'advance', 1), /poison/);
+    assert.equal(await doomed.evaluate(() => window.panicNotifications), 1, 'later refusal does not repeat panic');
+    assert.equal(await doomed.evaluate(() => 1 + 1), 2, 'page responsive after panic');
+    return panicMessage.split('\n')[0];
+  } finally { await doomed.close(); }
+}
+
+export async function acceptance(browser, origin, seed, profile = 'release', directory = 'game/web/dist', served = []) {
+  const toolchain = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')).toolchain.name;
+  const aborts = await builtAborts(directory);
+  const { refusals, receiptOverflow, table, incompatible } = await refusalCases(browser, origin, profile, aborts, served);
   const checks = ['refusals', 'receipt-overflow'], failures = [], pages = [];
   const open = async (query = '', ratio = 1) => {
     const page = await browser.newPage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: ratio });
@@ -129,26 +265,6 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
     assert(draw.report.colours.length >= 5, 'report has the fixture colours');
     await picture(page, draw); checks.push('picture');
     assert.equal((await call(page, 'draw', 0.1)).report.phase, 0.1, `${profile} report preserves phase`);
-    let loadEmpty = '';
-    await assert.rejects(call(page, 'load', []), error => {
-      loadEmpty = cleanRefusal(error);
-      return loadEmpty === 'the bytes are not a save of this engine; fix: load a compatible save';
-    });
-    let saveVersion = '';
-    await assert.rejects(call(page, 'load', [...Buffer.from('EXACT3GS'), 99, 0, 0, 0]), error => {
-      saveVersion = cleanRefusal(error);
-      return saveVersion === "the save's format is version 99; this build reads 5; fix: load a compatible save";
-    });
-    const pastBytes = await page.evaluate(async () => {
-      const { encode } = await import('/wire.mjs');
-      const { input } = await import('/schema.mjs');
-      return [...encode({ at: 0n, player: 0, kind: { name: 'Pressed', 0: 'right' } }, input)];
-    });
-    let pastInput = '';
-    await assert.rejects(call(page, 'rawInput', pastBytes), error => {
-      pastInput = cleanRefusal(error);
-      return pastInput === 'an input for tick 0 cannot be admitted at tick 60: stamp it with a tick that has not run';
-    });
 
     const script = async page => {
       const results = [];
@@ -224,22 +340,8 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
     assert.equal(await picture(liveLoss, await call(liveLoss, 'draw', 1)), restingPicture, 'live loss restores pixels'); checks.push('loss');
     await liveLoss.close();
 
-    const doomed = await open('panic=3'); let panicMessage;
-    await doomed.evaluate(() => {
-      window.panicNotifications = 0;
-      new MutationObserver(() => window.panicNotifications++).observe(document.querySelector('#status'), { childList: true });
-    });
-    const panicPattern = profile === 'development' ? /fixture panic at tick 3/ : /E0001: game panicked/;
-    await assert.rejects(call(doomed, 'advance', 3), error => { panicMessage = String(error); return panicPattern.test(panicMessage); });
-    await frames(doomed, 3); await call(doomed, 'barrier');
-    assert.equal(await doomed.evaluate(() => window.panicNotifications), 1, 'panic reported once');
-    await assert.rejects(call(doomed, 'advance', 1), /poison/);
-    assert.equal(await doomed.evaluate(() => window.panicNotifications), 1, 'later refusal does not repeat panic');
-    assert.equal(await doomed.evaluate(() => 1 + 1), 2, 'page responsive after panic');
-    if (panicPattern.test(panicMessage)) checks.push('panic');
-    else failures.push({ check: 'panic', reason: 'wasm abort retains poison and stops once, but loses its delivery refusal', observed: panicMessage.split('\n')[0] });
+    const panicMessage = await panicCase(browser, origin, profile, aborts); checks.push('panic');
 
-    await doomed.close();
     page = await open(); await call(page, 'advance', 30); const save = await call(page, 'save');
     await call(page, 'advance', 30); const continuous = await call(page, 'state');
     await page.reload(); await page.evaluate(() => window.game); await call(page, 'load', save);
@@ -254,8 +356,12 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
     return {
       checks,
       failures,
-      refusals: { loadEmpty, saveVersion, badArg, pastInput, drawRange, atlas, circleRadius },
+      toolchain,
+      table,
+      incompatible,
+      refusals,
       receiptOverflow,
+      panic: panicMessage,
       rest,
       cpu: { ...cpu, median: median(cpu.blocks) },
       firstFrameMs: { samples: firstFrames.length, median: median(firstFrames), boundary: 'navigation to worker ready after first frame submission' },

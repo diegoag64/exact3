@@ -6,9 +6,10 @@
 //! reach saved state.
 
 use crate::looks::{Delta, Looks, Owner, RowKey};
-use crate::math::Pose;
+use crate::math::{Pose, Vec2};
 use crate::present::{Instance, Key, Run};
 use crate::registry::Look;
+use crate::{Lifetime, Read, Settings, Sim, Tick};
 use exact_game_store::Entity;
 
 /// A size in points.
@@ -57,23 +58,81 @@ pub struct Insets {
 pub enum Lens {
     /// Parallel rays: `height` world units fill the view's height.
     #[non_exhaustive]
-    Orthographic { height: f32 },
+    Orthographic { height: f32, shift: Vec2 },
     /// Rays from a point: `fov_y` is the vertical field of view in radians, and
     /// `near` the distance of the nearest thing drawn.
     #[non_exhaustive]
-    Perspective { fov_y: f32, near: f32 },
+    Perspective { fov_y: f32, near: f32, shift: Vec2 },
 }
 
 impl Lens {
     /// Parallel rays: `height` world units fill the view's height.
     pub fn orthographic(height: f32) -> Lens {
-        Lens::Orthographic { height }
+        Lens::Orthographic {
+            height,
+            shift: Vec2::ZERO,
+        }
     }
 
     /// Rays from a point, with a vertical field of view of `fov_y` radians, that
     /// draw nothing nearer than `near`.
     pub fn perspective(fov_y: f32, near: f32) -> Lens {
-        Lens::Perspective { fov_y, near }
+        Lens::Perspective {
+            fov_y,
+            near,
+            shift: Vec2::ZERO,
+        }
+    }
+    /// Moves the optical centre by an NDC offset; refuses invalid lens fields.
+    pub fn with_shift(self, value: Vec2) -> Self {
+        self.shifted::<false>(value)
+    }
+    fn shifted<const SKIP: bool>(mut self, value: Vec2) -> Self {
+        match &mut self {
+            Self::Orthographic { shift, .. } | Self::Perspective { shift, .. } => *shift = value,
+        }
+        if !SKIP {
+            self.validate();
+        }
+        self
+    }
+    /// Refuses every non-finite or out-of-range field, naming its value and repair.
+    pub fn validate(&self) {
+        let field = |name: &str, value: f32, valid: bool, repair: &str| {
+            if !value.is_finite() || !valid {
+                #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+                {
+                    let _ = (name, value, repair);
+                    panic!("E0001");
+                }
+                #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+                panic!("lens {name}={value}: use {repair}");
+            }
+        };
+        let shift = match *self {
+            Self::Orthographic { height, shift } => {
+                field("height", height, height > 0., "a finite height > 0");
+                shift
+            }
+            Self::Perspective { fov_y, near, shift } => {
+                field(
+                    "fov_y",
+                    fov_y,
+                    fov_y > 0. && fov_y < core::f32::consts::PI,
+                    "a finite fov_y in (0, pi)",
+                );
+                field("near", near, near > 0., "a finite near > 0");
+                shift
+            }
+        };
+        field("shift.x", shift.x, true, "a finite shift.x offset");
+        field("shift.y", shift.y, true, "a finite shift.y offset");
+    }
+    /// The optical centre's NDC offset.
+    pub fn shift(&self) -> Vec2 {
+        match self {
+            Self::Orthographic { shift, .. } | Self::Perspective { shift, .. } => *shift,
+        }
     }
 }
 
@@ -103,10 +162,129 @@ pub struct Camera {
 }
 
 impl Camera {
-    /// A camera at a pose, projecting through a lens.
+    /// A camera at a pose; refuses non-finite or out-of-range lens fields.
     pub fn new(pose: Pose, lens: Lens) -> Camera {
+        lens.validate();
         Camera { pose, lens }
     }
+}
+
+/// What a rig is told each tick besides the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RigTick {
+    pub tick: Tick,
+    pub size: Size,
+    pub safe: Rect,
+    pub settings: Settings,
+}
+
+impl RigTick {
+    /// Creates the per-tick view facts passed to [`Rig::step`].
+    pub fn new(tick: Tick, size: Size, safe: Rect, settings: Settings) -> Self {
+        Self {
+            tick,
+            size,
+            safe,
+            settings,
+        }
+    }
+}
+
+/// What a step produced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Shot {
+    pub camera: Camera,
+    /// Suppresses interpolation from the previous camera.
+    pub cut: bool,
+    /// The rig has motion pending even if the world stays unchanged.
+    pub moving: bool,
+}
+
+impl Shot {
+    /// Creates a shot with its camera, discontinuity flag, and pending-motion flag.
+    pub fn new(camera: Camera, cut: bool, moving: bool) -> Self {
+        Self {
+            camera,
+            cut,
+            moving,
+        }
+    }
+}
+
+/// Camera behaviour owned by a view and stepped once per simulation tick.
+/// Rigs transfer between host threads; their state must be `Send`.
+/// ```compile_fail,E0277
+/// use exact_game_core::{Rig, RigTick, Shot, Read};
+/// #[derive(Clone)]
+/// struct Local(std::rc::Rc<()>);
+/// impl Rig for Local {
+///     fn step(&mut self, _: &Read, _: &RigTick) -> Shot { unreachable!() }
+///     fn cut(&mut self) {}
+///     fn clone_rig(&self) -> Box<dyn Rig> { Box::new(self.clone()) }
+/// }
+/// ```
+pub trait Rig: Send + 'static {
+    /// Once a tick, after the tick, while its view is attached, drawn or not.
+    fn step(&mut self, w: &Read, at: &RigTick) -> Shot;
+    /// The next step starts from where the rig wants to be, with no motion carried over.
+    fn cut(&mut self);
+    /// A copy with the same configuration and the same motion, for a checkpoint.
+    fn clone_rig(&self) -> Box<dyn Rig>;
+}
+
+impl Clone for Box<dyn Rig> {
+    fn clone(&self) -> Self {
+        (**self).clone_rig()
+    }
+}
+
+impl Rig for Box<dyn Rig> {
+    fn step(&mut self, w: &Read, at: &RigTick) -> Shot {
+        (**self).step(w, at)
+    }
+    fn cut(&mut self) {
+        (**self).cut();
+    }
+    fn clone_rig(&self) -> Box<dyn Rig> {
+        (**self).clone_rig()
+    }
+}
+
+trait RigSlot: Rig {
+    fn any(&mut self) -> &mut dyn core::any::Any;
+    fn copy(&self) -> Box<dyn RigSlot>;
+}
+impl<T: Rig + Clone> RigSlot for T {
+    fn any(&mut self) -> &mut dyn core::any::Any {
+        self
+    }
+    fn copy(&self) -> Box<dyn RigSlot> {
+        Box::new(self.clone())
+    }
+}
+impl Clone for Box<dyn RigSlot> {
+    fn clone(&self) -> Self {
+        (**self).copy()
+    }
+}
+
+/// A view's typed rig and camera history, kept beside a world checkpoint.
+/// It has no encoding and cannot enter a save or hash.
+#[derive(Clone, Default)]
+pub struct KeptView {
+    id: ViewId,
+    generation: Option<Lifetime>,
+    published: Option<Tick>,
+    configured: Option<Tick>,
+    rig: Option<Box<dyn RigSlot>>,
+    camera: Option<Camera>,
+    before: Option<Camera>,
+    moving: bool,
+    tick: Option<Tick>,
+    lifetime: Option<Lifetime>,
+    cut: bool,
 }
 
 /// Which view of a world a `View` is. Its host gives it: the engine counts
@@ -130,9 +308,9 @@ pub struct View {
     /// Set while a run's declarations are applied. An application that a panic
     /// unwound out of leaves it set, and the one after it starts the overlay over.
     unfinished: bool,
-    camera: Option<Camera>,
-    /// The camera before the latest run of `view` changed it.
-    camera_before: Option<Camera>,
+    kept: KeptView,
+    #[cfg(all(test, debug_assertions))]
+    fault: Option<tests::Fault>,
 }
 
 impl View {
@@ -142,6 +320,10 @@ impl View {
             id,
             size,
             scale,
+            kept: KeptView {
+                id,
+                ..KeptView::default()
+            },
             ..View::default()
         }
     }
@@ -181,41 +363,169 @@ impl View {
         &self.looks
     }
 
-    /// The camera the game's `view` set at its last run, and the camera before
-    /// that run changed it: `None` when the run left it as it was, or set the
-    /// first. A frame interpolates between the two, as it does a look's values.
+    /// The displayed camera and its predecessor, absent on a cut or at rest.
     pub fn camera(&self) -> Option<(&Camera, Option<&Camera>)> {
-        Some((self.camera.as_ref()?, self.camera_before.as_ref()))
+        Some((self.kept.camera.as_ref()?, self.kept.before.as_ref()))
     }
 
-    pub(crate) fn tick(&self) -> ViewTick<'_> {
+    /// Keeps an independent rig copy and its configuration, step and publication ticks.
+    pub fn keep(&self) -> KeptView {
+        self.kept.clone()
+    }
+    /// Restores a sidecar for this view and history, no later than the world's tick.
+    /// Refuses a different view, history or future tick before changing this view.
+    pub fn put_back(&mut self, sim: &Sim, mut kept: KeptView) -> Result<(), &'static str> {
+        #[cfg(all(test, debug_assertions))]
+        let unchecked = self.fault == Some(tests::Fault::UncheckedKeep);
+        #[cfg(not(all(test, debug_assertions)))]
+        let unchecked = false;
+        if !unchecked {
+            if kept.id != self.id {
+                return Err("view mismatch: use this view's keep");
+            }
+            if kept.lifetime.as_ref() != Some(sim.lifetime()) {
+                return Err("history mismatch: use a keep from this simulation's history");
+            }
+            if kept.tick.max(kept.published).max(kept.configured) > Some(sim.tick()) {
+                return Err("future keep: use this view's keep at or before the world's tick");
+            }
+        }
+        kept.configured = Some(sim.tick());
+        #[cfg(all(test, debug_assertions))]
+        if self.fault == Some(tests::Fault::UnstampedPutBack) {
+            kept.configured = None;
+        }
+        kept.generation = Some(sim.presentation.clone());
+        self.kept = kept;
+        #[cfg(all(test, debug_assertions))]
+        if self.fault == Some(tests::Fault::ForgetTick) {
+            self.kept.tick = None;
+        }
+        #[cfg(all(test, debug_assertions))]
+        if self.fault == Some(tests::Fault::ForgetType) {
+            self.kept.rig = None;
+        }
+        Ok(())
+    }
+    /// Whether the displayed rig shot still has motion pending.
+    pub fn rig_moving(&self) -> bool {
+        self.kept.moving
+    }
+    /// Resets rig motion and cuts the next displayed camera.
+    pub fn cut_rig(&mut self) {
+        if let Some(rig) = &mut self.kept.rig {
+            rig.cut();
+        }
+        self.kept.camera = None;
+        self.kept.before = None;
+        self.kept.published = None;
+        self.kept.moving = false;
+        self.kept.tick = None;
+        self.kept.cut = true;
+    }
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn seeded(&self, fault: tests::Fault) -> bool {
+        self.fault == Some(fault)
+    }
+    pub(crate) fn attach(&mut self, sim: &Sim) -> bool {
+        let stale = self.kept.generation.as_ref() != Some(&sim.presentation);
+        #[cfg(all(test, debug_assertions))]
+        let stale = stale && self.fault != Some(tests::Fault::StaleGeneration);
+        #[cfg(all(test, debug_assertions))]
+        let stale = stale || self.fault == Some(tests::Fault::OverCut);
+        if self.kept.lifetime.as_ref() == Some(sim.lifetime()) && !stale {
+            return false;
+        }
+        self.cut_rig();
+        self.kept.lifetime = Some(sim.lifetime().clone());
+        self.kept.generation = Some(sim.presentation.clone());
+        true
+    }
+    fn rig_tick(&self, tick: Tick, settings: Settings) -> RigTick {
+        let (s, i) = (self.size, self.safe_area);
+        RigTick::new(
+            tick,
+            s,
+            Rect {
+                x: i.left,
+                y: i.top,
+                width: (s.width - i.left - i.right).max(0.0),
+                height: (s.height - i.top - i.bottom).max(0.0),
+            },
+            settings,
+        )
+    }
+    fn shot(&mut self, read: &Read, settings: &Settings) -> Option<Shot> {
+        if self.kept.tick == Some(read.tick()) {
+            return None;
+        }
+        let at = self.rig_tick(read.tick(), *settings);
+        let shot = self.kept.rig.as_mut()?.step(read, &at);
+        #[cfg(all(test, debug_assertions))]
+        if self.fault == Some(tests::Fault::DoubleStep) {
+            self.kept.rig.as_mut()?.step(read, &at);
+        }
+        self.kept.tick = Some(at.tick);
+        Some(shot)
+    }
+    fn validate_camera(&self, camera: Camera) {
+        #[cfg(all(test, debug_assertions))]
+        if self.fault == Some(tests::Fault::UncheckedLens) {
+            return;
+        }
+        camera.lens.validate();
+    }
+    fn show(&mut self, shot: Shot, tick: Tick) {
+        self.validate_camera(shot.camera);
+        #[cfg(all(test, debug_assertions))]
+        let shot = Shot {
+            cut: shot.cut && self.fault != Some(tests::Fault::DropCut),
+            moving: shot.moving && self.fault != Some(tests::Fault::DropMoving),
+            ..shot
+        };
+        let repeated = self.kept.published == Some(tick) && self.kept.camera == Some(shot.camera);
+        #[cfg(all(test, debug_assertions))]
+        let repeated = repeated && self.fault != Some(tests::Fault::RepeatHand);
+        self.kept.moving = shot.moving;
+        if repeated && !shot.cut && !self.kept.cut {
+            return;
+        }
+        self.kept.published = Some(tick);
+        self.kept.before = self
+            .kept
+            .camera
+            .filter(|c| !shot.cut && !self.kept.cut && *c != shot.camera);
+        self.kept.camera = Some(shot.camera);
+        self.kept.cut = false;
+    }
+    pub(crate) fn step_rig(&mut self, read: &Read, settings: &Settings) {
+        #[cfg(all(test, debug_assertions))]
+        if self.fault == Some(tests::Fault::PresentedOnly) {
+            return;
+        }
+        if let Some(shot) = self.shot(read, settings) {
+            self.show(shot, read.tick());
+        }
+    }
+
+    pub(crate) fn tick(&mut self) -> ViewTick<'_> {
         ViewTick {
             view: self,
             run: Run::new((u32::MAX, u32::MAX)),
             camera: None,
+            cut: false,
         }
     }
 
-    /// Makes the overlay and the camera what a run of `view` declared. An
-    /// application that follows one a panic unwound out of (a look's comparison
-    /// or its drop) first empties the overlay and forgets what was declared: a
-    /// look that one installed is in no list of declared keys. `forget` keeps no
-    /// camera before, and `keeps` the overlay of an unfinished application (two
-    /// seeded faults).
-    pub(crate) fn apply(
-        &mut self,
-        run: Run,
-        camera: Option<Camera>,
-        forget: bool,
-        keeps: bool,
-    ) -> ViewReport {
+    /// Replaces the overlay, clearing partial declarations after an unwound apply.
+    pub(crate) fn apply(&mut self, run: Run, forget: bool, keeps: bool) -> ViewReport {
         if std::mem::replace(&mut self.unfinished, true) && !keeps {
             self.looks.clear();
             self.rows.clear();
         }
-        let changed = camera.is_some() && camera != self.camera && !forget;
-        self.camera_before = self.camera.filter(|_| changed);
-        self.camera = camera;
+        if forget {
+            self.kept.before = None;
+        }
         let mut delta = Delta::default();
         self.looks.begin(Vec::new());
         self.rows = self.looks.apply(&self.rows, run.rows, &mut delta, false);
@@ -247,9 +557,10 @@ pub struct ViewReport {
 /// What `view` reads and writes: one view's facts, and its overlay. What it
 /// declares replaces what the last run declared.
 pub struct ViewTick<'a> {
-    view: &'a View,
+    view: &'a mut View,
     run: Run,
     camera: Option<Camera>,
+    cut: bool,
 }
 
 impl ViewTick<'_> {
@@ -290,13 +601,72 @@ impl ViewTick<'_> {
         self.run.instance(key)
     }
 
-    /// Sets this view's camera for the tick. A run that sets none leaves the view
-    /// without one.
+    /// Installs this type once, retaining its motion on subsequent runs.
+    /// Parameter changes land when `view` runs: on attachment and presented ticks.
+    /// A change that must land on a particular tick belongs in a rig (a director).
+    pub fn rig<T: Rig + Clone>(&mut self, make: impl FnOnce() -> T) -> &mut T {
+        #[cfg(all(test, debug_assertions))]
+        if self.view.fault == Some(tests::Fault::Reinstall) {
+            self.clear_rig();
+        }
+        let kept = &mut self.view.kept;
+        if !kept.rig.as_mut().is_some_and(|r| r.any().is::<T>()) {
+            kept.cut |= kept.rig.is_some();
+            #[cfg(all(test, debug_assertions))]
+            if self.view.fault == Some(tests::Fault::FirstInstallCut) {
+                kept.cut = true;
+            }
+            kept.rig = Some(Box::new(make()));
+            kept.tick = None;
+        }
+        kept.rig.as_mut().unwrap().any().downcast_mut().unwrap()
+    }
+    /// Removes the rig; a run with no hand camera then has no camera.
+    pub fn clear_rig(&mut self) {
+        self.view.kept.rig = None;
+        self.view.kept.tick = None;
+    }
+    /// Cuts this run's hand-set camera.
+    pub fn cut_camera(&mut self) {
+        self.cut = true;
+    }
+    /// Shows a hand camera this tick while the attached rig continues stepping.
     pub fn camera(&mut self, camera: Camera) {
+        self.view.validate_camera(camera);
         self.camera = Some(camera);
     }
 
-    pub(crate) fn finish(self) -> (Run, Option<Camera>) {
-        (self.run, self.camera)
+    pub(crate) fn finish(self, read: &Read, settings: &Settings, step: bool) -> Run {
+        let shot = if step {
+            self.view.shot(read, settings)
+        } else {
+            None
+        };
+        #[cfg(all(test, debug_assertions))]
+        let camera = self
+            .camera
+            .filter(|_| self.view.fault != Some(tests::Fault::DropHand));
+        #[cfg(not(all(test, debug_assertions)))]
+        let camera = self.camera;
+        if let Some(camera) = camera {
+            self.view
+                .show(Shot::new(camera, self.cut, false), read.tick());
+        } else if let Some(shot) = shot {
+            self.view.show(shot, read.tick());
+        } else if self.view.kept.rig.is_none() {
+            self.view.kept.camera = None;
+            self.view.kept.before = None;
+            self.view.kept.moving = false;
+        }
+        self.view.kept.configured = Some(read.tick());
+        #[cfg(all(test, debug_assertions))]
+        if self.view.fault == Some(tests::Fault::Unstamped) {
+            self.view.kept.configured = None;
+        }
+        self.run
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+#[path = "tests/rig.rs"]
+pub(crate) mod tests;

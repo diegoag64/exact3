@@ -64,15 +64,18 @@
 //! the mark, even when the collider went before a save and the refresh comes
 //! after its load ([`remove`] takes all four off at once). An extent and layers a
 //! game gives an entity with no collider, for steering or picking, are the
-//! game's, and stay. So the index answers alike in a run and in a run loaded
+//! game's, and stay. A collider owns its entity's box whole: where the grid
+//! registers offsets, an [`Offset`](exact_game_spatial::Offset) on an entity
+//! with a collider is taken off, whether it was there before the collider or
+//! written after (the collider's own `offset` places its shape). So the index answers alike in a run and in a run loaded
 //! from its save. A load or a fork starts this crate's capability over, and its
 //! first refresh reads every entity with a collider or the mark; a restore keeps
 //! it, and the restore marks the rows of every page it replaced.
 //!
-//! A collider on no layer (`on` of zero) is given no `Layers`, which the index
-//! takes as every layer: so a search that applies its own rule ([`Filter::EVERY`],
-//! as triggers do) finds it, and a query's filter, compared with `on` by the
-//! exact test, never does.
+//! A collider on no layer (`on` of zero) is given `Layers(0)`: a search that
+//! applies its own rule ([`Filter::EVERY`], as triggers do) asks the index for
+//! every entity and finds it; a query's filter asks by mask and never does, nor
+//! does a game asking the index by mask.
 //!
 //! # Queries
 //!
@@ -105,7 +108,7 @@ use exact_game_core::{
     components, Capability, Cost, Data, Entity, Registration, Revision, World, WorldMatrix,
     WorldPose,
 };
-use exact_game_spatial::{self as spatial, Extent, Grid, Layers};
+use exact_game_spatial::{self as spatial, Extent, Grid, Layers, Offset};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -279,8 +282,16 @@ pub enum Seed {
     /// What the crate derived is known from its capability alone, which a load
     /// starts over, and not from a mark saved on the entity.
     DerivedOutsideSaved,
-    /// A collider on no layer is given layers of none, which no search finds.
+    /// A search for every collider asks the index by mask, which never finds
+    /// one on no layer.
     LayersOfNone,
+    /// A collider on no layer is given no `Layers`, which the index takes as
+    /// every layer.
+    NoLayersRow,
+    /// An entity with a collider keeps the spatial offset it was given.
+    OffsetKept,
+    /// A refresh does not read the offsets written since the last.
+    OffsetUnread,
 }
 
 pub(crate) fn bits(seeds: &[Seed]) -> u32 {
@@ -422,6 +433,9 @@ pub fn refresh(w: &mut World) {
             read.extend(marks.changed::<Extent>(since));
             read.extend(marks.changed::<Layers>(since));
             read.extend(marks.changed::<Derived>(since));
+            if spatial::offsets(w) && !has(seeds, Seed::OffsetUnread) {
+                read.extend(marks.changed::<Offset>(since));
+            }
             if !kept {
                 let gone = marks
                     .marked::<Collider>(since)
@@ -504,13 +518,17 @@ fn derive(
         count(work, |c| c.extents += 1);
     }
     let layers =
-        (collider.on != 0 || has(seeds, Seed::LayersOfNone)).then_some(Layers(collider.on));
+        (collider.on != 0 || !has(seeds, Seed::NoLayersRow)).then_some(Layers(collider.on));
     if every || w.get::<Layers>(e).as_deref() != layers.as_ref() {
         match layers {
             Some(layers) => w.insert(e, layers),
             None => drop(w.remove::<Layers>(e)),
         }
         count(work, |c| c.layers += 1);
+    }
+    if spatial::offsets(w) && !has(seeds, Seed::OffsetKept) && w.has::<Offset>(e) {
+        w.remove::<Offset>(e);
+        count(work, |c| c.extents += 1);
     }
     if !ours {
         w.insert(e, Derived);

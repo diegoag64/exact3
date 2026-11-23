@@ -3,6 +3,7 @@
 
 pub mod script;
 
+use self::Shared as Cell;
 use exact_game_camera::{safe_rect, Rig, RigTick, Shot};
 use exact_game_core::math::{Pose, Quat, Vec3};
 use exact_game_core::{
@@ -10,8 +11,7 @@ use exact_game_core::{
 };
 use exact_game_render_core::ViewMath;
 use script::{hero_of, Stage, StageArgs};
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 pub type Check = Result<(), String>;
 
@@ -74,7 +74,10 @@ pub fn same_pose_bits(a: Pose, b: Pose) -> bool {
 }
 
 pub fn same_camera_bits(a: Camera, b: Camera) -> bool {
-    if !same_pose_bits(a.pose, b.pose) {
+    if !same_pose_bits(a.pose, b.pose)
+        || a.lens.shift().x.to_bits() != b.lens.shift().x.to_bits()
+        || a.lens.shift().y.to_bits() != b.lens.shift().y.to_bits()
+    {
         return false;
     }
     match (a.lens, b.lens) {
@@ -203,5 +206,33 @@ impl Rng {
     pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
         let u = ((self.next_u64() >> 40) as f32) / 16_777_215.0;
         lo + (hi - lo) * u
+    }
+}
+
+/// Transfer-safe probe storage; each access releases its lock before a rig runs.
+#[derive(Default)]
+pub struct Shared<T>(std::sync::Mutex<T>);
+impl<T> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Self(std::sync::Mutex::new(value))
+    }
+    pub fn borrow(&self) -> std::sync::MutexGuard<'_, T> {
+        self.0.lock().unwrap()
+    }
+    pub fn borrow_mut(&self) -> std::sync::MutexGuard<'_, T> {
+        self.borrow()
+    }
+    pub fn set(&self, value: T) {
+        *self.borrow_mut() = value;
+    }
+}
+impl<T: Copy> Shared<T> {
+    pub fn get(&self) -> T {
+        *self.borrow()
+    }
+}
+impl<T: Clone> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.borrow().clone())
     }
 }

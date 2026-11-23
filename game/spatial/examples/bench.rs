@@ -3,12 +3,16 @@
 //! --example bench`.
 //!
 //! The world is a plane of boxes, one in each cell of two units, each a quarter
-//! unit in half extent; queries are about random points of it. Each reading is
-//! the median of five runs.
+//! unit in half extent; queries are about random points of it, one at a time
+//! into a kept list and batched into kept lists. Each reading is the median of
+//! five runs. A last line times a crowded cell: 2,000 points in one cell, each
+//! asking for its 16 nearest, in one batch.
 
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
-use exact_game_spatial::{self as spatial, Aabb, Extent, Filter, Grid, RayRequest, Within};
+use exact_game_spatial::{
+    self as spatial, Aabb, Extent, Filter, Grid, Nearest, RayRequest, Within,
+};
 use std::time::Instant;
 
 struct Two;
@@ -148,16 +152,21 @@ fn size(n: u32, brute: bool) -> [f64; 6] {
 
     let (one, batched, ray) = sim.edit(|w| {
         let view = spatial::of(w);
+        let (mut kept, mut hits) = (Vec::new(), Vec::new());
         let one = median(|| {
             for q in &within {
-                std::hint::black_box(view.within(q.center, q.radius, q.filter));
+                kept.clear();
+                view.within_into(q.center, q.radius, q.filter, &mut kept);
+                std::hint::black_box(&kept);
             }
         });
         let mut out = vec![Vec::new(); QUERIES];
         let batched = median(|| view.within_each(&within, &mut out));
         let ray = median(|| {
             for q in &rays {
-                std::hint::black_box(view.ray(q.origin, q.direction, q.max, q.filter));
+                hits.clear();
+                view.ray_into(q.origin, q.direction, q.max, q.filter, &mut hits);
+                std::hint::black_box(&hits);
             }
         });
         (one, batched, ray)
@@ -220,6 +229,50 @@ fn gaps(b: &Aabb, p: Vec3) -> [(f64, f64, f64, f64); 3] {
     ]
 }
 
+/// 2,000 points in one cell, each asking for its 16 nearest in one batch.
+struct Crowd;
+
+impl Game for Crowd {
+    type Args = ();
+    fn registration() -> Registration {
+        spatial::register::<Two>(Registration::new())
+    }
+    fn setup(w: &mut World, _: &()) {
+        for i in 0..2_000u32 {
+            let at = Vec3::new(
+                0.1 + (i % 45) as f32 * 0.04,
+                0.1 + (i / 45) as f32 * 0.04,
+                1.0,
+            );
+            let pose = Transform(Pose {
+                translation: at,
+                ..Pose::IDENTITY
+            });
+            w.spawn((pose, Extent { half: Vec3::ZERO }));
+        }
+    }
+    fn tick(_: &mut World, _: &Input, _: &()) {}
+}
+
+fn crowded() -> f64 {
+    let mut sim = Sim::new::<Crowd>((), 1, Identity::default()).unwrap();
+    sim.edit(|w| {
+        let points: Vec<Nearest> = w
+            .query::<&WorldPose>()
+            .iter()
+            .map(|(_, p)| Nearest {
+                point: p.0.translation,
+                max: Some(4.0),
+                k: 16,
+                filter: Filter::ALL,
+            })
+            .collect();
+        let view = spatial::of(w);
+        let mut out = vec![Vec::new(); points.len()];
+        median(|| view.nearest_each(&points, &mut out))
+    })
+}
+
 fn main() {
     println!("| entities | refresh, 1 % moved (ms) | 10,000 within (ms) | batched (ms) | 10,000 rays (ms) | scan: within (ms) | scan: rays (ms) |");
     println!("|---:|---:|---:|---:|---:|---:|---:|");
@@ -230,4 +283,8 @@ fn main() {
             t[0], t[1], t[2], t[3], t[4], t[5]
         );
     }
+    println!(
+        "\n2,000 in one cell, each asking for its 16 nearest, batched: {:.2} ms",
+        crowded()
+    );
 }

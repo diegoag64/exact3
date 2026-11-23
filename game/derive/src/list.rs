@@ -90,11 +90,11 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         columns.push(quote! {
             #core::ColumnEntry {
                 id: <#ty as #core::Component>::ID,
-                name: #name,
+                name: #core::data::shown(#name),
                 class: #core::Class::Saved,
                 kind: |rows| {
                     use #core::RowsOwned as _;
-                    #core::Rows::<#ty>::new().saved(<#ty as #core::Component>::ID, #name, rows)
+                    #core::Rows::<#ty>::new().saved(<#ty as #core::Component>::ID, #core::data::shown(#name), rows)
                 },
                 reads: &[],
                 rebuild: None,
@@ -117,11 +117,11 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         columns.push(quote! {
             #core::ColumnEntry {
                 id: <#ty as #core::Component>::ID,
-                name: #name,
+                name: #core::data::shown(#name),
                 class: #core::Class::Derived,
                 kind: |rows| {
                     use #core::RowsOwned as _;
-                    #core::Rows::<#ty>::new().derived(<#ty as #core::Component>::ID, #name, rows)
+                    #core::Rows::<#ty>::new().derived(<#ty as #core::Component>::ID, #core::data::shown(#name), rows)
                 },
                 reads: <#ty as #core::Rebuild>::READS,
                 rebuild: Some(<#ty as #core::Rebuild>::rebuild),
@@ -133,7 +133,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         let name = quote!(#name);
         impls.push(component(ty, &name, looks.len(), quote!(Look)));
         impls.push(quote!(impl #core::Look for #ty {}));
-        looks.push(quote!(#core::LookEntry { id: <#ty as #core::Component>::ID, name: #name }));
+        looks.push(quote!(#core::LookEntry { id: <#ty as #core::Component>::ID, name: #core::data::shown(#name) }));
     }
     for ty in &sections.resources {
         let name = quote!(<#ty as #core::data::Named>::NAME);
@@ -142,7 +142,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
             impl #core::Saved for #ty {}
             impl #core::Resource for #ty {}
         });
-        resources.push(quote!(#core::ResourceEntry::of::<#ty>(#name)));
+        resources.push(quote!(#core::ResourceEntry::of::<#ty>(#core::data::shown(#name))));
     }
     let cues = &sections.cues;
     Ok(quote! {
@@ -154,7 +154,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         pub fn list() -> &'static #core::List {
             static LIST: #core::List = #core::List {
                 id: LIST_ID,
-                name: LIST_NAME,
+                name: #core::data::shown(LIST_NAME),
                 columns: &[#(#columns),*],
                 looks: &[#(#looks),*],
                 resources: &[#(#resources),*],

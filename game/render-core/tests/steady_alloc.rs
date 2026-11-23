@@ -232,7 +232,7 @@ fn allocation_case(
             sim.present(&Settings::default());
         });
         counts[2] += interval(|| {
-            sim.view(&mut view);
+            sim.view(&mut view, &Settings::default());
         });
         counts[3] += interval(|| renderer.sync(&sim, &[&view]));
         std::hint::black_box(renderer.frame(&sim, &view, 1., common::target(0, 1)));
@@ -274,7 +274,7 @@ fn break_sort_case(
     for _ in 0..16 {
         sim.step(1);
         sim.present(&Settings::default());
-        sim.view(&mut view);
+        sim.view(&mut view, &Settings::default());
         sync_allocs += interval(|| renderer.sync(&sim, &[&view]));
         std::hint::black_box(renderer.frame(&sim, &view, 1., common::target(0, 1)));
     }

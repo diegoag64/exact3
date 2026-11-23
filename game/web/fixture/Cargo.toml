@@ -21,3 +21,7 @@ exact-game-render-core.workspace = true
 
 [dev-dependencies]
 exact-gpu-device.workspace = true
+
+[[example]]
+name = "schema"
+test = true

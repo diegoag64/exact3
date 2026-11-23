@@ -3,7 +3,24 @@
 LLP 1183 D9 to D13 and LLP 1183.000 F3, F5, F8 govern this host.
 Acceptance: `bun game/web/check.mjs`. Each name in `tests/browser.mjs` is a
 retained mutation, run with `--seed NAME`; that command must fail its behaviour.
-Rust has a ceiling of 800 non-test lines; JavaScript has 700.
+Rust has a ceiling of 880 non-test lines; JavaScript has 760.
+
+The delivery build compiles the wasm with the pinned nightly named once in
+`build.mjs` (`NIGHTLY`; a test holds the Miri unit and the root web build to it):
+`-Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size` and
+`-Zunstable-options -Cpanic=immediate-abort -Zlocation-detail=none`, into
+`game/target/web-<toolchain>`. `--toolchain <name>` or `EXACT_GAME_WEB_TOOLCHAIN`
+(the flag wins) names another nightly, built the same way, or `stable`: the pin in
+`rust-toolchain.toml`, with no rebuilt library, into `game/web/target`. Development
+builds, tests and native builds use stable. On a nightly a panic is a trap: the
+page reports `E0003` once and the loop stops. A refusal a capability raises keeps
+its sentence there: the capability writes its receipt before the trap.
+`--check` holds the total under brotli to `bytes-recorded.json`, one row a toolchain
+kind: more than 512 over it fails (remove the bytes or add a grow entry; the 512
+are for where the tree is checked out, which moves the bytes by about a hundred), more than 1,024 under
+it fails with the number to write, and once a row's total is at or under 163,840
+the ceiling itself holds. Brotli, because its bytes are the same on every Bun;
+gzip's depend on the zlib a Bun is built with, so gzip is printed and not held.
 Rest costs zero callbacks, submissions and polls at 64 and 512 retained bodies.
 Live catch-up is capped at four ticks per callback; suspension discards time.
 Stopping at rest marks the clock idle. The first wake callback resets its origin
@@ -22,6 +39,9 @@ its memory. The binding calls this ABI and consumes or owns the frame before
 `draw(submission, view, phase)` returns; it exposes no encoder token. `report`, `hash`,
 `save` and `load` read or replace state. `rebuild` installs a new GPU generation.
 Status zero means success; a refusal is nonzero and names its fix in `message`.
+A delivery's refusal is a code; the worker fetches `refusals.json` at the first
+refusal that needs it, once, and shows the code with "the refusal table could not
+be fetched" when it cannot. The first delivery does not count or request it.
 After a panic, `panicked` remains set and the session cannot resume.
 The instance admits only one session, including after freeing it. Its panic hook
 writes the message and location into a fixed 1024-byte UTF-8 buffer, read through

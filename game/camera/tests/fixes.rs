@@ -7,12 +7,12 @@ mod common;
 use common::script::{mode_of, Aim, Focus, Mode, Trauma, Wall};
 #[cfg(debug_assertions)]
 use common::script::{Stage, StageArgs};
+use common::Shared as Cell;
 use common::*;
 use exact_game_camera::*;
 use exact_game_core::math::{ceil, log2, Lerp, Pose, Quat, Vec2, Vec3};
 use exact_game_core::*;
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 // ---------------------------------------------------------------------------
 // Fix 1: Rolled bounds, tilted refusal, missing-target & resize bounds.
@@ -231,10 +231,10 @@ fn refuses_tilted_follow_bounds_then_rotation() {
 }
 
 // ---------------------------------------------------------------------------
-// Fix 2: Clearance is asked along the shifted segment the camera actually sits on.
+// Fix 2: Clearance is asked along the camera segment the camera actually sits on.
 // ---------------------------------------------------------------------------
 
-fn check_shifted_clearance(#[allow(unused_variables)] fault: Seed) -> Check {
+fn check_arm_clearance(#[allow(unused_variables)] fault: Seed) -> Check {
     let (mut sim, hero) = new_stage();
     move_hero(&mut sim, hero, Vec3::ZERO);
     sim.step(1);
@@ -280,8 +280,8 @@ fn check_shifted_clearance(#[allow(unused_variables)] fault: Seed) -> Check {
     let cam = rig.step(&sim.world(), &at).camera;
     let asked = queried_to.get();
     ensure!(
-        (asked - Vec3::new(-5.0, 0.0, 10.0)).length() < 1e-3,
-        "clearance queried {asked:?} instead of shifted endpoint (-5, 0, 10)"
+        (asked - Vec3::new(0.0, 0.0, 10.0)).length() < 1e-3,
+        "clearance queried {asked:?} instead of camera endpoint (0, 0, 10)"
     );
     ensure!(
         cam.pose.translation.x >= wall_x - 1e-3,
@@ -289,8 +289,8 @@ fn check_shifted_clearance(#[allow(unused_variables)] fault: Seed) -> Check {
         cam.pose.translation
     );
     ensure!(
-        (cam.pose.translation - Vec3::new(-1.0, 0.0, 2.0)).length() < 1e-3,
-        "camera landed at {:?}, expected (-1, 0, 2)",
+        (cam.pose.translation - Vec3::new(0.0, 0.0, 10.0)).length() < 1e-3,
+        "camera landed at {:?}, expected (0, 0, 10)",
         cam.pose.translation
     );
     // Pivot must still project to the centre of the right-half safe rectangle (450, 300).
@@ -301,7 +301,7 @@ fn check_shifted_clearance(#[allow(unused_variables)] fault: Seed) -> Check {
         "pivot projected to ({sx}, {sy}), expected safe centre (450, 300)"
     );
 
-    // Orthographic Orbit with off-centre safe rect also asks along shifted segment and never crosses wall.
+    // Orthographic Orbit with off-centre safe rect also asks along camera segment and never crosses wall.
     let mut ortho_orbit = Orbit::new::<Aim>(hero, Lens::orthographic(20.0), |a| (a.yaw, a.pitch))
         .distance(10.0)
         .clearance(move |_w: &Read, from: Vec3, to: Vec3| -> f32 {
@@ -326,16 +326,16 @@ fn check_shifted_clearance(#[allow(unused_variables)] fault: Seed) -> Check {
 }
 
 #[test]
-fn check_r1_2_orbit_clearance_uses_shifted_segment() {
-    check_shifted_clearance(None).unwrap();
+fn check_r1_2_orbit_clearance_uses_camera_segment() {
+    check_arm_clearance(None).unwrap();
 }
 
 #[cfg(debug_assertions)]
 #[test]
-fn seeded_r1_2_unshifted_clearance_refused() {
+fn seeded_r1_2_unarm_clearance_refused() {
     refused(
-        check_shifted_clearance(Some(CameraFault::ClearanceUnshifted)),
-        "shifted endpoint",
+        check_arm_clearance(Some(CameraFault::ClearanceWrongSegment)),
+        "camera endpoint",
     );
 }
 

@@ -3,7 +3,7 @@
 
 use crate::math::{
     basis, check_finite, check_ge0, check_lens, check_quat, hold_if_empty, look_rotation, ndc_box,
-    pose, project_ndc, safe_shift, smooth_vec3,
+    pose, project_ndc, safe_lens, smooth_vec3,
 };
 use crate::{is_fault, rig_impl, seeded_fn, Hook, RigTick, Shot};
 use exact_game_core::{Camera, Entity, Lens, Read, Size, WorldPose};
@@ -170,21 +170,31 @@ impl Follow {
 
     seeded_fn!();
 
-    fn clamp(&self, pos: Vec3, s: Size) -> Vec3 {
+    fn clamp(&self, pos: Vec3, at: &RigTick) -> Vec3 {
         let fl = (
             is_fault!(self, BoundsOnCenter),
             is_fault!(self, BoundsUnrotated),
         );
-        match (self.bounds, self.lens) {
+        let lens = safe_lens(self.lens, at.size, at.safe);
+        match (self.bounds, lens) {
             (Some(b), Lens::Orthographic { height, .. }) => {
-                b.clamp_pos(pos, self.rotation, height, s, fl)
+                let shift = lens.shift();
+                let centre = self.rotation.rotate(Vec3::new(
+                    shift.x * height * 0.5 * at.size.width / at.size.height,
+                    shift.y * height * 0.5,
+                    0.0,
+                ));
+                b.clamp_pos(pos - centre, self.rotation, height, at.size, fl) + centre
             }
             _ => pos,
         }
     }
 
-    fn cam(&self, pos: Vec3, s: Size) -> Camera {
-        Camera::new(pose(self.clamp(pos, s), self.rotation), self.lens)
+    fn cam(&self, pos: Vec3, at: &RigTick) -> Camera {
+        Camera::new(
+            pose(self.clamp(pos, at), self.rotation),
+            safe_lens(self.lens, at.size, at.safe),
+        )
     }
 
     fn in_dead_zone(&self, cam: &Camera, target: Vec3, at: &RigTick) -> bool {
@@ -210,19 +220,15 @@ impl Follow {
         }
         let cut = std::mem::take(&mut self.m.pending_cut);
         let Some(wp) = w.get::<WorldPose>(self.target) else {
-            let cam = self.cam(
-                self.m.last.map_or(self.offset, |c| c.pose.translation),
-                at.size,
-            );
+            let cam = self.cam(self.m.last.map_or(self.offset, |c| c.pose.translation), at);
             self.m.last = Some(cam);
             return Shot::new(cam, cut, false);
         };
         let target = wp.0.translation;
-        let depth = self.rotation.rotate(Vec3::Z).dot(self.offset);
-        let extra = self.offset + safe_shift(self.rotation, self.lens, at.size, at.safe, depth);
+        let extra = self.offset;
 
         let (next, moving) = if let Some(cur) = self.m.focus {
-            let cpos = self.clamp(cur + extra, at.size);
+            let cpos = self.clamp(cur + extra, at);
             let cur = if cpos == cur + extra {
                 cur
             } else {
@@ -232,15 +238,15 @@ impl Follow {
             self.m.prev = Some(target);
             self.m.vel = smooth_vec3(self.m.vel, raw_vel, self.look_ahead.1, 1e-5);
             if !self.m.tracking {
-                let cam = self.cam(cur + extra, at.size);
+                let cam = self.cam(cur + extra, at);
                 if self.in_dead_zone(&cam, target, at) {
                     (self.m.focus, self.m.last) = (Some(cur), Some(cam));
                     return Shot::new(cam, cut, false);
                 }
                 self.m.tracking = true;
             }
-            let base_c = self.clamp(target + extra, at.size);
-            let lead_c = self.clamp(target + self.m.vel * self.look_ahead.0 + extra, at.size);
+            let base_c = self.clamp(target + extra, at);
+            let lead_c = self.clamp(target + self.m.vel * self.look_ahead.0 + extra, at);
             let goal = lead_c - extra;
             let n = smooth_vec3(cur, goal, self.half_life, 1e-4);
             let vel_on = self.look_ahead.0 > 0.0 && self.m.vel != Vec3::ZERO;
@@ -250,10 +256,10 @@ impl Follow {
             (n, n != goal || (vel_on && lead_c != base_c))
         } else {
             self.m.prev = Some(target);
-            (self.clamp(target + extra, at.size) - extra, false)
+            (self.clamp(target + extra, at) - extra, false)
         };
         self.m.focus = Some(next);
-        let cam = self.cam(next + extra, at.size);
+        let cam = self.cam(next + extra, at);
         self.m.last = Some(cam);
         self.h.shot(cam, cut, moving)
     }

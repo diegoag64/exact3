@@ -169,12 +169,30 @@ impl Wire {
     }
 }
 
+/// A seeded fault in the record driver: each is a wrong shell or planner the
+/// codec's checks must refuse. Development builds only; a release reader keeps none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodecFault {
+    #[default]
+    None,
+    /// The planner steps over a field by decoding it.
+    DecodeToSkip,
+    /// The shell does not leave the reader after the record.
+    NoFinish,
+    /// The shell reads a planned record's fields where they lie, in saved order.
+    SavedOrder,
+    /// The shell decodes a field the plan did not find from wherever the reader is.
+    IgnoreMissing,
+}
+
 /// Reads canonical bytes.
 #[derive(Clone, Debug)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
     wire: Option<&'a Wire>,
+    #[cfg(debug_assertions)]
+    fault: CodecFault,
 }
 
 macro_rules! get {
@@ -193,6 +211,8 @@ impl<'a> Reader<'a> {
             bytes,
             at: 0,
             wire: None,
+            #[cfg(debug_assertions)]
+            fault: CodecFault::None,
         }
     }
 
@@ -203,6 +223,30 @@ impl<'a> Reader<'a> {
             bytes,
             at: 0,
             wire: (!wire.is_empty()).then_some(wire),
+            #[cfg(debug_assertions)]
+            fault: CodecFault::None,
+        }
+    }
+
+    /// Seeds a fault in the record driver (development builds; a release reader
+    /// ignores it).
+    pub fn set_fault(&mut self, fault: CodecFault) {
+        #[cfg(debug_assertions)]
+        {
+            self.fault = fault;
+        }
+        let _ = fault;
+    }
+
+    #[inline(always)]
+    pub(crate) fn fault(&self) -> CodecFault {
+        #[cfg(debug_assertions)]
+        {
+            self.fault
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            CodecFault::None
         }
     }
 
@@ -221,6 +265,15 @@ impl<'a> Reader<'a> {
         let out = &self.bytes[self.at..end];
         self.at = end;
         Ok(out)
+    }
+
+    /// Steps over a fixed-size value of `n` bytes; a `bool` is read, so its byte is checked.
+    #[inline(never)]
+    pub(crate) fn pass(&mut self, n: usize, bool: bool) -> Result<(), DecodeError> {
+        match bool {
+            true => self.bool().map(drop),
+            false => self.take(n).map(drop),
+        }
     }
 
     pub fn bool(&mut self) -> Result<bool, DecodeError> {
@@ -279,11 +332,24 @@ impl<'a> Reader<'a> {
             bytes: self.bytes()?,
             at: 0,
             wire: self.wire,
+            #[cfg(debug_assertions)]
+            fault: self.fault,
         })
     }
 
     pub fn position(&self) -> usize {
         self.at
+    }
+
+    /// Whether any record was saved with other fields than it declares now.
+    #[inline]
+    pub(crate) fn evolves(&self) -> bool {
+        self.wire.is_some()
+    }
+
+    /// Moves to an offset a plan found earlier in these bytes.
+    pub(crate) fn seek(&mut self, at: usize) {
+        self.at = at;
     }
 
     pub fn is_empty(&self) -> bool {

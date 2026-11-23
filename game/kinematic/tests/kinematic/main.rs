@@ -26,6 +26,7 @@ macro_rules! ensure {
 
 mod digest;
 mod limits;
+mod offsets;
 mod pairs;
 mod skin;
 mod triggers;
@@ -70,7 +71,7 @@ impl Limits for Few {
 }
 
 /// Holds the key that reads the crates' counted work.
-pub struct Meter(EngineKey);
+pub struct Meter(pub EngineKey);
 impl Capability for Meter {
     fn name(&self) -> &'static str {
         "kinematic-test-meter"

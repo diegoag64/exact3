@@ -1,12 +1,13 @@
 //! What a tick asks the index, one request at a time or in batches.
 
 use crate::index::{Entry, Index, Key};
-use crate::search::{apart, cube, Fallback, Jobs, Walk, SLACK};
+use crate::near::Front;
+use crate::search::{Fallback, Jobs, Walk, SLACK};
 use crate::shape::{clip, finite, magnitude, root, unit, wide, Aabb, Wide};
 use crate::{Filter, Seed};
 use exact_game_core::math::Vec3;
 use exact_game_core::{Entity, World};
-use std::collections::BinaryHeap;
+use std::cell::RefMut;
 
 /// The index, brought up to the world's revision, for one tick's questions; and
 /// the world, which a caller reads while it asks ([`View::reader`]).
@@ -137,12 +138,39 @@ mod sealed {
 /// A request whose candidates a view finds ([`View::candidates`]): the entities
 /// whose boxes it touches.
 pub trait Ask: sealed::Sealed + Sized {
-    /// Each request's candidates, by entity index, into the list of the same
-    /// place.
+    /// Each request's candidates into the scratch's `found`, as its place and
+    /// an entity's index, sorted, each once.
     #[doc(hidden)]
-    fn touched(view: &View<'_>, requests: &[Self], out: &mut [Vec<u32>]);
+    fn touched(view: &View<'_>, requests: &[Self], s: &mut Scratch);
 }
 
+/// What a query works in, kept by the index between queries, so that a query
+/// allocates nothing once these have grown to what its requests need. It is
+/// never saved, hashed or compared.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct Scratch {
+    pub(crate) jobs: Jobs,
+    pub(crate) fallback: Vec<Fallback>,
+    /// Each request's place and the index of an entry it found.
+    pub(crate) found: Vec<(u32, u32)>,
+    pub(crate) fronts: Vec<Front>,
+    rays: Vec<First>,
+    casts: Vec<(Wide, Wide, f64)>,
+    hits: Vec<(f64, u32, Option<usize>)>,
+}
+
+/// Refuses a batch with a result for other than each request.
+#[track_caller]
+fn batch(requests: usize, results: usize) {
+    assert_eq!(requests, results, "a batch has one result for each request");
+}
+
+/// The forms that return a list allocate it; each has a form that appends to
+/// a list the caller keeps (`_into`), and a batch that fills one list the
+/// caller keeps for each request (`_each`, which clears each first). With those
+/// lists kept from query to query, a query allocates nothing once they and the
+/// index's own scratch have grown.
 impl<'a> View<'a> {
     pub(crate) fn new(world: &'a World, index: &'a Index) -> View<'a> {
         let occupied = index.bounds();
@@ -165,6 +193,17 @@ impl<'a> View<'a> {
         (entry.entity == entity).then_some(entry.aabb)
     }
 
+    /// The index's scratch, empty of any request a refused query left in it.
+    fn scratch(&self) -> RefMut<'a, Scratch> {
+        let mut s = self.index.scratch.borrow_mut();
+        if self.index.seeded(Seed::FreshScratch) {
+            *s = Scratch::default();
+        }
+        s.jobs.clear();
+        s.fallback.clear();
+        s
+    }
+
     /// The entities whose boxes the request touches, in entity order, with no
     /// test of any shape within them: a box that meets the ball or the box, a
     /// box the ray enters within its greatest distance, or a box that can hold
@@ -173,10 +212,14 @@ impl<'a> View<'a> {
     /// the farthest point of a box within `max`, so the `k` nearest of any shapes
     /// held within their boxes are among them.
     pub fn candidates<Q: Ask>(&self, request: &Q) -> Vec<Entity> {
-        let mut out = [Vec::new()];
-        self.candidates_each(std::slice::from_ref(request), &mut out);
-        let [out] = out;
+        let mut out = Vec::new();
+        self.candidates_into(request, &mut out);
         out
+    }
+
+    /// [`View::candidates`], appended to `out`.
+    pub fn candidates_into<Q: Ask>(&self, request: &Q, out: &mut Vec<Entity>) {
+        self.found(std::slice::from_ref(request), |_, e| out.push(e));
     }
 
     /// [`View::candidates`] for each request, into the result of the same place.
@@ -186,32 +229,34 @@ impl<'a> View<'a> {
     /// # Panics
     /// When there are not as many results as requests.
     pub fn candidates_each<Q: Ask>(&self, requests: &[Q], out: &mut [Vec<Entity>]) {
-        let mut found = self.touched(requests, out.len());
-        for (out, found) in out.iter_mut().zip(&mut found) {
-            found.sort_unstable();
-            out.clear();
-            out.extend(found.iter().map(|i| self.entity(*i)));
-        }
+        batch(requests.len(), out.len());
+        out.iter_mut().for_each(Vec::clear);
+        self.found(requests, |r, e| out[r].push(e));
     }
 
-    fn touched<Q: Ask>(&self, requests: &[Q], results: usize) -> Vec<Vec<u32>> {
-        assert_eq!(
-            requests.len(),
-            results,
-            "a batch has one result for each request"
-        );
-        let mut found = vec![Vec::new(); requests.len()];
-        Q::touched(self, requests, &mut found);
-        found
+    fn found<Q: Ask>(&self, requests: &[Q], mut each: impl FnMut(usize, Entity)) {
+        let mut s = self.scratch();
+        Q::touched(self, requests, &mut s);
+        for &(r, i) in &s.found {
+            each(r as usize, self.entity(i));
+        }
     }
 
     /// Entities whose box meets the ball, in entity order.
     pub fn within(&self, center: Vec3, radius: f32, filter: Filter) -> Vec<Entity> {
-        self.candidates(&Within {
+        let mut out = Vec::new();
+        self.within_into(center, radius, filter, &mut out);
+        out
+    }
+
+    /// [`View::within`], appended to `out`.
+    pub fn within_into(&self, center: Vec3, radius: f32, filter: Filter, out: &mut Vec<Entity>) {
+        let request = Within {
             center,
             radius,
             filter,
-        })
+        };
+        self.candidates_into(&request, out);
     }
 
     /// [`View::within`] for each request, into the result of the same place.
@@ -221,7 +266,14 @@ impl<'a> View<'a> {
 
     /// Entities whose box meets the box from `min` to `max`, in entity order.
     pub fn in_box(&self, min: Vec3, max: Vec3, filter: Filter) -> Vec<Entity> {
-        self.candidates(&InBox { min, max, filter })
+        let mut out = Vec::new();
+        self.in_box_into(min, max, filter, &mut out);
+        out
+    }
+
+    /// [`View::in_box`], appended to `out`.
+    pub fn in_box_into(&self, min: Vec3, max: Vec3, filter: Filter, out: &mut Vec<Entity>) {
+        self.candidates_into(&InBox { min, max, filter }, out);
     }
 
     /// [`View::in_box`] for each request, into the result of the same place.
@@ -230,91 +282,110 @@ impl<'a> View<'a> {
     }
 
     /// Up to `k` entities whose box is within `max` of the point, nearest first:
-    /// by the distance from the point to the box, then by entity index.
+    /// by the distance from the point to the box, then by entity index. A
+    /// request keeps only its `k` best as it searches.
     pub fn nearest(&self, point: Vec3, max: Option<f32>, k: usize, filter: Filter) -> Vec<Near> {
-        let mut out = [Vec::new()];
+        let mut out = Vec::new();
+        self.nearest_into(point, max, k, filter, &mut out);
+        out
+    }
+
+    /// [`View::nearest`], appended to `out`.
+    pub fn nearest_into(
+        &self,
+        point: Vec3,
+        max: Option<f32>,
+        k: usize,
+        filter: Filter,
+        out: &mut Vec<Near>,
+    ) {
         let request = Nearest {
             point,
             max,
             k,
             filter,
         };
-        self.nearest_each(&[request], &mut out);
-        let [out] = out;
-        out
+        self.near(std::slice::from_ref(&request), |_, n| out.push(n));
     }
 
     /// [`View::nearest`] for each request, into the result of the same place.
     /// The requests search outward together, ring by ring, and each ring looks a
     /// cell up once however many requests reach it.
     pub fn nearest_each(&self, requests: &[Nearest], out: &mut [Vec<Near>]) {
-        let found = self.touched(requests, out.len());
-        let (ties, narrow) = (self.index.seeded(Seed::TiesByArrival), self.narrow());
-        for ((q, found), out) in requests.iter().zip(found).zip(out) {
-            let p = wide(q.point);
-            let near = |i: u32| {
-                self.index
-                    .entry(i)
-                    .expect("an entry")
-                    .aabb
-                    .reach(p, narrow)
-                    .0
-            };
-            let mut best: Vec<(f64, u32)> = found.into_iter().map(|i| (near(i), i)).collect();
-            match ties {
-                true => best.sort_by(|a, b| a.0.total_cmp(&b.0)),
-                false => best.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))),
-            }
-            best.truncate(q.k);
-            out.clear();
-            out.extend(best.into_iter().map(|(d, i)| {
+        batch(requests.len(), out.len());
+        out.iter_mut().for_each(Vec::clear);
+        self.near(requests, |r, n| out[r].push(n));
+    }
+
+    fn near(&self, requests: &[Nearest], mut each: impl FnMut(usize, Near)) {
+        let mut s = self.scratch();
+        self.search(requests, &mut s, true);
+        for (r, (front, q)) in s.fronts.iter_mut().zip(requests).enumerate() {
+            front.chosen(|d, i| {
                 let (entity, distance) = (self.entity(i), root(d) as f32);
                 assert!(
                     distance.is_finite() || !self.checked(),
-                    "{entity} is {} from the point {:?} a nearest query asks about, farther than \
-                     an f32 holds; ask from a nearer point, or with a greatest distance",
+                    "{entity} is {} from the point {:?} a nearest query asks about, farther \
+                     than an f32 holds; ask from a nearer point, or with a greatest distance",
                     root(d),
                     q.point
                 );
-                Near { entity, distance }
-            }));
+                each(r, Near { entity, distance });
+            });
         }
     }
 
     /// Every box the ray enters within `max` of its origin, by distance along the
     /// ray, then by entity index. The direction need not be of length one.
     pub fn ray(&self, origin: Vec3, direction: Vec3, max: Option<f32>, filter: Filter) -> Vec<Hit> {
-        let mut out = [Vec::new()];
+        let mut out = Vec::new();
+        self.ray_into(origin, direction, max, filter, &mut out);
+        out
+    }
+
+    /// [`View::ray`], appended to `out`.
+    pub fn ray_into(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max: Option<f32>,
+        filter: Filter,
+        out: &mut Vec<Hit>,
+    ) {
         let request = RayRequest {
             origin,
             direction,
             max,
             filter,
         };
-        self.ray_each(&[request], &mut out);
-        let [out] = out;
-        out
+        self.hits(std::slice::from_ref(&request), |_, h| out.push(h));
     }
 
     /// [`View::ray`] for each request, into the result of the same place. Each
     /// cell is looked up once for the batch, however many rays reach it.
     pub fn ray_each(&self, requests: &[RayRequest], out: &mut [Vec<Hit>]) {
-        let found = self.touched(requests, out.len());
-        for ((q, found), out) in requests.iter().zip(found).zip(out) {
-            let (o, d, max) = self.cast(q);
-            let mut hits: Vec<(f64, u32, Option<usize>)> = found
-                .into_iter()
-                .filter_map(|i| {
-                    let (lo, hi) = self.index.entry(i).expect("an entry").aabb.wide();
-                    clip(lo, hi, o, d, max).map(|(t, _, face)| (t, i, face))
-                })
-                .collect();
+        batch(requests.len(), out.len());
+        out.iter_mut().for_each(Vec::clear);
+        self.hits(requests, |r, h| out[r].push(h));
+    }
+
+    fn hits(&self, requests: &[RayRequest], mut each: impl FnMut(usize, Hit)) {
+        let mut s = self.scratch();
+        RayRequest::touched(self, requests, &mut s);
+        let Scratch {
+            found, casts, hits, ..
+        } = &mut *s;
+        for group in found.chunk_by(|a, b| a.0 == b.0) {
+            let r = group[0].0 as usize;
+            let (o, d, max) = casts[r];
+            hits.clear();
+            hits.extend(group.iter().filter_map(|&(_, i)| {
+                let (lo, hi) = self.index.entry(i).expect("an entry").aabb.wide();
+                clip(lo, hi, o, d, max).map(|(t, _, face)| (t, i, face))
+            }));
             hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            out.clear();
-            out.extend(
-                hits.into_iter()
-                    .map(|(t, i, face)| self.hit(i, o, d, t, face)),
-            );
+            hits.iter()
+                .for_each(|&(t, i, face)| each(r, self.hit(i, o, d, t, face)));
         }
     }
 
@@ -342,27 +413,28 @@ impl<'a> View<'a> {
     /// The rays walk together, stretch by stretch, each stopping past its first
     /// box, and each stretch looks a cell up once however many rays reach it.
     pub fn ray_first_each(&self, requests: &[RayRequest], out: &mut [Option<Hit>]) {
-        assert_eq!(
-            requests.len(),
-            out.len(),
-            "a batch has one result for each request"
-        );
+        batch(requests.len(), out.len());
         let ties = self.index.seeded(Seed::TiesByArrival);
-        let mut rays: Vec<First> = requests
-            .iter()
-            .map(|q| {
-                let (o, d, max) = self.cast(q);
-                let walk = Walk::new(self, o, d, max);
-                First {
-                    o,
-                    d,
-                    max,
-                    walk,
-                    best: None,
-                    budget: self.occupied(),
-                }
-            })
-            .collect();
+        let mut s = self.scratch();
+        let Scratch {
+            jobs,
+            fallback,
+            rays,
+            ..
+        } = &mut *s;
+        rays.clear();
+        rays.extend(requests.iter().map(|q| {
+            let (o, d, max) = self.cast(q);
+            let walk = Walk::new(self, o, d, max);
+            First {
+                o,
+                d,
+                max,
+                walk,
+                best: None,
+                budget: self.occupied(),
+            }
+        }));
         let consider = |ray: &mut First, q: &RayRequest, i: u32| {
             let entry = self.index.entry(i).expect("an entry");
             if !self.passes(entry, &q.filter) {
@@ -381,43 +453,43 @@ impl<'a> View<'a> {
         for (ray, q) in rays.iter_mut().zip(requests) {
             self.coarse(|i| consider(ray, q, i));
         }
-        let (mut jobs, mut fallback) = (Jobs::default(), Vec::new());
         while rays.iter().any(|ray| ray.walk.is_some()) {
             for (r, ray) in rays.iter_mut().enumerate() {
                 let Some(walk) = &mut ray.walk else { continue };
                 let past = ray.best.is_some_and(|(t, ..)| t < walk.start());
-                if past || !walk.step(self, r as u32, &mut ray.budget, &mut jobs, &mut fallback) {
+                if past || !walk.step(self, r as u32, &mut ray.budget, jobs, fallback) {
                     ray.walk = None;
                 }
             }
-            let mut found = Vec::new();
-            self.fallback(&fallback, &mut found);
-            fallback.clear();
-            self.round(&mut jobs, &mut found);
-            for (r, i) in found.drain(..) {
+            let mut visit = |_: &Key, r: u32, i: u32| {
                 consider(&mut rays[r as usize], &requests[r as usize], i);
-            }
+            };
+            self.fallback(fallback, &mut visit);
+            fallback.clear();
+            self.round(jobs, &mut visit);
         }
-        for (ray, out) in rays.into_iter().zip(out) {
+        for (ray, out) in rays.iter().zip(out) {
             *out = ray
                 .best
                 .map(|(t, i, face)| self.hit(i, ray.o, ray.d, t, face));
         }
     }
 
-    fn entity(&self, i: u32) -> Entity {
+    pub(crate) fn entity(&self, i: u32) -> Entity {
         self.index.entry(i).expect("an index the grid holds").entity
     }
 
-    /// Whether an entry is on a layer the filter names, and is not the one it
-    /// leaves out.
+    /// Whether an entry is on a layer the filter names (any, for a filter of
+    /// every entity), and is not the one it leaves out.
     pub(crate) fn passes(&self, entry: &Entry, filter: &Filter) -> bool {
-        let layered = entry.layers & filter.layers != 0 || self.index.seeded(Seed::FilterIgnored);
+        let every = filter.every && !self.index.seeded(Seed::AllByMask);
+        let layered =
+            every || entry.layers & filter.layers != 0 || self.index.seeded(Seed::FilterIgnored);
         layered && Some(entry.entity) != filter.except
     }
 
     /// Whether distances are squared in `f32`, under its seed.
-    fn narrow(&self) -> bool {
+    pub(crate) fn narrow(&self) -> bool {
         self.index.seeded(Seed::Narrow32)
     }
 
@@ -490,33 +562,35 @@ impl<'a> View<'a> {
         f64::from(max)
     }
 
-    /// The entries of the coarse list, of the cells the jobs reach and already
-    /// `found`, for each request that `test` takes, into its list.
+    /// The entries of the fallback's cells, of the coarse list and of the cells
+    /// the jobs reach, that `test` takes for each request, into `found`, sorted,
+    /// each once.
     fn gather(
         &self,
-        out: &mut [Vec<u32>],
-        jobs: &mut Jobs,
-        fallback: Vec<Fallback>,
+        (jobs, fallback, found): (&mut Jobs, &mut Vec<Fallback>, &mut Vec<(u32, u32)>),
+        requests: usize,
         test: impl Fn(usize, &Entry) -> bool,
     ) {
-        let mut found = Vec::new();
-        self.fallback(&fallback, &mut found);
-        for r in 0..out.len() as u32 {
-            self.coarse(|i| found.push((r, i)));
-        }
-        self.round(jobs, &mut found);
-        for (r, i) in found {
+        found.clear();
+        let mut keep = |_: &Key, r: u32, i: u32| {
             let entry = self.index.entry(i).expect("an index the grid holds");
             if test(r as usize, entry) {
-                out[r as usize].push(i);
+                found.push((r, i));
             }
+        };
+        self.fallback(fallback, &mut keep);
+        fallback.clear();
+        for r in 0..requests as u32 {
+            self.coarse(|i| keep(&[0; 3], r, i));
         }
+        self.round(jobs, &mut keep);
+        found.sort_unstable();
+        found.dedup();
     }
 }
 
 impl Ask for Within {
-    fn touched(view: &View<'_>, requests: &[Within], out: &mut [Vec<u32>]) {
-        let (mut jobs, mut fallback) = (Jobs::default(), Vec::new());
+    fn touched(view: &View<'_>, requests: &[Within], s: &mut Scratch) {
         for (r, q) in requests.iter().enumerate() {
             view.point("a within query's center", q.center);
             view.distance("a within query's radius", q.radius);
@@ -524,15 +598,12 @@ impl Ask for Within {
             let slack = (magnitude(c) + radius) * SLACK;
             let lo = c.map(|x| x - radius - slack);
             let hi = c.map(|x| x + radius + slack);
-            view.range(
-                r as u32,
-                view.index.cells_of(lo, hi),
-                &mut jobs,
-                &mut fallback,
-            );
+            let cells = view.index.cells_of(lo, hi);
+            view.range(r as u32, cells, &mut s.jobs, &mut s.fallback);
         }
         let narrow = view.narrow();
-        view.gather(out, &mut jobs, fallback, |r, entry| {
+        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found);
+        view.gather(parts, requests.len(), |r, entry| {
             let q = &requests[r];
             let r2 = f64::from(q.radius) * f64::from(q.radius);
             let bound = if narrow {
@@ -547,8 +618,7 @@ impl Ask for Within {
 }
 
 impl Ask for InBox {
-    fn touched(view: &View<'_>, requests: &[InBox], out: &mut [Vec<u32>]) {
-        let (mut jobs, mut fallback) = (Jobs::default(), Vec::new());
+    fn touched(view: &View<'_>, requests: &[InBox], s: &mut Scratch) {
         for (r, q) in requests.iter().enumerate() {
             view.point("an in_box query's min", q.min);
             view.point("an in_box query's max", q.max);
@@ -560,14 +630,11 @@ impl Ask for InBox {
                 q.min,
                 q.max
             );
-            view.range(
-                r as u32,
-                view.index.cells_of(wide(q.min), wide(q.max)),
-                &mut jobs,
-                &mut fallback,
-            );
+            let cells = view.index.cells_of(wide(q.min), wide(q.max));
+            view.range(r as u32, cells, &mut s.jobs, &mut s.fallback);
         }
-        view.gather(out, &mut jobs, fallback, |r, entry| {
+        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found);
+        view.gather(parts, requests.len(), |r, entry| {
             let q = &requests[r];
             let met = entry.aabb.intersects(&Aabb {
                 min: q.min,
@@ -579,18 +646,20 @@ impl Ask for InBox {
 }
 
 impl Ask for RayRequest {
-    fn touched(view: &View<'_>, requests: &[RayRequest], out: &mut [Vec<u32>]) {
-        let (mut jobs, mut fallback) = (Jobs::default(), Vec::new());
-        let casts: Vec<_> = requests.iter().map(|q| view.cast(q)).collect();
-        for (r, &(o, d, max)) in casts.iter().enumerate() {
+    fn touched(view: &View<'_>, requests: &[RayRequest], s: &mut Scratch) {
+        s.casts.clear();
+        s.casts.extend(requests.iter().map(|q| view.cast(q)));
+        for (r, &(o, d, max)) in s.casts.iter().enumerate() {
             let mut budget = view.occupied();
             if view.index.seeded(Seed::QueryScansAll) {
-                fallback.push((r as u32, None, None));
+                s.fallback.push((r as u32, None, None));
             } else if let Some(mut walk) = Walk::new(view, o, d, max) {
-                while walk.step(view, r as u32, &mut budget, &mut jobs, &mut fallback) {}
+                while walk.step(view, r as u32, &mut budget, &mut s.jobs, &mut s.fallback) {}
             }
         }
-        view.gather(out, &mut jobs, fallback, |r, entry| {
+        let casts = &s.casts;
+        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found);
+        view.gather(parts, requests.len(), |r, entry| {
             let (o, d, max) = casts[r];
             let (lo, hi) = entry.aabb.wide();
             clip(lo, hi, o, d, max).is_some() && view.passes(entry, &requests[r].filter)
@@ -598,8 +667,23 @@ impl Ask for RayRequest {
     }
 }
 
+impl Ask for Nearest {
+    fn touched(view: &View<'_>, requests: &[Nearest], s: &mut Scratch) {
+        view.search(requests, s, false);
+        s.found.clear();
+        for (q, front) in s.fronts.iter().take(requests.len()).enumerate() {
+            if front.k() == 0 && !view.index.seeded(Seed::EmptyBound) {
+                continue;
+            }
+            front.candidates(|i| s.found.push((q as u32, i)));
+        }
+        s.found.sort_unstable();
+    }
+}
+
 /// One `ray_first` request's walk: the ray, the walk left, the first box found,
 /// and the keys it may still generate.
+#[derive(Clone)]
 struct First {
     o: Wide,
     d: Wide,
@@ -607,139 +691,4 @@ struct First {
     walk: Option<Walk>,
     best: Option<(f64, u32, Option<usize>)>,
     budget: u64,
-}
-
-/// One nearest request's search: the cell of its point, the next ring, the
-/// keys it may still generate, the least distances to the farthest points of
-/// the `k` nearest boxes, and what it found, with the squares of their
-/// distances.
-struct Front {
-    p: Wide,
-    c: Key,
-    ring: i64,
-    budget: u64,
-    max: f64,
-    k: usize,
-    far: BinaryHeap<u64>,
-    found: Vec<(u32, f64)>,
-    open: bool,
-    last: bool,
-}
-
-impl Front {
-    /// What a box must be within to be a candidate: the greatest distance, and
-    /// the `k`th least distance to the farthest point of a box within it; squared.
-    fn bound(&self) -> f64 {
-        let kth = match self.far.len() == self.k {
-            true => f64::from_bits(*self.far.peek().expect("k of them")),
-            false => f64::INFINITY,
-        };
-        self.max.min(kth)
-    }
-
-    fn take(&mut self, i: u32, (near, far): (f64, f64), by_near: bool) {
-        if near > self.max {
-            return;
-        }
-        self.found.push((i, near));
-        self.far.push(if by_near { near } else { far }.to_bits());
-        if self.far.len() > self.k {
-            self.far.pop();
-        }
-    }
-}
-
-impl Ask for Nearest {
-    fn touched(view: &View<'_>, requests: &[Nearest], out: &mut [Vec<u32>]) {
-        let (narrow, by_near) = (view.narrow(), view.index.seeded(Seed::NearByNear));
-        let size = f64::from(view.index.size);
-        let mut fronts: Vec<Front> = requests
-            .iter()
-            .map(|q| {
-                view.point("the point a nearest query asks about", q.point);
-                let max = view.greatest("a nearest query's greatest distance", q.max);
-                let p = wide(q.point);
-                let c = p.map(|x| view.index.cell(x));
-                Front {
-                    p,
-                    c,
-                    ring: view.occupied.map_or(0, |b| apart(c, b)),
-                    budget: view.occupied(),
-                    max: max * max,
-                    k: q.k,
-                    far: BinaryHeap::new(),
-                    found: Vec::new(),
-                    open: q.k > 0 && view.occupied.is_some(),
-                    last: false,
-                }
-            })
-            .collect();
-        let consider = |front: &mut Front, q: &Nearest, i: u32| {
-            let entry = view.index.entry(i).expect("an entry");
-            if view.passes(entry, &q.filter) {
-                front.take(i, entry.aabb.reach(front.p, narrow), by_near);
-            }
-        };
-        for (front, q) in fronts.iter_mut().zip(requests).filter(|(_, q)| q.k > 0) {
-            view.coarse(|i| consider(front, q, i));
-        }
-        let (mut jobs, mut fallback) = (Jobs::default(), Vec::new());
-        let mut read = vec![0i64; requests.len()];
-        while fronts.iter().any(|f| f.open) {
-            for (q, front) in fronts.iter_mut().enumerate().filter(|(_, f)| f.open) {
-                let (c, r) = (front.c, front.ring);
-                let b = view.occupied.expect("a grid that holds boxes");
-                // Every box not read has all its cells `r` or more cells from `c`,
-                // so is more than `r - 1` cells, less rounding, from the point.
-                let gone = ((r - 1) as f64 - 1.0 / 16_777_216.0).max(0.0) * size;
-                let all = super::search::within(b, cube(c, r - 1)) == Some(b) && r > 0;
-                if front.last
-                    || all
-                    || (gone * gone > front.bound()
-                        || view.index.seeded(Seed::ClosedBound) && gone * gone == front.bound())
-                {
-                    front.open = false;
-                    continue;
-                }
-                let n = view.ring_size(c, r);
-                if view.index.seeded(Seed::QueryScansAll)
-                    || n > front.budget && !view.index.seeded(Seed::Unbudgeted)
-                {
-                    fallback.push((q as u32, None, (r > 0).then(|| cube(c, r - 1))));
-                    front.last = true;
-                } else {
-                    front.budget = front.budget.saturating_sub(n);
-                    view.index.count(|w| w.keys += n);
-                    view.ring(q as u32, c, r, &mut jobs);
-                }
-                (read[q], front.ring) = (r, r + 1);
-            }
-            let mut found = Vec::new();
-            view.fallback(&fallback, &mut found);
-            fallback.clear();
-            view.round(&mut jobs, &mut found);
-            for (q, i) in found.drain(..) {
-                let (front, request) = (&mut fronts[q as usize], &requests[q as usize]);
-                let entry = view.index.entry(i).expect("an entry");
-                let seen = entry
-                    .span
-                    .is_some_and(|s| apart(front.c, s) < read[q as usize]);
-                if !seen {
-                    consider(front, request, i);
-                }
-            }
-        }
-        for (front, out) in fronts.into_iter().zip(out) {
-            if front.k == 0 && !view.index.seeded(Seed::EmptyBound) {
-                continue;
-            }
-            let bound = front.bound();
-            out.extend(
-                front
-                    .found
-                    .into_iter()
-                    .filter_map(|(i, d)| (d <= bound).then_some(i)),
-            );
-        }
-    }
 }

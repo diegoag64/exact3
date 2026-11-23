@@ -170,3 +170,186 @@ fn a_crowded_cell_holds_what_a_rebuild_holds_through_churn() {
 fn seeded_a_crowded_cell_that_keeps_what_left_is_refused() {
     refused(churned(&[Seed::ChangedOnly]), "after round");
 }
+
+/// A `nearest` request in a crowded cell keeps only its `k` best (LLP 1177.010
+/// W10). With `m` points in one cell and 16 requests from within it for their 8
+/// nearest, asked as a batch and one at a time, the bound stated before the run
+/// is: no selection holds more than 8 entries, and the entries the requests
+/// visit are at most the cell's `m` occupants for each request, once each.
+fn kept(m: u32, seeds: &[Seed]) -> Check {
+    let args = Crowded {
+        entities: m,
+        coarse: false,
+    };
+    let mut sim = Sim::new::<Crowd>(args, 1, Identity::default()).map_err(text)?;
+    inject(&mut sim, seeds);
+    sim.edit(|w| -> Check {
+        let all = boxes(w);
+        let requests: Vec<spatial::Nearest> = (0..16)
+            .map(|j| spatial::Nearest {
+                point: Vec3::new(0.2 + j as f32 * 0.1, 0.5, 0.5),
+                max: None,
+                k: 8,
+                filter: Filter::ALL,
+            })
+            .collect();
+        spatial::of(w);
+        meter::reset_work(w);
+        let mut out = vec![Vec::new(); requests.len()];
+        spatial::of(w).nearest_each(&requests, &mut out);
+        let work = meter::work(w);
+        eprintln!("16 nearest requests among {m} in one cell: {work:?}");
+        ensure!(
+            !cfg!(debug_assertions) || work.selected <= 8 && work.entries <= 16 * m as u64,
+            "16 requests for the 8 nearest among {m} in one cell: a selection held {} entries \
+             and they visited {}, past 8 and {}",
+            work.selected,
+            work.entries,
+            16 * m
+        );
+        for (q, found) in requests.iter().zip(&out) {
+            let expected = brute_nearest(&all, q.point, q.max, q.k, &Made::ALL);
+            ensure!(
+                same_near(found, &expected),
+                "the 8 nearest {:?} among {m} in one cell are {found:?}, and a scan's {expected:?}",
+                q.point
+            );
+            let mut one = Vec::new();
+            spatial::of(w).nearest_into(q.point, q.max, q.k, q.filter, &mut one);
+            ensure!(
+                one == *found,
+                "a request alone answered {one:?}, in a batch {found:?}"
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn a_nearest_request_in_a_crowded_cell_keeps_only_its_best() {
+    for m in [1_000, 8_000] {
+        kept(m, &[]).unwrap();
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_selection_that_collects_before_it_cuts_is_refused() {
+    for m in [1_000, 8_000] {
+        refused(kept(m, &[Seed::CollectThenCut]), "a selection held");
+    }
+}
+
+/// The crowded reading: 2,000 points in one cell, each asking for its 16
+/// nearest in one batch. Each request visits the cell's 2,000 once, and holds 16.
+#[test]
+fn the_crowded_reading() {
+    let args = Crowded {
+        entities: 2_000,
+        coarse: false,
+    };
+    let mut sim = Sim::new::<Crowd>(args, 1, Identity::default()).unwrap();
+    sim.edit(|w| {
+        let requests: Vec<spatial::Nearest> = w
+            .query::<&WorldPose>()
+            .iter()
+            .map(|(_, p)| spatial::Nearest {
+                point: p.0.translation,
+                max: Some(4.0),
+                k: 16,
+                filter: Filter::ALL,
+            })
+            .collect();
+        spatial::of(w);
+        meter::reset_work(w);
+        let mut out = vec![Vec::new(); requests.len()];
+        let start = std::time::Instant::now();
+        spatial::of(w).nearest_each(&requests, &mut out);
+        let took = start.elapsed();
+        let work = meter::work(w);
+        eprintln!("2,000 in one cell, k = 16, batched: {took:?}, {work:?}");
+        assert!(out.iter().all(|o| o.len() == 16));
+        if cfg!(debug_assertions) {
+            assert!(
+                work.entries <= 2_000 * 2_000 && work.selected <= 16,
+                "{work:?}"
+            );
+        }
+    });
+}
+
+/// Two cells, the sparse one filled first: 3 points about (10, 0, 0) and 50
+/// about the origin.
+pub struct Two2;
+
+impl Game for Two2 {
+    type Args = ();
+    fn registration() -> Registration {
+        meter::register::<Two>(Registration::new())
+    }
+    fn setup(w: &mut World, _: &()) {
+        for i in 0..53 {
+            let x = if i < 3 { 10.5 } else { 0.5 + i as f32 * 0.01 };
+            let pose = Pose {
+                translation: Vec3::new(x, 0.5, 0.5),
+                ..Pose::IDENTITY
+            };
+            w.spawn((Transform(pose), Extent { half: Vec3::ZERO }));
+        }
+    }
+    fn tick(_: &mut World, _: &Input, _: &()) {}
+}
+
+/// The readings that tell a developer a cell is crowded, the most entries a
+/// cell holds and the least cell that holds as many, after a refresh: of the
+/// build, 50 at the origin; after ten of those move to the sparse cell, 40
+/// there still; after 27 more are taken off, 13 in each, so the origin's;
+/// and after a write that moves nothing, the same.
+fn crowding(seeds: &[Seed]) -> Check {
+    let mut sim = Sim::new::<Two2>((), 1, Identity::default()).map_err(text)?;
+    inject(&mut sim, seeds);
+    sim.edit(|w| -> Check {
+        let all: Vec<Entity> = w.query::<&Extent>().iter().map(|r| r.0).collect();
+        let read = |w: &mut World, step: &dyn Fn(&mut World)| {
+            step(w);
+            w.propagate();
+            meter::reset_work(w);
+            spatial::of(w);
+            let work = meter::work(w);
+            (work.crowded, work.crowded_cell)
+        };
+        let readings = [
+            read(w, &|_| {}),
+            read(w, &|w| {
+                for e in &all[3..13] {
+                    w.require_mut::<Transform>(*e).0.translation.x = 10.25;
+                }
+            }),
+            read(w, &|w| {
+                all[13..40].iter().for_each(|e| assert!(w.despawn(*e)))
+            }),
+            read(w, &|w| {
+                let same = *w.require::<Transform>(all[40]);
+                w.insert(all[40], same);
+            }),
+        ];
+        let origin = Some([0; 3]);
+        ensure!(
+            !cfg!(debug_assertions)
+                || readings == [(50, origin), (40, origin), (13, origin), (13, origin)],
+            "the crowded readings were {readings:?}, not 50, 40, 13 and 13 at the origin's cell"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn the_fullest_cell_is_read() {
+    crowding(&[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_reading_of_the_last_cell_is_refused() {
+    refused(crowding(&[Seed::CrowdedLast]), "the crowded readings");
+}

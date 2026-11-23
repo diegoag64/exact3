@@ -7,18 +7,26 @@ use crate::members::Members;
 use crate::query::View;
 use crate::shape::{clip, magnitude, Wide};
 use crate::Seed;
-use std::collections::BTreeMap;
+use std::collections::btree_map::Range;
 
 /// A cell a request of a batch reaches, and the request's place in the batch.
 pub(crate) type Job = (Key, u32);
-/// Requests share key storage as keys are generated, before the round reads them.
-#[derive(Default)]
-pub(crate) struct Jobs(BTreeMap<Key, Vec<u32>>);
+/// The cells requests reach, gathered before the round reads them, and what the
+/// round puts them in order with; kept between queries.
+#[derive(Clone, Default)]
+pub(crate) struct Jobs {
+    list: Vec<Job>,
+    sorted: Vec<Job>,
+    buckets: Vec<u32>,
+}
+impl Jobs {
+    pub fn clear(&mut self) {
+        self.list.clear();
+    }
+}
 impl Extend<Job> for Jobs {
     fn extend<T: IntoIterator<Item = Job>>(&mut self, jobs: T) {
-        for (key, request) in jobs {
-            self.0.entry(key).or_default().push(request);
-        }
+        self.list.extend(jobs);
     }
 }
 /// Request, optional included range, optional excluded range.
@@ -59,16 +67,33 @@ pub(crate) fn apart(c: Key, (lo, hi): (Key, Key)) -> i64 {
     gap(0).max(gap(1)).max(gap(2)).max(0)
 }
 
-impl View<'_> {
+impl<'a> View<'a> {
     /// The cells the grid holds: what every request may reach at most.
     pub(crate) fn occupied(&self) -> u64 {
         self.index.cells.len() as u64
     }
 
     /// Looks a cell up.
-    fn lookup(&self, key: &Key) -> Option<&Members> {
+    fn lookup(&self, key: &Key) -> Option<&'a Members> {
         self.index.count(|c| c.cells += 1);
         self.index.cells.get(key)
+    }
+
+    /// Looks a cell up from a cursor that only moves forward, as the keys asked
+    /// for ascend: a few steps from the last cell found, else afresh.
+    fn seek(&self, cursor: &mut Range<'a, Key, Members>, key: &Key) -> Option<&'a Members> {
+        self.index.count(|c| c.cells += 1);
+        for _ in 0..4 {
+            let mut ahead = cursor.clone();
+            match ahead.next() {
+                Some((k, cell)) if k == key => return Some(cell),
+                Some((k, _)) if k < key => *cursor = ahead,
+                _ => return None,
+            }
+        }
+        *cursor = self.index.cells.range::<Key, _>(key..);
+        let found = cursor.clone().next().filter(|(k, _)| *k == key);
+        found.map(|(_, cell)| cell)
     }
 
     /// Generates, as jobs of request `r`, the keys of a range within the cells
@@ -105,8 +130,9 @@ impl View<'_> {
         true
     }
 
-    /// Walks held cells once for all fallback requests in the round.
-    pub(crate) fn fallback(&self, requests: &[Fallback], found: &mut Vec<(u32, u32)>) {
+    /// Walks held cells once for all fallback requests in the round, handing
+    /// `each` the cell, the request and each entry.
+    pub(crate) fn fallback(&self, requests: &[Fallback], mut each: impl FnMut(&Key, u32, u32)) {
         if requests.is_empty() {
             return;
         }
@@ -121,7 +147,7 @@ impl View<'_> {
                     if range.is_none_or(|s| inside(key, s)) && !skip.is_some_and(|s| inside(key, s))
                     {
                         self.index.count(|c| c.entries += cell.len() as u64);
-                        cell.each(|i| found.push((r, i)));
+                        cell.each(|i| each(key, r, i));
                     }
                 }
             }
@@ -157,32 +183,85 @@ impl View<'_> {
     }
 
     /// One round: looks each cell of the jobs up once (under its seed, once for
-    /// each request), and adds to `found` each request's entries in the cells it
-    /// reached; then sorts `found` by request and entry, each once.
-    pub(crate) fn round(&self, jobs: &mut Jobs, found: &mut Vec<(u32, u32)>) {
-        self.index
-            .count(|c| c.queued_keys = c.queued_keys.max(jobs.0.len() as u64));
+    /// each request), and hands `each` the cell, the request and each entry of
+    /// it. Jobs more than the cells from the least held to the greatest are put
+    /// in order by counting, and the held cells walked once; fewer are sorted,
+    /// and each cell found from the last.
+    pub(crate) fn round(&self, jobs: &mut Jobs, mut each: impl FnMut(&Key, u32, u32)) {
         let (apart, first) = (
             self.index.seeded(Seed::BatchPerRequest),
             self.index.seeded(Seed::BatchFirstOwner),
         );
-        for (key, requests) in &mut jobs.0 {
-            requests.sort_unstable();
-            requests.dedup();
-            let mut cell = None;
-            for (j, &r) in requests.iter().enumerate() {
-                if j == 0 || apart {
-                    cell = self.lookup(key);
+        let mut keys = 0u64;
+        let mut hand = |key: &Key, cell: &Members, group: &mut [Job]| {
+            group.sort_unstable_by_key(|j| j.1);
+            for (j, &(_, r)) in group.iter().enumerate() {
+                if j > 0 && group[j - 1].1 == r {
+                    continue;
                 }
-                let Some(cell) = cell else { continue };
-                let r = if first { requests[0] } else { r };
+                let r = if first { group[0].1 } else { r };
                 self.index.count(|c| c.entries += cell.len() as u64);
-                cell.each(|i| found.push((r, i)));
+                cell.each(|i| each(key, r, i));
+            }
+        };
+        let Jobs {
+            list,
+            sorted,
+            buckets,
+        } = jobs;
+        let many = |b: &(Key, Key)| !apart && list.len() as u64 > volume(*b);
+        if let Some((lo, hi)) = self.occupied.filter(many) {
+            let span = [0, 1, 2].map(|i| (hi[i] as i64 - lo[i] as i64 + 1) as usize);
+            let at = |k: &Key| {
+                let o = [0, 1, 2].map(|i| (k[i] as i64 - lo[i] as i64) as usize);
+                (o[0] * span[1] + o[1]) * span[2] + o[2]
+            };
+            buckets.clear();
+            buckets.resize(span.iter().product::<usize>() + 1, 0);
+            list.iter().for_each(|(key, _)| buckets[at(key) + 1] += 1);
+            for c in 1..buckets.len() {
+                keys += u64::from(buckets[c] > 0);
+                buckets[c] += buckets[c - 1];
+            }
+            sorted.clear();
+            sorted.resize(list.len(), ([0; 3], 0));
+            for &job in list.iter() {
+                let to = &mut buckets[at(&job.0)];
+                sorted[*to as usize] = job;
+                *to += 1;
+            }
+            // Each cell's jobs now end where the next cell's begin.
+            for (key, cell) in &self.index.cells {
+                self.index.count(|c| c.cells += 1);
+                let c = at(key);
+                let start = if c == 0 { 0 } else { buckets[c - 1] as usize };
+                let group = &mut sorted[start..buckets[c] as usize];
+                if !group.is_empty() {
+                    hand(key, cell, group);
+                }
+            }
+        } else {
+            list.sort_unstable();
+            let mut cursor = self.index.cells.range::<Key, _>(..);
+            for group in list.chunk_by_mut(|a, b| a.0 == b.0) {
+                let key = group[0].0;
+                keys += 1;
+                if !apart {
+                    if let Some(cell) = self.seek(&mut cursor, &key) {
+                        hand(&key, cell, group);
+                    }
+                    continue;
+                }
+                for one in group.chunk_by_mut(|a, b| a.1 == b.1) {
+                    if let Some(cell) = self.lookup(&key) {
+                        hand(&key, cell, one);
+                    }
+                }
             }
         }
-        jobs.0.clear();
-        found.sort_unstable();
-        found.dedup();
+        self.index
+            .count(|c| c.queued_keys = c.queued_keys.max(keys));
+        list.clear();
     }
 
     /// The keys at exactly `r` cells from `c` on the axis farthest from it,
@@ -233,6 +312,7 @@ impl View<'_> {
 /// A ray's walk through the grid, in stretches of one cell along the axis it
 /// moves along most. A stretch reaches the cells within the slack of its part of
 /// the ray, less those the stretch before it reached.
+#[derive(Clone)]
 pub(crate) struct Walk {
     o: Wide,
     d: Wide,

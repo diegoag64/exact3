@@ -1,11 +1,14 @@
 // Mutations replace release operations in the check copy, never production hooks.
 export function instrument(host, worker, seed, html = '') {
   host = host.replace('// Test control seam.', "armResume: () => request('armResume'), firstResumed: async () => { for (;;) { const s = await request('stats'); if (s.firstResumed) return s.firstResumed; await new Promise(r => setTimeout(r, 5)); } }, stats: () => request('stats'), lose: () => request('lose'), measure: () => request('measure'), rate: () => request('rate'), wakeTick: () => request('wakeTick'), growNext: () => request('growNext'), resizeTest: (width, height, ratio) => resize({ width, height, ratio }), rawInput: bytes => request('rawInput', { bytes }),");
-  if (html) html = html.replace('allowFallback: query.has(\'allow-fallback\'),', 'wasm: query.get(\'wasm\') ?? \'\', rawArgs: query.get(\'raw-args\') ?? \'\', allowFallback: query.has(\'allow-fallback\'),');
+  if (html) html = html.replace('allowFallback: query.has(\'allow-fallback\'),', 'wasm: query.get(\'wasm\') ?? \'\', table: query.get(\'table\') ?? \'\', rawArgs: query.get(\'raw-args\') ?? \'\', allowFallback: query.has(\'allow-fallback\'),');
   worker = worker.replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'");
   worker = worker.replace('const args = encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);',
     'const args = options.rawArgs ? Uint8Array.from(options.rawArgs.split(\',\'), Number) : encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);');
-  worker = worker.replace('// Test worker seam.', `const counts = { submits: 0, polls: 0, ticks: 0, callbacks: 0, grows: 0, copies: 0, copied: 0, arena: 0, events: [] };
+  worker = worker.replace("fetch(new URL('./refusals.json', import.meta.url))", "fetch(new URL(testTable || './refusals.json', import.meta.url))")
+    .replace('const { canvas, facts, options } = data;', "const { canvas, facts, options } = data; testTable = options.table ?? '';");
+  worker = worker.replace('// Test worker seam.', `let testTable = '';
+const counts = { submits: 0, polls: 0, ticks: 0, callbacks: 0, grows: 0, copies: 0, copied: 0, arena: 0, events: [] };
 let testingClock = false, fakeTime = 0, growAfterSubmit = false, captureResume = false;
 const clockNow = () => testingClock ? fakeTime : performance.now();
 const requestFrame = cb => testingClock ? 0 : requestAnimationFrame(cb);
@@ -88,8 +91,13 @@ const nativeAdvance = advance;
   if (seed === 'wake') replace('const wake = () => { inputPending = true; schedule(); };', 'const wake = () => schedule();');
   if (seed === 'rate') replace('if (due) { advance(due); inputPending = false; }', 'if (due || inputPending) { advance(Math.max(1, due)); inputPending = false; }');
   if (seed === 'suspended-advance') replace("if (suspended) throw Error('session suspended; fix: resume before advancing');", '');
-  if (seed === 'typed-refusal') replace('return decodeRefusal(bytes, refusals) ?? refusal(new TextDecoder().decode(bytes));', "return refusal('E0001');");
-  if (seed === 'panic-message') replace('const refusal = raw => refusals[raw] ?', 'const refusal = raw => false ?');
+  if (seed === 'typed-refusal') replace('const found = typed ? decodeRefusal(bytes, rows) :', 'const found = typed ? `E0001: ${rows.E0001.template}` :');
+  if (seed === 'panic-message') replace("typeof rows[code].template === 'string' &&", 'false &&');
+  if (seed === 'eager-table') replace('async function dispatch(data) {', 'table();\nasync function dispatch(data) {');
+  if (seed === 'table-per-refusal') replace('const table = () => refusals ??= fetch(', 'const table = () => refusals = fetch(');
+  if (seed === 'table-failure') replace('return `${code}: the refusal table could not be read; fix: reload the page`;', 'return text;');
+  if (seed === 'table-fault') { replace('  try {\n', '  {\n'); replace('  } catch {}\n', '  }\n'); }
+  if (seed === 'receipt-twice') replace('(error.described ??= sentence(error.bytes)', '(sentence(error.bytes)');
   if (seed === 'contact-capture') host = host.replace("listen(canvas, 'lostpointercapture', e => cancel(e.pointerId));", '');
   if (seed === 'contact-blur') host = host.replace("listen(canvas, 'blur', release); listen(window, 'blur', release);", '');
   if (seed === 'contact-suspend') host = host.replace('if (value) release();', '');

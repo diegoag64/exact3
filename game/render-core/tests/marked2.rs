@@ -23,7 +23,7 @@ fn visits(fault: Option<RenderFault>) -> Check {
                 }
             });
             sim.present(&Settings::default());
-            sim.view(&mut view);
+            sim.view(&mut view, &Settings::default());
             let before = r.counters();
             r.sync(&sim, &[&view]);
             let visits = r.counters().pose_rows_visited - before.pose_rows_visited;

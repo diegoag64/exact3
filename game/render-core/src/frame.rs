@@ -345,7 +345,7 @@ impl Renderer {
             crate::refusal::frame_phase(phase);
         }
         let (id, (_, facts)) = (self.id(view), self.seat(sim, view));
-        let math = ViewMath::new(&facts.camera, facts.before.as_ref(), facts.pixels, phase)
+        let math = ViewMath::new::<0>(&facts.camera, facts.before.as_ref(), facts.pixels, phase)
             .mirrored(self.fault(RenderFault::ViewMirrored));
         let mut w = Writer::default();
         if self.fault(RenderFault::PrepareBeforeCheck) {
@@ -521,6 +521,9 @@ impl Renderer {
     /// As [`Renderer::frame`].
     pub fn wants_frame(&self, sim: &Sim, view: &View) -> bool {
         let (seat, _) = self.seat(sim, view);
+        if seat.rig_moving {
+            return true;
+        }
         let same = |drawn: &Stamp| drawn.settled && drawn.epochs == (self.epoch, seat.epoch);
         !seat.stamp.as_ref().is_some_and(same)
     }
@@ -547,7 +550,7 @@ impl Renderer {
         passes: &[ScheduledPass],
     ) -> LookReport {
         let (id, (_, facts)) = (self.id(view), self.seat(sim, view));
-        let math = ViewMath::new(&facts.camera, facts.before.as_ref(), facts.pixels, phase)
+        let math = ViewMath::new::<0>(&facts.camera, facts.before.as_ref(), facts.pixels, phase)
             .mirrored(self.fault(RenderFault::ViewMirrored));
         let pair = |slot: u32| self.poses.pair(slot);
         let all = self.fault(RenderFault::PassNamesIgnored);

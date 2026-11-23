@@ -129,20 +129,7 @@ impl WgpuDevice {
                 self.pipeline(frame, *h, d);
             }
             Destroy(kind, h) => self.resources.remove(*kind, h.index),
-            WriteBuffer {
-                buffer: h,
-                offset,
-                bytes: r,
-            } => {
-                let bytes = arena(frame, *r).expect("validated range");
-                self.uploads.write(
-                    &self.raw,
-                    &self.queue,
-                    &self.resources.buffers[&h.index],
-                    *offset,
-                    bytes,
-                );
-            }
+            WriteBuffer { .. } => unreachable!("buffer writes are batched together"),
             WriteTexture(h, r, bytes, pitch) => {
                 let (texture, d) = &self.resources.textures[&h.index];
                 self.queue.write_texture(

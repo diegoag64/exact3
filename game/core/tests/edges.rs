@@ -593,9 +593,9 @@ fn one_drive_at_two_view_sizes_saves_alike_and_shows_differently() {
     let settings = Settings::default();
     for _ in 0..30 {
         phone.advance(1, &settings);
-        phone.view(&mut small);
+        phone.view(&mut small, &Settings::default());
         desk.advance(1, &settings);
-        desk.view(&mut wide);
+        desk.view(&mut wide, &Settings::default());
     }
     assert_eq!(phone.save(), desk.save());
     assert_eq!(

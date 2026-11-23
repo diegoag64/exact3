@@ -5,7 +5,7 @@ import { chromium as choose } from '../../tools/browser/launch.mjs';
 import { lifecycle } from './tests/lifecycle.mjs';
 import { fix2Checks } from './tests/fix2.mjs';
 import { roundChecks } from './tests/round.mjs';
-import { acceptance, seeds } from './tests/browser.mjs';
+import { acceptance, builtAborts, panicCase, refusalCases, seeds, tableFaults } from './tests/browser.mjs';
 import { Steps, limits, deadlineSeeds } from './tests/steps.mjs';
 import { serve } from './build.mjs';
 
@@ -22,7 +22,7 @@ try {
   directory = await mkdtemp(resolve('game/web/dist/run-'));
   const selected = choose({ needs: ['gpu'] });
   assert(!selected.unavailable, selected.unavailable);
-  server = serve(0, directory);
+  const served = [], faults = tableFaults(directory); server = serve(0, directory, path => { served.push(path); return faults(path); });
   const origin = `http://127.0.0.1:${server.port}`;
   console.error(JSON.stringify({ step: 'server', port: server.port, directory: basename(directory) }));
   if (deadlineSeeds.includes(seed)) {
@@ -37,29 +37,39 @@ try {
   await run(['bun', 'game/web/tests/wire.mjs']);
   await run(['bun', 'game/web/build.mjs', '--development', '--check']);
   let browser = await steps.launch(selected.executable, 'development');
-  const development = await steps.group('development.acceptance', () => acceptance(browser, origin, '', 'development', directory));
+  const development = await steps.group('development.acceptance', () => acceptance(browser, origin, '', 'development', directory, served));
   console.log(JSON.stringify({ profile: 'development', checks: development.checks, failures: development.failures }));
   assert.equal(development.failures.length, 0, JSON.stringify(development.failures));
   await steps.close('development');
   await run(['bun', 'game/web/build.mjs', '--check', ...(seed ? ['--seed', seed] : [])]);
+  assert.equal(JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')).seed, seed || null, 'a seeded build says so');
+  // Whether a panic aborts at once is the built delivery's, whichever toolchain selected it.
+  const aborts = await builtAborts(directory);
   browser = await steps.launch(selected.executable, 'fixes');
   const fixes = await steps.group('fixes.acceptance', () => fix2Checks(browser, origin));
   console.log(JSON.stringify({ fixes }));
   assert(fixes.every(r => r.status === 'PASS'), JSON.stringify(fixes.filter(r => r.status !== 'PASS')));
   await steps.close('fixes');
   browser = await steps.launch(selected.executable, 'round');
-  const round = await steps.group('round.acceptance', () => roundChecks(browser, origin));
+  const round = await steps.group('round.acceptance', () => roundChecks(browser, origin, aborts));
   console.log(JSON.stringify({ round }));
   assert(round.every(r => r.status === 'PASS'), JSON.stringify(round.filter(r => r.status !== 'PASS')));
   await steps.close('round');
   const visibility = await steps.group('lifecycle.acceptance', () => lifecycle(selected.executable, origin, steps));
   console.log(JSON.stringify({ visibility }));
   browser = await steps.launch(selected.executable, 'release');
-  const result = await steps.group('release.acceptance', () => acceptance(browser, origin, seed, 'release', directory));
+  const result = await steps.group('release.acceptance', () => acceptance(browser, origin, seed, 'release', directory, served));
   assert.deepEqual(result.refusals, development.refusals, 'development and delivery refusals show the same sentence');
-  const bytes = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8'));
-  report = { status: result.failures.length ? 'FAIL' : 'PASS', seed, browser: browser.version(), development: { checks: development.checks, failures: development.failures }, ...result, fixes, round, visibility, bytes };
+  const bytes = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')), version = browser.version();
   await steps.close('release');
+  // The panic and refusal cases again, on the stable opt-out: there a delivery behaves as before.
+  await run(['bun', 'game/web/build.mjs', '--toolchain', 'stable', '--check', ...(seed ? ['--seed', seed] : [])]);
+  browser = await steps.launch(selected.executable, 'stable');
+  const stableAborts = await builtAborts(directory);
+  const stable = await steps.group('stable.refusals', async () => ({ ...await refusalCases(browser, origin, 'release', stableAborts, served), panic: await panicCase(browser, origin, 'release', stableAborts) }));
+  assert.deepEqual(stable.refusals, development.refusals, 'development and stable delivery refusals show the same sentence');
+  await steps.close('stable');
+  report = { status: result.failures.length ? 'FAIL' : 'PASS', seed, browser: version, development: { checks: development.checks, failures: development.failures }, ...result, stable, fixes, round, visibility, bytes };
   if (process.argv.includes('--record')) await writeFile('game/web/measurements.json', JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));
   if (result.failures.length) process.exitCode = 1;

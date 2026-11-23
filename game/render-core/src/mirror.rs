@@ -99,15 +99,31 @@ impl Mirror {
     /// are filled, and marked too. Returns the bytes marked.
     pub fn set(&mut self, index: u32, element: &[u8]) -> u64 {
         assert_eq!(element.len(), self.stride(), "an element of another size");
-        let (stride, before) = (self.stride(), self.len());
-        while self.len() <= index {
-            self.bytes.extend_from_slice(&self.fill);
+        self.write_run(index, 1, |dst| dst.copy_from_slice(element))
+    }
+
+    /// Writes `count` contiguous elements from `start` in place and marks one dirty
+    /// run; unwritten elements below `start` are filled and marked too.
+    pub fn write_run(&mut self, start: u32, count: u32, write: impl FnOnce(&mut [u8])) -> u64 {
+        let (stride, before, end) = (self.stride(), self.len(), start + count);
+        if end > before {
+            self.bytes.reserve((end - before) as usize * stride);
+            for _ in before..start {
+                self.bytes.extend_from_slice(&self.fill);
+            }
+            self.bytes.resize(end as usize * stride, 0);
         }
-        let at = index as usize * stride;
-        self.bytes[at..at + stride].copy_from_slice(element);
-        let (start, end) = (before.min(index), index + 1);
-        self.dirty.mark(start, end);
-        (end - start) as u64 * stride as u64
+        write(&mut self.bytes[start as usize * stride..end as usize * stride]);
+        let dirty_start = before.min(start);
+        self.dirty.mark(dirty_start, end);
+        (end - dirty_start) as u64 * stride as u64
+    }
+
+    /// Writes a contiguous slice of elements from `start` and marks one dirty run.
+    pub fn set_slice(&mut self, start: u32, data: &[u8]) -> u64 {
+        self.write_run(start, (data.len() / self.stride()) as u32, |d| {
+            d.copy_from_slice(data)
+        })
     }
 
     /// An element, or the fill when it was never written.

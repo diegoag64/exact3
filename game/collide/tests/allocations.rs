@@ -1,8 +1,7 @@
-//! Queries allocate nothing of their own in a steady tick: after a warm-up,
-//! 1,000 raycasts, 1,000 sweeps and 1,000 overlaps into kept lists allocate
-//! exactly what the spatial index allocates when asked the same requests again,
-//! one at a time, so this crate's share is zero. The index's share is not yet
-//! zero, and is listed in `AWAITING`: the whole check must fail while it is.
+//! Queries allocate nothing in a steady tick: after a warm-up, 1,000 raycasts,
+//! 1,000 sweeps and 1,000 overlaps into kept lists make no allocation, this
+//! crate's or the spatial index's. The index's share is read apart, by asking
+//! it the same requests again one at a time, so a seeded excess is named.
 //!
 //! A binary of its own, for its allocator: it counts the allocations of the
 //! thread that runs the check. A development build only: the crate records the
@@ -13,7 +12,7 @@ use exact_game_collide::{self as collide, Cast, Collider, Filter, Overlap, Probe
 use exact_game_core::engine::EngineKey;
 use exact_game_core::math::{Pose, Quat, Vec3};
 use exact_game_core::*;
-use exact_game_spatial::Grid;
+use exact_game_spatial::{self as spatial, Grid};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::any::Any;
 use std::cell::Cell;
@@ -56,14 +55,6 @@ unsafe impl GlobalAlloc for Counting {
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
-
-/// What does not hold yet, and the change each waits on. The check passes only
-/// with this list empty; while an entry is listed, the check must fail.
-const AWAITING: &[&str] = &[
-    "the spatial index allocates in every candidate lookup (its jobs map, its \
-     lists of candidates by request); it waits on a form of \
-     `View::candidates_each` that keeps its scratch between calls",
-];
 
 struct Two;
 impl Grid for Two {
@@ -171,10 +162,11 @@ fn queries(w: &mut World, overlaps: &mut [Vec<Overlap>]) -> u64 {
 
 /// The allocations of the thousand queries of each kind after a warm-up, and
 /// how many of them the spatial index makes when asked the same again.
-fn counted(seeds: &[collide::Seed]) -> (u64, u64) {
+fn counted(seeds: &[collide::Seed], index: &[spatial::Seed]) -> (u64, u64) {
     let mut sim = Sim::new::<Lattice>((), 1, Identity::default()).unwrap();
     sim.edit(|w| {
         seeds.iter().for_each(|s| collide::inject(w, *s));
+        index.iter().for_each(|s| spatial::inject(w, *s));
         w.propagate();
         let key = w.capability::<Meter>().0;
         let mut overlaps = vec![Vec::new()];
@@ -191,8 +183,8 @@ fn counted(seeds: &[collide::Seed]) -> (u64, u64) {
     })
 }
 
-fn own_share(seeds: &[collide::Seed]) -> Result<(u64, u64), String> {
-    let (all, index) = counted(seeds);
+fn own_share(seeds: &[collide::Seed], index: &[spatial::Seed]) -> Result<(u64, u64), String> {
+    let (all, index) = counted(seeds, index);
     eprintln!(
         "3,000 queries after a warm-up: {all} allocations, {index} of them the spatial index's"
     );
@@ -206,21 +198,31 @@ fn own_share(seeds: &[collide::Seed]) -> Result<(u64, u64), String> {
     }
 }
 
-#[test]
-fn queries_allocate_nothing_of_their_own_after_a_warm_up() {
-    let (all, _) = own_share(&[]).unwrap();
-    match (all == 0, AWAITING.is_empty()) {
-        (true, true) | (false, false) => {}
-        (true, false) => panic!(
-            "the queries allocate nothing while the check lists {AWAITING:?}: take the entry off"
-        ),
-        (false, true) => panic!("the queries allocate {all} times"),
+/// The whole check: no allocation, this crate's or the index's.
+fn steady(index: &[spatial::Seed]) -> Result<(), String> {
+    let (all, index) = own_share(&[], index)?;
+    match (all, index) {
+        (0, 0) => Ok(()),
+        _ => Err(format!(
+            "the queries allocate {all} times, the index {index} of those"
+        )),
     }
 }
 
 #[test]
+fn queries_allocate_nothing_after_a_warm_up() {
+    steady(&[]).unwrap();
+}
+
+#[test]
+fn seeded_an_index_that_works_in_fresh_scratch_is_refused() {
+    let why = steady(&[spatial::Seed::FreshScratch]).expect_err("the seeded failure passed");
+    assert!(why.contains("the index"), "{why}");
+}
+
+#[test]
 fn seeded_queries_that_ask_into_fresh_lists_are_refused() {
-    match own_share(&[collide::Seed::FreshLists]) {
+    match own_share(&[collide::Seed::FreshLists], &[]) {
         Ok(found) => panic!("the seeded failure passed: {found:?}"),
         Err(why) => assert!(why.contains("this crate allocated"), "{why}"),
     }

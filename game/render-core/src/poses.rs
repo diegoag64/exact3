@@ -32,13 +32,18 @@ pub(crate) const INSTANCE: u32 = 0x8000_0000;
 /// The bytes of one pose: a translation, a rotation and a scale.
 pub(crate) const POSE_BYTES: usize = 40;
 
-pub(crate) fn encode(pose: &Pose) -> [u8; POSE_BYTES] {
+#[inline]
+pub(crate) fn encode_into(pose: &Pose, out: &mut [u8]) {
     let (t, r, s) = (pose.translation, pose.rotation, pose.scale);
     let fields = [t.x, t.y, t.z, r.x, r.y, r.z, r.w, s.x, s.y, s.z];
-    let mut out = [0; POSE_BYTES];
     for (bytes, field) in out.chunks_exact_mut(4).zip(fields) {
         bytes.copy_from_slice(&field.to_le_bytes());
     }
+}
+
+pub(crate) fn encode(pose: &Pose) -> [u8; POSE_BYTES] {
+    let mut out = [0; POSE_BYTES];
+    encode_into(pose, &mut out);
     out
 }
 
@@ -64,85 +69,144 @@ struct Range {
     generations: [Mirror; 2],
 }
 
+fn update_page(page: &mut ([u64; 64], u16), lo: u32, hi: u32, set: bool) -> usize {
+    let mut delta = 0usize;
+    for w in (lo >> 6) as usize..=((hi - 1) >> 6) as usize {
+        let w_lo = (w as u32) << 6;
+        let (s, e) = (lo.saturating_sub(w_lo), (hi - w_lo).min(64));
+        let mask = (u64::MAX << s) & (u64::MAX >> (64 - e));
+        let old = page.0[w];
+        delta += if set { !old & mask } else { old & mask }.count_ones() as usize;
+        page.0[w] = if set { old | mask } else { old & !mask };
+    }
+    page.1 = if set {
+        page.1 + delta as u16
+    } else {
+        page.1 - delta as u16
+    };
+    delta
+}
+
 /// Sparse slot membership, with one ordered entry per touched page of 4,096 slots.
-/// Its storage and traversal therefore follow touched pages, not the highest slot.
 #[derive(Default)]
 struct SparseSlots {
-    pages: OrderedMap<u32, [u64; 64]>,
+    pages: OrderedMap<u32, ([u64; 64], u16)>,
     len: usize,
+    #[cfg(debug_assertions)]
+    lookups: u64,
+    #[cfg(debug_assertions)]
+    omit_writes: bool,
 }
 
 impl SparseSlots {
-    fn new() -> Self {
-        Self::default()
+    #[inline]
+    fn count_op(&mut self, write: bool) {
+        #[cfg(debug_assertions)]
+        {
+            self.lookups += u64::from(!write || !self.omit_writes);
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = write;
     }
 
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    fn insert(&mut self, slot: u32) -> bool {
-        let (page, word, bit) = (slot >> 12, ((slot >> 6) & 63) as usize, 1u64 << (slot & 63));
-        if let Some(bits) = self.pages.get_mut(&page) {
-            let fresh = bits[word] & bit == 0;
-            bits[word] |= bit;
-            self.len += usize::from(fresh);
-            fresh
-        } else {
-            let mut bits = [0; 64];
-            bits[word] = bit;
-            self.pages.insert(page, bits);
-            self.len += 1;
-            true
+    #[cfg(debug_assertions)]
+    fn probe_run(&mut self, start: u32, len: u32) {
+        for page in (start >> 12)..=((start + len - 1) >> 12) {
+            self.count_op(false);
+            std::hint::black_box(self.pages.get(&page));
         }
     }
 
-    fn remove(&mut self, slot: &u32) -> bool {
-        let (page, word, bit) = (
-            *slot >> 12,
-            ((*slot >> 6) & 63) as usize,
-            1u64 << (*slot & 63),
-        );
-        let Some(bits) = self.pages.get_mut(&page) else {
-            return false;
-        };
-        let found = bits[word] & bit != 0;
-        bits[word] &= !bit;
-        let empty = bits.iter().all(|word| *word == 0);
-        if found {
-            self.len -= 1;
+    fn update_run(&mut self, start: u32, len: u32, set: bool) -> usize {
+        if len == 0 || (!set && self.len == 0) {
+            return 0;
         }
-        if empty {
-            self.pages.remove(&page);
+        let (mut at, end, mut changed) = (start, start + len, 0usize);
+        while at < end {
+            let (page, lo) = (at >> 12, at & 4095);
+            let hi = (lo + (end - at)).min(4096);
+            self.count_op(false);
+            let d = if let Some(p) = self.pages.get_mut(&page) {
+                let d = update_page(p, lo, hi, set);
+                if !set && p.1 == 0 {
+                    self.count_op(true);
+                    self.pages.remove(&page);
+                }
+                d
+            } else if set {
+                let mut p = ([0; 64], 0);
+                let d = update_page(&mut p, lo, hi, true);
+                self.count_op(true);
+                self.pages.insert(page, p);
+                d
+            } else {
+                0
+            };
+            changed += d;
+            self.len = if set { self.len + d } else { self.len - d };
+            at += hi - lo;
         }
-        found
+        changed
     }
 
-    fn pop_first(&mut self) -> Option<u32> {
-        let (page, bits) = self.pages.first_key_value()?;
-        let (word, bits) = bits.iter().enumerate().find(|(_, bits)| **bits != 0)?;
-        let slot = (*page << 12) | (word as u32) << 6 | bits.trailing_zeros();
-        self.remove(&slot);
-        Some(slot)
-    }
-
-    fn retain(&mut self, mut keep: impl FnMut(&u32) -> bool) {
-        let mut kept = Self::new();
-        while let Some(slot) = self.pop_first() {
-            if keep(&slot) {
-                kept.insert(slot);
+    fn pop(&mut self, single: bool) -> Option<(u32, u32)> {
+        if self.len == 0 {
+            return None;
+        }
+        self.count_op(false);
+        let (&page, p) = self.pages.first_key_value()?;
+        let (w0, &first) = p.0.iter().enumerate().find(|(_, b)| **b != 0)?;
+        let b0 = first.trailing_zeros();
+        let mut run = (first >> b0).trailing_ones();
+        if single {
+            run = 1;
+        } else if b0 + run == 64 {
+            for &word in &p.0[w0 + 1..] {
+                let ones = word.trailing_ones();
+                run += ones;
+                if ones < 64 {
+                    break;
+                }
             }
         }
-        *self = kept;
+        let start = (page << 12) | ((w0 as u32) << 6) | b0;
+        self.update_run(start, run, false);
+        Some((start, run))
+    }
+
+    fn drop_entities(&mut self) {
+        while self.len > 0 {
+            self.count_op(false);
+            let Some(&p) = self.pages.first_key_value().map(|(p, _)| p) else {
+                break;
+            };
+            if p >= INSTANCE >> 12 {
+                break;
+            }
+            self.count_op(true);
+            self.len -= self.pages.remove(&p).map_or(0, |old| old.1 as usize);
+        }
     }
 }
 
-impl Range {
-    fn new() -> Range {
+impl Default for Range {
+    fn default() -> Self {
         let fill = encode(&Pose::IDENTITY);
         Range {
             generations: [Mirror::new(&fill), Mirror::new(&fill)],
         }
+    }
+}
+
+impl Range {
+    fn copy_between(&mut self, dst: usize, start: u32, count: u32) -> u64 {
+        let (a, b) = self.generations.split_at_mut(1);
+        let (to, from) = if dst == 0 {
+            (&mut a[0], &b[0])
+        } else {
+            (&mut b[0], &a[0])
+        };
+        to.set_slice(start, from.bytes(start, start + count))
     }
 }
 
@@ -215,6 +279,7 @@ impl Runs {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Poses {
     entities: Range,
     instances: Range,
@@ -242,45 +307,32 @@ pub(crate) struct Poses {
     #[cfg(debug_assertions)]
     pub dense_sets: bool,
     #[cfg(debug_assertions)]
+    extra_lookup: bool,
+    #[cfg(debug_assertions)]
     set_visits: u64,
+    #[cfg(debug_assertions)]
+    mirror_writes: u64,
 }
 
 impl Poses {
-    pub fn new() -> Poses {
-        Poses {
-            entities: Range::new(),
-            instances: Range::new(),
-            now: 0,
-            unsettled: SparseSlots::new(),
-            pending: SparseSlots::new(),
-            fresh: SparseSlots::new(),
-            slots: OrderedMap::new(),
-            taken: Vec::new(),
-            runs: Runs::default(),
-            held: OrderedMap::new(),
-            generation: 0,
-            collide: false,
-            reallocate: false,
-            #[cfg(debug_assertions)]
-            dense_sets: false,
-            #[cfg(debug_assertions)]
-            set_visits: 0,
+    #[cfg(debug_assertions)]
+    pub fn set_faults(&mut self, scan: bool, omit_writes: bool, extra_lookup: bool) {
+        self.runs.scan = scan;
+        self.extra_lookup = extra_lookup;
+        for s in [&mut self.unsettled, &mut self.pending, &mut self.fresh] {
+            s.omit_writes = omit_writes;
         }
     }
 
     #[cfg(debug_assertions)]
-    pub fn set_scan_runs(&mut self, scan: bool) {
-        self.runs.scan = scan;
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn set_visits(&self) -> u64 {
-        self.set_visits
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn free_run_steps(&self) -> u64 {
-        self.runs.steps
+    pub fn counters(&self) -> (u64, u64, u64, u64) {
+        let lookups = self.unsettled.lookups + self.pending.lookups + self.fresh.lookups;
+        (
+            self.set_visits,
+            lookups,
+            self.mirror_writes,
+            self.runs.steps,
+        )
     }
 
     fn range(&mut self, slot: u32) -> (&mut Range, u32) {
@@ -297,7 +349,7 @@ impl Poses {
 
     /// Whether any slot's two generations differ.
     pub fn moving(&self) -> bool {
-        !self.unsettled.is_empty()
+        self.unsettled.len != 0
     }
 
     /// Turns the generations, for a sync that reads a new tick: the other buffer
@@ -312,23 +364,50 @@ impl Poses {
         }
     }
 
+    /// Writes a contiguous run of entity slots `start..start + count`, encoding
+    /// directly into the generation mirror(s). Returns the bytes marked.
+    pub fn write_entity_run(
+        &mut self,
+        start: u32,
+        count: u32,
+        breaks: bool,
+        encode_run: impl FnOnce(&mut [u8]),
+    ) -> u64 {
+        debug_assert!(!self.collide && count > 0);
+        self.pending.update_run(start, count, false);
+        #[cfg(debug_assertions)]
+        if self.extra_lookup {
+            self.fresh.probe_run(start, count);
+        }
+        let mut marked = self.entities.generations[self.now].write_run(start, count, encode_run);
+        if breaks {
+            marked += self.entities.copy_between(self.now ^ 1, start, count);
+        }
+        self.unsettled.update_run(start, count, !breaks);
+        #[cfg(debug_assertions)]
+        {
+            self.set_visits += u64::from(!breaks) * count.div_ceil(4096) as u64;
+            self.mirror_writes += 1 + u64::from(breaks);
+        }
+        marked
+    }
+
     /// Writes a slot's pose at the tick now, and at the tick before too when it is
     /// a break or the slot's first pose. Returns the bytes marked for upload.
     pub fn write(&mut self, slot: u32, pose: &Pose, breaks: bool) -> u64 {
-        self.pending.remove(&slot);
-        let breaks = self.fresh.remove(&slot) | breaks;
+        self.pending.update_run(slot, 1, false);
+        let breaks = (self.fresh.update_run(slot, 1, false) != 0) | breaks;
         let (now, bytes) = (self.now, encode(pose));
         let (range, index) = self.range(slot);
         let mut marked = range.generations[now].set(index, &bytes);
         if breaks {
             marked += range.generations[now ^ 1].set(index, &bytes);
-            self.unsettled.remove(&slot);
-        } else {
-            self.unsettled.insert(slot);
-            #[cfg(debug_assertions)]
-            {
-                self.set_visits += 1;
-            }
+        }
+        self.unsettled.update_run(slot, 1, !breaks);
+        #[cfg(debug_assertions)]
+        {
+            self.set_visits += u64::from(!breaks);
+            self.mirror_writes += 1 + u64::from(breaks);
         }
         marked
     }
@@ -337,27 +416,24 @@ impl Poses {
     /// sync is given the pose it had, so both generations agree; `stale` leaves
     /// them as they are (a seeded fault). A slot taken and never written is given
     /// the identity. Returns the bytes marked.
-    pub fn finish(&mut self, stale: bool) -> u64 {
-        let now = self.now;
-        let mut marked = 0;
+    pub fn finish(&mut self, stale: bool, slot_by_slot: bool) -> u64 {
+        let (now, mut marked) = (self.now, 0);
         #[cfg(debug_assertions)]
-        let had_pending = !self.pending.is_empty();
-        while let Some(slot) = self.pending.pop_first() {
+        let had_pending = self.pending.len != 0;
+        let single = cfg!(debug_assertions) && slot_by_slot;
+        while let Some((start, count)) = self.pending.pop(single) {
+            if !stale {
+                let (range, base) = self.range(start);
+                marked += range.copy_between(now, base, count);
+            }
             #[cfg(debug_assertions)]
             {
                 self.set_visits += 1;
-            }
-            if !stale {
-                let (range, index) = self.range(slot);
-                let before: [u8; POSE_BYTES] = range.generations[now ^ 1]
-                    .get(index)
-                    .try_into()
-                    .expect("a whole pose");
-                marked += range.generations[now].set(index, &before);
+                self.mirror_writes += u64::from(!stale);
             }
         }
         #[cfg(debug_assertions)]
-        if self.dense_sets && (had_pending || !self.unsettled.is_empty()) {
+        if self.dense_sets && (had_pending || self.unsettled.len != 0) {
             let (entities, instances) = self.lens();
             let slots = entities.max(instances) as usize;
             let dense = vec![false; slots];
@@ -366,7 +442,7 @@ impl Poses {
                 self.set_visits += 1;
             }
         }
-        while let Some(slot) = self.fresh.pop_first() {
+        while let Some((slot, _)) = self.fresh.pop(true) {
             #[cfg(debug_assertions)]
             {
                 self.set_visits += 1;
@@ -378,9 +454,9 @@ impl Poses {
 
     /// Forgets the entities' poses: the simulation read is another.
     pub fn forget_entities(&mut self) {
-        self.entities = Range::new();
-        self.unsettled.retain(|slot| slot & INSTANCE != 0);
-        self.pending.retain(|slot| slot & INSTANCE != 0);
+        self.entities = Range::default();
+        self.unsettled.drop_entities();
+        self.pending.drop_entities();
     }
 
     /// Whether an entity's slot holds anything but the identity.
@@ -402,11 +478,10 @@ impl Poses {
 
     /// Stops tracking slots that are free again.
     fn dropped(&mut self, slots: std::ops::Range<u32>) {
-        for slot in slots {
-            self.unsettled.remove(&slot);
-            self.pending.remove(&slot);
-            self.fresh.remove(&slot);
-        }
+        let len = slots.end - slots.start;
+        self.unsettled.update_run(slots.start, len, false);
+        self.pending.update_run(slots.start, len, false);
+        self.fresh.update_run(slots.start, len, false);
     }
 
     /// The slot of an instance, taking the lowest free one when it has none. Each
@@ -422,7 +497,7 @@ impl Poses {
             false => index | INSTANCE,
         };
         self.slots.insert(key.clone(), (slot, 1));
-        self.fresh.insert(slot);
+        self.fresh.update_run(slot, 1, true);
         self.taken.push(key.clone());
         slot
     }
@@ -459,9 +534,7 @@ impl Poses {
             None => crate::refusal::pose_generations(),
         };
         let first = self.runs.take(len) | INSTANCE;
-        for slot in first..first + len {
-            self.fresh.insert(slot);
-        }
+        self.fresh.update_run(first, len, true);
         let range = PoseRange {
             first,
             len,

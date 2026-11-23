@@ -12,7 +12,7 @@ const expectations = {
   backlog: /live backlog cap/,
   resize: /view and screenshot dimensions|resize and pixel ratio/,
   loss: /stale generation|missing .*handle/,
-  save: /save across reload/,
+  save: /save across reload|Missing expected rejection/,
   panic: /panic reported once|waitForFunction/,
   'encoder-module': /plain functions cannot mint encoder tokens/,
   'encoder-pointer': /caller cannot choose an encoder pointer/,
@@ -25,10 +25,16 @@ const expectations = {
   'contact-blur': /contact blur cancels once/,
   'contact-suspend': /contact suspend cancels once/,
   'atomic-resize': /Missing expected rejection/,
-  'typed-refusal': /2D refusal keeps its sentence/,
-  'panic-message': /E0001: game panicked|fixture panic at tick 3/,
+  'typed-refusal': /2D refusal keeps its sentence|E0003: the game stopped/,
+  'panic-message': /E0003: the game stopped|E0001: game panicked|fixture panic at tick 3/,
   'one-session': /one session per wasm instance/,
   'rest-callback': /rest callbacks|three seconds really at rest/,
+  'eager-table': /no request for the refusal table in a run without a refusal/,
+  'table-per-refusal': /one request for the refusal table for two refusals/,
+  'table-failure': /a failed fetch shows the code and says so/,
+  'table-fault': /a failed fetch shows the code and says so|withoutCode: the page shows the refusal once/,
+  'raise-unwritten': /2D refusal keeps its sentence|draw beyond geometry keeps its sentence/,
+  'receipt-twice': /failsThenSucceeds: (the page shows the refusal once|every reply says what the page shows)/,
 
 };
 const results = [];

@@ -196,6 +196,8 @@ pub fn hash_shot(h: &mut Hasher, shot: &Shot) {
         }
         _ => h.raw(&[255]),
     }
+    put_f32(h, shot.camera.lens.shift().x);
+    put_f32(h, shot.camera.lens.shift().y);
     h.raw(&[shot.cut as u8, shot.moving as u8]);
 }
 

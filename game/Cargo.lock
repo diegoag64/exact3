@@ -231,6 +231,9 @@ dependencies = [
 [[package]]
 name = "exact-game-data"
 version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+]
 
 [[package]]
 name = "exact-game-derive"
@@ -332,6 +335,15 @@ dependencies = [
  "exact-game-core",
  "exact-game-data",
  "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-steer"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-math",
+ "exact-game-spatial",
 ]
 
 [[package]]

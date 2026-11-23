@@ -153,7 +153,7 @@ fn shared_tint(test: &str, fault: Option<RenderFault>) -> Check {
             height: 1.0,
         },
     );
-    sim.view(&mut a);
+    sim.view(&mut a, &Settings::default());
     renderer.sync(&sim, &[&a]);
     ensure!(
         renderer.wants_frame(&sim, &a) && renderer.wants_frame(&sim, &b),

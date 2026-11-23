@@ -265,6 +265,8 @@ pub struct Checkpoint {
     identity: Identity,
     lifetime: Lifetime,
     state: State,
+    presentation: Lifetime,
+    view_edits: u64,
 }
 
 impl Checkpoint {
@@ -328,6 +330,12 @@ pub struct Sim {
     poison: Option<&'static str>,
     trace: Rc<RefCell<Trace>>,
     lifetime: Lifetime,
+    pub(crate) presentation: Lifetime,
+    restored_view: Option<(Lifetime, Tick)>,
+    view_edits: u64,
+    /// Names each `edit` of this simulation once: never restored, so an edit made after a
+    /// rewind is not mistaken for the one a checkpoint of the abandoned line holds.
+    edit_serial: u64,
     /// Ticks before this one are confirmed: they can no longer be rolled back.
     confirmed: u64,
     /// Ticks stay unconfirmed until `confirm`.
@@ -440,6 +448,10 @@ impl Sim {
             poison: None,
             trace: Rc::default(),
             lifetime: Lifetime::new(),
+            presentation: Lifetime::new(),
+            restored_view: None,
+            view_edits: 0,
+            edit_serial: 0,
             holding: false,
             fork: None,
             #[cfg(debug_assertions)]
@@ -621,26 +633,72 @@ impl Sim {
         settings: &Settings,
         each: &mut dyn FnMut(&Sim),
     ) -> PresentReport {
+        self.advance_views(&mut [], n, settings, &mut |sim, _| each(sim))
+    }
+
+    /// Advances attached rigs every tick, including ticks with no presentation.
+    /// The callback reads each presented view before the renderer reads its camera.
+    pub fn advance_views(
+        &mut self,
+        views: &mut [&mut View],
+        n: u64,
+        settings: &Settings,
+        each: &mut dyn FnMut(&Sim, &mut [&mut View]),
+    ) -> PresentReport {
         self.whole();
+        for view in views.iter_mut() {
+            #[cfg(all(test, debug_assertions))]
+            if view.seeded(crate::view::tests::Fault::LateAttach) {
+                continue;
+            }
+            self.prepare_view(view, settings);
+        }
+        let step_views = |sim: &Sim, views: &mut [&mut View]| {
+            let _read_only = sim.world.store.read_only();
+            for view in views {
+                view.step_rig(&sim.read(), settings);
+            }
+        };
+        let mut present_views = |sim: &Sim, views: &mut [&mut View]| {
+            each(sim, views);
+            step_views(sim, views);
+        };
         let n = self.unpaused_steps(n);
         if n > 1 {
-            self.step(n - 1);
+            if views.is_empty() {
+                self.step(n - 1);
+            } else {
+                for _ in 0..n - 2 {
+                    self.step(1);
+                    if self.is_paused() {
+                        #[cfg(all(test, debug_assertions))]
+                        for view in views.iter_mut() {
+                            if view.seeded(crate::view::tests::Fault::PauseOrder) {
+                                view.step_rig(&self.read(), settings);
+                            }
+                        }
+                        break;
+                    }
+                    step_views(self, views);
+                }
+                self.step(1);
+            }
             let report = self.present(settings);
             if !self.world.store.work().fault(Fault::ReadAfterLastPresent) {
-                each(self);
+                present_views(self, views);
             }
             if self.is_paused() {
                 #[cfg(debug_assertions)]
                 if self.input.fault == Some(crate::input::InputFault::DuplicatePresent) {
                     self.present(settings);
-                    each(self);
+                    present_views(self, views);
                 }
                 return report;
             }
         }
         self.step(n.min(1));
         let report = self.present(settings);
-        each(self);
+        present_views(self, views);
         report
     }
 
@@ -833,6 +891,8 @@ impl Sim {
     pub fn edit<T>(&mut self, edit: impl FnOnce(&mut World) -> T) -> T {
         self.changing("`edit`", |sim| {
             let out = edit(&mut sim.world);
+            sim.edit_serial += 1;
+            sim.view_edits = sim.edit_serial;
             sim.propagate();
             sim.noted(false);
             out
@@ -959,6 +1019,8 @@ impl Sim {
             identity: self.identity,
             lifetime: self.lifetime.clone(),
             state: self.state(),
+            presentation: self.presentation.clone(),
+            view_edits: self.view_edits,
         }
     }
 
@@ -977,8 +1039,20 @@ impl Sim {
                 confirmed,
             });
         }
+        let same_origin = checkpoint.presentation == self.presentation
+            || self.restored_view.as_ref().is_some_and(|(origin, tick)| {
+                *origin == checkpoint.presentation && *tick == checkpoint.tick()
+            });
+        let same_view_state = same_origin
+            && checkpoint.tick() == self.tick()
+            && checkpoint.view_edits == self.view_edits;
         let watched = self.before_restore();
         self.changing("`restore`", |sim| sim.apply(&checkpoint.state, true));
+        self.restored_view = Some((checkpoint.presentation.clone(), checkpoint.tick()));
+        self.view_edits = checkpoint.view_edits;
+        if !same_view_state {
+            self.presentation = Lifetime::new();
+        }
         self.restored(watched, std::panic::Location::caller());
         Ok(())
     }
@@ -1206,16 +1280,28 @@ impl Sim {
     /// runs it there ([`Sim::advance_with`]). A panic as the overlay is replaced
     /// (a look's comparison) leaves it part-way, and the view's next run starts
     /// it over: a consumer of its looks starts over with it.
-    pub fn view(&self, view: &mut View) -> ViewReport {
+    pub fn view(&self, view: &mut View, settings: &Settings) -> ViewReport {
         self.whole();
+        view.attach(self);
+        self.run_view(view, settings, true)
+    }
+
+    /// Initializes a view on attachment before advancing, without stepping its rig.
+    pub fn prepare_view(&self, view: &mut View, settings: &Settings) {
+        self.whole();
+        if view.attach(self) {
+            self.run_view(view, settings, false);
+        }
+    }
+    fn run_view(&self, view: &mut View, settings: &Settings, step: bool) -> ViewReport {
         let mut tick = view.tick();
         let read_only = self.world.store.read_only();
         (self.calls.view)(&self.read(), &mut tick);
+        let run = tick.finish(&self.read(), settings, step);
         drop(read_only);
-        let (run, camera) = tick.finish();
         let work = self.world.store.work();
         let forget = work.fault(Fault::CameraForgetsBefore);
-        view.apply(run, camera, forget, work.fault(Fault::ViewKeepsLooks))
+        view.apply(run, forget, work.fault(Fault::ViewKeepsLooks))
     }
 
     /// The looks `present` declared.

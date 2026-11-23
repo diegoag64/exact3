@@ -176,8 +176,8 @@ fn split_views(fault: Option<RenderFault>) -> Check {
         let initial = entries(&r, &s, &a);
         edit(&mut s, 1., 255);
         s.advance(1, &Settings::default());
-        s.view(&mut a);
-        s.view(&mut b);
+        s.view(&mut a, &Settings::default());
+        s.view(&mut b, &Settings::default());
         match calls {
             0 => {
                 r.sync(&s, &[&a]);

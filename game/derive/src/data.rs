@@ -102,18 +102,19 @@ fn fields(fields: &Fields, variant: bool) -> Result<Vec<Field>> {
     Ok(out)
 }
 
-/// `Shape` fields, the inline test and the checks, shared by structs and variants.
+/// The fields' slots, the inline test and the checks, shared by structs and variants.
 struct Parts {
-    shapes: Vec<TokenStream>,
+    slots: Vec<TokenStream>,
     inline: Vec<TokenStream>,
     checks: Vec<TokenStream>,
 }
 
+/// Each field's slot: its tag, name, shape, step and default.
 fn parts(fields: &[Field], parts: &mut Parts) {
     for f in fields {
-        let (ty, tag, name) = (&f.ty, f.tag, &f.name);
-        parts.shapes.push(quote! {
-            __d::Field { tag: #tag, name: #name, shape: <#ty as __d::Data>::shape() }
+        let (ty, tag, name, default) = (&f.ty, f.tag, &f.name, f.default);
+        parts.slots.push(quote! {
+            __d::Slot { tag: #tag, name: #name, shape: <#ty as __d::Data>::shape, skip: __d::skip::<#ty>, default: #default }
         });
         if f.owned {
             parts.inline.push(quote!(false));
@@ -137,15 +138,21 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
     let ty = &input.ident;
     let name = attrs(&input.attrs)?.name.unwrap_or(ty.to_string());
     let mut p = Parts {
-        shapes: Vec::new(),
+        slots: Vec::new(),
         inline: Vec::new(),
         checks: Vec::new(),
     };
-    let (encode, decode, shape) = match &input.data {
+    let Shell {
+        encode,
+        decode,
+        shape,
+        skip,
+        table,
+    } = match &input.data {
         Data::Struct(data) => {
             let fields = fields(&data.fields, false)?;
             parts(&fields, &mut p);
-            record(&fields, &p.shapes)
+            record(&fields, &p.slots)
         }
         Data::Enum(data) => {
             let mut variants = Vec::new();
@@ -171,6 +178,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
             use ::exact_game_core::data as __d;
             use __d::NotCopy as _;
             const ID: u64 = __d::fnv1a(#name.as_bytes());
+            #table
             #[allow(unused_variables)]
             impl __d::Data for #ty {
                 fn encode(&self, w: &mut __d::Writer) {
@@ -181,6 +189,9 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
                 }
                 fn shape() -> __d::Shape {
                     #shape
+                }
+                fn skip(r: &mut __d::Reader) -> ::core::result::Result<(), __d::DecodeError> {
+                    #skip
                 }
             }
             impl __d::Named for #ty {
@@ -202,58 +213,54 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
     })
 }
 
+/// What the derive writes for one type: its typed shell and its static table.
+struct Shell {
+    encode: TokenStream,
+    decode: TokenStream,
+    shape: TokenStream,
+    skip: TokenStream,
+    table: TokenStream,
+}
+
 /// A struct: its fields in order, with no tags on the wire. A save whose header
-/// records other fields for this id is decoded field by field.
-fn record(fields: &[Field], shapes: &[TokenStream]) -> (TokenStream, TokenStream, TokenStream) {
-    let (members, bindings): (Vec<_>, Vec<_>) =
-        fields.iter().map(|f| (&f.member, &f.binding)).unzip();
-    let tags: Vec<_> = fields.iter().map(|f| f.tag).collect();
-    let absent = fields.iter().map(|f| {
-        let tag = f.tag;
+/// records other fields for this id is planned by the driver (`Cursor`).
+fn record(fields: &[Field], slots: &[TokenStream]) -> Shell {
+    let members: Vec<_> = fields.iter().map(|f| &f.member).collect();
+    let reads = fields.iter().map(|f| {
         if f.default {
-            quote!(::core::default::Default::default())
+            quote!(c.or_default(r)?)
         } else {
-            quote!(return Err(__d::DecodeError::MissingField { ty: ID, tag: #tag }))
+            quote!(c.field(r)?)
         }
     });
-    let encode = quote!(#(__d::Data::encode(&self.#members, w);)*);
     let decode = quote! {
-        if let Some(saved) = r.saved_fields(ID) {
-            #(let mut #bindings = None;)*
-            for tag in saved.iter() {
-                match *tag {
-                    #(#tags => #bindings = Some(__d::Data::decode(r)?),)*
-                    tag => return Err(__d::DecodeError::UnknownField { ty: ID, tag }),
-                }
-            }
-            return Ok(Self {
-                #(#members: match #bindings {
-                    Some(value) => value,
-                    None => #absent,
-                },)*
-            });
-        }
-        Ok(Self { #(#members: __d::Data::decode(r)?,)* })
+        let mut c = __d::Cursor::default();
+        c.plan(r, ID, SLOTS)?;
+        let value = Self { #(#members: #reads,)* };
+        c.finish(r);
+        Ok(value)
     };
-    let name_of = quote!(<Self as __d::Named>::NAME);
-    let shape = quote! {
-        __d::Shape::Record(__d::Record { id: ID, name: #name_of, fields: vec![#(#shapes),*] })
-    };
-    (encode, decode, shape)
+    let name_of = quote!(__d::shown(<Self as __d::Named>::NAME));
+    Shell {
+        encode: quote!(#(__d::Data::encode(&self.#members, w);)*),
+        decode,
+        shape: quote! {
+            __d::Shape::Record(__d::Record { id: ID, name: #name_of, fields: __d::fields(SLOTS) })
+        },
+        skip: quote!(__d::step(r, ID, SLOTS)),
+        table: quote!(static SLOTS: &[__d::Slot] = &[#(#slots),*];),
+    }
 }
 
 /// An enum: a `u32` variant tag, then that variant's fields in order.
-fn choice(
-    variants: &[(&Ident, u32, Vec<Field>)],
-    p: &mut Parts,
-) -> (TokenStream, TokenStream, TokenStream) {
-    let (mut encodes, mut decodes, mut shapes) = (Vec::new(), Vec::new(), Vec::new());
+fn choice(variants: &[(&Ident, u32, Vec<Field>)], p: &mut Parts) -> Shell {
+    let (mut encodes, mut decodes, mut alts) = (Vec::new(), Vec::new(), Vec::new());
     for (ident, tag, fields) in variants {
-        let start = p.shapes.len();
+        let start = p.slots.len();
         parts(fields, p);
         let (members, bindings): (Vec<_>, Vec<_>) =
             fields.iter().map(|f| (&f.member, &f.binding)).unzip();
-        let (name, field_shapes) = (ident.to_string(), &p.shapes[start..]);
+        let (name, slots) = (ident.to_string(), &p.slots[start..]);
         encodes.push(quote! {
             Self::#ident { #(#members: #bindings),* } => {
                 w.u32(#tag);
@@ -261,11 +268,10 @@ fn choice(
             }
         });
         decodes.push(quote!(#tag => Ok(Self::#ident { #(#members: __d::Data::decode(r)?),* }),));
-        shapes.push(quote! {
-            __d::Variant { tag: #tag, name: #name, fields: vec![#(#field_shapes),*] }
+        alts.push(quote! {
+            __d::Alt { tag: #tag, name: __d::shown(#name), slots: &[#(#slots),*] }
         });
     }
-    let encode = quote!(match self { #(#encodes)* });
     let decode = quote! {
         match r.u32()? {
             #(#decodes)*
@@ -275,9 +281,15 @@ fn choice(
     let shape = quote! {
         __d::Shape::Enum(__d::Enum {
             id: ID,
-            name: <Self as __d::Named>::NAME,
-            variants: vec![#(#shapes),*],
+            name: __d::shown(<Self as __d::Named>::NAME),
+            variants: __d::variants(ALTS),
         })
     };
-    (encode, decode, shape)
+    Shell {
+        encode: quote!(match self { #(#encodes)* }),
+        decode,
+        shape,
+        skip: quote!(__d::step_variant(r, ID, ALTS)),
+        table: quote!(static ALTS: &[__d::Alt] = &[#(#alts),*];),
+    }
 }

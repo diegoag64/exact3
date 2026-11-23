@@ -4,7 +4,7 @@
 use crate::frame::Stamp;
 use crate::gpu::Gpu;
 use crate::looks::Place;
-use crate::poses::{Poses, Scope};
+use crate::poses::{encode_into, Poses, Scope, POSE_BYTES};
 use crate::producer::{Changes, Producer, Records, Registered, Registrar};
 use crate::records::Store;
 use crate::shader::Shader;
@@ -35,6 +35,11 @@ pub struct RenderCounters {
     pub record_key_comparisons: u64,
     /// Sparse pose-set visits during pose updates and finishes, in development builds.
     pub pose_set_visits: u64,
+    /// Keyed operations on the pose membership ordered maps (each `get`, `get_mut`,
+    /// `first_key_value`, `insert` and `remove`), in development builds.
+    pub pose_set_lookups: u64,
+    /// Pose mirror write calls during pose sync and finish, in development builds.
+    pub pose_mirror_writes: u64,
     /// Free-run index steps during pose-run releases, in development builds.
     pub free_run_steps: u64,
     /// Records producers set, the world's and every view's overlay's.
@@ -124,6 +129,10 @@ pub enum RenderFault {
     DensePoseSets,
     ScanFreeRuns,
     AllocateSort,
+    PoseRunSlotBySlot,
+    OmitMapWriteLookups,
+    ExtraPoseLookup,
+    PoseRunRepeatsFirst,
 }
 
 /// One producer, what it registered and its records.
@@ -148,6 +157,7 @@ pub(crate) struct Seat {
     /// The view's camera at the tick it was read at, and at the tick before.
     pub camera: Option<Camera>,
     pub before: Option<Camera>,
+    pub rig_moving: bool,
     /// Advances when a read changed what the view alone shows.
     pub epoch: u64,
     /// The last frame drawn for the view.
@@ -179,12 +189,11 @@ pub struct Renderer {
     pub(crate) last_sync: u64,
     /// Reused by synchronization and frame sorts after their largest call.
     pub(crate) sort: exact_game_core::data::SortScratch,
-    pose_rows: Vec<(u32, bool)>,
     breaks: Vec<u32>,
     look_rows: Vec<(Owner, u64)>,
     /// Advances at each sync that changed what every view shows, and at a rebuild.
     pub(crate) epoch: u64,
-    current: [Vec<PoseState>; 2],
+    state: PoseMap,
     moved_entities: Vec<u32>,
     faults: u64,
 }
@@ -200,7 +209,7 @@ impl Renderer {
             capabilities,
             slots: Vec::new(),
             producer_of: SortedMap::new(),
-            poses: Poses::new(),
+            poses: Poses::default(),
             lifetime: None,
             revision: Revision(0),
             tick: Tick(0),
@@ -211,11 +220,10 @@ impl Renderer {
             counters: RenderCounters::default(),
             last_sync: 0,
             sort: exact_game_core::data::SortScratch::new(),
-            pose_rows: Vec::new(),
             breaks: Vec::new(),
             look_rows: Vec::new(),
             epoch: 0,
-            current: [Vec::new(), Vec::new()],
+            state: PoseMap::default(),
             moved_entities: Vec::new(),
             faults: 0,
         }
@@ -290,8 +298,11 @@ impl Renderer {
         self.poses.reallocate = self.fault(RenderFault::AllocatingPoseSets);
         self.poses.collide = self.fault(RenderFault::InstanceTakesEntitySlot);
         self.poses.dense_sets = self.fault(RenderFault::DensePoseSets);
-        self.poses
-            .set_scan_runs(self.fault(RenderFault::ScanFreeRuns));
+        self.poses.set_faults(
+            self.fault(RenderFault::ScanFreeRuns),
+            self.fault(RenderFault::OmitMapWriteLookups),
+            self.fault(RenderFault::ExtraPoseLookup),
+        );
         self.sort
             .set_fault(if self.fault(RenderFault::AllocateSort) {
                 exact_game_core::data::SortFault::Allocate
@@ -357,7 +368,10 @@ impl Renderer {
             self.read_view(sim, view);
         }
         let views = self.counters;
-        self.counters.bytes_uploaded += self.poses.finish(self.fault(RenderFault::StalePose));
+        self.counters.bytes_uploaded += self.poses.finish(
+            self.fault(RenderFault::StalePose),
+            self.fault(RenderFault::PoseRunSlotBySlot),
+        );
         self.last_sync = self.counters.bytes_uploaded - before.bytes_uploaded;
         // A record removed marks no byte of its own and still changes the picture.
         if world != before || self.counters != views {
@@ -369,44 +383,73 @@ impl Renderer {
         if self.fault(RenderFault::PhysicalPoseComparison) {
             self.poses.pair(slot).1
         } else {
-            logical(&self.current, slot)
+            self.state.get(slot)
         }
     }
 
     fn write_pose(&mut self, slot: u32, pose: Pose, breaks: bool) {
-        state(&mut self.current, slot).0 = pose;
+        self.state.set(slot, pose);
         self.counters.bytes_uploaded += self.poses.write(slot, &pose, breaks);
     }
 
-    fn moved(&mut self, index: u32, pose: &Pose) {
+    fn moved(&mut self, slot: u32, pose: &Pose) {
         if self.fault(RenderFault::ProbeEveryMover) {
-            self.moved_entities.push(index);
+            self.moved_entities.push(slot);
         }
-        let scan = self.fault(RenderFault::PoseScan);
-        let eager = self.fault(RenderFault::EvaluatePoseBeforeLook);
-        for (producer, scope, owner, record, _) in &state(&mut self.current, index).1 {
-            if cfg!(debug_assertions) {
-                self.counters.producer_pose_probes += 1;
-            }
-            if let Some(record) = record {
-                if cfg!(debug_assertions) {
-                    self.counters.producer_pose_visits += 1;
-                    if scan {
-                        self.counters.producer_pose_visits +=
-                            self.slots[*producer].store.drawn(*scope).count() as u64;
+        self.state
+            .notify(slot, pose, &mut self.slots, &mut self.counters, self.faults);
+    }
+
+    fn write_entity_pose(&mut self, index: u32, pose: Pose, breaks: bool, check_moved: bool) {
+        if check_moved && self.observed(index) != pose {
+            self.moved(index, &pose);
+        }
+        self.write_pose(index, pose, breaks);
+        self.counters.poses_written += 1;
+    }
+
+    fn flush_present_run(
+        &mut self,
+        pages: &exact_game_core::Pages<'_, WorldPose>,
+        (start, len, breaks): (u32, u32, bool),
+    ) {
+        if len == 0 {
+            return;
+        }
+        let (per, end, faults) = (pages.rows(), (start + len) as usize, self.faults);
+        if self.state.logical[0].len() < end {
+            self.state.logical[0].resize(end, Pose::IDENTITY);
+        }
+        let (state, slots, counters) = (&mut self.state, &mut self.slots, &mut self.counters);
+        let repeat_first =
+            cfg!(debug_assertions) && faults & (1 << RenderFault::PoseRunRepeatsFirst as u32) != 0;
+        let mut first = None;
+        let marked = self.poses.write_entity_run(start, len, breaks, |dst| {
+            let (mut at, mut off) = (start as usize, 0);
+            while at < end {
+                let (p, row, take) = (at / per, at % per, (per - at % per).min(end - at));
+                let page = pages.page(p).expect("a present marked pose");
+                let notify = state.sub_count > 0
+                    && (at < state.world_sub.len() || at < state.extra[0].len());
+                for (k, out) in dst[off..off + take * POSE_BYTES]
+                    .chunks_exact_mut(POSE_BYTES)
+                    .enumerate()
+                {
+                    let mut pose = page.get(row + k).expect("a present marked pose").0;
+                    if repeat_first {
+                        pose = *first.get_or_insert(pose);
                     }
+                    if notify && state.logical[0][at + k] != pose {
+                        state.notify((at + k) as u32, &pose, slots, counters, faults);
+                    }
+                    state.logical[0][at + k] = pose;
+                    encode_into(&pose, out);
                 }
-                self.slots[*producer]
-                    .store
-                    .moved(*scope, *record, pose, eager);
-                continue;
+                (at, off) = (at + take, off + take * POSE_BYTES);
             }
-            let pending = &mut self.slots[*producer].moved;
-            let key = (*scope, owner.clone());
-            if let Err(at) = pending.binary_search(&key) {
-                pending.insert(at, key);
-            }
-        }
+        });
+        self.counters.bytes_uploaded += marked;
+        self.counters.poses_written += u64::from(len);
     }
 
     /// Reads the simulation's poses and looks.
@@ -421,20 +464,9 @@ impl Renderer {
             self.lifetime = Some(sim.lifetime().clone());
             self.revision = Revision(0);
             self.poses.forget_entities();
-            for (pose, _) in &mut self.current[0] {
-                *pose = Pose::IDENTITY;
-            }
+            self.state.logical[0].fill(Pose::IDENTITY);
         }
         let world = sim.world();
-        let mut rows = std::mem::take(&mut self.pose_rows);
-        rows.clear();
-        if self.fault(RenderFault::UploadWhole) {
-            world
-                .query::<&WorldPose>()
-                .for_each_entity(|e, _| rows.push((e.index, true)));
-        } else {
-            rows.extend(world.marked::<WorldPose>(self.revision));
-        }
         let wants_poses = self
             .slots
             .iter()
@@ -445,7 +477,6 @@ impl Renderer {
         exact_game_core::data::shared_sort_by_with(&mut breaks, &mut self.sort, Ord::cmp);
         breaks.dedup();
         let pages = world.pages::<WorldPose>();
-        let per = pages.rows();
         if self.fault(RenderFault::RemovedSpans) {
             for (page, span) in world.changed_pages::<WorldPose>(self.revision) {
                 for row in span {
@@ -454,30 +485,58 @@ impl Renderer {
                 }
             }
         }
-        for (index, present) in rows.drain(..) {
-            if cfg!(debug_assertions) {
-                self.counters.pose_rows_visited += 1;
-            }
-            if present {
-                let pose = pages
-                    .page(index as usize / per)
-                    .and_then(|p| p.get(index as usize % per))
-                    .expect("a present marked pose");
-                let broken =
-                    break_search(&breaks, index, self.fault(RenderFault::LinearBreakSearch)).0;
-                if wants_poses && self.observed(index) != pose.0 {
-                    self.moved(index, &pose.0);
+        let linear = self.fault(RenderFault::LinearBreakSearch);
+        let slot_by_slot = linear
+            || self.fault(RenderFault::PoseRunSlotBySlot)
+            || self.fault(RenderFault::PhysicalPoseComparison)
+            || self.fault(RenderFault::ProbeEveryMover)
+            || self.fault(RenderFault::InstanceTakesEntitySlot);
+        if self.fault(RenderFault::UploadWhole) {
+            world.query::<&WorldPose>().for_each_entity(|e, pose| {
+                if cfg!(debug_assertions) {
+                    self.counters.pose_rows_visited += 1;
                 }
-                self.write_pose(index, pose.0, over || broken);
-                self.counters.poses_written += 1;
-            } else if !self.fault(RenderFault::KeepsRemovedPose) && self.poses.holds(index) {
-                if wants_poses {
-                    self.moved(index, &Pose::IDENTITY);
+                let broken = break_search(&breaks, e.index, linear).0;
+                self.write_entity_pose(e.index, pose.0, over || broken, wants_poses);
+            });
+        } else {
+            let (per, mut run, mut break_at) = (pages.rows(), (0u32, 0u32, false), 0);
+            for (index, present) in world.marked::<WorldPose>(self.revision) {
+                if cfg!(debug_assertions) {
+                    self.counters.pose_rows_visited += 1;
                 }
-                self.write_pose(index, Pose::IDENTITY, true);
+                if !present {
+                    self.flush_present_run(&pages, run);
+                    run.1 = 0;
+                    if !self.fault(RenderFault::KeepsRemovedPose) && self.poses.holds(index) {
+                        if wants_poses {
+                            self.moved(index, &Pose::IDENTITY);
+                        }
+                        self.write_pose(index, Pose::IDENTITY, true);
+                    }
+                } else if slot_by_slot {
+                    let pose = pages
+                        .page(index as usize / per)
+                        .and_then(|p| p.get(index as usize % per))
+                        .expect("a present marked pose")
+                        .0;
+                    let broken = break_search(&breaks, index, linear).0;
+                    self.write_entity_pose(index, pose, over || broken, wants_poses);
+                } else {
+                    while break_at < breaks.len() && breaks[break_at] < index {
+                        break_at += 1;
+                    }
+                    let row_breaks = over || breaks.get(break_at) == Some(&index);
+                    if run.1 > 0 && index == run.0 + run.1 && row_breaks == run.2 {
+                        run.1 += 1;
+                    } else {
+                        self.flush_present_run(&pages, run);
+                        run = (index, 1, row_breaks);
+                    }
+                }
             }
+            self.flush_present_run(&pages, run);
         }
-        self.pose_rows = rows;
         self.breaks = breaks;
         drop(pages);
         self.revision = world.revision();
@@ -506,12 +565,12 @@ impl Renderer {
             seat.serial = Some(looks.serial());
         }
         let was = (seat.pixels, seat.camera, seat.before);
-        // The camera has two generations as a pose has, turned by the tick.
-        if seat.tick != Some(sim.tick()) {
-            (seat.before, seat.tick) = (seat.camera, Some(sim.tick()));
-        }
+        seat.tick = Some(sim.tick());
         seat.pixels = view.size_pixels();
-        seat.camera = view.camera().map(|(camera, _)| *camera);
+        (seat.camera, seat.before) = view
+            .camera()
+            .map_or((None, None), |(now, before)| (Some(*now), before.copied()));
+        seat.rig_moving = view.rig_moving();
         if self.counters != before || was != (seat.pixels, seat.camera, seat.before) {
             seat.epoch += 1;
         }
@@ -567,11 +626,9 @@ impl Renderer {
 
     fn reorder_scope(&mut self, scope: Scope) {
         let to_end = self.fault(RenderFault::OrderToItsEnd);
-        let current = &self.current;
+        let state = &self.state;
         for slot in &mut self.slots {
-            let (bytes, writes) = slot
-                .store
-                .reorder(scope, |pose| logical(current, pose), to_end);
+            let (bytes, writes) = slot.store.reorder(scope, |pose| state.get(pose), to_end);
             self.counters.bytes_uploaded += bytes;
             self.counters.records_written += writes;
         }
@@ -632,7 +689,7 @@ impl Renderer {
                 Owner::Entity(e) => stale
                     .iter()
                     .find(|s| s.0 == e.index)
-                    .map_or_else(|| logical(&self.current, e.index), |s| s.1),
+                    .map_or_else(|| self.state.get(e.index), |s| s.1),
                 Owner::Instance { .. } => looks
                     .row::<Place>(owner)
                     .filter(|_| !gone)
@@ -695,7 +752,7 @@ impl Renderer {
                 shared: &mut shared,
             };
             slot.producer.sync(&changes, &mut records);
-            update_users(&mut self.current, producer, &mut slot.store);
+            self.state.update(producer, &mut slot.store);
         }
         if !self.fault(RenderFault::SharedAsleep) {
             if !shared.is_empty() && self.fault(RenderFault::OverlayWakesAll) {
@@ -749,18 +806,21 @@ impl Renderer {
         settings: &Settings,
     ) -> PresentReport {
         let over = self.starts_over(sim) && !self.fault(RenderFault::AdvanceUnread);
+        if over {
+            for view in views.iter_mut() {
+                sim.prepare_view(view, settings);
+            }
+            self.read(sim, &mut views.iter().map(|view| &**view));
+        }
         let last = sim.tick().0 + n;
-        let mut read = |sim: &Sim| {
+        let mut read = |sim: &Sim, views: &mut [&mut View]| {
             let skipped = sim.tick().0 != last && self.fault(RenderFault::ViewsRunOnce);
             for view in views.iter_mut().filter(|_| !skipped) {
-                sim.view(view);
+                sim.view(view, settings);
             }
             self.read(sim, &mut views.iter().map(|view| &**view));
         };
-        if over {
-            read(sim);
-        }
-        sim.advance_with(n, settings, &mut read)
+        sim.advance_views(views, n, settings, &mut read)
     }
 
     /// Forgets a view: its overlay's records, their payloads and pose slots, and
@@ -777,10 +837,10 @@ impl Renderer {
             for key in slot.store.keys(Some(view)) {
                 slot.store.remove(&key, &mut self.poses, false);
             }
-            update_users(&mut self.current, producer, &mut slot.store);
+            self.state.update(producer, &mut slot.store);
             slot.store.pending.remove(&Some(view));
         }
-        self.counters.bytes_uploaded += self.poses.finish(false);
+        self.counters.bytes_uploaded += self.poses.finish(false, false);
     }
 
     /// After a lost device: forgets every handle and rebuilds in the new
@@ -806,8 +866,9 @@ impl Renderer {
         {
             counters.record_key_comparisons =
                 self.slots.iter().map(|s| s.store.key_comparisons()).sum();
-            counters.pose_set_visits = self.poses.set_visits();
-            counters.free_run_steps = self.poses.free_run_steps();
+            let (v, l, w, s) = self.poses.counters();
+            (counters.pose_set_visits, counters.pose_set_lookups) = (v, l);
+            (counters.pose_mirror_writes, counters.free_run_steps) = (w, s);
         }
         counters
     }
@@ -867,33 +928,102 @@ mod counted_membership {
     }
 }
 
-/// Logical values and their record subscriptions do not turn with upload buffers.
-type PoseState = (Pose, Vec<(usize, Scope, Owner, Option<u32>, u32)>);
-fn state(current: &mut [Vec<PoseState>; 2], slot: u32) -> &mut PoseState {
-    let (range, index) = (
-        &mut current[(slot >> 31) as usize],
-        (slot & 0x7fff_ffff) as usize,
-    );
-    range.resize_with(range.len().max(index + 1), || (Pose::IDENTITY, Vec::new()));
-    &mut range[index]
+type PoseUser = (usize, Scope, Owner, Option<u32>, u32);
+/// Logical poses and subscriptions kept separate from upload-buffer rotation.
+/// A single world-scope pose-ordered record sits inline in `world_sub`.
+#[derive(Default)]
+struct PoseMap {
+    logical: [Vec<Pose>; 2],
+    world_sub: Vec<(u32, u32, u32)>,
+    extra: [Vec<Vec<PoseUser>>; 2],
+    sub_count: usize,
 }
-fn logical(current: &[Vec<PoseState>; 2], slot: u32) -> Pose {
-    current[(slot >> 31) as usize]
-        .get((slot & 0x7fff_ffff) as usize)
-        .map_or(Pose::IDENTITY, |s| s.0)
-}
-fn update_users(current: &mut [Vec<PoseState>; 2], producer: usize, store: &mut Store) {
-    for (scope, owner, pose, record, added) in store.owner_changes.drain(..) {
-        let users = &mut state(current, pose).1;
-        if let Some(user) = users
-            .iter_mut()
-            .find(|u| u.0 == producer && u.1 == scope && u.2 == owner && u.3 == record)
-        {
-            user.4 = if added { user.4 + 1 } else { user.4 - 1 };
-        } else {
-            assert!(added, "add a pose user before removing it");
-            users.push((producer, scope, owner, record, 1));
+
+impl PoseMap {
+    fn set(&mut self, slot: u32, pose: Pose) {
+        let (r, i) = ((slot >> 31) as usize, (slot & 0x7fff_ffff) as usize);
+        self.logical[r].resize(self.logical[r].len().max(i + 1), Pose::IDENTITY);
+        self.logical[r][i] = pose;
+    }
+
+    fn get(&self, slot: u32) -> Pose {
+        let (r, i) = ((slot >> 31) as usize, (slot & 0x7fff_ffff) as usize);
+        self.logical[r].get(i).copied().unwrap_or(Pose::IDENTITY)
+    }
+
+    #[inline]
+    fn notify(
+        &self,
+        slot: u32,
+        pose: &Pose,
+        slots: &mut [Slot],
+        counters: &mut RenderCounters,
+        faults: u64,
+    ) {
+        let has = |f: RenderFault| cfg!(debug_assertions) && faults & (1 << f as u32) != 0;
+        let (scan, eager) = (
+            has(RenderFault::PoseScan),
+            has(RenderFault::EvaluatePoseBeforeLook),
+        );
+        let fire = |s: &mut [Slot], c: &mut RenderCounters, p: usize, sc: Scope, r: u32| {
+            if cfg!(debug_assertions) {
+                c.producer_pose_probes += 1;
+                c.producer_pose_visits += 1 + u64::from(scan) * s[p].store.drawn(sc).count() as u64;
+            }
+            s[p].store.moved(sc, r, pose, eager);
+        };
+        let (range, idx) = ((slot >> 31) as usize, (slot & 0x7fff_ffff) as usize);
+        if range == 0 && idx < self.world_sub.len() && self.world_sub[idx].2 != 0 {
+            let (p, r, _) = self.world_sub[idx];
+            fire(slots, counters, p as usize, None, r);
         }
-        users.retain(|u| u.4 != 0);
+        for (p, scope, owner, rec, _) in self.extra[range].get(idx).into_iter().flatten() {
+            if let Some(r) = rec {
+                fire(slots, counters, *p, *scope, *r);
+            } else {
+                if cfg!(debug_assertions) {
+                    counters.producer_pose_probes += 1;
+                }
+                let key = (*scope, owner.clone());
+                if let Err(at) = slots[*p].moved.binary_search(&key) {
+                    slots[*p].moved.insert(at, key);
+                }
+            }
+        }
+    }
+
+    fn update(&mut self, producer: usize, store: &mut Store) {
+        for (scope, owner, pose, record, added) in store.owner_changes.drain(..) {
+            let (r, i) = ((pose >> 31) as usize, (pose & 0x7fff_ffff) as usize);
+            let step = |c: u32| if added { c + 1 } else { c - 1 };
+            if let (0, None, Some(rec)) = (r, scope, record) {
+                let cur = self.world_sub.get(i).copied().unwrap_or((0, 0, 0));
+                let empty = cur.2 == 0 && added && self.extra[0].get(i).is_none_or(Vec::is_empty);
+                if empty || (cur.2 > 0 && cur.0 as usize == producer && cur.1 == rec) {
+                    self.world_sub
+                        .resize(self.world_sub.len().max(i + 1), (0, 0, 0));
+                    let next = step(cur.2);
+                    self.world_sub[i] = (producer as u32, rec, next);
+                    self.sub_count = self.sub_count + usize::from(empty) - usize::from(next == 0);
+                    continue;
+                }
+            }
+            self.extra[r].resize_with(self.extra[r].len().max(i + 1), Vec::new);
+            let users = &mut self.extra[r][i];
+            let found = users
+                .iter()
+                .position(|u| u.0 == producer && u.1 == scope && u.2 == owner && u.3 == record);
+            if let Some(p) = found {
+                users[p].4 = step(users[p].4);
+                if users[p].4 == 0 {
+                    users.remove(p);
+                    self.sub_count -= 1;
+                }
+            } else {
+                assert!(added, "add a pose user before removing it");
+                users.push((producer, scope, owner, record, 1));
+                self.sub_count += 1;
+            }
+        }
     }
 }

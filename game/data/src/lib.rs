@@ -13,11 +13,13 @@ mod codec;
 mod fixed;
 mod index;
 mod shape;
-pub use codec::{fnv1a, DecodeError, Hasher, Reader, Sip, Wire, Writer};
+mod slots;
+pub use codec::{fnv1a, CodecFault, DecodeError, Hasher, Reader, Sip, Wire, Writer};
 pub use fixed::{Seq, Shared, Str};
 #[rustfmt::skip]
 pub use index::{shared_sort_by, shared_sort_by_with, IndexFault, OrderedMap, OrderedSet, SortFault, SortScratch, SortedMap, SortedSet};
 pub use shape::{variant_id, Enum, Field, Record, Shape, Variant};
+pub use slots::{fields, repeat, skip, step, step_variant, variants, Alt, Cursor, Slot};
 /// A value with a canonical encoding, a decoding and a description.
 pub trait Data: Sized {
     /// Appends the value's canonical bytes.
@@ -26,6 +28,13 @@ pub trait Data: Sized {
     fn decode(r: &mut Reader) -> Result<Self, DecodeError>;
     /// How the encoding is laid out: what a save's header holds for this type.
     fn shape() -> Shape;
+    /// Steps over one value, refusing bytes that are not one. A container steps over
+    /// its items and a derived type by its table, so a value nested in records a save
+    /// evolved is read once however deep; this default decodes and drops.
+    #[inline]
+    fn skip(r: &mut Reader) -> Result<(), DecodeError> {
+        Self::decode(r).map(drop)
+    }
 }
 
 /// The name a derived type's id is the hash of: the type's name, or the one
@@ -55,6 +64,17 @@ pub trait SavedField: Data + Clone {
     note = "`#[data(owned)]` marks a `Vec` or a `String`; remove it from this field"
 )]
 pub trait OwnedField: Data + Clone {}
+
+/// A declared name as a running program shows it: itself, and empty in a delivery
+/// build, whose names are in the schema sidecar the web build writes beside it. An id
+/// is computed from the name itself, never from this.
+pub const fn shown(name: &'static str) -> &'static str {
+    if cfg!(all(target_arch = "wasm32", not(debug_assertions))) {
+        ""
+    } else {
+        name
+    }
+}
 
 /// The canonical bytes of one value.
 pub fn encode<T: Data>(value: &T) -> Vec<u8> {
@@ -99,6 +119,9 @@ macro_rules! leaf {
             }
             fn shape() -> Shape {
                 Shape::$shape
+            }
+            fn skip(r: &mut Reader) -> Result<(), DecodeError> {
+                r.pass(std::mem::size_of::<$ty>(), Shape::$shape == Shape::Bool)
             }
         }
         impl SavedField for $ty {
@@ -148,6 +171,9 @@ impl<T: Data, const N: usize> Data for [T; N] {
     fn shape() -> Shape {
         Shape::Array(Box::new(T::shape()), N as u32)
     }
+    fn skip(r: &mut Reader) -> Result<(), DecodeError> {
+        repeat(r, N, T::skip)
+    }
 }
 
 impl<T: SavedField, const N: usize> SavedField for [T; N] {
@@ -167,6 +193,9 @@ impl<T: Data> Data for Option<T> {
     fn shape() -> Shape {
         Shape::Option(Box::new(T::shape()))
     }
+    fn skip(r: &mut Reader) -> Result<(), DecodeError> {
+        slots::items(r, |r| r.bool().map(usize::from), T::skip)
+    }
 }
 
 impl<T: SavedField> SavedField for Option<T> {
@@ -185,6 +214,9 @@ impl<T: Data> Data for Vec<T> {
     fn shape() -> Shape {
         Shape::Seq(Box::new(T::shape()))
     }
+    fn skip(r: &mut Reader) -> Result<(), DecodeError> {
+        slots::items(r, |r| r.count(), T::skip)
+    }
 }
 
 impl<T: Data + Clone> OwnedField for Vec<T> {}
@@ -198,6 +230,9 @@ impl Data for String {
     }
     fn shape() -> Shape {
         Shape::Str
+    }
+    fn skip(r: &mut Reader) -> Result<(), DecodeError> {
+        r.str().map(drop)
     }
 }
 

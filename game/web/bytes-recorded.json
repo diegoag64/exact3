@@ -1,0 +1,4 @@
+{
+  "nightly": { "total": 153249, "grow": [{ "bytes": 1006, "for": "page-run pose sync and inline single-record pose subscribers" }] },
+  "stable": { "total": 172731, "grow": [{ "bytes": 1505, "for": "page-run pose sync and inline single-record pose subscribers" }] }
+}

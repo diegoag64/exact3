@@ -11,6 +11,16 @@ import {
   assertOneCallDriver,
   functionKind,
   verifyByteTable,
+  selectToolchain,
+  assertToolchainsAgree,
+  assertRecorded,
+  recordedRow,
+  toolchainEnv,
+  assertSeed,
+  NIGHTLY,
+  CEILING,
+  assertNoNames,
+  namesHeld,
 } from '../build.mjs';
 
 describe('delivery byte table', () => {
@@ -50,6 +60,9 @@ describe('delivery byte table', () => {
     assert.equal(functionKind('core::num::imp::flt2dec::strategy::dragon::format_shortest'), 'float formatting');
     assert.equal(functionKind('exact_game_render_core::renderer::Renderer::frame'), 'exact-game-render-core');
     assert.equal(functionKind('alloc::vec::Vec<u32>::push'), 'standard generics');
+    assert.equal(functionKind('<exact_game_2d::Sprites as exact_game_render_core::Producer>::sync'), 'exact-game-2d');
+    assert.equal(functionKind('exact_game_web_fixture::make'), 'exact-game-web-fixture');
+    assert.equal(functionKind('<exact_gpu_device::Command>::encode'), 'exact-gpu-device');
   });
 
   test('refuses a seeded total that differs from the files on disk', async () => {
@@ -74,7 +87,7 @@ test('all three refusal tables parse every declaration and refuse missing or dup
   const webSource = await readFile('game/web/src/refusal.rs', 'utf8');
   const d2Source = await readFile('game/2d/src/refusal.rs', 'utf8');
   const renderSource = await readFile('game/render-core/src/refusal.rs', 'utf8');
-  const webTable = refusalTable(webSource, 52);
+  const webTable = refusalTable(webSource, 53);
   const d2Table = refusalTable(d2Source, 14);
   const renderTable = refusalTable(renderSource, 50);
   assert.deepEqual(d2Table.E0200.arguments, ['w', 'h', 'expected', 'actual']);
@@ -91,7 +104,7 @@ test('all three refusal tables parse every declaration and refuse missing or dup
 test('typed refusal receipts decode integers, signed, hex, nested, formats, text and shortest floats', async () => {
   const { decodeRefusal } = await import('../refusal.mjs');
   const table = {
-    ...refusalTable(await readFile('game/web/src/refusal.rs', 'utf8'), 52),
+    ...refusalTable(await readFile('game/web/src/refusal.rs', 'utf8'), 53),
     ...refusalTable(await readFile('game/2d/src/refusal.rs', 'utf8'), 14),
     ...refusalTable(await readFile('game/render-core/src/refusal.rs', 'utf8'), 50),
   };
@@ -157,4 +170,91 @@ test('delivery wasm contains no refusal sentence markers and refuses a seeded se
   assertNoRefusalSentences(probes);
   const seeded = Buffer.concat([fixture, Buffer.from("the save's format is version")]);
   assert.throws(() => assertNoRefusalSentences(seeded), /unsupported save version/);
+});
+
+describe('the delivery toolchain', () => {
+  test('the flag wins over the environment, stable is the pin, anything else is refused with both forms', () => {
+    assert.deepEqual(selectToolchain([], {}), { name: NIGHTLY, nightly: true, kind: 'nightly' });
+    assert.deepEqual(selectToolchain([], { EXACT_GAME_WEB_TOOLCHAIN: 'stable' }), { name: 'stable', nightly: false, kind: 'stable' });
+    assert.deepEqual(selectToolchain(['--toolchain', 'nightly-2027-01-02'], { EXACT_GAME_WEB_TOOLCHAIN: 'stable' }), { name: 'nightly-2027-01-02', nightly: true, kind: 'nightly' });
+    assert.equal(selectToolchain(['--toolchain', 'nightly'], {}).kind, 'nightly', 'every nightly is held to the nightly row');
+    assert.deepEqual(selectToolchain(['--toolchain', 'stable'], { EXACT_GAME_WEB_TOOLCHAIN: NIGHTLY }).name, 'stable');
+    for (const name of ['beta', '1.97.0', 'nightly-26-08-21']) {
+      assert.throws(() => selectToolchain(['--toolchain', name], {}), /--toolchain stable or --toolchain nightly-YYYY-MM-DD, or set EXACT_GAME_WEB_TOOLCHAIN/);
+    }
+    assert.throws(() => selectToolchain(['--toolchain'], {}), /neither stable nor a nightly/);
+    assert.throws(() => selectToolchain([], { EXACT_GAME_WEB_TOOLCHAIN: '' }), /toolchain "" is neither stable nor a nightly/, 'a set and empty variable is refused as an empty flag is');
+  });
+
+  // The acceptance: under RUSTUP_TOOLCHAIN=nightly, `--toolchain stable` runs every command on stable,
+  // and a nightly runs only the wasm on it.
+  const held = envs => {
+    const failures = [], outer = { RUSTUP_TOOLCHAIN: 'nightly', PATH: '/bin' };
+    const stable = envs({ name: 'stable', nightly: false }, outer), pinned = envs({ name: NIGHTLY, nightly: true }, outer);
+    for (const [name, env] of [['stable native', stable.native], ['stable wasm', stable.wasm], ['nightly native', pinned.native]]) if ('RUSTUP_TOOLCHAIN' in env) failures.push(name);
+    if (pinned.wasm.RUSTUP_TOOLCHAIN !== NIGHTLY) failures.push('nightly wasm');
+    if (stable.native.PATH !== '/bin') failures.push('the rest of the environment');
+    return failures;
+  };
+  test('every command but the nightly wasm runs on stable, whatever RUSTUP_TOOLCHAIN says', () => {
+    assert.deepEqual(held(toolchainEnv), []);
+  });
+  test('refuses a seeded build whose native commands inherit RUSTUP_TOOLCHAIN', () => {
+    const inherits = (toolchain, env) => ({ native: env, wasm: toolchainEnv(toolchain, env).wasm });
+    assert.deepEqual(held(inherits), ['stable native', 'nightly native']);
+  });
+
+  test('a seed that names no seeded failure is refused, naming the known ones', async () => {
+    const { seeds } = await import('./browser.mjs');
+    assertSeed('panic', seeds);
+    assert.throws(() => assertSeed('typo', seeds), /--seed "typo" names no seeded failure; fix: name one of encoder-token/);
+    assert.throws(() => assertSeed(undefined, seeds), /--seed "" names no seeded failure/);
+  });
+
+  test('the build, the Miri unit and the root web build name one nightly, and a seeded difference is refused', async () => {
+    const miri = await readFile('loop/tables/units/engine-game-miri.toml', 'utf8');
+    const web = await readFile('tools/browser/cargo-check.mjs', 'utf8');
+    assertToolchainsAgree(miri, web);
+    assert.throws(() => assertToolchainsAgree(miri.replace(NIGHTLY, 'nightly-2026-09-01'), web), /the pinned nightly differs/);
+    assert.throws(() => assertToolchainsAgree(miri, web.replace(`'${NIGHTLY}'`, "'nightly-2026-09-01'")), /the pinned nightly differs/);
+    const unit = await readFile('loop/tables/units/engine-game-web-browser.toml', 'utf8');
+    assert.match(unit, new RegExp(`rustup run ${NIGHTLY} `), 'the browser unit requires the pinned nightly');
+  });
+});
+
+describe('the recorded reading', () => {
+  const row = { total: 200_000, grow: [] };
+  test('holds at and just under its record', () => {
+    assertRecorded(200_000, row, 'nightly');
+    assertRecorded(200_000 - 1024, row, 'nightly');
+    assertRecorded(200_100, { total: 200_000, grow: [{ bytes: 100, for: 'the second view' }] }, 'nightly');
+  });
+  test('refuses a seeded build that grows without an entry, and names both ways out', () => {
+    assert.throws(() => assertRecorded(200_513, row, 'nightly'), /513 over its record of 200000 \(512 are allowed for where the tree is checked out\); fix: remove the bytes, or add \{"bytes": 513, "for": "what they buy"\} to nightly.grow/);
+    assertRecorded(200_512, row, 'nightly');
+  });
+  test('refuses a missing row, naming the row to add, and a seeded grow entry that is not one', () => {
+    assert.equal(recordedRow({ nightly: row }, 'nightly', 5), row);
+    assert.throws(() => recordedRow({ stable: row }, 'nightly', 195_000), /has no "nightly" row; fix: add "nightly": \{"total": 195000, "grow": \[\]\}/);
+    for (const entry of [{ bytes: 0, for: 'x' }, { bytes: 1.5, for: 'x' }, { bytes: '3', for: 'x' }, { bytes: 3, for: ' ' }, { bytes: 3, for: 5 }, { bytes: 3 }]) {
+      assert.throws(() => recordedRow({ nightly: { total: 1, grow: [entry] } }, 'nightly', 1), /grow entry needs a positive integer of bytes and a sentence/, JSON.stringify(entry));
+    }
+    assert.throws(() => recordedRow({ nightly: { total: '1', grow: [] } }, 'nightly', 1), /needs a positive integer total/);
+  });
+  test('refuses a seeded record left high, and names the number to write', () => {
+    assert.throws(() => assertRecorded(198_975, row, 'stable'), /1025 under its record of 200000; fix: write "total": 198975, "grow": \[\] for stable/);
+  });
+  test('holds the ceiling itself once the record is under it', () => {
+    assert.throws(() => assertRecorded(CEILING + 10, { total: CEILING, grow: [{ bytes: 20, for: 'a seeded entry' }] }, 'nightly'), /over the ceiling of 163840/);
+    assertRecorded(CEILING + 10, { total: CEILING + 1, grow: [{ bytes: 20, for: 'above the ceiling the record alone holds' }] }, 'nightly');
+  });
+});
+
+test('the delivery wasm holds no name the sidecar owns but those listed, and a seeded name is refused', async () => {
+  const fixture = await readFile('game/web/dist/fixture.wasm');
+  const names = JSON.parse(await readFile('game/web/dist/names.json', 'utf8'));
+  assert(Object.values(names).includes('Drifter') && Object.values(names).includes('Pressed'), 'the sidecar names types and variants');
+  assertNoNames(fixture, names);
+  assert.throws(() => assertNoNames(Buffer.concat([fixture, Buffer.from('Drifter')]), names), /holds names the sidecar owns: .*Drifter/);
+  assert.throws(() => assertNoNames(fixture, names, [...namesHeld, 'Wind']), /against the list/, 'a name gone while listed is refused');
 });

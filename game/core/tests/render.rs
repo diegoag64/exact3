@@ -437,8 +437,8 @@ fn a_view_has_a_camera(fault: Option<Fault>) -> Check {
     );
     sim.step(1);
     let saved = (sim.save(), sim.hash());
-    sim.view(&mut tall);
-    sim.view(&mut wide);
+    sim.view(&mut tall, &Settings::default());
+    sim.view(&mut wide, &Settings::default());
     let first = *tall.camera().ok_or("a view's camera is not set")?.0;
     let translation = math::Vec3::new(0.0, 1.0, 390.0);
     let lens = Lens::perspective(1.0, 0.1);
@@ -455,7 +455,7 @@ fn a_view_has_a_camera(fault: Option<Fault>) -> Check {
         other == Some(Lens::orthographic(10.0)),
         "another view's camera is {other:?}"
     );
-    sim.view(&mut tall);
+    sim.view(&mut tall, &Settings::default());
     ensure!(
         tall.camera() == Some((&first, None)),
         "a camera set again as it was has a value before"
@@ -465,7 +465,7 @@ fn a_view_has_a_camera(fault: Option<Fault>) -> Check {
         "a camera is in a save or a hash"
     );
     sim.step(1);
-    sim.view(&mut tall);
+    sim.view(&mut tall, &Settings::default());
     let (now, before) = tall.camera().ok_or("a view's camera is not set")?;
     ensure!(
         now.pose.translation.y == 2.0 && before == Some(&first),
@@ -473,7 +473,7 @@ fn a_view_has_a_camera(fault: Option<Fault>) -> Check {
     );
     // A game that sets no camera leaves the view without one.
     let drift = start(Args::default());
-    drift.view(&mut tall);
+    drift.view(&mut tall, &Settings::default());
     ensure!(
         tall.camera().is_none(),
         "a view kept a camera its game did not set"
@@ -611,7 +611,7 @@ fn a_reader_runs_a_view_after_each_present_and_its_camera_follows_a_moving_entit
     let mut sim = Sim::new::<Chase>((), 1, Identity::default()).unwrap();
     let (mut view, mut seen) = (View::default(), Vec::new());
     sim.advance_with(4, &Settings::default(), &mut |sim| {
-        sim.view(&mut view);
+        sim.view(&mut view, &Settings::default());
         seen.push(view.camera().map(|(camera, _)| camera.pose.translation.x));
     });
     assert_eq!(seen, [Some(3.0), Some(4.0)]);
@@ -633,7 +633,7 @@ fn a_view_keeps_the_id_its_host_gave_it() {
     assert_eq!(View::default().id(), ViewId(0));
     let sim = Sim::new::<Chase>((), 1, Identity::default()).unwrap();
     let mut seen = View::new(ViewId(7), size, 1.0);
-    sim.view(&mut seen);
+    sim.view(&mut seen, &Settings::default());
     assert_eq!(seen.id(), ViewId(7), "a run of `view` changes a view's id");
 }
 

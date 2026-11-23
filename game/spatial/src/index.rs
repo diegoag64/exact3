@@ -2,12 +2,13 @@
 //! coarse list; brought up to the world's revision from its marks.
 
 use crate::members::{Cost, Members};
-use crate::shape::{axis, finite, Aabb, Wide};
-use crate::{Extent, Layers, Seed, Work};
+use crate::query::Scratch;
+use crate::shape::{axis, finite, Aabb, Round, Wide};
+use crate::{Extent, Layers, Offset, Seed, Work};
 use exact_game_core::engine::{self, EngineKey};
 use exact_game_core::math::{Pose, Quat, Vec3};
 use exact_game_core::{Entity, Revision, World, WorldMatrix, WorldPose};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::btree_map::{BTreeMap, Entry as Slot};
 
 /// A cell's coordinates: a point `p` is in the cell `floor(p / size)` on each axis.
@@ -61,15 +62,19 @@ pub(crate) struct Index {
     /// Scratch of the refresh.
     changed: Vec<Entity>,
     marked: Vec<u32>,
+    /// What queries work in, kept between them.
+    pub scratch: RefCell<Scratch>,
+    /// Whether the grid registers [`Offset`], which is read only then.
+    pub offsets: bool,
     pub work: Cell<Work>,
     #[cfg(debug_assertions)]
-    pub seeds: u32,
+    pub seeds: u64,
     /// The tick of the last refresh, which only a seed reads.
     pub ticked: Option<u64>,
 }
 
 impl Index {
-    pub fn new(size: f32, coarse_cells: u64) -> Index {
+    pub fn new(size: f32, coarse_cells: u64, offsets: bool) -> Index {
         Index {
             size,
             coarse_cells,
@@ -80,6 +85,8 @@ impl Index {
             axes: Default::default(),
             changed: Vec::new(),
             marked: Vec::new(),
+            scratch: RefCell::default(),
+            offsets,
             work: Cell::default(),
             #[cfg(debug_assertions)]
             seeds: 0,
@@ -90,7 +97,7 @@ impl Index {
     #[inline]
     pub fn seeded(&self, _seed: Seed) -> bool {
         #[cfg(debug_assertions)]
-        return self.seeds & (1 << _seed as u32) != 0;
+        return self.seeds & (1 << _seed as u64) != 0;
         #[cfg(not(debug_assertions))]
         false
     }
@@ -169,6 +176,9 @@ impl Index {
         changed.extend(marks.changed::<WorldPose>(since));
         changed.extend(marks.changed::<Extent>(since));
         changed.extend(marks.changed::<Layers>(since));
+        if self.offsets {
+            changed.extend(marks.changed::<Offset>(since));
+        }
         changed.sort_unstable_by_key(|e| e.index);
         changed.dedup();
         marked.clear();
@@ -176,6 +186,9 @@ impl Index {
             marked.extend(marks.marked::<WorldPose>(since));
             marked.extend(marks.marked::<Extent>(since));
             marked.extend(marks.marked::<Layers>(since));
+            if self.offsets {
+                marked.extend(marks.marked::<Offset>(since));
+            }
         }
         marked.extend(changed.iter().map(|e| e.index));
         marked.sort_unstable();
@@ -191,6 +204,19 @@ impl Index {
         }
         (self.changed, self.marked) = (changed, marked);
         self.since = Some(now);
+    }
+
+    /// The most entries one cell holds, and the least cell that holds as many;
+    /// under its seed, the last cell. Read by walking every cell, for
+    /// instrumentation alone.
+    pub fn crowded(&self) -> (u64, Option<Key>) {
+        let last = self.seeded(Seed::CrowdedLast);
+        let held = self.cells.iter().map(|(k, c)| (c.len() as u64, *k));
+        let fullest = held.reduce(|a, b| match last || b.0 > a.0 {
+            true => b,
+            false => a,
+        });
+        fullest.map_or((0, None), |(n, k)| (n, Some(k)))
     }
 
     /// Every entity with a world pose and an extent, read in entity order into an
@@ -211,9 +237,16 @@ impl Index {
             .for_each_entity(|e, (pose, extent, layers, matrix)| {
                 self.count(|c| c.rows += 1);
                 let matrix = matrix.map(|m| &m.0);
-                let entry = self.made(e, &pose.0, matrix, extent.half, layers);
+                let offset = self.offset(w, e);
+                let entry = self.made(e, &pose.0, matrix, (offset, extent.half), layers);
                 self.set(e.index, Some(entry));
             });
+    }
+
+    /// An entity's offset, where the grid registers offsets and it has one.
+    fn offset(&self, w: &World, e: Entity) -> Vec3 {
+        let offset = self.offsets.then(|| w.get::<Offset>(e).map(|o| o.0));
+        offset.flatten().unwrap_or(Vec3::ZERO)
     }
 
     /// An entity's entry from what it holds now, or `None` when it is not alive or
@@ -222,11 +255,12 @@ impl Index {
         let (pose, extent) = (w.get::<WorldPose>(e)?, w.get::<Extent>(e)?);
         let matrix = w.get::<WorldMatrix>(e);
         let layers = w.get::<Layers>(e);
+        let offset = self.offset(w, e);
         let made = self.made(
             e,
             &pose.0,
             matrix.as_ref().map(|m| &m.0),
-            extent.half,
+            (offset, extent.half),
             layers.as_deref(),
         );
         Some(made)
@@ -238,25 +272,35 @@ impl Index {
         e: Entity,
         pose: &Pose,
         matrix: Option<&[[f32; 4]; 4]>,
-        half: Vec3,
+        (offset, half): (Vec3, Vec3),
         layers: Option<&Layers>,
     ) -> Entry {
+        let offset = match self.seeded(Seed::OffsetIgnored) {
+            true => Vec3::ZERO,
+            false => offset,
+        };
         let checked = !self.seeded(Seed::Unchecked);
         assert!(
             !checked || finite(half) && (0..3).all(|i| axis(half, i) >= 0.0),
             "the extent of entity {e} is {half:?}: each half extent is finite and at least \
              zero; give a point a zero extent"
         );
+        let round = match self.seeded(Seed::PaddedBoxes) {
+            true => Round::Padded,
+            false => Round::Outward,
+        };
         let aabb = match self.seeded(Seed::AxisBox) {
-            true => Aabb::of(
+            true => Aabb::placed(
                 &Pose {
                     rotation: Quat::IDENTITY,
                     ..*pose
                 },
                 None,
+                offset,
                 half,
+                round,
             ),
-            false => Aabb::of(pose, matrix, half),
+            false => Aabb::placed(pose, matrix, offset, half, round),
         };
         assert!(
             !checked || aabb.finite(),

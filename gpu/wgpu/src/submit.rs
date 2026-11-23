@@ -188,6 +188,32 @@ impl WgpuDevice {
                         .expect("validated pass end");
                 self.render(pass, &frame.commands[i + 1..end]);
                 i = end;
+            } else if matches!(frame.commands[i], Command::WriteBuffer { .. }) {
+                let mut end = i;
+                while let Some(c) = frame.commands.get(end) {
+                    if let Command::WriteBuffer {
+                        buffer,
+                        offset,
+                        bytes,
+                    } = c
+                    {
+                        let data = arena(frame, *bytes).expect("validated range");
+                        let dst = &self.resources.buffers[&buffer.index];
+                        self.uploads
+                            .write(&self.queue, buffer.index, dst, *offset, data);
+                        #[cfg(debug_assertions)]
+                        if self.uploads.stats.unpacked {
+                            self.uploads
+                                .flush(&self.raw, &self.queue, &self.resources.buffers);
+                        }
+                    } else if create_key(c).is_none() {
+                        break;
+                    }
+                    end += 1;
+                }
+                self.uploads
+                    .flush(&self.raw, &self.queue, &self.resources.buffers);
+                i = end - 1;
             } else {
                 self.command(frame, i);
             }
@@ -232,6 +258,7 @@ impl WgpuDevice {
             .chain(self.waiting.drain(..).map(|(s, _)| s))
             .collect::<Vec<_>>();
         self.errors.clear();
+        self.uploads = UploadBelt::new();
         for id in pending {
             self.current = id;
             self.reply(ReplyBody::Refused(Refusal {

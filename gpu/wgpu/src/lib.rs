@@ -172,7 +172,22 @@ impl WgpuDevice {
     /// Development-only count at the belt's buffer allocation site.
     #[cfg(debug_assertions)]
     pub fn staging_allocations(&self) -> u64 {
-        self.uploads.allocations
+        self.uploads.stats.allocations
+    }
+    /// Development-only count of command encoders created for buffer uploads.
+    #[cfg(debug_assertions)]
+    pub fn upload_encoders(&self) -> u64 {
+        self.uploads.stats.encoders
+    }
+    /// Development-only count of queue submissions made for buffer uploads.
+    #[cfg(debug_assertions)]
+    pub fn upload_submissions(&self) -> u64 {
+        self.uploads.stats.submissions
+    }
+    /// Development-only snapshot of retained upload belt capacity: `(chunks, staged_cap, ops_cap)`.
+    #[cfg(debug_assertions)]
+    pub fn belt_retained(&mut self) -> (usize, usize, usize) {
+        self.uploads.retained()
     }
     /// Stable backend tags: Vulkan 1, Metal 2, Direct3D 12 3, browser WebGPU 4.
     pub fn adapter_identity(&self) -> AdapterIdentity {
@@ -198,19 +213,28 @@ impl WgpuDevice {
     /// Development-only count at the actual upload calls; release has no counter.
     #[cfg(debug_assertions)]
     pub fn uploaded_bytes(&self) -> u64 {
-        self.uploaded + self.uploads.written
+        self.uploaded + self.uploads.stats.written
     }
-    /// True while replies, staged submissions, validation scopes or readbacks need polling.
+    /// True while replies, staged submissions, validation scopes, upload maps or readbacks need polling.
     pub fn pending(&self) -> bool {
         !self.replies.is_empty()
             || self.staged.is_some()
             || !self.waiting.is_empty()
             || !self.errors.is_empty()
+            || self.uploads.pending()
             || self.readbacks.load(std::sync::atomic::Ordering::Relaxed) != 0
     }
     #[cfg(debug_assertions)]
     pub fn seed_excess_upload(&mut self, enabled: bool) {
-        self.uploads.excess = enabled;
+        self.uploads.stats.excess = enabled;
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_unpacked_upload(&mut self, enabled: bool) {
+        self.uploads.stats.unpacked = enabled;
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_keep_upload_belt(&mut self, enabled: bool) {
+        self.uploads.stats.keep_all = enabled;
     }
     #[cfg(debug_assertions)]
     pub fn seed_queue_order(&mut self) {
@@ -330,6 +354,7 @@ impl Device for WgpuDevice {
                 reason: format!("device poll: {e}; fix: recover the device"),
             });
         }
+        self.uploads.reclaim();
         for reply in self.rx.try_iter().collect::<Vec<_>>() {
             if reply.generation != self.generation() || self.lost {
                 continue;

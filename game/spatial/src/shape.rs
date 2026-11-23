@@ -7,6 +7,7 @@
 //! arm64, x86-64 and wasm32. The square root is computed in integers, and is
 //! the one IEEE rounding gives ([`root`]).
 
+use crate::search::SLACK;
 use exact_game_core::math::{Pose, Vec3};
 
 /// An axis-aligned box, by its least and its greatest corner. A point is a box
@@ -28,6 +29,38 @@ pub(crate) fn axis(v: Vec3, i: usize) -> f32 {
 /// A vector in `f64`, exactly.
 pub(crate) fn wide(v: Vec3) -> Wide {
     [v.x, v.y, v.z].map(f64::from)
+}
+
+/// The columns of a pose's rotation and scale, as [`Quat::rotate`] turns each
+/// axis, in `f64`.
+///
+/// [`Quat::rotate`]: exact_game_core::math::Quat::rotate
+fn turned(pose: &Pose) -> [Wide; 3] {
+    let q = pose.rotation;
+    let (v, w, s) = (
+        [q.x, q.y, q.z].map(f64::from),
+        f64::from(q.w),
+        wide(pose.scale),
+    );
+    let cross = |a: Wide, b: Wide| {
+        [0, 1, 2].map(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
+    };
+    [0, 1, 2].map(|j| {
+        let e = [0, 1, 2].map(|i| f64::from(u8::from(i == j)));
+        let t = cross(v, e).map(|x| 2.0 * x);
+        let c = cross(v, t);
+        [0, 1, 2].map(|i| (e[i] + w * t[i] + c[i]) * s[j])
+    })
+}
+
+/// An `f64` as an `f32`: the nearest, or rounded up (`Some(true)`) or down.
+fn toward(x: f64, up: Option<bool>) -> f32 {
+    let f = x as f32;
+    match up {
+        Some(true) if f64::from(f) < x => f.next_up(),
+        Some(false) if f64::from(f) > x => f.next_down(),
+        _ => f,
+    }
 }
 
 /// The largest magnitude among a vector's coordinates.
@@ -106,38 +139,83 @@ pub(crate) fn clip(
     Some((enter, exit, face))
 }
 
+/// How a box's corners are made `f32`: outward where the `f64` corner is not
+/// an `f32`, as the index does; or, for a check to refuse, to the nearest, or
+/// one step outward past a pad of 2^-40 of the magnitudes.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Round {
+    Outward,
+    Nearest,
+    Padded,
+}
+
 impl Aabb {
-    /// The smallest box that contains the box of half extents `half` about an
-    /// entity's origin, placed by its world pose: by `matrix` where the pose step
-    /// keeps one (a chain whose product shears), else by `pose`. Each half extent
-    /// is reached along the images of the three axes, so a rotated box's box
-    /// contains all eight of its corners.
+    /// The smallest box of `f32` corners that contains the box of half extents
+    /// `half` about an entity's origin placed by its world pose, as computed in
+    /// `f64` from the `f32` inputs: placed by `matrix` where the pose step keeps
+    /// one (a chain whose product shears), else by `pose`, turned as
+    /// [`Quat::rotate`] turns. A corner is rounded outward only where it is not
+    /// an `f32`, so an exact one (a point, an unturned box) is kept as it is,
+    /// and a box rebuilt from its own corners is the same box.
+    ///
+    /// [`Quat::rotate`]: exact_game_core::math::Quat::rotate
     pub fn of(pose: &Pose, matrix: Option<&[[f32; 4]; 4]>, half: Vec3) -> Aabb {
-        let (columns, at) = match matrix {
-            Some(m) => {
-                let column = |j: usize| Vec3::new(m[j][0], m[j][1], m[j][2]);
-                ([column(0), column(1), column(2)], column(3))
-            }
-            None => {
-                let column = |unit: Vec3, scale: f32| pose.rotation.rotate(unit) * scale;
-                let s = pose.scale;
-                let columns = [
-                    column(Vec3::X, s.x),
-                    column(Vec3::Y, s.y),
-                    column(Vec3::Z, s.z),
-                ];
-                (columns, pose.translation)
-            }
+        Aabb::placed(pose, matrix, Vec3::ZERO, half, Round::Outward)
+    }
+
+    /// [`Aabb::of`] for a box about the point `offset` of the entity's space.
+    pub fn of_offset(
+        pose: &Pose,
+        matrix: Option<&[[f32; 4]; 4]>,
+        offset: Vec3,
+        half: Vec3,
+    ) -> Aabb {
+        Aabb::placed(pose, matrix, offset, half, Round::Outward)
+    }
+
+    /// [`Aabb::of_offset`], its corners made `f32` as `round` says.
+    #[doc(hidden)]
+    pub fn placed(
+        pose: &Pose,
+        matrix: Option<&[[f32; 4]; 4]>,
+        offset: Vec3,
+        half: Vec3,
+        round: Round,
+    ) -> Aabb {
+        let (columns, t) = match matrix {
+            Some(m) => (
+                [0, 1, 2].map(|j| [0, 1, 2].map(|i| f64::from(m[j][i]))),
+                m[3],
+            ),
+            None => (
+                turned(pose),
+                [
+                    pose.translation.x,
+                    pose.translation.y,
+                    pose.translation.z,
+                    1.0,
+                ],
+            ),
         };
-        let h = [half.x, half.y, half.z];
-        let reach = |i: usize| {
-            let part = |j: usize| axis(columns[j], i).abs() * h[j];
-            part(0) + part(1) + part(2)
-        };
-        let reach = Vec3::new(reach(0), reach(1), reach(2));
+        let (o, h) = (wide(offset), wide(half));
+        let (mut min, mut max) = ([0.0f32; 3], [0.0f32; 3]);
+        let side = |up| (round != Round::Nearest).then_some(up);
+        for i in 0..3 {
+            let (t, part) = (f64::from(t[i]), |v: Wide, j: usize| columns[j][i] * v[j]);
+            let moved = (0..3).map(|j| part(o, j)).sum::<f64>();
+            let at = if offset == Vec3::ZERO { t } else { t + moved };
+            let reach = (0..3).map(|j| part(h, j).abs()).sum::<f64>();
+            let pad = match round {
+                Round::Padded => (at.abs() + reach) * SLACK,
+                _ => 0.0,
+            };
+            min[i] = toward(at - reach - pad, side(false));
+            max[i] = toward(at + reach + pad, side(true));
+        }
         Aabb {
-            min: at - reach,
-            max: at + reach,
+            min: Vec3::new(min[0], min[1], min[2]),
+            max: Vec3::new(max[0], max[1], max[2]),
         }
     }
 

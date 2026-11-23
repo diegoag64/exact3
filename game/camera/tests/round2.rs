@@ -10,13 +10,14 @@
 mod common;
 
 use common::script::{hero_of, mode_of, Aim, Focus, Mode, Stage, StageArgs, Trauma};
+use common::Shared as Cell;
+use common::Shared as RefCell;
 use common::*;
 use exact_game_camera::*;
 use exact_game_core::math::{Lerp, Pose, Vec2, Vec3};
 use exact_game_core::*;
 use std::any::Any;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 // ---------------------------------------------------------------------------
 // 1. Copy shares nothing a step can change (clearance isolation at tick 100).

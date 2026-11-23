@@ -1,9 +1,8 @@
-//! A walk allocates nothing of its own after a warm-up: 1,000 walks of a
-//! character over tiles, into walls and along them, allocate exactly what the
-//! spatial index allocates when asked their requests again, one at a time; and
-//! the pose step before each walk is counted apart, as the core's. The index's
-//! share is not yet zero, and is listed in `AWAITING`: the whole check must
-//! fail while it is.
+//! A walk allocates nothing after a warm-up: 1,000 walks of a character over
+//! tiles, into walls and along them, make no allocation, the walk's or the
+//! spatial index's; the index's share is read apart, by asking it the walks'
+//! requests again one at a time, and the pose step before each walk is counted
+//! apart, as the core's.
 //!
 //! A binary of its own, for its allocator: it counts the allocations of the
 //! thread that runs the check. A development build only: the collide crate
@@ -15,7 +14,7 @@ use exact_game_core::engine::EngineKey;
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
 use exact_game_physics_kinematic::{self as kinematic, walk, Character, Limits, Seed};
-use exact_game_spatial::Grid;
+use exact_game_spatial::{self as spatial, Grid};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::any::Any;
 use std::cell::Cell;
@@ -58,13 +57,6 @@ unsafe impl GlobalAlloc for Counting {
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
-
-/// What does not hold yet, and the change each waits on. The check passes only
-/// with this list empty; while an entry is listed, the check must fail.
-const AWAITING: &[&str] = &[
-    "the spatial index allocates in every candidate lookup; it waits on a form of \
-     `View::candidates_each` that keeps its scratch between calls",
-];
 
 struct Two;
 impl Grid for Two {
@@ -182,11 +174,16 @@ fn walks(w: &mut World, key: &EngineKey, from: u32, n: u32) -> (u64, u64, u64) {
     (all, poses, index)
 }
 
-fn own_share(seeds: &[collide::Seed], walking: &[Seed]) -> Result<(u64, u64, u64), String> {
+fn own_share(
+    seeds: &[collide::Seed],
+    walking: &[Seed],
+    index: &[spatial::Seed],
+) -> Result<(u64, u64, u64), String> {
     let mut sim = Sim::new::<Yard>((), 1, Identity::default()).unwrap();
     let (all, poses, index) = sim.edit(|w| {
         seeds.iter().for_each(|s| collide::inject(w, *s));
         walking.iter().for_each(|s| kinematic::inject(w, *s));
+        index.iter().for_each(|s| spatial::inject(w, *s));
         let key = w.capability::<Meter>().0;
         // As many walks to warm up as are counted, so the record of what the
         // index is asked has grown to hold them.
@@ -207,25 +204,32 @@ fn own_share(seeds: &[collide::Seed], walking: &[Seed]) -> Result<(u64, u64, u64
     }
 }
 
-#[test]
-fn a_walk_allocates_nothing_of_its_own_after_a_warm_up() {
-    let (all, poses, _) = own_share(&[], &[]).unwrap();
-    assert_eq!(
-        poses, 0,
-        "the pose steps before the walks allocated {poses} times"
-    );
-    match (all == 0, AWAITING.is_empty()) {
-        (true, true) | (false, false) => {}
-        (true, false) => panic!(
-            "the walks allocate nothing while the check lists {AWAITING:?}: take the entry off"
-        ),
-        (false, true) => panic!("the walks allocate {all} times"),
+/// The whole check: no allocation, the walk's, the index's or the pose step's.
+fn steady(index: &[spatial::Seed]) -> Result<(), String> {
+    let (all, poses, index) = own_share(&[], &[], index)?;
+    match (all, poses, index) {
+        (0, 0, 0) => Ok(()),
+        _ => Err(format!(
+            "the walks allocate {all} times, the index {index} of those; the pose steps \
+             before them {poses}"
+        )),
     }
 }
 
 #[test]
+fn a_walk_allocates_nothing_after_a_warm_up() {
+    steady(&[]).unwrap();
+}
+
+#[test]
+fn seeded_an_index_that_works_in_fresh_scratch_is_refused() {
+    let why = steady(&[spatial::Seed::FreshScratch]).expect_err("the seeded failure passed");
+    assert!(why.contains("the index"), "{why}");
+}
+
+#[test]
 fn seeded_walks_whose_queries_ask_into_fresh_lists_are_refused() {
-    match own_share(&[collide::Seed::FreshLists], &[]) {
+    match own_share(&[collide::Seed::FreshLists], &[], &[]) {
         Ok(found) => panic!("the seeded failure passed: {found:?}"),
         Err(why) => assert!(why.contains("the walk allocated"), "{why}"),
     }

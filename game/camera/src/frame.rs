@@ -176,8 +176,10 @@ impl Frame {
             .focus
             .map_or(want_f, |p| smooth_vec3(p, want_f, hl, 1e-4));
         (self.m.height, self.m.focus) = (Some(h), Some(f));
-        let pos = f - r * (cx * h * 0.5 * asp) - u * (cy * h * 0.5);
-        let cam = Camera::new(pose(pos, self.rot), Lens::orthographic(h));
+        let cam = Camera::new(
+            pose(f, self.rot),
+            Lens::orthographic(h).with_shift(exact_game_math::Vec2::new(cx, cy)),
+        );
         let moving = h != want_h || f != want_f;
         self.m.outside = if !moving && h >= need_h {
             0
@@ -198,7 +200,13 @@ impl Frame {
         let ([x0, x1, y0, y1], (r, u, b)) = (ndc, axes);
         let ky = tan(fy * 0.5);
         let kx = ky * (sz.width / sz.height);
-        let (ax0, ax1, ay0, ay1) = (x0 * kx, x1 * kx, y0 * ky, y1 * ky);
+        let shift = exact_game_math::Vec2::new(0.5 * (x0 + x1), 0.5 * (y0 + y1));
+        let (ax0, ax1, ay0, ay1) = (
+            (x0 - shift.x) * kx,
+            (x1 - shift.x) * kx,
+            (y0 - shift.y) * ky,
+            (y1 - shift.y) * ky,
+        );
         let (inf, ninf) = (f32::INFINITY, f32::NEG_INFINITY);
         let mut m = [ninf, inf, ninf, inf];
         let (mut b0, mut b1) = (inf, ninf);
@@ -229,7 +237,10 @@ impl Frame {
             .focus
             .map_or(want, |p| smooth_vec3(p, want, hl, 1e-4));
         self.m.focus = Some(pos);
-        let cam = Camera::new(pose(pos, self.rot), Lens::perspective(fy, near));
+        let cam = Camera::new(
+            pose(pos, self.rot),
+            Lens::perspective(fy, near).with_shift(shift),
+        );
         let moving = pos != want;
         self.m.outside = if !moving && cb > cb_min {
             0

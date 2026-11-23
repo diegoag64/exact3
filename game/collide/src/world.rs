@@ -71,7 +71,10 @@ impl Filter {
             true => u32::MAX,
             false => self.layers,
         };
-        let f = spatial::Filter::layers(layers);
+        let f = match self.unlayered && !has(seeds, Seed::LayersOfNone) {
+            true => spatial::Filter::ALL,
+            false => spatial::Filter::layers(layers),
+        };
         self.except.map_or(f, |e| f.except(e))
     }
 }

@@ -219,7 +219,7 @@ const CALLS: &[Named] = &[
         sim.present(&Settings::default());
     }),
     ("view", |sim, _| {
-        sim.view(&mut View::default());
+        sim.view(&mut View::default(), &Settings::default());
     }),
     ("world", |sim, _| {
         sim.world();
@@ -440,18 +440,18 @@ fn seeded_a_present_that_keeps_the_looks_of_one_that_panicked_is_refused() {
 fn a_panic_out_of_a_view_poisons_nothing_and_leaves_the_view_as_it_was() {
     let (mut sim, _) = started(2);
     let mut view = View::default();
-    sim.view(&mut view);
+    sim.view(&mut view, &Settings::default());
     let camera = view.camera().map(|(camera, _)| *camera);
     sim.step(1);
     PANIC_IN.set("view");
     let viewed = panics(|| {
-        sim.view(&mut view);
+        sim.view(&mut view, &Settings::default());
     });
     viewed.unwrap();
     PANIC_IN.set("");
     assert_eq!(view.camera().map(|(camera, _)| *camera), camera);
     sim.step(1);
-    sim.view(&mut view);
+    sim.view(&mut view, &Settings::default());
     assert_ne!(view.camera().map(|(camera, _)| *camera), camera);
     assert_eq!(sim.hash(), sim.hash_uncached());
 }
@@ -466,16 +466,16 @@ fn a_view_whose_application_panics(fault: Option<Fault>) -> Result<(), String> {
     let _ = fault;
     let mut view = View::default();
     VIEW_LOOKS.set(&["touchy"]);
-    sim.view(&mut view);
+    sim.view(&mut view, &Settings::default());
     VIEW_LOOKS.set(&["steady", "touchy"]);
     PANIC_ON_COMPARE.set(true);
     let applied = panics(|| {
-        sim.view(&mut view);
+        sim.view(&mut view, &Settings::default());
     });
     VIEW_LOOKS.set(&[]);
     applied?;
     let read = view.looks().serial();
-    sim.view(&mut view);
+    sim.view(&mut view, &Settings::default());
     if !view.looks().is_empty() {
         return Err(format!(
             "a view that declares no look holds {}",

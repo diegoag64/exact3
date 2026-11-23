@@ -208,7 +208,10 @@ pub use sim::{
     Checkpoint, Description, ForkBudget, ForkRefused, Game, Identity, InputRecording, Lifetime,
     Refused, Sim,
 };
-pub use view::{Camera, Insets, Lens, Rect, Size, View, ViewId, ViewReport, ViewTick};
+pub use view::{
+    Camera, Insets, KeptView, Lens, Rect, Rig, RigTick, Shot, Size, View, ViewId, ViewReport,
+    ViewTick,
+};
 pub use world::World;
 
 #[cfg(all(debug_assertions, not(doctest)))]

@@ -140,3 +140,93 @@ fn seeded_sensors_that_block_are_refused() {
 fn seeded_layers_ignored_are_refused() {
     refused(gate(&[Seed::LayersIgnored]), "the first layer saw");
 }
+
+/// A collider on no layer at the origin and one on the first layer at 3.
+pub struct Unlayered;
+
+impl Game for Unlayered {
+    type Args = ();
+    fn registration() -> Registration {
+        registration()
+    }
+    fn setup(w: &mut World, _: &()) {
+        let ball = Shape::Sphere { radius: 0.5 };
+        for (x, c) in [(0.0, Collider::new(ball).on(0)), (3.0, Collider::new(ball))] {
+            let pose = Pose {
+                translation: Vec3::new(x, 0.0, 0.0),
+                ..Pose::IDENTITY
+            };
+            w.spawn((Transform(pose), c));
+        }
+    }
+    fn tick(_: &mut World, _: &Input, _: &()) {}
+}
+
+/// A collider on no layer has `Layers(0)`: the index asked directly finds it
+/// for `Filter::ALL` and never by a mask, and a search for every collider
+/// finds it.
+fn unlayered(seeds: &[Seed]) -> Check {
+    use exact_game_spatial::{self as spatial, Layers};
+    let mut sim =
+        Sim::new::<Unlayered>((), 1, Identity::default()).map_err(|e| format!("{e:?}"))?;
+    #[cfg(debug_assertions)]
+    sim.edit(|w| seeds.iter().for_each(|s| collide::inject(w, *s)));
+    #[cfg(not(debug_assertions))]
+    let _ = seeds;
+    sim.step(1);
+    sim.edit(|w| {
+        let all: Vec<Entity> = w.query::<&Collider>().iter().map(|r| r.0).collect();
+        collide::refresh(w);
+        let row = w.get::<Layers>(all[0]).map(|l| *l);
+        let index = spatial::of(w);
+        let (o, r) = (Vec3::new(1.5, 0.0, 0.0), 4.0);
+        let every = index.within(o, r, spatial::Filter::ALL);
+        let masked = index.within(o, r, spatial::Filter::layers(u32::MAX));
+        if (row, &every[..], &masked[..]) != (Some(Layers(0)), &all[..], &all[1..]) {
+            return Err(format!(
+                "on no layer: the row is {row:?}, the index finds {every:?} for every entity \
+                 and {masked:?} by mask, not {all:?} and {:?}",
+                &all[1..]
+            ));
+        }
+        let probe = Probe {
+            shape: Shape::Sphere { radius: 4.0 },
+            pose: Pose {
+                translation: o,
+                ..Pose::IDENTITY
+            },
+            filter: Filter::EVERY,
+        };
+        let found: Vec<Entity> = collide::of(w)
+            .overlap(&probe)
+            .iter()
+            .map(|o| o.entity)
+            .collect();
+        match found == all {
+            true => Ok(()),
+            false => Err(format!(
+                "on no layer: a search for every collider found {found:?}, not {all:?}"
+            )),
+        }
+    })
+}
+
+#[test]
+fn a_collider_on_no_layer_is_found_by_every_entity_and_never_by_a_mask() {
+    unlayered(&[]).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_collider_on_no_layer_given_no_row_is_refused() {
+    refused(unlayered(&[Seed::NoLayersRow]), "the index finds");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_search_for_every_collider_by_mask_is_refused() {
+    refused(
+        unlayered(&[Seed::LayersOfNone]),
+        "a search for every collider",
+    );
+}

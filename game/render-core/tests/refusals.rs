@@ -330,7 +330,7 @@ fn a_view_the_renderer_never_read_is_refused() {
 )]
 fn a_view_that_ran_since_the_renderer_read_it_is_refused() {
     let (sim, mut view, mut renderer) = drawn();
-    sim.view(&mut view);
+    sim.view(&mut view, &Settings::default());
     renderer.frame(&sim, &view, 1.0, target(0, 1));
 }
 

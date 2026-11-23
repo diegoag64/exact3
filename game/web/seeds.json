@@ -57,12 +57,12 @@
   {
     "seed": "save",
     "status": "REFUSED",
-    "reason": "AssertionError [ERR_ASSERTION]: save across reload"
+    "reason": "AssertionError [ERR_ASSERTION]: Missing expected rejection."
   },
   {
     "seed": "panic",
     "status": "REFUSED",
-    "reason": "AssertionError [ERR_ASSERTION]: [{\"name\":\"panic-message\",\"status\":\"FAIL\",\"reason\":\"AssertionError [ERR_ASSERTION]: panic reported once with message and location\"}]"
+    "reason": "AssertionError [ERR_ASSERTION]: [{\"name\":\"panic-message\",\"status\":\"FAIL\",\"reason\":\"AssertionError [ERR_ASSERTION]: panic reported once with its delivery code and sidecar sentence\"}]"
   },
   {
     "seed": "encoder-module",
@@ -120,9 +120,14 @@
     "reason": "AssertionError [ERR_ASSERTION]: [{\"name\":\"atomic-resize\",\"status\":\"FAIL\",\"reason\":\"AssertionError [ERR_ASSERTION]: Missing expected rejection.\"}]"
   },
   {
+    "seed": "typed-refusal",
+    "status": "REFUSED",
+    "reason": "AssertionError [ERR_ASSERTION]: 2D refusal keeps its sentence"
+  },
+  {
     "seed": "panic-message",
     "status": "REFUSED",
-    "reason": "AssertionError [ERR_ASSERTION]: [{\"name\":\"panic-message\",\"status\":\"FAIL\",\"reason\":\"AssertionError [ERR_ASSERTION]: The input did not match the regular expression /fixture panic at tick 3/. Input:\"}]"
+    "reason": "AssertionError [ERR_ASSERTION]: [{\"name\":\"panic-message\",\"status\":\"FAIL\",\"reason\":\"AssertionError [ERR_ASSERTION]: The input did not match the regular expression /E0003: the game stopped; run the development build to read why/. Input:\"}]"
   },
   {
     "seed": "one-session",
@@ -133,5 +138,35 @@
     "seed": "rest-callback",
     "status": "REFUSED",
     "reason": "AssertionError [ERR_ASSERTION]: [{\"name\":\"rest-wake-clock\",\"status\":\"FAIL\",\"reason\":\"AssertionError [ERR_ASSERTION]: three seconds really at rest\"}]"
+  },
+  {
+    "seed": "eager-table",
+    "status": "REFUSED",
+    "reason": "AssertionError [ERR_ASSERTION]: no request for the refusal table in a run without a refusal"
+  },
+  {
+    "seed": "table-per-refusal",
+    "status": "REFUSED",
+    "reason": "AssertionError [ERR_ASSERTION]: one request for the refusal table for two refusals"
+  },
+  {
+    "seed": "table-failure",
+    "status": "REFUSED",
+    "reason": "AssertionError [ERR_ASSERTION]: a failed fetch shows the code and says so"
+  },
+  {
+    "seed": "table-fault",
+    "status": "REFUSED",
+    "reason": "AssertionError [ERR_ASSERTION]: a failed fetch shows the code and says so"
+  },
+  {
+    "seed": "raise-unwritten",
+    "status": "REFUSED",
+    "reason": "AssertionError [ERR_ASSERTION]: 2D refusal keeps its sentence"
+  },
+  {
+    "seed": "receipt-twice",
+    "status": "REFUSED",
+    "reason": "AssertionError [ERR_ASSERTION]: failsThenSucceeds: the page shows the refusal once"
   }
 ]

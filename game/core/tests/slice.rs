@@ -606,7 +606,7 @@ fn presentation_follows_change(fault: Option<Fault>) -> Check {
         },
     );
     sim.present(&dark);
-    let shown = sim.view(&mut view);
+    let shown = sim.view(&mut view, &Settings::default());
     ensure!(shown.added > 1, "a view with an anchor declared {shown:?}");
     ensure!(
         view.looks().len() as u64 == shown.added,
@@ -614,7 +614,7 @@ fn presentation_follows_change(fault: Option<Fault>) -> Check {
     );
     ensure!(sim.save() == saved, "presenting or viewing changed a save");
     ensure!(
-        sim.view(&mut view).kept == shown.added,
+        sim.view(&mut view, &Settings::default()).kept == shown.added,
         "a view run again did not keep its rows"
     );
 

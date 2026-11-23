@@ -248,7 +248,7 @@ impl Scene {
         let start = Instant::now();
         self.sim.advance_with(1, &settings, &mut |sim: &Sim| {
             let start = Instant::now();
-            sim.view(view);
+            sim.view(view, &settings);
             renderer.sync(sim, &[&*view]);
             synced += start.elapsed().as_nanos() as u64;
         });

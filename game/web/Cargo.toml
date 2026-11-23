@@ -13,4 +13,4 @@ exact-game-render-core.workspace = true
 exact-gpu-device.workspace = true
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(web_seed_sessions)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(web_seed_sessions)', 'cfg(panic, values("immediate-abort"))'] }

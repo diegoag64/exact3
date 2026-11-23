@@ -1904,6 +1904,15 @@ interface = "game/scenario/src/lib.rs"
 ceiling = 1850
 grow = []
 
+# Pure steering: behaviours, blends and schooling over the spatial index.
+[[piece]]
+path = "game/steer"
+check = "cargo test --manifest-path game/steer/Cargo.toml"
+seeded = "cargo test --manifest-path game/steer/Cargo.toml seeded_"
+interface = "game/steer/src/lib.rs"
+ceiling = 1260
+grow = []
+
 # The Wasm host boundary and bounded refusal reports.
 [[piece]]
 path = "game/web"

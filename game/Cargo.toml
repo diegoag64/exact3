@@ -1,7 +1,7 @@
 # The game engine: an optional engine in its own workspace (LLP 1183). Nothing in the
 # root workspace depends on a crate here, and nothing here depends on the root workspace.
 [workspace]
-members = ["data", "derive", "math", "store", "core", "audio", "camera", "input", "render-core", "2d", "mesh", "fixtures/drift", "replay", "spatial", "clips", "collide", "kinematic", "scenario", "bench", "trials/compare", "web", "web/fixture"]
+members = ["data", "derive", "math", "store", "core", "audio", "camera", "input", "render-core", "2d", "mesh", "fixtures/drift", "replay", "spatial", "clips", "collide", "kinematic", "scenario", "steer", "bench", "trials/compare", "web", "web/fixture"]
 resolver = "2"
 
 [workspace.package]

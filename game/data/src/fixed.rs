@@ -147,6 +147,19 @@ impl<T: Data + Copy + Default, const N: usize> Data for Seq<T, N> {
     fn shape() -> Shape {
         Shape::Seq(Box::new(T::shape()))
     }
+    fn skip(r: &mut Reader) -> Result<(), DecodeError> {
+        let len = r.count()?;
+        for i in 0..len {
+            T::skip(r)?;
+            if i == N {
+                return Err(DecodeError::TooLong {
+                    capacity: N,
+                    len: N + 1,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 impl<T: SavedField + Copy + Default, const N: usize> SavedField for Seq<T, N> {
@@ -186,6 +199,9 @@ impl<T: Data> Data for Shared<T> {
     }
     fn shape() -> Shape {
         T::shape()
+    }
+    fn skip(r: &mut Reader) -> Result<(), DecodeError> {
+        T::skip(r)
     }
 }
 

@@ -1,4 +1,5 @@
 //! One bounded panic receipt for the one session admitted to a wasm instance.
+#![cfg_attr(panic = "immediate-abort", allow(dead_code, unused_imports))]
 use std::fmt::Write;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -68,6 +69,8 @@ pub fn claim() -> bool {
     if TAKEN.swap(true, Ordering::Relaxed) && !cfg!(web_seed_sessions) { return false; }
     // A wasm instance admits exactly one session. Its global hook and fixed
     // receipt therefore belong to that session; no other session can replace it.
+    // A panic that aborts at once never reaches a hook, so none is installed.
+    #[cfg(not(panic = "immediate-abort"))]
     std::panic::set_hook(Box::new(|info| {
         let mut receipt = RECEIPT.lock().unwrap();
         receipt.reset();
@@ -85,14 +88,21 @@ pub fn claim() -> bool {
     true
 }
 
-/// The abort leaves this fixed buffer alive and immutable for diagnostic reads.
+/// The abort leaves this fixed buffer alive and immutable for diagnostic reads. Where
+/// panics abort at once, it is the refusal the render core raised before the trap.
 #[no_mangle]
 pub extern "C" fn panic_message() -> *const u8 {
+    #[cfg(panic = "immediate-abort")]
+    return exact_game_render_core::refusal::raised().0;
+    #[cfg(not(panic = "immediate-abort"))]
     RECEIPT.lock().unwrap().bytes.as_ptr()
 }
 #[no_mangle]
 pub extern "C" fn panic_len() -> u32 {
-    RECEIPT.lock().unwrap().len as u32
+    #[cfg(panic = "immediate-abort")]
+    return exact_game_render_core::refusal::raised().1 as u32;
+    #[cfg(not(panic = "immediate-abort"))]
+    (RECEIPT.lock().unwrap().len as u32)
 }
 
 #[cfg(test)]

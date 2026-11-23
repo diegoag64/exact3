@@ -124,8 +124,54 @@ pub struct Refusal {
     all(target_arch = "wasm32", not(debug_assertions))
 ))]
 fn raise(code: &'static str, arguments: Vec<Argument>) -> ! {
-    std::panic::panic_any(Refusal { code, arguments });
+    raise_refusal(Refusal { code, arguments })
 }
+
+/// Raises a typed refusal as a panic. Where panics abort at once no hook runs, so
+/// the refusal is first written, encoded, to the slot a host reads after the trap
+/// ([`raised`]).
+pub fn raise_refusal(refusal: Refusal) -> ! {
+    #[cfg(all(panic = "immediate-abort", not(exact_render_seed_unwritten)))]
+    last::write(&refusal);
+    std::panic::panic_any(refusal)
+}
+
+/// The refusal an instance raised before it trapped: written just before the trap,
+/// after which nothing runs but the host's reads, so it is the instance's last word
+/// and not state a running program shares.
+#[cfg(panic = "immediate-abort")]
+mod last {
+    use std::sync::Mutex;
+
+    const CAPACITY: usize = 1024;
+    static RAISED: Mutex<([u8; CAPACITY], usize)> = Mutex::new(([0; CAPACITY], 0));
+
+    /// Writes the receipt, or the overflow code `E0002` when it does not fit.
+    pub(super) fn write(refusal: &super::Refusal) {
+        let Ok(mut slot) = RAISED.lock() else { return };
+        let (bytes, len) = &mut *slot;
+        *len = 0;
+        let written: Result<(), ()> = refusal.write(|chunk| {
+            let end = *len + chunk.len();
+            bytes.get_mut(*len..end).ok_or(())?.copy_from_slice(chunk);
+            *len = end;
+            Ok(())
+        });
+        if written.is_err() {
+            bytes[..5].copy_from_slice(b"E0002");
+            *len = 5;
+        }
+    }
+
+    /// Where the receipt is, and its length: zero until a refusal is raised.
+    pub fn raised() -> (*const u8, usize) {
+        RAISED
+            .lock()
+            .map_or((std::ptr::null(), 0), |slot| (slot.0.as_ptr(), slot.1))
+    }
+}
+#[cfg(panic = "immediate-abort")]
+pub use last::raised;
 
 // The build reads these declarations for the sidecar so both profiles render the same sentence.
 macro_rules! refusals {

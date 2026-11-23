@@ -51,6 +51,7 @@ macro_rules! refusals {
 // The web build reads these declarations for the sidecar so both profiles render the same sentence.
 refusals! {
     panicked() = "E0001": "game panicked; fix: open a new session from a save";
+    stopped() = "E0003": "the game stopped; run the development build to read why";
     receipt_overflow() = "E0002": "refusal receipt exceeded 1,024 bytes; fix: see the console or reproduce in a development build";
     world_absent() = "E0100": "world absent; fix: call make first";
     alloc_failed() = "E0101": "input allocation failed; fix: send fewer bytes";

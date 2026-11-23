@@ -14,6 +14,7 @@ macro_rules! ensure {
 
 mod answers;
 mod batch;
+mod bounds;
 mod candidates;
 mod crowd;
 mod digest;
@@ -22,6 +23,7 @@ mod exact;
 mod extremes;
 mod fallback;
 mod history;
+mod layers;
 mod meter;
 mod reach;
 mod saves;
@@ -29,7 +31,9 @@ mod work;
 
 use exact_game_core::math::{round, Pose, Quat, Vec3};
 use exact_game_core::*;
-use exact_game_spatial::{self as spatial, Aabb, Extent, Filter, Grid, Hit, Layers, Near, Seed};
+use exact_game_spatial::{
+    self as spatial, Aabb, Extent, Filter, Grid, Hit, Layers, Near, Round, Seed, Spatial,
+};
 
 type Check = Result<(), String>;
 
@@ -223,10 +227,12 @@ pub fn churn(w: &mut World, rng: &mut Rng, flat: bool, changes: u32) {
 }
 
 /// A filter, and what the test made it from: the brute scans read these, not
-/// the filter.
+/// the filter. A filter of every entity finds one on no layer; one by mask finds
+/// those that share a bit with it.
 #[derive(Clone, Copy, Debug)]
 pub struct Made {
     pub filter: Filter,
+    pub every: bool,
     pub layers: u32,
     pub except: Option<Entity>,
 }
@@ -234,17 +240,22 @@ pub struct Made {
 impl Made {
     pub const ALL: Made = Made {
         filter: Filter::ALL,
+        every: true,
         layers: u32::MAX,
         except: None,
     };
 }
 
-/// A random filter: every layer, some layers, and sometimes one entity left out.
+/// A random filter: every entity, some layers or every layer by mask, and
+/// sometimes one entity left out.
 pub fn filter(w: &World, rng: &mut Rng) -> Made {
     let mut f = Made::ALL;
     if !rng.chance(60) {
-        f.layers = rng.bits() as u32 & 0xf;
-        f.filter = Filter::layers(f.layers);
+        f.layers = match rng.chance(15) {
+            true => u32::MAX,
+            false => rng.bits() as u32 & 0xf,
+        };
+        (f.filter, f.every) = (Filter::layers(f.layers), false);
     }
     if rng.chance(25) {
         let e = pick(w, rng);
@@ -272,7 +283,7 @@ pub fn boxes(w: &World) -> Vec<(Entity, Aabb, u32)> {
 }
 
 pub fn passes(e: Entity, layers: u32, f: &Made) -> bool {
-    layers & f.layers != 0 && Some(e) != f.except
+    (f.every || layers & f.layers != 0) && Some(e) != f.except
 }
 
 /// The brute scans' arithmetic, written here and not taken from the crate: in

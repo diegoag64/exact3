@@ -266,7 +266,7 @@ fn moving_instance_places_order_independently_in_two_views() {
             height: 1.,
         },
     );
-    sim.view(&mut a);
+    sim.view(&mut a, &Settings::default());
     r.sync(&sim, &[&a]);
     assert_eq!(
         owners(&r, &sim, &a),
@@ -282,7 +282,7 @@ fn moving_instance_places_order_independently_in_two_views() {
             height: 1.,
         },
     );
-    sim.view(&mut b);
+    sim.view(&mut b, &Settings::default());
     r.sync(&sim, &[&b]);
     assert_ne!(owners(&r, &sim, &a), owners(&r, &sim, &b));
 }

@@ -48,7 +48,8 @@
 //! is ever brought back. It is a consumer of marks. Each query first brings it up
 //! to the world's current revision by reading again the rows of
 //! [`WorldPose`](exact_game_core::WorldPose),
-//! [`Extent`] and [`Layers`] marked since it last looked, written or removed; so a
+//! [`Extent`], [`Layers`] and, where the grid registers it, [`Offset`] marked
+//! since it last looked, written or removed; so a
 //! tick that moved k entities and then asks pays for those k, and a tick that
 //! asks, writes and asks again sees its write.
 //!
@@ -66,8 +67,8 @@
 //! # What it reads
 //!
 //! [`WorldPose`](exact_game_core::WorldPose), [`WorldMatrix`](exact_game_core::WorldMatrix)
-//! (where the pose step keeps one), [`Extent`] and
-//! [`Layers`] (LLP 1183.003 T10). World poses are as of the last pose step: a
+//! (where the pose step keeps one), [`Extent`], [`Layers`] and, where the grid
+//! registers it, [`Offset`] (LLP 1183.003 T10). World poses are as of the last pose step: a
 //! tick that moved something and asks about it calls
 //! [`World::propagate`](exact_game_core::World::propagate) first.
 //!
@@ -80,6 +81,17 @@
 //! It looks each cell up once however many of its requests reach it: in one
 //! round for `within`, `in_box` and `ray`, and in each ring or stretch that its
 //! requests reach together for `nearest` and `ray_first`.
+//!
+//! # Allocation
+//!
+//! A query works in scratch the index keeps between queries, and answers into
+//! a list: one it returns, one the caller keeps and it appends to (`_into`), or,
+//! for a batch, one the caller keeps for each request (`_each`, cleared first).
+//! With its lists kept from tick to tick, a query allocates nothing once those
+//! and the scratch have grown to what its requests need. The scratch is the
+//! index's, not the caller's, because what it holds (keys by cell, a search's
+//! rings) is the index's own and every caller would otherwise thread it
+//! through; it is never saved, hashed or compared.
 //!
 //! # Order, arithmetic and cost
 //!
@@ -107,12 +119,16 @@
 
 mod index;
 mod members;
+mod near;
 mod query;
 mod search;
 mod shape;
 
+pub use offset::Offset;
 pub use query::{Ask, Hit, InBox, Near, Nearest, RayRequest, View, Within};
 pub use shape::Aabb;
+#[doc(hidden)]
+pub use shape::Round;
 
 use exact_game_core::data::{DecodeError, Reader as DataReader, Writer};
 use exact_game_core::engine::EngineKey;
@@ -134,8 +150,9 @@ pub struct Extent {
     pub half: Vec3,
 }
 
-/// The layers an entity is on, as bits: a query's filter finds it when they share
-/// one. An entity without one is on every layer.
+/// The layers an entity is on, as bits: a filter by mask finds it when they
+/// share one. An entity without one is on every layer; one with `Layers(0)` is on
+/// none, and only [`Filter::ALL`] finds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
 #[data(name = "exact.spatial.layers")]
 pub struct Layers(pub u32);
@@ -148,7 +165,39 @@ components! {
     saved: [Extent, Layers],
 }
 
+/// The offset, in a list of its own that a grid registers only when it asks
+/// ([`Grid::OFFSETS`]): a world that uses none saves no schema entry for it.
+mod offset {
+    use exact_game_core::{components, math::Vec3, Data};
+
+    /// The point of an entity's space its [`Extent`](crate::Extent) is about,
+    /// where it is not the origin. An entity without one has its box about its
+    /// origin. Registered by a grid whose [`OFFSETS`](crate::Grid::OFFSETS) is
+    /// true; another refuses it as a component of a list it does not register.
+    #[derive(Clone, Copy, Debug, PartialEq, Data)]
+    #[data(name = "exact.spatial.offset")]
+    pub struct Offset(pub Vec3);
+
+    components! {
+        saved: [Offset],
+    }
+}
+
 /// The grid a game registers the index with.
+///
+/// # A cell's size
+///
+/// A query reads every entry of each cell it reaches, so what it costs is the
+/// occupants of those cells, not the entities it finds. A cell about the size of
+/// the boxes most queries ask about (a `within` radius, a character's reach)
+/// holds a few entities at the game's density; a cell much larger than that
+/// makes every query read a crowd, and one much smaller makes a box reach many
+/// cells and a query generate many keys. [`Work`] reads it in a development
+/// build: `crowded`, the most entries one cell holds, should be a handful; and
+/// `entries` against what the queries found, a small multiple. Where `crowded`
+/// is in the hundreds, the cell is too large for where the game gathers its
+/// entities (`crowded_cell` names the cell); where `keys` is many times
+/// `entries`, it is too small.
 pub trait Grid: 'static {
     /// A cell's edge, in world units: about the size of the boxes most queries
     /// ask about. A positive, finite number.
@@ -156,6 +205,10 @@ pub trait Grid: 'static {
     /// A box that reaches more cells than this is kept in one coarse list that
     /// every query reads, instead of in each cell it reaches. At least one.
     const COARSE: u32;
+    /// Whether an entity's box may be about a point off its origin ([`Offset`]):
+    /// registers the offset and has the index read it. False by default, so a
+    /// game that uses none saves what it would without it.
+    const OFFSETS: bool = false;
 }
 
 /// Adds the index, its components and its grid to a registration.
@@ -182,14 +235,24 @@ pub fn register<G: Grid>(registration: Registration) -> Registration {
             "a grid's coarse threshold is at least one cell"
         );
     }
+    let registration = match G::OFFSETS {
+        true => registration.list(offset::list()),
+        false => registration,
+    };
     registration.capability(Some(list()), made::<G>)
 }
 
 fn made<G: Grid>(key: EngineKey) -> Box<dyn Capability> {
     Box::new(Spatial {
         key,
-        index: Index::new(G::CELL, G::COARSE as u64),
+        index: Index::new(G::CELL, G::COARSE as u64, G::OFFSETS),
     })
+}
+
+/// Whether the game's grid registers [`Offset`]: a crate that owns an entity's
+/// box reads and takes off an offset only where it is registered.
+pub fn offsets(w: &World) -> bool {
+    w.capability::<Spatial>().index.offsets
 }
 
 /// The capability: the key it reads marks with, and the index. Its checkpoint is
@@ -210,10 +273,8 @@ pub fn of(w: &mut World) -> View<'_> {
     let spatial = w.capability_mut::<Spatial>();
     let once = spatial.index.seeded(Seed::RefreshOncePerTick);
     if !(once && spatial.index.ticked == Some(tick)) {
-        let (key, fresh) = (
-            spatial.key,
-            Index::new(spatial.index.size, spatial.index.coarse_cells),
-        );
+        let i = &spatial.index;
+        let (key, fresh) = (spatial.key, Index::new(i.size, i.coarse_cells, i.offsets));
         let mut index = std::mem::replace(&mut spatial.index, fresh);
         index.refresh(w, &key);
         index.ticked = Some(tick);
@@ -230,7 +291,7 @@ impl Spatial {
     pub fn rebuilt_equals(w: &mut World) -> bool {
         of(w);
         let kept = &w.capability::<Spatial>().index;
-        let mut rebuilt = Index::new(kept.size, kept.coarse_cells);
+        let mut rebuilt = Index::new(kept.size, kept.coarse_cells, kept.offsets);
         rebuilt.rebuild(w);
         kept.same(&rebuilt)
     }
@@ -265,12 +326,27 @@ pub struct Work {
     pub fallback_cells: u64,
     /// Entries a query tested.
     pub entries: u64,
+    /// Most entries a `nearest` request's selection held at once, read as each
+    /// entry is put in.
+    pub selected: u64,
+    /// Most entries one cell holds, as of the last refresh.
+    pub crowded: u64,
+    /// That cell, the least of those that hold as many; none when no cell
+    /// holds an entry.
+    pub crowded_cell: Option<[i32; 3]>,
 }
 
 /// The index's counted work since the last [`reset_work`], behind the engine's
 /// key: history is available to instrumentation and never through a tick's view.
+/// `crowded` and `crowded_cell` are read from the cells when asked, so no
+/// refresh pays for them.
 pub fn work(w: &World, _: &EngineKey) -> Work {
-    w.capability::<Spatial>().index.work.get()
+    let index = &w.capability::<Spatial>().index;
+    let mut work = index.work.get();
+    if cfg!(debug_assertions) {
+        (work.crowded, work.crowded_cell) = index.crowded();
+    }
+    work
 }
 
 /// Clears instrumentation counts; requires the engine key a tick is not given.
@@ -338,12 +414,26 @@ pub enum Seed {
     EmptyBound,
     /// Each fallback request walks every held cell separately.
     FallbackPerRequest,
+    /// Every query works in scratch made fresh for it.
+    FreshScratch,
+    /// A `nearest` request collects every box within its bound, and cuts to its
+    /// `k` best before the search returns.
+    CollectThenCut,
+    /// The crowded reading names the last cell, not the fullest.
+    CrowdedLast,
+    /// `Filter::ALL` finds by its mask, so never an entity on no layer.
+    AllByMask,
+    /// A box is placed about its entity's origin, its offset ignored.
+    OffsetIgnored,
+    /// A box's corners are padded by 2^-40 of their magnitudes and then
+    /// stepped outward, exact or not.
+    PaddedBoxes,
 }
 
 #[doc(hidden)]
 #[cfg(debug_assertions)]
 pub fn inject(w: &mut World, seed: Seed) {
-    w.capability_mut::<Spatial>().index.seeds |= 1 << seed as u32;
+    w.capability_mut::<Spatial>().index.seeds |= 1 << seed as u64;
 }
 
 impl Capability for Spatial {
@@ -386,26 +476,33 @@ impl Capability for Spatial {
     }
 }
 
-/// Which entities a query finds: those on a layer the mask names, except one.
-/// It is made by its constructors, so what it can say may grow.
+/// Which entities a query finds: every one, or those on a layer the mask
+/// names; except one. It is made by its constructors, so what it can say may
+/// grow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Filter {
     layers: u32,
     except: Option<Entity>,
+    every: bool,
 }
 
 impl Filter {
-    /// Every entity.
+    /// Every entity, whatever its layers: one with no [`Layers`], and one on no
+    /// layer (`Layers(0)`), too.
     pub const ALL: Filter = Filter {
         layers: u32::MAX,
         except: None,
+        every: true,
     };
 
-    /// The entities on a layer the mask names.
+    /// The entities that share a layer with the mask: one with no [`Layers`]
+    /// (on every layer) when the mask is not zero, and never one on no layer
+    /// (`Layers(0)`). A mask of zero finds nothing.
     pub const fn layers(mask: u32) -> Filter {
         Filter {
             layers: mask,
             except: None,
+            every: false,
         }
     }
 

@@ -14,6 +14,7 @@ An optional engine, written fresh (LLP 1183), in a workspace of its own: nothing
 | `exact-game-audio` | `audio` | Deterministic audio commands, voice assignment, mixing, resampling and bounded output. |
 | `exact-game-camera` | `camera` | View-owned camera rigs (`Rig`, `RigTick`): `Follow` (dead zone, smoothed look-ahead, ortho bounds), `Orbit` (`Clearance`), `Frame`, `Shake` (stateless, respects `reduced_motion`), `Blend` and cuts. |
 | `exact-game-input` | `input` | Device input binding, quantization and player hubs. |
+| `exact-game-steer` | `steer` | Pure deterministic steering (`Steer`, `Limits`, `Plane`, `seek`, `arrive`, `flee`, `pursue`, `evade`, `wander`, `follow`, `avoid`, `blend_weighted`, `blend_priority`) and batched spatial schooling (`school_each`, `SchoolRule`). |
 | `exact-game-render-core` | `render-core` | A `Renderer` that reads a `Sim` and its views after each present and writes frames of device commands: pose slots in two generations turned by the tick, draw records and their order in chunks, each view's overlay under its id, a schedule of passes with their cameras and targets, the look report, and the `Producer` interface a capability draws through (registered geometry and pipelines, batches the core checks, payloads many records share, pose runs of its own). It issues `exact-gpu-device` commands and never calls a GPU library. |
 | `exact-game-2d` | `2d` | Sprites: the `Sprite` look, an `Atlas` a game provides as bytes, and the `Sprites` producer that draws them as one batch of one quad. |
 | `exact-game-mesh` | `mesh` | Unlit meshes of several parts: a `Model` a game registers as data, the `Mesh` and `PartTint` looks, and the `Meshes` producer, whose parts' materials every owner of a model shares. |
@@ -44,6 +45,7 @@ No cargo features, no `build.rs`, no other dependency but the device's commands 
 - `game/kinematic/scripts/three-architectures`: the kinematic script's digest on this machine, x86-64 and wasm32 under Bun; `cargo run --release -p exact-game-physics-kinematic --example kinematic_bench`: its timings.
 - `game/scripts/three-architectures`: the fixture's hash on this machine, x86-64 and wasm32 under Bun.
 - `game/camera/scripts/two-architectures`: the camera rigs' 600-tick digest on this machine and wasm32 under Bun.
+- `cargo test --manifest-path game/Cargo.toml -p exact-game-steer`: steering's acceptance checks (1 to 9) and seeded failures; `--example steer_digest` and `--example steer_digest_wasm --target wasm32-unknown-unknown` print and export the 600-tick digest.
 - `game/scripts/miri`: the store's tests and the core's `miri.rs` and `poison.rs` under Miri, with strict provenance; the two `poison.rs` files with the leak check off. Run it after a change to `store`.
 - `cargo run --release --manifest-path game/Cargo.toml -p exact-game-bench`, and `game/scripts/bench-wasm`: the measurements.
 
@@ -68,5 +70,7 @@ No cargo features, no `build.rs`, no other dependency but the device's commands 
 - A clip a tick reads is in the `Library` resource, so in every save and hash, and its digest is the content's in the game's `Identity`; a clip only presentation samples is art, kept outside it.
 - Work that follows change is counted (`Sim::counters`, development builds only), and a check states its bound at sizes eightfold apart.
 - A seeded failure is a `Fault` (engine) or a `Seeded` (fixture); add one with each behaviour a check claims.
+- Steering is pure (`exact-game-steer`): nothing is saved, stepped or written to the world; callers write each `Steer` into their own state, and `school_each` reads a tick's poses before movers advance.
+- Planar steering (`Plane::Xy`, `Plane::Xz`) keeps velocity along the normal and facing tilt out of the plane at exact zero; steering durations are ticks (`u32`, LLP 1183.003 T10).
 
 The design: LLP 1183 (how it is built; §8 is the order), LLP 1183.000 (F1 to F8), LLP 1183.001 (A2, A9, A17, A18), LLP 1183.003 (T1, T2, T4, T10).

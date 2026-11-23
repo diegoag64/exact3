@@ -122,7 +122,7 @@ fn wakes(fault: Option<RenderFault>, kind: Option<u32>, world: bool) -> Check {
             "views not settled"
         );
         views[changed] = tint(std::mem::take(&mut views[changed]), 2.0 + changed as f32);
-        sim.view(&mut views[changed]);
+        sim.view(&mut views[changed], &Settings::default());
         r.sync(&sim, &[&views[changed]]);
         for (i, v) in views.iter().enumerate() {
             let expected = i == changed || kind.is_some() && (i < 2 || world);

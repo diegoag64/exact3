@@ -7,7 +7,7 @@ use crate::{Hook, Rig, RigTick, Shot};
 use exact_game_core::{Camera, Entity, Read, Saved, Stored};
 use exact_game_math::{round, Lerp, Pose, Quat, Vec3};
 
-trait TraumaRead: 'static {
+trait TraumaRead: Send + 'static {
     fn read(&self, w: &Read) -> f32;
     fn clone_box(&self) -> Box<dyn TraumaRead>;
 }

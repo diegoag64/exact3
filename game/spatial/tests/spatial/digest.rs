@@ -4,7 +4,7 @@
 #[path = "../common/script.rs"]
 mod script;
 
-const PINNED_DIGEST: u64 = 0x8cc2_5100_5a13_71c6;
+const PINNED_DIGEST: u64 = 0xb694_20f9_27aa_4289;
 
 #[test]
 fn the_scripts_answers_are_pinned() {

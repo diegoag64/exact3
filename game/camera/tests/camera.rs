@@ -6,16 +6,16 @@
 mod common;
 
 use common::script::{self, hero_of, Aim, Focus, Stage, StageArgs, Trauma, Wall};
+use common::Shared as Cell;
 use common::*;
 use exact_game_camera::*;
 use exact_game_core::math::{acos, atan2, sqrt, Lerp, Pose, Quat, Vec2, Vec3};
 use exact_game_core::*;
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 /// Pinned SipHash-1-3 digest of the 600-tick script under every rig (`common/script.rs`).
 /// `scripts/two-architectures` reads this line and compares host and wasm32.
-const PINNED_DIGEST: u64 = 0xbbab_948f_52c2_e8cf;
+const PINNED_DIGEST: u64 = 0x3855_fe38_68e4_e617;
 
 // 1. Follow: dead zone, catch-up, eight half-lives settle and bit-exact rest, 3D look-ahead.
 

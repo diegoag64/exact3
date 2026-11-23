@@ -102,7 +102,8 @@ impl WebGame for Drift {
     #[rustfmt::skip]    fn inspect(sim: &Sim) -> String {
         let w = sim.world(); let x = w.query::<&Body>().iter().next().map_or(0., |(_, b)| b.position.x);
         #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
-        return format!("{{\"x_bits\":{},\"pointer\":{:?}}}", x.to_bits(), w.resource::<Receipt>().pointer);
+        // The same JSON without `Debug`, which a delivery otherwise links only for this.
+        return { let [a, b] = w.resource::<Receipt>().pointer; format!("{{\"x_bits\":{},\"pointer\":[{a},{b}]}}", x.to_bits()) };
         #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
         format!("{{\"x\":{x},\"pointer\":{:?}}}", w.resource::<Receipt>().pointer)
     }

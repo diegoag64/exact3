@@ -57,8 +57,9 @@ impl Session {
     fn call_driver(&mut self, f: &mut dyn FnMut(&mut Self) -> Result<(), WebRefusal>) -> u32 {
         if self.poisoned { return 2; }
         self.poisoned = true;
+        // A panic that aborts at once runs no hook: this code is all the host reads.
         #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
-        { self.refusal.clear(); self.refusal.extend_from_slice(b"E0001"); }
+        { self.refusal.clear(); self.refusal.extend_from_slice(if cfg!(panic = "immediate-abort") { b"E0003" } else { b"E0001" }); }
         #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
         { self.message = "game panicked; fix: discard this poisoned session and load its last save".into(); }
         match catch_unwind(AssertUnwindSafe(|| f(self))) {

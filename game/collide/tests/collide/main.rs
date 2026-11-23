@@ -30,6 +30,7 @@ mod contacts;
 mod edges;
 mod extents;
 mod layers;
+mod offsets;
 mod queries;
 mod reference;
 mod shapes;
@@ -71,7 +72,7 @@ impl Grid for Two {
 }
 
 /// Holds the key that reads the crate's counted work.
-pub struct Meter(EngineKey);
+pub struct Meter(pub EngineKey);
 impl Capability for Meter {
     fn name(&self) -> &'static str {
         "collide-test-meter"

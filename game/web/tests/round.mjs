@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { call, frames, picture } from './browser.mjs';
 
-export async function roundChecks(browser, origin) {
+export async function roundChecks(browser, origin, aborts) {
+  const stopped = aborts ? /E0003: the game stopped; run the development build to read why/ : /E0001: game panicked/;
   const results = [];
   const check = async (name, run) => {
     const page = await browser.newPage({ viewport: { width: 800, height: 800 } });
@@ -100,9 +101,9 @@ export async function roundChecks(browser, origin) {
   });
   await check('panic-message', async page => {
     await page.goto(`${origin}/check/index.html?held&panic=3`); await page.evaluate(() => window.game);
-    await assert.rejects(call(page, 'advance', 3), /E0001: game panicked/);
+    await assert.rejects(call(page, 'advance', 3), stopped);
     await frames(page, 3); await call(page, 'barrier');
-    assert.match(await page.locator('#status').textContent(), /E0001: game panicked/, 'panic reported once with its delivery code and sidecar sentence');
+    assert.match(await page.locator('#status').textContent(), stopped, 'panic reported once with its delivery code and sidecar sentence');
   });
   for (const bodies of [64, 512]) await check(`arena-copies-${bodies}`, async page => {
     await page.goto(`${origin}/check/index.html?held&bodies=${bodies}`); await page.evaluate(() => window.game);

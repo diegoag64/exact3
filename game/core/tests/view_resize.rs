@@ -41,7 +41,7 @@ fn check(reconstruct: bool) {
         top: 4.,
         ..Insets::default()
     });
-    sim.view(&mut view);
+    sim.view(&mut view, &Settings::default());
     let camera = view.camera().map(|(a, b)| (*a, b.copied()));
     let size = Size {
         width: 200.,
@@ -59,7 +59,11 @@ fn check(reconstruct: bool) {
         camera,
         "resize keeps camera"
     );
-    assert_eq!(sim.view(&mut view).kept, 1, "resize keeps overlay");
+    assert_eq!(
+        sim.view(&mut view, &Settings::default()).kept,
+        1,
+        "resize keeps overlay"
+    );
 }
 
 #[test]

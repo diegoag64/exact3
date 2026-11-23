@@ -50,81 +50,8 @@ pub use math::{look_rotation, safe_rect};
 pub use orbit::{Clearance, Orbit};
 pub use shake::Shake;
 
-use exact_game_core::{Camera, Read, Rect, Settings, Size, Tick};
-
-/// What a rig is told each tick besides the world.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct RigTick {
-    pub tick: Tick,
-    pub size: Size,
-    pub safe: Rect,
-    pub settings: Settings,
-}
-
-impl RigTick {
-    /// Creates the per-tick view facts passed to [`Rig::step`].
-    pub fn new(tick: Tick, size: Size, safe: Rect, settings: Settings) -> Self {
-        Self {
-            tick,
-            size,
-            safe,
-            settings,
-        }
-    }
-}
-
-/// What a step produced.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct Shot {
-    pub camera: Camera,
-    /// The camera does not continue from the last step's: a frame must not interpolate
-    /// from before it.
-    pub cut: bool,
-    /// The rig will produce a different camera on a later tick with the world unchanged
-    /// (it is still smoothing, blending or shaking). A host may rest when this is false.
-    pub moving: bool,
-}
-
-impl Shot {
-    /// Creates a shot with its camera, discontinuity flag, and pending-motion flag.
-    pub fn new(camera: Camera, cut: bool, moving: bool) -> Self {
-        Self {
-            camera,
-            cut,
-            moving,
-        }
-    }
-}
-
-/// Camera behaviour owned by a view and stepped once per simulation tick.
-pub trait Rig: 'static {
-    /// Once a tick, after the tick, while its view is attached, drawn or not.
-    fn step(&mut self, w: &Read, at: &RigTick) -> Shot;
-    /// The next step starts from where the rig wants to be, with no motion carried over.
-    fn cut(&mut self);
-    /// A copy with the same configuration and the same motion, for a checkpoint.
-    fn clone_rig(&self) -> Box<dyn Rig>;
-}
-
-impl Clone for Box<dyn Rig> {
-    fn clone(&self) -> Self {
-        (**self).clone_rig()
-    }
-}
-
-impl Rig for Box<dyn Rig> {
-    fn step(&mut self, w: &Read, at: &RigTick) -> Shot {
-        (**self).step(w, at)
-    }
-    fn cut(&mut self) {
-        (**self).cut();
-    }
-    fn clone_rig(&self) -> Box<dyn Rig> {
-        (**self).clone_rig()
-    }
-}
+use exact_game_core::Camera;
+pub use exact_game_core::{Rig, RigTick, Shot};
 
 /// Seeded faults used by tests to verify that checks refuse broken behaviour.
 #[cfg(debug_assertions)]
@@ -135,7 +62,7 @@ pub enum CameraFault {
     BoundsOnCenter,
     BoundsUnrotated,
     IgnoreClearance,
-    ClearanceUnshifted,
+    ClearanceWrongSegment,
     FrameWholeView,
     FrameBreaksLimit,
     FrameWalksTwice,
@@ -163,7 +90,7 @@ pub(crate) struct Hook<M> {
     #[cfg(debug_assertions)]
     fault: Option<CameraFault>,
     #[cfg(debug_assertions)]
-    shared: Option<std::rc::Rc<std::cell::RefCell<M>>>,
+    shared: Option<std::sync::Arc<std::sync::Mutex<M>>>,
     #[cfg(not(debug_assertions))]
     _m: core::marker::PhantomData<fn() -> M>,
 }
@@ -187,7 +114,7 @@ impl<M: Clone> Hook<M> {
     pub(crate) fn set(&mut self, f: CameraFault, m: &M) {
         self.fault = Some(f);
         if f == CameraFault::CloneSharesMotion {
-            self.shared = Some(std::rc::Rc::new(std::cell::RefCell::new(m.clone())));
+            self.shared = Some(std::sync::Arc::new(std::sync::Mutex::new(m.clone())));
         }
     }
     #[cfg(debug_assertions)]
@@ -197,13 +124,13 @@ impl<M: Clone> Hook<M> {
     pub(crate) fn pull(&self, _m: &mut M) {
         #[cfg(debug_assertions)]
         if let Some(sh) = &self.shared {
-            *_m = sh.borrow().clone();
+            *_m = sh.lock().unwrap().clone();
         }
     }
     pub(crate) fn push(&self, _m: &M) {
         #[cfg(debug_assertions)]
         if let Some(sh) = &self.shared {
-            *sh.borrow_mut() = _m.clone();
+            *sh.lock().unwrap() = _m.clone();
         }
     }
     pub(crate) fn unshared(&self) -> Self {

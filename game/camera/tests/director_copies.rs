@@ -4,12 +4,12 @@
 mod common;
 
 use common::script::{hero_of, mode_of, Aim, Focus, Hero, Mode, Stage, StageArgs, Trauma, Wall};
+use common::Shared as Cell;
 use common::*;
 use exact_game_camera::*;
 use exact_game_core::math::{Lerp, Pose, Vec2, Vec3};
 use exact_game_core::*;
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 // ---------------------------------------------------------------------------
 // Check 10: Copies (clone_rig) at tick 100 of 200 and 8-tick rollback.

@@ -1,8 +1,8 @@
 //! [`Orbit`]: orbits an entity's pivot using yaw and pitch from a saved component,
-//! with clamped pitch and clearance-aware arm distance along the shifted camera ray.
+//! with clamped pitch and clearance-aware arm distance along the camera arm.
 
 use crate::math::{
-    check_finite, check_ge0, check_lens, check_pos, hold_if_empty, pose, safe_shift, smooth_angle,
+    check_finite, check_ge0, check_lens, check_pos, hold_if_empty, pose, safe_lens, smooth_angle,
     smooth_f32,
 };
 use crate::{is_fault, rig_impl, Hook, RigTick, Shot};
@@ -14,14 +14,14 @@ use exact_game_math::{Quat, Vec3};
 /// A `Clearance` must be a function of the world (`w`) and its arguments (`from`, `to`):
 /// it must not share mutable state across clones or depend on prior calls, so that a copied
 /// [`Orbit`] rig produces the same shots as its original over the same worlds.
-pub trait Clearance: 'static {
+pub trait Clearance: Send + 'static {
     /// Returns the unobstructed fraction of the segment `from -> to` in `0.0..=1.0`.
     fn clear(&self, w: &Read, from: Vec3, to: Vec3) -> f32;
     /// Returns an independent copy of this clearance query for cloning an [`Orbit`] rig.
     fn clone_clearance(&self) -> Box<dyn Clearance>;
 }
 
-impl<F: Fn(&Read, Vec3, Vec3) -> f32 + Clone + 'static> Clearance for F {
+impl<F: Fn(&Read, Vec3, Vec3) -> f32 + Clone + Send + 'static> Clearance for F {
     fn clear(&self, w: &Read, from: Vec3, to: Vec3) -> f32 {
         self(w, from, to)
     }
@@ -36,7 +36,7 @@ impl Clone for Box<dyn Clearance> {
     }
 }
 
-trait AimRead: 'static {
+trait AimRead: Send + 'static {
     fn read(&self, w: &Read, e: Entity) -> Option<(f32, f32)>;
     fn clone_box(&self) -> Box<dyn AimRead>;
 }
@@ -92,7 +92,7 @@ pub struct Orbit {
     pitch_range: (f32, f32),
     clearance: Option<Box<dyn Clearance>>,
     #[cfg(debug_assertions)]
-    shared_clearance: Option<std::rc::Rc<dyn Clearance>>,
+    shared_clearance: Option<std::sync::Arc<std::sync::Mutex<Box<dyn Clearance>>>>,
     dist_hl: (f32, f32),
     m: Motion,
     h: Hook<Motion>,
@@ -156,7 +156,9 @@ impl Orbit {
     pub fn clearance(mut self, clearance: impl Clearance) -> Self {
         #[cfg(debug_assertions)]
         if is_fault!(self, CloneSharesClearance) {
-            self.shared_clearance = Some(std::rc::Rc::new(clearance));
+            self.shared_clearance = Some(std::sync::Arc::new(std::sync::Mutex::new(Box::new(
+                clearance,
+            ))));
             self.clearance = None;
             return self;
         }
@@ -177,7 +179,10 @@ impl Orbit {
     pub fn seeded(mut self, fault: crate::CameraFault) -> Self {
         self.h.set(fault, &self.m);
         if fault == crate::CameraFault::CloneSharesClearance {
-            self.shared_clearance = self.clearance.take().map(std::rc::Rc::from);
+            self.shared_clearance = self
+                .clearance
+                .take()
+                .map(|c| std::sync::Arc::new(std::sync::Mutex::new(c)));
         }
         self
     }
@@ -214,22 +219,25 @@ impl Orbit {
             * Quat::from_axis_angle(Vec3::X, self.m.pitch))
         .unit();
         let back = rot.rotate(Vec3::Z);
-        let shift = safe_shift(rot, self.lens, at.size, at.safe, self.distance);
+
+        #[cfg(debug_assertions)]
+        let shared = self.shared_clearance.as_ref().map(|c| c.lock().unwrap());
         #[cfg(debug_assertions)]
         let cl = self
             .clearance
             .as_deref()
-            .or(self.shared_clearance.as_deref());
+            .or_else(|| shared.as_deref().map(|c| &**c));
         #[cfg(not(debug_assertions))]
         let cl = self.clearance.as_deref();
         let frac = match cl {
             Some(c) if !is_fault!(self, IgnoreClearance) => {
-                let off = if is_fault!(self, ClearanceUnshifted) {
-                    Vec3::ZERO
+                let to = pivot + back * self.distance;
+                let to = if is_fault!(self, ClearanceWrongSegment) {
+                    to + Vec3::X
                 } else {
-                    shift
+                    to
                 };
-                let f = c.clear(w, pivot, pivot + back * self.distance + off);
+                let f = c.clear(w, pivot, to);
                 check_finite(&[f], "Clearance::clear");
                 f.clamp(0.0, 1.0)
             }
@@ -244,8 +252,8 @@ impl Orbit {
             self.dist_hl.1
         };
         (self.m.dist, self.m.ready) = (smooth_f32(self.m.dist, td, hl_d, 1e-4), true);
-        let pos = pivot + back * self.m.dist + shift * (self.m.dist / self.distance);
-        let cam = Camera::new(pose(pos, rot), self.lens);
+        let pos = pivot + back * self.m.dist;
+        let cam = Camera::new(pose(pos, rot), safe_lens(self.lens, at.size, at.safe));
         self.m.last = Some(cam);
         self.h.shot(
             cam,
