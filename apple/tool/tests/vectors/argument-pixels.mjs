@@ -10,8 +10,8 @@ const runtime = pixelRuntime();
 const root = resolve(import.meta.dir,'../../../..');
 const run = (program,args) => execFileSync(program,args,{cwd:root,encoding:'utf8',maxBuffer:1<<28}).trim();
 const sim = (...args) => run('xcrun',['simctl',...args]);
-const out = resolve(mkdtempSync(resolve(root,'target/avec2-web-')),'site');
-trial('web','../../target/avec2-arguments-chrome',out);
+const out = resolve(mkdtempSync(resolve(root,'target/parameterized-vector-web-')),'site');
+trial('web','../../target/parameterized-vector-arguments-chrome',out);
 const server = Bun.serve({port:0,fetch(request) {
   const name = new URL(request.url).pathname.replace(/^\//,'') || 'index.html';
   return new Response(Bun.file(resolve(out,name)));
@@ -45,7 +45,7 @@ function difference(a,b) {
 const report=[];
 try {
   for(const [scale,deviceType] of pixelDevices) {
-    const udid=sim('create',`avec2-argument-pixels-${scale}`,deviceType,runtime);
+    const udid=sim('create',`parameterized-vector-argument-pixels-${scale}`,deviceType,runtime);
     try {
       sim('boot',udid); sim('bootstatus',udid,'-b');
       for(const p of products) sim('install',udid,p.bundle);
@@ -76,7 +76,7 @@ try {
             if(index) { sim('terminate',udid,dev.identifier); const launched=sim('launch',udid,p.identifier);pids.push([p.identifier,Number(launched.split(':').at(-1))]); }
             let compared,matched=0;
             for(let attempt=0;attempt<60&&matched<2;attempt++) {
-              const path=resolve(root,`target/avec2-arguments-${scale}-${dark}-${index}.png`);
+              const path=resolve(root,`target/parameterized-vector-arguments-${scale}-${dark}-${index}.png`);
               sim('io',udid,'screenshot','--type=png',path);
               const image=decodePng(readFileSync(path));
               compared=native.frames.map((row,i)=>difference(crop(image,row.frame,scale),chrome[i]));
@@ -92,5 +92,5 @@ try {
   }
 } finally {
   await browser.close();server.stop(true);rmSync(resolve(out,'..'),{recursive:true,force:true});
-  writeFileSync(resolve(root,'target/avec2-argument-pixels.json'),JSON.stringify(report,null,2));
+  writeFileSync(resolve(root,'target/parameterized-vector-argument-pixels.json'),JSON.stringify(report,null,2));
 }

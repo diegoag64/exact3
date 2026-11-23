@@ -55,7 +55,7 @@ fn seeded_feature_byte_growth_is_refused() {
 #[ignore = "links the image product and its data-only control and reads every ledger group"]
 fn feature_bytes_follow_the_image_plan() -> Result<()> {
     build::prebuild(false)?;
-    let source = root().join("target/aimg1-size-source");
+    let source = root().join("target/image-size-source");
     fs::create_dir_all(&source).unwrap();
     fs::copy(
         root().join("apps/apple-images/app.json"),
@@ -122,7 +122,7 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
             Err(e) => errors.push(format!("{name}: {e}")),
         }
     }
-    let out = root().join("target/aimg1-size");
+    let out = root().join("target/image-size");
     fs::create_dir_all(&out).unwrap();
     fs::write(
         out.join("products.json"),

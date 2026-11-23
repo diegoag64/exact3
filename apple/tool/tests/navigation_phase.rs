@@ -62,7 +62,7 @@ fn fixture_attributes_refuse_absent_and_repeated_anchors() {
 }
 
 fn source_with(template: &str, name: &str, paint: &str, cover: bool, inner: bool) -> PathBuf {
-    let dir = root().join("target/aphase1").join(name);
+    let dir = root().join("target/navigation-phase").join(name);
     fs::create_dir_all(&dir).unwrap();
     let anchor = if inner {
         "column flex=1 min-height=0 position=\"relative\""
@@ -1065,7 +1065,7 @@ fn route_free_viewport_products_compile() -> Result<()> {
 }
 
 fn law_source(tabs: usize, screens: usize) -> PathBuf {
-    let dir = root().join(format!("target/aphase1/law-{tabs}-{screens}"));
+    let dir = root().join(format!("target/navigation-phase/law-{tabs}-{screens}"));
     fs::create_dir_all(&dir).unwrap();
     let mut text = String::from("routes nav\n");
     for tab in 0..tabs {
@@ -1272,7 +1272,7 @@ fn tab_selection_touches_only_the_departed_and_entered_tabs() -> Result<()> {
     assert_eq!(accepted, 282);
     eprintln!("tab-selection-law: {accepted} accepted inputs");
     fs::write(
-        root().join("target/aphase1/law.json"),
+        root().join("target/navigation-phase/law.json"),
         serde_json::to_vec_pretty(&readings).unwrap(),
     )
     .unwrap();

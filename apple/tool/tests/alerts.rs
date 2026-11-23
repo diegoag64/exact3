@@ -29,7 +29,7 @@ fn run(development: bool) -> Result<()> {
         },
         "apple-alerts",
     )?;
-    let mut device = Simulator::named(&format!("afield1-alerts-{}", std::process::id()))?;
+    let mut device = Simulator::named(&format!("native-alerts-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         device.install(&product)?;
         let development_seeds = [
@@ -156,7 +156,7 @@ fn resident_alert_press_show_and_presented_wait() -> Result<()> {
         None
     }
     let _ = tools::tool(&root(), "exact", &["-p", "exact-cli", "--bins"]);
-    let app = root().join(format!("target/afield2-alert-cli-{}", std::process::id()));
+    let app = root().join(format!("target/alert-cli-{}", std::process::id()));
     fs::create_dir_all(&app).map_err(|e| e.to_string())?;
     for file in ["app.contract", "app.json"] {
         fs::copy(root().join("apps/apple-alerts").join(file), app.join(file))

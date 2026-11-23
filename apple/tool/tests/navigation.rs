@@ -25,7 +25,7 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
         },
         "apple-navigation",
     )?;
-    let mut device = Simulator::named(&format!("afield1-navigation-{}", std::process::id()))?;
+    let mut device = Simulator::named(&format!("native-navigation-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         let mut findings = Vec::new();
         device.install(&product)?;

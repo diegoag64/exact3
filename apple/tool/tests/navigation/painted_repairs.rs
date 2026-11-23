@@ -15,7 +15,7 @@ mod painted_sheet;
 mod painted_updates;
 
 fn fixture(name: &str, contract: &str) -> PathBuf {
-    let dir = root().join("target/aphase1").join(name);
+    let dir = root().join("target/navigation-phase").join(name);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("app.contract"), contract).unwrap();
     fs::copy(root().join("apps/hello/app.json"), dir.join("app.json")).unwrap();

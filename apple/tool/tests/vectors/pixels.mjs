@@ -34,7 +34,7 @@ const page=await openCorpus();
 const report=[];
 try {
   for(const [scale,type] of pixelDevices) {
-    const udid = run(['create', `avec1-pixels-${scale}`, type, runtime]);
+    const udid = run(['create', `native-vector-pixels-${scale}`, type, runtime]);
     try {
       run(['boot', udid]);
       run(['bootstatus', udid, '-b']);
@@ -67,7 +67,7 @@ try {
         // A setup banner must leave two complete matching observations. A persistent
         // product defect still fails; every record and all twelve cells are compared.
         for(;attempt<60&&matched<2;attempt++) {
-          const shot=resolve(root,`target/avec1-product-${scale}-${dark}.png`);
+          const shot=resolve(root,`target/native-vector-product-${scale}-${dark}.png`);
           run(['io',udid,'screenshot','--type=png',shot]);
           const image=decodePng(readFileSync(shot));
           cells=native.frames.map(r=>({site:r.site,...difference(crop(image,r.frame,scale),oracle.get(r.site))}));
@@ -85,5 +85,5 @@ try {
   }
 } finally {
   await page.close();
-  writeFileSync(resolve(root,'target/avec1-product-pixels.json'),JSON.stringify(report,null,2));
+  writeFileSync(resolve(root,'target/native-vector-product-pixels.json'),JSON.stringify(report,null,2));
 }

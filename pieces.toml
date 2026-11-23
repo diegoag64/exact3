@@ -457,7 +457,7 @@ interface = "scene/src/lib.rs"
 # +94 (scene lane; 1,977 -> 2,071 counted after merging main, 6 of them the formatter) buys a row for every role and
 # kind the compiler lowers: role columns and kinds read by the kernel's control kind (build.rs); an authored role read by ARIA's fallback
 # (walk.rs); the entry's route; spellings read by position and a host's refusal (lib.rs).
-# +110 (aacc1; 2,071 -> 2,181 counted, formatted) buys accessibility state in the Authored row: the generated state bits,
+# +110 (2,071 -> 2,181 counted, formatted) buys accessibility state in the Authored row: the generated state bits,
 # prop readers and UIKit role mapping (build.rs), the reader a publisher hands the walk (access.rs, walk.rs).
 grow = [[561, "Typed optional field, dialog, appearance, link, chrome and viewport facts; required formatting and isolated host-only catalogue headers"],
   [9, "Refuse native popover commands by name before publishing their scene records"],
@@ -499,7 +499,7 @@ interface = "engine/api/src/lib.rs"
 # +5 (scene lane): the UIKit session refuses a kind or role the scene table does not mark presented.
 # 4849 incoming host lines plus 879 image catalogue and observation lines.
 # +1 answers the lookup row's host record on iOS from the interim engine (LLP 1172.025 A4).
-# +318 (aacc1; main 5,780 -> 6,098 counted, formatted) buys the accessibility presenter, linked only by use:
+# +318 (main 5,780 -> 6,098 counted, formatted) buys the accessibility presenter, linked only by use:
 # Accessibility.swift and its Applier hooks (157), the build's selection from the plan's role and state bindings
 # and its sources (128), the publisher (33).
 # +4 (wait3): the listener answers the state read and the screen root's texts, and names the observation record.
@@ -608,7 +608,7 @@ grow = [
 # Applier hooks, selection from role and state bindings, its sources and publisher.
 # +29 buys selected image-state publication, simulator checks and their cache inputs through the shared host.
 # +4: the listener answers the state read and the screen root's texts, and names the observation record.
-# +301 (alist1) buys UIKit's side of a list and a timer, each linked by use: the scroll reports,
+# +301 buys UIKit's side of a list and a timer, each linked by use: the scroll reports,
 # coalesced a frame, and the one native wake (Reports.swift, Wake.swift and their Applier hooks);
 # the C entries that post a report, lend the clock, read the deadline and wake; the development
 # host's `scroll` and `clock` answers; the build's selection of both and the list fixture's check.
@@ -741,7 +741,7 @@ grow = [
   [4, "Checkpoint admitted spent clock callbacks and refuse a replay that observes different input."],
   [-3, "Project settled captured clock time and subsequent seek intervals in the command answer."],
 ]
-# +4 (alist1) buys `scroll --to <px>` (session/src/cli.rs).
+# +4 buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
 # 4,332 -> 4,488 (+156) buys `verify` served by the session (LLP 1172.025 A8): the request
 # and the verifier the session binary links, routed by the loop (api, +4; lib.rs, +38); the
@@ -952,7 +952,7 @@ grow = [
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
 # +8 lets the image publisher receive the selected accessibility reader.
 # Image route facts add 5 lines and replace 7 build-guard lines.
-# +41 (alist1) buys the deadline and live-clock interface (engine/api) and the interim's live clock,
+# +41 buys the deadline and live-clock interface (engine/api) and the interim's live clock,
 # its deadline and a scroll report run in its observation's turn, less the refusal it replaces.
 ceiling = 5618 # Counted on the merged tree.
 

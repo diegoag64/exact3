@@ -29,7 +29,7 @@ fn vectors_match_native_views_and_refuse_mutations() -> Result<()> {
     use exact_apple_tool::simulator::Simulator;
     use std::fs;
     for count in [8, 64] {
-        let source = root().join(format!("target/avec1-rows-{count}"));
+        let source = root().join(format!("target/native-vector-rows-{count}"));
         fs::create_dir_all(&source).unwrap();
         let text = fs::read_to_string(root().join("apps/apple-vectors/app.contract")).unwrap();
         assert_eq!(text.matches("range(8)").count(), 1);
@@ -52,7 +52,8 @@ fn vectors_match_native_views_and_refuse_mutations() -> Result<()> {
             &format!("apple-vectors-rows-{count}"),
             &source.join("app.contract"),
         )?;
-        let mut device = Simulator::named(&format!("avec1-product-{}", std::process::id()))?;
+        let mut device =
+            Simulator::named(&format!("native-vector-product-{}", std::process::id()))?;
         let result = (|| -> Result<()> {
             device.install(&product)?;
             for seed in [
@@ -98,7 +99,7 @@ fn vectors_match_native_views_and_refuse_mutations() -> Result<()> {
                     assert!(failures.iter().any(|f| f == "unrelated-turn-vector-work"));
                 }
                 fs::write(
-                    root().join(format!("target/avec1-native-{count}-{seed}.json")),
+                    root().join(format!("target/native-vector-readback-{count}-{seed}.json")),
                     serde_json::to_vec_pretty(&row).unwrap(),
                 )
                 .unwrap();
@@ -153,7 +154,10 @@ fn resident_show_and_icon_button_press() -> Result<()> {
             }
         }
     }
-    let app = root().join(format!("target/avec1-session-{}", std::process::id()));
+    let app = root().join(format!(
+        "target/native-vector-session-{}",
+        std::process::id()
+    ));
     fs::create_dir_all(&app).unwrap();
     for name in ["app.contract", "app.json"] {
         fs::copy(root().join("apps/apple-vectors").join(name), app.join(name)).unwrap();
@@ -168,14 +172,17 @@ fn resident_show_and_icon_button_press() -> Result<()> {
     assert!(status.to_string().contains("Pressed"), "{status}");
     let value = serde_json::json!({"namedIcon":shown,"press":pressed,"status":status});
     fs::write(
-        root().join("target/avec1-session.json"),
+        root().join("target/native-vector-session.json"),
         serde_json::to_vec_pretty(&value).unwrap(),
     )
     .unwrap();
     eprintln!("native session: Search is shown; icon-only button press presents Pressed");
     exact(&app, &["close", "ios"]);
     exact(&app, &["close"]);
-    let app = root().join(format!("target/avec2-session-{}", std::process::id()));
+    let app = root().join(format!(
+        "target/parameterized-vector-session-{}",
+        std::process::id()
+    ));
     fs::create_dir_all(&app).unwrap();
     for name in ["app.contract", "app.json"] {
         fs::copy(
@@ -201,7 +208,7 @@ fn resident_show_and_icon_button_press() -> Result<()> {
 #[ignore = "links the device fixture and its geometry-free control, then attributes the feature bytes"]
 fn vector_feature_bytes_are_attributed() -> Result<()> {
     use std::{collections::BTreeMap, fs};
-    let source = root().join("target/avec1-vector-control");
+    let source = root().join("target/native-vector-control");
     fs::create_dir_all(&source).unwrap();
     let text = fs::read_to_string(root().join("apps/apple-vectors/app.contract")).unwrap();
     let mut skip = None;
@@ -309,7 +316,7 @@ fn vector_feature_bytes_are_attributed() -> Result<()> {
         byte_failures(&measured, &limits["feature"])
     );
     fs::write(
-        root().join("target/avec1-feature-bytes.json"),
+        root().join("target/native-vector-feature-bytes.json"),
         serde_json::to_vec_pretty(&evidence).unwrap(),
     )
     .unwrap();
@@ -378,7 +385,7 @@ fn vector_only_link_check_refuses_the_image_symbol_catalogue() {
 #[ignore = "links the combined catalogue as the real unwanted-dependency seed"]
 fn vector_and_image_catalogue_keeps_image_symbols() -> Result<()> {
     use std::fs;
-    let source = root().join("target/avec2-vector-image");
+    let source = root().join("target/parameterized-vector-image");
     fs::create_dir_all(&source).unwrap();
     let mut text = fs::read_to_string(root().join("apps/apple-vectors/app.contract")).unwrap();
     text.push_str("      image \"symbol:sf/star.fill\" width=24 height=24\n");

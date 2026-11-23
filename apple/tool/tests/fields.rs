@@ -30,7 +30,7 @@ fn fields_match_uikit_and_refuse_trait_mutations() -> Result<()> {
         },
         "apple-fields",
     )?;
-    let mut device = Simulator::named(&format!("afield1-fields-{}", std::process::id()))?;
+    let mut device = Simulator::named(&format!("native-fields-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         device.install(&product)?;
         for seed in [

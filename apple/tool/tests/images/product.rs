@@ -3,7 +3,7 @@ use std::io::BufReader;
 
 fn check_list_mount(device: &mut Simulator) -> Result<()> {
     let server = network::Server::start();
-    let source = root().join("target/aimg1-mount-source");
+    let source = root().join("target/image-mount-source");
     fs::create_dir_all(&source).unwrap();
     fs::copy(
         root().join("apps/apple-images/app.json"),
@@ -37,7 +37,7 @@ fn check_list_mount(device: &mut Simulator) -> Result<()> {
             let row = image_report(device, pid, &report, seed)?;
             let count = server.counts.lock().unwrap().clone();
             server.counts.lock().unwrap().clear();
-            let evidence = root().join(format!("target/aimg1-mount-{seed}.json"));
+            let evidence = root().join(format!("target/image-mount-{seed}.json"));
             fs::write(
                 evidence,
                 serde_json::to_vec_pretty(&serde_json::json!({"observation":row,"requests":count}))
@@ -172,7 +172,7 @@ fn presented_image_scanlines(path: &std::path::Path) -> Result<usize> {
 fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision() -> Result<()> {
     crate::hourly::catalogue(true)?;
     let server = network::Server::start();
-    let source = root().join("target/aimg1-product-source");
+    let source = root().join("target/image-product-source");
     fs::create_dir_all(source.join("assets")).unwrap();
     let template = fs::read_to_string(root().join("apps/apple-images/app.contract")).unwrap();
     assert_eq!(
@@ -219,7 +219,7 @@ fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision(
         "apple-images",
         &source.join("app.contract"),
     )?;
-    let mut device = Simulator::named(&format!("aimg1-product-{}", std::process::id()))?;
+    let mut device = Simulator::named(&format!("image-product-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         device.install(&product)?;
         let mut observations = vec![];
@@ -237,7 +237,7 @@ fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision(
             let pid = device.start(&product, &["--image-suite", "--applier-seed", seed])?;
             let row = device.tree(&product, "image-product.json", pid)?;
             device.stop(pid)?;
-            let out = root().join("target/aimg1-product");
+            let out = root().join("target/image-product");
             fs::create_dir_all(&out).unwrap();
             fs::write(out.join(format!("{seed}.json")), serde_json::to_vec_pretty(&serde_json::json!({"observation":row,"requests":*server.counts.lock().unwrap()})).unwrap()).unwrap();
             let failures = row["failures"]
@@ -282,9 +282,9 @@ fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision(
                 > 0,
             "the product must receive real row data"
         );
-        fs::create_dir_all(root().join("target/aimg1-product")).unwrap();
+        fs::create_dir_all(root().join("target/image-product")).unwrap();
         fs::write(
-            root().join("target/aimg1-product/readbacks.json"),
+            root().join("target/image-product/readbacks.json"),
             serde_json::to_vec_pretty(&observations).unwrap(),
         )
         .unwrap();

@@ -31,7 +31,7 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
         ),
         ("css-snap", "stage 0 snap at"),
     ];
-    let mut device = Simulator::named(&format!("afield1-appearance-{}", std::process::id()))?;
+    let mut device = Simulator::named(&format!("native-appearance-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         for (development, flavor, cases) in [
             (false, "release", &cases[..1]),

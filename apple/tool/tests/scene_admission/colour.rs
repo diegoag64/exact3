@@ -1,5 +1,8 @@
 fn colour_source(name: &str, contract: &str) -> Result<PathBuf> {
-    let dir = root().join(format!("target/ascene1/{name}-{}", std::process::id()));
+    let dir = root().join(format!(
+        "target/scene-admission/{name}-{}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join("app.json"), include_str!("app.json")).map_err(|e| e.to_string())?;
     let path = dir.join("app.contract");

@@ -19,7 +19,7 @@ fn texts(stream: &mut BufReader<UnixStream>, id: &str) -> Value {
 #[test]
 #[ignore = "reads real UIKit through the resident socket on an owned simulator"]
 fn tab_observations_follow_presented_content() -> Result<()> {
-    let out = root().join("target/anav2/observations");
+    let out = root().join("target/native-tabs/observations");
     fs::create_dir_all(&out).unwrap();
     let product = build::build_resident_from(
         "tabs-observation",

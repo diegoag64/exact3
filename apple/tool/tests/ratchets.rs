@@ -167,7 +167,7 @@ fn unchanged_native_tab_bundle() -> Result<()> {
     let Some(control) = control["scene-tabs-control"]["bundle"].as_str() else {
         return Ok(());
     };
-    let source = root().join("target/ascene1/two-tabs");
+    let source = root().join("target/scene-admission/two-tabs");
     fs::create_dir_all(&source).map_err(|e| e.to_string())?;
     fs::write(
         source.join("app.json"),

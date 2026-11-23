@@ -191,7 +191,7 @@ fn literal_arguments_match_the_engine_scene_on_uikit() -> Result<()> {
     use exact_apple_tool::simulator::Simulator;
     for count in [8, 64] {
         let start = std::time::Instant::now();
-        let app = root().join(format!("target/avec2-arguments-{count}"));
+        let app = root().join(format!("target/parameterized-vector-arguments-{count}"));
         fs::create_dir_all(&app).unwrap();
         fs::write(app.join("app.contract"), source(count, false)).unwrap();
         fs::copy(
@@ -216,7 +216,10 @@ fn literal_arguments_match_the_engine_scene_on_uikit() -> Result<()> {
         )
         .unwrap();
         let control = fs::read(product.bundle.join("vectors.bin")).unwrap();
-        let mut device = Simulator::named(&format!("avec2-arguments-{}", std::process::id()))?;
+        let mut device = Simulator::named(&format!(
+            "parameterized-vector-arguments-{}",
+            std::process::id()
+        ))?;
         let result = (|| -> Result<()> {
             for which in [
                 "control",
@@ -267,7 +270,9 @@ fn literal_arguments_match_the_engine_scene_on_uikit() -> Result<()> {
                 }
                 assert_eq!(row["comparisons"], count * 3);
                 fs::write(
-                    root().join(format!("target/avec2-arguments-{count}-{which}.json")),
+                    root().join(format!(
+                        "target/parameterized-vector-arguments-{count}-{which}.json"
+                    )),
                     serde_json::to_vec_pretty(&row).unwrap(),
                 )
                 .unwrap();
@@ -289,7 +294,7 @@ fn literal_arguments_match_the_engine_scene_on_uikit() -> Result<()> {
 #[test]
 #[ignore = "compares development and release UIKit cells with Chrome at 2x and 3x"]
 fn literal_argument_publications_match_chrome() -> Result<()> {
-    let app = root().join("target/avec2-argument-pixels-8");
+    let app = root().join("target/parameterized-vector-argument-pixels-8");
     fs::create_dir_all(&app).unwrap();
     fs::write(app.join("app.contract"), source(8, false)).unwrap();
     fs::copy(
@@ -313,7 +318,7 @@ fn literal_argument_publications_match_chrome() -> Result<()> {
         )
         .unwrap();
     }
-    let web = root().join("target/avec2-arguments-chrome");
+    let web = root().join("target/parameterized-vector-arguments-chrome");
     fs::create_dir_all(&web).unwrap();
     fs::copy(
         root().join("vector/tests/arguments/app.json"),
@@ -346,7 +351,7 @@ fn literal_argument_publications_match_chrome() -> Result<()> {
 #[test]
 #[ignore = "links all literal selections into an unsigned device release product"]
 fn literal_arguments_build_for_device() -> Result<()> {
-    let app = root().join("target/avec2-device-arguments");
+    let app = root().join("target/parameterized-vector-device-arguments");
     fs::create_dir_all(&app).unwrap();
     fs::write(app.join("app.contract"), source(8, false)).unwrap();
     fs::copy(
@@ -381,7 +386,7 @@ fn pixel_rule_refuses_sparse_channels_mean_error_and_padded_stride_seed() {
     let anchor = "func vectorPixelsAgree(";
     assert_eq!(checks.matches(anchor).count(), 1);
     let helper = format!("{anchor}{}", checks.split_once(anchor).unwrap().1);
-    let dir = root().join("target/avec4-pixels");
+    let dir = root().join("target/vector-bake-pixels");
     fs::create_dir_all(&dir).unwrap();
     let test = r#"
 let black: [UInt8] = [0, 0, 0, 255]

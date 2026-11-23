@@ -66,7 +66,7 @@ pub fn oracle(source: &str) -> Vec<Value> {
 
 #[allow(dead_code)] // The folding differential reads paths only.
 pub fn paint_sites(source: &str) -> Vec<Vec<(u32, u8, String)>> {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/avec4-combinations");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/vector-bake-combinations");
     let file = dir.join("app.contract");
     std::fs::write(&file, source).unwrap();
     let mut engine = Interim::new(&file, 1).unwrap();

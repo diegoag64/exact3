@@ -19,7 +19,7 @@ use std::fs;
 fn release_list_without_the_suite_asks_for_its_first_page() -> Result<()> {
     let mut http = server::Server::new();
     let source = root().join(format!(
-        "target/alist1-list/live-source-{}",
+        "target/paged-list/live-source-{}",
         std::process::id()
     ));
     fs::create_dir_all(&source).map_err(|error| error.to_string())?;
@@ -85,9 +85,9 @@ fn the_list_asks_where_a_hand_built_table_asks_and_the_wake_is_one_timer() -> Re
         },
         "apple-list",
     )?;
-    let mut device = Simulator::named(&format!("alist1-list-{}", std::process::id()))?;
+    let mut device = Simulator::named(&format!("paged-list-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
-        let out = root().join("target/alist1-list");
+        let out = root().join("target/paged-list");
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         // Each seed mutates one behaviour the boundary claims; the check must name it.
         for (product, seed, refusal) in [

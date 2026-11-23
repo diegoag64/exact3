@@ -76,7 +76,10 @@ fn fixture_source(
     routes: &str,
     scroll: bool,
 ) -> PathBuf {
-    let dir = root().join(format!("target/ascene1/fixture-{}", std::process::id()));
+    let dir = root().join(format!(
+        "target/scene-admission/fixture-{}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("app.json"), include_str!("app.json")).unwrap();
     let mut text = FIXTURE.to_owned();
@@ -249,7 +252,7 @@ fn capture(documents: &Path, name: &str) -> Result<Value> {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         if let Ok(bytes) = fs::read(documents.join(name)) {
-            let evidence = root().join("target/ascene1");
+            let evidence = root().join("target/scene-admission");
             fs::write(evidence.join(name), &bytes).map_err(|e| e.to_string())?;
             return serde_json::from_slice(&bytes).map_err(|e| e.to_string().into());
         }

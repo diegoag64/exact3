@@ -5,7 +5,7 @@ use super::*;
 #[ignore = "runs the repository hourly tier four times for dispatcher qualification"]
 fn compare_real_rows() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let directory = root.join("target/loop18-measurements");
+    let directory = root.join("target/hourly-dispatch-measurements");
     std::fs::create_dir_all(&directory).unwrap();
     let cache = directory.join("cache");
     let mut incomplete = Vec::new();
@@ -207,7 +207,7 @@ fn selected_real_rows() {
     )
     .unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let directory = root.join("target/loop20-dispatch");
+    let directory = root.join("target/hourly-selected-dispatch");
     std::fs::create_dir_all(&directory).unwrap();
     let units = Units::load(root, None).unwrap();
     let mut commands: Vec<_> = commands_for(&units, crate::units::Platform::Macos)

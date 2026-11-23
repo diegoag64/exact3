@@ -267,7 +267,7 @@ fn paint_failures(entry: &serde_json::Value, expected: &[(u32, u8)]) -> Vec<Stri
 )]
 fn baked_arguments_and_combinations_match_engine_and_refuse_seeds() {
     use std::{fs, process::Command};
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/avec4-arguments");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/vector-bake-arguments");
     fs::create_dir_all(&dir).unwrap();
     let decoders = decoders(&dir);
     for decoder in &decoders {
@@ -407,7 +407,7 @@ fn generated_pair_witness_refuses_four_pairs_repeated_twice() {
 fn combinations_keep_instance_paint_rows(decoders: &[std::path::PathBuf]) {
     use std::{fs, process::Command};
     let combinations = generated_combinations(&parameters());
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/avec4-combinations");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/vector-bake-combinations");
     fs::create_dir_all(&dir).unwrap();
     for count in [8, 64] {
         let mut source = "component App\n  view\n    row\n".to_string();

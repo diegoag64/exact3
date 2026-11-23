@@ -12,7 +12,7 @@ fn shown_label(state: &Value, text: &str) -> bool {
 #[ignore = "exercises live editing and app writes on an owned iOS simulator"]
 fn field_turns_touch_only_changed_values() -> Result<()> {
     prepare_native()?;
-    let parent = root().join("target/actl1");
+    let parent = root().join("target/native-field-turn");
     fs::create_dir_all(&parent).unwrap();
     let source = parent.join("field-turn.contract");
     let mut device = Simulator::named(&format!("field-turn-{}", std::process::id()))?;

@@ -120,7 +120,7 @@ fn hello_device_links_no_request_or_transport() -> Result<()> {
         );
     }
 
-    let out = root().join("target/abyte1/request-seed");
+    let out = root().join("target/request-ratchet/request-seed");
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     std::fs::copy(root().join("apps/hello/app.json"), out.join("app.json"))
         .map_err(|e| e.to_string())?;

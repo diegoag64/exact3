@@ -590,7 +590,7 @@ fn applier_rulings() -> Result<()> {
         .as_array()
         .ok_or("rulings returned no cases")?;
     fs::write(
-        root().join("target/native1-rulings.json"),
+        root().join("target/native-applier-rulings.json"),
         serde_json::to_vec_pretty(rows).unwrap(),
     )
     .unwrap();

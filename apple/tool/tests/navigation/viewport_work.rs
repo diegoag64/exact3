@@ -3,7 +3,9 @@ use super::{
 };
 
 fn source(fit: &str, paint: bool) -> PathBuf {
-    let directory = root().join(format!("target/aphase1/viewport-work-{fit}-{paint}"));
+    let directory = root().join(format!(
+        "target/navigation-phase/viewport-work-{fit}-{paint}"
+    ));
     fs::create_dir_all(&directory).unwrap();
     let mut contract = String::from("routes nav\n  home \"/\"\n");
     for i in 1..8 {

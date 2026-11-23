@@ -25,11 +25,11 @@ fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_chan
         &root().join("target/accessibility-resident"),
         &root().join("apps/product-tabs/app.contract"),
     )?;
-    let mut device = Simulator::named(&format!("aacc1-access-{}", std::process::id()))?;
+    let mut device = Simulator::named(&format!("accessibility-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         for (kind, product) in [("app", &product), ("resident", &*resident)] {
             device.install(product)?;
-            let out = root().join("target/aacc1-accessibility");
+            let out = root().join("target/accessibility");
             fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             // Each seed mutates one behaviour the presenter claims; the check must name it.
             for (seed, refusal) in [

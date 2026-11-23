@@ -4,7 +4,7 @@ const PRESS_BEFORE_VIEWPORT: &str = "a queued image-host press survives a viewpo
 #[ignore = "reads the image host with a press queued ahead of an inset change"]
 fn image_press_before_viewport_sample() -> Result<()> {
     build::prebuild(true)?;
-    let dir = root().join("target/ascene1/viewport-image-press");
+    let dir = root().join("target/scene-admission/viewport-image-press");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join("app.json"), include_str!("app.json")).map_err(|e| e.to_string())?;
     let source = dir.join("app.contract");
@@ -66,7 +66,7 @@ fn image_press_before_viewport_sample() -> Result<()> {
 #[ignore = "reads safe-area padding before and after rotation on a leased iPhone simulator"]
 fn safe_area_padding_matches_uikit() -> Result<()> {
     build::prebuild(true)?;
-    let dir = root().join("target/ascene1/safe-area-fixture");
+    let dir = root().join("target/scene-admission/safe-area-fixture");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join("app.json"), include_str!("app.json")).map_err(|e| e.to_string())?;
     let source = dir.join("app.contract");
@@ -369,7 +369,7 @@ fn check_rotation_frames(
 #[ignore = "presents the booted contained scene on a leased iPhone simulator"]
 fn refused_cold_url_still_presents_the_booted_scene() -> Result<()> {
     build::prebuild(true)?;
-    let dir = root().join("target/ascene1/refused-viewport-fixture");
+    let dir = root().join("target/scene-admission/refused-viewport-fixture");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join("app.json"), include_str!("app.json")).map_err(|e| e.to_string())?;
     let fixture = include_str!("safe_area.contract");
@@ -464,7 +464,7 @@ fn refused_cold_url_still_presents_the_booted_scene() -> Result<()> {
 fn viewport_witness_and_resident_refusal() -> Result<()> {
     build::prebuild(true)?;
     build::prebuild_resident()?;
-    let dir = root().join("target/ascene1/viewport-witness");
+    let dir = root().join("target/scene-admission/viewport-witness");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join("app.json"), include_str!("app.json")).map_err(|e| e.to_string())?;
     let source = dir.join("app.contract");
@@ -595,7 +595,7 @@ fn check_padding(row: &Value, padded: bool) -> std::result::Result<(), String> {
 fn safe_area_viewport_work_is_bounded() -> Result<()> {
     build::prebuild(true)?;
     build::prebuild_resident()?;
-    let dir = root().join("target/ascene1/safe-area-count-fixture");
+    let dir = root().join("target/scene-admission/safe-area-count-fixture");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join("app.json"), include_str!("app.json")).map_err(|e| e.to_string())?;
     let source = dir.join("app.contract");
