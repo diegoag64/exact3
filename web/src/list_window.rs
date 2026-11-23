@@ -541,11 +541,29 @@ pub(crate) fn runtime(
     };
     let measured_port = port_part("port", "rail", "port===node?port:rail");
     let listen_pins = "node.addEventListener('focusout',queue,{signal});document.addEventListener('selectionchange',queue,{signal});";
-    // Capture the rail the person approached before resize delivery changes its extent.
-    let snapshot = approach(concat!(
-        "if(!state.scrolling&&state.y!==port.scrollTop&&state.rows===state.next&&state.rows?.length&&node._edgeQueue)",
-        "state.a={n:state.total,o:state.offset,d:0,h:port.clientHeight};state.y=null;"
-    ));
+    // Capture the published rail before measurement and use physical scroll
+    // travel from that origin, including after acceptance within a gesture.
+    let live_offset = port_part(
+        "y",
+        "-rail.getBoundingClientRect().top",
+        "port===node?y:-rail.getBoundingClientRect().top",
+    );
+    let samples = counter("node.windowRowWork.endMoves++;");
+    let end_work = if selection.measured_end {
+        "endMoves:0,"
+    } else {
+        ""
+    };
+    let snapshot = if selection.measured_end {
+        format!(concat!(
+            "const y=port.scrollTop,d=y-(state.y||0);state.y=y;",
+            "if(d&&state.total&&state.rows===state.next&&node._edgeQueue){{{samples}",
+            "if(!state.scrolling||!state.a){{const x=({live_offset})-d;state.a={{n:state.total,o:x,x,h:port.clientHeight}};}}",
+            "const a=state.a;a.o=Math.min(a.o,a.x+=d);}}"
+        ), live_offset = live_offset, samples = samples)
+    } else {
+        String::new()
+    };
     let scroll = if mixed_extent && selection.measured_end {
         format!("if(state.observer){{{snapshot}state.scrolling=true;}}")
     } else if mixed_extent {
@@ -681,10 +699,9 @@ pub(crate) fn runtime(
                 "state.rail.style.height=(rows.length*pitch)+'px';",
             )),
             ("observe-approach", &if selection.measured_end {
-                // Placement can write an anchor correction without new travel.
                 let frame = if selection.fragments { "!placing&&landing===undefined" } else { "!placing" };
                 let count = counter("windowWork.endObservations=(windowWork.endObservations??0)+1;");
-                format!("if({frame}&&state.a){{{count}state.a.x=actual-state.a.d;}}")
+                format!("if({frame}&&state.a){{{count}if(state.a.h!==height)state.a=null;}}")
             } else { String::new() }),
             ("edge-height", reached("state.height=")),
             ("read-offset", port_part("port.scrollTop", "-rect.top", "rect?-rect.top:port.scrollTop")),
@@ -794,7 +811,9 @@ pub(crate) fn runtime(
                 _ => "",
             }),
             ("reset-rail-slots", if retained { "rail._slots=null;" } else { "" }),
-            ("work-init", counter("node.windowRowWork={frames:0,reads:0,positions:0,mounted:0,removed:0,patches:0,prefix:0,measurements:0,discovered:0,reindexed:0};")),
+            ("work-init", &if development {
+                format!("node.windowRowWork={{{end_work}frames:0,reads:0,positions:0,mounted:0,removed:0,patches:0,prefix:0,measurements:0,discovered:0,reindexed:0}};")
+            } else { String::new() }),
             ("work-discover", counter("node.windowRowWork.discovered++;")),
             ("work-frame", counter("const windowWork=node.windowRowWork;windowWork.frames++;windowWork.reads+=2;")),
             ("work-leave", counter("const work=state.node.windowRowWork;work.positions++;work.removed++;")),
@@ -923,15 +942,12 @@ pub(crate) fn runtime(
                 ),
                 ("retire-approach", approach("state.a=null;")),
                 ("reset-approach", approach("state.a=null;")),
-                (
-                    "travel-before",
-                    approach("const a=state.a,y=a&&port.scrollTop;"),
-                ),
+                ("travel-before", ""),
                 ("scroll-owner", scroll_owner),
                 (
                     "save-travel",
                     if selection.measured_end {
-                        "const x=port.scrollTop;if(anchor)anchor.y=x;state.y=x;if(a)a.d+=x-y;"
+                        "state.y=port.scrollTop;if(anchor)anchor.y=state.y;"
                     } else {
                         "if(anchor)anchor.y=port.scrollTop;"
                     },
@@ -948,7 +964,7 @@ pub(crate) fn runtime(
                         );
                         // A height change invalidates reach on the old rail, as a width reset does.
                         format!(
-                            "state.near=(h,m,c)=>{{{count}const a=state.a;return a?.h===h&&a.x>a.o&&a.n<=a.x+h+m&&a.n;}};"
+                            "state.near=(h,m,c)=>{{{count}const a=state.a;return a?.h===h&&a.n>a.o+h+m&&a.n<=a.x+h+m&&a.n;}};"
                         )
                     } else {
                         String::new()

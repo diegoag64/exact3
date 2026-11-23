@@ -13,7 +13,7 @@ export const measuredSelections = [
   '-deep-ordinary', '-deep-first-ordinary', '-deep-mixed-ordinary',
   '-approach-tall', '-approach-short', '-approach-ordinary',
   '-approach-retry', '-approach-retry-ordinary',
-  '-growing-edge',
+  '-growing-edge', '-edge-short-page', '-edge-long-page', '-edge-short-settled',
 ];
 
 function travelSource(source, ordinary, port) {
@@ -28,6 +28,17 @@ function travelSource(source, ordinary, port) {
 
 export function measuredSource(source, selection, port) {
   if (travelSelections.includes(selection)) return travelSource(source, selection.endsWith('-ordinary'), port);
+  if (selection.startsWith('-edge-')) {
+    if (port === 'element') source = once(source, 'height=480 overflow-y="auto"', 'height=725 overflow-y="auto"');
+    else source = once(source, 'max-height="none"', 'max-height="none" width=1000');
+    source = once(source, 'state count = 0', 'state count = 12');
+    if (selection !== '-edge-long-page') source = once(source, 'count = count + 12', 'count = count + 2');
+    source = once(source, 'estimated-item-height=96', 'estimated-item-height=250');
+    source = once(source, 'reach-margin="0px"', 'reach-margin="100%"');
+    const height = selection === '-edge-short-settled' ? '250' : '(position < 12 ? 250 : 896)';
+    source = once(source, 'row height=96 gap=8', `row height=(position == 0 ? 249 : ${height}) overflow="hidden" gap=8`);
+    return once(source, 'height=96 flex=1', 'height="100%" flex=1');
+  }
   if (selection === '-growing-edge') {
     if (port === 'element') source = once(source, 'height=480 overflow-y="auto"', 'height=725 overflow-y="auto"');
     else source = once(source, 'max-height="none"', 'max-height="none" width=1000');
@@ -170,17 +181,19 @@ async function startGrowingRail(page, port, frames, step, viewport = 900) {
   await pulseWheel(page, frames, 1440, step);
 }
 
-async function releaseGrowingMeasurements(page, port, priorReports) {
+async function releaseGrowingMeasurements(page, port, priorReports, keepScrolling = false) {
   // The pending edge check sees the measured tail before the band publishes the rail.
-  const reports = await page.getByTestId('list').evaluate((list, port) => {
-    window.holdScrollEnd = false;
-    (port === 'document' ? document : list).dispatchEvent(new Event('scrollend'));
+  const reports = await page.getByTestId('list').evaluate((list, { port, keepScrolling }) => {
+    if (!keepScrolling) {
+      window.holdScrollEnd = false;
+      (port === 'document' ? document : list).dispatchEvent(new Event('scrollend'));
+    }
     return new Promise(resolve => requestAnimationFrame(() => {
       const reports = Number(document.querySelector('[data-testid=edges]').textContent);
       window.releaseRowMeasurements();
       resolve(reports);
     }));
-  }, port);
+  }, { port, keepScrolling });
   expect(reports - priorReports, 'there is no report immediately before releasing measurements').toBe(0);
 }
 
@@ -197,7 +210,7 @@ async function growingEdge(page, port, frames, engine, { short, held } = {}) {
     let before = await portGeometry(page, port);
     if (held) {
       await page.evaluate(() => { window.holdRowMeasurements = true; });
-      await goTo(page, port, endOfRail(before) - 600, true);
+      await goTo(page, port, endOfRail(before) - before.height - 350, true);
       await frames(page);
       before = await portGeometry(page, port);
       await page.evaluate(() => { window.holdScrollEnd = true; });
@@ -362,10 +375,10 @@ async function wheelApproach(page, port, frames, engine, short = false, ordinary
   const distance = 3 * portHeight;
   if (change) {
     await page.evaluate(() => { window.holdScrollEnd = true; });
-    await goTo(page, port, 120);
+    await goTo(page, port, 1);
     await frames(page);
     const lead = await portGeometry(page, port);
-    expect(lead.offset).toBe(120);
+    expect(lead.offset).toBe(1);
     expect(lead.edges, 'the first part of the gesture is short of the end').toBe(0);
     if (change === 'append') await page.getByTestId('append').evaluate(button => button.click());
     else if (change === 'font') await loadFixtureFont(page);
@@ -377,18 +390,21 @@ async function wheelApproach(page, port, frames, engine, short = false, ordinary
       const view = await portGeometry(page, port);
       expect(view.shown, 'the ordinary reference keeps its complete DOM').toBe(24 + (Number(change === 'append') + pageNumber) * 12);
     }
-    if (!short) await beforeApproach(page, port, frames, ordinary, distance, pageNumber === 0);
+    if (!short) await beforeApproach(page, port, frames, ordinary, distance, !change && pageNumber === 0);
     const before = await portGeometry(page, port);
-    expect(before.edges, 'the edge has not reported before the approach').toBe(pageNumber);
+    const positioned = change === 'append' && !ordinary;
+    const travel = positioned ? Math.max(distance, before.extent - before.height - before.offset) : distance;
+    expect(before.edges, positioned ? 'the authored positioning reaches the appended rail' : 'the edge has not reported before the approach')
+      .toBe(pageNumber + Number(positioned));
     if (!short) {
       expect(before.offset + 2 * portHeight, 'the approach starts outside the published margin')
         .toBeLessThan(before.extent);
-      expect(before.offset + distance + 2 * portHeight, 'one wheel reaches the published margin')
+      expect(before.offset + travel + 2 * portHeight, 'one wheel reaches the published margin')
         .toBeGreaterThanOrEqual(before.extent);
     }
     const started = performance.now();
-    if (change) await scrollSteps(page, distance);
-    else await wheel(page, port, short ? 30 : distance, short ? undefined : engine);
+    if (change) await scrollSteps(page, travel);
+    else await wheel(page, port, short ? 30 : travel, short ? undefined : engine);
     await frames(page);
     const after = await portGeometry(page, port);
     console.info('WINDOW_APPROACH=' + JSON.stringify({ port, short, ordinary, pageNumber, before, after, ms:performance.now() - started }));
@@ -421,8 +437,8 @@ function holdGrowingBand() {
   });
 }
 
-function growingBandDocument(changeDocument, mode, name, change = html => html) {
-  changeDocument('element-' + mode + '-growing-edge', name, html => change(once(once(html,
+function growingBandDocument(changeDocument, mode, name, change = html => html, port = 'element') {
+  changeDocument(port + '-' + mode + '-growing-edge', name, html => change(once(once(html,
     'state.frame=requestAnimationFrame(', 'state.frame=window.requestWindowBand('),
     'const windowLists=new WeakMap();',
     'const windowLists=new WeakMap();window.readWindowState=list=>windowLists.get(list);')));
@@ -436,6 +452,8 @@ async function shortStop(page, frames, engine, resize) {
   const setup = await portGeometry(page, port);
   await page.evaluate(() => { window.holdRowMeasurements = true; });
   const stop = setup.rail - 2 * setup.height - 120;
+  await goTo(page, port, 0, true);
+  await frames(page);
   await goTo(page, port, stop - 600, true);
   await frames(page);
   await page.evaluate(() => { window.holdScrollEnd = true; });
@@ -494,46 +512,149 @@ async function shortUnmeasuredStop(page, frames, engine) {
   expect(state.approach, 'short travel expires even while the tail is unmeasured').toBe(false);
 }
 
-async function outstandingTail(page, frames, engine, reverse) {
-  const port = 'element';
-  const list = page.getByTestId('list');
-  const step = engine === 'firefox' ? 600 : undefined;
-  await startGrowingRail(page, port, frames, step);
+async function explicitOffset(page, port, frames, engine) {
+  await startGrowingRail(page, port, frames, engine === 'firefox' ? 600 : undefined);
   const setup = await portGeometry(page, port);
-  await page.evaluate(() => { window.holdRowMeasurements = true; });
   const end = endOfRail(setup);
-  await goTo(page, port, end - 300, true);
+  await page.evaluate(() => { window.holdRowMeasurements = true; });
+  await goTo(page, port, 0, true);
+  await frames(page);
+  await goTo(page, port, end - 2 * setup.height, true);
   await frames(page);
   const before = await portGeometry(page, port);
-  expect(before.offset).toBe(end - 300);
-  const state = await list.evaluate(list => {
+  expect(before.offset + 2 * before.height, 'the setup is outside the approached band').toBeLessThan(setup.railStart + setup.rail);
+  const state = await page.getByTestId('list').evaluate(list => {
     const state = window.readWindowState(list);
-    return { settled: state.rows === state.next && !state.scrolling, measured: state.measured(state.rows.at(-1).key) };
+    return {
+      published: state.rows === state.next, scrolling: Boolean(state.scrolling),
+      measured: state.measured(state.rows.at(-1).key), reached: Boolean(state.near(state.height, state.height)),
+    };
   });
-  expect(state, 'the published window is settled and the tail measurement is outstanding')
-    .toEqual({ settled: true, measured: false });
-  if (reverse) {
-    await page.evaluate(() => { window.holdScrollEnd = true; });
-    await pulseWheel(page, frames, -570);
-    const away = await portGeometry(page, port);
-    expect(away.offset + 2 * away.height, 'the wheel leaves the old margin').toBeLessThan(setup.rail);
-    await pulseWheel(page, frames, 450);
-    const returned = await portGeometry(page, port);
-    expect(returned.offset + 2 * returned.height, 'the wheel returns within the old margin').toBeGreaterThan(setup.rail);
-    expect(returned.offset, 'the return stops before the gesture origin').toBeLessThan(before.offset);
-  } else {
-    await list.evaluate(list => { list.scrollTop += 300; });
-    await frames(page);
-    expect((await portGeometry(page, port)).offset, 'the script lands at the estimated end').toBe(end);
-  }
+  expect(state, 'the final write starts outside the band with the tail outstanding')
+    .toEqual({ published: true, scrolling: false, measured: false, reached: false });
+  await page.evaluate(() => { window.explicitFinalOffset = true; });
+  await goTo(page, port, end);
+  await frames(page);
+  expect((await portGeometry(page, port)).offset, 'the script lands at the estimated end').toBe(end);
   await releaseGrowingMeasurements(page, port, 0);
   await frames(page);
   const after = await portGeometry(page, port);
-  const added = after.edges * growingEdgePage * growingEdgeEstimate;
-  expect(after.rail - added, 'measurement lengthens the original rail').toBeGreaterThan(before.rail);
-  console.info('WINDOW_OUTSTANDING_TAIL=' + JSON.stringify({ reverse, before, after }));
-  if (reverse) expect(after.edges, 'returning within one gesture reports the end').toBe(1);
-  else expect(after.edges, 'a programmatic scroll cannot record a person’s approach').toBe(0);
+  expect(after.rail - after.edges * growingEdgePage * growingEdgeEstimate, 'measurement lengthens the original rail')
+    .toBeGreaterThan(before.rail);
+  expect(after.edges, 'an explicit offset can report the measured end').toBe(1);
+}
+
+async function edgeSequence(page, port, frames, scenario, settlesInside = false) {
+  const list = page.getByTestId('list');
+  const sample = () => portGeometry(page, port);
+  const move = async offset => {
+    await goTo(page, port, offset);
+    await frames(page);
+    expect((await sample()).offset, 'the scroll offset is delivered').toBe(offset);
+  };
+  const finish = () => list.evaluate((list, port) =>
+    (port === 'document' ? document : list).dispatchEvent(new Event('scrollend')), port);
+  await page.setViewportSize({ width: 1280, height: port === 'document' ? portHeight : 900 });
+  await frames(page);
+  const initial = await sample();
+  await move(endOfRail(initial) - initial.height - 400);
+  expect((await sample()).edges, 'the setup remains outside the measured band').toBe(0);
+  await page.evaluate(() => { window.holdScrollEnd = true; });
+  await move(endOfRail(initial));
+  await frames(page);
+  const first = await sample();
+  expect(first.edges, 'the first measured approach reports the end').toBe(1);
+  if (scenario === 'S6') {
+    await page.getByTestId(first.leading.key.replace('row-', 'detail-')).evaluate(link => link.click());
+    await page.getByTestId('detail').waitFor();
+    await page.goBack();
+    await list.waitFor();
+    await frames(page);
+    const restored = await sample();
+    expect(restored.offset, 'Back restores the previous offset').toBe(first.offset);
+    console.info('WINDOW_EDGE_SEQUENCE=' + JSON.stringify({ scenario, port, reports: restored.edges, first, after: restored }));
+    expect(restored.edges, 'restoring an offset adds no end report').toBe(1);
+    return;
+  }
+  await page.evaluate(hold => {
+    window.holdRowMeasurements = true;
+    window.holdWindowBand = hold;
+  }, scenario === 'S9');
+  await page.getByTestId('append').evaluate(button => button.click());
+  await frames(page);
+  const appended = await sample();
+  const oldBand = endOfRail(first) - first.height;
+  const band = endOfRail(appended) - appended.height;
+  const moveAway = distance => move(first.offset - distance);
+  if (['S1', 'S2', 'S3', 'S7'].includes(scenario)) {
+    expect(first.offset - 1, 'one pixel stays within the appended rail band').toBeGreaterThan(band);
+    if (scenario === 'S7') {
+      const width = await list.evaluate(list => list.clientWidth);
+      await page.setViewportSize({ width: 1210, height: port === 'document' ? portHeight : 900 });
+      await list.evaluate(list => { list.style.maxWidth = '975px'; });
+      await frames(page);
+      expect(await list.evaluate(list => list.clientWidth), 'the measured window resets at a narrower width').toBeLessThan(width);
+    }
+    if (scenario === 'S3') {
+      await page.evaluate(() => { window.holdScrollEnd = false; });
+      await finish();
+      await frames(page);
+    }
+    if (scenario !== 'S1') {
+      await moveAway(1);
+      await move(first.offset);
+    }
+  } else if (scenario === 'return') {
+    await move(band - 20);
+    await move(first.offset);
+  } else if (scenario === 'S8') {
+    await page.evaluate(() => {
+      document.documentElement.style.overflowAnchor = 'none';
+      document.body.style.overflowAnchor = 'none';
+      document.querySelector('[data-testid=fill-24]').parentElement.style.flexShrink = '0';
+    });
+    await move(band + 6);
+    await move(band - 14);
+    await page.getByTestId('fill-24').evaluate(button => { button.parentElement.style.height = '25px'; });
+    await frames(page);
+    const collapsed = await sample();
+    expect(collapsed.offset, 'the document does not scroll during collapse').toBe(band - 14);
+    expect(collapsed.railStart, 'collapse moves the list 15 pixels toward the port').toBe(appended.railStart - 15);
+  } else if (scenario === 'S11') {
+    await move(band - 200);
+    await page.evaluate(() => { window.holdScrollEnd = false; });
+    await finish();
+    await frames(page);
+    await page.evaluate(() => { window.holdScrollEnd = true; });
+    await move(band - 40);
+    await list.evaluate(list => { list.style.height = '625px'; });
+    await frames(page);
+    await move(band + 1);
+    await list.evaluate(list => { list.style.height = '725px'; });
+    await frames(page);
+  } else {
+    if (scenario !== 'S10') {
+      await moveAway(scenario === 'S5' ? 1 : first.height + 30);
+      expect((await sample()).offset > oldBand, 'the retreat is classified by the old band').toBe(scenario === 'S5');
+    }
+    if (scenario === 'S9') {
+      const pending = await list.evaluate(list => {
+        const state = window.readWindowState(list);
+        return state.rows !== state.next && Boolean(window.releaseWindowBand);
+      });
+      expect(pending, 'the retreat arrives before band publication').toBe(true);
+      await page.evaluate(() => window.releaseWindowBand());
+      await frames(page);
+    }
+    const end = endOfRail(await sample());
+    await move(end);
+    if (scenario === 'S10') await move(end - 1);
+  }
+  await releaseGrowingMeasurements(page, port, 1, true);
+  await frames(page);
+  const after = await sample();
+  console.info('WINDOW_EDGE_SEQUENCE=' + JSON.stringify({ scenario, port, settlesInside, reports: after.edges, first, appended, after }));
+  expect(after.edges, scenario + ' settled report count').toBe(settlesInside || ['S4', 'S5', 'S9', 'S10', 'return'].includes(scenario) ? 2 : 1);
 }
 
 async function approachWork(page, port, frames, size) {
@@ -541,7 +662,11 @@ async function approachWork(page, port, frames, size) {
   await page.setViewportSize({ width: 420, height: port === 'document' ? 120 : 160 });
   if (port === 'element') await page.getByTestId('list').evaluate(list => { list.style.height = '120px'; });
   await frames(page);
-  const read = () => page.getByTestId('list').evaluate(list => list.windowRowWork);
+  const list = page.getByTestId('list');
+  await list.evaluate((list, port) => {
+    (port === 'document' ? document : list).addEventListener('scroll', () => { list.endScrollEvents = (list.endScrollEvents ?? 0) + 1; });
+  }, port);
+  const read = () => list.evaluate(list => ({ ...list.windowRowWork, events: list.endScrollEvents }));
   await page.mouse.move(150, 85);
   async function count(phase, distance) {
     const before = await read(), started = performance.now();
@@ -551,12 +676,15 @@ async function approachWork(page, port, frames, size) {
     const delta = key => (after[key] ?? 0) - (before[key] ?? 0);
     const bands = delta('frames'), observations = delta('endObservations');
     const pins = delta('endPins'), checks = delta('endChecks');
+    const events = delta('events'), samples = delta('endMoves');
+    expect(samples, 'the measured edge samples scroll events').toBeGreaterThan(0);
+    expect(samples, 'at most one end sample per delivered scroll event').toBeLessThanOrEqual(events);
     expect(observations, 'the measured edge observes actual scroll travel').toBeGreaterThan(0);
     expect(observations, 'at most one end observation per band pass').toBeLessThanOrEqual(bands);
     expect(pins, 'at most one end pin query per band pass').toBeLessThanOrEqual(bands);
     expect(checks, 'at most one end check per band pass and one already queued').toBeLessThanOrEqual(bands + 1);
     if (phase === 'tail') expect(checks, 'the realized tail checks the published margin').toBeGreaterThan(0);
-    console.info('WINDOW_END_WORK=' + JSON.stringify({ port, size, phase, bands, observations, pins, checks, ms:performance.now() - started }));
+    console.info('WINDOW_END_WORK=' + JSON.stringify({ port, size, phase, events, samples, bands, observations, pins, checks, ms:performance.now() - started }));
   }
   await count('lead', 30);
   for (let i = 0; i < 2; i++) {
@@ -801,6 +929,34 @@ const failure = run => run.then(() => { throw Error('the seeded page passed'); }
 export function registerMeasuredCases({ withPage, frames, seed, changeDocument, engine }) {
   const heldMeasurements = [pauseRowMeasurements, holdScrollEnd];
   const heldBand = [...heldMeasurements, holdGrowingBand];
+  function sequence(port, mode, scenario, change = html => html, suffix = '', settlesInside = false) {
+    const short = ['S1', 'S2', 'S3', 'S6', 'S7', 'S8', 'return'].includes(scenario);
+    const fixture = settlesInside ? '-edge-short-settled' : short ? '-edge-short-page' : '-edge-long-page';
+    const name = '-' + scenario + suffix;
+    changeDocument(port + '-' + mode + fixture, name, html => change(once(once(html,
+      'state.frame=requestAnimationFrame(', 'state.frame=window.requestWindowBand('),
+      'const windowLists=new WeakMap();',
+      'const windowLists=new WeakMap();window.readWindowState=list=>windowLists.get(list);')));
+    return withPage(port, mode, page => edgeSequence(page, port, frames, scenario, settlesInside), fixture + name, heldBand);
+  }
+  for (const mode of ['release', 'development']) for (const port of ['element', 'document']) {
+    for (const scenario of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'return']) {
+      if ((scenario === 'S8' && port !== 'document') || (scenario === 'S11' && port !== 'element')) continue;
+      test(scenario === 'return' ? `${port} ${mode} a return to the measured end within one gesture` :
+        `edge sequence ${scenario} on ${port} in ${mode}${scenario === 'S6' ? ' awaits Back restoration' : ''}`, async () => {
+        const run = sequence(port, mode, scenario);
+        if (scenario === 'S6') {
+          expect(await failure(run)).toMatch(/restoring an offset adds no end report[\s\S]+Received: 2\b/);
+        } else {
+          await run;
+        }
+      });
+    }
+  }
+  for (const mode of ['release', 'development']) for (const port of ['element', 'document']) {
+    for (const scenario of ['S1', 'S2', 'S3']) test(`edge sequence ${scenario} with a measured short page inside the band on ${port} in ${mode}`, () =>
+      sequence(port, mode, scenario, undefined, '-settled', true));
+  }
   for (const mode of ['release', 'development']) {
     for (const resize of [true, false]) test(`${mode} short stop ${resize ? 'stays short after a height change' : 'expires its approach'}`, () => {
       growingBandDocument(changeDocument, mode, '-held-band');
@@ -812,13 +968,10 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
       return withPage('element', mode, page => shortUnmeasuredStop(page, frames, engine),
         '-growing-edge-held-band', heldBand);
     });
-    for (const [reverse, name, result] of [
-      [false, 'person input before a measured end report', /a programmatic scroll cannot record a person’s approach[\s\S]+Received: 1\b/],
-      [true, 'a return to the measured end within one gesture', /returning within one gesture reports the end[\s\S]+Received: 0\b/],
-    ]) test(`${mode} awaits ${name}`, async () => {
-      growingBandDocument(changeDocument, mode, '-held-band');
-      expect(await failure(withPage('element', mode,
-        page => outstandingTail(page, frames, engine, reverse), '-growing-edge-held-band', heldBand))).toMatch(result);
+    for (const port of ['element', 'document']) test(`${port} ${mode} an explicit offset can report the measured end`, () => {
+      growingBandDocument(changeDocument, mode, '-held-band', undefined, port);
+      return withPage(port, mode, page => explicitOffset(page, port, frames, engine),
+        '-growing-edge-held-band', heldBand);
     });
     test(`${mode} growing rail rejects short travel`, () =>
       withPage('element', mode, page => growingEdge(page, 'element', frames, engine, { short: true }), '-growing-edge'));
@@ -855,7 +1008,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
         for (const change of ['append', 'width', 'font']) test(`${mode} ${name} approaches after ${change} within a gesture`, async () => {
           const run = withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, false, ordinary, 1, change),
             fixture, holdScrollEnd);
-          if (ordinary || change === 'font') await run;
+          if (ordinary || change !== 'width') await run;
           else expect(await failure(run)).toMatch(/one wheel reports the approached edge[\s\S]+Received: 0\b/);
         });
         for (const kind of ['fragment', 'task scroll']) test(`${mode} ${name} reports the end after ${kind}`, async () => {
@@ -880,17 +1033,54 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
       await withPage('element', mode, page => mixedPlacement(page, frames, true), '-deep-mixed-ordinary');
     });
   }
+  const neverReport = html => once(html, 'if(within&&armed){armed=false;', 'if(false){armed=false;');
+  const snapshot = 'if(d&&state.total&&state.rows===state.next&&node._edgeQueue)';
+  const keepHeight = 'if(state.a.h!==height)state.a=null;';
+  const bandStart = 'a.n>a.o+h+m&&';
+  const minimum = 'a.o=Math.min(a.o,a.x+=d);';
+  for (const [port, scenario, name, change, reading] of [
+    ...['S2', 'S3', 'S7'].map(scenario =>
+      ['element', scenario, 'start inside the band', html => once(html, bandStart, ''), 2]),
+    ['document', 'S8', 'relayout counts as travel',
+      html => once(html, keepHeight, keepHeight + 'else state.a.x=actual;'), 2],
+    ['element', 'S9', 'spent approach',
+      html => once(html, snapshot, snapshot.replace('if(', 'if((state.a||!state.scrolling)&&')), 1],
+    ['element', 'S10', 'spent approach',
+      html => once(html, snapshot, snapshot.replace('if(', 'if((state.a||!state.scrolling)&&')), 1],
+    ['element', 'S11', 'height revival', html => once(html, keepHeight, ''), 2],
+    ['element', 'return', 'gesture origin', html => once(html, minimum, 'a.x+=d;'), 1],
+  ]) test(`seed ${name} fails ${scenario} on ${port}`, async () => {
+    const message = scenario + ' settled report count';
+    expect(await failure(sequence(port, 'release', scenario, change, '-seed')))
+      .toMatch(new RegExp(message + '[\\s\\S]+Received: ' + reading + '\\b'));
+    expect(await failure(sequence(port, 'release', scenario, neverReport, '-never')))
+      .toMatch(/the first measured approach reports the end[\s\S]+Received: 0\b/);
+  });
+  test('ignoring the final explicit write fails the measured end acceptance', async () => {
+    const run = (name, change) => {
+      growingBandDocument(changeDocument, 'release', name, change);
+      return withPage('element', 'release', page => explicitOffset(page, 'element', frames, engine),
+        '-growing-edge' + name, heldBand);
+    };
+    const taken = /an explicit offset can report the measured end[\s\S]+Received: 0\b/;
+    expect(await failure(run('-ignored-explicit-offset', html =>
+      once(html, snapshot, snapshot.replace('if(', 'if(!globalThis.explicitFinalOffset&&'))))).toMatch(taken);
+    expect(await failure(run('-no-explicit-report', neverReport))).toMatch(taken);
+  });
   test('discarding the approach before publication fails the growing rail acceptance', async () => {
     seed('element', 'release', 'early-approach-clear', 'within||near&&(window.frame||!b)||window.scrolling',
       'within||window.scrolling', '-growing-edge');
-    expect(await failure(withPage('element', 'release',
-      page => growingEdge(page, 'element', frames, engine, { held: true }), '-early-approach-clear', heldMeasurements)))
-      .toMatch(/the first approach reports one end[\s\S]+Received: 0\b/);
+    const run = name => withPage('element', 'release',
+      page => growingEdge(page, 'element', frames, engine, { held: true }), name, heldMeasurements);
+    const missed = /the first approach reports one end[\s\S]+Received: 0\b/;
+    expect(await failure(run('-early-approach-clear'))).toMatch(missed);
+    changeDocument('element-release-growing-edge', '-never', neverReport);
+    expect(await failure(run('-growing-edge-never'))).toMatch(missed);
   });
   test('judging any pending approach by the new height fails the short stop acceptance', async () => {
-    growingBandDocument(changeDocument, 'release', '-late-height', html => once(once(html,
+    growingBandDocument(changeDocument, 'release', '-late-height', html => once(once(once(html,
       'within||near&&(window.frame||!b)||window.scrolling', 'within||window.frame||window.scrolling'),
-      'a?.h===h&&a.x>a.o', 'a&&a.x>a.o'));
+      'a?.h===h&&', 'a&&'), keepHeight, ''));
     expect(await failure(withPage('element', 'release',
       page => shortStop(page, frames, engine, true), '-growing-edge-late-height', heldBand)))
       .toMatch(/a height change cannot report a short stop[\s\S]+Received: 1\b/);
@@ -952,14 +1142,14 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
       '-reset-row-walk', pauseRowMeasurements)).rejects.toThrow('at most one reset check per band pass');
   });
   if (engine === 'chromium') test('programmatic travel fails the end acceptance', async () => {
-    seed('element', 'release', 'count-correction-as-travel', 'state.a.x=actual-state.a.d;', 'state.a.x=actual;', '-anchor-travel');
+    seed('element', 'release', 'count-correction-as-travel', 'state.y=port.scrollTop;if(anchor)anchor.y=state.y;', 'if(anchor)anchor.y=port.scrollTop;', '-anchor-travel');
     await withPage('element', 'release', page => correctionTravel(page, frames, false, false, undefined, true),
       '-anchor-travel', holdScrollEnd);
     expect(await failure(withPage('element', 'release', page => correctionTravel(page, frames, false, false, undefined, true),
       '-count-correction-as-travel', holdScrollEnd))).toMatch(/an anchor correction cannot report the end[\s\S]+Received: 1\b/);
   });
   if (engine === 'chromium') test('an idle scroll correction cannot start an end approach', async () => {
-    seed('element', 'release', 'idle-approach', 'state.y!==port.scrollTop&&', '', '-anchor-travel');
+    seed('element', 'release', 'idle-approach', 'state.y=port.scrollTop;if(anchor)anchor.y=state.y;', 'if(anchor)anchor.y=port.scrollTop;', '-anchor-travel');
     await expect(withPage('element', 'release', page => correctionTravel(page, frames, false, true),
       '-idle-approach')).rejects.toThrow(/an anchor correction cannot report the end[\s\S]+Received: 1\b/);
   });
@@ -1000,8 +1190,19 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     ['arm twice', 'if(within&&armed){armed=false;', 'if(within&&armed){armed=!n._seedArmed;n._seedArmed=true;', 2],
   ]) test(`${name} fails the measured edge acceptance`, async () => {
     seed('element', 'release', name, anchor, replacement, '-approach-tall');
-    expect(await failure(withPage('element', 'release', page => wheelApproach(page, 'element', frames, engine, false, false, 1),
-      '-' + name))).toMatch(new RegExp(`one wheel reports the approached edge[\\s\\S]+Received: ${actual}\\b`));
+    const run = name => withPage('element', 'release',
+      page => wheelApproach(page, 'element', frames, engine, false, false, 1), name);
+    expect(await failure(run('-' + name))).toMatch(new RegExp(`one wheel reports the approached edge[\\s\\S]+Received: ${actual}\\b`));
+    if (actual === 0) {
+      changeDocument('element-release-approach-tall', '-never', neverReport);
+      expect(await failure(run('-approach-tall-never'))).toMatch(/one wheel reports the approached edge[\s\S]+Received: 0\b/);
+    }
+  });
+  test('a retained row walk fails the end scroll sample work bound', async () => {
+    const anchor = 'node.windowRowWork.endMoves++;';
+    seed('element', 'development', 'end-scroll-walk', anchor, anchor + 'for(const row of state.rows)' + anchor, '-approach-short');
+    expect(await failure(withPage('element', 'development', page => approachWork(page, 'element', frames, 64),
+      '-end-scroll-walk'))).toContain('at most one end sample per delivered scroll event');
   });
   test('a retained row walk fails the end observation work bound', async () => {
     const anchor = 'windowWork.endObservations=(windowWork.endObservations??0)+1;';
