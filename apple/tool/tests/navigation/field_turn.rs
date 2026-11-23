@@ -1,4 +1,6 @@
 use super::*;
+#[path = "field_lifetime.rs"]
+mod field_lifetime;
 
 fn shown_label(state: &Value, text: &str) -> bool {
     state["labels"]
@@ -8,8 +10,226 @@ fn shown_label(state: &Value, text: &str) -> bool {
         .any(|label| label["shown"] == true && label["text"].as_str() == Some(text))
 }
 
+fn echo_source(fields: usize) -> PathBuf {
+    let mut fixture = include_str!("field_echo.contract").to_owned();
+    for index in 1..fields {
+        fixture.push_str(&format!(
+            "            input value=\"Retained\" aria-label=\"Field {index}\"\n"
+        ));
+    }
+    source_with(&fixture, &format!("field-echo-{fields}"), "", false, false)
+}
+
+fn echo_product(source: &Path, development: bool) -> Result<Product> {
+    build::build_app_from(
+        Options {
+            simulator: true,
+            development,
+            reference: false,
+        },
+        "phase-field-echo",
+        source,
+    )
+}
+
+fn stalled_echo() -> [Value; 5] {
+    [
+        json!({"probe-field-writes":"yes", "append-text":"j"}),
+        json!({"append-text":"a", "type-before-answer":"c"}),
+        json!({"append-text":"k"}),
+        json!({"append-text":"e"}),
+        json!({"append-text":"t"}),
+    ]
+}
+
+fn field_echo_keeps_newer_typing(device: &mut Simulator) -> Result<()> {
+    let source = echo_source(1);
+    let mut findings = Vec::new();
+    for development in [true, false] {
+        let product = echo_product(&source, development)?;
+        let steps = stalled_echo();
+        let seeds: &[&str] = if development {
+            &["", "field-writes-own-echo"]
+        } else {
+            &[""]
+        };
+        for &seed in seeds {
+            let record = walk_capturing(device, &product, "/", &steps, seed, |_| false)?;
+            let states = record["walk"].as_array().unwrap();
+            assert_eq!(states[1]["beforeEcho"], "jac", "{record}");
+            assert_eq!(states[1]["postedBeforeEcho"], 1, "{record}");
+            assert!(shown_label(&states[2], "Model: ja"), "{record}");
+            let text = &states[5]["edit"]["text"];
+            let writes: Vec<_> = states[1..]
+                .iter()
+                .map(|state| state["fieldWrites"].as_u64())
+                .collect();
+            if development {
+                let comparisons: Vec<_> = states[1..]
+                    .iter()
+                    .map(|state| state["work"]["field-echo-comparison"].as_u64())
+                    .collect();
+                let milliseconds: Vec<_> = states[1..]
+                    .iter()
+                    .map(|state| &state["milliseconds"])
+                    .collect();
+                eprintln!("field echo comparisons {comparisons:?}; ms {milliseconds:?}");
+                assert_eq!(comparisons, [Some(1); 5], "{record}");
+            }
+            eprintln!(
+                "development={development} seed={seed:?}: editor after echo {}, final editor {text}, field writes {writes:?}",
+                states[2]["edit"]["text"]
+            );
+            if seed.is_empty() {
+                if states[2]["edit"]["text"] != "jac"
+                    || text != "jacket"
+                    || !shown_label(&states[5], "Model: jacket")
+                    || writes != [Some(0); 5]
+                {
+                    findings.push(format!(
+                        "development={development}: a bound echo erased newer typing: {record}"
+                    ));
+                }
+            } else {
+                assert_eq!(states[2]["edit"]["text"], "ja", "{record}");
+                assert_eq!(text, "jaket", "{record}");
+                assert!(shown_label(&states[5], "Model: jaket"), "{record}");
+                assert_eq!(writes, [Some(0), Some(1), Some(0), Some(0), Some(0)]);
+                eprintln!("{seed} refused at the bound echo");
+            }
+        }
+    }
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+    Ok(())
+}
+
+fn field_echo_work_follows_delivered_edits(device: &mut Simulator) -> Result<()> {
+    let steps = stalled_echo();
+    for fields in [8, 64] {
+        for development in [true, false] {
+            let product = echo_product(&echo_source(fields), development)?;
+            let seeds: &[&str] = if development && fields == 8 {
+                &["", "field-extra-work"]
+            } else {
+                &[""]
+            };
+            for &seed in seeds {
+                let record = walk_capturing(device, &product, "/", &steps, seed, |_| false)?;
+                let states = record["walk"].as_array().unwrap();
+                assert_eq!(states[1]["retainedFields"], fields, "{record}");
+                assert_eq!(states[1]["postedBeforeEcho"], 1, "{record}");
+                assert_eq!(states[2]["edit"]["text"], "jac", "{record}");
+                assert_eq!(states[5]["edit"]["text"], "jacket", "{record}");
+                assert!(shown_label(&states[5], "Model: jacket"), "{record}");
+                assert!(
+                    states[1..].iter().all(|s| s["fieldWrites"] == 0),
+                    "{record}"
+                );
+                if development {
+                    let count = |name: &str| {
+                        states[1..]
+                            .iter()
+                            .map(|s| s["work"][name].as_u64().unwrap_or(0))
+                            .collect::<Vec<_>>()
+                    };
+                    let comparisons = count("field-echo-comparison");
+                    let reads = count("field-read");
+                    let turns = count("input-turn");
+                    let publications = count("publication-attempt");
+                    let millis: Vec<_> = states[1..].iter().map(|s| &s["milliseconds"]).collect();
+                    eprintln!("{fields} fields seed={seed:?}: {comparisons:?} comparisons, {reads:?} reads, {turns:?} turns, {publications:?} publications, ms {millis:?}");
+                    assert_eq!(comparisons, [1; 5], "{record}");
+                    assert_eq!(turns, [1; 5], "{record}");
+                    assert!(publications.iter().all(|&count| count <= 4), "{record}");
+                    assert_eq!(
+                        reads.iter().all(|&count| count <= 1),
+                        seed.is_empty(),
+                        "{record}"
+                    );
+                    if !seed.is_empty() {
+                        assert!(
+                            reads.iter().all(|&count| count >= fields as u64),
+                            "{record}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn field_typing_bursts_are_exact(device: &Simulator) -> Result<()> {
+    use exact_apple_tool::{run, strings};
+    let source = echo_source(1);
+    for development in [true, false] {
+        device.install(&echo_product(&source, development)?)?;
+    }
+    let out = build::product_directory("field-burst");
+    let project = out.join("Observe.xcodeproj");
+    let scheme = "xcshareddata/xcschemes/Observe.xcscheme";
+    let reference = root().join("apple/tool/tests/dialog_access/Observe.xcodeproj");
+    fs::create_dir_all(project.join(scheme).parent().unwrap()).map_err(|e| e.to_string())?;
+    for path in ["project.pbxproj", scheme] {
+        fs::copy(reference.join(path), project.join(path)).map_err(|e| e.to_string())?;
+    }
+    fs::write(
+        out.join("Observe.swift"),
+        include_str!("../fields/Burst.swift"),
+    )
+    .map_err(|e| e.to_string())?;
+    let derived = out.join("build");
+    let common = strings(&[
+        "-project",
+        project.to_str().unwrap(),
+        "-scheme",
+        "Observe",
+        "-derivedDataPath",
+        derived.to_str().unwrap(),
+        "-jobs",
+        "8",
+        "-parallel-testing-enabled",
+        "NO",
+        "ARCHS=arm64",
+        "CODE_SIGNING_ALLOWED=NO",
+        "-destination",
+        &format!("id={}", device.id),
+    ]);
+    run(
+        "xcodebuild",
+        &[common.clone(), strings(&["-quiet", "build-for-testing"])].concat(),
+    )?;
+    let output = run(
+        "xcodebuild",
+        &[common, strings(&["test-without-building"])].concat(),
+    )?;
+    for line in output
+        .lines()
+        .filter(|line| line.contains("UIKIT FIELD BURST"))
+    {
+        eprintln!("{line}");
+    }
+    Ok(())
+}
+
+fn field_echo_walks(device: &mut Simulator) -> Result<()> {
+    field_echo_keeps_newer_typing(device)?;
+    field_echo_work_follows_delivered_edits(device)?;
+    field_lifetime::field_echo_keeps_program_writes_and_lifetime(device)?;
+    field_lifetime::field_refocus_keeps_a_newer_edit(device)
+}
+
 #[test]
-#[ignore = "exercises live editing and app writes on an owned iOS simulator"]
+#[ignore = "checks bound echoes in development and release UIKit products"]
+fn field_echoes_keep_native_input_and_bound_state() -> Result<()> {
+    prepare_native()?;
+    let mut device = Simulator::named(&format!("field-echo-{}", std::process::id()))?;
+    field_echo_walks(&mut device)?;
+    device.delete()
+}
+
+#[test]
+#[ignore = "checks UIKit edits, app writes, delayed answers and XCTest typing bursts"]
 fn field_turns_touch_only_changed_values() -> Result<()> {
     prepare_native()?;
     let parent = root().join("target/native-field-turn");
@@ -234,7 +454,9 @@ fn field_turns_touch_only_changed_values() -> Result<()> {
             }
         }
         assert!(findings.is_empty(), "{}", findings.join("\n"));
-        Ok(())
+        field_echo_walks(&mut device)?;
+        field_lifetime::marked_edit_walks(&mut device)?;
+        field_typing_bursts_are_exact(&device)
     })();
     let deleted = device.delete();
     result?;

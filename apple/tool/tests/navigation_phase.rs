@@ -1485,6 +1485,11 @@ fn ignored_painted_navigation_shards_cover_the_harness() {
     shard_list::assert_ignored_shards(
         &root(),
         "cargo test -p exact-apple-tool --test navigation_phase",
-        &["viewport_work::viewport_cover_reads_follow_placed_outlets"],
+        &[
+            // The field-turn shard already runs both walks.
+            "field_turn::field_echoes_keep_native_input_and_bound_state",
+            "field_turn::field_lifetime::marked_field_edits_retire_when_their_posts_drain",
+            "viewport_work::viewport_cover_reads_follow_placed_outlets",
+        ],
     );
 }

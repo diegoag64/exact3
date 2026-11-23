@@ -1,4 +1,21 @@
 import UIKit
+#if FIELD
+private final class FieldWriteProbe {
+    private static let key = unsafeBitCast(FieldWriteProbe.self, to: UnsafeRawPointer.self)
+    private var observation: NSKeyValueObservation?
+    var writes = 0
+
+    init(_ field: UITextField) {
+        observation = field.observe(\.text) { [weak self] _, _ in self?.writes += 1 }
+        objc_setAssociatedObject(field, Self.key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    }
+
+    static func attached(to field: UITextField) -> FieldWriteProbe? {
+        objc_getAssociatedObject(field, key) as? FieldWriteProbe
+    }
+}
+#endif
+
 final class WalkKeyboard {
     private var observers = [NSObjectProtocol]()
     private(set) var shows = 0, hides = 0
@@ -189,13 +206,28 @@ extension FrameObserver {
 #if FIELD
             if let edit = editField(h) {
                 reading["edit"] = ["text": edit.text ?? "", "marked": edit.markedTextRange != nil,
-                                   "selection": selection(edit), "enabled": edit.isEnabled]
+                                   "selection": selection(edit), "enabled": edit.isEnabled,
+                                   "focused": edit.isFirstResponder]
+                if let probe = FieldWriteProbe.attached(to: edit) {
+                    reading["fieldWrites"] = probe.writes
+                    if walkNext > 0 && steps[walkNext - 1]["probe-field-writes"] != nil {
+                        reading["retainedFields"] = h.views.values.filter { $0 is UITextField }.count
+                    }
+                }
                 reading["editGeneration"] = h.snapshot?.node(edit.tag)?.generation
                 reading["mirroredEdit"] = h.views.values.first(where: { $0.accessibilityLabel == "Mirror" })
                     .flatMap { ($0 as? UITextField)?.text }
             }
 #endif
 #if DEVELOPMENT
+            if walkNext > 0, let secret = steps[walkNext - 1]["edit-secure-field"] {
+                let rows = try turns(h)
+                let encoded = try JSONSerialization.data(withJSONObject: rows)
+                let captured = String(decoding: encoded, as: UTF8.self)
+                let octets = secret.utf8.map(String.init).joined(separator: ",")
+                reading["secureCapture"] = !rows.isEmpty &&
+                    !captured.contains(secret) && !captured.contains(octets)
+            }
             if walk.count > 0, steps[walk.count - 1]["field-generation"] != nil {
                 let previous = walk[walk.count - 1]["turnsBefore"] as! Int
                 reading["editTurns"] = Array(try turns(h).dropFirst(previous))
@@ -684,7 +716,43 @@ extension FrameObserver {
         }
 #endif
 #if FIELD
+        if step["probe-field-writes"] != nil {
+            guard let field = editField(h) else {
+                throw NSError(domain: "field write probe needs a mounted editor", code: 1)
+            }
+            _ = FieldWriteProbe(field)
+        }
         if let edit = editField(h) {
+            if let text = step["append-text"], let probe = FieldWriteProbe.attached(to: edit) {
+                guard edit.isFirstResponder || edit.becomeFirstResponder() else {
+                    throw NSError(domain: "echo walk needs a focused editor", code: 1)
+                }
+                let action = #selector(SessionView.edit(_:))
+                edit.removeTarget(h, action: action, for: .editingChanged)
+                edit.insertText(text)
+                edit.addTarget(h, action: action, for: .editingChanged)
+                edit.sendActions(for: .editingChanged)
+                if let held = step["type-before-answer"] {
+                    let checkpoint = walk.count - 1
+                    if step["refocus-before-answer"] != nil {
+                        guard edit.resignFirstResponder(), edit.becomeFirstResponder() else {
+                            throw NSError(domain: "echo walk could not refocus the editor", code: 1)
+                        }
+                        edit.selectedTextRange = edit.textRange(from: edit.endOfDocument, to: edit.endOfDocument)
+                    }
+                    edit.removeTarget(h, action: action, for: .editingChanged)
+                    edit.insertText(held)
+                    edit.addTarget(h, action: action, for: .editingChanged)
+                    if step["deliver-held"] != nil { edit.sendActions(for: .editingChanged) }
+                    walk[checkpoint]["beforeEcho"] = edit.text
+                    walk[checkpoint]["postedBeforeEcho"] = h.postedRuns
+                }
+                if step["blur-before-answer"] != nil && !edit.resignFirstResponder() {
+                    throw NSError(domain: "echo walk could not blur the editor", code: 1)
+                }
+                probe.writes = 0
+                if let route = step["leave-before-answer"] { controller.open(route) }
+            }
             if let value = step["field-generation"] {
 #if DEVELOPMENT
                 walk[walk.count - 1]["turnsBefore"] = try turns(h).count
@@ -780,6 +848,15 @@ extension FrameObserver {
                 guard edit.markedTextRange == nil else { throw NSError(domain: "walk edit has marked text", code: 1) }
                 edit.text = value
             }
+        }
+        if let secret = step["edit-secure-field"] {
+            guard let field = h.views.values.compactMap({ $0 as? UITextField })
+                .first(where: { $0.accessibilityLabel == "Secret" }),
+                  field.isSecureTextEntry, field.becomeFirstResponder() else {
+                throw NSError(domain: "capture walk needs a focused secure field", code: 1)
+            }
+            field.text = secret
+            field.sendActions(for: .editingChanged)
         }
 #endif
 #if CLOCK
