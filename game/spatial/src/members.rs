@@ -15,18 +15,31 @@ pub(crate) struct Cost {
     pub growth: u64,
 }
 
-/// One entry as a cell keeps it: its box, its index, and whether its box
-/// reaches more than one cell. Thirty-two bytes, so a walk reads two to a
-/// cache line and fetches nothing else to reject one.
+/// One entry as a cell keeps it: its box, its index, and which of the cell's
+/// six neighbours its box reaches too ([`sides`]). Thirty-two bytes, so a walk
+/// reads two to a cache line and fetches nothing else to reject one.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Item {
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub index: u32,
-    pub spread: bool,
+    pub sides: u8,
+}
+
+/// Which of the six neighbours of the cell `key` a span of cells reaches: bit
+/// `2a` the one below on axis `a`, bit `2a + 1` the one above.
+pub(crate) fn sides(key: &[i32; 3], (lo, hi): ([i32; 3], [i32; 3])) -> u8 {
+    let side =
+        |a: usize| u8::from(key[a] > lo[a]) << (2 * a) | u8::from(key[a] < hi[a]) << (2 * a + 1);
+    side(0) | side(1) | side(2)
 }
 
 impl Item {
+    /// Whether its box reaches more than one cell.
+    pub fn spread(&self) -> bool {
+        self.sides != 0
+    }
+
     /// The box's six coordinates as bits.
     pub fn bits(&self) -> [u32; 6] {
         let (a, b) = (self.min, self.max);
@@ -47,8 +60,6 @@ pub(crate) struct Run {
 pub(crate) struct Members {
     pub runs: Vec<Run>,
     len: u32,
-    /// How many of its entries reach other cells too.
-    pub spread: u32,
     shifting: bool,
     growth: Growth,
 }
@@ -86,6 +97,11 @@ impl Members {
         self.len as usize
     }
 
+    /// The union of its runs' masks.
+    pub fn layers(&self) -> u32 {
+        self.runs.iter().fold(0, |all, r| all | r.mask)
+    }
+
     /// The run of a mask, if the cell holds one; and the masks compared.
     fn run(&self, mask: u32, cost: &mut Cost) -> Result<usize, usize> {
         cost.compared += u64::from(usize::BITS - self.runs.len().leading_zeros());
@@ -107,7 +123,6 @@ impl Members {
         let at = items.len() as u32;
         self.growth.push(items, item, &mut cost);
         self.len += 1;
-        self.spread += u32::from(item.spread);
         (at, cost)
     }
 
@@ -119,7 +134,6 @@ impl Members {
             .run(mask, &mut cost)
             .expect("an entry is in the run of its mask");
         let (at, items) = (at as usize, &mut self.runs[r].items);
-        self.spread -= u32::from(items[at].spread);
         match self.shifting {
             true => drop(items.remove(at)),
             false => drop(items.swap_remove(at)),
@@ -150,13 +164,13 @@ impl Members {
         cost
     }
 
-    /// Every entry as its index, mask, box and spread, by index, for a
+    /// Every entry as its index, mask, box and sides, by index, for a
     /// comparison of two indexes; with where each is kept.
-    pub fn listed(&self) -> Vec<(u32, u32, [u32; 6], bool, u32)> {
+    pub fn listed(&self) -> Vec<(u32, u32, [u32; 6], u8, u32)> {
         let mut all = Vec::with_capacity(self.len());
         for run in &self.runs {
             for (at, item) in run.items.iter().enumerate() {
-                all.push((item.index, run.mask, item.bits(), item.spread, at as u32));
+                all.push((item.index, run.mask, item.bits(), item.sides, at as u32));
             }
         }
         all.sort_unstable_by_key(|e| e.0);

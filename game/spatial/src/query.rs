@@ -3,8 +3,10 @@
 use crate::index::{Entry, Index, Key};
 use crate::members::{Item, Members};
 use crate::near::Front;
-use crate::search::{Fallback, Jobs, Walk, SLACK};
-use crate::shape::{ball, clip, finite, gap, magnitude, meet, root, unit, wide, Aabb, Wide};
+use crate::search::{Fallback, Held, Jobs, Walk, SLACK};
+use crate::shape::{
+    axes, axis, ball, clip, finite, gap, magnitude, meet, root, unit, wide, widen, Aabb, Wide,
+};
 use crate::{Filter, Seed};
 use exact_game_core::math::Vec3;
 use exact_game_core::{Entity, World};
@@ -42,9 +44,13 @@ use std::cell::RefMut;
 /// while they number no more than the cells the grid holds; past that it walks
 /// the cells the grid holds instead. So no request generates more keys than the
 /// smaller of its own volume in cells and the cells the grid holds, or reaches
-/// more than twice that many cells. In each cell it walks only the entries on
-/// a layer its filter names, kept together by mask; and a `nearest` request
-/// does not walk a cell every box of which is farther than its `k`th so far.
+/// more than twice that many cells. Where the dense table is laid it finds a
+/// cell by its coordinates, and passes one over by its slot alone when the
+/// slot's masks name none of its filter's. In each cell it walks only the
+/// entries on a layer its filter names, kept together by mask. A `nearest`
+/// request does not walk a cell every box of which is farther than its `k`th
+/// so far, passes over a box it walked in a neighbouring cell, and refuses a
+/// box by its `f32` distance past its `k`th before taking its exact one.
 ///
 /// What a view lends cannot write a component:
 /// ```compile_fail
@@ -79,6 +85,8 @@ pub struct View<'a> {
     pub(crate) index: &'a Index,
     /// The least and greatest cells that hold a box.
     pub(crate) occupied: Option<(Key, Key)>,
+    /// Whether the dense table covers them, so a request reads its slots.
+    pub(crate) dense: bool,
 }
 
 /// Entities whose box meets a ball.
@@ -165,9 +173,13 @@ pub struct Scratch {
     pub(crate) found: Vec<u64>,
     order: Order,
     pub(crate) fronts: Vec<Front>,
+    /// Each open `nearest` request's cell and place, by cell.
+    pub(crate) homes: Vec<(Key, u32)>,
     /// Each `within` or `in_box` request's box, outside which nothing meets it.
     reach: Vec<([f32; 3], [f32; 3])>,
     rays: Vec<First>,
+    /// A batch's places, in the order its requests are walked ([`View::turns`]).
+    turns: Vec<u64>,
     casts: Vec<(Wide, Wide, f64)>,
     hits: Vec<(f64, u32, Option<usize>)>,
 }
@@ -244,10 +256,12 @@ fn batch(requests: usize, results: usize) {
 impl<'a> View<'a> {
     pub(crate) fn new(world: &'a World, index: &'a Index) -> View<'a> {
         let occupied = index.bounds();
+        let slot = |k: &Key| index.cells.slot(k).is_some();
         View {
             world,
             index,
             occupied,
+            dense: occupied.is_some_and(|(lo, hi)| slot(&lo) && slot(&hi)),
         }
     }
 
@@ -293,8 +307,9 @@ impl<'a> View<'a> {
     }
 
     /// [`View::candidates`] for each request, into the result of the same place.
-    /// Each cell is looked up once for the batch however many requests reach it,
-    /// and for `nearest` once for each ring of the search that reaches it.
+    /// Where the dense table is not laid, each cell is probed for once for the
+    /// batch however many requests reach it; `nearest` requests in one cell
+    /// look each cell of a ring up once for all of them.
     ///
     /// # Panics
     /// When there are not as many results as requests.
@@ -332,7 +347,40 @@ impl<'a> View<'a> {
 
     /// [`View::within`] for each request, into the result of the same place.
     pub fn within_each(&self, requests: &[Within], out: &mut [Vec<Entity>]) {
-        self.candidates_each(requests, out);
+        self.boxes_each(requests, out, |q| q.center);
+    }
+
+    /// A batch of `within` or `in_box`. Where the dense table is laid, each
+    /// request reads its own slots, so each is answered in turn and none waits
+    /// in one list for the batch's order.
+    fn boxes_each<Q: Ask>(&self, requests: &[Q], out: &mut [Vec<Entity>], at: fn(&Q) -> Vec3) {
+        if !self.dense {
+            return self.candidates_each(requests, out);
+        }
+        batch(requests.len(), out.len());
+        let mut turns = std::mem::take(&mut self.scratch().turns);
+        self.turns(requests.len(), &|r| wide(at(&requests[r])), &mut turns);
+        for r in turns.iter().map(|&r| r as u32 as usize) {
+            out[r].clear();
+            self.candidates_into(&requests[r], &mut out[r]);
+        }
+        self.scratch().turns = turns;
+    }
+
+    /// Each request's place in a batch, in the order of the cell it starts in
+    /// ([`Cells::order`]), so that a request reads the cells those just
+    /// before it read; in place order where no dense table is laid, whose
+    /// rounds put a batch's cells in order themselves.
+    ///
+    /// [`Cells::order`]: crate::cells::Cells::order
+    pub(crate) fn turns(&self, n: usize, start: &dyn Fn(usize) -> Wide, turns: &mut Vec<u64>) {
+        turns.clear();
+        for r in 0..n {
+            let p = start(r);
+            let at = self.index.cells.order(&self.index.cells_of(p, p).0);
+            turns.push((at.unwrap_or(0) as u64) << 32 | r as u64);
+        }
+        turns.sort_unstable();
     }
 
     /// Entities whose box meets the box from `min` to `max`, in entity order.
@@ -349,7 +397,7 @@ impl<'a> View<'a> {
 
     /// [`View::in_box`] for each request, into the result of the same place.
     pub fn in_box_each(&self, requests: &[InBox], out: &mut [Vec<Entity>]) {
-        self.candidates_each(requests, out);
+        self.boxes_each(requests, out, |q| q.min);
     }
 
     /// Up to `k` entities whose box is within `max` of the point, nearest first:
@@ -380,8 +428,8 @@ impl<'a> View<'a> {
     }
 
     /// [`View::nearest`] for each request, into the result of the same place.
-    /// The requests search outward together, ring by ring, and each ring looks a
-    /// cell up once however many requests reach it.
+    /// The requests whose points are in one cell search outward together, ring
+    /// by ring, and each ring looks a cell up once for all of them.
     pub fn nearest_each(&self, requests: &[Nearest], out: &mut [Vec<Near>]) {
         batch(requests.len(), out.len());
         out.iter_mut().for_each(Vec::clear);
@@ -432,8 +480,9 @@ impl<'a> View<'a> {
         self.hits(std::slice::from_ref(&request), |_, h| out.push(h));
     }
 
-    /// [`View::ray`] for each request, into the result of the same place. Each
-    /// cell is looked up once for the batch, however many rays reach it.
+    /// [`View::ray`] for each request, into the result of the same place. Where
+    /// the dense table is not laid, each cell is probed for once for the batch,
+    /// however many rays reach it.
     pub fn ray_each(&self, requests: &[RayRequest], out: &mut [Vec<Hit>]) {
         batch(requests.len(), out.len());
         out.iter_mut().for_each(Vec::clear);
@@ -483,7 +532,8 @@ impl<'a> View<'a> {
 
     /// [`View::ray_first`] for each request, into the result of the same place.
     /// The rays walk together, stretch by stretch, each stopping past its first
-    /// box, and each stretch looks a cell up once however many rays reach it.
+    /// box; where the dense table is not laid, each stretch probes for a cell
+    /// once however many rays reach it.
     pub fn ray_first_each(&self, requests: &[RayRequest], out: &mut [Option<Hit>]) {
         batch(requests.len(), out.len());
         let ties = self.index.seeded(Seed::TiesByArrival);
@@ -508,7 +558,7 @@ impl<'a> View<'a> {
             }
         }));
         let consider = |ray: &mut First, item: &Item| {
-            let (lo, hi, i) = (item.min.map(f64::from), item.max.map(f64::from), item.index);
+            let (lo, hi, i) = (widen(item.min), widen(item.max), item.index);
             if let Some((t, _, face)) = clip(lo, hi, ray.o, ray.d, ray.max) {
                 let better = ray
                     .best
@@ -537,8 +587,11 @@ impl<'a> View<'a> {
                     ray.walk = None;
                 }
             }
-            let mut visit = |_: &Key, r: u32, cell: &Members| {
-                each(&mut rays[r as usize], cell, &requests[r as usize].filter);
+            let mut visit = |_: &Key, r: u32, (cell, layers): Held| {
+                let filter = &requests[r as usize].filter;
+                if self.names(layers, filter) {
+                    each(&mut rays[r as usize], cell, filter);
+                }
             };
             self.fallback(fallback, &mut visit);
             fallback.clear();
@@ -568,17 +621,24 @@ impl<'a> View<'a> {
         filter: &Filter,
         mut each: impl FnMut(&'c [Item]),
     ) {
-        let every = filter.every && !self.index.seeded(Seed::AllByMask);
-        let all = every
-            || self.index.seeded(Seed::FilterIgnored)
-            || self.index.seeded(Seed::FilterAfterVisit);
         for run in &cell.runs {
             self.index.count(|c| c.runs += 1);
-            if all || run.mask & filter.layers != 0 {
+            if self.names(run.mask, filter) {
                 self.index.count(|c| c.entries += run.items.len() as u64);
                 each(&run.items);
             }
         }
+    }
+
+    /// Whether a cell whose runs' masks are `layers` may hold an entry the
+    /// filter finds, as [`View::walk`] reads its runs.
+    #[inline]
+    pub(crate) fn names(&self, layers: u32, filter: &Filter) -> bool {
+        let every = filter.every && !self.index.seeded(Seed::AllByMask);
+        every
+            || layers & filter.layers != 0
+            || self.index.seeded(Seed::FilterIgnored)
+            || self.index.seeded(Seed::FilterAfterVisit)
     }
 
     /// Whether an entry of a run the filter names is not the one it leaves out;
@@ -614,7 +674,7 @@ impl<'a> View<'a> {
 
     fn hit(&self, i: u32, o: Wide, d: Wide, t: f64, face: Option<usize>) -> Hit {
         let entity = self.entity(i);
-        let at = [0, 1, 2].map(|a| (o[a] + d[a] * t) as f32);
+        let at = axes(|a| (o[a] + d[a] * t) as f32);
         let (distance, point) = (t as f32, Vec3::new(at[0], at[1], at[2]));
         assert!(
             distance.is_finite() && finite(point) || !self.checked(),
@@ -677,8 +737,11 @@ impl<'a> View<'a> {
         test: impl Fn(usize, &Item) -> bool,
     ) {
         found.clear();
-        let mut keep = |_: &Key, r: u32, cell: &Members| {
+        let mut keep = |_: &Key, r: u32, (cell, layers): Held| {
             let filter = requests[r as usize].filter();
+            if !self.names(layers, &filter) {
+                return;
+            }
             self.walk(cell, &filter, |items| {
                 for item in items {
                     if test(r as usize, item) && self.kept(item, &filter) {
@@ -691,7 +754,7 @@ impl<'a> View<'a> {
         fallback.clear();
         if let Some(coarse) = self.coarse() {
             for r in 0..requests.len() as u32 {
-                keep(&[0; 3], r, coarse);
+                keep(&[0; 3], r, (coarse, u32::MAX));
             }
         }
         self.round(jobs, &mut keep);
@@ -718,8 +781,8 @@ impl Ask for Within {
             view.distance("a within query's radius", q.radius);
             let (c, radius) = (wide(q.center), f64::from(q.radius));
             let slack = (magnitude(c) + radius) * SLACK;
-            let lo = c.map(|x| x - radius - slack);
-            let hi = c.map(|x| x + radius + slack);
+            let lo = axes(|i| c[i] - radius - slack);
+            let hi = axes(|i| c[i] + radius + slack);
             let cells = view.index.cells_of(lo, hi);
             view.range(r as u32, cells, &mut s.jobs, &mut s.fallback);
             s.reach
@@ -749,8 +812,7 @@ impl Ask for InBox {
         for (r, q) in requests.iter().enumerate() {
             view.point("an in_box query's min", q.min);
             view.point("an in_box query's max", q.max);
-            let ordered =
-                (0..3).all(|i| [q.min.x, q.min.y, q.min.z][i] <= [q.max.x, q.max.y, q.max.z][i]);
+            let ordered = (0..3).all(|i| axis(q.min, i) <= axis(q.max, i));
             assert!(
                 !view.checked() || ordered,
                 "an in_box query's min {:?} is past its max {:?} on an axis; give the least corner first",
@@ -777,7 +839,10 @@ impl Ask for RayRequest {
     fn touched(view: &View<'_>, requests: &[RayRequest], s: &mut Scratch) {
         s.casts.clear();
         s.casts.extend(requests.iter().map(|q| view.cast(q)));
-        for (r, &(o, d, max)) in s.casts.iter().enumerate() {
+        let casts = &s.casts;
+        view.turns(casts.len(), &|r| casts[r].0, &mut s.turns);
+        for &r in &s.turns {
+            let (r, (o, d, max)) = (r as u32 as usize, s.casts[r as u32 as usize]);
             let mut budget = view.occupied();
             if view.index.seeded(Seed::QueryScansAll) {
                 s.fallback.push((r as u32, None, None));
@@ -789,7 +854,7 @@ impl Ask for RayRequest {
         let parts = (&mut s.jobs, &mut s.fallback, &mut s.found, &mut s.order);
         view.gather(parts, requests, |r, item| {
             let (o, d, max) = casts[r];
-            clip(item.min.map(f64::from), item.max.map(f64::from), o, d, max).is_some()
+            clip(widen(item.min), widen(item.max), o, d, max).is_some()
         });
     }
 }

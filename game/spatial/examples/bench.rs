@@ -6,7 +6,9 @@
 //! unit in half extent; queries are about random points of it, one at a time
 //! into a kept list and batched into kept lists. Each reading is the median of
 //! five runs. A last line times a crowded cell: 2,000 points in one cell, each
-//! asking for its 16 nearest, in one batch.
+//! asking for its 16 nearest, in one batch. Then each of the index's cells is
+//! printed beside the readings kept in `kept/readings.txt`, marked where it is
+//! more than a tenth slower than the base's or the last lane's.
 
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
@@ -14,6 +16,8 @@ use exact_game_spatial::{
     self as spatial, Aabb, Extent, Filter, Grid, Nearest, RayRequest, Within,
 };
 use std::time::Instant;
+#[path = "kept/readings.rs"]
+mod readings;
 
 struct Two;
 
@@ -276,15 +280,22 @@ fn crowded() -> f64 {
 fn main() {
     println!("| entities | refresh, 1 % moved (ms) | 10,000 within (ms) | batched (ms) | 10,000 rays (ms) | scan: within (ms) | scan: rays (ms) |");
     println!("|---:|---:|---:|---:|---:|---:|---:|");
+    let mut cells = Vec::new();
     for n in [250, 1_000, 4_000, 16_000, 64_000] {
         let t = size(n, true);
         println!(
             "| {n} | {:.3} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} |",
             t[0], t[1], t[2], t[3], t[4], t[5]
         );
+        for (name, ms) in ["refresh", "within", "batched", "ray"].iter().zip(t) {
+            cells.push((format!("bench,{n},{name}"), ms));
+        }
     }
-    println!(
-        "\n2,000 in one cell, each asking for its 16 nearest, batched: {:.2} ms",
-        crowded()
-    );
+    let crowd = crowded();
+    println!("\n2,000 in one cell, each asking for its 16 nearest, batched: {crowd:.2} ms");
+    cells.push(("bench,crowded".to_string(), crowd));
+    println!("\n{}", readings::header());
+    for (cell, ms) in cells {
+        println!("{}", readings::beside(&cell, ms));
+    }
 }

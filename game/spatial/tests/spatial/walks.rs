@@ -2,6 +2,7 @@
 //! request's box excludes, and a cell a `nearest` request's `k`th is nearer
 //! than. And where the index keeps each entry, which a rebuild checks.
 use super::*;
+use spatial::Nearest;
 
 /// Which of the checks' worlds, and how many entities.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
@@ -21,14 +22,17 @@ impl Placed {
     }
 
     /// The boxes of the corrupted worlds, as centres and half extents, in
-    /// cells of two units: a point alone in its cell; a box in two cells and
-    /// nothing else; and a box in four cells whose nearest point to (3.8, -0.2)
-    /// is in a cell other than the one a request takes it at, which is farther
-    /// than a point in the request's own cell.
+    /// cells of two units: a point alone in its cell; a box in two cells and a
+    /// point above it, farther than the box's farthest point; and a box in four cells whose nearest point to (3.8, -0.2)
+    /// is in a cell other than its least, which is farther than a point in the
+    /// request's own cell and is passed over.
     fn shapes(&self) -> Vec<([f32; 3], [f32; 3])> {
         match self.world {
             3 => vec![([1.0; 3], [0.0; 3])],
-            4 => vec![([2.0, 1.0, 1.0], [0.5, 0.2, 0.2])],
+            4 => vec![
+                ([2.0, 1.0, 1.0], [0.5, 0.2, 0.2]),
+                ([2.0, 1.0, 3.5], [0.0; 3]),
+            ],
             _ => vec![
                 ([2.0, 2.0, 1.0], [1.0, 1.0, 0.6]),
                 ([3.8, -1.8, 1.0], [0.0; 3]),
@@ -201,9 +205,11 @@ fn seeded_a_taking_that_forgets_where_it_moved_an_entry_is_refused() {
 }
 
 /// A query of a corrupted world: whether its answer is the scan's, and whether
-/// the kept index is the one rebuilt. A `within` at the lone point; the two
-/// nearest a box in two cells, from its centre; and the nearest of a box and a
-/// point, from (3.8, -0.2, 1), which is the box.
+/// the kept index is the one rebuilt. A `within` on the first layer at the
+/// lone point, which is on every layer; the
+/// candidates for the two nearest the centre of a box in two cells, which are
+/// it and the point above it; and the nearest of a box and a point, from
+/// (3.8, -0.2, 1), which is the box.
 fn corrupted(world: u8, seeds: &[Seed]) -> (Check, Check) {
     let placed = Placed { world, n: 0 };
     let mut sim = Sim::new::<Points>(placed, 1, Identity::default()).expect("a sim");
@@ -214,10 +220,27 @@ fn corrupted(world: u8, seeds: &[Seed]) -> (Check, Check) {
         let answer = |w: &mut World| -> Check {
             let view = spatial::of(w);
             if world == 3 {
-                let found = view.within(Vec3::ONE, 0.0, Filter::ALL);
-                let want = brute_within(&all, Vec3::ONE, 0.0, &Made::ALL);
+                let found = view.within(Vec3::ONE, 0.0, Filter::layers(1));
+                let one = Made {
+                    filter: Filter::layers(1),
+                    every: false,
+                    layers: 1,
+                    except: None,
+                };
+                let want = brute_within(&all, Vec3::ONE, 0.0, &one);
                 ensure!(found == want, "within found {found:?}, not {want:?}");
                 return Ok(());
+            }
+            if world == 4 {
+                let (point, k, max, filter) = (Vec3::new(2.0, 1.0, 1.0), 2, None, Filter::ALL);
+                let found = view.candidates(&Nearest {
+                    point,
+                    max,
+                    k,
+                    filter,
+                });
+                let want = brute_nearest_candidates(&all, point, max, k, &Made::ALL);
+                ensure!(found == want, "candidates found {found:?}, not {want:?}");
             }
             let (at, k) = match world {
                 4 => (Vec3::new(2.0, 1.0, 1.0), 2),
@@ -249,17 +272,25 @@ fn the_proof_reads_what_a_query_reads() {
 #[test]
 fn seeded_corruptions_that_change_an_answer_are_refused() {
     let seeds = [
-        Seed::SlotDropped,
-        Seed::SpreadCleared,
-        Seed::SpreadUncounted,
+        (3, Seed::SlotDropped),
+        (4, Seed::SpreadCleared),
+        (3, Seed::Unmasked),
     ];
-    let found: Vec<_> = (3..=5)
-        .zip(seeds)
-        .map(|(w, s)| corrupted(w, &[s]))
-        .collect();
+    let found: Vec<_> = seeds.iter().map(|&(w, s)| corrupted(w, &[s])).collect();
     eprintln!("{found:?}");
     for (answer, proof) in found {
         refused(answer, "found");
         refused(proof, "is not the one rebuilt");
     }
+}
+
+/// A box in a cell is passed over only where the request walked a
+/// neighbouring cell that holds it: in the fifth world, the box's least cell
+/// is passed over as past the limit, and the box is found in the next.
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_box_passed_over_where_its_neighbour_was_not_walked_is_refused() {
+    let (answer, proof) = corrupted(5, &[Seed::SkipUnread]);
+    refused(answer, "nearest found");
+    proof.unwrap();
 }

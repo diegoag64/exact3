@@ -2,10 +2,13 @@
 //! batched, at 1,000 and 64,000 entities spread one to a cell or clustered
 //! sixteen to a cell, and the refresh after 1 % and every entity moved.
 //!
-//! `cargo run --release -p exact-game-spatial --example spatial_entries` prints
-//! each reading's time (the median of three passes); a development build prints
-//! the entries and cells each visited, the denominators, which are the same in
-//! both. Times include cell lookup and putting the answer in order.
+//! `cargo run --release -p exact-game-spatial --example spatial_entries` runs
+//! every reading five times and prints each cell's median beside the readings
+//! kept in `kept/readings.txt` (the base's and the last lane's), marking a
+//! cell more than a tenth slower than either. Run it first and last on a
+//! change to this crate. A development build prints the entries and cells
+//! each request kind visited, the denominators, which are the same in both.
+//! Times include cell lookup and putting the answer in order.
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
 use exact_game_spatial::{
@@ -14,6 +17,8 @@ use exact_game_spatial::{
 use std::{hint::black_box, time::Instant};
 #[path = "../tests/spatial/meter.rs"]
 mod meter;
+#[path = "kept/readings.rs"]
+mod readings;
 
 struct Two;
 impl Grid for Two {
@@ -62,7 +67,10 @@ impl Game for Field {
     }
     fn tick(_: &mut World, _: &Input, _: &Args) {}
 }
-fn measure(args: Args) {
+/// Each cell's name, time in nanoseconds, and entries and cells visited.
+type Row = (String, u128, u64, u64);
+
+fn measure(args: Args, out: &mut Vec<Row>) {
     let mut sim = Sim::new::<Field>(args, 1, Identity::default()).unwrap();
     let mut rng = 1u64;
     let mut next = || {
@@ -173,16 +181,14 @@ fn measure(args: Args) {
             }
             times.sort_unstable();
             let count = counted.expect("a counted pass");
-            println!(
-                "entry,{},{},{},{},{},{},{}",
+            let cell = format!(
+                "{},{},{},{}",
                 args.n,
                 ["uniform", "clustered"][usize::from(args.clustered)],
                 ["within", "in_box", "nearest", "ray"][kind],
                 ["single", "batched"][usize::from(batch)],
-                times[1],
-                count.entries,
-                count.cells
             );
+            out.push((cell, times[1], count.entries, count.cells));
         }
     }
     let all: Vec<_> = sim.edit(|w| w.query::<&Extent>().iter().map(|r| r.0).collect());
@@ -208,19 +214,38 @@ fn measure(args: Args) {
             });
         }
         times.sort_unstable();
-        println!(
-            "refresh,{},{},{}%,{},{rows}",
+        let cell = format!(
+            "refresh,{},{},{}%",
             args.n,
             ["uniform", "clustered"][usize::from(args.clustered)],
             100 / step,
-            times[2],
         );
+        out.push((cell, times[2], rows, 0));
     }
 }
 fn main() {
-    for n in [1_000, 64_000] {
-        for clustered in [false, true] {
-            measure(Args { n, clustered });
+    let runs = if cfg!(debug_assertions) { 1 } else { 5 };
+    let mut all: Vec<Vec<Row>> = Vec::new();
+    for _ in 0..runs {
+        let mut rows = Vec::new();
+        for n in [1_000, 64_000] {
+            for clustered in [false, true] {
+                measure(Args { n, clustered }, &mut rows);
+            }
         }
+        all.push(rows);
+    }
+    if cfg!(debug_assertions) {
+        println!("cell entries cells");
+        for (cell, _, entries, cells) in &all[0] {
+            println!("{cell} {entries} {cells}");
+        }
+        return;
+    }
+    println!("{}", readings::header());
+    for (i, (cell, ..)) in all[0].iter().enumerate() {
+        let mut ns: Vec<u128> = all.iter().map(|rows| rows[i].1).collect();
+        ns.sort_unstable();
+        println!("{}", readings::beside(cell, ns[runs / 2] as f64 / 1e6));
     }
 }

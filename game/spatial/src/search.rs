@@ -1,33 +1,35 @@
 //! How a query reaches cells: in rounds, each of which looks every cell its
 //! requests reach up once, from keys it generates only while they number no
 //! more than the cells the grid holds, and otherwise from the cells it holds.
+//! Where the dense table is laid, a round reads each request's range of slots
+//! instead, row by row, with no key held and none probed for.
 
 use crate::index::Key;
 use crate::members::Members;
 use crate::query::View;
-use crate::shape::{clip, magnitude, Wide};
+use crate::shape::{axes, clip, magnitude, Wide};
 use crate::Seed;
 
 /// A cell a request of a batch reaches, and the request's place in the batch.
 pub(crate) type Job = (Key, u32);
+/// A request's range of the dense table, and what of it the request skips.
+type Rows = (u32, (Key, Key), Option<(Key, Key)>);
 /// The cells requests reach, gathered before the round reads them, and what the
 /// round puts them in order with; kept between queries.
 #[derive(Clone, Default)]
 pub(crate) struct Jobs {
     list: Vec<Job>,
-    sorted: Vec<Job>,
-    buckets: Vec<u32>,
+    rows: Vec<Rows>,
 }
 impl Jobs {
     pub fn clear(&mut self) {
         self.list.clear();
+        self.rows.clear();
     }
 }
-impl Extend<Job> for Jobs {
-    fn extend<T: IntoIterator<Item = Job>>(&mut self, jobs: T) {
-        self.list.extend(jobs);
-    }
-}
+/// A cell looked up, and the union of its runs' masks as far as is known.
+pub(crate) type Held<'a> = (&'a Members, u32);
+
 /// Request, optional included range, optional excluded range.
 pub(crate) type Fallback = (u32, Option<(Key, Key)>, Option<(Key, Key)>);
 
@@ -45,19 +47,19 @@ pub(crate) fn volume((lo, hi): (Key, Key)) -> u64 {
 
 /// The cells of a range that lie within others, if any do.
 pub(crate) fn within((lo, hi): (Key, Key), (blo, bhi): (Key, Key)) -> Option<(Key, Key)> {
-    let lo = [0, 1, 2].map(|i| lo[i].max(blo[i]));
-    let hi = [0, 1, 2].map(|i| hi[i].min(bhi[i]));
+    let lo = axes(|i| lo[i].max(blo[i]));
+    let hi = axes(|i| hi[i].min(bhi[i]));
     (0..3).all(|i| lo[i] <= hi[i]).then_some((lo, hi))
 }
 
-fn inside(k: &Key, (lo, hi): (Key, Key)) -> bool {
+pub(crate) fn inside(k: &Key, (lo, hi): (Key, Key)) -> bool {
     (0..3).all(|i| lo[i] <= k[i] && k[i] <= hi[i])
 }
 
 /// The cells within `r` of `c` on every axis.
 pub(crate) fn cube(c: Key, r: i64) -> (Key, Key) {
     let at = |i: usize, by: i64| (c[i] as i64 + by).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-    ([0, 1, 2].map(|i| at(i, -r)), [0, 1, 2].map(|i| at(i, r)))
+    (axes(|i| at(i, -r)), axes(|i| at(i, r)))
 }
 
 /// How many cells, on the axis farthest from it, a range lies from `c`.
@@ -72,10 +74,19 @@ impl<'a> View<'a> {
         self.index.cells.len() as u64
     }
 
-    /// Looks a cell up.
-    fn lookup(&self, key: &Key) -> Option<&'a Members> {
+    /// Looks a cell up, with the union of its runs' masks where its dense slot
+    /// says it, and every mask where it was probed for.
+    #[inline]
+    pub(crate) fn held(&self, key: &Key) -> Option<Held<'a>> {
         self.index.count(|c| c.cells += 1);
-        self.index.cells.get(key)
+        let cells = &self.index.cells;
+        match cells.slot(key) {
+            Some(slot) => Some((cells.kept(slot)?, slot.layers)),
+            None => {
+                self.index.count(|c| c.probes += 1);
+                cells.get(key).map(|cell| (cell, u32::MAX))
+            }
+        }
     }
 
     /// Generates, as jobs of request `r`, the keys of a range within the cells
@@ -99,14 +110,15 @@ impl<'a> View<'a> {
         }
         *budget = budget.saturating_sub(n);
         self.index.count(|c| c.keys += n);
+        if self.dense {
+            jobs.rows.push((r, (lo, hi), skip));
+            return true;
+        }
         for x in lo[0]..=hi[0] {
             for y in lo[1]..=hi[1] {
                 let column = (lo[2]..=hi[2]).map(|z| [x, y, z]);
-                jobs.extend(
-                    column
-                        .filter(|k| !skip.is_some_and(|s| inside(k, s)))
-                        .map(|k| (k, r)),
-                );
+                let kept = column.filter(|k| !skip.is_some_and(|s| inside(k, s)));
+                jobs.list.extend(kept.map(|k| (k, r)));
             }
         }
         true
@@ -117,7 +129,7 @@ impl<'a> View<'a> {
     pub(crate) fn fallback(
         &self,
         requests: &[Fallback],
-        mut each: impl FnMut(&Key, u32, &'a Members),
+        each: &mut dyn FnMut(&Key, u32, Held<'a>),
     ) {
         if requests.is_empty() {
             return;
@@ -132,7 +144,7 @@ impl<'a> View<'a> {
                 for &(r, range, skip) in group {
                     if range.is_none_or(|s| inside(key, s)) && !skip.is_some_and(|s| inside(key, s))
                     {
-                        each(key, r, cell);
+                        each(key, r, (cell, u32::MAX));
                     }
                 }
             }
@@ -162,85 +174,59 @@ impl<'a> View<'a> {
         (!self.index.seeded(Seed::NoCoarse)).then_some(&self.index.coarse)
     }
 
-    /// One round: looks each cell of the jobs up once (under its seed, once for
-    /// each request), and hands `each` the cell's key, the request and the
-    /// cell, once for each request that reaches it. Jobs more than the cells from the least held to the greatest are put
-    /// in order by counting, and the held cells walked once; fewer are sorted,
-    /// and each cell found from the last.
-    pub(crate) fn round(&self, jobs: &mut Jobs, mut each: impl FnMut(&Key, u32, &'a Members)) {
+    /// One round: reads each request's ranges of the dense table, and looks
+    /// each cell of the jobs up once (under its seed, once for each
+    /// request); and hands `each` the cell's key, the request and the cell,
+    /// once for each request that reaches it. A batch's jobs are sorted, and
+    /// each cell found from the last.
+    pub(crate) fn round(&self, jobs: &mut Jobs, each: &mut dyn FnMut(&Key, u32, Held<'a>)) {
+        let cells = &self.index.cells;
+        for &(r, range, skip) in &jobs.rows {
+            let read = cells.rows(range, |key, slot| {
+                if !skip.is_some_and(|s| inside(&key, s)) {
+                    let cell = cells.kept(slot).expect("a slot's cell");
+                    each(&key, r, (cell, slot.layers));
+                }
+            });
+            self.index.count(|c| c.cells += read);
+        }
+        jobs.rows.clear();
         let (apart, first) = (
             self.index.seeded(Seed::BatchPerRequest),
             self.index.seeded(Seed::BatchFirstOwner),
         );
         let mut keys = 0u64;
-        // A cell's jobs are in request order: they were made so, and both
-        // orderings below keep it.
-        let mut hand = |key: &Key, cell: &'a Members, group: &[Job]| {
+        // A cell's jobs are in request order: they were made so, and the
+        // sort below keeps it.
+        let mut hand = |key: &Key, held: Held<'a>, group: &[Job]| {
             for (j, &(_, r)) in group.iter().enumerate() {
                 if j > 0 && group[j - 1].1 == r {
                     continue;
                 }
                 let r = if first { group[0].1 } else { r };
-                each(key, r, cell);
+                each(key, r, held);
             }
         };
-        let Jobs {
-            list,
-            sorted,
-            buckets,
-        } = jobs;
-        let many = |b: &(Key, Key)| !apart && list.len() as u64 > volume(*b);
-        if let Some((lo, hi)) = self.occupied.filter(many) {
-            let span = [0, 1, 2].map(|i| (hi[i] as i64 - lo[i] as i64 + 1) as usize);
-            let at = |k: &Key| {
-                let o = [0, 1, 2].map(|i| (k[i] as i64 - lo[i] as i64) as usize);
-                (o[0] * span[1] + o[1]) * span[2] + o[2]
-            };
-            buckets.clear();
-            buckets.resize(span.iter().product::<usize>() + 1, 0);
-            list.iter().for_each(|(key, _)| buckets[at(key) + 1] += 1);
-            for c in 1..buckets.len() {
-                keys += u64::from(buckets[c] > 0);
-                buckets[c] += buckets[c - 1];
-            }
-            sorted.clear();
-            sorted.resize(list.len(), ([0; 3], 0));
-            for &job in list.iter() {
-                let to = &mut buckets[at(&job.0)];
-                sorted[*to as usize] = job;
-                *to += 1;
-            }
-            // Each cell's jobs now end where the next cell's begin.
-            for (key, cell) in self.index.cells.iter() {
-                self.index.count(|c| c.cells += 1);
-                let c = at(key);
-                let start = if c == 0 { 0 } else { buckets[c - 1] as usize };
-                let group = &sorted[start..buckets[c] as usize];
-                if !group.is_empty() {
-                    hand(key, cell, group);
+        // One request's keys are each once; a batch's are put together.
+        let list = &mut jobs.list;
+        if list
+            .first()
+            .is_some_and(|f| list.iter().any(|j| j.1 != f.1))
+        {
+            list.sort_unstable();
+        }
+        for group in list.chunk_by(|a, b| a.0 == b.0) {
+            let key = group[0].0;
+            keys += 1;
+            if !apart {
+                if let Some(held) = self.held(&key) {
+                    hand(&key, held, group);
                 }
+                continue;
             }
-        } else {
-            // One request's keys are each once; a batch's are put together.
-            if list
-                .first()
-                .is_some_and(|f| list.iter().any(|j| j.1 != f.1))
-            {
-                list.sort_unstable();
-            }
-            for group in list.chunk_by(|a, b| a.0 == b.0) {
-                let key = group[0].0;
-                keys += 1;
-                if !apart {
-                    if let Some(cell) = self.lookup(&key) {
-                        hand(&key, cell, group);
-                    }
-                    continue;
-                }
-                for one in group.chunk_by(|a, b| a.1 == b.1) {
-                    if let Some(cell) = self.lookup(&key) {
-                        hand(&key, cell, one);
-                    }
+            for one in group.chunk_by(|a, b| a.1 == b.1) {
+                if let Some(held) = self.held(&key) {
+                    hand(&key, held, one);
                 }
             }
         }
@@ -250,38 +236,35 @@ impl<'a> View<'a> {
     }
 
     /// The keys at exactly `r` cells from `c` on the axis farthest from it,
-    /// within the cells that hold boxes, as jobs of request `q`. There are
+    /// within the cells that hold boxes, handed to `each` in ascending order
+    /// of their coordinates, the last fastest; so a cell's neighbour below it
+    /// on an axis, where in the ring too, comes first. There are
     /// [`View::ring_size`] of them.
-    pub(crate) fn ring(&self, q: u32, c: Key, r: i64, jobs: &mut Jobs) {
+    pub(crate) fn ring(&self, c: Key, r: i64, mut each: impl FnMut(Key)) {
         let Some((lo, hi)) = self.occupied.and_then(|b| within(cube(c, r), b)) else {
             return;
         };
         let at = |i: usize, v: i32| (v as i64 - c[i] as i64).abs() == r;
-        let ends = |i: usize| {
-            let (a, b) = (c[i] as i64 - r, c[i] as i64 + r);
-            let keep =
-                move |v: &i64| lo[i] as i64 <= *v && *v <= hi[i] as i64 && (r > 0 || *v == a);
-            [a, b].into_iter().filter(keep).map(|v| v as i32)
-        };
+        // Only a ring past the first has two faces on an axis, and only it
+        // reaches a cell not at a face of the first axis.
+        let face = |i: usize, v: i64| (lo[i] as i64..=hi[i] as i64).contains(&v);
+        let ends = |i: usize| [c[i] as i64 - r, c[i] as i64 + r];
+        let middle = ends(2).into_iter().any(|z| face(2, z));
         for x in lo[0]..=hi[0] {
-            if at(0, x) {
-                for y in lo[1]..=hi[1] {
-                    jobs.extend((lo[2]..=hi[2]).map(|z| ([x, y, z], q)));
+            // Past the first axis's faces, a flat ring is its faces on the second.
+            let (ys, step) = match at(0, x) || middle {
+                true => ([lo[1] as i64, hi[1] as i64], 1),
+                false => (ends(1), 2 * r as usize),
+            };
+            let ys = (ys[0]..=ys[1]).step_by(step).filter(|&y| face(1, y));
+            for y in ys.map(|y| y as i32) {
+                if at(0, x) || at(1, y) {
+                    (lo[2]..=hi[2]).for_each(|z| each([x, y, z]));
+                } else if middle {
+                    for z in ends(2).into_iter().filter(|&z| face(2, z)) {
+                        each([x, y, z as i32]);
+                    }
                 }
-                continue;
-            }
-            for y in ends(1) {
-                jobs.extend((lo[2]..=hi[2]).map(|z| ([x, y, z], q)));
-            }
-            if ends(2).next().is_none() {
-                continue;
-            }
-            let (ya, yb) = (
-                (c[1] as i64 - r + 1).max(lo[1] as i64),
-                (c[1] as i64 + r - 1).min(hi[1] as i64),
-            );
-            for y in ya..=yb {
-                jobs.extend(ends(2).map(|z| ([x, y as i32, z], q)));
             }
         }
     }
@@ -316,10 +299,10 @@ impl Walk {
     pub fn new(view: &View, o: Wide, d: Wide, max: f64) -> Option<Walk> {
         let (lo, hi) = view.occupied?;
         let size = f64::from(view.index.size);
-        let corner = |k: Key, add: i32| k.map(|c| f64::from(c + add) * size);
+        let corner = |k: Key, add: i32| axes(|i| f64::from(k[i] + add) * size);
         let (glo, ghi) = (corner(lo, -1), corner(hi, 2));
         let margin = (magnitude(o) + magnitude(glo).max(magnitude(ghi))) * SLACK;
-        let (glo, ghi) = (glo.map(|x| x - margin), ghi.map(|x| x + margin));
+        let (glo, ghi) = (axes(|i| glo[i] - margin), axes(|i| ghi[i] + margin));
         let (t0, t1, _) = clip(glo, ghi, o, d, max)?;
         let step = size / magnitude(d);
         let stretches = (((t1 - t0) / step) as u64).saturating_add(1);
@@ -365,10 +348,10 @@ impl Walk {
         }
         let ta = self.start();
         let tb = (self.t0 + (self.next + 1) as f64 * self.step).min(self.t1);
-        let at = |t: f64| [0, 1, 2].map(|i| self.o[i] + self.d[i] * t);
+        let at = |t: f64| axes(|i| self.o[i] + self.d[i] * t);
         let (a, b) = (at(ta), at(tb));
-        let lo = [0, 1, 2].map(|i| a[i].min(b[i]) - self.margin);
-        let hi = [0, 1, 2].map(|i| a[i].max(b[i]) + self.margin);
+        let lo = axes(|i| a[i].min(b[i]) - self.margin);
+        let hi = axes(|i| a[i].max(b[i]) + self.margin);
         let range = view.index.cells_of(lo, hi);
         self.next += 1;
         if !view.keys(r, range, self.before, budget, jobs) {

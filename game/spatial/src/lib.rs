@@ -78,9 +78,15 @@
 //! ([`View::within_each`], [`View::in_box_each`], [`View::nearest_each`],
 //! [`View::ray_each`], [`View::ray_first_each`]): a batch fills one result for
 //! each request, in request order, each as the request alone would be answered.
-//! It looks each cell up once however many of its requests reach it: in one
-//! round for `within`, `in_box` and `ray`, and in each ring or stretch that its
-//! requests reach together for `nearest` and `ray_first`.
+//! The `nearest` requests of a batch whose points are in one cell search
+//! together, and each ring of their search looks a cell up once for all of
+//! them. Where the grid keeps a dense table of its cells (when the cells from
+//! the least held to the greatest are at most four times those held, and
+//! 4,096 more), a cell is found by its coordinates in one load, with no probe:
+//! there each `within`, `in_box` and `ray` request reads its own row of slots.
+//! Elsewhere a batch probes for each cell once however many of its requests
+//! reach it: in one round for `within`, `in_box` and `ray`, and in each
+//! stretch that its rays reach together for `ray_first`.
 //!
 //! # Allocation
 //!
@@ -289,7 +295,8 @@ pub fn of(w: &mut World) -> View<'_> {
 impl Spatial {
     /// Brings the index up to the world's revision, builds another from the world
     /// alone, and says whether the two hold the same entries, cells and coarse
-    /// list: the proof that the answers are a function of saved state.
+    /// list, and lay a dense table alike, its slots saying the same of each
+    /// cell: the proof that the answers are a function of saved state.
     pub fn rebuilt_equals(w: &mut World) -> bool {
         of(w);
         let kept = &w.capability::<Spatial>().index;
@@ -324,6 +331,11 @@ pub struct Work {
     pub queued_keys: u64,
     /// Cells a query looked up, or walked among those the grid holds.
     pub cells: u64,
+    /// Lookups of a cell in the open-addressed table, which the dense table
+    /// spares where it covers the cell.
+    pub probes: u64,
+    /// Slots a refresh or a rebuild wrote laying the dense table again.
+    pub laid: u64,
     /// Held cells walked by fallback, once per round.
     pub fallback_cells: u64,
     /// Entries a query walked: each of every run of a cell whose mask its
@@ -338,6 +350,9 @@ pub struct Work {
     /// Cells a `nearest` request reached and did not walk, every box in them
     /// being farther than its `k`th.
     pub pruned: u64,
+    /// Exact distances a `nearest` request took, of the entries its `f32` box
+    /// did not refuse.
+    pub exact: u64,
     /// Most entries one cell holds, as of the last refresh.
     pub crowded: u64,
     /// That cell, the least of those that hold as many; none when no cell
@@ -450,8 +465,20 @@ pub enum Seed {
     SlotDropped,
     /// An entry in several cells is kept in each as if it were in one.
     SpreadCleared,
-    /// A cell counts none of its entries that reach other cells.
-    SpreadUncounted,
+    /// A dense slot's masks leave the first layer out.
+    Unmasked,
+    /// A `nearest` request takes the exact distance of every entry it walks.
+    ExactEach,
+    /// A `nearest` request passes over a box in a cell where a neighbouring
+    /// cell holds it, walked or not.
+    SkipUnread,
+    /// No dense table is laid, so every cell a query reaches is probed for.
+    ProbeEveryCell,
+    /// A dense table laid is kept while it is within twice the rule, whether or
+    /// not the cells held now call for one.
+    Remembers,
+    /// A dense table laid again after it was dropped keeps the slots it held.
+    Revived,
 }
 
 #[doc(hidden)]
@@ -472,7 +499,9 @@ impl Capability for Spatial {
     }
     /// Keeps the index: the refresh after the restore reads the pages it replaced.
     fn restore(&mut self, checkpoint: &dyn Any) {
-        if let Some(index) = checkpoint.downcast_ref::<Index>() {
+        // Only an index under its seed is put in a checkpoint; a release has none.
+        let held = checkpoint.downcast_ref::<Index>();
+        if let Some(index) = held.filter(|i| i.seeded(Seed::CheckpointIndex)) {
             self.index = index.clone();
         } else if self.index.seeded(Seed::RebuildOnRestore) {
             self.index.since = None;

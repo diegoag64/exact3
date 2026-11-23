@@ -9,7 +9,7 @@ fn growth(linear: bool) -> Result<(), String> {
             min: [0.0; 3],
             max: [0.0; 3],
             index: i,
-            spread: false,
+            sides: 0,
         };
         let (_, cost) = set.add(item, u32::MAX);
         moved += cost.growth;

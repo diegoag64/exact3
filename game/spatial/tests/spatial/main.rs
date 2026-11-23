@@ -17,6 +17,7 @@ mod batch;
 mod bounds;
 mod candidates;
 mod crowd;
+mod dense;
 mod digest;
 mod edges;
 mod exact;
@@ -28,6 +29,7 @@ mod layers;
 mod meter;
 mod reach;
 mod saves;
+mod selection;
 mod walks;
 mod work;
 

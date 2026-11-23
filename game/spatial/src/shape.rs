@@ -26,9 +26,21 @@ pub(crate) fn axis(v: Vec3, i: usize) -> f32 {
     [v.x, v.y, v.z][i]
 }
 
+/// `[f(0), f(1), f(2)]`, made in line: an array's `map` leaves a call.
+#[inline(always)]
+pub(crate) fn axes<T>(f: impl Fn(usize) -> T) -> [T; 3] {
+    [f(0), f(1), f(2)]
+}
+
 /// A vector in `f64`, exactly.
 pub(crate) fn wide(v: Vec3) -> Wide {
-    [v.x, v.y, v.z].map(f64::from)
+    widen([v.x, v.y, v.z])
+}
+
+/// Three `f32` in `f64`, exactly.
+#[inline]
+pub(crate) fn widen(v: [f32; 3]) -> Wide {
+    axes(|i| f64::from(v[i]))
 }
 
 /// The columns of a pose's rotation and scale, as [`Quat::rotate`] turns each
@@ -37,19 +49,16 @@ pub(crate) fn wide(v: Vec3) -> Wide {
 /// [`Quat::rotate`]: exact_game_core::math::Quat::rotate
 fn turned(pose: &Pose) -> [Wide; 3] {
     let q = pose.rotation;
-    let (v, w, s) = (
-        [q.x, q.y, q.z].map(f64::from),
-        f64::from(q.w),
-        wide(pose.scale),
-    );
-    let cross = |a: Wide, b: Wide| {
-        [0, 1, 2].map(|i| a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3])
+    let (v, w, s) = (widen([q.x, q.y, q.z]), f64::from(q.w), wide(pose.scale));
+    // `k` times the cross product: by 2 or 1, so exactly what scaling it after gives.
+    let cross = |a: Wide, b: Wide, k: f64| {
+        axes(|i| k * (a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3]))
     };
-    [0, 1, 2].map(|j| {
-        let e = [0, 1, 2].map(|i| f64::from(u8::from(i == j)));
-        let t = cross(v, e).map(|x| 2.0 * x);
-        let c = cross(v, t);
-        [0, 1, 2].map(|i| (e[i] + w * t[i] + c[i]) * s[j])
+    axes(|j| {
+        let e = axes(|i| f64::from(u8::from(i == j)));
+        let t = cross(v, e, 2.0);
+        let c = cross(v, t, 1.0);
+        axes(|i| (e[i] + w * t[i] + c[i]) * s[j])
     })
 }
 
@@ -91,7 +100,8 @@ pub(crate) fn root(x: f64) -> f64 {
     let shift = 52 + (exponent & 1);
     let n = u128::from(significand) << shift;
     let m = significand as f64 * f64::from_bits((shift as u64 + 1023) << 52);
-    let mut r = m.sqrt() as u128;
+    // The root is below 2^54: through `u64`, the conversions are the host's.
+    let mut r = u128::from(m.sqrt() as u64);
     while r * r > n {
         r -= 1;
     }
@@ -102,7 +112,7 @@ pub(crate) fn root(x: f64) -> f64 {
         r += 1;
     }
     let half = (exponent - shift) / 2;
-    r as f64 * f64::from_bits(((half + 1023) as u64) << 52)
+    r as u64 as f64 * f64::from_bits(((half + 1023) as u64) << 52)
 }
 
 /// A direction at length one, divided by its largest component first so that
@@ -113,9 +123,9 @@ pub(crate) fn unit(direction: Vec3) -> Option<Wide> {
     if big == 0.0 {
         return None;
     }
-    let s = d.map(|x| x / big);
+    let s = axes(|i| d[i] / big);
     let length = root(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
-    Some(s.map(|x| x / length))
+    Some(axes(|i| s[i] / length))
 }
 
 /// Where a ray along `d` is inside the box from `lo` to `hi` within `max` of
@@ -198,8 +208,8 @@ pub(crate) fn gap(lo: &[f32; 3], hi: &[f32; 3], p: Wide, narrow: bool) -> f64 {
 /// the box has no margin and is rounded inward.
 pub(crate) fn ball(c: Wide, radius: f64, tight: bool) -> ([f32; 3], [f32; 3]) {
     let margin = (magnitude(c) + radius) * SLACK * f64::from(u8::from(!tight));
-    let lo = c.map(|x| toward(x - radius - margin, Some(tight)));
-    let hi = c.map(|x| toward(x + radius + margin, Some(!tight)));
+    let lo = axes(|i| toward(c[i] - radius - margin, Some(tight)));
+    let hi = axes(|i| toward(c[i] + radius + margin, Some(!tight)));
     (lo, hi)
 }
 
@@ -207,7 +217,8 @@ pub(crate) fn ball(c: Wide, radius: f64, tight: bool) -> ([f32; 3], [f32; 3]) {
 /// one.
 #[inline]
 pub(crate) fn meet(lo: &[f32; 3], hi: &[f32; 3], (blo, bhi): (&[f32; 3], &[f32; 3])) -> bool {
-    (0..3).all(|i| lo[i] <= bhi[i] && blo[i] <= hi[i])
+    let axis = |i: usize| (lo[i] <= bhi[i]) & (blo[i] <= hi[i]);
+    axis(0) & axis(1) & axis(2)
 }
 
 /// How a box's corners are made `f32`: outward where the `f64` corner is not
@@ -254,20 +265,10 @@ impl Aabb {
         half: Vec3,
         round: Round,
     ) -> Aabb {
+        let p = pose.translation;
         let (columns, t) = match matrix {
-            Some(m) => (
-                [0, 1, 2].map(|j| [0, 1, 2].map(|i| f64::from(m[j][i]))),
-                m[3],
-            ),
-            None => (
-                turned(pose),
-                [
-                    pose.translation.x,
-                    pose.translation.y,
-                    pose.translation.z,
-                    1.0,
-                ],
-            ),
+            Some(m) => (axes(|j| axes(|i| f64::from(m[j][i]))), m[3]),
+            None => (turned(pose), [p.x, p.y, p.z, 1.0]),
         };
         let (o, h) = (wide(offset), wide(half));
         let (mut min, mut max) = ([0.0f32; 3], [0.0f32; 3]);

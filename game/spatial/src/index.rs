@@ -2,9 +2,9 @@
 //! coarse list; brought up to the world's revision from its marks.
 
 use crate::cells::Cells;
-use crate::members::{Cost, Item, Members};
+use crate::members::{sides, Cost, Item, Members};
 use crate::query::Scratch;
-use crate::shape::{axis, finite, Aabb, Round, Wide};
+use crate::shape::{axes, axis, finite, Aabb, Round, Wide};
 use crate::{Extent, Layers, Offset, Seed, Work};
 use exact_game_core::engine::{self, EngineKey};
 use exact_game_core::math::{Pose, Quat, Vec3};
@@ -141,21 +141,14 @@ impl Index {
     /// The cells from the one `lo` is in to the one `hi` is in.
     pub fn cells_of(&self, lo: Wide, hi: Wide) -> (Key, Key) {
         let short = i32::from(self.seeded(Seed::CellRangeShort));
-        let key = |v: Wide, less: i32| [0, 1, 2].map(|i| self.cell(v[i]) - less);
+        let key = |v: Wide, less: i32| axes(|i| self.cell(v[i]) - less);
         (key(lo, 0), key(hi, short))
     }
 
     /// The least and greatest cells that hold an entity now; under its seed, that
     /// ever held one.
     pub fn bounds(&self) -> Option<(Key, Key)> {
-        let ends = |i: usize| {
-            Some((
-                *self.axes[i].first_key_value()?.0,
-                *self.axes[i].last_key_value()?.0,
-            ))
-        };
-        let (x, y, z) = (ends(0)?, ends(1)?, ends(2)?);
-        Some(([x.0, y.0, z.0], [x.1, y.1, z.1]))
+        bounds(&self.axes)
     }
 
     /// Brings the index up to the world's revision: every row of a world pose, an
@@ -223,6 +216,15 @@ impl Index {
         }
         (self.changed, self.marked) = (changed, marked);
         self.since = Some(now);
+        self.settle();
+    }
+
+    /// Lays the dense table again where the cells held call for it.
+    fn settle(&mut self) {
+        let mut cells = std::mem::take(&mut self.cells);
+        let laid = cells.settle(bounds(&self.axes), |seed| self.seeded(seed));
+        self.cells = cells;
+        self.count(|c| c.laid += laid);
     }
 
     /// The most entries one cell holds, and the least cell that holds as many;
@@ -262,6 +264,7 @@ impl Index {
                 let entry = self.made(e, &pose.0, matrix, (offset, extent.half), layers);
                 self.set(e.index, Some(entry));
             });
+        self.settle();
         if self.seeded(Seed::SlotDropped) {
             self.cells.forget();
         }
@@ -277,17 +280,9 @@ impl Index {
     /// lacks a world pose or an extent.
     fn read(&self, w: &World, e: Entity) -> Option<Entry> {
         let (pose, extent) = (w.get::<WorldPose>(e)?, w.get::<Extent>(e)?);
-        let matrix = w.get::<WorldMatrix>(e);
-        let layers = w.get::<Layers>(e);
-        let offset = self.offset(w, e);
-        let made = self.made(
-            e,
-            &pose.0,
-            matrix.as_ref().map(|m| &m.0),
-            (offset, extent.half),
-            layers.as_deref(),
-        );
-        Some(made)
+        let (matrix, layers) = (w.get::<WorldMatrix>(e), w.get::<Layers>(e));
+        let (matrix, offset) = (matrix.as_ref().map(|m| &m.0), self.offset(w, e));
+        Some(self.made(e, &pose.0, matrix, (offset, extent.half), layers.as_deref()))
     }
 
     #[track_caller]
@@ -313,19 +308,15 @@ impl Index {
             true => Round::Padded,
             false => Round::Outward,
         };
-        let aabb = match self.seeded(Seed::AxisBox) {
-            true => Aabb::placed(
-                &Pose {
-                    rotation: Quat::IDENTITY,
-                    ..*pose
-                },
-                None,
-                offset,
-                half,
-                round,
-            ),
-            false => Aabb::placed(pose, matrix, offset, half, round),
+        let unturned = Pose {
+            rotation: Quat::IDENTITY,
+            ..*pose
         };
+        let (placed, matrix) = match self.seeded(Seed::AxisBox) {
+            true => (&unturned, None),
+            false => (pose, matrix),
+        };
+        let aabb = Aabb::placed(placed, matrix, offset, half, round);
         assert!(
             !checked || aabb.finite(),
             "the box of entity {e} is not finite: its world pose is {pose:?} and its extent \
@@ -402,11 +393,12 @@ impl Index {
         let corner = |v: Vec3| [v.x, v.y, v.z];
         let (min, max) = (corner(entry.aabb.min), corner(entry.aabb.max));
         let spread = entry.span.is_some_and(|(lo, hi)| lo != hi);
-        let item = Item {
+        let cleared = self.seeded(Seed::SpreadCleared);
+        let mut item = Item {
             min,
             max,
             index,
-            spread: spread && !self.seeded(Seed::SpreadCleared),
+            sides: 0,
         };
         if edit == Edit::Reshape && !spread {
             // A box that moved within its one cell, or the coarse list.
@@ -426,7 +418,6 @@ impl Index {
         };
         let (shifting, grows) = (self.seeded(Seed::Shifting), self.seeded(Seed::BoundsGrow));
         let (i, forgets) = (index as usize, self.seeded(Seed::Unmoved));
-        let uncounted = self.seeded(Seed::SpreadUncounted);
         if spread && edit == Edit::Add {
             self.spots[i].clear();
         }
@@ -435,6 +426,9 @@ impl Index {
             for y in lo[1]..=hi[1] {
                 for z in lo[2]..=hi[2] {
                     let key = [x, y, z];
+                    if spread && !cleared {
+                        item.sides = sides(&key, (lo, hi));
+                    }
                     let cell = match edit {
                         Edit::Add => {
                             let (cell, made) = self.cells.get_mut(key, || Members::new(shifting));
@@ -453,10 +447,9 @@ impl Index {
                         false => entry.at,
                     };
                     let kept = (&mut self.entries, &mut self.spots, Some(&key), forgets);
+                    let runs = cell.runs.len();
                     let (at, edited) = alter(cell, edit, at, item, entry.layers, kept);
-                    if uncounted {
-                        cell.spread = 0;
-                    }
+                    let masks = runs != cell.runs.len();
                     match (spread, edit) {
                         (true, Edit::Add) => self.spots[i].push(at),
                         (false, _) => entry.at = at,
@@ -467,6 +460,8 @@ impl Index {
                         if !grows {
                             occupy(&mut self.axes, key, false);
                         }
+                    } else if masks {
+                        self.cells.touch(&key);
                     }
                     cost(self, edited);
                     ord += 1;
@@ -476,21 +471,19 @@ impl Index {
     }
 
     /// Whether each entry of a set is where the index keeps that it is, and is
-    /// its entry's box, layers and spread; and the set counts its entries and
-    /// those spread.
+    /// its entry's box, layers and sides; and the set counts its entries.
     fn finds(&self, set: &Members, key: Option<&Key>) -> bool {
         let listed = set.listed();
-        let spread = listed.iter().filter(|e| e.3).count();
-        let counted = listed.len() == set.len() && spread == set.spread as usize;
-        counted
-            && listed.into_iter().all(|(i, mask, bits, spread, at)| {
+        listed.len() == set.len()
+            && listed.into_iter().all(|(i, mask, bits, reached, at)| {
                 let Some(e) = self.entry(i) else { return false };
-                let kept = match (spread, key, e.span) {
+                let kept = match (reached != 0, key, e.span) {
                     (true, Some(key), Some(span)) => self.spots[i as usize].get(ordinal(key, span)),
                     _ => Some(&e.at),
                 };
-                let spans = e.span.is_some_and(|(lo, hi)| lo != hi);
-                kept == Some(&at) && e.layers == mask && e.aabb.bits() == bits && spread == spans
+                let span = e.span.filter(|(lo, hi)| lo != hi);
+                let want = key.zip(span).map_or(0, |(key, span)| sides(key, span));
+                kept == Some(&at) && e.layers == mask && e.aabb.bits() == bits && reached == want
             })
     }
 
@@ -522,7 +515,7 @@ impl Index {
             && (self.cells.sorted().into_iter())
                 .zip(other.cells.sorted())
                 .all(|((k, a), (l, b))| k == l && alike(a, b));
-        let found = self.cells.found()
+        let found = self.cells.found(&other.cells)
             && self.cells.iter().all(|(k, m)| self.finds(m, Some(k)))
             && self.finds(&self.coarse, None);
         entries && cells && found && alike(&self.coarse, &other.coarse) && self.axes == other.axes
@@ -560,7 +553,7 @@ fn alter(set: &mut Members, edit: Edit, at: u32, item: Item, mask: u32, kept: Ke
     let (entries, spots, key, forgets) = kept;
     let moved = |item: &Item, place: u32| {
         let i = item.index as usize;
-        match item.spread {
+        match item.spread() {
             _ if forgets => {}
             true => {
                 let span = entries[i]
@@ -577,6 +570,13 @@ fn alter(set: &mut Members, edit: Edit, at: u32, item: Item, mask: u32, kept: Ke
         Edit::Take => (at, set.take(at, mask, moved)),
         Edit::Reshape => (at, set.reshape(at, mask, item.min, item.max)),
     }
+}
+
+/// The least and greatest cells the counts of each axis hold.
+fn bounds(axes: &[BTreeMap<i32, u32>; 3]) -> Option<(Key, Key)> {
+    let ends = |i: usize| Some((*axes[i].first_key_value()?.0, *axes[i].last_key_value()?.0));
+    let (x, y, z) = (ends(0)?, ends(1)?, ends(2)?);
+    Some(([x.0, y.0, z.0], [x.1, y.1, z.1]))
 }
 
 /// Counts a cell that comes to hold an entity, or holds none any more, at its
