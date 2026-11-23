@@ -31,7 +31,7 @@ fn guides_are_identical_outside_the_default_section() {
 #[cfg(target_os = "linux")]
 fn the_real_filesystem_refuses_and_detects_the_planted_read() {
     let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../../target/lay1/isolation-{}",
+        "../../target/layout-protocol-output/isolation-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&base).unwrap();
@@ -62,7 +62,7 @@ fn the_real_filesystem_refuses_and_detects_the_planted_read() {
 #[ignore = "build the two static author tools before this package check"]
 fn prebuilt_tools_publish_inside_the_boundary_and_keep_their_assigned_defaults() {
     let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../../target/lay1/prebuilt-check-{}",
+        "../../target/layout-protocol-output/prebuilt-check-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&base).unwrap();
@@ -115,8 +115,10 @@ fn prebuilt_tools_publish_inside_the_boundary_and_keep_their_assigned_defaults()
 
 #[test]
 fn assigned_material_excludes_the_definition_and_reference_source() {
-    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../target/lay1/material-{}", std::process::id()));
+    let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/layout-protocol-output/material-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&base).unwrap();
     let session = base.join("session");
     isolation::directory(&session, Arm::C, &[]).unwrap();

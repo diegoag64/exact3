@@ -1481,5 +1481,5 @@ mod status_tests {
 #[cfg(test)]
 mod item_tests {
     use crate as exact_static_web;
-    include!("../tests/src3.rs");
+    include!("../tests/source_state.rs");
 }

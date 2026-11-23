@@ -60,7 +60,7 @@ test('activation inputs match the runner through refresh and retirement over nat
  const temp=mkdtempSync(resolve(tmpdir(),'exact-initializers-'));let browser,server;
  try{
   const output=resolve(temp,'page.html'),expectedPath=resolve(temp,'expected.json');
-  for(const [target,filter]of [['state_inputs',null],['src3','initializer_activation']]){
+  for(const [target,filter]of [['state_inputs',null],['source_state','initializer_activation']]){
    const run=Bun.spawnSync(['cargo','test','-q','-p','exact-static-web','--test',target,...(filter?[filter]:[]),'--','--include-ignored'],{env:{...process.env,EXACT_INITIALIZERS_PAGE:output,EXACT_INITIALIZERS_EXPECTED:expectedPath},stdout:'inherit',stderr:'inherit'});expect(run.exitCode).toBe(0);
   }
   const html=readFileSync(output,'utf8'),expected=JSON.parse(readFileSync(expectedPath,'utf8'));let requests=0;

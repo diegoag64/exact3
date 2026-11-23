@@ -3,7 +3,7 @@ import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
-import {seeds,seed} from './src3-seeds.mjs';
+import {seeds,seed} from './source-state-seeds.mjs';
 const root=resolve(import.meta.dir,'../..'),sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const canonical=v=>JSON.stringify(v,(_,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.entries(x).sort(([a],[b])=>a.localeCompare(b))):x);
 async function poll(read,want){for(let i=0;i<100;i++){if(canonical(await read())===canonical(want))return;await sleep(10)}expect(await read()).toEqual(want)}
@@ -11,7 +11,7 @@ test('item requests match the runner over native fetch, including retired replie
   const dir=mkdtempSync(resolve(tmpdir(),'exact-items-'));let browser,html,requests=[],pending=[];
   const server=Bun.serve({port:0,fetch(req){if(new URL(req.url).pathname.startsWith('/read/')){requests.push(req.url);return new Promise(done=>pending.push(done));}return new Response(html,{headers:{'content-type':'text/html'}})}});
   try{
-    const proc=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','src3','src3_items_match_runner','--','--include-ignored','--nocapture'],{cwd:root,env:{...process.env,EXACT_SRC3_RECORD:resolve(dir,'journey.json')},stdout:'inherit',stderr:'inherit'});
+    const proc=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','source_state','item_resources_match_runner','--','--include-ignored','--nocapture'],{cwd:root,env:{...process.env,EXACT_ITEM_RESOURCES_JOURNEY:resolve(dir,'journey.json')},stdout:'inherit',stderr:'inherit'});
     expect(await proc.exited).toBe(0);
     const {input,want}=JSON.parse(readFileSync(resolve(dir,'journey.json')));
     browser=await cdpBrowser();
@@ -37,9 +37,9 @@ test('item requests match the runner over native fetch, including retired replie
     await compare(input.html);
     // Native abort suppresses the late callback before the delivery door. The
     // hostless leg separately mutates that door; these seeds exercise native requests.
-    for(const [name,from,to]of seeds.slice(1)){await expect(compare(seed(input.html,from,to)),name).rejects.toThrow();console.info('src3 native seed refused: '+name)}
+    for(const [name,from,to]of seeds.slice(1)){await expect(compare(seed(input.html,from,to)),name).rejects.toThrow();console.info('item resources native seed refused: '+name)}
     for(const [,from,to]of seeds)expect(()=>seed(input.html.replaceAll(from,''),from,to)).toThrow('exactly once');
-    console.info('src3 Chrome: 4 requests (a=3, b=1), 9 frames, 1 native cancellation, 2 behavioral seeds; native fetch');
+    console.info('item resources Chrome: 4 requests (a=3, b=1), 9 frames, 1 native cancellation, 2 behavioral seeds; native fetch');
   }finally{server.stop(true);await browser?.close();rmSync(dir,{recursive:true,force:true})}
 },90000);
 
@@ -47,7 +47,7 @@ test('constructed state is independent in two mounts in one browser realm',async
   const dir=mkdtempSync(resolve(tmpdir(),'exact-constructors-'));let browser,html;
   const server=Bun.serve({port:0,fetch(){return new Response(html,{headers:{'content-type':'text/html'}})}});
   try{
-    const proc=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','src3','src3_constructor_state_matches','--','--include-ignored','--nocapture'],{cwd:root,env:{...process.env,EXACT_SRC3_CONSTRUCTORS_RECORD:resolve(dir,'journey.json')},stdout:'inherit',stderr:'inherit'});
+    const proc=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','source_state','constructor_state_matches','--','--include-ignored','--nocapture'],{cwd:root,env:{...process.env,EXACT_CONSTRUCTOR_STATE_JOURNEY:resolve(dir,'journey.json')},stdout:'inherit',stderr:'inherit'});
     expect(await proc.exited).toBe(0);const {input,want}=JSON.parse(readFileSync(resolve(dir,'journey.json')));
     browser=await cdpBrowser();
     async function compare(document){
@@ -71,8 +71,8 @@ test('constructed state is independent in two mounts in one browser realm',async
     await compare(input.html);
     for(let slot=0;slot<2;slot++){
       const anchor=`let s${slot}=`,value=input.html.split(anchor)[1].split(';')[0];
-      await expect(compare(seed(input.html,anchor+value+';',`${anchor}(globalThis.src3Init${slot}??=(${value}));`))).rejects.toThrow();
+      await expect(compare(seed(input.html,anchor+value+';',`${anchor}(globalThis.sharedInitializer${slot}??=(${value}));`))).rejects.toThrow();
     }
-    console.info('src3 constructors Chrome: 2 mounts, 3 paired frames, 12 text observations, shared record and payload-option seeds refused');
+    console.info('constructor state Chrome: 2 mounts, 3 paired frames, 12 text observations, shared record and payload-option seeds refused');
   }finally{server.stop(true);await browser?.close();rmSync(dir,{recursive:true,force:true})}
 },90000);

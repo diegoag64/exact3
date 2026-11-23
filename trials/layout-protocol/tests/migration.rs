@@ -27,7 +27,7 @@ fn every_app_is_reported_and_its_source_rewrite_keeps_every_box() {
 #[test]
 fn omitting_source_rows_is_refused_by_the_same_layout_comparison() {
     let app = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../../target/lay1/rewrite-fixture-{}",
+        "../../target/layout-protocol-output/rewrite-fixture-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&app).unwrap();

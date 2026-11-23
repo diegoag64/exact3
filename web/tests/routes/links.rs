@@ -451,12 +451,12 @@ fn routes_capture_release_artifacts() {
         sizes[app] = result.result["files"].clone();
     }
     std::fs::write(
-        generate::root().join("target/links1-artifact-hashes.json"),
+        generate::root().join("target/route-release-artifact-hashes.json"),
         serde_json::to_vec_pretty(&hashes).unwrap(),
     )
     .unwrap();
     std::fs::write(
-        generate::root().join("target/links1-artifact-sizes.json"),
+        generate::root().join("target/route-release-artifact-sizes.json"),
         serde_json::to_vec_pretty(&sizes).unwrap(),
     )
     .unwrap();

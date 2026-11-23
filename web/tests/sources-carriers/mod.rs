@@ -455,7 +455,7 @@ fn seeded_requests_clock_release_hook_is_required_once() {
 }
 
 #[test]
-fn seeded_src3_initializers_admit_earlier_state_and_refuse_unavailable_inputs() {
+fn seeded_source_initializers_admit_earlier_state_and_refuse_unavailable_inputs() {
     let original = include_str!("../../../apps/web-fixture/src3-constructors/app.contract");
     let source = original
         .replace(

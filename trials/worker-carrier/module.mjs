@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { brotliCompressSync, constants } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 
-export const out = new URL('../../target/wcar3/', import.meta.url).pathname;
+export const out = new URL('../../target/worker-carrier/', import.meta.url).pathname;
 export const brotli = bytes => brotliCompressSync(bytes, {
   params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
 });

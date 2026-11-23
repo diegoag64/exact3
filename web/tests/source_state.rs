@@ -141,7 +141,7 @@ fn steps() -> Value {
 }
 fn hostless(input: &Value) -> Result<Value, String> {
     let mut child = std::process::Command::new("bun")
-        .arg(root().join("web/tests/src3-page.mjs"))
+        .arg(root().join("web/tests/source-state-page.mjs"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -160,8 +160,8 @@ fn hostless(input: &Value) -> Result<Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
 }
 #[test]
-#[ignore = "hourly: src3 items match runner"]
-fn src3_items_match_runner() {
+#[ignore = "hourly: item resources match runner"]
+fn item_resources_match_runner() {
     let source = include_str!("../../apps/web-fixture/src3-items/app.contract");
     let steps = steps();
     let want = item_journey(source, &steps);
@@ -173,10 +173,12 @@ fn src3_items_match_runner() {
     let input = json!({"html":html,"steps":steps,"ids":ITEM_IDS});
     assert_eq!(hostless(&input).unwrap(), want);
     document_cost(&result, "src3_items");
-    if let Some(path) = std::env::var_os("EXACT_SRC3_RECORD") {
+    if let Some(path) = std::env::var_os("EXACT_ITEM_RESOURCES_JOURNEY") {
         std::fs::write(path, json!({"input":input,"want":want}).to_string()).unwrap();
     }
-    println!("SRC3_ITEMS=4 requests (a=3, b=1), 9 frames, 1 cancellation; return starts fresh");
+    println!(
+        "SOURCE_STATE_ITEMS=4 requests (a=3, b=1), 9 frames, 1 cancellation; return starts fresh"
+    );
 }
 
 fn document_cost(result: &exact_op::Envelope, name: &str) {
@@ -186,8 +188,10 @@ fn document_cost(result: &exact_op::Envelope, name: &str) {
         .iter()
         .find(|f| f["file"] == "index.html")
         .unwrap();
-    println!("SRC3_BYTES={name}: {document}");
-    if name == "src3_items" && std::env::var("EXACT_SRC3_ITEMS_RECORD").as_deref() == Ok("1") {
+    println!("SOURCE_STATE_BYTES={name}: {document}");
+    if name == "src3_items"
+        && std::env::var("EXACT_RECORD_ITEM_RESOURCE_BYTES").as_deref() == Ok("1")
+    {
         let path = root().join("web/ratchets/src3_items.toml");
         let row = std::fs::read_to_string(&path).unwrap();
         let (declaration, _) = row.split_once("\nraw = ").expect("src3_items raw byte row");
@@ -211,7 +215,7 @@ fn document_cost(result: &exact_op::Envelope, name: &str) {
     }
 }
 #[test]
-fn src3_helper_bytes_stay_under_their_rows() {
+fn item_resource_helper_bytes_stay_under_their_rows() {
     let helper = include_str!("../src/sources-keyed.js");
     let mut compressed = vec![];
     {
@@ -223,15 +227,15 @@ fn src3_helper_bytes_stay_under_their_rows() {
         assert!(seen <= limits["src3_members"][key].as_integer().unwrap() as usize);
     }
     println!(
-        "SRC3_HELPER=members {} raw, {} Brotli",
+        "SOURCE_STATE_HELPER=members {} raw, {} Brotli",
         helper.len(),
         compressed.len()
     );
 }
 
 #[test]
-#[ignore = "hourly: seeded src3 items comparison refuses identity and lifetime defects"]
-fn seeded_src3_items_comparison_refuses_identity_and_lifetime_defects() {
+#[ignore = "hourly: seeded item resources comparison refuses identity and lifetime defects"]
+fn seeded_item_resource_comparison_refuses_identity_and_lifetime_defects() {
     let source = include_str!("../../apps/web-fixture/src3-items/app.contract");
     let steps = steps();
     let want = item_journey(source, &steps);
@@ -258,13 +262,13 @@ fn seeded_src3_items_comparison_refuses_identity_and_lifetime_defects() {
         assert_eq!(html.matches(from).count(), 1, "{name}");
         let seen = hostless(&json!({"html":html.replace(from,to),"steps":steps,"ids":ITEM_IDS}));
         assert!(seen.as_ref() != Ok(&want), "seed {name}");
-        println!("SRC3_SEED_REFUSED={name}");
+        println!("SOURCE_STATE_SEED_REFUSED={name}");
     }
 }
 
 #[test]
-#[ignore = "hourly: src3 items refresh duplicates and single key share the row mechanism"]
-fn src3_items_refresh_duplicates_and_single_key_share_the_row_mechanism() {
+#[ignore = "hourly: item resources refresh duplicates and single key share the row mechanism"]
+fn item_resources_refresh_duplicates_and_single_key_share_the_row_mechanism() {
     let original = include_str!("../../apps/web-fixture/src3-items/app.contract");
     let schedules = [
         json!([{"reply":0,"body":"A"},{"reply":1,"body":"B"},{"press":"refresh"},{"reply":3,"body":"fresh B"},{"reply":2,"body":"fresh A"}]),
@@ -309,8 +313,8 @@ fn src3_items_refresh_duplicates_and_single_key_share_the_row_mechanism() {
 }
 
 #[test]
-#[ignore = "hourly: src3 items generated scalar keys all reach the comparison"]
-fn src3_items_generated_scalar_keys_all_reach_the_comparison() {
+#[ignore = "hourly: item resources generated scalar keys all reach the comparison"]
+fn item_resources_generated_scalar_keys_all_reach_the_comparison() {
     let original = include_str!("../../apps/web-fixture/src3-items/app.contract");
     let mut accepted = 0;
     for kind in exact_plan::TypeKind::ALL {
@@ -347,8 +351,8 @@ fn src3_items_generated_scalar_keys_all_reach_the_comparison() {
 }
 
 #[test]
-#[ignore = "hourly: src3 items keep keys while arguments and membership change"]
-fn src3_items_keep_keys_while_arguments_and_membership_change() {
+#[ignore = "hourly: item resources keep keys while arguments and membership change"]
+fn item_resources_keep_keys_while_arguments_and_membership_change() {
     let source = r#"shape Item
   id: string
   query: string
@@ -421,18 +425,18 @@ fn constructor_case(source: &str) -> (Value, Value) {
     )
 }
 #[test]
-#[ignore = "hourly: src3 constructor state matches independent runner instances"]
-fn src3_constructor_state_matches_independent_runner_instances() {
+#[ignore = "hourly: constructor state matches independent runner instances"]
+fn constructor_state_matches_independent_runner_instances() {
     let source = include_str!("../../apps/web-fixture/src3-constructors/app.contract");
     let (input, want) = constructor_case(source);
     assert_eq!(hostless(&input).unwrap(), want);
-    if let Some(path) = std::env::var_os("EXACT_SRC3_CONSTRUCTORS_RECORD") {
+    if let Some(path) = std::env::var_os("EXACT_CONSTRUCTOR_STATE_JOURNEY") {
         std::fs::write(path, json!({"input":input,"want":want}).to_string()).unwrap();
     }
-    println!("SRC3_CONSTRUCTORS=2 instances, 3 paired frames, 12 text observations, no shared initializer objects");
+    println!("SOURCE_STATE_CONSTRUCTORS=2 instances, 3 paired frames, 12 text observations, no shared initializer objects");
 }
 #[test]
-fn seeded_src3_constructor_initializers_cannot_share_mutable_objects() {
+fn seeded_constructor_initializers_cannot_share_mutable_objects() {
     let source = include_str!("../../apps/web-fixture/src3-constructors/app.contract");
     let (input, want) = constructor_case(source);
     for slot in 0..2 {
@@ -449,14 +453,14 @@ fn seeded_src3_constructor_initializers_cannot_share_mutable_objects() {
             .0;
         seeded["html"] = json!(html.replace(
             &format!("{anchor}{value};"),
-            &format!("{anchor}(globalThis.src3Init{slot}??=({value}));")
+            &format!("{anchor}(globalThis.sharedInitializer{slot}??=({value}));")
         ));
         let seen = hostless(&seeded).unwrap();
         assert_ne!(seen, want, "shared constructor {slot}");
         assert_eq!(seen["aliased"], true);
     }
     println!(
-        "SRC3_SEEDS=shared record and payload-option initializers refused across two instances"
+        "SOURCE_STATE_SEEDS=shared record and payload-option initializers refused across two instances"
     );
 }
 

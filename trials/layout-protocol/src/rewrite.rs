@@ -77,7 +77,7 @@ pub fn source(
         }
     }
     let output = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/lay1/source-rewrites")
+        .join("../../target/layout-protocol-output/source-rewrites")
         .join(std::process::id().to_string())
         .join(format!(
             "{}-{}",

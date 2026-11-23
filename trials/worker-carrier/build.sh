@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export CARGO_INCREMENTAL=0
-trial="$PWD/trials/wcar3/Cargo.toml"
-out="$PWD/target/wcar3"
+trial="$PWD/trials/worker-carrier/Cargo.toml"
+out="$PWD/target/worker-carrier"
 mkdir -p "$out"
 
 CARGO_TARGET_DIR="$out/full" cargo build --locked -p caltrain-logic --target wasm32-unknown-unknown --release

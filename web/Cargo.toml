@@ -38,8 +38,8 @@ name = "sources-requests"
 path = "tests/support/sources-requests-test.rs"
 
 [[test]]
-name = "src3"
-path = "tests/support/src3-test.rs"
+name = "source_state"
+path = "tests/support/source_state-test.rs"
 
 [[test]]
 name = "state_inputs"

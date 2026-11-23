@@ -4,6 +4,7 @@ import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {publish} from './publish.mjs';
 import {observe,wrong} from './geometry.mjs';
 const here=import.meta.dir,root=resolve(here,'../..');
+const output=join(root,'target/layout-protocol-output');
 export function readTask(id){const dir=join(here,'tasks',id),task=JSON.parse(readFileSync(join(dir,'task.json')));if(typeof task.conditions==='string')task.conditions=JSON.parse(readFileSync(resolve(dir,task.conditions)));return task;}
 export const seeds=['clipped-text','one-width-overflow','mirrored-direction','missing-element','unreachable-control','squeezed-content'];
 export function conditionsOf(task){
@@ -12,7 +13,8 @@ export function conditionsOf(task){
  return c.widths.flatMap(width=>c.root_font_px.flatMap(font=>c.directions.map(direction=>({width,font,direction}))));
 }
 export async function run(tasks,{record=false,publisher=publish}={}){
- const out=mkdtempSync(join(root,'target/lay1/layout-web-')),failures=[],readings=[];
+ mkdirSync(output,{recursive:true});
+ const out=mkdtempSync(join(output,'layout-web-')),failures=[],readings=[];
  let browser,send,evaluate,currentSite;
  const server=Bun.serve({port:0,fetch(req){const url=new URL(req.url);let path=decodeURIComponent(url.pathname);if(path==='/')path='/index.html';return new Response(Bun.file(join(currentSite,path)),{headers:{'Content-Type':path.endsWith('.html')?'text/html':path.endsWith('.js')?'text/javascript':'application/octet-stream','Cache-Control':'no-store'}});}});
  async function launch(){
@@ -104,5 +106,5 @@ if(import.meta.main){
  const ids=process.argv.slice(2);const tasks=(ids.length?ids:readdirSync(join(here,'tasks')).filter(id=>existsSync(join(here,'tasks',id,'task.json'))&&JSON.parse(readFileSync(join(here,'tasks',id,'task.json'))).status==='web-ready')).map(readTask);
  const result=await run(tasks,{record:process.env.LAYOUT_RECORD==='1'});
  const set=JSON.parse(readFileSync(join(here,'tasks.json')));result.coverage={finished:set.tasks.filter(t=>readTask(t.id).status==='web-ready').length,total:30,pending:set.tasks.filter(t=>readTask(t.id).status!=='web-ready').map(t=>t.id)};
- writeFileSync(join(root,'target/lay1/browser-reading.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result,null,2));if(result.failures.length)process.exitCode=1;
+ writeFileSync(join(output,'browser-reading.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result,null,2));if(result.failures.length)process.exitCode=1;
 }

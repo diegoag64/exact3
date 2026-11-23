@@ -6,9 +6,9 @@ import { chromium, chromiumSandboxArgs } from '../../tools/browser/launch.mjs';
 import { calls, oracle } from './oracle.mjs';
 import { origin, trialRoute } from './origin.mjs';
 
-const rounds = Number(process.env.WCAR3_ROUNDS ?? 11);
-const repeats = Number(process.env.WCAR3_REPEATS ?? 40);
-const longCount = Number(process.env.WCAR3_WORK ?? 30000000);
+const rounds = Number(process.env.WORKER_CARRIER_ROUNDS ?? 11);
+const repeats = Number(process.env.WORKER_CARRIER_REPEATS ?? 40);
+const longCount = Number(process.env.WORKER_CARRIER_WORK ?? 30000000);
 assert.ok(Number.isInteger(rounds) && rounds >= 1);
 assert.ok(Number.isInteger(repeats) && repeats >= 1);
 const expected = oracle().values;
@@ -104,7 +104,7 @@ async function variants() {
     const { context, page } = await pageFor(profiles.unthrottled);
     try {
       await navigate(page, trialRoute(name, 'worker'));
-      const first = process.env.WCAR3_SEED === 'wrong-answer' ? calls.south : calls.north;
+      const first = process.env.WORKER_CARRIER_SEED === 'wrong-answer' ? calls.south : calls.north;
       correctness(await page.evaluate(request => trial.start('worker', request), first), 'north');
       // Same instance, reversed order, then another pass through retained state.
       const replies = await page.evaluate(async requests => {

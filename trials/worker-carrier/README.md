@@ -2,14 +2,14 @@
 
 This experiment measures Caltrain's existing Rust sources. It has its own Cargo
 workspace and writes builds and readings under the parent worktree's
-`target/wcar3/`.
+`target/worker-carrier/`.
 
 Run from the repository root with the pinned Rust target and the repository's Bun
 and Chromium tools installed.
 
 ```sh
-trials/wcar3/build.sh
-bun trials/wcar3/module.mjs
+trials/worker-carrier/build.sh
+bun trials/worker-carrier/module.mjs
 ```
 
 The first two builds are the checked-in Caltrain logic package. `full` uses
@@ -25,8 +25,8 @@ An initial or maximum page is 65,536 bytes. Section sizes exclude section header
 ## Chromium
 
 ```sh
-bun trials/wcar3/run.mjs > target/wcar3/browser.json
-bun trials/wcar3/summary.mjs target/wcar3/browser.json
+bun trials/worker-carrier/run.mjs > target/worker-carrier/browser.json
+bun trials/worker-carrier/summary.mjs target/worker-carrier/browser.json
 ```
 
 The browser test serves a minified page and dedicated module worker over
@@ -51,14 +51,14 @@ the timed carrier build. Browser transport buffers include a seven-byte
 success wrapper on a reply. Chrome's timer resolution may round a short
 codec interval to zero.
 
-`WCAR3_ROUNDS` and `WCAR3_REPEATS` select the repetition counts for a shorter
-diagnostic run. `WCAR3_WORK` changes the finite stress size. The checked
+`WORKER_CARRIER_ROUNDS` and `WORKER_CARRIER_REPEATS` select the repetition counts for a shorter
+diagnostic run. `WORKER_CARRIER_WORK` changes the finite stress size. The checked
 receipt uses their defaults. The wrong-board seed sends the south query and
 requires that the native north comparison fail, after the real worker
 answered:
 
 ```sh
-WCAR3_SEED=wrong-answer WCAR3_ROUNDS=1 WCAR3_REPEATS=1 bun trials/wcar3/run.mjs
+WORKER_CARRIER_SEED=wrong-answer WORKER_CARRIER_ROUNDS=1 WORKER_CARRIER_REPEATS=1 bun trials/worker-carrier/run.mjs
 ```
 
 The receipt's complete transfer closure is for the test page. The proxy also
@@ -69,7 +69,7 @@ controls in the closure.
 ## Bake
 
 ```sh
-bun trials/wcar3/bake.mjs
+bun trials/worker-carrier/bake.mjs
 ```
 
 The native driver calls the original data crate. The interpreter validates

@@ -99,7 +99,7 @@ fn aliases_are_equal_in_both_arms_and_zstack_is_one_cell() {
 #[test]
 fn the_web_build_reads_its_own_manifest_selection_and_refuses_an_unknown_set() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../../target/lay1/manifest-selection-{}",
+        "../../target/layout-protocol-output/manifest-selection-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&root).unwrap();
