@@ -8,6 +8,6 @@ gate = false
 
 platform = "macos"
 
-paths = ["game/data", "game/derive", "game/math", "game/store", "game/core", "game/fixtures/drift"]
+paths = ["game/data", "game/derive", "game/math", "game/store", "game/core", "game/fixtures/drift", "game/scripts/three-architectures", "game/scripts/hash-wasm.mjs"]
 
 reason = "The fixed 600-tick simulation hash agrees on all three delivery architectures hourly."

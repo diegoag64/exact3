@@ -1,0 +1,15 @@
+check = "bun game/fixtures/lantern-field/web/build.mjs"
+
+builds = "The check builds the delivery host and Lantern Field Wasm before assembling its browser page."
+
+exclusive = ["build-directory"]
+
+gate = false
+
+platform = "macos"
+
+requires = ["rustup run nightly-2026-08-21 rustc --print sysroot", "command -v wasm-tools", "command -v brotli"]
+
+paths = ["game/fixtures/lantern-field", "game/web", "game/core", "game/render-core", "game/2d", "game/mesh"]
+
+reason = "Lantern Field's assembled browser page builds hourly; its hostless whole-game laws block separately."

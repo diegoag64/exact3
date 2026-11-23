@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-guide"
+measured_ms = 87
+budget_ms = 200
+readings_ms = [87, 77, 74, 74, 74]
+
+gate = true
+
+paths = ["game/guide", "game/GUIDE.md"]
+
+reason = "The compiled guide examples and end-to-end authoring laws block changes to the guide or its source Markdown."

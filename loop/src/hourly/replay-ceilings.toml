@@ -42,6 +42,7 @@ grow = [
   [1, "The game engine's base rows extend the cold replay."],
   [22, "The core and renderer rows extend the cold replay."],
   [13, "The capability rows extend the cold replay."],
+  [34, "The added game crate tests and hourly architecture and browser rows extend the cold replay."],
 ]
 
 [shared_writers]
@@ -69,6 +70,7 @@ grow = [
   [7, "The renderer layer's seven blocking and hourly rows build in the game workspace's build directory."],
   [11, "The core-only capability layer's eleven blocking and hourly rows build in the game workspace's build directory."],
   [2, "The browser host's native and browser rows build in the game workspace's build directory."],
+  [9, "The added game crate tests and hourly architecture and browser rows build in the game workspace's build directory."],
 ]
 
 [measured_seconds]

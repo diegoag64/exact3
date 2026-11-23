@@ -6,7 +6,7 @@ exclusive = ["build-directory"]
 
 gate = false
 
-paths = ["game/store", "game/core"]
+paths = ["game/store", "game/core", "game/scripts/miri"]
 
 requires = ["rustup run nightly-2026-08-21 cargo miri --version"]
 
