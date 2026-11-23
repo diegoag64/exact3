@@ -1059,8 +1059,8 @@ async function mixedPlacement(page, frames, ordinary = false) {
   expect(parseFloat(after)).toBe(parseFloat(before[0]) + 80);
 }
 
-// `expect(promise).rejects` runs the event loop itself while it waits, which spaces a
-// gesture's wheel packets seconds apart; a seeded gesture awaits its own failure instead.
+// Await the browser before matching its error. Bun's promise matcher can delay
+// Playwright I/O, including consecutive wheel packets.
 const failure = run => run.then(() => { throw Error('the seeded page passed'); }, error => error.message);
 
 export function registerMeasuredCases({ withPage, frames, seed, changeDocument, engine, replyUrl }) {
@@ -1324,8 +1324,8 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
   test('a retained row walk fails the reset work bound', async () => {
     const check = 'node.windowRowWork.resetChecks=(node.windowRowWork.resetChecks??0)+1;';
     seed('element', 'development', 'reset-row-walk', check, check + 'for(const row of rows)' + check, '-deep');
-    await expect(withPage('element', 'development', page => deepReset(page, 'element', frames, 'width', { size: 8 }),
-      '-reset-row-walk', pauseRowMeasurements)).rejects.toThrow('at most one reset check per band pass');
+    expect(await failure(withPage('element', 'development', page => deepReset(page, 'element', frames, 'width', { size: 8 }),
+      '-reset-row-walk', pauseRowMeasurements))).toContain('at most one reset check per band pass');
   });
   if (engine === 'chromium') test('programmatic travel fails the end acceptance', async () => {
     seed('element', 'release', 'count-correction-as-travel', 'state.y=port.scrollTop;if(anchor)anchor.y=state.y;', 'if(anchor)anchor.y=port.scrollTop;', '-anchor-travel');

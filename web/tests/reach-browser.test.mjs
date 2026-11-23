@@ -90,21 +90,18 @@ const paging={
     {offset:2061},{offset:2062},{offset:0},{offset:2061}],
   states:['0|true|false|0','20|false|false|0','20|false|false|0','20|true|false|1',
     '40|false|false|1','40|true|false|2','60|false|false|2','60|false|false|3',
-    '60|false|false|3','60|false|false|3','60|false|false|3'],
+    '60|false|false|3','60|false|false|3','60|false|false|4'],
   requests:3,
 };
-test('window paging mounts the margin edge and repeats only after data grows',async()=>{
+test('window paging mounts the margin edge without requesting past the final page',async()=>{
   await compare(s=>s,false,paging);
   const seed=replaceOnce(data.html,'windowEdgePins(state,first,end,offset,height,pins);','');
   expect(await refusalMessage(compare(()=>seed,false,paging))).toContain('20|true|false|1');
 },30000);
-test('window paging keeps a failed page settled while the same edge leaves and returns',async()=>{
-  await compare(s=>s,false,{
-    steps:[{rows:20},{offset:461},{status:500},{offset:0},{offset:461}],
-    states:['0|true|false|0','20|false|false|0','20|true|false|1','20|false|true|1',
-      '20|false|true|1','20|false|true|1'],
-    requests:2,
-  });
+test('window paging agrees with the runner through failure, unchanged retry and band reentry',async()=>{
+  await compare();
+  const seed=replaceOnce(data.html,'if(!within)armed=true;','');
+  expect(await refusalMessage(compare(()=>seed))).toMatch(/Expected: "20\|true\|false\|2"\s+Received: "20\|false\|true\|1"/);
 },30000);
 for(const [name,from,to,reason=/expect\(/]of [
     ['every scroll','if(within&&armed)','if(within)'],
@@ -146,8 +143,7 @@ test('arithmetic matches the runner boundary; observer includes the zero-area bo
       for(const offset of [row.boundary+2,row.boundary+641,row.boundary+642,row.boundary+700])await scroll(offset);
       await evaluate("document.querySelector('[data-testid=grow-one]').click()");await evaluate(frame);
       for(const offset of [row.boundary+700,row.boundary+701,1000,row.boundary+700])await scroll(offset);
-      // The runner rearms on exit. A window keeps the same accepted edge disarmed.
-      expect(values).toEqual([...row.counts.slice(0,-1),row.counts.at(-2)]);
+      expect(values).toEqual(row.counts);
     });
     console.info(`reach boundary ${mechanism} ${row.margin}: ${JSON.stringify(seen)}`);
   }
