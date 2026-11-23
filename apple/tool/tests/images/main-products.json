@@ -92,7 +92,7 @@
     "sha256": "1988f829fdaaf9d50fc5d42d9c501b52b30803dcd421ca43ec38e2301bb0ea11",
     "content_sha256": "0981bdc47581b9a9125f3261036fda405986519b2efc7605e70d34e472da90dd",
     "control_content_sha256": "3d1302987c05d6e9e1cf2b5a7a531c66515972fba52838cdbb1fd7cde6783bc9",
-    "why": "Delivered image reuse, same-turn flight retention and published frame sizing reduce linked text by 1,604 bytes. The linker-synthesized group grows by 103 bytes.",
+    "why": "Delivered image reuse, same-turn flight retention and published frame sizing reduce linked text by 1,604 bytes. The linker-synthesized group grows by 103 bytes. Skipping the scene walk for a quiet scroll report adds 4 bytes of linked text.",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -128,7 +128,7 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 4003548,
+      "__TEXT,__text": 4003552,
       "__TEXT,__unwind_info": 26696
     }
   },
@@ -137,7 +137,7 @@
     "sha256": "073f428e68c88c5540d191cd1c6968ca47681be492a001394a8559c9ecadd658",
     "content_sha256": "e79c81e1ac64afef746512e4a5375db59ae749457ef37a5a1834d3184fdbc41a",
     "control_content_sha256": "6366d83b82cfd32ae46758d8afb435fe80482f15423a7b877f9b2da733f76908",
-    "why": "Authored identifiers link the retained reader and recycled-row projection, adding 9,640 linked text bytes within existing text pages and 544 link-edit bytes.",
+    "why": "Authored identifiers link the retained reader and recycled-row projection, adding 9,640 linked text bytes within existing text pages and 544 link-edit bytes. Skipping the scene walk for a quiet scroll report adds 52 bytes of linked text.",
     "sections": {
       "__DATA,__bss": 216,
       "__DATA,__data": 10768,
@@ -173,7 +173,7 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1036,
       "__TEXT,__swift5_types": 80,
-      "__TEXT,__text": 4156364,
+      "__TEXT,__text": 4156416,
       "__TEXT,__unwind_info": 25360
     }
   },
