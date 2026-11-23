@@ -624,7 +624,34 @@ exact_game_web::export!(GuideGame);
 
 What goes wrong: explicit advance under the live clock says “clock live; fix: hold it before explicit advance”.
 
-## 15. When it is slow or large
+## 15. A window
+
+The one thing to know is that the native host runs the same world as the page, and a held run draws the same frames every time.
+
+`exact_game_native::run` takes the game's `Options` (its start, made from the game's `Identity` and its arguments, with its seed and the producers that draw it; its `Bindings`; its view's size in points) and reads the command line. A save carries the identity, and a load of another game's save is refused. With no flags it opens a window. The window's thread only forwards events; a world thread owns the world and the device, ticks, draws and presents in turn, and rests, submitting nothing, while nothing changes. Keys reach the world through the game's `Bindings` by their W3C names, and a pointer arrives in sixty-fourths of a point of the view.
+
+`--held --ticks N` opens no window and runs no clock. `--input FILE` gives it a script, one step a line: `30 key KeyD down`, `40 pointer 100 80 down` (pixels of the view, negative outside it), `45 focus lost`, `50 size 400x300 2` (points at a scale), `55 args <hex>` (the game's arguments in the core's encoding, which is how a paused game resumes), `60 draw 0.5`. `--hash`, `--screenshot PNG`, `--report JSON` and `--save FILE` give what it ran to; a save is written with `FILE.devices` beside it, the keys and buttons held, and `--load FILE` starts from both, so a key held across the save is released as it would have been. `--offscreen --seconds T` runs the live clock on an offscreen target and prints the frames' timings.
+
+```rust
+use exact_game_native::Options;
+
+/// `fn main() -> std::process::ExitCode { exact_game_native::run(window()) }`
+pub fn window() -> Options<GuideGame> {
+    // The guide's game reads no simulation content; its logic digest is not published.
+    let start = exact_game_native::Start::new(Identity::default(), GuideArgs::default());
+    let start = start.seed(11).producers(|r| r.add(sprites()));
+    Options {
+        title: "Guide",
+        start,
+        bindings: bindings(),
+        size: [640.0, 360.0],
+    }
+}
+```
+
+What goes wrong: a script given without `--held` is refused as “a script needs a held clock; fix: add --held”.
+
+## 16. When it is slow or large
 
 The one thing to know is to measure the stage that owns the work before changing architecture.
 

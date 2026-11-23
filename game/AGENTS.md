@@ -31,8 +31,10 @@ Start with [`GUIDE.md`](GUIDE.md) when writing a game. It takes an author from t
 | `exact-game-bench` | `bench` | The two measurements of LLP 1183 §8. |
 | `exact-game-compare` | `trials/compare` | A comparison trial over fixed simulations and cost laws. |
 | `exact-game-web` | `web` | The Wasm host boundary, bounded refusal reports and browser fixture. |
+| `exact-game-native` | `native` | The native host: `Host` (one `Sim`, its `Renderer` and views, driven by plain calls), the `Clock`, a world thread that ticks, draws and presents serially, a window whose thread only forwards, and held runs of a script with no window. |
 
 No cargo features, no `build.rs`, no other dependency but the device's commands (`../gpu/device`), and in the render core's tests the executor that draws them (`../gpu/wgpu`). A capability is its own crate.
+The native host alone depends on the executor (`../gpu/wgpu`) and a window library (`winit`); no crate a page links depends on it.
 
 ## Commands (from the repository's root; at most four build jobs)
 
@@ -43,6 +45,8 @@ No cargo features, no `build.rs`, no other dependency but the device's commands 
 - A scenario line is always passed, failed, refused or unverified, and its report keeps a stopping save.
 - `cargo test --manifest-path game/Cargo.toml -p exact-game-render-core -p exact-game-2d -p exact-game-mesh`: the renderer's acceptance check. `tests/hostless.rs`, `tests/defects.rs` and `tests/refusals.rs` need no GPU; `tests/gpu.rs`, `tests/passes.rs` and `tests/mesh.rs` draw on this machine's adapter with no window, and report themselves not run where there is none.
 - `cargo test --manifest-path game/Cargo.toml -p exact-game-clips`: the clips' acceptance check, hostless; each `seeded_` test is a failure it must refuse, and `tests/cost.rs` prints what `advance` and a sample cost. `game/clips/scripts/three-architectures`: its table of samples' digest on this machine, x86-64 and wasm32 under Bun.
+- `cargo test --manifest-path game/Cargo.toml -p exact-game-native`: the native host's acceptance check; `tests/hostless.rs` and `tests/turns.rs` need no GPU or window, `tests/gpu.rs` draws offscreen and reports itself not run with no adapter.
+- `cargo run --manifest-path game/Cargo.toml -p exact-game-native --example drift` (or `lantern-field`): the game in a window; `-- --held --ticks 60 --hash` runs it with no window.
 - `cargo fmt --manifest-path game/Cargo.toml --all -- --check` and `cargo clippy --manifest-path game/Cargo.toml --all-targets -- -D warnings`.
 - `cargo test --manifest-path game/Cargo.toml -p exact-game-collide -p exact-game-physics-kinematic`: physics' acceptance check; `tests/collide/reference.rs` is the shape tests' independent reference.
 - `game/kinematic/scripts/three-architectures`: the kinematic script's digest on this machine, x86-64 and wasm32 under Bun; `cargo run --release -p exact-game-physics-kinematic --example kinematic_bench`: its timings.

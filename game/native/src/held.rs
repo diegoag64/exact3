@@ -1,0 +1,372 @@
+//! A held run: a script drives the world with no window and no clock, so two runs
+//! of one script draw the same frames, and the picture is drawn offscreen.
+use crate::world::{Display, Event, Held, Shown, World, VIEW};
+use crate::{Command, Gpu, Host, Options, Seed};
+use exact_game_core::Tick;
+use exact_game_core::{data, Game, InputEvent, InputKind, Player, Pointer, PointerPhase as Phase};
+use exact_game_input::PointerButton;
+use exact_game_render_core::LookReport;
+use exact_gpu_device::Frame;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// One step of a script: a device event, the game's arguments in the core's
+/// encoding (which is how a paused game is resumed), or a draw at a phase.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Event(Event),
+    Args(Vec<u8>),
+    Draw(f32),
+}
+
+const GRAMMAR: &str = "write `<tick> key <Code> down|up`, `button <Name> down|up`, `pointer <x> <y> down|move|up|cancel`, `focus lost|gained`, `size <W>x<H> <scale>`, `args <hex>` or `draw <phase>`";
+
+fn line(words: &[&str]) -> Option<Line> {
+    let signed = |w: &str| w.parse::<f64>().ok().filter(|v| v.is_finite());
+    let number = |w: &str| signed(w).filter(|v| *v >= 0.0);
+    let down = |w: &str| ["up", "down"].iter().position(|d| *d == w).map(|i| i == 1);
+    let names = ["down", "move", "up", "cancel"];
+    let phase = |w| names.iter().position(|n| *n == w);
+    let event = match *words {
+        ["key", code, d] => Event::Key(code.into(), down(d)?),
+        ["button", b, d] => Event::Button(PointerButton::parse(b)?, down(d)?),
+        ["pointer", x, y, p] => {
+            let phase = [Phase::Down, Phase::Move, Phase::Up, Phase::Cancel][phase(p)?];
+            Event::Pointer([signed(x)?, signed(y)?], phase)
+        }
+        ["focus", "lost"] => Event::Focus(false),
+        ["focus", "gained"] => Event::Focus(true),
+        ["size", size, scale] => {
+            let ((w, h), scale) = (size.split_once('x')?, number(scale)?);
+            let pixels = |v: &str| number(v).map(|v| (v * scale).round() as u32);
+            Event::Size([pixels(w)?, pixels(h)?], scale)
+        }
+        ["draw", phase] => return Some(Line::Draw(number(phase)? as f32)),
+        ["args", hex] if hex.len() % 2 == 0 => {
+            let byte = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+            let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(byte).collect();
+            return bytes.map(Line::Args);
+        }
+        _ => return None,
+    };
+    Some(Line::Event(event))
+}
+
+/// Reads a script: one step a line, `<tick> <step>`, in tick order; `#` starts a
+/// comment. A position is in pixels of the view; a size is in points at a scale.
+pub fn script(text: &str) -> Result<Vec<(u64, Line)>, String> {
+    let mut out: Vec<(u64, Line)> = vec![];
+    for (n, text) in text.lines().enumerate() {
+        let code = text.split('#').next().unwrap_or("");
+        let words: Vec<&str> = code.split_whitespace().collect();
+        let Some((tick, words)) = words.split_first() else {
+            continue;
+        };
+        let Some((tick, line)) = tick.parse().ok().zip(line(words)) else {
+            let (n, text) = (n + 1, text.trim());
+            return Err(format!("script line {n}: `{text}` refused; fix: {GRAMMAR}"));
+        };
+        if out.last().is_some_and(|(last, _)| *last > tick) {
+            return Err(format!("script line {}: fix: order lines by tick", n + 1));
+        }
+        out.push((tick, line));
+    }
+    Ok(out)
+}
+
+/// Where a save's resume data is: beside it, with `.devices` added to its name.
+/// Its first line, `resume <digest> <tick> <count>`, names the save it was written
+/// with and how many controls were held; then one line each, `key <Code>`,
+/// `button <Name>` or `contact <x> <y> <width> <height>` (in sixty-fourths of a
+/// point), so that a run that loads the save releases them as the run that wrote
+/// it would have.
+pub fn devices(save: &Path) -> PathBuf {
+    let mut path = save.as_os_str().to_owned();
+    path.push(".devices");
+    path.into()
+}
+
+fn resume_text(save: &[u8], tick: u64, held: &[Held]) -> String {
+    let mut text = format!("resume {:016x} {tick} {}\n", hash(save), held.len());
+    for held in held {
+        text += &match held {
+            Held::Key(code) => format!("key {code}\n"),
+            Held::Button(button) => format!("button {}\n", button.as_str()),
+            Held::Contact(Pointer {
+                position: [x, y],
+                view_size: [w, h],
+                ..
+            }) => format!("contact {x} {y} {w} {h}\n"),
+        };
+    }
+    text
+}
+
+/// What the save at `path`, of `bytes` at `tick`, says was held; refuses resume
+/// data that is missing, empty, cut short, or another save's.
+fn resume_data(path: &Path, bytes: &[u8], tick: u64, unchecked: bool) -> Result<Vec<Held>, String> {
+    let at = devices(path);
+    let refuse = |why: String| {
+        let at = at.display();
+        format!("the resume data `{at}` {why}; fix: keep the resume data written with the save beside it")
+    };
+    let text = String::from_utf8_lossy(&read(&at).map_err(refuse)?).into_owned();
+    let (mut lines, n) = (text.lines(), |w: &str| w.parse::<i64>().ok());
+    let head: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
+    let held = |words: &[&str]| match *words {
+        ["key", code] => Some(Held::Key(code.into())),
+        ["button", name] => PointerButton::parse(name).map(Held::Button),
+        ["contact", x, y, w, h] => Some(Held::Contact(Pointer {
+            position: [n(x)? as i32, n(y)? as i32],
+            view_size: [n(w)? as u32, n(h)? as u32],
+            view: VIEW.0,
+            phase: Phase::Down,
+            ray: None,
+        })),
+        _ => None,
+    };
+    let held: Vec<Held> = lines
+        .map(|text| held(&text.split_whitespace().collect::<Vec<_>>()).ok_or(text))
+        .collect::<Result<_, _>>()
+        .map_err(|text| refuse(format!("has `{text}`, which is not a control held")))?;
+    let ours = format!("{:016x}", hash(bytes));
+    let why = match head[..] {
+        _ if unchecked => return Ok(held),
+        [] => "is empty".into(),
+        ["resume", _, at, _] if n(at) != Some(tick as i64) => {
+            format!("is stale: it was written with a save at tick {at}, and this save is at tick {tick}")
+        }
+        ["resume", digest, _, _] if digest != ours => format!("is another save's: it was written with a save of digest {digest}, and this one's is {ours}"),
+        ["resume", _, _, count] if n(count) == Some(held.len() as i64) => return Ok(held),
+        ["resume", _, _, count] => format!("lists {} controls held where its first line says {count}", held.len()),
+        _ => "does not begin `resume <digest> <tick> <count>`".into(),
+    };
+    Err(refuse(why))
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    let mut hasher = data::Hasher::new();
+    hasher.bytes(bytes);
+    hasher.finish()
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{}: {e}; fix: name a readable file", path.display()))
+}
+
+/// What a held run drew: each frame's tick, phase and digest; the last picture
+/// and its report; the world's hash.
+pub struct Drawn {
+    pub frames: Vec<(u64, f32, u64)>,
+    pub picture: Option<Vec<u8>>,
+    pub report: LookReport,
+    pub hash: u64,
+}
+
+/// The digest of a frame as every host encodes it.
+pub fn digest(frame: &Frame) -> u64 {
+    hash(&exact_gpu_device::encode(frame))
+}
+
+/// A display that executes nothing: a run that asks for no picture needs no device.
+impl Display for () {
+    fn show(&mut self, _: Frame, _: bool) -> Result<Shown, String> {
+        Ok(Shown::Done(None))
+    }
+    fn resize(&mut self, _: [u32; 2]) -> Result<(), String> {
+        Ok(())
+    }
+    fn paced(&self) -> bool {
+        false
+    }
+    fn describe(&self) -> String {
+        "no device".into()
+    }
+}
+
+/// Runs `command.ticks` ticks from the start, or from the loaded save, through
+/// the script, drawing at each `draw` and at phase 1 after the last tick. The
+/// picture is drawn on the GPU when a screenshot or a report asks for it. A world
+/// that stays paused is refused with how to resume it.
+pub fn run<G: Game>(options: &Options<G>, command: &Command) -> Result<(World<G>, Drawn), String> {
+    let text = command.input.as_deref().map(read).transpose()?;
+    let lines = script(&String::from_utf8_lossy(&text.unwrap_or_default()))?;
+    let mut lines = lines.into_iter().peekable();
+    let mut host = Host::seeded_new(options.start.clone(), command.seed)?;
+    let held = match &command.load {
+        Some(path) => {
+            let bytes = read(path)?;
+            host.load(&bytes)?;
+            let unchecked = host.seeded(Seed::ResumeUnchecked);
+            resume_data(path, &bytes, host.sim().tick().0, unchecked)?
+        }
+        None => vec![],
+    };
+    let size = command.size.unwrap_or(options.size);
+    host.attach(VIEW, size, command.scale.unwrap_or(1.0))?;
+    let display: Box<dyn Display> = match command.screenshot.is_some() || command.report.is_some() {
+        true => Box::new(Gpu::offscreen(host.seat(VIEW)?.view.size_pixels())?),
+        false => Box::new(()),
+    };
+    let mut world = World::new(host, options.bindings.clone(), display)?;
+    world.resume(held);
+    let now = |world: &World<G>| world.host.sim().tick().0;
+    let (start, end) = (now(&world), now(&world) + command.ticks);
+    if let Some((at, _)) = lines.next_if(|(at, _)| *at < start) {
+        return Err(format!(
+            "script tick {at} has run; fix: start the script at tick {start}"
+        ));
+    }
+    let mut frames = vec![];
+    let mut draw = |world: &mut World<G>, phase: f32, read: bool| {
+        let (mut frame, tick) = (0, now(world));
+        let shown = world.draw(phase, read, &mut |f| frame = digest(f))?;
+        frames.push((tick, phase, frame));
+        match shown {
+            Shown::Done(picture) => Ok(picture),
+            _ => Err("the frame was not shown in a held run; fix: run it again".to_string()),
+        }
+    };
+    loop {
+        while let Some((at, line)) = lines.next_if(|(at, _)| *at == now(&world)) {
+            match line {
+                Line::Draw(phase) => drop(draw(&mut world, phase, false)?),
+                Line::Event(event) => world.apply(event).and_then(|()| world.follow())?,
+                Line::Args(bytes) => {
+                    let (at, kind) = (Tick(at), InputKind::Arguments(bytes));
+                    let event = InputEvent {
+                        at,
+                        player: Player(0),
+                        kind,
+                    };
+                    world.host.input(event).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let at = now(&world);
+        let next = lines.peek().map_or(end, |(at, _)| (*at).min(end));
+        if at >= end {
+            break;
+        }
+        world.host.advance(next - at);
+        if now(&world) == at && !world.host.seeded(Seed::PausedEndsQuietly) {
+            let args = data::encode(options.start.args());
+            let args: String = args.iter().map(|b| format!("{b:02x}")).collect();
+            return Err(format!("the world is paused at tick {at}, so the {} ticks asked for cannot run; fix: resume it in the script with a line `{at} args <hex>` whose arguments clear the game's pause (the run started with `{args}`)", end - at));
+        }
+        if now(&world) == at {
+            break;
+        }
+    }
+    if let Some((at, _)) = lines.next() {
+        return Err(format!(
+            "script tick {at} is past the run's end at {end}; fix: raise --ticks"
+        ));
+    }
+    let picture = draw(&mut world, 1.0, true)?;
+    let (report, hash) = (world.host.report(VIEW, 1.0)?, world.host.sim().hash());
+    let drawn = Drawn {
+        frames,
+        picture,
+        report,
+        hash,
+    };
+    Ok((world, drawn))
+}
+
+/// The report as JSON: the tick, the hash, each frame's digest, the pixels of
+/// each colour drawn, and each record's rectangle, colour and depth.
+pub fn json(drawn: &Drawn) -> String {
+    let mut counts = BTreeMap::new();
+    for p in drawn.picture.iter().flat_map(|p| p.chunks_exact(4)) {
+        *counts.entry([p[0], p[1], p[2], p[3]]).or_insert(0u64) += 1;
+    }
+    let join = |items: Vec<String>| items.join(",");
+    let frames = drawn.frames.iter().map(|(tick, phase, digest)| {
+        format!("{{\"tick\":{tick},\"phase\":{phase},\"digest\":\"{digest:016x}\"}}")
+    });
+    let colour = |(rgba, n)| format!("{{\"rgba\":{rgba:?},\"drawn\":{n}}}");
+    let colours = counts.iter().map(colour);
+    let records = drawn.report.seen.iter().map(|s| {
+        let (rect, rgba, depth) = (s.placed.rect, s.placed.tint, s.placed.depth);
+        format!("{{\"rect\":{rect:?},\"rgba\":{rgba:?},\"depth\":{depth}}}")
+    });
+    let (tick, hash, pixels) = (drawn.report.tick.0, drawn.hash, drawn.report.pixels);
+    let head = format!("\"tick\":{tick},\"hash\":\"{hash:016x}\",\"pixels\":{pixels:?}");
+    let (frames, colours) = (join(frames.collect()), join(colours.collect()));
+    let records = join(records.collect());
+    format!("{{{head},\"frames\":[{frames}],\"colours\":[{colours}],\"records\":[{records}]}}")
+}
+
+/// An RGBA picture as a PNG of stored (uncompressed) blocks, rows top first.
+pub fn png(pixels: &[u8], [width, height]: [u32; 2], flipped: bool) -> Vec<u8> {
+    let (row, rows) = (width as usize * 4, height as usize);
+    let mut raw = Vec::with_capacity((row + 1) * rows);
+    for y in 0..rows {
+        let y = [y, rows - 1 - y][usize::from(flipped)];
+        raw.push(0);
+        raw.extend_from_slice(&pixels[y * row..(y + 1) * row]);
+    }
+    let (mut z, blocks) = (vec![0x78, 0x01], raw.chunks(65_535).collect::<Vec<_>>());
+    for (i, block) in blocks.iter().enumerate() {
+        let len = block.len() as u16;
+        z.push(u8::from(i + 1 == blocks.len()));
+        z.extend([len.to_le_bytes(), (!len).to_le_bytes()].concat());
+        z.extend_from_slice(block);
+    }
+    let adler = raw.iter().fold((1u32, 0u32), |(a, b), v| {
+        let a = (a + *v as u32) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    z.extend(((adler.1 << 16) | adler.0).to_be_bytes());
+    let header = [
+        &width.to_be_bytes()[..],
+        &height.to_be_bytes(),
+        &[8, 6, 0, 0, 0],
+    ]
+    .concat();
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [(b"IHDR", header), (b"IDAT", z), (b"IEND", vec![])] {
+        let body = [kind.as_slice(), &data].concat();
+        let bit = |c: u32, _| (c >> 1) ^ (0xedb8_8320 & (c & 1).wrapping_neg());
+        let crc = body
+            .iter()
+            .fold(!0u32, |c, v| (0..8).fold(c ^ *v as u32, bit));
+        out.extend((data.len() as u32).to_be_bytes());
+        out.extend(body);
+        out.extend((!crc).to_be_bytes());
+    }
+    out
+}
+
+/// Writes what a held command asks for; returns what goes to standard output.
+pub fn write<G: Game>(
+    command: &Command,
+    world: &World<G>,
+    drawn: &Drawn,
+) -> Result<String, String> {
+    let write = |path: &Path, bytes: &[u8]| {
+        std::fs::write(path, bytes)
+            .map_err(|e| format!("{}: {e}; fix: name a writable path", path.display()))
+    };
+    if let (Some(path), Some(picture)) = (&command.screenshot, &drawn.picture) {
+        let flipped = world.host.seeded(Seed::ScreenshotFlipped);
+        write(path, &png(picture, drawn.report.pixels, flipped))?;
+    }
+    if let Some(path) = &command.report {
+        write(path, json(drawn).as_bytes())?;
+    }
+    if let Some(path) = &command.save {
+        let (save, tick) = (world.host.sim().save(), world.host.sim().tick().0);
+        write(path, &save)?;
+        write(
+            &devices(path),
+            resume_text(&save, tick, world.held()).as_bytes(),
+        )?;
+    }
+    Ok(if command.hash {
+        format!("{:016x}\n", drawn.hash)
+    } else {
+        String::new()
+    })
+}

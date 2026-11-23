@@ -1,0 +1,483 @@
+//! The world's side: plain events in, then the world ticked, drawn and presented,
+//! serially, on a thread of its own.
+use crate::{Clock, Host, Seed};
+use exact_game_core::{Game, InputEvent, Player, Pointer, PointerPhase as Phase, Tick, ViewId};
+use exact_game_input::{Bindings, ConnectionId, Device, Hub, PointerButton, RawEvent};
+use exact_gpu_device::Frame;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::time::{Duration, Instant};
+
+/// The one view a native host draws.
+pub const VIEW: ViewId = ViewId(0);
+const KEYS: ConnectionId = ConnectionId(1);
+const MOUSE: ConnectionId = ConnectionId(2);
+
+/// What the window's thread forwards to the world: plain values only.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A key by its W3C `code` name (`KeyW`, `Space`), and whether it went down.
+    Key(String, bool),
+    /// A pointer button, and whether it went down.
+    Button(PointerButton, bool),
+    /// The cursor at `[x, y]` pixels from the view's top left, inside it or not.
+    Pointer([f64; 2], Phase),
+    /// The view's `[width, height]` in pixels and its pixels a point; a zero side
+    /// is a minimised window, which draws nothing.
+    Size([u32; 2], f64),
+    Focus(bool),
+    /// Whether any of the window can be seen; a covered window draws nothing.
+    Visible(bool),
+    /// The time between frames of the display the window is on.
+    Period(Duration),
+    /// The window asks to be drawn: a frame owed is drawn, a shown one is not.
+    Redraw,
+    Close,
+}
+
+/// A control held down, in the hub's terms: what a save's resume data keeps so
+/// that a load knows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Held {
+    Key(String),
+    Button(PointerButton),
+    /// The pointer's contact as last read: its position and its view's size, in
+    /// sixty-fourths of a point, which carry the scale it was read at.
+    Contact(Pointer),
+}
+
+/// What a live world did, for a timing report. Only a timing run (`--seconds`)
+/// keeps each frame's times; the rest are counts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    /// Each frame's work: advance and frame, and then with its submit, which to
+    /// a window includes waiting for a drawable.
+    pub times: Vec<(Duration, Duration)>,
+    pub first: Option<Instant>,
+    /// Frames presented, turns, turns that ran no tick and presented nothing,
+    /// and turns that ended at rest, waiting on events.
+    pub frames: u64,
+    pub ticks: u64,
+    pub turns: u64,
+    pub idle: u64,
+    pub resting: u64,
+    pub display: String,
+}
+
+/// What the world tells the window's thread.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Note {
+    /// The world closed when asked, or when nothing could reach it.
+    Closed(Summary),
+    /// The world stopped on a panic or a refusal, with its message. Sent once.
+    Stopped(String),
+    /// The window's surface is lost: make one again for the display.
+    Renew,
+    /// The display gave surfaces back: drop them.
+    Retired,
+}
+
+/// Where a live world reads the time and waits for events: the machine's clock, or
+/// a check's simulated one.
+pub trait Time {
+    /// The time since any fixed start.
+    fn now(&mut self) -> Duration;
+    /// The next event, waiting at most `wait`.
+    fn wait(&mut self, events: &Receiver<Event>, wait: Duration) -> Got;
+}
+
+/// An event, or why none came.
+pub type Got = Result<Event, RecvTimeoutError>;
+
+impl Time for Instant {
+    fn now(&mut self) -> Duration {
+        self.elapsed()
+    }
+    fn wait(&mut self, events: &Receiver<Event>, wait: Duration) -> Got {
+        events.recv_timeout(wait)
+    }
+}
+
+/// What a frame did on the display.
+#[derive(Debug)]
+pub enum Shown {
+    /// Presented, with the target's pixels when they were asked for.
+    Done(Option<Vec<u8>>),
+    /// Not presented (covered, outdated, slow, a surface lost, or a recovery to
+    /// retry): draw again when the display is ready.
+    Again,
+    /// The device was lost and recovered into this generation; nothing was shown.
+    Lost(u32),
+}
+
+/// Where the world presents: a window, an offscreen target, or a test's double.
+pub trait Display {
+    fn show(&mut self, frame: Frame, read: bool) -> Result<Shown, String>;
+    /// Whether a frame may be shown: not while a lost surface is made again.
+    /// Refuses when it cannot be.
+    fn ready(&mut self) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String>;
+    /// Whether a present blocks until the display takes the frame, which then
+    /// paces the world; otherwise a timer at the display's period does.
+    fn paced(&self) -> bool;
+    /// The adapter and the surface, for a report.
+    fn describe(&self) -> String;
+}
+
+/// Sixty-fourths of a point, a half toward positive infinity as the web host's
+/// `Math.round` takes it; `away` rounds a half away from zero instead (a seed).
+fn units(points: f64, away: bool) -> i32 {
+    let (v, up) = (points * 64.0, |v: f64| v - v.floor() >= 0.5);
+    [v.floor() + f64::from(u8::from(up(v))), v.round()][usize::from(away)] as i32
+}
+
+/// Runs `f`, turning a panic into its message. A refusal is shown here on standard
+/// error; a panic was shown by the panic hook. Either is shown once.
+pub(crate) fn caught<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let text = |p: &dyn std::any::Any| -> Option<String> {
+        let text = p.downcast_ref::<String>().cloned();
+        text.or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+    };
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Err(refusal)) => {
+            eprintln!("the world stopped: {refusal}");
+            Err(refusal)
+        }
+        Ok(done) => done,
+        Err(p) => Err(text(&*p).unwrap_or_else(|| "a panic with no message".into())),
+    }
+}
+
+/// What the world does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// Rest: nothing runs until an event arrives.
+    Wait,
+    /// Another turn, paced by the display.
+    Frame,
+    /// Another turn after this long, or at an event.
+    Sleep(Duration),
+    Stop,
+}
+
+/// What holds of a world between turns.
+#[derive(Default)]
+struct On {
+    resting: bool,
+    input: bool,
+    /// A frame was drawn that did not reach the screen.
+    owed: bool,
+    covered: bool,
+    minimised: bool,
+    closed: bool,
+    /// The display's period, and the last size given, not yet followed.
+    period: Duration,
+    size: Option<([u32; 2], f64)>,
+}
+
+/// A world: the host, player zero's devices under the game's bindings, a clock
+/// and where it presents. A repaint is owed from a frame that was not presented
+/// until one is.
+pub struct World<G: Game> {
+    pub host: Host<G>,
+    pub display: Box<dyn Display>,
+    /// Keep each frame's times (a bounded timing run).
+    pub timing: bool,
+    hub: Hub,
+    clock: Clock,
+    held: Vec<Held>,
+    on: On,
+    summary: Summary,
+}
+
+impl<G: Game> World<G> {
+    pub fn new(
+        host: Host<G>,
+        bindings: Bindings,
+        display: Box<dyn Display>,
+    ) -> Result<Self, String> {
+        let clock = Clock::live(host.sim().world().hz(), 4);
+        // The start is an input: the clock runs at least until the first tick.
+        let mut on = On::default();
+        (on.input, on.period) = (true, Duration::from_nanos(16_666_667));
+        let (hub, held, summary) = (Hub::new(bindings), vec![], Summary::default());
+        let mut world = World {
+            host,
+            display,
+            timing: false,
+            hub,
+            clock,
+            held,
+            on,
+            summary,
+        };
+        world.summary.display = world.display.describe();
+        world.join(world.host.sim().tick())?;
+        Ok(world)
+    }
+
+    fn join(&mut self, at: Tick) -> Result<(), String> {
+        for (id, device) in [
+            (KEYS, Device::keyboard("keys")),
+            (MOUSE, Device::pointer("mouse")),
+        ] {
+            let joined = self.hub.join(id, device, Some(Player(0)), at);
+            joined.map_err(|e| format!("{e:?}"))?;
+        }
+        Ok(())
+    }
+
+    /// The controls held down, each as the hub last read it.
+    pub fn held(&self) -> &[Held] {
+        &self.held
+    }
+
+    /// Keeps what a raw event leaves held, as the hub keeps it: a contact from its
+    /// first down, at its latest position, until it ends.
+    fn keep(&mut self, raw: &RawEvent) {
+        let (held, down) = match raw {
+            RawEvent::Key { code, down } => (Held::Key(code.clone()), *down),
+            RawEvent::PointerButton { button, down } => (Held::Button(*button), *down),
+            RawEvent::Pointer(pointer) => {
+                let at = self.held.iter().position(|h| matches!(h, Held::Contact(_)));
+                let moves = !self.host.seeded(Seed::ContactKeepsPress);
+                match (at, pointer.phase) {
+                    (None, Phase::Down) => self.held.push(Held::Contact(*pointer)),
+                    (Some(at), Phase::Up | Phase::Cancel) => drop(self.held.remove(at)),
+                    (Some(at), _) if moves => self.held[at] = Held::Contact(*pointer),
+                    _ => {}
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.held.retain(|h| *h != held);
+        self.held.extend(down.then_some(held));
+    }
+
+    /// Translates a device event through the bindings, stamped with the next tick,
+    /// and keeps what is held.
+    fn admit(&mut self, event: Event) -> Result<Vec<InputEvent>, String> {
+        let at = Tick(self.host.sim().tick().0 + u64::from(self.host.seeded(Seed::StampLate)));
+        let away = self.host.seeded(Seed::PointerRoundsAway);
+        let seat = self.host.seat(VIEW)?;
+        let scale = [seat.scale as f64, 1.0][usize::from(self.host.seeded(Seed::PointerInPixels))];
+        let view_size = [seat.size.width, seat.size.height].map(|v| units(v as f64, away) as u32);
+        let (id, raw) = match event {
+            Event::Key(code, down) => (KEYS, RawEvent::Key { code, down }),
+            Event::Button(button, down) => (MOUSE, RawEvent::PointerButton { button, down }),
+            Event::Pointer(at_pixels, phase) => {
+                let position = at_pixels.map(|v| units(v / scale, away));
+                let pointer = Pointer {
+                    position,
+                    view_size,
+                    view: VIEW.0,
+                    phase,
+                    ray: None,
+                };
+                (MOUSE, RawEvent::Pointer(pointer))
+            }
+            Event::Focus(false) if !self.host.seeded(Seed::FocusKeepsHeld) => {
+                self.held.clear();
+                let mut released = self.hub.lost(KEYS, at);
+                released.extend(self.hub.lost(MOUSE, at));
+                self.join(at)?;
+                return Ok(released);
+            }
+            _ => return Ok(vec![]),
+        };
+        self.keep(&raw);
+        Ok(self.hub.raw(id, raw, at))
+    }
+
+    /// Takes one event. Sizes are coalesced: the last before a turn or a pointer
+    /// event applies, so a pointer is read at the scale that came before it.
+    pub fn apply(&mut self, event: Event) -> Result<(), String> {
+        match event {
+            Event::Size(pixels, scale) => {
+                self.on.minimised = pixels.contains(&0);
+                if !self.on.minimised {
+                    self.on.size = Some((pixels, scale));
+                }
+            }
+            Event::Visible(visible) => self.on.covered = !visible,
+            Event::Period(period) => self.on.period = period,
+            Event::Redraw => {}
+            Event::Close => self.on.closed = true,
+            event => {
+                let pointer = matches!(event, Event::Pointer(..));
+                if pointer && !self.host.seeded(Seed::PointerBeforeSize) {
+                    self.follow()?;
+                }
+                for event in self.admit(event)? {
+                    self.on.input = true;
+                    self.host.input(event).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Tells a fresh hub what a save's resume data says was held, as the hub of
+    /// the run that saved last read it; the world already holds what they pressed,
+    /// so what the hub translates is not admitted.
+    pub fn resume(&mut self, held: Vec<Held>) {
+        for held in held {
+            let (id, raw) = match held {
+                Held::Key(code) => (KEYS, RawEvent::Key { code, down: true }),
+                Held::Button(button) => (MOUSE, RawEvent::PointerButton { button, down: true }),
+                Held::Contact(pointer) => (MOUSE, RawEvent::Pointer(pointer)),
+            };
+            self.keep(&raw);
+            self.hub.raw(id, raw, self.host.sim().tick());
+        }
+    }
+
+    /// Follows the last size given: the view, then the surface.
+    pub fn follow(&mut self) -> Result<(), String> {
+        if let Some((pixels, scale)) = self.on.size.take() {
+            let points = pixels.map(|v| (v as f64 / scale) as f32);
+            self.host.resize(VIEW, points, scale as f32)?;
+            let pixels = self.host.seat(VIEW)?.view.size_pixels();
+            self.display.resize(pixels)?;
+            self.on.owed = true;
+        }
+        Ok(())
+    }
+
+    /// Draws the view at `phase`: what the host made or retired, then the frame.
+    /// `inspect` sees the frame first. A loss rebuilds the host and shows nothing.
+    /// A refused frame takes nothing from the host.
+    pub fn draw(
+        &mut self,
+        phase: f32,
+        read: bool,
+        inspect: &mut dyn FnMut(&Frame),
+    ) -> Result<Shown, String> {
+        let take = self.host.seeded(Seed::TakeBeforeCheck);
+        let early = take.then(|| self.host.made());
+        let frame = self.host.frame(VIEW, phase)?;
+        let made = early.unwrap_or_else(|| self.host.made());
+        inspect(&frame);
+        let mut shown = Shown::Done(None);
+        if !made.commands.is_empty() {
+            shown = self.display.show(made, false)?;
+        }
+        if let Shown::Done(_) = shown {
+            shown = self.display.show(frame, read)?;
+        }
+        if let (Shown::Lost(generation), false) = (&shown, self.host.seeded(Seed::RebuildSkipped)) {
+            self.host.rebuild(*generation)?;
+        }
+        Ok(shown)
+    }
+
+    /// One turn: follow the size, run the ticks due at `now`, and draw if the view
+    /// changed or a frame is owed, when the window can be seen. A world with nothing
+    /// changing, no input and nothing owed that can be shown waits on events; a
+    /// covered world that moves ticks at the game's rate and draws nothing.
+    pub fn turn(&mut self, now: Duration) -> Result<Next, String> {
+        if self.on.closed {
+            return Ok(Next::Stop);
+        }
+        self.follow()?;
+        self.summary.turns += 1;
+        let always = self.host.seeded(Seed::AlwaysDraws);
+        let seen = self.host.seeded(Seed::CoveredDraws);
+        let ready = self.display.ready()?;
+        let shows = seen || !(self.on.covered || self.on.minimised || !ready);
+        let owed = always || (self.on.owed && shows);
+        // A view that cannot be shown keeps the stamp of its last frame, so what it
+        // wants says nothing of motion: a world at rest stays at rest until it can.
+        let wants = shows && self.host.wants_frame(VIEW);
+        if self.on.resting && !self.on.input && !owed && !wants {
+            self.summary.idle += 1;
+            return Ok(Next::Wait);
+        }
+        if std::mem::take(&mut self.on.resting) {
+            self.clock.stop();
+        }
+        let (started, (due, phase)) = (Instant::now(), self.clock.due(now));
+        if due > 0 {
+            self.host.advance(due);
+            self.on.input = false;
+        }
+        let (wants, mut shown, mut encoded) = (self.host.wants_frame(VIEW), None, Duration::ZERO);
+        if shows && (owed || wants) {
+            shown = Some(self.draw(phase, false, &mut |_| encoded = started.elapsed())?);
+        }
+        let done = matches!(shown, Some(Shown::Done(_)));
+        let assumed = self.host.seeded(Seed::PresentAssumed);
+        self.on.owed = (self.on.owed || shown.is_some()) && !done && !assumed;
+        if done && self.timing {
+            self.summary.times.push((encoded, started.elapsed()));
+        }
+        self.summary.frames += u64::from(done);
+        self.summary.first = self.summary.first.or(done.then(Instant::now));
+        self.summary.idle += u64::from(due == 0 && !done);
+        Ok(match shown {
+            Some(Shown::Done(_) | Shown::Lost(_)) => Next::Frame,
+            Some(Shown::Again) => Next::Sleep(self.on.period),
+            _ if wants || self.on.input || always => Next::Sleep(self.clock.until_next()),
+            _ => {
+                (self.on.resting, self.summary.resting) = (true, self.summary.resting + 1);
+                Next::Wait
+            }
+        })
+    }
+
+    /// Runs turns on the machine's clock until a close, or until no sender is
+    /// left; at rest it blocks on events. A panic or a refusal stops the world and
+    /// is returned once, as its message.
+    pub fn run(self, events: Receiver<Event>) -> Note {
+        self.run_by(events, Instant::now())
+    }
+
+    /// Runs turns as `run` does, reading the time and waiting for events by `time`.
+    pub fn run_by(mut self, events: Receiver<Event>, mut time: impl Time) -> Note {
+        let mut timer = None::<Duration>;
+        loop {
+            let turn = caught(|| {
+                let by_ticks = self.host.seeded(Seed::PacedByTicks);
+                let period = [self.on.period, self.clock.period()][usize::from(by_ticks)];
+                let wait = match self.turn(time.now())? {
+                    Next::Stop => return Ok(false),
+                    Next::Wait => Duration::MAX,
+                    Next::Frame if self.display.paced() && !by_ticks => Duration::ZERO,
+                    Next::Frame => {
+                        let now = time.now();
+                        *timer.insert(timer.map_or(now + period, |at| (at + period).max(now))) - now
+                    }
+                    Next::Sleep(wait) => wait,
+                };
+                let wait = [wait, Duration::ZERO][usize::from(self.host.seeded(Seed::PollsAtRest))];
+                let gone = Ok(self.host.seeded(Seed::IgnoresDisconnect));
+                let mut got = match time.wait(&events, wait) {
+                    Err(RecvTimeoutError::Disconnected) => return gone,
+                    got => got.ok(),
+                };
+                while let Some(event) = got {
+                    self.apply(event)?;
+                    got = match events.try_recv() {
+                        Err(TryRecvError::Disconnected) => return gone,
+                        got => got.ok(),
+                    };
+                }
+                Ok(true)
+            });
+            match turn {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.summary.ticks = self.host.sim().tick().0;
+                    return Note::Closed(self.summary);
+                }
+                Err(message) if !self.host.seeded(Seed::PanicKeepsTicking) => {
+                    return Note::Stopped(message)
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}

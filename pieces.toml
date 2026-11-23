@@ -1913,6 +1913,15 @@ interface = "game/steer/src/lib.rs"
 ceiling = 1260
 grow = []
 
+# The native host: a game in a window, the world on its own thread, and held runs with no window.
+[[piece]]
+path = "game/native"
+check = "cargo test --manifest-path game/native/Cargo.toml"
+seeded = "cargo test --manifest-path game/native/Cargo.toml seeded_"
+interface = "game/native/src/lib.rs"
+ceiling = 1750
+grow = []
+
 # The first whole game: a keeper, lanterns and moth swarms, with its scenarios and page.
 [[piece]]
 path = "game/fixtures/lantern-field"

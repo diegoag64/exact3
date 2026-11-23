@@ -1,0 +1,19 @@
+[package]
+name = "exact-game-native"
+description = "The native host: one world in a window, its clock, input and device on a thread of its own."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-core.workspace = true
+exact-game-input.workspace = true
+exact-game-render-core.workspace = true
+exact-gpu-device.workspace = true
+exact-gpu-wgpu.workspace = true
+winit = "0.30.13"
+
+[dev-dependencies]
+exact-game-drift.workspace = true
+exact-game-lantern-field = { path = "../fixtures/lantern-field" }
+exact-game-web-fixture = { path = "../web/fixture" }

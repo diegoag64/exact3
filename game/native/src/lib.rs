@@ -1,0 +1,223 @@
+//! The native host (LLP 1183 D10, §8 S0 c): one world in a window.
+//!
+//! The window's event loop runs on the main thread and only forwards plain values
+//! ([`Event`]) down a channel. A world thread owns the [`Host`] (the `Sim`, the
+//! `Renderer`, the view), the device and the surface; it admits input, ticks,
+//! encodes and presents, serially, and sends one [`Note`] back when it ends. A
+//! resize is a value like any other: the world applies the last size of a turn
+//! between frames, so the frame in flight finishes on the old target, which is
+//! destroyed by the next submission, in queue order.
+//!
+//! `--held` runs a script with no window and no clock, drawing offscreen, so an
+//! agent or a check gets the same frames from every run of one script.
+#![forbid(unsafe_code)]
+
+mod clock;
+mod display;
+pub mod held;
+mod host;
+mod window;
+mod world;
+
+pub use clock::Clock;
+pub use display::{shared, Gpu, Renewal, Screen, Shared, Surfaces};
+pub use exact_game_input::Bindings;
+pub use exact_game_render_core::Renderer;
+pub use host::{Host, Seat, Start};
+pub use window::Side;
+pub use world::{Display, Event, Got, Held, Next, Note, Shown, Summary, Time, World, VIEW};
+
+use exact_game_core::Game;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+/// A mutation a check must refuse, kept as a test (LLP 1177.010 W1). It has an
+/// effect only in a development build.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[rustfmt::skip]
+pub enum Seed {
+    WallPhase, TargetInPoints, ScreenshotFlipped, AlwaysDraws, StampLate, FocusKeepsHeld,
+    PointerInPixels, ResizeIgnoresScale, RebuildSkipped, PanicKeepsTicking, LoadStartsOver,
+    PresentAssumed, CoveredDraws, IdentityDropped, LoadAnyIdentity, CapsTheSum,
+    ReadsGoBack, PausedEndsQuietly, PointerBeforeSize, PointerRoundsAway, FocusKeepsButtons,
+    HoverDropped, IgnoresDisconnect, NoJoin, RecoveryGivesUp, PacedByTicks, TakeBeforeCheck,
+    PollsAtRest, ContactKeepsPress, ResumeUnchecked, StaleOutcome, ReadbackDone, RenewsUnasked,
+    RenewalFailureKept, RetiredKept, QueuedKept, ConstructionDrops, ClosesEarly,
+}
+
+/// What a game gives the host: its title, its start, its bindings and its view's
+/// size in points. The command line adds the rest.
+pub struct Options<G: Game> {
+    pub title: &'static str,
+    pub start: Start<G>,
+    pub bindings: Bindings,
+    pub size: [f32; 2],
+}
+
+/// The command line.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Command {
+    pub held: bool,
+    pub ticks: u64,
+    pub input: Option<PathBuf>,
+    pub screenshot: Option<PathBuf>,
+    pub report: Option<PathBuf>,
+    pub hash: bool,
+    pub save: Option<PathBuf>,
+    pub load: Option<PathBuf>,
+    pub size: Option<[f32; 2]>,
+    pub scale: Option<f32>,
+    pub seconds: Option<f64>,
+    pub offscreen: bool,
+    #[doc(hidden)]
+    pub seed: Option<Seed>,
+}
+
+const USAGE: &str = "fix: use --held [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T, --size WxH, --scale S";
+
+impl Command {
+    /// Reads the arguments after the program's name; refuses an unknown one.
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+        let (mut c, mut args) = (Command::default(), args.into_iter());
+        while let Some(flag) = args.next() {
+            let bad = || format!("{flag} needs a value it can read; {USAGE}");
+            let mut value = || args.next().ok_or_else(bad);
+            let number = |v: &str| {
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .ok_or_else(bad)
+            };
+            match flag.as_str() {
+                "--held" => c.held = true,
+                "--hash" => c.hash = true,
+                "--offscreen" => c.offscreen = true,
+                "--ticks" => c.ticks = value()?.parse().map_err(|_| bad())?,
+                "--input" => c.input = Some(value()?.into()),
+                "--screenshot" => c.screenshot = Some(value()?.into()),
+                "--report" => c.report = Some(value()?.into()),
+                "--save" => c.save = Some(value()?.into()),
+                "--load" => c.load = Some(value()?.into()),
+                "--scale" => c.scale = Some(number(&value()?)? as f32),
+                "--seconds" => c.seconds = Some(number(&value()?)?),
+                "--size" => {
+                    let value = value()?;
+                    let (w, h) = value.split_once('x').ok_or_else(bad)?;
+                    c.size = Some([number(w)? as f32, number(h)? as f32]);
+                }
+                _ => return Err(format!("{flag} is not an option; {USAGE}")),
+            }
+        }
+        let script =
+            c.ticks > 0 || c.input.is_some() || c.screenshot.is_some() || c.report.is_some();
+        if (script || c.hash || c.save.is_some() || c.load.is_some()) && !c.held {
+            return Err("a script needs a held clock; fix: add --held".into());
+        }
+        if c.held && (c.seconds.is_some() || c.offscreen) {
+            return Err(
+                "--seconds and --offscreen run a live clock; fix: drop them or --held".into(),
+            );
+        }
+        Ok(c)
+    }
+}
+
+/// Runs a game from the command line: in a window, offscreen, or held.
+pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
+    let started = Instant::now();
+    let result = Command::parse(std::env::args().skip(1)).and_then(|command| match command {
+        Command { held: true, .. } => held::run(&options, &command)
+            .and_then(|(world, drawn)| held::write(&command, &world, &drawn))
+            .map(|out| print!("{out}")),
+        Command {
+            offscreen: true, ..
+        } => offscreen(options, command, started),
+        _ => window::main(options, command, started),
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            if !error.is_empty() {
+                eprintln!("{error}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The world, live, on an offscreen target presented to at 60 Hz; it closes after
+/// `--seconds`, or never.
+fn offscreen<G: Game<Args: Send>>(
+    options: Options<G>,
+    command: Command,
+    started: Instant,
+) -> Result<(), String> {
+    let ((events, rx), (notes, note)) = (mpsc::channel(), mpsc::channel());
+    let make = |pixels| Ok(Box::new(Gpu::offscreen(pixels)?) as Box<dyn Display>);
+    let world = spawn(options, &command, make, rx, move |n| drop(notes.send(n)))?;
+    if let Some(seconds) = command.seconds {
+        std::thread::sleep(Duration::from_secs_f64(seconds));
+        let _ = events.send(Event::Close);
+    }
+    let note = note.recv().ok();
+    let _ = world.join();
+    report(note.ok_or("the world ended without a note")?, started)
+}
+
+/// Prints what a live run measured. A world that stopped has said why already.
+pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
+    let Note::Closed(summary) = note else {
+        return Err(String::new());
+    };
+    let first = |at: Instant| (at - started).as_secs_f64() * 1e3;
+    let (first, s) = (summary.first.map_or(f64::NAN, first), &summary);
+    println!(
+        "{}\nframes {}, the first {first:.1} ms after start; turns {}, idle {}, at rest {}",
+        s.display, s.frames, s.turns, s.idle, s.resting
+    );
+    for (name, pick) in [("advance and frame", 0), ("advance, frame and submit", 1)] {
+        let block =
+            |b: &[(Duration, Duration)]| b.iter().map(|t| [t.0, t.1][pick]).sum::<Duration>();
+        let ms = |b: &[(Duration, Duration)]| block(b).as_secs_f64() * 20.0;
+        let mut blocks: Vec<f64> = summary.times.chunks_exact(50).map(ms).collect();
+        blocks.sort_by(f64::total_cmp);
+        let at = |p: f64| blocks.get(((blocks.len().max(1) - 1) as f64 * p).round() as usize);
+        let [median, low, high, max] =
+            [0.5, 0.25, 0.75, 1.0].map(|p| at(p).copied().unwrap_or(f64::NAN));
+        let n = blocks.len();
+        println!("{name}, ms a frame in blocks of 50: median {median:.3}, quartiles {low:.3} to {high:.3}, max {max:.3}, {n} blocks");
+    }
+    Ok(())
+}
+
+/// Starts the world thread. The display, the world and its device are made there;
+/// `tell` carries the world's notes to the window's thread.
+pub(crate) fn spawn<G: Game<Args: Send>>(
+    options: Options<G>,
+    command: &Command,
+    display: impl FnOnce([u32; 2]) -> Result<Box<dyn Display>, String> + Send + 'static,
+    events: Receiver<Event>,
+    tell: impl Fn(Note) + Send + 'static,
+) -> Result<std::thread::JoinHandle<()>, String> {
+    let (points, scale) = (
+        command.size.unwrap_or(options.size),
+        command.scale.unwrap_or(1.0),
+    );
+    let (seed, timing) = (command.seed, command.seconds.is_some());
+    let body = move || {
+        let note = world::caught(|| {
+            let display = display(Host::<G>::pixels(points, scale)?)?;
+            let mut host = Host::seeded_new(options.start, seed)?;
+            host.attach(VIEW, points, scale)?;
+            let mut world = World::new(host, options.bindings, display)?;
+            world.timing = timing;
+            Ok(world.run(events))
+        });
+        tell(note.unwrap_or_else(Note::Stopped));
+    };
+    let thread = std::thread::Builder::new().name("world".into()).spawn(body);
+    thread.map_err(|e| format!("no world thread: {e}; fix: free a thread"))
+}

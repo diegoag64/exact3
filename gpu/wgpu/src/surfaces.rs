@@ -32,6 +32,8 @@ impl WgpuDevice {
     /// Detaches a host target. A host drives this from Lifecycle; no lifecycle driver is installed.
     pub fn detach(&mut self, surface: SurfaceId) -> Result<(), String> {
         self.surface_edit(surface, true)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.windows.remove(&surface);
         self.surfaces.remove(&surface);
         self.table.detach(surface);
         Ok(())
@@ -53,6 +55,7 @@ impl WgpuDevice {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resize(&mut self, surface: SurfaceId, size: Size) -> Result<(), String> {
         self.surface_edit(surface, true)?;
+        self.configure_window(surface, size)?;
         self.surfaces.get_mut(&surface).expect("attached surface").1 = size;
         Ok(())
     }
@@ -62,5 +65,6 @@ impl WgpuDevice {
             .get_mut(&surface)
             .expect("validated surface")
             .0 = texture;
+        self.present_window(surface, texture);
     }
 }

@@ -7,6 +7,8 @@ mod execute;
 mod submit;
 mod surfaces;
 mod upload;
+#[cfg(not(target_arch = "wasm32"))]
+mod window;
 use exact_gpu_device::*;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -16,6 +18,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use upload::UploadBelt;
+#[cfg(not(target_arch = "wasm32"))]
+pub use window::{Presented, WindowSurface, Windows, find_adapter};
 
 type ErrorFuture = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 #[derive(Default)]
@@ -34,6 +38,9 @@ struct Resources {
 /// Requests fail if any requested capability is unavailable. Recovery is explicit.
 /// On wasm32, poll drives creation scopes and queued submissions on later browser turns.
 pub struct WgpuDevice {
+    instance: wgpu::Instance,
+    #[cfg(not(target_arch = "wasm32"))]
+    physical: wgpu::Adapter,
     raw: wgpu::Device,
     queue: wgpu::Queue,
     adapter: wgpu::AdapterInfo,
@@ -67,6 +74,8 @@ pub struct WgpuDevice {
     lost: bool,
     simulated: bool,
     presented: Option<Handle<Texture>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    windows: BTreeMap<SurfaceId, window::Window>,
     #[cfg(debug_assertions)]
     uploaded: u64,
 }
@@ -74,8 +83,19 @@ impl WgpuDevice {
     /// Requests one headless adapter and exactly the requested capabilities; absence is an error.
     pub async fn new(requested: Capabilities) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Self::on(instance, None, requested).await
+    }
+    /// A device on `instance`, whose adapter can present to `compatible` when given.
+    async fn on(
+        instance: wgpu::Instance,
+        compatible: Option<&wgpu::Surface<'static>>,
+        requested: Capabilities,
+    ) -> Result<Self, String> {
         let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: compatible,
+                ..Default::default()
+            })
             .await
             .map_err(|e| format!("no adapter; fix: install a GPU driver: {e}"))?;
         let features = convert::features(requested, adapter.features())?;
@@ -88,6 +108,9 @@ impl WgpuDevice {
             .map_err(|e| format!("device request refused; fix: lower requirements: {e}"))?;
         let (tx, rx) = mpsc::channel();
         let mut out = Self {
+            instance,
+            #[cfg(not(target_arch = "wasm32"))]
+            physical: adapter.clone(),
             raw,
             queue,
             adapter: adapter.get_info(),
@@ -121,6 +144,8 @@ impl WgpuDevice {
             lost: false,
             simulated: false,
             presented: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            windows: BTreeMap::new(),
             #[cfg(debug_assertions)]
             uploaded: 0,
         };
@@ -280,15 +305,21 @@ impl WgpuDevice {
             .generation()
             .checked_add(1)
             .ok_or("generation exhausted; fix: create a session")?;
-        let mut next = Self::new(self.capabilities()).await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let compatible = self.a_window();
         #[cfg(target_arch = "wasm32")]
-        for (target, size) in self.surfaces.values() {
-            next.configure(target, *size).await?;
-        }
+        let compatible = None;
+        let mut next = Self::on(self.instance.clone(), compatible, self.capabilities()).await?;
         #[cfg(debug_assertions)]
         if std::mem::take(&mut self.fail_recovery) {
             return Err("forced recovery failure; fix: retry recovery on this session".into());
         }
+        #[cfg(target_arch = "wasm32")]
+        for (target, size) in self.surfaces.values() {
+            next.configure(target, *size).await?;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.hand_windows(&mut next)?;
         next.surfaces = std::mem::take(&mut self.surfaces);
         for surface in next.surfaces.keys() {
             next.table.attach(*surface);

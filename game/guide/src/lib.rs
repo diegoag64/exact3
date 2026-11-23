@@ -478,6 +478,23 @@ impl WebGame for GuideGame {
 exact_game_web::export!(GuideGame);
 // guide:page:end
 
+// guide:window
+use exact_game_native::Options;
+
+/// `fn main() -> std::process::ExitCode { exact_game_native::run(window()) }`
+pub fn window() -> Options<GuideGame> {
+    // The guide's game reads no simulation content; its logic digest is not published.
+    let start = exact_game_native::Start::new(Identity::default(), GuideArgs::default());
+    let start = start.seed(11).producers(|r| r.add(sprites()));
+    Options {
+        title: "Guide",
+        start,
+        bindings: bindings(),
+        size: [640.0, 360.0],
+    }
+}
+// guide:window:end
+
 // guide:cost
 pub fn assert_candidate_cost(args: GuideArgs) {
     let mut sim = Sim::new::<GuideGame>(args, 7, Identity::default()).unwrap();
@@ -501,7 +518,7 @@ pub fn check_candidate_cost_at_two_sizes() {
 // guide:cost:end
 
 /// The section names whose examples the guide check keeps synchronized.
-pub const SECTIONS: [&str; 15] = [
+pub const SECTIONS: [&str; 16] = [
     "shape",
     "state",
     "determinism",
@@ -516,6 +533,7 @@ pub const SECTIONS: [&str; 15] = [
     "saves",
     "testing",
     "page",
+    "window",
     "cost",
 ];
 
@@ -632,6 +650,14 @@ mod tests {
         assert_eq!(session.attach(0, 640.0, 360.0, 1.0), 0);
         assert_eq!(session.advance(1), 0);
         assert_eq!(session.report(0, 1.0), 0);
+
+        let held = exact_game_native::Command {
+            held: true,
+            ticks: 30,
+            ..Default::default()
+        };
+        let (_, drawn) = exact_game_native::held::run(&super::window(), &held).unwrap();
+        assert_eq!(drawn.report.tick, Tick(30));
     }
 
     #[test]
