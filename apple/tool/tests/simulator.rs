@@ -48,6 +48,17 @@ fn product(reference: bool, simulator: bool, development: bool) -> Result<Produc
     })
 }
 
+fn notes_product() -> Result<Product> {
+    build::build_app(
+        Options {
+            reference: false,
+            simulator: true,
+            development: true,
+        },
+        "notes",
+    )
+}
+
 fn check(condition: bool, message: &str) -> Check {
     if condition {
         Ok(())

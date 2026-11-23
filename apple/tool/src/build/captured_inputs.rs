@@ -31,6 +31,14 @@ impl CapturedInputs {
         "exact_images_clock_shown_"
     }
 
+    pub fn emit_identifiers(self, header: &mut String, swift: &mut String) {
+        let symbol = format!("{}identifiers", self.prefix());
+        *header += &format!(
+            "ExactIdentifierCursor *{symbol}(void *, ExactIdentifierCursor *, void *, ExactIdentifierReceive);\n"
+        );
+        *swift += &format!("let exact_session_identifiers = {symbol}\n");
+    }
+
     pub fn emit(
         self,
         header: &mut String,

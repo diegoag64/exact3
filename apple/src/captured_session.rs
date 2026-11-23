@@ -154,6 +154,22 @@ pub unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> 
 macro_rules! core_entries {
     ($prefix:literal, $engine:ty) => {
         /// # Safety
+        /// All pointers belong to the current exclusive UIKit session turn.
+        #[export_name = concat!($prefix, "identifiers")]
+        pub unsafe extern "C" fn exact_session_identifiers(
+            raw: *mut c_void,
+            cursor: *mut $crate::identifiers::Cursor,
+            context: *mut c_void,
+            receive: $crate::identifiers::Receive,
+        ) -> *mut $crate::identifiers::Cursor {
+            let session = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
+            if let Ok(loaded) = session.engine() {
+                return $crate::identifiers::read(&loaded.engine, cursor, context, receive);
+            }
+            cursor
+        }
+
+        /// # Safety
         /// Session is live and exclusive; URL is readable for len.
         #[export_name = concat!($prefix, "open")]
         pub unsafe extern "C" fn exact_session_open(

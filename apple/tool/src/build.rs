@@ -63,6 +63,13 @@ fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String
     ])
 }
 
+#[cfg(test)]
+#[test]
+fn both_sdk_catalogues_declare_forty_two_archives() {
+    assert_eq!(archive_recipes(true).len(), 42, "simulator");
+    assert_eq!(archive_recipes(false).len(), 42, "device");
+}
+
 fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
     let mut recipes = vectors::archive_recipes(simulator);
     let target = catalogue::target(simulator);
@@ -393,6 +400,7 @@ fn build_at(
     ) = (
         false, false, false, false, false, false, false, false, false, false, false,
     );
+    let mut test_identifiers = false;
     let mut vectors = false;
     let mut image_reports = false;
     let mut routed_paint = false;
@@ -456,6 +464,7 @@ fn build_at(
         image_control_hit =
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
+        test_identifiers = resident.is_some() || crate::selection::test_identifiers(&plan);
 
         visual_effects |= crate::selection::visual_effects(&plan);
         snap |= crate::selection::snap(&plan);
@@ -565,6 +574,11 @@ fn build_at(
                 companion,
                 accessibility,
             );
+        }
+        if test_identifiers {
+            if let Some(selected) = selected_inputs {
+                selected.emit_identifiers(&mut header, &mut registry);
+            }
         }
         let create = match (resident.is_some(), selected_inputs, text_styles) {
             (true, _, true) => "exact_host_styled_session".to_owned(),
@@ -696,6 +710,9 @@ fn build_at(
         }
         if simulator && images && accessibility {
             sources.push(root().join("apple/tool/tests/images/MixedChecks.swift"));
+        }
+        if test_identifiers {
+            sources.push(root().join("apple/swift/TestIdentifiers.swift"));
         }
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
@@ -974,6 +991,7 @@ fn build_at(
                 "VECTOR_ACCEPTANCE",
             ),
             (accessibility, "ACCESSIBILITY"),
+            (test_identifiers, "TEST_IDENTIFIERS"),
             (
                 simulator && images && accessibility,
                 "IMAGE_ACCESSIBILITY_ACCEPTANCE",
@@ -990,6 +1008,7 @@ fn build_at(
             (navigation, "NAVIGATION"),
             (routed_paint, "ROUTED_PAINT"),
             (app == "notes", "NOTES"),
+            (reference, "REFERENCE"),
             (development, "DEVELOPMENT"),
         ] {
             if needed {
@@ -1327,11 +1346,16 @@ fn directory_bytes(path: &Path) -> Result<u64> {
 }
 
 fn plist(identifier: &str, images: bool) -> String {
-    plist_with_network(identifier, "Hello", images)
+    plist_with_network(identifier, "Hello", images, false)
 }
-fn plist_with_network(identifier: &str, name: &str, images: bool) -> String {
+fn plist_with_network(identifier: &str, name: &str, images: bool, identifiers: bool) -> String {
     let network = if images {
         "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>"
+    } else {
+        ""
+    };
+    let identifiers = if identifiers {
+        "<key>ExactTestIdentifiers</key><true/>"
     } else {
         ""
     };
@@ -1354,7 +1378,7 @@ fn plist_with_network(identifier: &str, name: &str, images: bool) -> String {
 <key>UISceneConfigurations</key><dict><key>UIWindowSceneSessionRoleApplication</key><array><dict>
 <key>UISceneConfigurationName</key><string>Exact</string><key>UISceneClassName</key><string>UIWindowScene</string>
 <key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string></dict></array></dict></dict>
-{network}</dict></plist>
+{network}{identifiers}</dict></plist>
 "#
     )
 }

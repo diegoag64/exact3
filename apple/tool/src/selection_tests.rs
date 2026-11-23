@@ -329,3 +329,12 @@ fn a_non_image_product_refuses_the_live_image_constructor() {
     let symbols = "0000000100000040 T _exact_images_clock_shown_create_styled_inputs\n";
     assert_eq!(image_roots(symbols), ["exact_images_clock_shown_create"]);
 }
+
+#[test]
+fn test_identifier_selection_reads_the_compiled_property() {
+    for (attributes, expected) in [("", false), (" testId=\"a\"", true)] {
+        let source = format!("component App\n  view\n    text \"testId\"{attributes}\n");
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(test_identifiers(&plan), expected);
+    }
+}

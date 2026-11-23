@@ -68,6 +68,10 @@ bool exact_images_sizes(void *, const ExactSceneNaturalImageSize *, size_t, cons
 const uint8_t *exact_images_snapshot_source(const void *, uint32_t, size_t *);
 #endif
 
+typedef struct ExactIdentifierCursor ExactIdentifierCursor;
+typedef void (*ExactIdentifierReceive)(void *, uint32_t, uint32_t, const uint8_t *, size_t);
+ExactIdentifierCursor *exact_session_identifiers(void *, ExactIdentifierCursor *, void *, ExactIdentifierReceive);
+void exact_identifier_cursor_free(ExactIdentifierCursor *);
 const uint8_t *exact_snapshot_side_text(const void *, uint32_t, uint64_t, size_t *);
 
 #ifdef NATIVE_HINTS

@@ -690,3 +690,11 @@ pub fn vector_sites(plan: &exact_plan::Plan) -> std::collections::BTreeSet<u32> 
         })
         .collect()
 }
+
+/// UIKit selects the identifier reader from the plan's compiled property bindings.
+pub(crate) fn test_identifiers(plan: &exact_plan::Plan) -> bool {
+    plan.bindings.iter().any(|binding| {
+        binding.kind == exact_plan::BindingKind::Prop
+            && binding.id == exact_kernel::PropId::TestId as u16
+    })
+}

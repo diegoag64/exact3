@@ -336,18 +336,58 @@ impl Simulator {
         Self::named(&format!("applier-{}", std::process::id()))
     }
     pub fn named(session: &str) -> Result<Self> {
+        let mut simulator = Self::unbooted(session)?;
+        simulator.fresh_boot(2)?;
+        Ok(simulator)
+    }
+
+    /// UI tests can start once SpringBoard runs, while a cold device finishes migration.
+    pub fn named_for_automation(session: &str) -> Result<Self> {
+        let mut simulator = Self::unbooted(session)?;
+        simulator.create_device()?;
+        simctl(&["boot", &simulator.id])?;
+        let deadline = Instant::now() + Duration::from_secs(300);
+        loop {
+            let state = simctl(&[
+                "spawn",
+                &simulator.id,
+                "launchctl",
+                "print",
+                "system/com.apple.SpringBoard",
+            ]);
+            if state
+                .as_ref()
+                .is_ok_and(|output| output.lines().any(|line| line.trim() == "state = running"))
+            {
+                return Ok(simulator);
+            }
+            if Instant::now() >= deadline {
+                return Err(Failure::environment(format!(
+                    "SpringBoard did not start on {}; inspect CoreSimulator: {:?}",
+                    simulator.id,
+                    state.err()
+                )));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    fn unbooted(session: &str) -> Result<Self> {
         let pin = pin();
         let selection = pin.validate(&simctl(INVENTORY_ARGS)?)?;
         eprintln!("{selection}");
-        let mut simulator = Self {
+        Ok(Self {
             id: String::new(),
             pids: Vec::new(),
             bundles: Mutex::new(Vec::new()),
             name: format!("exact3-{session}"),
             pin,
-        };
-        simulator.fresh_boot(2)?;
-        Ok(simulator)
+        })
+    }
+
+    fn create_device(&mut self) -> Result<()> {
+        self.id = simctl(&["create", &self.name, self.pin.device_type, self.pin.runtime])?;
+        Ok(())
     }
 
     fn boot(&self) -> Result<()> {
@@ -358,7 +398,7 @@ impl Simulator {
 
     fn fresh_boot(&mut self, attempts: usize) -> Result<()> {
         for attempt in 1..=attempts {
-            self.id = simctl(&["create", &self.name, self.pin.device_type, self.pin.runtime])?;
+            self.create_device()?;
             let Err(error) = self.boot() else {
                 return Ok(());
             };

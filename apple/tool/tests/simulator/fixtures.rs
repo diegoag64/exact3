@@ -322,14 +322,7 @@ fn programs() -> Vec<Value> {
 #[ignore = "creates and deletes its own simulator"]
 fn applier_fixtures() -> Result<()> {
     crate::hourly::catalogue(true)?;
-    let product = build::build_app(
-        Options {
-            reference: false,
-            simulator: true,
-            development: true,
-        },
-        "notes",
-    )?;
+    let product = crate::notes_product()?;
     let all = [programs(), products::comparison_programs()].concat();
     let mut device = Simulator::create()?;
     let mut failures = vec![];

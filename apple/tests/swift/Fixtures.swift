@@ -127,6 +127,20 @@ func fixtureRuns(_ host: SessionView, completion: @escaping ([[String: Any]]) ->
                 guard let again = bytes.withUnsafeBytes({ b in exact_revision_fixture(b.bindMemory(to: UInt8.self).baseAddress, b.count) }) else { throw NSError(domain: "fixture reparse refused", code: 1) }
                 if view.seed != "skips-fixture-revision" || expected.header.whole != 0 { try view.apply(Revision(again)) }
                 else { _ = Revision(again) }
+#if TEST_IDENTIFIERS
+                if let id = (fixture["numericIdentifierNode"] as? NSNumber)?.uint32Value {
+                    view.testIdentifiers.names[id] = (id, "42")
+                    let label = expected.name(id)
+                    let first = windowAccessibility(view).first { $0["label"] as? String == label }
+                    view.testIdentifiers.names.removeValue(forKey: id)
+                    if view.views[id] != nil || first == nil {
+                        failures.append("first-read fixture requires a visible viewless heading")
+                    } else if (first?["node"] as? NSNumber)?.uint32Value != id {
+                        let actual = (first?["node"] as? NSNumber)?.stringValue ?? "no node"
+                        failures.append("first-read-identity: read \(actual) instead of scene node \(id)")
+                    }
+                }
+#endif
                 if view.seed == "drops-fixture-action" { for control in view.views.values.compactMap({ $0 as? UIControl }) {control.removeTarget(nil, action:nil,for:.allEvents)} }
             } catch { failures.append(String(describing: error)) }
             comparePresentation(view, expected: expected) { checks in

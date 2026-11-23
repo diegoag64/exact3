@@ -10,6 +10,13 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     var handlerPresentations: [Bool] = []
 #endif
     var handlers: [UInt32: (AlertDelivery) -> Void] = [:]
+#if TEST_IDENTIFIERS
+    private var identifierActions: [UInt32: UIAlertAction] = [:]
+    func setTestIdentifier(_ node: UInt32, _ identifier: String?) {
+        guard host?.seeded("drops-alert-identifier") != true else { return }
+        identifierActions[node]?.accessibilityIdentifier = identifier
+    }
+#endif
     var actionShapes: [UInt32: [String]] = [:]
     var pending: (UInt64, UInt32)?
     var request: UInt64 = 0
@@ -92,6 +99,10 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
                     handler { target, close in self?.deliverAlert(target, then: close) == true }
                 }
                 action.isEnabled = s.node(part.node).map {$0.flags & SceneFlag.disabled == 0} ?? false
+#if TEST_IDENTIFIERS
+                identifierActions[part.node] = action
+                setTestIdentifier(part.node, host.testIdentifier(part.node))
+#endif
                 alert.addAction(action)
             }
 #if FIELD
@@ -135,7 +146,14 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 #else
         let ids=s.all.filter {row($0) != nil}
 #endif
-        handlers=handlers.filter {key,_ in let part:ExactSceneDialogPart?=s.row(key,.dialogpart);return part?.part == 4}
+        handlers=handlers.filter {key,_ in
+            let part:ExactSceneDialogPart?=s.row(key,.dialogpart)
+            let live = part?.part == 4
+#if TEST_IDENTIFIERS
+            if !live { identifierActions.removeValue(forKey: key) }
+#endif
+            return live
+        }
 #if NAVIGATION && DEVELOPMENT
         if host.seeded("dialog-retirement-extra-work") {
             for id in controllers.keys { _ = s.inert(id); host.worked("dialog-retirement", id) }

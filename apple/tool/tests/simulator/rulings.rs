@@ -564,14 +564,7 @@ fn first_revision_fills() -> Vec<Value> {
 #[ignore = "creates and deletes its own simulator for the settled platform rules"]
 fn applier_rulings() -> Result<()> {
     build::prebuild(true)?;
-    let product = build::build_app(
-        Options {
-            reference: false,
-            simulator: true,
-            development: true,
-        },
-        "notes",
-    )?;
+    let product = crate::notes_product()?;
     let mut device = Simulator::create()?;
     let mut cases = programs();
     let mut slop = super::schema::named("Slop.top", "set", "changed-slop-row");
@@ -612,14 +605,7 @@ fn applier_rulings() -> Result<()> {
 #[ignore = "creates and deletes its own simulator; outlet, border, removal, input and first-paint mutations"]
 fn applier_fix_seeds() -> Result<()> {
     build::prebuild(true)?;
-    let product = build::build_app(
-        Options {
-            reference: false,
-            simulator: true,
-            development: true,
-        },
-        "notes",
-    )?;
+    let product = crate::notes_product()?;
     let mut device = Simulator::create()?;
     let cases = [
         outlet_overlap(),

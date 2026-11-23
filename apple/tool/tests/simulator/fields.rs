@@ -61,14 +61,7 @@ pub fn programs() -> Vec<Value> {
 fn native_text_field_and_seeds() -> Result<()> {
     let (steps, _) = super::super::notes::prepare()?;
     build::prebuild(true)?;
-    let product = build::build_app(
-        Options {
-            reference: false,
-            simulator: true,
-            development: true,
-        },
-        "notes",
-    )?;
+    let product = crate::notes_product()?;
     fs::write(
         product.bundle.join("steps.json"),
         serde_json::to_vec(&steps).unwrap(),

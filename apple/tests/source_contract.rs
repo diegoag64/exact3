@@ -98,6 +98,29 @@ fn applier_and_swift_stay_within_their_ceilings() {
 }
 
 #[test]
+fn before_ios_17_identifier_containers_leave_the_voiceover_projection_alone() {
+    let identifiers = include_str!("../swift/TestIdentifiers.swift");
+    let projection = |source: &str| {
+        source
+            .split_once("func identifiedContainer(")
+            .and_then(|(_, body)| body.split_once("\n"))
+            .and_then(|(_, body)| body.lines().next())
+            == Some("        guard forAutomation, #available(iOS 17.0, *) else { return nil }")
+    };
+    assert!(
+        projection(identifiers),
+        "an identifier creates a VoiceOver container before iOS 17"
+    );
+    let anchor = "guard forAutomation, #available(iOS 17.0, *)";
+    assert_eq!(identifiers.matches(anchor).count(), 1);
+    let seed = identifiers.replace(anchor, "guard forAutomation");
+    assert!(!projection(&seed));
+    assert!(identifiers.contains("view.accessibilityIdentifier = identifier"));
+    let access = include_str!("../swift/Accessibility.swift");
+    assert!(access.contains("return [element] + (role.control ? [] : children())"));
+}
+
+#[test]
 fn canvas_swift_preserves_imported_settlement_names() {
     let swift = include_str!("../canvas/swift/ResidentCanvas.swift");
     let tokens: Vec<_> = swift.split_whitespace().collect();

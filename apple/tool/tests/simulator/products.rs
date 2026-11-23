@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+#[ignore = "links the Notes simulator product used by the scene comparisons"]
+fn notes_scene_comparisons_link_the_plan_identifier_reader() -> Result<()> {
+    crate::hourly::catalogue(true)?;
+    let product = crate::notes_product()?;
+    let directory = product
+        .bundle
+        .parent()
+        .ok_or("Notes has no product directory")?;
+    let bytes = fs::read(directory.join("link.map")).map_err(|error| error.to_string())?;
+    let map = String::from_utf8_lossy(&bytes);
+    let live = map
+        .split_once("# Dead Stripped Symbols:")
+        .map_or(map.as_ref(), |(live, _)| live);
+    assert!(
+        live.lines()
+            .any(|line| line.ends_with(" _exact_clock_shown_identifiers")),
+        "the scene comparison linked Notes without its compiled identifier bindings"
+    );
+    Ok(())
+}
+
 fn entry(t: &mut Tables, visit: u64, node: u32, order: u32) {
     t.sides.entries.insert(
         visit,
@@ -241,6 +263,71 @@ fn authored_hit_slop_reaches_the_control() {
     assert_future_piece(fixture);
 }
 
+#[test]
+#[ignore = "reads a synthesized accessibility object on the first UIKit window walk"]
+fn first_window_read_uses_scene_identity_even_with_a_numeric_identifier() -> Result<()> {
+    crate::hourly::catalogue(true)?;
+    let product = crate::notes_product()?;
+    let node_id = 17;
+    let mut tables = Tables {
+        roots: vec![node_id],
+        items: vec![node(node_id, Kind::Box, vec![])],
+        ..Tables::default()
+    };
+    tables.sides.roles.insert(
+        node_id.into(),
+        (
+            exact_scene::Authored::new(node_id, exact_scene::Role::Heading as u32, 0, 0),
+            String::new(),
+        ),
+    );
+    tables.sides.labels.insert(
+        node_id.into(),
+        (
+            exact_scene::Label {
+                node: node_id,
+                ..Default::default()
+            },
+            "First-read synthesized heading".into(),
+        ),
+    );
+    let mut fixture = app("first-window-identity", vec![tables]);
+    fixture["numericIdentifierNode"] = json!(node_id);
+    let mut device =
+        Simulator::named_for_automation(&format!("window-identity-{}", std::process::id()))?;
+    install_cases(&mut device, &product, &[fixture])?;
+    for seed in ["", "uses-identifier-as-node"] {
+        let (record, pid) = device.launch(
+            &product,
+            &format!("window-identity-{seed}.json"),
+            &[
+                "--notes-suite",
+                "--applier-fixtures",
+                "--applier-seed",
+                seed,
+            ],
+        )?;
+        device.stop(pid)?;
+        let rows = record["fixtures"]
+            .as_array()
+            .ok_or("identity check produced no fixture rows")?;
+        assert_eq!(rows.len(), 1);
+        let failures = rows[0]["failures"]
+            .as_array()
+            .ok_or("identity check produced no result")?;
+        if seed.is_empty() {
+            assert!(failures.is_empty(), "{failures:?}");
+        } else {
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert_eq!(
+                failures[0]["diagnostic"],
+                "first-read-identity: read 42 instead of scene node 17"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn install_cases(
     device: &mut Simulator,
     product: &Product,
@@ -264,14 +351,7 @@ pub(crate) use qualification::qualify;
 fn assert_future_piece(fixture: Value) {
     let run = || -> Result<()> {
         build::prebuild(true)?;
-        let product = build::build_app(
-            Options {
-                reference: false,
-                simulator: true,
-                development: true,
-            },
-            "notes",
-        )?;
+        let product = crate::notes_product()?;
         let mut device = Simulator::create()?;
         install_cases(&mut device, &product, std::slice::from_ref(&fixture))?;
         let (record, pid) = device.launch(

@@ -148,6 +148,7 @@ impl Recipe {
             "IMAGE_CONTROL_HIT",
             "VECTORS",
             "ACCESSIBILITY",
+            "TEST_IDENTIFIERS",
             "IMAGE_ACCESSIBILITY_ACCEPTANCE",
             "ACCESSIBILITY_ACCEPTANCE",
             "NAVIGATION",
@@ -831,7 +832,12 @@ pub(super) fn stamp_with<'a>(
     resident::copy(&prepared.host.join("Hello.app"), &bundle)?;
     fs::copy(prepared.host.join("link.map"), out.join("link.map")).map_err(|e| e.to_string())?;
     let identifier = format!("org.exact.skeleton.{}.development.{session}", manifest.id);
-    let plist = plist_with_network(&identifier, &manifest.name, true);
+    let plist = plist_with_network(
+        &identifier,
+        &manifest.name,
+        true,
+        crate::selection::test_identifiers(&plan),
+    );
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;
     if kind.draws() {

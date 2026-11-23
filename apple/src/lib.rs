@@ -8,6 +8,8 @@ mod text;
 pub use text::*;
 pub mod accessibility;
 mod drive;
+#[doc(hidden)]
+pub mod identifiers;
 mod links;
 mod revision;
 mod snapshot;

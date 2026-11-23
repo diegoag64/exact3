@@ -21,6 +21,9 @@ final class SessionView: UIView {
     private(set) var snapshot: Snapshot? = Snapshot()
 #endif
     private(set) var views: [UInt32: UIView] = [:]
+#if TEST_IDENTIFIERS
+    var testIdentifiers = TestIdentifiers()
+#endif
 #if APPEARANCE
     var layers: [UInt32: CALayer] = [:]
 #endif
@@ -223,6 +226,9 @@ final class SessionView: UIView {
         if let replaced = views[id] as? UITextField { retireField(id, replaced) }
         views[id]?.removeFromSuperview();views[id]=field;field.tag=Int(id)
         installField(field); fieldFace(id)
+#if TEST_IDENTIFIERS
+        updateTestIdentifier(id)
+#endif
     }
 #endif
 #endif
@@ -399,6 +405,9 @@ final class SessionView: UIView {
 #endif
             opening?.finish(error.isEmpty ? .presented : .refused(error))
 #endif
+#if TEST_IDENTIFIERS
+            if error.isEmpty { syncTestIdentifiers(session) }
+#endif
 #if FIELD
             settleFields()
 #endif
@@ -504,6 +513,9 @@ final class SessionView: UIView {
 #endif
             return
         }
+#if TEST_IDENTIFIERS
+        syncTestIdentifiers(session)
+#endif
 #if SCENE_ADMISSION_ACCEPTANCE && VIEWPORT
         captureViewportFrame(revision.header.revision)
 #endif
@@ -872,39 +884,21 @@ final class SessionView: UIView {
 #endif
     }
     override var accessibilityElements: [Any]? {
-        get {
-#if ALERTS
-            if dialogues.coversAccessibility(of: dialogues.hostController()) { return [] }
-#endif
-#if NAVIGATION
-            if !navigation.isEmpty, let snapshot = snapshot {
-                let bars = mountOrder(snapshot.all).compactMap { navigation[$0]?.navigationBar }
-                return seeded("back-reads-last") ? accessibleContent(nil) + bars : bars + accessibleContent(nil)
-            }
-#endif
-            return accessibleContent(nil)
-        }
+        get { rootAccessibility { accessibleContent(nil) } }
         set { super.accessibilityElements = newValue }
     }
-    func accessibleContent(_ root: UInt32?) -> [Any] {
+#if TEST_IDENTIFIERS
+    @available(iOS 17.0, *)
+    override var automationElements: [Any]? {
+        get { rootAccessibility { accessibleContent(nil, forAutomation: true) } }
+        set { super.automationElements = newValue }
+    }
+#endif
+    func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
 #if ACCESSIBILITY
-        return accessibleTree(root)
+        return accessibleTree(root, forAutomation: forAutomation)
 #else
-        guard let snapshot = snapshot else { return [] }
-        return snapshot.order.compactMap { id -> Any? in
-            guard snapshot.role(id) != .none else { return nil }
-            if let root = root {
-                var at = Int64(id)
-                while at >= 0 && at != Int64(root) { at = snapshot.parent(at) }
-                if at < 0 { return nil }
-            }
-            if let view = views[id] { return view }
-            guard !seeded("drops-viewless-accessibility"), let (parent, frame) = placement(id) else { return nil }
-            let element = UIAccessibilityElement(accessibilityContainer: parent)
-            element.accessibilityIdentifier = String(id); element.accessibilityLabel = snapshot.name(id)
-            element.accessibilityTraits = snapshot.role(id).traits; element.accessibilityFrameInContainerSpace = frame
-            return element
-        }
+        return baseAccessibility(root, forAutomation: forAutomation)
 #endif
     }
     func refresh(_ scroll: UIScrollView) {
@@ -1018,7 +1012,12 @@ final class SessionView: UIView {
 #endif
                 if let label = view as? UILabel { label.numberOfLines = 0; label.textColor = .label }
             }
-            if views[id] == nil { worked("created", id) }
+            if views[id] == nil {
+                worked("created", id)
+#if TEST_IDENTIFIERS
+                if let identifier = testIdentifier(id) { view.accessibilityIdentifier = identifier }
+#endif
+            }
             views[id] = view; view.tag = Int(id)
             if let label = view as? UILabel {
                 label.font = platformFont(id); label.text = snapshot.text(id); styleText(label, id)
@@ -1210,6 +1209,9 @@ final class SessionView: UIView {
     }
     func dispose() {
         if let acknowledgement = acknowledgement { CFRunLoopObserverInvalidate(acknowledgement) }; acknowledgement = nil
+#if TEST_IDENTIFIERS
+        exact_identifier_cursor_free(testIdentifiers.cursor); testIdentifiers = TestIdentifiers()
+#endif
 #if CLOCK
         wake.cancel()
 #endif
@@ -1257,5 +1259,18 @@ final class SceneContent: UIView {
         }
         set { super.accessibilityElements = newValue }
     }
+
+#if TEST_IDENTIFIERS
+    @available(iOS 17.0, *)
+    override var automationElements: [Any]? {
+        get {
+#if ALERTS
+            if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true { return [] }
+#endif
+            return host?.accessibleContent(UInt32(tag), forAutomation: true)
+        }
+        set { super.automationElements = newValue }
+    }
+#endif
 }
 #endif

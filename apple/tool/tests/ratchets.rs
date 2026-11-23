@@ -88,7 +88,12 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         })?;
         evidence[name] = serde_json::to_value(product).unwrap();
     }
-    for (name, app) in [("notes", "notes"), ("images", "apple-images")] {
+    for (name, app) in [
+        ("notes", "notes"),
+        ("images", "apple-images"),
+        ("list", "apple-list"),
+        ("navigation", "apple-navigation"),
+    ] {
         evidence[name] = serde_json::to_value(build::build_app(
             Options {
                 reference: false,
@@ -99,19 +104,32 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         )?)
         .unwrap();
     }
-    assert!(["hello", "reference", "notes", "images"]
-        .iter()
-        .all(|name| evidence.get(name).is_some()));
+    let records: serde_json::Value =
+        serde_json::from_str(include_str!("images/main-products.json"))
+            .map_err(|error| error.to_string())?;
+    let control = device_control()?;
     let mut main_ledgers = std::collections::BTreeMap::new();
     let mut failures = Vec::new();
     let recorded: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
         toml::from_str(include_str!("../../ledger.toml")).unwrap();
-    for app in ["hello", "notes", "images"] {
+    for app in ["hello", "notes", "images", "list", "navigation"] {
         let product: build::Product = serde_json::from_value(evidence[app].clone()).unwrap();
         let swift = product.ledger.get("swift:ExactHello").copied().unwrap_or(0);
-        let was = recorded[app].get("swift:ExactHello").copied().unwrap_or(0);
-        eprintln!("{app}: executable {} bytes, bundle {} bytes; Swift {swift} bytes, recorded {was}, difference {:+} bytes",product.executable_bytes,product.bundle_bytes,swift as i64-was as i64);
-        match unchanged_feature_free_product(app, &product) {
+        let comparison = recorded
+            .get(app)
+            .and_then(|ledger| ledger.get("swift:ExactHello"))
+            .map(|&was| {
+                format!(
+                    ", recorded {was}, difference {:+} bytes",
+                    swift as i64 - was as i64
+                )
+            })
+            .unwrap_or_default();
+        eprintln!(
+            "{app}: executable {} bytes, bundle {} bytes, Swift {swift} bytes{comparison}",
+            product.executable_bytes, product.bundle_bytes
+        );
+        match compare_recorded_product(app, &product, &records[app], control.as_ref()) {
             Ok(Some(ledger)) => {
                 main_ledgers.insert(app.to_string(), ledger);
             }
@@ -120,9 +138,6 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         }
     }
     if let Err(error) = unchanged_native_tab_bundle() {
-        failures.push(error.to_string());
-    }
-    if let Err(error) = compare_native_device_products(&mut evidence) {
         failures.push(error.to_string());
     }
     if let Err(error) = ratchets::check_against(&mut evidence, &main_ledgers) {
@@ -141,11 +156,11 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
     }
 }
 
-fn check_navigation_text(before: u64, after: u64) -> Result<()> {
-    if after.saturating_sub(before) > 4096 {
+fn check_navigation_text(ceiling: u64, after: u64) -> Result<()> {
+    if after > ceiling {
         return Err(format!(
-            "navigation linked text grows by {} bytes, over 4096 against main with the captured native admission changes",
-            after - before
+            "navigation linked text exceeds its recorded ceiling of {ceiling} bytes by {}",
+            after - ceiling
         )
         .into());
     }
@@ -155,105 +170,9 @@ fn check_navigation_text(before: u64, after: u64) -> Result<()> {
 #[test]
 fn device_navigation_check_refuses_one_byte_over_its_allowance() {
     check_navigation_text(8192, 8191).unwrap();
-    check_navigation_text(8192, 8192 + 4096).unwrap();
-    let error = check_navigation_text(8192, 8192 + 4097).unwrap_err();
-    assert!(error.to_string().contains("grows by 4097 bytes, over 4096"));
-}
-
-fn compare_native_device_products(evidence: &mut serde_json::Value) -> Result<()> {
-    use std::fs;
-    let Some(path) = std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS") else {
-        return Ok(());
-    };
-    let control: serde_json::Value =
-        serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?;
-    if control.get("navigation").is_none() {
-        return Ok(());
-    }
-    let mut failures = Vec::new();
-    for (name, app) in [("list", "apple-list"), ("navigation", "apple-navigation")] {
-        match build::build_app(
-            Options {
-                reference: false,
-                simulator: false,
-                development: false,
-            },
-            app,
-        ) {
-            Ok(product) => evidence[name] = serde_json::to_value(product).unwrap(),
-            Err(error) => failures.push(format!("{name}: {error}")),
-        }
-    }
-    for name in ["list", "navigation"] {
-        if evidence[name].is_null() {
-            continue;
-        }
-        let candidate: build::Product = serde_json::from_value(evidence[name].clone()).unwrap();
-        if let Err(error) = compare_native_product(name, &control[name], &candidate) {
-            failures.push(error.to_string());
-        }
-    }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n").into())
-    }
-}
-
-fn compare_native_product(
-    name: &str,
-    before: &serde_json::Value,
-    candidate: &build::Product,
-) -> Result<()> {
-    use std::{fs, path::Path};
-    let capture = |key: &str| {
-        before[key]
-            .as_str()
-            .map(Path::new)
-            .ok_or_else(|| format!("{name} device control needs {key}"))
-    };
-    let control_file = capture("executable")?;
-    let control_map = capture("link_map")?;
-    let candidate_map = candidate
-        .executable
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("device product has no link directory")?
-        .join("link.map");
-    let bytes = fs::read(&candidate.executable).map_err(|error| error.to_string())?;
-    let digest = identity::digest(&bytes)?;
-    let control_bytes = fs::read(control_file).map_err(|error| error.to_string())?;
-    let control_digest = identity::digest(&control_bytes)?;
-    let canonical = |path: &Path| fs::canonicalize(path).map_err(|error| error.to_string());
-    if before["content_sha256"] != control_digest
-        || canonical(control_file)? == canonical(&candidate.executable)?
-        || canonical(control_map)? == canonical(&candidate_map)?
-    {
-        return Err(format!("{name}: rebuild the device control into its own directory").into());
-    }
-    let control = identity::Artifact {
-        executable: control_file,
-        link_map: control_map,
-    };
-    let built = identity::Artifact {
-        executable: &candidate.executable,
-        link_map: &candidate_map,
-    };
-    if name == "navigation" {
-        let (before, after, changes) = identity::text_growth(control, built)?;
-        eprintln!("navigation: linked text {before} -> {after} bytes");
-        for change in changes {
-            eprintln!("navigation: {change}");
-        }
-        return check_navigation_text(before, after);
-    }
-    if digest != control_digest {
-        let difference = identity::compare(control, built).unwrap_or_else(|error| error);
-        return Err(format!("{name}: device payload changed ({difference})").into());
-    }
-    eprintln!("{name}: byte-identical to current main (LC_UUID excluded)");
-    Ok(())
+    check_navigation_text(8192, 8192).unwrap();
+    let error = check_navigation_text(8192, 8193).unwrap_err();
+    assert!(error.to_string().contains("ceiling of 8192 bytes by 1"));
 }
 
 fn unchanged_native_tab_bundle() -> Result<()> {
@@ -350,86 +269,154 @@ fn hello_links_no_scroll_clock_collection_or_timer() {
     );
 }
 
-fn unchanged_feature_free_product(
-    app: &str,
-    product: &build::Product,
-) -> Result<Option<exact_apple_tool::ledger::Ledger>> {
-    use sha2::{Digest, Sha256};
-    use std::{fs, path::Path};
-    let control = std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS")
+fn device_control() -> Result<Option<serde_json::Value>> {
+    std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS")
         .map(std::fs::read_to_string)
         .transpose()
         .map_err(|error| error.to_string())?
-        .map(|text| serde_json::from_str::<serde_json::Value>(&text))
+        .map(|text| serde_json::from_str(&text).map_err(|error| error.to_string().into()))
         .transpose()
-        .map_err(|error| error.to_string())?;
-    let bytes = fs::read(&product.executable).map_err(|e| e.to_string())?;
-    let stored: serde_json::Value = serde_json::from_str(include_str!("images/main-products.json"))
-        .map_err(|error| error.to_string())?;
-    let recorded = stored
-        .get(app)
-        .ok_or_else(|| format!("{app} has no device baseline; record its product"))?;
-    let Some(baseline) = control.as_ref().and_then(|products| products.get(app)) else {
-        identity::check_stored(app, &bytes, recorded)?;
-        return Ok(None);
-    };
+}
+
+fn compare_recorded_product(
+    app: &str,
+    product: &build::Product,
+    recorded: &serde_json::Value,
+    control: Option<&serde_json::Value>,
+) -> Result<Option<exact_apple_tool::ledger::Ledger>> {
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::Path};
+    let bytes = fs::read(&product.executable).map_err(|error| error.to_string())?;
     let digest = identity::digest(&bytes)?;
-    let recorded_bytes = baseline["executable_bytes"]
-        .as_u64()
-        .ok_or_else(|| format!("{app} baseline needs executable_bytes"))?;
-    let recorded_digest = baseline["content_sha256"]
-        .as_str()
-        .ok_or_else(|| format!("{app} baseline needs content_sha256"))?;
-    eprintln!(
-        "{app}: executable {} bytes, bundle {} bytes; content sha256 {digest}, baseline {recorded_digest}; raw sha256 {:x}",
-        product.executable_bytes, product.bundle_bytes, Sha256::digest(&bytes)
-    );
-    let reference_path = |field| {
-        baseline[field]
+    let reordered = accepted_hello_reordering(app, recorded, &digest, bytes.len() as u64);
+    let mut control_ledger = None;
+    if let Some(baseline) = control.and_then(|products| products.get(app)) {
+        let recorded_bytes = baseline["executable_bytes"]
+            .as_u64()
+            .ok_or_else(|| format!("{app} control needs executable_bytes"))?;
+        let control_digest = baseline["content_sha256"]
             .as_str()
-            .map(Path::new)
-            .ok_or_else(|| format!("{app} device capture needs {field}; rebuild the control"))
-    };
-    let executable = reference_path("executable")?;
-    let link_map = reference_path("link_map")?;
-    let product_map = product
-        .bundle
-        .parent()
-        .ok_or("product has no build directory")?
-        .join("link.map");
-    for (reference, candidate) in [
-        (executable, product.executable.as_path()),
-        (link_map, product_map.as_path()),
-    ] {
-        let canonical =
-            |path| fs::canonicalize(path).map_err(|error| format!("read {path:?}: {error}"));
-        if canonical(reference)? == canonical(candidate)? {
-            return Err(format!("{app}: control and candidate share {reference:?}; build them into separate directories").into());
+            .ok_or_else(|| format!("{app} control needs content_sha256"))?;
+        eprintln!(
+            "{app}: content sha256 {digest}, control {control_digest}; raw sha256 {:x}",
+            Sha256::digest(&bytes)
+        );
+        let reference_path = |field| {
+            baseline[field]
+                .as_str()
+                .map(Path::new)
+                .ok_or_else(|| format!("{app} device capture needs {field}; rebuild the control"))
+        };
+        let executable = reference_path("executable")?;
+        let link_map = reference_path("link_map")?;
+        let product_map = product
+            .bundle
+            .parent()
+            .ok_or("product has no build directory")?
+            .join("link.map");
+        for (reference, candidate) in [
+            (executable, product.executable.as_path()),
+            (link_map, product_map.as_path()),
+        ] {
+            let canonical = |path: &Path| {
+                fs::canonicalize(path).map_err(|error| format!("read {path:?}: {error}"))
+            };
+            if canonical(reference)? == canonical(candidate)? {
+                return Err(format!("{app}: control and candidate share {reference:?}; build them into separate directories").into());
+            }
+        }
+        let reference_bytes = fs::read(executable).map_err(|error| error.to_string())?;
+        if reference_bytes.len() as u64 != recorded_bytes
+            || identity::digest(&reference_bytes)? != control_digest
+        {
+            return Err(format!(
+                "{app}: control executable differs from its capture; rebuild current main"
+            )
+            .into());
+        }
+        let control = identity::Artifact {
+            executable,
+            link_map,
+        };
+        let built = identity::Artifact {
+            executable: &product.executable,
+            link_map: &product_map,
+        };
+        if app == "navigation" {
+            let ceiling = recorded["linked_text_bytes"]
+                .as_u64()
+                .ok_or("record Navigation's linked text ceiling")?;
+            let (before, after, changes) = identity::text_growth(control, built)?;
+            eprintln!("navigation: linked text {before} -> {after} bytes");
+            for change in changes {
+                eprintln!("navigation: {change}");
+            }
+            check_navigation_text(ceiling, after)?;
+        } else if !recorded_payload_matches(recorded, control_digest, &digest) {
+            let accepted = identity::compare(control, built)
+                .map_err(|error| format!("{app} changes unused-feature release payload:\n{error}\nInspect the changed sections and select optional link units by use."))?;
+            eprintln!("{app}: {accepted} (LC_UUID excluded)");
+            let map = fs::read(link_map).map_err(|error| error.to_string())?;
+            control_ledger = Some(exact_apple_tool::ledger::of_link_map(&map, recorded_bytes)?);
+        } else {
+            eprintln!("{app}: matches the recorded control and product digests (LC_UUID excluded)");
         }
     }
-    let reference_bytes = fs::read(executable).map_err(|error| error.to_string())?;
-    if reference_bytes.len() as u64 != recorded_bytes
-        || identity::digest(&reference_bytes)? != recorded_digest
-    {
-        return Err(format!(
-            "{app}: control executable differs from its capture; rebuild current main"
-        )
-        .into());
+    if reordered {
+        // The exact approved payload has the same executable size. The recorded section
+        // and component ceilings still apply to every other payload.
+        eprintln!(
+            "hello: the recorded compiler reordering holds at {} bytes",
+            bytes.len()
+        );
+        return Ok(Some(product.ledger.clone()));
     }
-    if recorded_payload_matches(recorded, recorded_digest, &digest) {
-        identity::check_stored(app, &bytes, recorded)?;
-        eprintln!("{app}: matches the recorded control and product digests (LC_UUID excluded)");
-    } else {
-        let accepted = identity::compare(
-            identity::Artifact { executable, link_map },
-            identity::Artifact { executable: &product.executable, link_map: &product_map },
-        ).map_err(|error| format!("{app} changes unused-feature release payload:\n{error}\nInspect the changed sections and select optional link units by use."))?;
-        eprintln!("{app}: {accepted} (LC_UUID excluded)");
-    }
+    identity::check_stored(app, &bytes, recorded)?;
+    Ok(control_ledger)
+}
 
-    // Use the qualified control's pre-strip attribution for the component ceilings.
-    let map = fs::read(link_map).map_err(|error| error.to_string())?;
-    exact_apple_tool::ledger::of_link_map(&map, recorded_bytes).map(Some)
+fn accepted_hello_reordering(
+    app: &str,
+    recorded: &serde_json::Value,
+    digest: &str,
+    bytes: u64,
+) -> bool {
+    app == "hello"
+        && recorded["executable_bytes"].as_u64() == Some(bytes)
+        && recorded["content_sha256"] == digest
+        && recorded["control_content_sha256"]
+            .as_str()
+            .is_some_and(|control| control != digest)
+}
+
+#[test]
+fn a_recorded_hello_reordering_requires_the_exact_payload_and_size() {
+    let recorded = serde_json::json!({
+        "control_content_sha256": "control",
+        "content_sha256": "reordered",
+        "executable_bytes": 8192,
+    });
+    assert!(accepted_hello_reordering(
+        "hello",
+        &recorded,
+        "reordered",
+        8192
+    ));
+    assert!(!accepted_hello_reordering(
+        "hello", &recorded, "mutated", 8192
+    ));
+    assert!(!accepted_hello_reordering(
+        "hello",
+        &recorded,
+        "reordered",
+        8193
+    ));
+    assert!(!accepted_hello_reordering(
+        "notes",
+        &recorded,
+        "reordered",
+        8192
+    ));
 }
 
 fn recorded_payload_matches(recorded: &serde_json::Value, control: &str, product: &str) -> bool {

@@ -1,5 +1,13 @@
 import UIKit
 
+final class ComparedAccessibilityElement: UIAccessibilityElement {
+    let node: UInt32
+    init(_ node: UInt32, parent: UIView) {
+        self.node = node
+        super.init(accessibilityContainer: parent)
+    }
+}
+
 func descendants(_ view: UIView) -> [UIView] { view is UINavigationBar ? [] : [view] + view.subviews.flatMap { descendants($0) } }
 // Read the platform objects and their actual hierarchy; no snapshot getter supplies this tree.
 func platformTree(_ host: SessionView) -> NSDictionary {
@@ -179,11 +187,22 @@ func windowElements(_ host: SessionView, root: NSObject? = nil) -> [NSObject] {
 }
 
 func windowAccessibility(_ host: SessionView) -> [[String: Any]] {
+    let elements = windowElements(host)
     let ids = Dictionary(uniqueKeysWithValues: host.views.map { (ObjectIdentifier($0.value), $0.key) })
-    return windowElements(host).map { object in
+#if ACCESSIBILITY
+    let synthesized = Dictionary(uniqueKeysWithValues: host.accessObjects.map { (ObjectIdentifier($0.value.1), $0.key) })
+#else
+    let synthesized = Dictionary(uniqueKeysWithValues: elements.compactMap { object in
+        (object as? ComparedAccessibilityElement).map { (ObjectIdentifier($0), $0.node) }
+    })
+#endif
+    return elements.map { object in
         var row: [String: Any] = ["class": String(describing: type(of: object)), "label": object.accessibilityLabel ?? "", "traits": object.accessibilityTraits.rawValue, "frame": rect(object.accessibilityFrame), "value": object.accessibilityValue ?? "", "hint": object.accessibilityHint ?? ""]
-        if let node = ids[ObjectIdentifier(object)] { row["node"] = node }
-        else if let id = (object as? UIAccessibilityElement)?.accessibilityIdentifier, let node = UInt32(id) { row["node"] = node }
+        let objectIdentity = ObjectIdentifier(object)
+        if let node = ids[objectIdentity] ?? synthesized[objectIdentity] { row["node"] = node }
+        if host.seed == "uses-identifier-as-node",
+           let id = (object as? UIAccessibilityElement)?.accessibilityIdentifier,
+           let node = UInt32(id) { row["node"] = node }
         return row
     }
 }

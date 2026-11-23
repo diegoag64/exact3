@@ -60,14 +60,7 @@ pub fn programs() -> Vec<Value> {
 #[ignore = "creates and deletes its own simulator; native face and four seeded mutations"]
 fn native_button_face_and_seeds() -> Result<()> {
     build::prebuild(true)?;
-    let product = build::build_app(
-        Options {
-            reference: false,
-            simulator: true,
-            development: true,
-        },
-        "notes",
-    )?;
+    let product = crate::notes_product()?;
     let mut device = Simulator::create()?;
     let cases = programs();
     super::products::install_cases(&mut device, &product, &cases)?;

@@ -233,6 +233,7 @@ pub fn check_against(evidence: &mut Value, main: &BTreeMap<String, Ledger>) -> R
             "ImageView.swift",
             "ImageLoader.swift",
             "Accessibility.swift",
+            "TestIdentifiers.swift",
             "Reports.swift",
             "Wake.swift",
         ])

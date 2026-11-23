@@ -761,14 +761,7 @@ pub fn simulator_cases() -> Vec<Value> {
 #[ignore = "creates and deletes its own simulator; all singles and a fixed pair/triple sample"]
 fn applier_schema_comparison() -> Result<()> {
     crate::hourly::catalogue(true)?;
-    let product = build::build_app(
-        Options {
-            reference: false,
-            simulator: true,
-            development: true,
-        },
-        "notes",
-    )?;
+    let product = crate::notes_product()?;
     let mut device = Simulator::create()?;
     let started = Instant::now();
     let cases = [
@@ -825,14 +818,7 @@ fn applier_schema_comparison() -> Result<()> {
 #[ignore = "creates and deletes its own simulator for acknowledgement schedules"]
 fn applier_timing_comparison() -> Result<()> {
     build::prebuild(true)?;
-    let product = build::build_app(
-        Options {
-            reference: false,
-            simulator: true,
-            development: true,
-        },
-        "notes",
-    )?;
+    let product = crate::notes_product()?;
     let mut device = Simulator::create()?;
     let cases: Vec<_> = super::products::comparison_programs()
         .into_iter()
@@ -859,14 +845,7 @@ fn applier_timing_comparison() -> Result<()> {
 #[ignore = "compares UIKit input receipts after a person scrolls the schema fixtures"]
 fn applier_schema_owned_scroll_reports_the_visible_target() -> Result<()> {
     build::prebuild(true)?;
-    let product = build::build_app(
-        Options {
-            reference: false,
-            simulator: true,
-            development: true,
-        },
-        "notes",
-    )?;
+    let product = crate::notes_product()?;
     let mut device = Simulator::create()?;
     let cases: Vec<_> = simulator_cases()
         .into_iter()

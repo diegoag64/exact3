@@ -212,3 +212,56 @@ final class ScreenController: UIViewController {
 #endif
     }
 }
+#if !REFERENCE
+extension SessionView {
+    @inline(__always)
+    func rootAccessibility(_ content: () -> [Any]) -> [Any] {
+#if ALERTS
+        if dialogues.coversAccessibility(of: dialogues.hostController()) { return [] }
+#endif
+#if NAVIGATION
+        if !navigation.isEmpty, let snapshot {
+            let bars = mountOrder(snapshot.all).compactMap { navigation[$0]?.navigationBar }
+            return seeded("back-reads-last") ? content() + bars : bars + content()
+        }
+#endif
+        return content()
+    }
+#if !ACCESSIBILITY
+    @inline(__always)
+    func baseAccessibility(_ root: UInt32?, forAutomation: Bool) -> [Any] {
+        guard let snapshot else { return [] }
+        return snapshot.order.compactMap { id -> Any? in
+            if let root {
+                var at = Int64(id)
+                while at >= 0 && at != Int64(root) { at = snapshot.parent(at) }
+                if at < 0 { return nil }
+            }
+            if snapshot.role(id) == .none {
+#if TEST_IDENTIFIERS
+                return identifiedContainer(id, forAutomation: forAutomation, children: { [] })?.first
+#else
+                return nil
+#endif
+            }
+            if let view = views[id] { return view }
+            guard !seeded("drops-viewless-accessibility"), let (parent, frame) = placement(id) else { return nil }
+#if NOTES && DEVELOPMENT && !RESIDENT
+            let element = ComparedAccessibilityElement(id, parent: parent)
+#else
+            let element = UIAccessibilityElement(accessibilityContainer: parent)
+#endif
+#if TEST_IDENTIFIERS
+            element.accessibilityIdentifier = testIdentifier(id) ?? String(id)
+#else
+            element.accessibilityIdentifier = String(id)
+#endif
+            element.accessibilityLabel = snapshot.name(id)
+            element.accessibilityTraits = snapshot.role(id).traits
+            element.accessibilityFrameInContainerSpace = frame
+            return element
+        }
+    }
+#endif
+}
+#endif
