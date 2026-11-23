@@ -8,7 +8,7 @@ use crate::producer::{Blend, Pipeline, Registered, Role, Sampled};
 use crate::records::{bytes_of, RECORD_BYTES};
 use crate::renderer::{RenderFault, Slot};
 use crate::{INPUT_GROUP, PRODUCER_GROUP};
-use exact_game_core::data::SortedMap;
+use exact_game_core::data::{KeyMap, PackKey};
 use exact_gpu_device::*;
 
 /// The renderer allocates every handle it makes from this index up, in each kind.
@@ -37,6 +37,11 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
+    #[inline(never)]
+    pub fn push(&mut self, command: Command) {
+        self.commands.push(command);
+    }
+
     fn arena(&mut self, data: &[u8]) -> ByteRange {
         let offset = u32::try_from(self.bytes.len()).expect("a frame's bytes fit 4 GiB");
         self.bytes.extend_from_slice(data);
@@ -45,6 +50,7 @@ impl Writer {
     }
 
     /// Writes bytes into a buffer at a byte offset.
+    #[inline]
     pub fn write(&mut self, buffer: Handle<Buffer>, offset: u64, data: &[u8]) {
         if data.is_empty() {
             return;
@@ -70,7 +76,7 @@ impl Writer {
 
     fn destroy<K>(&mut self, kind: Kind, handle: Handle<K>) {
         let handle = Handle::new(handle.index, handle.generation);
-        self.commands.push(Command::Destroy(kind, handle));
+        self.push(Command::Destroy(kind, handle));
     }
 }
 
@@ -100,7 +106,7 @@ struct Made {
     groups: Option<([Handle<BindGroup>; 2], Handle<BindGroup>)>,
     /// The input group of each pipeline that has one, and the views it holds.
     /// Bounded by the pipelines registered for this producer.
-    inputs: SortedMap<u32, (Handle<BindGroup>, Vec<Handle<TextureView>>)>,
+    inputs: KeyMap<u32, (Handle<BindGroup>, Vec<Handle<TextureView>>)>,
 }
 
 /// A buffer, and its size in bytes.
@@ -113,6 +119,7 @@ pub(crate) enum TargetKey {
     Surface(u32),
     Texture(u32),
 }
+#[rustfmt::skip] impl PackKey for TargetKey { #[inline(always)] fn pack(self) -> u64 { match self { Self::Surface(i) => i as u64, Self::Texture(i) => (1 << 32) | i as u64 } } #[inline(always)] fn unpack(r: u64) -> Self { if r >> 32 == 0 { Self::Surface(r as u32) } else { Self::Texture(r as u32) } } }
 
 struct Target {
     texture: Handle<Texture>,
@@ -137,11 +144,11 @@ pub(crate) struct Gpu {
     base: Option<Base>,
     made: Vec<Made>,
     /// Bounded by targets in the renderer's declared pass schedule.
-    targets: SortedMap<TargetKey, Target>,
+    targets: KeyMap<TargetKey, Target>,
     /// Bounded by pixel sizes among the renderer's attached targets.
-    depths: SortedMap<[u32; 2], (Handle<Texture>, Handle<TextureView>)>,
-    /// Bounded by the closed GPU resource kinds the renderer registers.
-    named: SortedMap<&'static str, Named>,
+    depths: KeyMap<[u32; 2], (Handle<Texture>, Handle<TextureView>)>,
+    /// Bounded by the named pass targets declared in the renderer's pass schedule.
+    named: Vec<(&'static str, Named)>,
 }
 
 fn storage(binding: u32, visibility: Stages) -> BindingLayout {
@@ -171,9 +178,9 @@ impl Gpu {
             faults: 0,
             base: None,
             made: Vec::new(),
-            targets: SortedMap::new(),
-            depths: SortedMap::new(),
-            named: SortedMap::new(),
+            targets: KeyMap::new(),
+            depths: KeyMap::new(),
+            named: Vec::new(),
         }
     }
 
@@ -187,12 +194,32 @@ impl Gpu {
         handle
     }
 
+    #[inline(never)]
     fn buffer(&mut self, w: &mut Writer, size: u64, usage: BufferUsage) -> Handle<Buffer> {
         let handle = self.handle();
         let usage = usage | BufferUsage::COPY_DST;
-        w.commands
-            .push(Command::CreateBuffer(handle, BufferDesc { size, usage }));
+        w.push(Command::CreateBuffer(handle, BufferDesc { size, usage }));
         handle
+    }
+
+    #[inline(never)]
+    fn make_texture(
+        &mut self,
+        w: &mut Writer,
+        size: [u32; 2],
+        format: Format,
+        usage: TextureUsage,
+    ) -> (Handle<Texture>, Handle<TextureView>) {
+        let (texture, view) = (self.handle(), self.handle());
+        let desc = TextureDesc {
+            size: extent(size),
+            format,
+            usage,
+            samples: SampleCount::One,
+        };
+        w.push(Command::CreateTexture(texture, desc));
+        w.push(Command::CreateTextureView(view, texture));
+        (texture, view)
     }
 
     /// The first slot of the pose buffer's second range.
@@ -202,9 +229,10 @@ impl Gpu {
 
     /// Makes what does not exist yet and what a table outgrew, then writes every
     /// run a sync marked.
+    #[inline(never)]
     pub fn prepare(&mut self, w: &mut Writer, poses: &mut Poses, slots: &mut [Slot]) {
         if self.base.is_none() {
-            let (layout, globals) = (self.handle(), self.handle());
+            let layout = self.handle();
             let entries = vec![
                 BindingLayout {
                     binding: 0,
@@ -216,13 +244,8 @@ impl Gpu {
                 storage(3, Stages::Vertex),
                 storage(4, Stages::Vertex),
             ];
-            w.commands
-                .push(Command::CreateBindGroupLayout(layout, entries));
-            let desc = BufferDesc {
-                size: GLOBALS_BYTES,
-                usage: BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            };
-            w.commands.push(Command::CreateBuffer(globals, desc));
+            w.push(Command::CreateBindGroupLayout(layout, entries));
+            let globals = self.buffer(w, GLOBALS_BYTES, BufferUsage::UNIFORM);
             self.base = Some(Base {
                 layout,
                 globals,
@@ -231,8 +254,11 @@ impl Gpu {
             });
         }
         // A record of an entity that has no pose yet reads the identity.
-        let named = slots.iter().map(|slot| slot.store.entities());
-        poses.cover(named.max().unwrap_or(0));
+        let mut max_entities = 0;
+        for slot in slots.iter() {
+            max_entities = max_entities.max(slot.store.entities());
+        }
+        poses.cover(max_entities);
         let (entities, instances) = poses.lens();
         let base = self.base.as_ref().expect("made above");
         let (layout, globals, old) = (base.layout, base.globals, base.pose);
@@ -243,11 +269,15 @@ impl Gpu {
         );
         let regrown = old.is_none() || base.capacity != want;
         if regrown {
-            for buffer in old.into_iter().flatten() {
-                w.destroy(Kind::Buffer, buffer);
+            if let Some(old) = old {
+                w.destroy(Kind::Buffer, old[0]);
+                w.destroy(Kind::Buffer, old[1]);
             }
             let size = (want.0 + want.1) as u64 * POSE_BYTES as u64;
-            let pose = [0, 1].map(|_| self.buffer(w, size, BufferUsage::STORAGE));
+            let pose = [
+                self.buffer(w, size, BufferUsage::STORAGE),
+                self.buffer(w, size, BufferUsage::STORAGE),
+            ];
             let base = self.base.as_mut().expect("made above");
             (base.pose, base.capacity) = (Some(pose), want);
             for generation in 0..2 {
@@ -256,8 +286,11 @@ impl Gpu {
                 }
             }
         }
-        let pose = self.base.as_ref().and_then(|base| base.pose);
-        let pose = pose.expect("made above");
+        let pose = self
+            .base
+            .as_ref()
+            .and_then(|base| base.pose)
+            .expect("made above");
         let pose_bytes = (want.0 + want.1) as u64 * POSE_BYTES as u64;
         for (i, slot) in slots.iter_mut().enumerate() {
             if self.made.len() == i {
@@ -271,7 +304,11 @@ impl Gpu {
                 &mut store.order,
                 &mut store.payloads.mirror,
             ];
-            let strides = mirrors.each_ref().map(|mirror| mirror.stride() as u64);
+            let strides = [
+                mirrors[0].stride() as u64,
+                mirrors[1].stride() as u64,
+                mirrors[2].stride() as u64,
+            ];
             debug_assert_eq!(strides[0], RECORD_BYTES as u64);
             let mut grown = false;
             for (b, mirror) in mirrors.into_iter().enumerate() {
@@ -281,8 +318,7 @@ impl Gpu {
                     if let Some((old, _)) = have {
                         w.destroy(Kind::Buffer, old);
                     }
-                    let size = strides[b] * want as u64;
-                    let buffer = self.buffer(w, size, BufferUsage::STORAGE);
+                    let buffer = self.buffer(w, strides[b] * want as u64, BufferUsage::STORAGE);
                     self.made[i].buffers[b] = Some((buffer, want));
                     mirror.mark_all();
                     grown = true;
@@ -296,35 +332,43 @@ impl Gpu {
                 }
                 w.upload(buffer, 0, mirror);
             }
-            let buffers = self.made[i]
-                .buffers
-                .map(|buffer| buffer.expect("made above"));
-            let sizes = [0, 1, 2].map(|b| strides[b] * buffers[b].1 as u64);
             if grown || regrown {
+                let b0 = self.made[i].buffers[0].expect("made above");
+                let b1 = self.made[i].buffers[1].expect("made above");
+                let b2 = self.made[i].buffers[2].expect("made above");
+                let sizes = [
+                    strides[0] * b0.1 as u64,
+                    strides[1] * b1.1 as u64,
+                    strides[2] * b2.1 as u64,
+                ];
                 if let Some((core, own)) = self.made[i].groups.take() {
-                    for group in core.into_iter().chain([own]) {
-                        w.destroy(Kind::BindGroup, group);
-                    }
+                    w.destroy(Kind::BindGroup, core[0]);
+                    w.destroy(Kind::BindGroup, core[1]);
+                    w.destroy(Kind::BindGroup, own);
                 }
-                let own = self.group(w, i, buffers[2].0, sizes[2]);
+                let own = self.group(w, i, b2.0, sizes[2]);
                 // Group `g` reads generation `g` as the tick now.
-                let core = [0, 1].map(|now: usize| {
+                let mut core = [Handle::new(0, 0); 2];
+                for (now, slot_group) in core.iter_mut().enumerate() {
                     let group = self.handle();
                     let entries = vec![
                         whole(0, globals, GLOBALS_BYTES),
                         whole(1, pose[now ^ 1], pose_bytes),
                         whole(2, pose[now], pose_bytes),
-                        whole(3, buffers[0].0, sizes[0]),
-                        whole(4, buffers[1].0, sizes[1]),
+                        whole(3, b0.0, sizes[0]),
+                        whole(4, b1.0, sizes[1]),
                     ];
-                    w.commands
-                        .push(Command::CreateBindGroup(group, layout, entries));
-                    group
-                });
+                    w.push(Command::CreateBindGroup(group, layout, entries));
+                    *slot_group = group;
+                }
                 self.made[i].groups = Some((core, own));
             }
-            let geometry = slot.registered.geometry.iter_mut();
-            for (geometry, (vertices, indices)) in geometry.zip(&self.made[i].geometry) {
+            for (geometry, (vertices, indices)) in slot
+                .registered
+                .geometry
+                .iter_mut()
+                .zip(&self.made[i].geometry)
+            {
                 w.upload(vertices.0, 0, &mut geometry.vertices);
                 if let (Some(mirror), Some(buffer)) = (&mut geometry.indices, indices) {
                     w.upload(buffer.0, 0, mirror);
@@ -339,6 +383,7 @@ impl Gpu {
     }
 
     /// Makes a producer's group: its payload buffer, then what it declared.
+    #[inline(never)]
     fn group(
         &mut self,
         w: &mut Writer,
@@ -349,21 +394,25 @@ impl Gpu {
         let group = self.handle();
         let made = &self.made[i];
         let mut entries = vec![whole(0, payloads, bytes)];
-        entries.extend(made.textures.iter().map(|(binding, _, view)| Binding {
-            binding: *binding,
-            resource: BindingResource::Texture(*view),
-        }));
-        entries.extend(made.samplers.iter().map(|(binding, sampler)| Binding {
-            binding: *binding,
-            resource: BindingResource::Sampler(*sampler),
-        }));
-        w.commands
-            .push(Command::CreateBindGroup(group, made.layout, entries));
+        for &(binding, _, view) in &made.textures {
+            entries.push(Binding {
+                binding,
+                resource: BindingResource::Texture(view),
+            });
+        }
+        for &(binding, sampler) in &made.samplers {
+            entries.push(Binding {
+                binding,
+                resource: BindingResource::Sampler(sampler),
+            });
+        }
+        w.push(Command::CreateBindGroup(group, made.layout, entries));
         group
     }
 
     /// Makes what a producer registered and never grows: its shader, textures,
     /// samplers, geometry buffers, layouts and pipelines.
+    #[inline(never)]
     fn make(
         &mut self,
         w: &mut Writer,
@@ -373,7 +422,7 @@ impl Gpu {
     ) -> Made {
         let shader = self.handle();
         let source = w.arena(text.as_bytes());
-        w.commands.push(Command::CreateShaderModule(
+        w.push(Command::CreateShaderModule(
             shader,
             source,
             Capabilities::default(),
@@ -381,13 +430,12 @@ impl Gpu {
         let mut entries = vec![storage(0, Stages::VertexFragment)];
         let mut textures = Vec::new();
         for (binding, size, rgba) in &registered.textures {
-            let (texture, view) = (self.handle(), self.handle());
-            let desc = TextureDesc {
-                size: extent(*size),
-                format: Format::Rgba8Unorm,
-                usage: TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
-                samples: SampleCount::One,
-            };
+            let (texture, view) = self.make_texture(
+                w,
+                *size,
+                Format::Rgba8Unorm,
+                TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+            );
             let region = Rect {
                 x: 0,
                 y: 0,
@@ -396,11 +444,7 @@ impl Gpu {
             };
             let bytes = w.arena(rgba);
             w.written += rgba.len() as u64;
-            w.commands.extend([
-                Command::CreateTexture(texture, desc),
-                Command::CreateTextureView(view, texture),
-                Command::WriteTexture(texture, region, bytes, size[0] * 4),
-            ]);
+            w.push(Command::WriteTexture(texture, region, bytes, size[0] * 4));
             entries.push(BindingLayout {
                 binding: *binding,
                 visibility: Stages::Fragment,
@@ -418,7 +462,7 @@ impl Gpu {
                 mipmap: Filter::Nearest,
                 compare: None,
             };
-            w.commands.push(Command::CreateSampler(sampler, desc));
+            w.push(Command::CreateSampler(sampler, desc));
             entries.push(BindingLayout {
                 binding: *binding,
                 visibility: Stages::Fragment,
@@ -439,33 +483,34 @@ impl Gpu {
             geometry.push((vertices, indices.map(|i| buffer(i, BufferUsage::INDEX))));
         }
         let (layout, plain) = (self.handle(), self.handle());
-        w.commands.extend([
-            Command::CreateBindGroupLayout(layout, entries),
-            Command::CreatePipelineLayout(plain, vec![core, layout]),
-        ]);
+        w.push(Command::CreateBindGroupLayout(layout, entries));
+        w.push(Command::CreatePipelineLayout(plain, vec![core, layout]));
         let mut pipelines = Vec::new();
         for pipeline in &registered.pipelines {
             let mut groups = (plain, None);
             if !pipeline.samples.is_empty() {
                 let (inputs, sampling) = (self.handle(), self.handle());
-                let entry = |(binding, _, kind): &(u32, &str, Sampled)| BindingLayout {
-                    binding: *binding,
-                    visibility: Stages::Fragment,
-                    kind: match kind {
-                        Sampled::Color => BindingKind::Texture,
-                        Sampled::Depth => BindingKind::DepthTexture,
-                    },
-                };
-                let entries = pipeline.samples.iter().map(entry).collect();
-                w.commands.extend([
-                    Command::CreateBindGroupLayout(inputs, entries),
-                    Command::CreatePipelineLayout(sampling, vec![core, layout, inputs]),
-                ]);
+                let mut sample_entries = Vec::with_capacity(pipeline.samples.len());
+                for &(binding, _, kind) in &pipeline.samples {
+                    sample_entries.push(BindingLayout {
+                        binding,
+                        visibility: Stages::Fragment,
+                        kind: match kind {
+                            Sampled::Color => BindingKind::Texture,
+                            Sampled::Depth => BindingKind::DepthTexture,
+                        },
+                    });
+                }
+                w.push(Command::CreateBindGroupLayout(inputs, sample_entries));
+                w.push(Command::CreatePipelineLayout(
+                    sampling,
+                    vec![core, layout, inputs],
+                ));
                 groups = (sampling, Some(inputs));
             }
             let handle = self.handle();
             let desc = self.describe(w, pipeline, groups.0, shader);
-            w.commands.push(Command::CreateRenderPipeline(handle, desc));
+            w.push(Command::CreateRenderPipeline(handle, desc));
             pipelines.push((handle, groups.1));
         }
         Made {
@@ -476,11 +521,12 @@ impl Gpu {
             geometry,
             buffers: [None; 3],
             groups: None,
-            inputs: SortedMap::new(),
+            inputs: KeyMap::new(),
         }
     }
 
     /// The device's description of a producer's pipeline.
+    #[inline(never)]
     fn describe(
         &self,
         w: &mut Writer,
@@ -590,6 +636,7 @@ impl Gpu {
 
     /// The view a frame for `target` draws colour into, made when the target is
     /// new or its texture is another.
+    #[inline(never)]
     pub fn target(
         &mut self,
         w: &mut Writer,
@@ -597,21 +644,21 @@ impl Gpu {
         pixels: [u32; 2],
     ) -> Handle<TextureView> {
         let (key, texture) = Gpu::key(target);
-        let known = self.targets.get(&key);
+        let known = self.targets.get(key);
         if let Some(target) = known.filter(|t| t.texture == texture && t.pixels == pixels) {
             return target.view;
         }
-        if let Some(old) = self.targets.remove(&key) {
+        if let Some(old) = self.targets.remove(key) {
             w.destroy(Kind::TextureView, old.view);
         }
         let view = self.handle();
-        w.commands.push(Command::CreateTextureView(view, texture));
+        w.push(Command::CreateTextureView(view, texture));
         let target = Target {
             texture,
             view,
             pixels,
         };
-        self.targets.insert(key, target);
+        self.targets.set(key, target);
         self.sweep(w);
         view
     }
@@ -622,22 +669,23 @@ impl Gpu {
         if self.fault(RenderFault::RetireKeeps) {
             return;
         }
-        if let Some(old) = self.targets.remove(&Gpu::key(target).0) {
+        if let Some(old) = self.targets.remove(Gpu::key(target).0) {
             w.destroy(Kind::TextureView, old.view);
         }
         self.sweep(w);
     }
 
     /// Destroys view depth textures whose size no view target uses.
+    #[inline(never)]
     fn sweep(&mut self, w: &mut Writer) {
         let shared = self.fault(RenderFault::SharedDepth);
         let (targets, named) = (&self.targets, &self.named);
         self.depths.retain(|size, (texture, view)| {
-            let target = targets.values().any(|target| target.pixels == *size);
+            let target = targets.values().any(|target| target.pixels == size);
             let named = shared
                 && named
-                    .values()
-                    .any(|named| !named.depth && named.size == *size);
+                    .iter()
+                    .any(|(_, named)| !named.depth && named.size == size);
             if !target && !named {
                 w.destroy(Kind::TextureView, *view);
                 w.destroy(Kind::Texture, *texture);
@@ -647,27 +695,24 @@ impl Gpu {
     }
 
     /// The depth view colour of a size is drawn against, made when there is none.
+    #[inline(never)]
     pub fn depth(&mut self, w: &mut Writer, pixels: [u32; 2]) -> Handle<TextureView> {
-        if let Some((_, view)) = self.depths.get(&pixels) {
+        if let Some((_, view)) = self.depths.get(pixels) {
             return *view;
         }
-        let (texture, view) = (self.handle(), self.handle());
-        let desc = TextureDesc {
-            size: extent(pixels),
-            format: Format::Depth32Float,
-            usage: TextureUsage::RENDER_ATTACHMENT,
-            samples: SampleCount::One,
-        };
-        w.commands.extend([
-            Command::CreateTexture(texture, desc),
-            Command::CreateTextureView(view, texture),
-        ]);
-        self.depths.insert(pixels, (texture, view));
+        let (texture, view) = self.make_texture(
+            w,
+            pixels,
+            Format::Depth32Float,
+            TextureUsage::RENDER_ATTACHMENT,
+        );
+        self.depths.set(pixels, (texture, view));
         view
     }
 
     /// The view of the texture a schedule names, made when there is none of that
     /// name, size and kind. A group that held the one before goes with it.
+    #[inline(never)]
     pub fn named(
         &mut self,
         w: &mut Writer,
@@ -676,14 +721,15 @@ impl Gpu {
         depth: bool,
     ) -> (Handle<TextureView>, Handle<TextureView>) {
         let shared = self.fault(RenderFault::SharedDepth);
-        let same = |named: &&Named| named.size == size && named.depth == depth;
-        if let Some(named) = self.named.get(&name).filter(same) {
-            return (
-                named.view,
-                named.attachment.map_or(named.view, |pair| pair.1),
-            );
+        if let Some((_, n)) = self
+            .named
+            .iter()
+            .find(|(k, n)| *k == name && n.size == size && n.depth == depth)
+        {
+            return (n.view, n.attachment.map_or(n.view, |p| p.1));
         }
-        if let Some(old) = self.named.remove(&name) {
+        if let Some(pos) = self.named.iter().position(|(k, _)| *k == name) {
+            let (_, old) = self.named.swap_remove(pos);
             for made in &mut self.made {
                 made.inputs.retain(|_, (group, views)| {
                     let held = views.contains(&old.view);
@@ -702,43 +748,32 @@ impl Gpu {
                 }
             }
         }
-        let (texture, view) = (self.handle(), self.handle());
-        let desc = TextureDesc {
-            size: extent(size),
-            format: match depth {
-                true => Format::Depth32Float,
-                false => TARGET_FORMAT,
-            },
-            usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
-            samples: SampleCount::One,
+        let format = if depth {
+            Format::Depth32Float
+        } else {
+            TARGET_FORMAT
         };
-        w.commands.extend([
-            Command::CreateTexture(texture, desc),
-            Command::CreateTextureView(view, texture),
-        ]);
+        let (texture, view) = self.make_texture(
+            w,
+            size,
+            format,
+            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
+        );
         let attachment = if depth {
             None
         } else if shared {
             let view = self.depth(w, size);
             Some((
-                self.depths.get(&size).expect("the shared depth exists").0,
+                self.depths.get(size).expect("the shared depth exists").0,
                 view,
             ))
         } else {
-            let (texture, view) = (self.handle(), self.handle());
-            w.commands.extend([
-                Command::CreateTexture(
-                    texture,
-                    TextureDesc {
-                        size: extent(size),
-                        format: Format::Depth32Float,
-                        usage: TextureUsage::RENDER_ATTACHMENT,
-                        samples: SampleCount::One,
-                    },
-                ),
-                Command::CreateTextureView(view, texture),
-            ]);
-            Some((texture, view))
+            Some(self.make_texture(
+                w,
+                size,
+                Format::Depth32Float,
+                TextureUsage::RENDER_ATTACHMENT,
+            ))
         };
         let named = Named {
             texture,
@@ -747,14 +782,17 @@ impl Gpu {
             depth,
             attachment,
         };
-        self.named.insert(name, named);
+        self.named.push((name, named));
         self.sweep(w);
         (view, attachment.map_or(view, |pair| pair.1))
     }
 
     /// The texture a schedule named, if a pass has drawn into one of that name.
     pub fn texture(&self, name: &str) -> Option<Handle<Texture>> {
-        self.named.get(&name).map(|named| named.texture)
+        self.named
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, n)| n.texture)
     }
 
     /// Makes the input group of a producer's pipeline, when it has none or a
@@ -762,6 +800,7 @@ impl Gpu {
     ///
     /// # Panics
     /// When a texture it samples is not of the kind the pipeline declared.
+    #[inline(never)]
     pub fn inputs(
         &mut self,
         w: &mut Writer,
@@ -770,38 +809,42 @@ impl Gpu {
         pipeline: &Pipeline,
         name: &'static str,
     ) {
-        let view = |(_, texture, kind): &(u32, &'static str, Sampled)| {
-            let named = self.named.get(texture);
-            let named = named.filter(|named| named.depth == (*kind == Sampled::Depth));
+        let mut views = Vec::with_capacity(pipeline.samples.len());
+        for &(_, texture, kind) in &pipeline.samples {
+            let named = self
+                .named
+                .iter()
+                .find(|(k, _)| *k == texture)
+                .map(|(_, n)| n)
+                .filter(|named| named.depth == (kind == Sampled::Depth));
             let Some(named) = named else {
                 crate::refusal::gpu_missing_sample(
                     name,
                     texture,
-                    crate::refusal::sampled_name(*kind),
+                    crate::refusal::sampled_name(kind),
                 );
             };
-            named.view
-        };
-        let views: Vec<_> = pipeline.samples.iter().map(view).collect();
-        if (self.made[i].inputs.get(&p)).is_some_and(|(_, held)| *held == views) {
+            views.push(named.view);
+        }
+        if (self.made[i].inputs.get(p)).is_some_and(|(_, held)| *held == views) {
             return;
         }
-        if let Some((old, _)) = self.made[i].inputs.remove(&p) {
+        if let Some((old, _)) = self.made[i].inputs.remove(p) {
             w.destroy(Kind::BindGroup, old);
         }
         let group = self.handle();
         let layout = self.made[i].pipelines[p as usize]
             .1
             .expect("a sampling pipeline");
-        let bindings = pipeline.samples.iter().zip(&views);
-        let entries = bindings.map(|((binding, _, _), view)| Binding {
-            binding: *binding,
-            resource: BindingResource::Texture(*view),
-        });
-        let entries = entries.collect();
-        w.commands
-            .push(Command::CreateBindGroup(group, layout, entries));
-        self.made[i].inputs.insert(p, (group, views));
+        let mut entries = Vec::with_capacity(views.len());
+        for (&(binding, _, _), &view) in pipeline.samples.iter().zip(&views) {
+            entries.push(Binding {
+                binding,
+                resource: BindingResource::Texture(view),
+            });
+        }
+        w.push(Command::CreateBindGroup(group, layout, entries));
+        self.made[i].inputs.set(p, (group, views));
     }
 
     /// The textures a producer's own group holds, which a pass it draws in
@@ -812,9 +855,9 @@ impl Gpu {
 
     /// What writes one producer's draws of one pass, with generation `now` as the
     /// tick now.
-    pub fn emit<'a>(&'a self, commands: &'a mut Vec<Command>, i: usize, now: usize) -> Emit<'a> {
+    pub fn emit<'a>(&'a self, w: &'a mut Writer, i: usize, now: usize) -> Emit<'a> {
         Emit {
-            commands,
+            w,
             made: &self.made[i],
             now,
             bound: (false, None, None),
@@ -825,7 +868,7 @@ impl Gpu {
 /// One producer's draws of one pass, as device commands. It sets a pipeline, a
 /// group or a geometry's buffers when the batch before did not.
 pub(crate) struct Emit<'a> {
-    commands: &'a mut Vec<Command>,
+    w: &'a mut Writer,
     made: &'a Made,
     now: usize,
     /// Whether the groups are set, and the pipeline and the geometry that are.
@@ -835,6 +878,7 @@ pub(crate) struct Emit<'a> {
 impl Emit<'_> {
     /// Draws `range` of a geometry (a first element, a count and a base vertex)
     /// through a pipeline, once for each span of instances. The batch was checked.
+    #[inline(never)]
     pub fn batch(
         &mut self,
         pipeline: u32,
@@ -848,37 +892,30 @@ impl Emit<'_> {
         }
         let (core, own) = self.made.groups.expect("prepared");
         if !self.bound.0 {
-            self.commands.extend([
-                Command::SetBindGroup(0, core[self.now]),
-                Command::SetBindGroup(PRODUCER_GROUP, own),
-            ]);
+            self.w.push(Command::SetBindGroup(0, core[self.now]));
+            self.w.push(Command::SetBindGroup(PRODUCER_GROUP, own));
         }
         if self.bound.1 != Some(pipeline) {
             let (handle, _) = self.made.pipelines[pipeline as usize];
-            self.commands.push(Command::SetPipeline(handle));
-            if let Some((inputs, _)) = self.made.inputs.get(&pipeline) {
-                self.commands
-                    .push(Command::SetBindGroup(INPUT_GROUP, *inputs));
+            self.w.push(Command::SetPipeline(handle));
+            if let Some((inputs, _)) = self.made.inputs.get(pipeline) {
+                self.w.push(Command::SetBindGroup(INPUT_GROUP, *inputs));
             }
         }
         if self.bound.2 != Some(geometry) {
             let ((vertices, size), indices) = self.made.geometry[geometry as usize];
-            self.commands
-                .push(Command::SetVertexBuffer(0, vertices, 0, size));
+            self.w.push(Command::SetVertexBuffer(0, vertices, 0, size));
             if let Some((indices, size)) = indices {
                 let format = IndexFormat::Uint32;
-                self.commands
+                self.w
                     .push(Command::SetIndexBuffer(indices, format, 0, size));
             }
         }
         self.bound = (true, Some(pipeline), Some(geometry));
-        for (start, end) in spans {
-            let instances = Span {
-                start: *start,
-                end: *end,
-            };
+        for &(start, end) in spans {
+            let instances = Span { start, end };
             let (start, end) = (first, first + count);
-            self.commands.push(match indexed {
+            self.w.commands.push(match indexed {
                 true => Command::DrawIndexed(Span { start, end }, base, instances),
                 false => {
                     let from = |vertex: u32| (vertex as i64 + base as i64) as u32;

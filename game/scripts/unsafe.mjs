@@ -1,0 +1,219 @@
+// Holds the engine's `unsafe` to the store. The compiler enforces it: every target of a
+// shipping crate that Cargo lists (library, binary, build script, procedural macro)
+// carries `#![forbid(unsafe_code)]` at its root, or, in a crate listed under `deny`,
+// `#![deny(unsafe_code)]` with `#[allow(unsafe_code)]` on exactly the listed items.
+// The compiler does not lint what another crate's macro writes, so an exported macro's
+// definition and a procedural macro's source are read here: neither may hold `unsafe` or an
+// unsafe attribute unless listed.
+//
+// Usage: bun scripts/unsafe.mjs [workspace directory, default: this script's workspace]
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+
+export const rules = {
+  // Crates whose code may hold `unsafe`: the store's is checked under Miri; the other
+  // two are measurements that no game links.
+  exempt: ['exact-game-store', 'exact-game-bench', 'exact-game-compare'],
+  // An allowed item: its file, then its whole attribute list and header, whitespace collapsed.
+  deny: {
+    'exact-game-core': [
+      'core/src/sim.rs: #[doc(hidden)] #[cfg(debug_assertions)] #[allow(unsafe_code)] pub unsafe fn inject_unsound(&self, fault: Fault)',
+    ],
+    'exact-game-web': [
+      'web/src/panic.rs: #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn panic_message() -> *const u8',
+      'web/src/panic.rs: #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn panic_len() -> u32',
+    ],
+    'exact-game-drift': [
+      'fixtures/drift/src/lib.rs: #[cfg(target_arch = "wasm32")] #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn drift_hash(ticks: u32) -> u64',
+    ],
+    'exact-game-lantern-field': [
+      'fixtures/lantern-field/src/lib.rs: #[cfg(target_arch = "wasm32")] #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn lantern_field_hash() -> u64',
+    ],
+  },
+  // Macros whose expansion may hold `unsafe` or an unsafe attribute: the web exports,
+  // which every game page expands.
+  macros: ['web/src/exports.rs: calls', 'web/src/exports.rs: export'],
+};
+
+const SHIPPED = new Set(['lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro', 'bin', 'custom-build']);
+const UNSAFE = /\bunsafe\b|\bno_mangle\b|\bexport_name\b|\blink_section\b/;
+
+/** Blanks comments, and string and character literals unless `keepStrings`, keeping every offset. */
+export function strip(src, keepStrings = false) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  const blank = (s) => s.replace(/[^\n]/g, ' ');
+  const ident = (c) => /[A-Za-z0-9_]/.test(c || '');
+  while (i < n) {
+    const c = src[i], d = src[i + 1];
+    let end = i + 1;
+    let literal = false;
+    if (c === '/' && d === '/') {
+      end = src.indexOf('\n', i); if (end < 0) end = n;
+    } else if (c === '/' && d === '*') {
+      let depth = 1; end = i + 2;
+      while (end < n && depth > 0) {
+        if (src[end] === '/' && src[end + 1] === '*') { depth++; end += 2; } else if (src[end] === '*' && src[end + 1] === '/') { depth--; end += 2; } else end++;
+      }
+    } else if ((c === 'r' || ((c === 'b' || c === 'c') && d === 'r')) && !ident(src[i - 1]) && /^r#*"/.test(src.slice(c === 'r' ? i : i + 1))) {
+      const m = /^r(#*)"/.exec(src.slice(c === 'r' ? i : i + 1));
+      const close = '"' + m[1];
+      const start = (c === 'r' ? i : i + 1) + m[0].length;
+      const at = src.indexOf(close, start);
+      end = at < 0 ? n : at + close.length; literal = true;
+    } else if (c === '"') {
+      end = i + 1;
+      while (end < n && src[end] !== '"') end += src[end] === '\\' ? 2 : 1;
+      end++; literal = true;
+    } else if (c === "'") {
+      const m = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'/u.exec(src.slice(i));
+      if (m) { end = i + m[0].length; literal = true; }
+    }
+    const piece = src.slice(i, end);
+    out += end === i + 1 && !literal ? piece : (literal && keepStrings ? piece : blank(piece));
+    i = end;
+  }
+  return out;
+}
+
+/** The offset just past the bracket that closes the one at `open`. */
+function close(text, open) {
+  const pairs = { '(': ')', '[': ']', '{': '}' };
+  const stack = [];
+  for (let i = open; i < text.length; i++) {
+    if (pairs[text[i]]) stack.push(pairs[text[i]]);
+    else if (text[i] === stack[stack.length - 1]) { stack.pop(); if (stack.length === 0) return i + 1; }
+  }
+  return text.length;
+}
+
+const squash = (s) => s.replace(/\s+/g, ' ').replace(/\[ /g, '[').replace(/ \]/g, ']').replace(/\( /g, '(').replace(/ \)/g, ')').trim();
+const lineOf = (text, at) => text.slice(0, at).split('\n').length;
+
+/** The inner attributes a file opens with, whitespace collapsed. */
+function innerAttributes(text) {
+  const found = [];
+  let i = 0;
+  for (;;) {
+    while (/\s/.test(text[i] || '')) i++;
+    const m = /^#\s*!\s*\[/.exec(text.slice(i));
+    if (!m) return found;
+    const end = close(text, i + m[0].length - 1);
+    found.push(squash(text.slice(i, end)).replace(/^# ?! ?\[/, '#![')); i = end;
+  }
+}
+
+/** An outer attribute's item: its whole attribute list and its header up to the body, read
+ * from `shown` (comments blanked) at the offsets `text` (literals blanked too) gives. */
+function itemAt(text, at, shown = text) {
+  let start = at;
+  for (;;) {
+    const before = text.slice(0, start).replace(/\s+$/, '');
+    if (!before.endsWith(']')) break;
+    let depth = 0, j = before.length - 1;
+    for (; j >= 0; j--) { if (text[j] === ']') depth++; else if (text[j] === '[' && --depth === 0) break; }
+    const hash = text.slice(0, j).replace(/\s+$/, '');
+    if (!hash.endsWith('#')) break;
+    start = hash.length - 1;
+  }
+  let end = at;
+  for (let depth = 0; end < text.length; end++) {
+    const c = text[end];
+    if (c === '[' || c === '(') depth++;
+    else if (c === ']' || c === ')') depth--;
+    else if (depth === 0 && (c === '{' || c === ';')) break;
+  }
+  return squash(shown.slice(start, end));
+}
+
+/** The `.rs` files under a package, outside its tests, examples, benches and nested packages. */
+function sources(dir, packageDirs, found = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (['tests', 'examples', 'benches', 'target'].includes(entry.name) || packageDirs.has(full)) continue;
+      sources(full, packageDirs, found);
+    } else if (entry.name.endsWith('.rs')) found.push(full);
+  }
+  return found;
+}
+
+/** Adds the files a source brings in by a literal `#[path]` or `include!`, wherever they are. */
+function included(files) {
+  const seen = new Set(files);
+  for (let k = 0; k < files.length; k++) {
+    const raw = readFileSync(files[k], 'utf8');
+    const code = strip(raw);
+    for (const m of code.matchAll(/#\s*\[\s*path\s*=\s*|\binclude\s*!\s*\(\s*/g)) {
+      const lit = /^"((?:[^"\\]|\\.)*)"/.exec(raw.slice(m.index + m[0].length));
+      if (!lit) continue;
+      const target = resolve(dirname(files[k]), lit[1]);
+      if (target.endsWith('.rs') && existsSync(target) && !seen.has(target)) { seen.add(target); files.push(target); }
+    }
+  }
+  return files;
+}
+
+/** Every refusal for the workspace at `root` under `rules`; empty when it holds. */
+export function checkUnsafe(root, given = rules) {
+  const errors = [];
+  const meta = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1', '--manifest-path', join(root, 'Cargo.toml')], { encoding: 'utf8', maxBuffer: 1 << 26 }));
+  const rel = (file) => relative(root, file).split(sep).join('/');
+  const names = new Set(meta.packages.map((p) => p.name));
+  for (const name of [...given.exempt, ...Object.keys(given.deny)]) {
+    if (!names.has(name)) errors.push(`${name}: listed in scripts/unsafe.mjs but not a workspace member; remove it from the list`);
+  }
+  const packageDirs = new Set(meta.packages.map((p) => dirname(p.manifest_path)));
+  const allowed = new Set(Object.values(given.deny).flat());
+  const macros = new Set(given.macros);
+  const seenAllowed = new Set(), seenMacros = new Set();
+  for (const pkg of meta.packages) {
+    if (given.exempt.includes(pkg.name)) continue;
+    const deny = Object.hasOwn(given.deny, pkg.name);
+    const want = deny ? '#![deny(unsafe_code)]' : '#![forbid(unsafe_code)]';
+    const roots = new Set();
+    for (const target of pkg.targets) {
+      if (!target.kind.some((k) => SHIPPED.has(k))) continue;
+      roots.add(target.src_path);
+      if (!innerAttributes(strip(readFileSync(target.src_path, 'utf8'))).includes(want)) {
+        errors.push(`${rel(target.src_path)}: the ${target.kind.join(', ')} target \`${target.name}\` of ${pkg.name} does not open with ${want}; add it to the root's attributes`);
+      }
+    }
+    const procMacro = pkg.targets.some((t) => t.kind.includes('proc-macro'));
+    const files = included([...new Set([...sources(dirname(pkg.manifest_path), packageDirs), ...roots])]);
+    for (const file of files) {
+      const raw = readFileSync(file, 'utf8');
+      const code = strip(raw);
+      const kept = strip(raw, true);
+      for (const m of code.matchAll(/#\s*!?\s*\[/g)) {
+        const attribute = squash(code.slice(m.index, close(code, m.index + m[0].length - 1)));
+        if (!/\bunsafe_code\b/.test(attribute) || /^#!?\[(forbid|deny)\(unsafe_code\)\]$/.test(attribute)) continue;
+        const item = `${rel(file)}: ${itemAt(code, m.index, kept)}`;
+        if (deny && attribute === '#[allow(unsafe_code)]' && allowed.has(item)) { seenAllowed.add(item); continue; }
+        errors.push(`${rel(file)}:${lineOf(code, m.index)}: ${attribute} is not a listed allowance of ${pkg.name}: ${item}`);
+      }
+      for (const m of code.matchAll(/\bmacro_rules\s*!\s*([A-Za-z_]\w*)\s*[({[]/g)) {
+        const body = code.slice(m.index, close(code, m.index + m[0].length - 1));
+        const name = `${rel(file)}: ${m[1]}`;
+        if (!itemAt(code, m.index).includes('#[macro_export]') || !UNSAFE.test(body)) continue;
+        if (macros.has(name)) { seenMacros.add(name); continue; }
+        errors.push(`${rel(file)}:${lineOf(code, m.index)}: macro \`${m[1]}\` expands to \`${UNSAFE.exec(body)[0]}\`, which the compiler does not lint where another crate expands it; write it in the crate's own code, or list the macro`);
+      }
+      if (procMacro) {
+        const hit = UNSAFE.exec(kept);
+        if (hit) errors.push(`${rel(file)}:${lineOf(kept, hit.index)}: procedural macro ${pkg.name} holds \`${hit[0]}\`, which no crate that expands it lints; emit no unsafe code`);
+      }
+    }
+  }
+  for (const item of allowed) if (!seenAllowed.has(item)) errors.push(`${item.split(': ')[0]}: the listed allowance is gone: ${item}; restore it or remove it from the list`);
+  for (const name of macros) if (!seenMacros.has(name)) errors.push(`${name.split(': ')[0]}: the listed macro \`${name.split(': ')[1]}\` holds no unsafe code; remove it from the list`);
+  return errors;
+}
+
+if (import.meta.main) {
+  const errors = checkUnsafe(resolve(process.argv[2] ?? join(import.meta.dir, '..')));
+  for (const error of errors) console.error(error);
+  process.exit(errors.length ? 1 : 0);
+}

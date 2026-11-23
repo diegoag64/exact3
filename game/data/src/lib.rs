@@ -9,6 +9,8 @@
 //! that its declaration marks `#[data(owned)]` ([`OwnedField`]). Anything else is
 //! refused where it is declared.
 
+#![forbid(unsafe_code)]
+
 mod codec;
 mod fixed;
 mod index;
@@ -18,7 +20,7 @@ mod slots;
 pub use codec::{fnv1a, CodecFault, DecodeError, Hasher, Reader, Sip, Wire, Writer};
 pub use fixed::{Seq, Shared, Str};
 #[rustfmt::skip]
-pub use index::{shared_sort_by, shared_sort_by_with, IndexFault, OrderedMap, OrderedSet, SortFault, SortScratch, SortedMap, SortedSet};
+pub use index::{shared_sort_by, shared_sort_by_key, shared_sort_by_key_with, shared_sort_by_with, IndexFault, KeyMap, KeySet, OrderedMap, OrderedSet, PackKey, SortFault, SortScratch, SortedMap, SortedSet};
 pub use shape::{variant_id, Enum, Field, Record, Shape, Variant};
 pub use slots::{fields, repeat, skip, step, step_variant, variants, Alt, Cursor, Slot};
 /// A value with a canonical encoding, a decoding and a description.
@@ -161,7 +163,7 @@ impl<T: Data, const N: usize> Data for [T; N] {
         self.iter().for_each(|item| item.encode(w));
     }
     fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
-        let mut items = Vec::with_capacity(N);
+        let mut items = Vec::new();
         for _ in 0..N {
             items.push(T::decode(r)?);
         }
@@ -189,7 +191,11 @@ impl<T: Data> Data for Option<T> {
         }
     }
     fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
-        r.bool()?.then(|| T::decode(r)).transpose()
+        if r.bool()? {
+            Ok(Some(T::decode(r)?))
+        } else {
+            Ok(None)
+        }
     }
     fn shape() -> Shape {
         Shape::Option(Box::new(T::shape()))
@@ -210,7 +216,12 @@ impl<T: Data> Data for Vec<T> {
     }
     fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
         // Not `with_capacity`: a count is not trusted to size an allocation.
-        (0..r.count()?).map(|_| T::decode(r)).collect()
+        let n = r.count()?;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.push(T::decode(r)?);
+        }
+        Ok(out)
     }
     fn shape() -> Shape {
         Shape::Seq(Box::new(T::shape()))

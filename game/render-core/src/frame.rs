@@ -2,11 +2,10 @@
 //! the same view with no device, and what is kept of the last frame drawn.
 
 use crate::gpu::{Gpu, TargetKey, Writer, GLOBALS_BYTES, MAX_READS};
-use crate::poses::Scope;
+use crate::poses::{Scope, ScopeKey, ViewKey};
 use crate::producer::{CheckedBatch, Pass, Reported, Role, Sampled, Seen};
 use crate::renderer::{RenderFault, Renderer, Seat};
 use crate::view::ViewMath;
-use exact_game_core::data::{SortedMap, SortedSet};
 use exact_game_core::{Camera, Sim, Tick, View, ViewId};
 use exact_gpu_device::{
     ColorAttachment, ColorLoad, Command, DepthAttachment, DepthLoad, Frame, PassDesc,
@@ -183,25 +182,28 @@ struct Plan {
 
 impl Renderer {
     /// The scopes a view draws: the world's records, then its own overlay's.
+    #[inline(never)]
     fn scopes(&self, id: ViewId) -> Vec<Scope> {
-        let ids = match self.fault(RenderFault::OverlayOfEveryView) {
-            true => self.seats.keys().copied().collect(),
-            false => vec![id],
-        };
-        [None]
-            .into_iter()
-            .chain(ids.into_iter().map(Some))
-            .collect()
+        let mut out = vec![None];
+        if self.fault(RenderFault::OverlayOfEveryView) {
+            for seat in self.seats.keys() {
+                out.push(Some(seat.0));
+            }
+        } else {
+            out.push(Some(id));
+        }
+        out
     }
 
     /// What was read of a view, refusing a simulation or a view the renderer has
     /// not read up to.
+    #[inline(never)]
     fn seat(&self, sim: &Sim, view: &View) -> (&Seat, Facts) {
         let same = self.lifetime.as_ref() == Some(sim.lifetime());
         if !(same && sim.looks().serial() == self.serial) {
             crate::refusal::sim_unsynced();
         }
-        let seat = self.seats.get(&self.id(view));
+        let seat = self.seats.get(ViewKey(self.id(view)));
         let read = |seat: &&Seat| {
             seat.tick == Some(sim.tick()) && seat.serial == Some(view.looks().serial())
         };
@@ -224,10 +226,11 @@ impl Renderer {
     }
 
     /// Collects every draw and refuses the schedule before any upload is consumed.
+    #[inline(never)]
     fn plan(&self, passes: &[ScheduledPass], scopes: &[Scope]) -> Vec<Vec<Plan>> {
-        // Both collections are bounded by the declared pass targets.
-        let mut targets = SortedMap::new();
-        let mut drawn = SortedSet::new();
+        // Both lists are bounded by the declared pass targets (never ordered).
+        let mut targets: Vec<(&'static str, (bool, [u32; 2]))> = Vec::new();
+        let mut drawn: Vec<&'static str> = Vec::new();
         for pass in passes {
             let name = pass.name;
             let own = match pass.target {
@@ -240,7 +243,13 @@ impl Renderer {
                     if !size.into_iter().all(|n| n > 0) {
                         crate::refusal::pass_target_empty(name, target);
                     }
-                    let prior = targets.insert(target, (depth, size));
+                    let prior = match targets.iter_mut().find(|(k, _)| *k == target) {
+                        Some((_, v)) => Some(core::mem::replace(v, (depth, size))),
+                        None => {
+                            targets.push((target, (depth, size)));
+                            None
+                        }
+                    };
                     if !self.fault(RenderFault::TargetAliases)
                         && prior.is_some_and(|p| p != (depth, size))
                     {
@@ -261,7 +270,9 @@ impl Renderer {
                 }
             }
             if let Some(own) = own {
-                drawn.insert(own);
+                if !drawn.contains(&own) {
+                    drawn.push(own);
+                }
             }
         }
         let mut planned = Vec::new();
@@ -291,7 +302,10 @@ impl Renderer {
                 for batch in &batches {
                     let pipeline = &slot.registered.pipelines[batch.pipeline as usize];
                     for (_, texture, kind) in &pipeline.samples {
-                        let declared = targets.get(texture).map(|(depth, _)| *depth);
+                        let declared = targets
+                            .iter()
+                            .find(|(k, _)| k == texture)
+                            .map(|(_, (d, _))| *d);
                         if declared != Some(*kind == Sampled::Depth) {
                             crate::refusal::pass_sample_kind(
                                 pass.name,
@@ -355,14 +369,14 @@ impl Renderer {
         let planned = self.plan(passes, &scopes);
         for slot in &mut self.slots {
             for geometry in &mut slot.registered.geometry {
-                geometry.scopes.retain(|scope| !scopes.contains(scope));
+                geometry.scopes.retain(|scope| !scopes.contains(&scope.0));
             }
         }
         for plan in planned.iter().flatten() {
             for batch in plan.batches.iter().filter(|b| !b.spans.is_empty()) {
                 self.slots[plan.producer].registered.geometry[batch.geometry as usize]
                     .scopes
-                    .insert(batch.scope);
+                    .insert(ScopeKey(batch.scope));
             }
         }
         self.gpu.prepare(&mut w, &mut self.poses, &mut self.slots);
@@ -392,12 +406,19 @@ impl Renderer {
                     (colour, depth, size)
                 }
             };
-            let mut globals = Vec::with_capacity(GLOBALS_BYTES as usize);
-            let floats = matrix.into_iter().chain(size.map(|pixels| pixels as f32));
-            for float in floats.chain([phase]) {
-                globals.extend(float.to_le_bytes());
+            let mut globals = [0u8; GLOBALS_BYTES as usize];
+            let mut at = 0usize;
+            let mut put_u32 = |word: u32| {
+                globals[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                at += 4;
+            };
+            for float in matrix {
+                put_u32(float.to_bits());
             }
-            globals.extend(self.gpu.instance_base().to_le_bytes());
+            put_u32((size[0] as f32).to_bits());
+            put_u32((size[1] as f32).to_bits());
+            put_u32(phase.to_bits());
+            put_u32(self.gpu.instance_base());
             let mut reads = Vec::new();
             for name in pass.reads {
                 let made = drawn.iter().find(|(made, _)| made == name);
@@ -405,26 +426,35 @@ impl Renderer {
                 let (_, through) = made.expect("a validated earlier pass");
                 let texture = texture.expect("a prepared texture");
                 if reads.len() < 2 || !self.fault(RenderFault::ReadsTwoMatrices) {
-                    globals.extend(through.iter().flat_map(|float| float.to_le_bytes()));
+                    for float in through {
+                        put_u32(float.to_bits());
+                    }
                 }
                 reads.push(texture);
             }
-            globals.resize(GLOBALS_BYTES as usize, 0);
             self.gpu.globals(&mut w, &globals);
 
             for plan in &planned[n] {
                 let i = plan.producer;
                 let registered = &self.slots[i].registered;
-                let mut pipelines: Vec<_> = plan.batches.iter().map(|b| b.pipeline).collect();
-                exact_game_core::data::shared_sort_by_with(
-                    &mut pipelines,
-                    &mut self.sort,
-                    Ord::cmp,
-                );
-                pipelines.dedup();
-                for p in pipelines {
-                    let pipeline = &registered.pipelines[p as usize];
-                    if !pipeline.samples.is_empty() {
+                let mut pipelines = Vec::new();
+                for batch in &plan.batches {
+                    if !registered.pipelines[batch.pipeline as usize]
+                        .samples
+                        .is_empty()
+                    {
+                        pipelines.push(batch.pipeline);
+                    }
+                }
+                if !pipelines.is_empty() {
+                    exact_game_core::data::shared_sort_by_key_with(
+                        &mut pipelines,
+                        &mut self.sort,
+                        |&p| p as u64,
+                    );
+                    pipelines.dedup();
+                    for p in pipelines {
+                        let pipeline = &registered.pipelines[p as usize];
                         self.gpu.inputs(&mut w, i, p, pipeline, registered.name);
                     }
                 }
@@ -440,7 +470,12 @@ impl Renderer {
                     view: colour,
                     resolve: None,
                     load: match pass.clear_color {
-                        Some(clear) => ColorLoad::Clear(clear.map(Scalar::new)),
+                        Some([r, g, b, a]) => ColorLoad::Clear([
+                            Scalar::new(r),
+                            Scalar::new(g),
+                            Scalar::new(b),
+                            Scalar::new(a),
+                        ]),
                         None => ColorLoad::Load,
                     },
                     store: Keep::Store,
@@ -469,14 +504,14 @@ impl Renderer {
                     false => Keep::Discard,
                 },
             };
-            w.commands.push(Command::BeginRenderPass(PassDesc {
+            w.push(Command::BeginRenderPass(PassDesc {
                 colors,
                 depth: Some(depth),
                 reads,
                 pass: n as u32,
             }));
             for plan in &planned[n] {
-                let mut emit = self.gpu.emit(&mut w.commands, plan.producer, now);
+                let mut emit = self.gpu.emit(&mut w, plan.producer, now);
                 for batch in &plan.batches {
                     emit.batch(
                         batch.pipeline,
@@ -488,7 +523,7 @@ impl Renderer {
                     self.counters.draws += batch.spans.len() as u64;
                 }
             }
-            w.commands.push(Command::EndRenderPass);
+            w.push(Command::EndRenderPass);
             self.counters.passes += 1;
             if let PassTarget::Depth(name, _) | PassTarget::Color(name, _) = pass.target {
                 drawn.retain(|(made, _)| *made != name);
@@ -496,11 +531,14 @@ impl Renderer {
             }
         }
         let key = Gpu::key(&target).0;
-        w.commands.push(Command::Present { target });
+        w.push(Command::Present { target });
         self.counters.frame_bytes += w.written;
         let moving = self.poses.moving() || facts.before.is_some_and(|b| b != facts.camera);
         let epoch = self.epoch;
-        let seat = self.seats.get_mut(&id).expect("a view that was read");
+        let seat = self
+            .seats
+            .get_mut(ViewKey(id))
+            .expect("a view that was read");
         seat.stamp = Some(Stamp {
             epochs: (epoch, seat.epoch),
             settled: phase >= 1.0 || !moving,
@@ -607,12 +645,11 @@ impl Renderer {
         let mut w = Writer::default();
         self.gpu.retire(&mut w, &target);
         let key = Gpu::key(&target).0;
-        for seat in self.seats.values_mut() {
-            let drawn = seat.stamp.as_ref().is_some_and(|stamp| stamp.target == key);
-            if drawn {
+        self.seats.for_each_mut(|_, seat| {
+            if seat.stamp.as_ref().is_some_and(|stamp| stamp.target == key) {
                 seat.stamp = None;
             }
-        }
+        });
         Frame {
             commands: w.commands,
             bytes: w.bytes,

@@ -148,6 +148,7 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    #[inline(never)]
     pub(crate) fn read(bytes: &[u8], version: u32) -> Result<Self, DecodeError> {
         let r = &mut Reader::new(bytes);
         let pending = if version == 3 {

@@ -34,6 +34,18 @@ impl WebRefusal {
     }
 }
 
+#[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
+#[inline(never)]
+fn make_data(code: &'static str, args: &mut [Option<Argument>]) -> Refusal {
+    let mut arguments = Vec::new();
+    for arg in args {
+        if let Some(arg) = arg.take() {
+            arguments.push(arg);
+        }
+    }
+    Refusal { code, arguments }
+}
+
 macro_rules! refusals {
     ($( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
         $( #[allow(dead_code)] pub(crate) fn $name($($arg: $ty),*) -> WebRefusal {
@@ -42,7 +54,7 @@ macro_rules! refusals {
                 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
                 sentence: format!($message),
                 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
-                data: Refusal { code: $code, arguments: vec![$($arg.into()),*] },
+                data: make_data($code, &mut [$(Some($arg.into())),*]),
             }
         } )*
     };

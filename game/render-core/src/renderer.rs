@@ -4,11 +4,11 @@
 use crate::frame::Stamp;
 use crate::gpu::Gpu;
 use crate::looks::Place;
-use crate::poses::{encode_into, Poses, Scope, POSE_BYTES};
+use crate::poses::{encode_into, Poses, Scope, ScopeKey, ViewKey, POSE_BYTES};
 use crate::producer::{Changes, Producer, Records, Registered, Registrar};
 use crate::records::Store;
 use crate::shader::Shader;
-use exact_game_core::data::{OrderedSet, SortedMap, SortedSet};
+use exact_game_core::data::{KeyMap, KeySet, OrderedSet};
 use exact_game_core::math::Pose;
 use exact_game_core::{
     Camera, Change, Component, Lifetime, Looks, Owner, PresentReport, Revision, Settings, Sim,
@@ -172,7 +172,7 @@ pub struct Renderer {
     pub(crate) slots: Vec<Slot>,
     /// The producer that draws each look, by the look's id.
     /// Bounded by the look kinds registered by the renderer's capability crates.
-    producer_of: SortedMap<u64, usize>,
+    producer_of: KeyMap<u64, u32>,
     pub(crate) poses: Poses,
     /// What the renderer has read of the simulation: its history, its revision,
     /// its tick and its look store's serial.
@@ -183,7 +183,7 @@ pub struct Renderer {
     /// The rows of the simulation's looks that a producer was given.
     known: OrderedSet<(Owner, u64)>,
     /// Bounded by the views currently attached to this renderer.
-    pub(crate) seats: SortedMap<ViewId, Seat>,
+    pub(crate) seats: KeyMap<ViewKey, Seat>,
     pub(crate) gpu: Gpu,
     pub(crate) counters: RenderCounters,
     pub(crate) last_sync: u64,
@@ -208,14 +208,14 @@ impl Renderer {
             identity,
             capabilities,
             slots: Vec::new(),
-            producer_of: SortedMap::new(),
+            producer_of: KeyMap::new(),
             poses: Poses::default(),
             lifetime: None,
             revision: Revision(0),
             tick: Tick(0),
             serial: 0,
             known: OrderedSet::new(),
-            seats: SortedMap::new(),
+            seats: KeyMap::new(),
             gpu: Gpu::new(generation),
             counters: RenderCounters::default(),
             last_sync: 0,
@@ -263,9 +263,14 @@ impl Renderer {
             crate::refusal::producer_payload_align(name, registered.payload);
         }
         for (id, look) in &registered.looks {
-            if let Some(taken) = self.producer_of.insert(*id, self.slots.len()) {
-                crate::refusal::duplicate_look(name, look, self.slots[taken].registered.name);
+            if let Some(&taken) = self.producer_of.get(*id) {
+                crate::refusal::duplicate_look(
+                    name,
+                    look,
+                    self.slots[taken as usize].registered.name,
+                );
             }
+            self.producer_of.set(*id, self.slots.len() as u32);
         }
         let mut store = Store::new(registered.payload);
         store.track_poses = registered.wants_poses;
@@ -474,7 +479,7 @@ impl Renderer {
         let mut breaks = std::mem::take(&mut self.breaks);
         breaks.clear();
         breaks.extend(looks.breaks().iter().map(|entity| entity.index));
-        exact_game_core::data::shared_sort_by_with(&mut breaks, &mut self.sort, Ord::cmp);
+        exact_game_core::data::shared_sort_by_key_with(&mut breaks, &mut self.sort, |&i| i as u64);
         breaks.dedup();
         let pages = world.pages::<WorldPose>();
         if self.fault(RenderFault::RemovedSpans) {
@@ -550,7 +555,7 @@ impl Renderer {
     /// Reads one view's changed overlay, size and camera.
     fn read_view(&mut self, sim: &Sim, view: &View) {
         let id = self.id(view);
-        let mut seat = self.seats.remove(&id).unwrap_or_default();
+        let mut seat = self.seats.remove(ViewKey(id)).unwrap_or_default();
         let before = self.counters;
         let (looks, whole) = (view.looks(), self.fault(RenderFault::OverlayReadWhole));
         if seat.serial != Some(looks.serial())
@@ -574,7 +579,7 @@ impl Renderer {
         if self.counters != before || was != (seat.pixels, seat.camera, seat.before) {
             seat.epoch += 1;
         }
-        self.seats.insert(id, seat);
+        self.seats.set(ViewKey(id), seat);
     }
 
     /// Reads the rows of one look store that changed since `since`, or every row
@@ -596,7 +601,7 @@ impl Renderer {
             rows.extend(std::mem::take(known).iter().cloned());
         }
         for change in looks.changes(since.unwrap_or(0)) {
-            if change.look != Place::ID && !self.producer_of.contains_key(&change.look) {
+            if change.look != Place::ID && !self.producer_of.contains_key(change.look) {
                 continue;
             }
             let key = (change.owner.clone(), change.look);
@@ -647,8 +652,8 @@ impl Renderer {
         let mut placed = Vec::new();
         let mut rows = rows;
         for (owner, look) in rows.drain(..) {
-            match self.producer_of.get(&look) {
-                Some(producer) => by[*producer].push((owner, look)),
+            match self.producer_of.get(look) {
+                Some(&producer) => by[producer as usize].push((owner, look)),
                 None => placed.push(owner),
             }
         }
@@ -675,7 +680,7 @@ impl Renderer {
         let physical = self.fault(RenderFault::PhysicalPoseComparison);
         let probe_all = self.fault(RenderFault::ProbeEveryMover);
         // Bounded by the world's scope plus the renderer's attached views.
-        let mut shared = SortedSet::new();
+        let mut shared = KeySet::new();
         for (producer, (slot, rows)) in self.slots.iter_mut().zip(&by).enumerate() {
             let stale: Vec<_> = rows
                 .iter()
@@ -756,13 +761,13 @@ impl Renderer {
         }
         if !self.fault(RenderFault::SharedAsleep) {
             if !shared.is_empty() && self.fault(RenderFault::OverlayWakesAll) {
-                shared.insert(None);
+                shared.insert(ScopeKey(None));
             }
-            for scope in shared.iter().copied() {
-                match scope {
+            for scope in shared.iter() {
+                match scope.0 {
                     None => self.epoch = self.epoch.wrapping_add(1),
                     Some(id) => {
-                        if let Some(seat) = self.seats.get_mut(&id) {
+                        if let Some(seat) = self.seats.get_mut(ViewKey(id)) {
                             seat.epoch += 1;
                         }
                     }
@@ -826,7 +831,7 @@ impl Renderer {
     /// Forgets a view: its overlay's records, their payloads and pose slots, and
     /// what was kept under its id. A host calls it when the view is gone.
     pub fn forget(&mut self, view: ViewId) {
-        let seat = self.seats.remove(&view);
+        let seat = self.seats.remove(ViewKey(view));
         let Some(seat) = seat.filter(|_| !self.fault(RenderFault::ForgetKeeps)) else {
             return;
         };
@@ -838,7 +843,7 @@ impl Renderer {
                 slot.store.remove(&key, &mut self.poses, false);
             }
             self.state.update(producer, &mut slot.store);
-            slot.store.pending.remove(&Some(view));
+            slot.store.pending.erase(ScopeKey(Some(view)));
         }
         self.counters.bytes_uploaded += self.poses.finish(false, false);
     }
@@ -852,9 +857,7 @@ impl Renderer {
         }
         self.gpu = Gpu::new(generation);
         self.gpu.faults = self.faults;
-        for seat in self.seats.values_mut() {
-            seat.stamp = None;
-        }
+        self.seats.for_each_mut(|_, seat| seat.stamp = None);
         self.epoch += 1;
     }
 

@@ -6,6 +6,8 @@
 //! which are exact on wasm32, aarch64 and x86-64. Nothing here fuses a multiply with
 //! an add.
 
+#![forbid(unsafe_code)]
+
 mod vector;
 
 pub use vector::{Pose, Quat, Vec2, Vec3};

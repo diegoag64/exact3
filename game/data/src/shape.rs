@@ -94,15 +94,15 @@ fn encode_fields(fields: &[Field], w: &mut Writer) {
 }
 
 fn decode_fields(r: &mut Reader) -> Result<Vec<Field>, DecodeError> {
-    (0..r.count()?)
-        .map(|_| {
-            Ok(Field {
-                tag: r.u32()?,
-                name: "",
-                shape: Shape::decode(r)?,
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    for _ in 0..r.count()? {
+        out.push(Field {
+            tag: r.u32()?,
+            name: "",
+            shape: Shape::decode(r)?,
+        });
+    }
+    Ok(out)
 }
 
 fn label(out: &mut String, name: &str, tag: u32) {
@@ -171,15 +171,14 @@ impl Shape {
             }),
             16 => {
                 let id = r.u64()?;
-                let variants = (0..r.count()?)
-                    .map(|_| {
-                        Ok(Variant {
-                            tag: r.u32()?,
-                            name: "",
-                            fields: decode_fields(r)?,
-                        })
-                    })
-                    .collect::<Result<_, DecodeError>>()?;
+                let mut variants = Vec::new();
+                for _ in 0..r.count()? {
+                    variants.push(Variant {
+                        tag: r.u32()?,
+                        name: "",
+                        fields: decode_fields(r)?,
+                    });
+                }
                 Shape::Enum(Enum {
                     id,
                     name: "",
@@ -263,10 +262,9 @@ impl Shape {
     #[rustfmt::skip]
     pub fn skip(&self, r: &mut Reader) -> Result<(), DecodeError> {
         match self {
-            Shape::Bool => { r.bool()?; } Shape::U8 => { r.u8()?; } Shape::U16 => { r.u16()?; }
-            Shape::U32 => { r.u32()?; } Shape::U64 => { r.u64()?; } Shape::I8 => { r.i8()?; }
-            Shape::I16 => { r.i16()?; } Shape::I32 => { r.i32()?; } Shape::I64 => { r.i64()?; }
-            Shape::F32 => { r.f32()?; } Shape::F64 => { r.f64()?; } Shape::Str => { r.str()?; }
+            Shape::Bool => r.pass(1, true)?, Shape::U8 | Shape::I8 => r.pass(1, false)?,
+            Shape::U16 | Shape::I16 => r.pass(2, false)?, Shape::U32 | Shape::I32 | Shape::F32 => r.pass(4, false)?,
+            Shape::U64 | Shape::I64 | Shape::F64 => r.pass(8, false)?, Shape::Str => { r.str()?; }
             Shape::Seq(item) => for _ in 0..r.count()? { item.skip(r)?; }, Shape::Array(item, n) => for _ in 0..*n { item.skip(r)?; },
             Shape::Option(item) => if r.bool()? { item.skip(r)?; }, Shape::Record(record) => for field in &record.fields { field.shape.skip(r)?; },
             Shape::Enum(e) => for field in &Self::variant(e, r)?.fields { field.shape.skip(r)?; },

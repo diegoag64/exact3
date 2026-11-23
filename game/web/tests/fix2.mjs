@@ -6,10 +6,7 @@ import { call, frames, picture } from './browser.mjs';
 
 // These operations run against the shipped ring and wasm, on a hardware device.
 async function encoderCase({ schema, bodies, surfaceOnly }) {
-  const { bindEncoder, encodeWire } = await import('/ring/ring.mjs');
-  const { decodeReplies } = await import('/ring/shared/replies.mjs');
-  const { decodeReport, encode } = await import('/wire.mjs');
-  const { argumentsShape, seed } = await import('/schema.mjs');
+  const { bindEncoder, encodeWire, decodeReplies, decodeReport, encode, argumentsShape, seed } = await import('/worker.mjs');
   const adapter = await navigator.gpu.requestAdapter();
   let raw = await adapter.requestDevice();
   const module = await WebAssembly.compileStreaming(fetch('/fixture.wasm'));

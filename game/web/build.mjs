@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, extname } from 'node:path';
 import { homedir } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
+import { rolldown } from 'rolldown';
+import { minifySync } from 'rolldown/utils';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
 
 const DEFAULT_DIST = resolve(process.env.GAME_WEB_DIST ?? 'game/web/dist');
@@ -125,7 +127,7 @@ export function assertOrderedSpatialOnly(names) {
   assert.deepEqual(other, [], `non-spatial ordered map bodies linked: ${other.join(', ')}`);
 }
 export const refusalSources = [
-  ['game/data/src/refusal.rs', 2], ['game/web/src/refusal.rs', 53], ['game/2d/src/refusal.rs', 14],
+  ['game/data/src/refusal.rs', 3], ['game/web/src/refusal.rs', 53], ['game/2d/src/refusal.rs', 14],
   ['game/render-core/src/refusal.rs', 50], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 11],
   ['game/input/src/refusal.rs', 2], ['game/fixtures/lantern-field/src/refusal.rs', 2],
@@ -150,6 +152,81 @@ export function functionKind(name) {
   if (/(?:^|::)(?:fmt|panicking|panic|unwrap_failed|expect_failed|assert_failed)(?:::|$)|rust_(?:begin_unwind|panic)|__rg_oom/.test(name)) return 'formatting, strings and panics';
   if (/^(?:<)?(?:alloc|core)::/.test(name)) return 'standard generics';
   return 'other';
+}
+function normId(from, spec) {
+  if (!spec.startsWith('.')) return null;
+  const parts = ((from ? from.slice(0, from.lastIndexOf('/') + 1) : './') + spec).split('/'), out = [];
+  for (const p of parts) { if (!p || p === '.') continue; if (p === '..') { if (!out.length) return null; out.pop(); } else out.push(p); }
+  return './' + out.join('/');
+}
+/** Bundles canonical virtual modules with pinned rolldown so output is independent of checkout directory. */
+export async function bundleJs(entry, sources, { minify = true } = {}) {
+  const b = await rolldown({
+    input: entry, logLevel: 'silent',
+    plugins: [{
+      name: 'virtual-game-web',
+      resolveId(s, i) { const id = i ? normId(i, s) : s; return id && id in sources ? id : null; },
+      load(id) { return id in sources ? sources[id] : null; },
+    }],
+  });
+  try {
+    const { output } = await b.generate({ format: 'es', minify, comments: false, entryFileNames: '[name].mjs', chunkFileNames: '[name].mjs' });
+    const chunks = output.map(c => ({ file: c.fileName, code: c.code, modules: [...c.moduleIds], isEntry: c.isEntry }));
+    return { main: chunks.find(c => c.isEntry), chunks };
+  } finally { await b.close(); }
+}
+/** Removes the ring's standalone test-fixture loader when folding ring.mjs into a game worker bundle. */
+export function stripRingFixture(source) {
+  const out = source.replace('\n  #module;\n', '\n').replace(/\n  \/\*\*[^*]*\*\/\n  async encode_fixture\([^)]*\) \{[\s\S]*?\n  \}\n/, '\n');
+  assert(out !== source && !out.includes('encode_fixture') && !out.includes('fixture.wasm'), 'ring.mjs encode_fixture strip missed; fix: update stripRingFixture');
+  return out;
+}
+/** Refuses a bundled worker that keeps the dead ring fixture path or points at the wrong wasm URL. */
+export function assertWorkerWasmUrl(code, check = false) {
+  assert(!code.includes('encode_fixture'), 'worker bundle retains dead ring encode_fixture path; fix: strip it when folding ring.mjs');
+  const urls = [...code.matchAll(/new URL\(([^,)]*fixture\.wasm[^,)]*),\s*import\.meta\.url\)/g)].map(m => m[1]);
+  assert.equal(urls.length, 1, `expected one fixture.wasm URL in worker bundle, found ${urls.length}`);
+  assert(check ? urls[0].includes('../fixture.wasm') : /^['"`]\.\/fixture\.wasm['"`]$/.test(urls[0]), `wrong worker fixture.wasm URL: ${urls[0]}`);
+}
+/** Refuses a delivery module that imports outside its emitted chunk graph or ships unminified code. */
+export function assertMinifiedJs(file, code, emitted = [file]) {
+  const graph = new Set(emitted);
+  for (const m of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|(?:^|[;}\s])import\s*)(['"`])([^'"`]+)\1/g)) {
+    const spec = m[2], target = normId('./' + file, spec)?.slice(2);
+    assert(target && graph.has(target), `${file} contains an unbundled or external import (${spec}) outside [${emitted.join(', ')}]; fix: bundle delivery JavaScript through rolldown`);
+  }
+  const shrunk = minifySync(file, code, { module: true }).code;
+  assert(code.length <= shrunk.length + 16, `${file} is not minified (${code.length} bytes vs ${shrunk.length} minified); fix: minify delivery JavaScript through rolldown`);
+}
+/** Refuses a development build that omitted any unbundled source module. */
+export function assertUnbundledDev(files, expected) {
+  const missing = expected.filter(f => !files.includes(f));
+  assert.deepEqual(missing, [], `development build must stay unbundled; missing: ${missing.join(', ')}`);
+}
+/** Checks that named exports and message/field uses (outside the protocol table) survive delivery minification. */
+export function assertDeliveryPreserved(hostCode, workerCode, messages, hostExports, workerExports) {
+  const exportsOf = code => new Set([...[...code.matchAll(/export\s*\{([^}]+)\}/g)].flatMap(m => m[1].split(',').map(s => s.trim().split(/\s+as\s+/).at(-1))), ...[...code.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class)\s+(\w+)/g)].map(m => m[1])]);
+  for (const [file, code, names] of [['host.mjs', hostCode, hostExports], ['worker.mjs', workerCode, workerExports]]) {
+    const got = exportsOf(code), miss = names.filter(n => !got.has(n));
+    assert.deepEqual(miss, [], `${file} lost exports after minification: ${miss.join(', ')}`);
+  }
+  const strip = code => { const out = code.replace(/\{start:\{[^}]+\}(?:,[a-zA-Z_$]\w*:\{[^}]*\})+\}/, '{}'); assert(out !== code, 'protocol table not found in bundle'); return out; };
+  const use = (code, k) => new RegExp(`(?<!\\.)\\.${k}\\b|[{,]\\s*${k}\\s*:|(?<!\\$)\\{\\s*${k}\\s*\\}`).test(code);
+  const fields = [...new Set(Object.values(messages).flatMap(m => Object.keys(m)))], names = Object.keys(messages);
+  for (const [file, body, need] of [['host.mjs', strip(hostCode), names.filter(n => n !== 'reply')], ['worker.mjs', strip(workerCode), names]]) {
+    const miss = [...need.filter(m => !new RegExp(`['"\`]${m}['"\`]`).test(body)), ...fields.filter(f => !use(body, f))];
+    assert.deepEqual(miss, [], `${file} lost message names or fields after minification: ${miss.join(', ')}`);
+  }
+}
+/** Pre-minification byte shares of each source module included in each shipped bundle. */
+export function sourceAttribution(entries, sources) {
+  const out = {};
+  for (const { file, modules } of entries) {
+    const rows = modules.map(id => { const b = Buffer.from(sources[id]); return { file: id.replace(/^\.\//, ''), raw: b.length, gzip: gzipSync(b).length, brotli: brotliCompressSync(b).length }; });
+    const rawTotal = rows.reduce((n, r) => n + r.raw, 0);
+    out[file] = rows.map(r => ({ ...r, share: Number((r.raw / rawTotal).toFixed(4)) }));
+  }
+  return out;
 }
 export async function verifyByteTable(root, table) {
   const files = await Promise.all(table.files.map(async ({ file }) => {
@@ -194,15 +271,17 @@ export async function build(argv = process.argv) {
   if (seeded) assertSeed(seed, (await import('./tests/browser.mjs')).seeds);
   const available = execFileSync('df', ['-k', homedir()], { encoding: 'utf8' }).trim().split('\n').at(-1).split(/\s+/)[3];
   assert(Number(available) >= 15 * 1024 * 1024, 'under 15 GiB free; fix: remove this lane’s target directories and stop');
-  let rustLines = 0, jsLines = 0;
+  let rustLines = 0, shippedJsLines = 0, buildJsLines = 0;
   for await (const file of new Bun.Glob('**/*.{rs,mjs}').scan('game/web')) {
     if (/^(dist|target)\/|(^|\/)tests\/|^check.mjs$/.test(file)) continue;
     const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
-    if (file.endsWith('.rs')) rustLines += lines; else jsLines += lines;
+    if (file.endsWith('.rs')) rustLines += lines;
+    else if (file === 'build.mjs') buildJsLines += lines;
+    else shippedJsLines += lines;
   }
-  // Rust 940 and JavaScript 760: the toolchain's selection, the record, the lazily fetched refusal
-  // table, and a sidecar collected from the registration that refuses two names under one id.
-  assert(rustLines <= 940 && jsLines <= 760, `source ceiling: Rust ${rustLines}/940, JavaScript ${jsLines}/760`);
+  const jsLines = shippedJsLines + buildJsLines;
+  // Rust 940, shipped JavaScript 402 (never grows) and build script 443.
+  assert(rustLines <= 940 && shippedJsLines <= 402 && buildJsLines <= 443, `source ceiling: Rust ${rustLines}/940, shipped JS ${shippedJsLines}/402, build.mjs ${buildJsLines}/443`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   // Development, tests and native builds stay on the pinned stable compiler.
   const toolchain = development ? { name: 'stable', nightly: false, kind: null } : selectToolchain(argv, process.env);
@@ -212,7 +291,8 @@ export async function build(argv = process.argv) {
   const probe = Bun.spawnSync(['rustc', '--version'], { env: base, stderr: 'pipe' });
   assert(probe.exitCode === 0, `toolchain ${toolchain.name} is not installed; fix: rustup toolchain install ${toolchain.name} --profile minimal --component rust-src --component llvm-tools`);
   toolchain.version = probe.stdout.toString().trim();
-  await mkdir(`${dist}/ring/shared`, { recursive: true });
+  await mkdir(dist, { recursive: true });
+  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'browser-check.mjs']) await rm(`${dist}/${old}`, { recursive: true, force: true });
   const sysroot = await run(['rustc', '--print', 'sysroot'], base);
   if (toolchain.nightly) for (const [path, component] of [['lib/rustlib/src/rust/library/Cargo.lock', 'rust-src'], ...(process.platform === 'darwin' ? [[`lib/rustlib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin/lib/libLLVM.dylib`, 'llvm-tools']] : [])]) {
     assert(await Bun.file(`${sysroot}/${path}`).exists(), `${toolchain.name} lacks ${component}; fix: rustup component add ${component} --toolchain ${toolchain.name}`);
@@ -241,28 +321,58 @@ export async function build(argv = process.argv) {
   // Names live beside the binary: a delivery carries none, and no page fetches them.
   const [shapes, namesLine] = schema.split('\nexport const names = ');
   const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
-  await writeFile(`${dist}/schema.mjs`, shapes + '\n'); await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
+  await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
   // Both delivery toolchains are held to their enumerated name lists; each list only falls.
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld(toolchain));
   const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
-  await writeFile(`${dist}/protocol.mjs`, protocol(messages));
   const tables = await Promise.all(refusalSources.map(async ([path, n]) => refusalTable(await readFile(path, 'utf8'), n)));
   const refusals = Object.assign({}, ...tables);
   assert.equal(Object.keys(refusals).length, tables.reduce((n, t) => n + Object.keys(t).length, 0), 'refusal codes are unique across crates');
   await writeFile(`${dist}/refusals.json`, JSON.stringify(refusals));
-  // The refusal table is fetched at the first refusal, so the first delivery does not count it.
-  const files = ['fixture.wasm', 'schema.mjs', 'protocol.mjs', 'host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'index.html'];
-  for (const name of ['host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'index.html']) await copyFile(`game/web/${name}`, `${dist}/${name}`);
+  const baseSources = {
+    './schema.mjs': shapes + '\n', './protocol.mjs': protocol(messages),
+    './host.mjs': await readFile('game/web/host.mjs', 'utf8'), './worker.mjs': await readFile('game/web/worker.mjs', 'utf8'),
+    './refusal.mjs': await readFile('game/web/refusal.mjs', 'utf8'), './wire.mjs': await readFile('game/web/wire.mjs', 'utf8'),
+    './record.mjs': await readFile('game/web/record.mjs', 'utf8'),
+    './ring/ring.mjs': await readFile('gpu/ring/ring.mjs', 'utf8'), './ring/command-reader.mjs': await readFile('gpu/ring/command-reader.mjs', 'utf8'),
+    './ring/reply-schema.mjs': await readFile('gpu/ring/reply-schema.mjs', 'utf8'), './ring/shared/replies.mjs': await readFile('gpu/web/shared/replies.mjs', 'utf8'),
+  };
+  let html = await readFile('game/web/index.html', 'utf8');
   if (game.name === 'lantern-field') {
     const lf = 'game/fixtures/lantern-field/web';
-    await copyFile(`${lf}/index.html`, `${dist}/index.html`); await copyFile(`${lf}/browser-check.mjs`, `${dist}/browser-check.mjs`); files.push('browser-check.mjs');
-    await writeFile(`${dist}/worker.mjs`, (await readFile(`${dist}/worker.mjs`, 'utf8')).replace(/encode\(\{ bodies:.*?\}, argumentsShape\)/, "encode({ paused: false, moths: options.moths ?? 240, field_scale: options.fieldScale ?? 1, seeded: { name: 'None' } }, argumentsShape)"));
-    await writeFile(`${dist}/host.mjs`, (await readFile(`${dist}/host.mjs`, 'utf8')).replace(/const keys = \{.*?\};/, "const keys = { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', Space: 'ring' };"));
+    html = await readFile(`${lf}/index.html`, 'utf8');
+    baseSources['./browser-check.mjs'] = await readFile(`${lf}/browser-check.mjs`, 'utf8');
+    baseSources['./worker.mjs'] = baseSources['./worker.mjs'].replace(/encode\(\{ bodies:.*?\}, argumentsShape\)/, "encode({ paused: false, moths: options.moths ?? 240, field_scale: options.fieldScale ?? 1, seeded: { name: 'None' } }, argumentsShape)");
+    baseSources['./host.mjs'] = baseSources['./host.mjs'].replace(/const keys = \{.*?\};/, "const keys = { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', Space: 'ring' };");
   }
-  for (const name of ['ring.mjs', 'command-reader.mjs', 'reply-schema.mjs']) { await copyFile(`gpu/ring/${name}`, `${dist}/ring/${name}`); files.push(`ring/${name}`); }
-  if (seed) { const { ringSeed } = await import('./tests/inject.mjs'); await writeFile(`${dist}/ring/ring.mjs`, ringSeed(await readFile(`${dist}/ring/ring.mjs`, 'utf8'), seed)); }
-  await copyFile('gpu/web/shared/replies.mjs', `${dist}/ring/shared/replies.mjs`); files.push('ring/shared/replies.mjs');
+  if (seed) { const { ringSeed } = await import('./tests/inject.mjs'); baseSources['./ring/ring.mjs'] = ringSeed(baseSources['./ring/ring.mjs'], seed); }
+  // The refusal table is fetched at the first refusal, so the first delivery does not count it.
+  const files = ['fixture.wasm', 'index.html'];
+  let prodSources = baseSources, prodHtml = html, sourceModules;
+  if (development) {
+    await mkdir(`${dist}/ring/shared`, { recursive: true });
+    await writeFile(`${dist}/index.html`, html);
+    for (const [id, code] of Object.entries(baseSources)) { const rel = id.slice(2); await writeFile(`${dist}/${rel}`, code); files.push(rel); }
+    assertUnbundledDev(files, ['schema.mjs', 'protocol.mjs', 'host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'ring/ring.mjs', 'ring/command-reader.mjs', 'ring/reply-schema.mjs', 'ring/shared/replies.mjs']);
+  } else {
+    const hostExports = ['open'];
+    prodSources = { ...baseSources, './ring/ring.mjs': stripRingFixture(baseSources['./ring/ring.mjs']) };
+    if (seed === 'drop-barrier-case') prodSources['./worker.mjs'] = prodSources['./worker.mjs'].replace("case 'barrier': return;", '');
+    if (seed === 'rename-advance-field') prodSources['./worker.mjs'] = prodSources['./worker.mjs'].replaceAll('data.n', 'data.steps');
+    if (game.name === 'lantern-field') {
+      prodSources['./host.mjs'] = `${baseSources['./host.mjs']}\nexport { driveTenSeconds } from './browser-check.mjs';\n`;
+      prodHtml = html.replace("import { open } from './host.mjs';\nimport { driveTenSeconds } from './browser-check.mjs';", "import { open, driveTenSeconds } from './host.mjs';");
+      hostExports.push('driveTenSeconds');
+    }
+    const minify = !argv.includes('--seed-unminified');
+    const hostB = await bundleJs('./host.mjs', prodSources, { minify }), workerB = await bundleJs('./worker.mjs', prodSources, { minify });
+    await writeFile(`${dist}/index.html`, prodHtml);
+    for (const bundle of [hostB, workerB]) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } }
+    assertWorkerWasmUrl(workerB.main.code, false);
+    if (!['drop-barrier-case', 'rename-advance-field'].includes(seed)) assertDeliveryPreserved(hostB.main.code, workerB.main.code, messages, hostExports, ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed']);
+    sourceModules = sourceAttribution([...hostB.chunks, ...workerB.chunks], prodSources);
+  }
   if (argv.includes('--seed-home-path')) await writeFile(`${dist}/fixture.wasm`, Buffer.concat([wasm, Buffer.from(homedir())]));
   for (const name of [...files, 'refusals.json']) assert(!(await readFile(`${dist}/${name}`)).includes(Buffer.from(homedir())), `home path in ${name}; fix: remap compiler paths`);
   const table = await readFile(`${dist}/refusals.json`), onRefusal = { file: 'refusals.json', raw: table.length, gzip: gzipSync(table).length, brotli: brotliCompressSync(table).length };
@@ -272,18 +382,10 @@ export async function build(argv = process.argv) {
   const names = execFileSync('c++filt', { input: accounting.functions.map(f => f.name).join('\n') + '\n', encoding: 'utf8' }).trim().split('\n');
   assertOneCallDriver(names);
   const kinds = {};
-  accounting.functions.forEach((f, i) => {
-    const kind = functionKind(names[i]);
-    kinds[kind] ??= { bytes: 0, functions: 0 };
-    kinds[kind].bytes += f.bytes;
-    kinds[kind].functions++;
-  });
-  if (!development) {
-    if (game.name === 'lantern-field') assertOrderedSpatialOnly(names);
-    assertKindCeilings(kinds, game.allowances(toolchain));
-  }
+  accounting.functions.forEach((f, i) => { const k = functionKind(names[i]); kinds[k] ??= { bytes: 0, functions: 0 }; kinds[k].bytes += f.bytes; kinds[k].functions++; });
+  if (!development) { if (game.name === 'lantern-field') assertOrderedSpatialOnly(names); assertKindCeilings(kinds, game.allowances(toolchain)); }
   // A seeded build is a mutation the browser check must refuse, not a delivery, and says so.
-  const byteTable = { game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, seed: seed || null, files: bytes, total, onRefusal, ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor: `Bun ${Bun.version} gzipSync and brotliCompressSync defaults` };
+  const byteTable = { game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor: `Bun ${Bun.version} gzipSync and brotliCompressSync defaults` };
   await verifyByteTable(dist, byteTable);
   await writeFile(`${dist}/bytes.json`, JSON.stringify(byteTable, null, 2) + '\n');
   if (argv.includes('--check') && game.name === 'drift') {
@@ -293,10 +395,16 @@ export async function build(argv = process.argv) {
     if (!development) assertNoRefusalSentences(probes);
     await writeFile(`${dist}/check/probes.wasm`, probes);
     const { instrument } = await import('./tests/inject.mjs');
-    const test = instrument(await readFile('game/web/host.mjs', 'utf8'), await readFile('game/web/worker.mjs', 'utf8'), seed, await readFile('game/web/index.html', 'utf8'));
-    await writeFile(`${dist}/check/host.mjs`, test.host); await writeFile(`${dist}/check/worker.mjs`, test.worker); await writeFile(`${dist}/check/index.html`, test.html);
-    for (const name of ['schema.mjs', 'refusals.json', 'refusal.mjs', 'wire.mjs', 'record.mjs']) await copyFile(`${dist}/${name}`, `${dist}/check/${name}`);
-    await writeFile(`${dist}/check/protocol.mjs`, protocol({ ...messages, stats: { id: 'integer' }, lose: { id: 'integer' }, measure: { id: 'integer' }, rate: { id: 'integer' }, wakeTick: { id: 'integer' }, growNext: { id: 'integer' }, armResume: { id: 'integer' }, rawInput: { id: 'integer', bytes: 'bytes' } }));
+    const test = instrument(baseSources['./host.mjs'], baseSources['./worker.mjs'], seed, html);
+    const checkProtocol = protocol({ ...messages, stats: { id: 'integer' }, lose: { id: 'integer' }, measure: { id: 'integer' }, rate: { id: 'integer' }, wakeTick: { id: 'integer' }, growNext: { id: 'integer' }, armResume: { id: 'integer' }, rawInput: { id: 'integer', bytes: 'bytes' } });
+    await writeFile(`${dist}/check/index.html`, test.html); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`);
+    if (development) {
+      await writeFile(`${dist}/check/host.mjs`, test.host); await writeFile(`${dist}/check/worker.mjs`, test.worker); await writeFile(`${dist}/check/protocol.mjs`, checkProtocol);
+      for (const name of ['schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs']) await writeFile(`${dist}/check/${name}`, baseSources[`./${name}`]);
+    } else {
+      const checkSources = { ...prodSources, './check/host.mjs': test.host, './check/worker.mjs': test.worker, './check/protocol.mjs': checkProtocol, './check/schema.mjs': baseSources['./schema.mjs'], './check/refusal.mjs': baseSources['./refusal.mjs'], './check/wire.mjs': baseSources['./wire.mjs'], './check/record.mjs': baseSources['./record.mjs'] };
+      for (const entry of ['./check/host.mjs', './check/worker.mjs']) { const b = await bundleJs(entry, checkSources), emitted = b.chunks.map(c => c.file); for (const c of b.chunks) { assertMinifiedJs(c.file, c.code, emitted); await writeFile(`${dist}/check/${c.file}`, c.code); } if (entry.endsWith('worker.mjs')) assertWorkerWasmUrl(b.main.code, true); }
+    }
   }
   if (argv.includes('--check') && game.name === 'lantern-field') {
     await mkdir(`${dist}/check`, { recursive: true });
@@ -304,15 +412,21 @@ export async function build(argv = process.argv) {
     const probes = stripNames(await readFile(`${target}/wasm32-unknown-unknown/${profile}/examples/capability_refusals.wasm`));
     if (!development) assertNoRefusalSentences(probes);
     await writeFile(`${dist}/check/probes.wasm`, probes);
-    const worker = (await readFile(`${dist}/worker.mjs`, 'utf8')).replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'").replace('// Test worker seam.', "let testTable = '';").replace('const { canvas, facts, options } = data;', "const { canvas, facts, options } = data; testTable = options.table ?? '';").replace("fetch(new URL('./refusals.json', import.meta.url))", "fetch(new URL(testTable || './refusals.json', import.meta.url))");
-    const html = (await readFile(`${dist}/index.html`, 'utf8')).replace('allowFallback:', "wasm: query.get('wasm') ?? '', table: query.get('table') ?? '', allowFallback:");
-    await writeFile(`${dist}/check/worker.mjs`, worker); await writeFile(`${dist}/check/index.html`, html);
-    for (const name of ['host.mjs', 'browser-check.mjs', 'schema.mjs', 'refusals.json', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'protocol.mjs']) await copyFile(`${dist}/${name}`, `${dist}/check/${name}`);
+    const worker = baseSources['./worker.mjs'].replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'").replace('// Test worker seam.', "let testTable = '';").replace('const { canvas, facts, options } = data;', "const { canvas, facts, options } = data; testTable = options.table ?? '';").replace("fetch(new URL('./refusals.json', import.meta.url))", "fetch(new URL(testTable || './refusals.json', import.meta.url))");
+    const checkHtml = (development ? html : prodHtml).replace('allowFallback:', "wasm: query.get('wasm') ?? '', table: query.get('table') ?? '', allowFallback:");
+    await writeFile(`${dist}/check/index.html`, checkHtml); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`);
+    if (development) {
+      await writeFile(`${dist}/check/worker.mjs`, worker);
+      for (const name of ['host.mjs', 'browser-check.mjs', 'schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'protocol.mjs']) await writeFile(`${dist}/check/${name}`, baseSources[`./${name}`]);
+    } else {
+      const checkSources = { ...prodSources, './check/host.mjs': prodSources['./host.mjs'].replace("'./browser-check.mjs'", "'../browser-check.mjs'"), './check/worker.mjs': worker, './check/schema.mjs': baseSources['./schema.mjs'], './check/refusal.mjs': baseSources['./refusal.mjs'], './check/wire.mjs': baseSources['./wire.mjs'], './check/record.mjs': baseSources['./record.mjs'], './check/protocol.mjs': baseSources['./protocol.mjs'] };
+      for (const entry of ['./check/host.mjs', './check/worker.mjs']) { const b = await bundleJs(entry, checkSources), emitted = b.chunks.map(c => c.file); for (const c of b.chunks) { assertMinifiedJs(c.file, c.code, emitted); await writeFile(`${dist}/check/${c.file}`, c.code); } if (entry.endsWith('worker.mjs')) assertWorkerWasmUrl(b.main.code, true); }
+    }
   }
   const recordKind = game.recordKind(toolchain);
   const recorded = recordKind && recordedRow(JSON.parse(await readFile(RECORD, 'utf8')), recordKind, total.brotli);
   if (argv.includes('--check') && recorded && !seed) assertRecorded(total.brotli, recorded, recordKind, game.ceiling);
-  const result = { build: 'plain exports', game: game.name, profile, toolchain: `${toolchain.name} (${toolchain.version})`, seed: seed || null, bytes: total, ceiling: game.ceiling, recorded: recorded ? recorded.total + recorded.grow.reduce((n, g) => n + g.bytes, 0) : null, source: { rustLines, jsLines } };
+  const result = { build: 'plain exports', game: game.name, profile, toolchain: `${toolchain.name} (${toolchain.version})`, seed: seed || null, bytes: total, ceiling: game.ceiling, recorded: recorded ? recorded.total + recorded.grow.reduce((n, g) => n + g.bytes, 0) : null, source: { rustLines, jsLines, shippedJsLines, buildJsLines } };
   if (argv.includes('--bytes')) Object.assign(result, byteTable);
   console.log(JSON.stringify(result));
   return { game, dist };

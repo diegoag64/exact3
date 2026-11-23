@@ -93,6 +93,7 @@ pub fn claim() -> bool {
 /// The abort leaves this fixed buffer alive and immutable for diagnostic reads. Where
 /// panics abort at once, it is the refusal raised before the trap.
 #[no_mangle]
+#[allow(unsafe_code)] // Exported by name to the host; `no_mangle` is an unsafe attribute.
 pub extern "C" fn panic_message() -> *const u8 {
     #[cfg(panic = "immediate-abort")]
     return exact_game_core::data::refusal::raised().0;
@@ -100,6 +101,7 @@ pub extern "C" fn panic_message() -> *const u8 {
     RECEIPT.lock().unwrap().bytes.as_ptr()
 }
 #[no_mangle]
+#[allow(unsafe_code)] // Exported by name to the host.
 pub extern "C" fn panic_len() -> u32 {
     #[cfg(panic = "immediate-abort")]
     return exact_game_core::data::refusal::raised().1 as u32;

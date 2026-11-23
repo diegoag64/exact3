@@ -143,6 +143,8 @@
 //! }
 //! ```
 
+#![deny(unsafe_code)]
+
 // The derive and the list macro name this crate by its path.
 extern crate self as exact_game_core;
 

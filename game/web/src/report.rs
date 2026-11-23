@@ -1,24 +1,30 @@
-use exact_game_core::data::OrderedMap;
+use exact_game_core::data::KeyMap;
 use exact_game_render_core::LookReport;
 
-fn summary(
+type ColourRow = ([u8; 4], u32, f32);
+
+fn summary_counted(
     mut report: LookReport,
     sort: &mut exact_game_core::data::SortScratch,
-) -> (LookReport, Vec<([u8; 4], u32, f32)>) {
+    #[cfg(debug_assertions)] fault: exact_game_core::data::IndexFault,
+) -> (LookReport, Vec<ColourRow>, (u64, u64)) {
     let [width, height] = report.pixels;
     let mut painted = vec![([0u8; 4], 0f32); (width * height) as usize];
-    let mut perimeters = OrderedMap::<[u8; 4], f32>::new();
-    exact_game_core::data::shared_sort_by_with(&mut report.seen, sort, |a, b| {
-        (a.overlay, a.placed.layer).cmp(&(b.overlay, b.placed.layer))
+    let mut colours = KeyMap::<[u8; 4], (u32, f32)>::new();
+    #[cfg(debug_assertions)]
+    colours.set_fault(fault);
+    exact_game_core::data::shared_sort_by_key_with(&mut report.seen, sort, |s| {
+        ((s.overlay as u64) << 32) | (s.placed.layer as u32 ^ 0x8000_0000) as u64
     });
     for seen in &report.seen {
         let p = &seen.placed;
         let [left, top, right, bottom] = p.rect;
-        if perimeters.get(&p.tint).is_none() {
-            perimeters.insert(p.tint, 0.0);
+        let perimeter = 2. * ((right - left).abs() + (bottom - top).abs());
+        if let Some(entry) = colours.get_mut(p.tint) {
+            entry.1 += perimeter;
+        } else {
+            colours.set(p.tint, (0, perimeter));
         }
-        *perimeters.get_mut(&p.tint).expect("the tint just inserted") +=
-            2. * ((right - left).abs() + (bottom - top).abs());
         let x0 = (left - 0.5).ceil().max(0.) as u32;
         let x1 = (right - 0.5).ceil().max(0.).min(width as f32) as u32;
         let y0 = (top - 0.5).ceil().max(0.) as u32;
@@ -32,18 +38,28 @@ fn summary(
             }
         }
     }
-    let mut counts = OrderedMap::<[u8; 4], u32>::new();
     for (rgba, _) in painted {
-        if counts.get(&rgba).is_none() {
-            counts.insert(rgba, 0);
+        if let Some(entry) = colours.get_mut(rgba) {
+            entry.0 += 1;
         }
-        *counts.get_mut(&rgba).expect("the colour just inserted") += 1;
     }
-    let colours = perimeters
-        .iter()
-        .map(|(rgba, perimeter)| (*rgba, *counts.get(rgba).unwrap_or(&0), *perimeter))
-        .collect();
-    (report, colours)
+    let work = (colours.comparisons(), colours.moves());
+    let mut out = Vec::with_capacity(colours.len());
+    for (rgba, (pixels, perimeter)) in colours.iter() {
+        out.push((rgba, *pixels, *perimeter));
+    }
+    (report, out, work)
+}
+
+fn summary(
+    report: LookReport,
+    sort: &mut exact_game_core::data::SortScratch,
+) -> (LookReport, Vec<ColourRow>) {
+    #[cfg(debug_assertions)]
+    let (report, out, _) = summary_counted(report, sort, exact_game_core::data::IndexFault::None);
+    #[cfg(not(debug_assertions))]
+    let (report, out, _) = summary_counted(report, sort);
+    (report, out)
 }
 
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
@@ -74,3 +90,7 @@ pub(crate) fn bytes(report: LookReport, sort: &mut exact_game_core::data::SortSc
     for (rgba, pixels, perimeter) in colours { out.extend(rgba); u32(&mut out, pixels); f32(&mut out, perimeter); }
     out
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/report.rs"]
+mod tests;

@@ -1,4 +1,7 @@
 //! Confirmed recordings, ordered player frames, replay and bounded rollback.
+
+#![forbid(unsafe_code)]
+
 mod capsule;
 mod codec;
 mod events;

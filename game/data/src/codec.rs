@@ -197,7 +197,7 @@ pub struct Reader<'a> {
 
 macro_rules! get {
     ($($name:ident: $ty:ty),*) => {$(
-        #[inline]
+        #[inline(never)]
         pub fn $name(&mut self) -> Result<$ty, DecodeError> {
             let raw = self.take(std::mem::size_of::<$ty>())?;
             Ok(<$ty>::from_le_bytes(raw.try_into().expect("the length was taken")))
@@ -253,7 +253,7 @@ impl<'a> Reader<'a> {
     get!(u8: u8, u16: u16, u32: u32, u64: u64, i8: i8, i16: i16, i32: i32, i64: i64);
 
     /// The next `n` bytes.
-    #[inline]
+    #[inline(never)]
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
         let end = self
             .at

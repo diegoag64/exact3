@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { messageCases, splitBundleCase } from './messages.mjs';
 
-export const seeds = ['encoder-token', 'queued-borrow', 'rest-wake', 'held-recovery', 'picture', 'clock-picture', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save', 'encoder-module', 'encoder-pointer', 'arena-borrow', 'arena-copy', 'rate', 'suspended-advance', 'contact-capture', 'contact-blur', 'contact-suspend', 'atomic-resize', 'panic-message', 'one-session', 'rest-callback', 'wake', 'typed-refusal', 'eager-table', 'table-per-refusal', 'table-failure', 'table-fault', 'receipt-twice', 'raise-unwritten', 'cap-unwritten', 'hook-drops-payload'];
+export const seeds = ['encoder-token', 'queued-borrow', 'rest-wake', 'held-recovery', 'picture', 'clock-picture', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save', 'encoder-module', 'encoder-pointer', 'arena-borrow', 'arena-copy', 'rate', 'suspended-advance', 'contact-capture', 'contact-blur', 'contact-suspend', 'atomic-resize', 'panic-message', 'one-session', 'rest-callback', 'wake', 'typed-refusal', 'eager-table', 'table-per-refusal', 'table-failure', 'table-fault', 'receipt-twice', 'raise-unwritten', 'cap-unwritten', 'hook-drops-payload', 'drop-barrier-case', 'rename-advance-field'];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const cleanRefusal = value => String(value)
@@ -203,8 +204,7 @@ export async function refusalCases(browser, origin, profile, aborts, served) {
     await assert.rejects(call(page, 'load', [...save]), error => { incompatible = cleanRefusal(error); return true; });
     assert.equal(incompatible, `type ${id} was saved in a shape it no longer has; register a migration; fix: load a compatible save`, 'an incompatible save names its type');
     const pastBytes = await page.evaluate(async () => {
-      const { encode } = await import('/wire.mjs');
-      const { input } = await import('/schema.mjs');
+      const { encode, input } = await import('/worker.mjs');
       return [...encode({ at: 0n, player: 0, kind: { name: 'Pressed', 0: 'right' } }, input)];
     });
     let pastInput = '';
@@ -245,6 +245,11 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
   const aborts = await builtAborts(directory);
   const { refusals, receiptOverflow, table, incompatible } = await refusalCases(browser, origin, profile, aborts, served);
   const checks = ['refusals', 'receipt-overflow'], failures = [], pages = [];
+  const messagesTable = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
+  const messageResult = await messageCases(browser, origin, messagesTable, profile, aborts);
+  checks.push('messages');
+  const split = profile === 'release' ? await splitBundleCase(browser, origin, directory, served) : null;
+  if (split) checks.push('split');
   const open = async (query = '', ratio = 1) => {
     const page = await browser.newPage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: ratio });
     pages.push(page);
@@ -360,6 +365,8 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
       table,
       incompatible,
       refusals,
+      messages: messageResult.replies,
+      ...(split ? { split } : {}),
       receiptOverflow,
       panic: panicMessage,
       rest,

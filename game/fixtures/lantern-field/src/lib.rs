@@ -3,6 +3,8 @@
 //! The simulation uses only saved causes. Presentation derives sprites, light
 //! circles, counters and tracked flicker from them.
 
+#![deny(unsafe_code)]
+
 use exact_game_2d::{Atlas, Number, Order, Shape as DrawShape, Sprite, Sprites};
 use exact_game_camera::{Bounds, Follow};
 use exact_game_collide::{self as collide, Collider, Shape as ColliderShape};
@@ -634,6 +636,8 @@ pub fn architecture_hash() -> u64 {
 
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
+// Exported by name to the wasm host; `no_mangle` is an unsafe attribute.
+#[allow(unsafe_code)]
 pub extern "C" fn lantern_field_hash() -> u64 {
     architecture_hash()
 }

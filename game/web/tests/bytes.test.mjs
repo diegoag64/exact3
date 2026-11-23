@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { describe, test } from 'bun:test';
+import {
+  splitFixtureDirect,
+  splitFixtureShared,
+  assertMessagesCovered,
+  assertDeliveryReportComplete,
+} from './messages.mjs';
 import {
   refusalSources,
   refusalTable,
@@ -29,6 +35,13 @@ import {
   namesHeldStable,
   lanternNamesHeld,
   lanternNamesHeldStable,
+  bundleJs,
+  stripRingFixture,
+  assertWorkerWasmUrl,
+  assertMinifiedJs,
+  assertUnbundledDev,
+  assertDeliveryPreserved,
+  sourceAttribution,
 } from '../build.mjs';
 
 describe('delivery byte table', () => {
@@ -456,5 +469,319 @@ describe('stable delivery name checking through the build path', () => {
     const seeded = await runBuild(['--game', 'drift', '--toolchain', 'stable', '--check', '--seed-name', 'Glow']);
     assert.notEqual(seeded.code, 0, 'stable drift build must refuse a seeded sidecar name');
     assert.match(seeded.err, /delivery wasm holds names the sidecar owns:.*Glow/);
+  }, 120_000);
+});
+
+describe('delivery JavaScript bundling and minification', () => {
+  const runBuild = async args => {
+    const dir = await mkdtemp(join(tmpdir(), 'exact-game-js-min-'));
+    const child = Bun.spawn(['bun', 'game/web/build.mjs', ...args], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, GAME_WEB_DIST: dir, CARGO_BUILD_JOBS: '4' },
+    });
+    const [code, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { dir, code, out, err };
+  };
+
+  test('refuses an unminified or unbundled delivery module, and refuses --seed-unminified through build.mjs', async () => {
+    const hostSrc = await readFile('game/web/host.mjs', 'utf8');
+    assert.throws(() => assertMinifiedJs('host.mjs', hostSrc), /unbundled or external import/);
+    const plainUnminified = 'export function hello(value) {\n  // comment\n  const doubled = value * 2;\n  return doubled;\n}\n';
+    assert.throws(() => assertMinifiedJs('plain.mjs', plainUnminified), /is not minified/);
+    const builtHost = await readFile('game/web/dist/host.mjs', 'utf8');
+    const builtWorker = await readFile('game/web/dist/worker.mjs', 'utf8');
+    assertMinifiedJs('host.mjs', builtHost);
+    assertMinifiedJs('worker.mjs', builtWorker);
+    const seeded = await runBuild(['--check', '--seed-unminified']);
+    try {
+      assert.notEqual(seeded.code, 0, 'delivery build with --seed-unminified must fail');
+      assert.match(seeded.err, /is not minified/);
+    } finally {
+      await rm(seeded.dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('preserves message names, fields, named exports, dynamic import() chunks and refuses seeded omissions', async () => {
+    const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
+    const hostCode = await readFile('game/web/dist/host.mjs', 'utf8');
+    const workerCode = await readFile('game/web/dist/worker.mjs', 'utf8');
+    const workerExports = ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed'];
+    assertDeliveryPreserved(hostCode, workerCode, messages, ['open'], workerExports);
+    assert.throws(
+      () => assertDeliveryPreserved(hostCode.replace(/\bopen\b/g, 'x'), workerCode, messages, ['open'], workerExports),
+      /host\.mjs lost exports.*open/,
+    );
+    assert.throws(
+      () => assertDeliveryPreserved(hostCode, workerCode.replace(/\bbarrier\b/g, 'x'), messages, ['open'], workerExports),
+      /worker\.mjs lost message names or fields.*barrier/,
+    );
+    // Item 3 (check-first): seeds built through rolldown with the protocol table left intact.
+    const rawWorker = await readFile('game/web/worker.mjs', 'utf8');
+    const rawSources = {
+      './schema.mjs': 'export const input = {}; export const argumentsShape = {}; export const tickRate = 60; export const seed = 1n;\n',
+      './protocol.mjs': `export const messages = ${JSON.stringify(messages)};\n`,
+      './worker.mjs': rawWorker,
+      './refusal.mjs': await readFile('game/web/refusal.mjs', 'utf8'),
+      './wire.mjs': await readFile('game/web/wire.mjs', 'utf8'),
+      './record.mjs': await readFile('game/web/record.mjs', 'utf8'),
+      './ring/ring.mjs': await readFile('gpu/ring/ring.mjs', 'utf8'),
+      './ring/command-reader.mjs': await readFile('gpu/ring/command-reader.mjs', 'utf8'),
+      './ring/reply-schema.mjs': await readFile('gpu/ring/reply-schema.mjs', 'utf8'),
+      './ring/shared/replies.mjs': await readFile('gpu/web/shared/replies.mjs', 'utf8'),
+    };
+    const droppedCase = await bundleJs('./worker.mjs', {
+      ...rawSources,
+      './worker.mjs': rawWorker.replace("case 'barrier': return;", ''),
+    });
+    assert.throws(
+      () => assertDeliveryPreserved(hostCode, droppedCase.main.code, messages, ['open'], workerExports),
+      /barrier/,
+      'a bundled worker with case barrier removed (table intact) must be refused',
+    );
+    const renamedField = await bundleJs('./worker.mjs', {
+      ...rawSources,
+      './worker.mjs': rawWorker.replaceAll('data.n', 'data.steps'),
+    });
+    assert.throws(
+      () => assertDeliveryPreserved(hostCode, renamedField.main.code, messages, ['open'], workerExports),
+      /\bn\b/,
+      'a bundled worker reading data.n under another name (table intact) must be refused',
+    );
+    assertMessagesCovered(messages);
+    assert.throws(
+      () => assertMessagesCovered({ ...messages, extra: { id: 'integer' } }),
+      /every message in messages\.json/,
+    );
+    assert.throws(
+      () => assertMessagesCovered({ ...messages, advance: { ...messages.advance, extra: 'integer' } }),
+      /message advance must check every declared field/,
+    );
+  });
+
+  test('split bundles with shared live bindings keep bundler names and validate against the emitted chunk graph', async () => {
+    for (const [label, sources] of [['direct', splitFixtureDirect], ['shared', splitFixtureShared]]) {
+      const split = await bundleJs('./entry.mjs', sources);
+      const emitted = split.chunks.map(c => c.file);
+      assert(emitted.includes('entry.mjs'), `${label}: entry keeps bundler .mjs name`);
+      assert(emitted.includes('sound.mjs'), `${label}: on-demand chunk keeps bundler .mjs name`);
+      for (const c of split.chunks) {
+        assertMinifiedJs(c.file, c.code, emitted);
+      }
+      const sound = split.chunks.find(c => c.file === 'sound.mjs');
+      assert(!sound.code.includes('.js'), `${label}: emitted reference must not point to .js: ${sound.code}`);
+    }
+    // Seeds: import outside emitted chunk graph, escaping root, external bare specifier, and hand-renamed .js entry.
+    assert.throws(
+      () => assertMinifiedJs('sound.mjs', 'import{a}from"./missing.mjs";export{a};', ['entry.mjs', 'sound.mjs']),
+      /missing\.mjs/,
+    );
+    assert.throws(
+      () => assertMinifiedJs('sound.mjs', 'import{a}from"../outside.mjs";export{a};', ['entry.mjs', 'sound.mjs']),
+      /outside\.mjs/,
+    );
+    assert.throws(
+      () => assertMinifiedJs('sound.mjs', 'import{a}from"external-pkg";export{a};', ['entry.mjs', 'sound.mjs']),
+      /external-pkg/,
+    );
+    assert.throws(
+      () => assertMinifiedJs('sound.mjs', 'import{clicks as e}from"./entry.js";export{e};', ['entry.mjs', 'sound.mjs']),
+      /entry\.js/,
+    );
+  });
+
+  test('folded worker bundles strip dead ring encode_fixture, point only at the page wasm, and refuse an unstripped ring seed', async () => {
+    const workerCode = await readFile('game/web/dist/worker.mjs', 'utf8');
+    assertWorkerWasmUrl(workerCode, false);
+    const checkWorkerCode = await readFile('game/web/dist/check/worker.mjs', 'utf8');
+    assertWorkerWasmUrl(checkWorkerCode, true);
+    const lfWorkerCode = await readFile('game/fixtures/lantern-field/web/dist/worker.mjs', 'utf8');
+    assertWorkerWasmUrl(lfWorkerCode, false);
+    const lfCheckWorkerCode = await readFile('game/fixtures/lantern-field/web/dist/check/worker.mjs', 'utf8');
+    assertWorkerWasmUrl(lfCheckWorkerCode, true);
+    // Seed: bundle worker with unstripped gpu/ring/ring.mjs (both production and check variants) -> refused.
+    const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
+    const rawWorker = await readFile('game/web/worker.mjs', 'utf8');
+    const unstrippedSources = {
+      './schema.mjs': 'export const input = {}; export const argumentsShape = {}; export const tickRate = 60; export const seed = 1n;\n',
+      './protocol.mjs': `export const messages = ${JSON.stringify(messages)};\n`,
+      './worker.mjs': rawWorker,
+      './refusal.mjs': await readFile('game/web/refusal.mjs', 'utf8'),
+      './wire.mjs': await readFile('game/web/wire.mjs', 'utf8'),
+      './record.mjs': await readFile('game/web/record.mjs', 'utf8'),
+      './ring/ring.mjs': await readFile('gpu/ring/ring.mjs', 'utf8'),
+      './ring/command-reader.mjs': await readFile('gpu/ring/command-reader.mjs', 'utf8'),
+      './ring/reply-schema.mjs': await readFile('gpu/ring/reply-schema.mjs', 'utf8'),
+      './ring/shared/replies.mjs': await readFile('gpu/web/shared/replies.mjs', 'utf8'),
+    };
+    const unstrippedProd = await bundleJs('./worker.mjs', unstrippedSources);
+    assert.throws(() => assertWorkerWasmUrl(unstrippedProd.main.code, false), /encode_fixture/);
+    const unstrippedCheck = await bundleJs('./check/worker.mjs', {
+      ...unstrippedSources,
+      './check/worker.mjs': rawWorker.replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'"),
+      './check/schema.mjs': unstrippedSources['./schema.mjs'],
+      './check/protocol.mjs': unstrippedSources['./protocol.mjs'],
+      './check/refusal.mjs': unstrippedSources['./refusal.mjs'],
+      './check/wire.mjs': unstrippedSources['./wire.mjs'],
+      './check/record.mjs': unstrippedSources['./record.mjs'],
+    });
+    assert.throws(() => assertWorkerWasmUrl(unstrippedCheck.main.code, true), /encode_fixture/);
+    // Also verify stripRingFixture produces a valid bundle passing assertWorkerWasmUrl.
+    const strippedProd = await bundleJs('./worker.mjs', {
+      ...unstrippedSources,
+      './ring/ring.mjs': stripRingFixture(unstrippedSources['./ring/ring.mjs']),
+    });
+    assertWorkerWasmUrl(strippedProd.main.code, false);
+  });
+
+  test('JavaScript bundling from two distinct checkout working directories is byte-identical and refuses a cwd-dependent seed', async () => {
+    const dirA = await mkdtemp(join(tmpdir(), 'exact-checkout-a-'));
+    const dirB = await mkdtemp(join(tmpdir(), 'exact-checkout-longer-b-'));
+    const filesToCopy = [
+      'package.json',
+      'game/web/build.mjs',
+      'game/web/host.mjs',
+      'game/web/worker.mjs',
+      'game/web/refusal.mjs',
+      'game/web/wire.mjs',
+      'game/web/record.mjs',
+      'game/web/messages.json',
+      'game/web/index.html',
+      'game/fixtures/lantern-field/web/index.html',
+      'game/fixtures/lantern-field/web/browser-check.mjs',
+      'gpu/ring/ring.mjs',
+      'gpu/ring/command-reader.mjs',
+      'gpu/ring/reply-schema.mjs',
+      'gpu/ring/tests/wasm-bytes.mjs',
+      'gpu/web/shared/replies.mjs',
+    ];
+    const stage = async root => {
+      for (const rel of filesToCopy) {
+        await mkdir(dirname(join(root, rel)), { recursive: true });
+        await copyFile(rel, join(root, rel));
+      }
+      await symlink(resolve('node_modules'), join(root, 'node_modules'));
+    };
+    const bundleInDir = async (cwd, seedCwd = false) => {
+      const script = `
+        import { readFile } from 'node:fs/promises';
+        import { bundleJs } from './game/web/build.mjs';
+        const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
+        const sources = {
+          './schema.mjs': 'export const input = {}; export const argumentsShape = {}; export const tickRate = 60; export const seed = 1n;\\n',
+          './protocol.mjs': 'export const messages = ' + JSON.stringify(messages) + ';\\n',
+          './host.mjs': await readFile('game/web/host.mjs', 'utf8'),
+          './worker.mjs': await readFile('game/web/worker.mjs', 'utf8'),
+          './refusal.mjs': await readFile('game/web/refusal.mjs', 'utf8'),
+          './wire.mjs': await readFile('game/web/wire.mjs', 'utf8'),
+          './record.mjs': await readFile('game/web/record.mjs', 'utf8'),
+          './ring/ring.mjs': await readFile('gpu/ring/ring.mjs', 'utf8'),
+          './ring/command-reader.mjs': await readFile('gpu/ring/command-reader.mjs', 'utf8'),
+          './ring/reply-schema.mjs': await readFile('gpu/ring/reply-schema.mjs', 'utf8'),
+          './ring/shared/replies.mjs': await readFile('gpu/web/shared/replies.mjs', 'utf8'),
+          './browser-check.mjs': await readFile('game/fixtures/lantern-field/web/browser-check.mjs', 'utf8'),
+        };
+        if (${JSON.stringify(seedCwd)}) {
+          sources['./host.mjs'] += '\\nexport const checkoutDir = ' + JSON.stringify(process.cwd()) + ';\\n';
+        }
+        const host = await bundleJs('./host.mjs', sources);
+        const worker = await bundleJs('./worker.mjs', sources);
+        const lfSources = { ...sources, './host.mjs': sources['./host.mjs'] + "\\nexport { driveTenSeconds } from './browser-check.mjs';\\n" };
+        const lfHost = await bundleJs('./host.mjs', lfSources);
+        const out = {};
+        for (const [prefix, b] of [['drift/', host], ['drift/', worker], ['lf/', lfHost]]) {
+          for (const c of b.chunks) out[prefix + c.file] = c.code;
+        }
+        console.log(JSON.stringify(out));
+      `;
+      const child = Bun.spawn(['bun', '-e', script], { cwd, stdout: 'pipe', stderr: 'pipe' });
+      const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      assert.equal(code, 0, `bundle in ${cwd} failed:\n${err}`);
+      return JSON.parse(out);
+    };
+    const compare = (a, b) => {
+      assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), 'emitted module set differs between checkout directories');
+      for (const file of Object.keys(a)) {
+        assert.equal(Buffer.compare(Buffer.from(a[file]), Buffer.from(b[file])), 0, `${file} differs between checkout directories`);
+      }
+    };
+    try {
+      await Promise.all([stage(dirA), stage(dirB)]);
+      compare(await bundleInDir(dirA, false), await bundleInDir(dirB, false));
+      const seededA = await bundleInDir(dirA, true);
+      const seededB = await bundleInDir(dirB, true);
+      assert.throws(() => compare(seededA, seededB), /differs between checkout directories/);
+    } finally {
+      await Promise.all([rm(dirA, { recursive: true, force: true }), rm(dirB, { recursive: true, force: true })]);
+    }
+  });
+
+  test('delivery report check requires complete nightly and stable groups and refuses subset-only stable reports', () => {
+    const fullGroup = panic => ({
+      checks: ['refusals', 'receipt-overflow', 'messages', 'split', 'picture', 'repeat', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save'],
+      fixes: [{ name: 'encoder-surface', status: 'PASS' }],
+      round: [{ name: 'panic-message', status: 'PASS' }],
+      visibility: { hidden: true, milliseconds: 3000, ticks: 0 },
+      panic,
+    });
+    const good = { ...fullGroup('E0003: the game stopped'), stable: fullGroup('E0001: game panicked') };
+    assertDeliveryReportComplete(good);
+    assert.throws(
+      () => assertDeliveryReportComplete({ ...good, stable: { refusals: {}, panic: 'E0001: game panicked' } }),
+      /stable delivery missing acceptance check/,
+    );
+    assert.throws(
+      () => assertDeliveryReportComplete({ ...good, stable: fullGroup('E0003: the game stopped') }),
+      /stable delivery panic expectation mismatch/,
+    );
+  });
+
+  test('two delivery builds in two distinct directories are byte-identical and carry pre-minification attribution', async () => {
+    const a = await runBuild(['--check']);
+    const b = await runBuild(['--check']);
+    try {
+      assert.equal(a.code, 0, `build A failed:\n${a.err}`);
+      assert.equal(b.code, 0, `build B failed:\n${b.err}`);
+      assert.notEqual(a.dir, b.dir);
+      const tableA = JSON.parse(await readFile(join(a.dir, 'bytes.json'), 'utf8'));
+      const tableB = JSON.parse(await readFile(join(b.dir, 'bytes.json'), 'utf8'));
+      assert.deepEqual(tableA.files.map(f => f.file), ['fixture.wasm', 'index.html', 'host.mjs', 'worker.mjs']);
+      for (const file of ['fixture.wasm', 'index.html', 'host.mjs', 'worker.mjs', 'refusals.json', 'names.json']) {
+        const bytesA = await readFile(join(a.dir, file));
+        const bytesB = await readFile(join(b.dir, file));
+        assert.equal(Buffer.compare(bytesA, bytesB), 0, `${file} differs between two build directories`);
+      }
+      assert(tableA.sourceModules?.['host.mjs']?.length >= 3, 'host bundle attributes source modules');
+      assert(tableA.sourceModules?.['worker.mjs']?.length >= 10, 'worker bundle attributes source modules');
+      assert(tableA.sourceModules['worker.mjs'].some(r => r.file === 'ring/ring.mjs'), 'ring.mjs attributed');
+      for (const rows of Object.values(tableA.sourceModules)) {
+        const sum = rows.reduce((n, r) => n + r.share, 0);
+        assert(Math.abs(sum - 1) < 0.01, `shares sum near 1, got ${sum}`);
+      }
+      const attr = sourceAttribution([{ file: 'a.mjs', modules: ['./x.mjs', './y.mjs'] }], { './x.mjs': '1234', './y.mjs': '5678' });
+      assert.deepEqual(attr['a.mjs'].map(r => r.share), [0.5, 0.5]);
+    } finally {
+      await rm(a.dir, { recursive: true, force: true });
+      await rm(b.dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('development build ships unbundled source modules and refuses a seeded bundled list', async () => {
+    assert.throws(() => assertUnbundledDev(['fixture.wasm', 'index.html', 'host.mjs', 'worker.mjs'], ['host.mjs', 'ring/ring.mjs']), /must stay unbundled; missing: ring\/ring\.mjs/);
+    const dev = await runBuild(['--development']);
+    try {
+      assert.equal(dev.code, 0, `dev build failed:\n${dev.err}`);
+      const table = JSON.parse(await readFile(join(dev.dir, 'bytes.json'), 'utf8'));
+      assert(table.files.some(f => f.file === 'ring/ring.mjs'), 'development ships ring/ring.mjs');
+      assert(table.files.some(f => f.file === 'wire.mjs'), 'development ships wire.mjs');
+      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), await readFile('game/web/host.mjs', 'utf8'));
+      assert.equal(await readFile(join(dev.dir, 'ring/ring.mjs'), 'utf8'), await readFile('gpu/ring/ring.mjs', 'utf8'));
+    } finally {
+      await rm(dev.dir, { recursive: true, force: true });
+    }
   }, 120_000);
 });

@@ -1,5 +1,5 @@
 import { decodeRefusal } from './refusal.mjs';
-import { bindEncoder } from './ring/ring.mjs';
+import { bindEncoder, encodeWire } from './ring/ring.mjs';
 import { decodeReplies } from './ring/shared/replies.mjs';
 import { decodeReport, encode } from './wire.mjs';
 import { record } from './record.mjs';
@@ -162,4 +162,4 @@ onmessage = ({ data }) => enqueue(async () => {
   }
 });
 }
-serve();
+if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) serve(); export { bindEncoder, encodeWire, decodeReplies, decodeReport, encode, input, argumentsShape, seed };

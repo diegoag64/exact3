@@ -2,6 +2,8 @@
 //!
 //! Both expand to paths under `::exact_game_core`, which a game's logic depends on.
 
+#![forbid(unsafe_code)]
+
 mod data;
 mod list;
 

@@ -27,7 +27,11 @@ impl Dirty {
     }
 
     fn merge(&mut self) {
-        exact_game_core::data::shared_sort_by_with(&mut self.runs, &mut self.sort, Ord::cmp);
+        exact_game_core::data::shared_sort_by_key_with(
+            &mut self.runs,
+            &mut self.sort,
+            |&(a, b)| ((a as u64) << 32) | b as u64,
+        );
         self.runs.dedup_by(|next, previous| {
             if next.0 > previous.1 {
                 return false;

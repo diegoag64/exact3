@@ -20,12 +20,20 @@
 use crate::mirror::Mirror;
 use crate::producer::PoseRange;
 use crate::records::Users;
-use exact_game_core::data::OrderedMap;
+use exact_game_core::data::{KeyMap, OrderedMap, PackKey};
 use exact_game_core::math::{Lerp, Pose, Quat, Vec3};
 use exact_game_core::{Owner, ViewId};
 
 /// Whose a record or an instance's slot is: the world's, or one view's overlay.
 pub(crate) type Scope = Option<ViewId>;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ScopeKey(pub Scope);
+#[rustfmt::skip] impl PackKey for ScopeKey { #[inline(always)] fn pack(self) -> u64 { self.0.map(|v| v.0).pack() } #[inline(always)] fn unpack(r: u64) -> Self { Self(Option::<u32>::unpack(r).map(ViewId)) } }
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ViewKey(pub ViewId);
+#[rustfmt::skip] impl PackKey for ViewKey { #[inline(always)] fn pack(self) -> u64 { self.0.0 as u64 } #[inline(always)] fn unpack(r: u64) -> Self { Self(ViewId(r as u32)) } }
 
 /// Set in the number of a slot of the second range.
 pub(crate) const INSTANCE: u32 = 0x8000_0000;
@@ -90,7 +98,7 @@ fn update_page(page: &mut ([u64; 64], u16), lo: u32, hi: u32, set: bool) -> usiz
 /// Sparse slot membership, with one ordered entry per touched page of 4,096 slots.
 #[derive(Default)]
 struct SparseSlots {
-    pages: OrderedMap<u32, ([u64; 64], u16)>,
+    pages: KeyMap<u32, ([u64; 64], u16)>,
     len: usize,
     #[cfg(debug_assertions)]
     lookups: u64,
@@ -113,7 +121,7 @@ impl SparseSlots {
     fn probe_run(&mut self, start: u32, len: u32) {
         for page in (start >> 12)..=((start + len - 1) >> 12) {
             self.count_op(false);
-            std::hint::black_box(self.pages.get(&page));
+            std::hint::black_box(self.pages.get(page));
         }
     }
 
@@ -126,18 +134,18 @@ impl SparseSlots {
             let (page, lo) = (at >> 12, at & 4095);
             let hi = (lo + (end - at)).min(4096);
             self.count_op(false);
-            let d = if let Some(p) = self.pages.get_mut(&page) {
+            let d = if let Some(p) = self.pages.get_mut(page) {
                 let d = update_page(p, lo, hi, set);
                 if !set && p.1 == 0 {
                     self.count_op(true);
-                    self.pages.remove(&page);
+                    self.pages.erase(page);
                 }
                 d
             } else if set {
                 let mut p = ([0; 64], 0);
                 let d = update_page(&mut p, lo, hi, true);
                 self.count_op(true);
-                self.pages.insert(page, p);
+                self.pages.set(page, p);
                 d
             } else {
                 0
@@ -154,7 +162,7 @@ impl SparseSlots {
             return None;
         }
         self.count_op(false);
-        let (&page, p) = self.pages.first_key_value()?;
+        let (page, p) = self.pages.first_key_value()?;
         let (w0, &first) = p.0.iter().enumerate().find(|(_, b)| **b != 0)?;
         let b0 = first.trailing_zeros();
         let mut run = (first >> b0).trailing_ones();
@@ -177,14 +185,16 @@ impl SparseSlots {
     fn drop_entities(&mut self) {
         while self.len > 0 {
             self.count_op(false);
-            let Some(&p) = self.pages.first_key_value().map(|(p, _)| p) else {
+            let Some((p, page)) = self.pages.first_key_value() else {
                 break;
             };
             if p >= INSTANCE >> 12 {
                 break;
             }
+            let count = page.1 as usize;
             self.count_op(true);
-            self.len -= self.pages.remove(&p).map_or(0, |old| old.1 as usize);
+            self.pages.erase(p);
+            self.len -= count;
         }
     }
 }
@@ -214,7 +224,7 @@ impl Range {
 #[derive(Default)]
 struct Runs {
     /// Each free run below `high`: its first slot and its length.
-    free: OrderedMap<u32, u32>,
+    free: KeyMap<u32, u32>,
     high: u32,
     #[cfg(debug_assertions)]
     scan: bool,
@@ -225,13 +235,13 @@ struct Runs {
 impl Runs {
     fn take(&mut self, n: u32) -> u32 {
         let fits = self.free.iter().find(|(_, len)| **len >= n);
-        let Some((start, len)) = fits.map(|(start, len)| (*start, *len)) else {
+        let Some((start, len)) = fits.map(|(start, len)| (start, *len)) else {
             self.high += n;
             return self.high - n;
         };
-        self.free.remove(&start);
+        self.free.erase(start);
         if len > n {
-            self.free.insert(start + n, len - n);
+            self.free.set(start + n, len - n);
         }
         start
     }
@@ -242,8 +252,8 @@ impl Runs {
             let mut found = None;
             for (first, run) in self.free.iter() {
                 self.steps += 1;
-                if *first < start {
-                    found = Some((*first, *run));
+                if first < start {
+                    found = Some((first, *run));
                 } else {
                     break;
                 }
@@ -253,28 +263,29 @@ impl Runs {
             let cmp = self.free.comparisons();
             let found = self
                 .free
-                .predecessor(&start)
-                .map(|(first, run)| (*first, *run));
+                .predecessor(start)
+                .map(|(first, run)| (first, *run));
             self.steps += self.free.comparisons() - cmp + 1;
             found
         };
         #[cfg(not(debug_assertions))]
         let before = self
             .free
-            .predecessor(&start)
-            .map(|(first, run)| (*first, *run));
+            .predecessor(start)
+            .map(|(first, run)| (first, *run));
         if let Some((first, run)) = before {
             if first + run == start {
-                self.free.remove(&first);
+                self.free.erase(first);
                 (start, len) = (first, len + run);
             }
         }
-        if let Some(run) = self.free.remove(&(start + len)) {
+        if let Some(&run) = self.free.get(start + len) {
+            self.free.erase(start + len);
             len += run;
         }
         match start + len == self.high {
             true => self.high = start,
-            false => drop(self.free.insert(start, len)),
+            false => self.free.set(start, len),
         }
     }
 }
@@ -299,7 +310,7 @@ pub(crate) struct Poses {
     runs: Runs,
     /// Each run a producer holds, by its first slot, and how many records name
     /// it; and the generation of the next run.
-    held: OrderedMap<u32, (PoseRange, Users)>,
+    held: KeyMap<u32, (PoseRange, Users)>,
     generation: u32,
     /// Hands an instance an entity's slot (a seeded fault).
     pub collide: bool,
@@ -542,20 +553,20 @@ impl Poses {
             owner,
             renderer,
         };
-        self.held.insert(first, (range, Users::new()));
+        self.held.set(first, (range, Users::new()));
         range
     }
 
     /// How many records name a run; `None` when no producer holds it: it was
     /// freed.
     pub fn named(&mut self, range: PoseRange) -> Option<&mut Users> {
-        let held = self.held.get_mut(&range.first)?;
+        let held = self.held.get_mut(range.first)?;
         (held.0 == range).then_some(&mut held.1)
     }
 
     /// Frees a producer's run.
     pub fn give_run(&mut self, range: PoseRange) {
-        self.held.remove(&range.first);
+        self.held.erase(range.first);
         self.runs.give(range.first & !INSTANCE, range.len);
         self.dropped(range.first..range.first + range.len);
     }

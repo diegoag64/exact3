@@ -6,11 +6,11 @@
 //! core wrote, after the core checked them against what the producer registered.
 
 use crate::frame::ScheduledPass;
-use crate::poses::{mix, Poses, Scope};
+use crate::poses::{mix, Poses, Scope, ScopeKey};
 use crate::records::{Geometry, Record, Store};
 use crate::view::ViewMath;
 use crate::RenderCounters;
-use exact_game_core::data::SortedSet;
+use exact_game_core::data::KeySet;
 use exact_game_core::math::Pose;
 use exact_game_core::{Look, Looks, Owner};
 use exact_gpu_device::{Filter, VertexFormat};
@@ -467,7 +467,7 @@ pub struct Records<'a> {
     pub(crate) payload: usize,
     /// Scopes whose referenced allocations changed.
     /// Bounded by the world's scope plus the renderer's attached views.
-    pub(crate) shared: &'a mut SortedSet<Scope>,
+    pub(crate) shared: &'a mut KeySet<ScopeKey>,
     /// Seeded faults: records drawn in the order made; an order rewritten to its
     /// end; a producer's poses written as breaks; a free taken unchecked.
     pub(crate) faults: [bool; 4],
@@ -547,7 +547,7 @@ impl Records<'_> {
         self.counters.bytes_uploaded += self.store.payloads.mirror.set(payload.index, bytes);
         self.counters.payloads_written += 1;
         if let Some(users) = self.store.payloads.named(payload) {
-            self.shared.extend(users.keys().copied());
+            self.shared.extend(users.keys());
         }
     }
 
@@ -637,7 +637,7 @@ impl Records<'_> {
         let marked = self.poses.write(range.first + at, pose, self.faults[2]);
         self.counters.bytes_uploaded += marked;
         if let Some(users) = self.poses.named(range) {
-            self.shared.extend(users.keys().copied());
+            self.shared.extend(users.keys());
         }
     }
 
@@ -678,8 +678,7 @@ impl Records<'_> {
             self.geometry[geometry.0 as usize]
                 .scopes
                 .iter()
-                .filter(|scope| self.store.len(**scope) > 0)
-                .copied(),
+                .filter(|scope| self.store.len(scope.0) > 0),
         );
     }
 }

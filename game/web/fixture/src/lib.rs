@@ -1,4 +1,7 @@
 //! Drift in a page: its existing sprites and props, plus held input receipts.
+
+#![forbid(unsafe_code)]
+
 use exact_game_core::math::{Pose, Vec2, Vec3};
 use exact_game_core::*;
 use exact_game_drift::{Body, Drift as Base, PROPS};

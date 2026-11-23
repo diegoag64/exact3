@@ -159,6 +159,32 @@ pub(crate) struct Parsed<'a> {
 }
 
 impl<'a> Parsed<'a> {
+    #[inline(never)]
+    fn read_entries(r: &mut Reader<'a>) -> Result<Vec<Entry>, LoadError> {
+        let mut entries = Vec::new();
+        for _ in 0..r.count()? {
+            let (id, storage) = (r.u64()?, r.u8()?);
+            if storage != PACKED {
+                return Err(LoadError::UnknownStorage { id, storage });
+            }
+            entries.push(Entry {
+                id,
+                shape: Shape::decode(r)?,
+            });
+        }
+        Ok(entries)
+    }
+
+    #[inline(never)]
+    fn read_sections(r: &mut Reader<'a>, n: usize) -> Result<Vec<&'a [u8]>, LoadError> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.push(r.bytes()?);
+        }
+        Ok(out)
+    }
+
+    #[inline(never)]
     pub fn read(bytes: &'a [u8]) -> Result<Parsed<'a>, LoadError> {
         let r = &mut Reader::new(bytes);
         if r.take(MAGIC.len()).ok() != Some(MAGIC) {
@@ -176,26 +202,11 @@ impl<'a> Parsed<'a> {
             });
         }
         let args_shape = Shape::decode(r)?;
-        let mut entries = || -> Result<Vec<Entry>, LoadError> {
-            let mut entries = Vec::new();
-            for _ in 0..r.count()? {
-                let (id, storage) = (r.u64()?, r.u8()?);
-                if storage != PACKED {
-                    return Err(LoadError::UnknownStorage { id, storage });
-                }
-                entries.push(Entry {
-                    id,
-                    shape: Shape::decode(r)?,
-                });
-            }
-            Ok(entries)
-        };
-        let (columns, resources) = (entries()?, entries()?);
+        let columns = Self::read_entries(r)?;
+        let resources = Self::read_entries(r)?;
         let (tick, seed, args, allocator) = (r.u64()?, r.u64()?, r.bytes()?, r.bytes()?);
-        let sections =
-            |r: &mut Reader<'a>, n: usize| (0..n).map(|_| r.bytes()).collect::<Result<Vec<_>, _>>();
-        let column_rows = sections(r, columns.len())?;
-        let resource_values = sections(r, resources.len())?;
+        let column_rows = Self::read_sections(r, columns.len())?;
+        let resource_values = Self::read_sections(r, resources.len())?;
         let (input, messages, cues, digest) = (r.bytes()?, r.bytes()?, r.bytes()?, r.u64()?);
         let mut capabilities = Vec::new();
         for _ in 0..r.count()? {
@@ -422,32 +433,31 @@ impl Sim {
         Self::load_calls(bytes, Calls::of::<G>(), fault, hier)
     }
 
-    pub(crate) fn load_calls(
-        bytes: &[u8],
-        calls: Calls,
+    #[inline(never)]
+    fn load_world(
+        p: &Parsed<'_>,
+        schema: &Rc<Schema>,
         _fault: Option<Fault>,
         _hier: Option<crate::HierFault>,
-    ) -> Result<Sim, LoadError> {
-        let p = Parsed::read(bytes)?;
-        let schema = Rc::new(Schema::new((calls.registration)()).map_err(LoadError::Registration)?);
+    ) -> Result<World, LoadError> {
         let registration = &schema.registration;
-        let same = |what, saved: u32, current: u32| match saved == current {
-            true => Ok(()),
-            false => Err(LoadError::Mismatch {
-                what,
-                saved,
-                current,
-            }),
-        };
-        same("tick rate", p.hz, registration.hz)?;
+        if p.hz != registration.hz {
+            return Err(LoadError::Mismatch {
+                what: "tick rate",
+                saved: p.hz,
+                current: registration.hz,
+            });
+        }
         let store = Store::new(registration.page_rows, schema.kinds());
         let mut world = World::new(schema.clone(), store, p.seed);
         #[cfg(debug_assertions)]
-        _fault
-            .into_iter()
-            .for_each(|f| world.store.work().inject(f));
+        if let Some(f) = _fault {
+            world.store.work().inject(f);
+        }
         #[cfg(debug_assertions)]
-        _hier.into_iter().for_each(|f| world.hier.inject(f));
+        if let Some(f) = _hier {
+            world.hier.inject(f);
+        }
         world.tick = p.tick;
         // The allocator and every column are read and checked apart from the
         // store, and installed together once all of them are valid.
@@ -462,8 +472,10 @@ impl Sim {
                 .find(|slot| schema.columns[**slot].id == entry.id);
             let slot = *known.ok_or(LoadError::UnknownComponent { id: entry.id })?;
             let mut wire = Wire::default();
-            let current = world.store.columns()[slot].kind().shape();
-            let current = current.expect("a saved column");
+            let current = world.store.columns()[slot]
+                .kind()
+                .shape()
+                .expect("a saved column");
             entry.shape.evolved(&current, entry.id, &mut wire)?;
             let r = &mut Reader::evolving(rows, &wire);
             world.store.decode_column(&mut loaded, slot, r)?;
@@ -475,8 +487,8 @@ impl Sim {
         world.store.restore(&loaded);
         drop(loaded);
         // Nothing walks the relation before it is checked.
-        let checked = crate::hier::check(&world, &relation);
-        checked.map_err(|(entity, rule)| LoadError::Links { entity, rule })?;
+        crate::hier::check(&world, &relation)
+            .map_err(|(entity, rule)| LoadError::Links { entity, rule })?;
         for (entry, value) in p.resources.iter().zip(&p.resource_values) {
             let known = (0..schema.resources.len()).find(|s| schema.resources[*s].id == entry.id);
             let slot = known.ok_or(LoadError::UnknownResource { id: entry.id })?;
@@ -500,8 +512,9 @@ impl Sim {
         }
         for (name, _) in &p.capabilities {
             if !world.capabilities.iter().any(|c| c.name() == *name) {
-                let name = name.to_string();
-                return Err(LoadError::UnknownCapability { name });
+                return Err(LoadError::UnknownCapability {
+                    name: (*name).to_string(),
+                });
             }
         }
         // A capability the save does not name saved nothing: it loads from no bytes.
@@ -509,6 +522,19 @@ impl Sim {
             let named = p.capabilities.iter().find(|c| c.0 == capability.name());
             capability.load(&mut Reader::new(named.map_or(&[], |c| c.1)))?;
         }
+        Ok(world)
+    }
+
+    #[inline(never)]
+    pub(crate) fn load_calls(
+        bytes: &[u8],
+        calls: Calls,
+        fault: Option<Fault>,
+        hier: Option<crate::HierFault>,
+    ) -> Result<Sim, LoadError> {
+        let p = Parsed::read(bytes)?;
+        let schema = Rc::new(Schema::new((calls.registration)()).map_err(LoadError::Registration)?);
+        let world = Self::load_world(&p, &schema, fault, hier)?;
         let mut sim = Sim::over(calls, world, p.identity).map_err(LoadError::Registration)?;
         let mut wire = Wire::default();
         p.args_shape.evolved(&(calls.args_shape)(), 0, &mut wire)?;

@@ -371,7 +371,7 @@ enum Above {
 /// The roots one search found, and what it remembers while it runs.
 #[derive(Default)]
 struct Found {
-    memo: crate::data::OrderedMap<u32, Above>,
+    memo: crate::data::KeyMap<u32, Above>,
     path: Vec<Entity>,
     /// Each root, with the nearest entity above it with a transform.
     roots: Vec<(Entity, Option<Entity>)>,
@@ -390,8 +390,8 @@ fn roots(w: &World, set: &[u32], posed: bool, f: &mut Found) {
     if w.hier.fault(HierFault::AllocateMemo) {
         f.memo.clear();
     } else {
-        while let Some((&key, _)) = f.memo.first_key_value() {
-            f.memo.remove(&key);
+        while let Some((key, _)) = f.memo.first_key_value() {
+            f.memo.erase(key);
             w.hier.count(|c| c.memo += 1);
         }
     }
@@ -420,7 +420,7 @@ fn roots(w: &World, set: &[u32], posed: bool, f: &mut Found) {
             }
             #[cfg(debug_assertions)]
             let before = f.memo.comparisons();
-            if let Some(known) = f.memo.get(&a.index).copied() {
+            if let Some(known) = f.memo.get(a.index).copied() {
                 #[cfg(debug_assertions)]
                 w.hier
                     .count(|c| c.memo += f.memo.comparisons() - before + 1);
@@ -453,7 +453,7 @@ fn roots(w: &World, set: &[u32], posed: bool, f: &mut Found) {
                 }
                 #[cfg(debug_assertions)]
                 let before = f.memo.comparisons();
-                f.memo.insert(a.index, above);
+                f.memo.set(a.index, above);
                 #[cfg(debug_assertions)]
                 w.hier
                     .count(|c| c.memo += f.memo.comparisons() - before + 1);
@@ -872,7 +872,7 @@ pub(crate) fn propagate(w: &mut World, since: Revision) {
     });
     s.moved.clear();
     s.moved.extend(w.hier.reparented.drain(..).map(|e| e.index));
-    crate::data::shared_sort_by_with(&mut s.moved, &mut s.sort, Ord::cmp);
+    crate::data::shared_sort_by_key_with(&mut s.moved, &mut s.sort, |&i| i as u64);
     s.moved.dedup();
     copy(w, since, &mut s);
     union(&s.left, &s.moved, &mut s.set);
@@ -960,7 +960,7 @@ pub(crate) fn apply_breaks(w: &mut World, epochs: &mut Epochs) {
     s.set
         .extend(alive.filter(|e| w.store.alive(*e)).map(|e| e.index));
     if !s.set.is_empty() {
-        crate::data::shared_sort_by_with(&mut s.set, &mut s.sort, Ord::cmp);
+        crate::data::shared_sort_by_key_with(&mut s.set, &mut s.sort, |&i| i as u64);
         s.set.dedup();
         epochs.serial = epochs.serial.wrapping_add(1).max(1);
         let alone = w.hier.fault(HierFault::BreakEntityAlone);
@@ -1011,17 +1011,14 @@ type Walk<'a> = dyn Fn(&mut dyn FnMut(Entity)) + 'a;
 /// store has read the same bytes and refused any run out of order or of an entity
 /// that is not alive. Each run and row read, and each entry allocated, is the
 /// check's work.
+#[rustfmt::skip]
+#[inline(never)]
 pub(crate) fn relation(w: &World, r: &mut Reader) -> Result<Vec<(u32, Links)>, DecodeError> {
-    let runs: Vec<(u32, u32)> = (0..r.count()?)
-        .map(|_| Ok((r.u32()?, r.u32()?)))
-        .collect::<Result<_, DecodeError>>()?;
-    let total = runs.iter().map(|(_, len)| *len as usize).sum();
+    let (n, mut runs, mut total) = (r.count()?, Vec::new(), 0usize);
+    for _ in 0..n { let (s, l) = (r.u32()?, r.u32()?); total += l as usize; runs.push((s, l)); }
     let mut rows = Vec::with_capacity(total);
-    for index in runs.iter().flat_map(|&(start, len)| start..start + len) {
-        rows.push((index, Links::decode(r)?));
-    }
-    let work = runs.capacity() + runs.len() + rows.capacity() + rows.len();
-    w.hier.count(|c| c.checked += work as u64);
+    for &(s, l) in &runs { for index in s..s + l { rows.push((index, Links::decode(r)?)); } }
+    w.hier.count(|c| c.checked += (runs.capacity() + runs.len() + rows.capacity() + rows.len()) as u64);
     Ok(rows)
 }
 
@@ -1038,6 +1035,7 @@ pub(crate) fn relation(w: &World, r: &mut Reader) -> Result<Vec<(u32, Links)>, D
 /// row is read with the rows it names, once in its parent's list, and once from a
 /// root. Only when a walk falls short are the rows marked, by their place in the
 /// list, to name one that was missed.
+#[inline(never)]
 pub(crate) fn check(w: &World, saved: &[(u32, Links)]) -> Result<(), (Entity, LinkRule)> {
     use LinkRule::*;
     if w.hier.fault(HierFault::AcceptAnyLinks) {
@@ -1186,12 +1184,16 @@ pub(crate) fn check(w: &World, saved: &[(u32, Links)]) -> Result<(), (Entity, Li
     Ok(())
 }
 
+fn entity_key(e: &Entity) -> u64 {
+    ((e.index as u64) << 32) | e.generation as u64
+}
+
 /// Every world pose, or every matrix, computed again from the roots down.
 fn rebuild(w: &mut World, poses: bool) {
     let mut roots: Vec<Entity> = w.store.query::<&Transform>().iter().map(|r| r.0).collect();
     roots.extend(w.store.query::<&Links>().iter().map(|r| r.0));
     roots.retain(|e| links(w, *e).parent.is_none());
-    crate::data::shared_sort_by(&mut roots, Ord::cmp);
+    crate::data::shared_sort_by_key(&mut roots, entity_key);
     roots.dedup();
     let (mut path, mut rows) = (Vec::new(), Vec::new());
     for root in roots {
@@ -1231,14 +1233,13 @@ impl Rebuild for InHierarchy {
     const READS: &'static [u64] = &[Transform::ID, Links::ID];
     fn rebuild(w: &mut World, _: Cleared<'_>) {
         let mut placed: Vec<Entity> = w.store.query::<&Transform>().iter().map(|r| r.0).collect();
-        let rows = w
-            .store
-            .query::<&Links>()
-            .iter()
-            .map(|(e, l)| (e, l.parent))
-            .collect::<Vec<_>>();
-        placed.extend(rows.into_iter().filter(|(_, p)| p.is_some()).map(|r| r.0));
-        crate::data::shared_sort_by(&mut placed, Ord::cmp);
+        placed.extend(
+            w.store
+                .query::<&Links>()
+                .iter()
+                .filter_map(|(e, l)| l.parent.map(|_| e)),
+        );
+        crate::data::shared_sort_by_key(&mut placed, entity_key);
         placed.dedup();
         placed
             .into_iter()

@@ -133,15 +133,11 @@ pub struct Cursor {
 
 impl Cursor {
     /// Plans the record when a save holds it with other fields than `slots`.
-    #[inline]
+    #[inline(never)]
     pub fn plan(&mut self, r: &mut Reader, ty: u64, slots: &'static [Slot]) -> Done {
         if !r.evolves() {
             return Ok(());
         }
-        self.plan_saved(r, ty, slots)
-    }
-
-    fn plan_saved(&mut self, r: &mut Reader, ty: u64, slots: &'static [Slot]) -> Done {
         let Some(saved) = r.saved_fields(ty) else {
             return Ok(());
         };
@@ -153,6 +149,7 @@ impl Cursor {
     }
 
     /// Puts the reader at the next field of a plan; false when the record lacks it.
+    #[inline(never)]
     fn seek(&mut self, r: &mut Reader) -> bool {
         let Some(plan) = self.plan.as_deref() else {
             return true;
@@ -165,20 +162,20 @@ impl Cursor {
         found != NONE
     }
 
-    #[cold]
     #[inline(never)]
-    fn missing(&self) -> DecodeError {
-        let plan = self.plan.as_deref().expect("only a plan lacks a field");
-        let tag = plan.slots[self.next - 1].tag;
-        DecodeError::MissingField { ty: plan.ty, tag }
+    fn require(&mut self, r: &mut Reader) -> Done {
+        if !self.seek(r) && r.fault() != CodecFault::IgnoreMissing {
+            let plan = self.plan.as_deref().expect("only a plan lacks a field");
+            let tag = plan.slots[self.next - 1].tag;
+            return Err(DecodeError::MissingField { ty: plan.ty, tag });
+        }
+        Ok(())
     }
 
     /// The next field, refused as missing when a planned record lacks it.
     #[inline]
     pub fn field<T: Data>(&mut self, r: &mut Reader) -> Result<T, DecodeError> {
-        if !self.seek(r) && r.fault() != CodecFault::IgnoreMissing {
-            return Err(self.missing());
-        }
+        self.require(r)?;
         T::decode(r)
     }
 
@@ -193,7 +190,7 @@ impl Cursor {
     }
 
     /// Leaves the reader after the record's saved bytes.
-    #[inline]
+    #[inline(never)]
     pub fn finish(&self, r: &mut Reader) {
         if let Some(plan) = self.plan.as_deref() {
             if r.fault() != CodecFault::NoFinish {

@@ -12,6 +12,8 @@
 //! body and three props; [`start`] gives none, and that world shows nothing and
 //! its view has no camera.
 
+#![deny(unsafe_code)]
+
 use exact_game_2d::{Atlas, Sprite, Sprites};
 use exact_game_core::math::{sin, Pose, Quat, Vec2, Vec3};
 use exact_game_core::{
@@ -482,6 +484,8 @@ pub fn run(ticks: u64) -> u64 {
 /// The pinned run's hash, for a host that loads this crate as a module.
 #[cfg(target_arch = "wasm32")]
 #[no_mangle]
+// Exported by name to the wasm host; `no_mangle` is an unsafe attribute.
+#[allow(unsafe_code)]
 pub extern "C" fn drift_hash(ticks: u32) -> u64 {
     run(ticks as u64)
 }

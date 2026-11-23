@@ -14,7 +14,7 @@ export async function roundChecks(browser, origin, aborts) {
   };
   await check('encoder-module', async page => {
     const error = await page.evaluate(async () => {
-      const { bindEncoder } = await import('/ring/ring.mjs');
+      const { bindEncoder } = await import('/worker.mjs');
       const raw = await (await navigator.gpu.requestAdapter()).requestDevice();
       try {
         const fake = { memory: new WebAssembly.Memory({ initial: 1 }) };
@@ -26,7 +26,7 @@ export async function roundChecks(browser, origin, aborts) {
   });
   await check('encoder-pointer', async page => {
     const error = await page.evaluate(async () => {
-      const { bindEncoder } = await import('/ring/ring.mjs');
+      const { bindEncoder } = await import('/worker.mjs');
       const module = await WebAssembly.compileStreaming(fetch('/fixture.wasm'));
       const foreign = new WebAssembly.Instance(module).exports.session_new(1, 1n);
       const raw = await (await navigator.gpu.requestAdapter()).requestDevice();

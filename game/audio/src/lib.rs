@@ -20,6 +20,8 @@
 //! A game that makes sound registers the crate's list
 //! (`Registration::new().list(exact_game_audio::list())`).
 
+#![forbid(unsafe_code)]
+
 mod command;
 mod mixer;
 mod sound;

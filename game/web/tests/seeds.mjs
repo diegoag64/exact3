@@ -35,6 +35,8 @@ const expectations = {
   'table-fault': /a failed fetch shows the code and says so|withoutCode: the page shows the refusal once/,
   'raise-unwritten': /2D refusal keeps its sentence|draw beyond geometry keeps its sentence/,
   'receipt-twice': /failsThenSucceeds: (the page shows the refusal once|every reply says what the page shows)/,
+  'drop-barrier-case': /unknown message/,
+  'rename-advance-field': /invalid tick count/,
 
 };
 const results = [];

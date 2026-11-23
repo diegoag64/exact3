@@ -1,5 +1,7 @@
 //! Executable examples for the game author's guide.
 
+#![forbid(unsafe_code)]
+
 // guide:shape
 use exact_game_core::*;
 

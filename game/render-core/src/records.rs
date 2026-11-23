@@ -10,9 +10,9 @@
 
 use crate::mirror::Mirror;
 use crate::order::{Chunks, List, CHUNK};
-use crate::poses::{Poses, Scope};
+use crate::poses::{Poses, Scope, ScopeKey};
 use crate::producer::{Draw, PayloadId, PoseRange};
-use exact_game_core::data::{OrderedMap, OrderedSet, SortedMap, SortedSet};
+use exact_game_core::data::{KeyMap, KeySet, OrderedMap};
 use exact_game_core::{math::Pose, Owner};
 use exact_gpu_device::VertexFormat;
 use std::cell::RefCell;
@@ -54,12 +54,12 @@ impl Record {
 }
 
 /// Uses by scope are bounded by the world's scope plus the renderer's attached views.
-pub(crate) type Users = SortedMap<Scope, u32>;
+pub(crate) type Users = KeyMap<ScopeKey, u32>;
 
 /// A producer's payload records: the lowest free one is taken first.
 pub(crate) struct Payloads {
     pub mirror: Mirror,
-    free: OrderedSet<u32>,
+    free: KeySet<u32>,
     high: u32,
     /// For each index ever taken: its generation, which a free advances, and how
     /// many records name the payload there.
@@ -70,7 +70,7 @@ impl Payloads {
     fn new(stride: usize) -> Payloads {
         Payloads {
             mirror: Mirror::new(&vec![0; stride.max(4)]),
-            free: OrderedSet::new(),
+            free: KeySet::new(),
             high: 0,
             held: Vec::new(),
         }
@@ -113,7 +113,7 @@ impl Payloads {
             None => crate::refusal::payload_generations(),
         };
         self.free.insert(id.index);
-        while self.high > 0 && self.free.remove(&(self.high - 1)) {
+        while self.high > 0 && self.free.remove(self.high - 1) {
             self.high -= 1;
         }
         self.mirror.truncate(self.high);
@@ -133,13 +133,13 @@ pub(crate) fn bytes_of(format: VertexFormat) -> u64 {
 /// Vertices a producer registered, and the indices that draw them.
 pub(crate) struct Geometry {
     /// Bounded by the world's scope plus the renderer's attached views.
-    pub scopes: SortedSet<Scope>,
+    pub scopes: KeySet<ScopeKey>,
     pub layout: Vec<VertexFormat>,
     pub vertices: Mirror,
     pub indices: Option<Mirror>,
     /// The lowest and the highest index of each range of indices a batch has
     /// drawn: indices do not change, so a range is read once.
-    reaches: RefCell<OrderedMap<(u32, u32), (u32, u32)>>,
+    reaches: RefCell<KeyMap<(u32, u32), (u32, u32)>>,
 }
 
 impl Geometry {
@@ -165,11 +165,11 @@ impl Geometry {
         }
         let bytes = |indices: Vec<u32>| indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         Geometry {
-            scopes: SortedSet::new(),
+            scopes: KeySet::new(),
             layout: layout.to_vec(),
             vertices: Mirror::of(stride, vertices),
             indices: indices.map(|indices| Mirror::of(4, bytes(indices))),
-            reaches: RefCell::new(OrderedMap::new()),
+            reaches: RefCell::new(KeyMap::new()),
         }
     }
 
@@ -187,12 +187,12 @@ impl Geometry {
             })
         };
         let mut reaches = self.reaches.borrow_mut();
-        if reaches.get(&(first, count)).is_none() {
-            reaches.insert((first, count), read());
+        if let Some(&reach) = reaches.get((first, count)) {
+            return reach;
         }
-        *reaches
-            .get(&(first, count))
-            .expect("the reach just inserted")
+        let reach = read();
+        reaches.set((first, count), reach);
+        reach
     }
 
     /// How many elements a batch may draw: indices, or vertices when there are none.
@@ -224,15 +224,15 @@ pub(crate) struct Store {
     /// Reusable world-scope pose-move queue; avoids map lookups on the hot path.
     pending_world: Vec<(u32, Pose)>,
     /// One reusable queue per attached view overlay.
-    pub pending: SortedMap<Scope, Vec<u32>>,
+    pub pending: KeyMap<ScopeKey, Vec<u32>>,
     keys: OrderedMap<Key, u32>,
     rows: Vec<Option<Row>>,
-    free: OrderedSet<u32>,
+    free: KeySet<u32>,
     /// One more than the highest entity pose slot a record has named.
     entities: u32,
     /// Each scope's records, in the order drawn.
     /// Bounded by the world's scope plus the renderer's attached views.
-    lists: SortedMap<Scope, List>,
+    lists: KeyMap<ScopeKey, List>,
     chunks: Chunks,
     pub records: Mirror,
     pub order: Mirror,
@@ -249,12 +249,12 @@ impl Store {
             pose_order: None,
             serial: 1,
             pending_world: Vec::new(),
-            pending: SortedMap::new(),
+            pending: KeyMap::new(),
             keys: OrderedMap::new(),
             rows: Vec::new(),
-            free: OrderedSet::new(),
+            free: KeySet::new(),
             entities: 0,
-            lists: SortedMap::new(),
+            lists: KeyMap::new(),
             chunks: Chunks::default(),
             records: Mirror::new(&[0; RECORD_BYTES]),
             order: Mirror::new(&[0; 4]),
@@ -269,7 +269,7 @@ impl Store {
 
     /// How many records a scope has.
     pub fn len(&self, scope: Scope) -> u32 {
-        self.lists.get(&scope).map_or(0, List::len)
+        self.lists.get(ScopeKey(scope)).map_or(0, List::len)
     }
 
     /// How many entity pose slots the records have named.
@@ -289,7 +289,11 @@ impl Store {
 
     /// A scope's records in the order drawn, each with its owner.
     pub fn drawn(&self, scope: Scope) -> impl Iterator<Item = (&Owner, &Record)> {
-        let list = self.lists.get(&scope).into_iter().flat_map(List::iter);
+        let list = self
+            .lists
+            .get(ScopeKey(scope))
+            .into_iter()
+            .flat_map(List::iter);
         list.map(|index| {
             let row = self.rows[index as usize].as_ref().expect("an ordered row");
             (&row.owner, &row.record)
@@ -298,7 +302,7 @@ impl Store {
 
     /// The instances that draw a scope's records with keys in `keys`.
     pub fn spans(&self, scope: Scope, keys: &Range<u64>) -> Vec<(u32, u32)> {
-        let list = self.lists.get(&scope);
+        let list = self.lists.get(ScopeKey(scope));
         list.map_or(Vec::new(), |list| list.spans(keys))
     }
 
@@ -318,16 +322,15 @@ impl Store {
     fn name(&mut self, record: &Record, poses: &mut Poses, scope: Scope, names: bool) {
         let payload = record.payload.and_then(|id| self.payloads.named(id));
         let run = record.poses.and_then(|run| poses.named(run));
+        let sk = ScopeKey(scope);
         for named in payload.into_iter().chain(run) {
-            if named.get(&scope).is_none() {
-                named.insert(scope, 0);
+            if named.get(sk).is_none() {
+                named.set(sk, 0);
             }
-            let count = named
-                .get_mut(&scope)
-                .expect("the scope count just inserted");
+            let count = named.get_mut(sk).expect("the scope count just inserted");
             *count = if names { *count + 1 } else { *count - 1 };
             if *count == 0 {
-                named.remove(&scope);
+                named.erase(sk);
             }
         }
     }
@@ -341,12 +344,13 @@ impl Store {
         if let Some((_, record)) = &was {
             self.name(record, poses, key.0, false);
         }
-        if self.lists.get(&key.0).is_none() {
-            self.lists.insert(key.0, List::default());
+        let sk = ScopeKey(key.0);
+        if self.lists.get(sk).is_none() {
+            self.lists.set(sk, List::default());
         }
         let list = self
             .lists
-            .get_mut(&key.0)
+            .get_mut(sk)
             .expect("the scope list just inserted");
         let (index, pose, placed) = match was {
             Some((index, record)) => {
@@ -414,9 +418,7 @@ impl Store {
 
     pub fn clear_pending(&mut self) {
         self.pending_world.clear();
-        for pending in self.pending.values_mut() {
-            pending.clear();
-        }
+        self.pending.for_each_mut(|_, pending| pending.clear());
     }
 
     /// Queues a subscribed record for pose-order evaluation after look updates.
@@ -440,10 +442,11 @@ impl Store {
             .expect("a subscribed record");
         if !row.pending_view {
             row.pending_view = true;
-            if self.pending.get(&scope).is_none() {
-                self.pending.insert(scope, Vec::new());
+            let sk = ScopeKey(scope);
+            if self.pending.get(sk).is_none() {
+                self.pending.set(sk, Vec::new());
             }
-            self.pending.get_mut(&scope).unwrap().push(index);
+            self.pending.get_mut(sk).unwrap().push(index);
         }
     }
 
@@ -463,7 +466,7 @@ impl Store {
             }
             let pose_order = self.pose_order.expect("a registered pose order");
             let (mut bytes, mut writes) = (0, 0);
-            let mut list = self.lists.get_mut(&None);
+            let mut list = self.lists.get_mut(ScopeKey(None));
             for (index, current) in self.pending_world.drain(..) {
                 let Some(row) = self.rows.get_mut(index as usize).and_then(Option::as_mut) else {
                     continue;
@@ -488,7 +491,8 @@ impl Store {
             }
             return (bytes, writes);
         }
-        let Some(pending) = self.pending.get_mut(&scope) else {
+        let sk = ScopeKey(scope);
+        let Some(pending) = self.pending.get_mut(sk) else {
             return (0, 0);
         };
         if pending.is_empty() {
@@ -496,7 +500,7 @@ impl Store {
         }
         let pose_order = self.pose_order.expect("a registered pose order");
         let (mut bytes, mut writes) = (0, 0);
-        let mut list = self.lists.get_mut(&scope);
+        let mut list = self.lists.get_mut(sk);
         for index in pending.drain(..) {
             let Some(row) = self.rows.get_mut(index as usize).and_then(Option::as_mut) else {
                 continue;
@@ -548,13 +552,14 @@ impl Store {
         // lowest and a store that empties holds nothing.
         while self.rows.last().is_some_and(Option::is_none) {
             self.rows.pop();
-            self.free.remove(&(self.rows.len() as u32));
+            self.free.remove(self.rows.len() as u32);
         }
-        let list = self.lists.get_mut(&key.0).expect("a keyed row's list");
+        let sk = ScopeKey(key.0);
+        let list = self.lists.get_mut(sk).expect("a keyed row's list");
         let entry = entry(row.record.sort, key, index, self.tie_by_slot);
         let marked = list.remove(entry, &mut self.chunks, &mut self.order, to_end);
         if list.len() == 0 {
-            self.lists.remove(&key.0);
+            self.lists.erase(sk);
         }
         Some((row.record, marked))
     }
@@ -574,3 +579,6 @@ fn entry(sort: u64, key: &Key, slot: u32, tie_by_slot: bool) -> crate::order::En
     };
     crate::order::Entry((sort, owner, if tie_by_slot { 0 } else { part }), slot)
 }
+#[cfg(test)]
+#[path = "../tests/unit/reaches.rs"]
+mod tests;

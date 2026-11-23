@@ -1,0 +1,285 @@
+import assert from 'node:assert/strict';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { call, frames } from './browser.mjs';
+import { assertMinifiedJs, bundleJs } from '../build.mjs';
+
+const cleanRefusal = value => String(value)
+  .split('\n')[0]
+  .replace(/^(?:(?:page\.)?evaluate:\s*|Error:\s*)+/, '')
+  .replace(/^poisoned session:\s*/, '');
+
+/** On-demand split fixture: an entry and a dynamically imported module sharing live bindings directly and via a shared chunk. */
+export const splitFixtureDirect = {
+  './entry.mjs': 'export let clicks = 0; export function bumpClicks() { clicks += 1; return clicks; } export function readClicks() { return clicks; } export async function loadOnDemand() { const m = await import("./sound.mjs"); return m.activate(); }',
+  './sound.mjs': 'import { clicks, bumpClicks } from "./entry.mjs"; export function activate() { const before = clicks; bumpClicks(); return { before, after: clicks, readLive: () => clicks }; }',
+};
+
+export const splitFixtureShared = {
+  './shared.mjs': 'export let level = 1; export function addLevel(n) { level += n; return level; }',
+  './entry.mjs': 'import { level, addLevel } from "./shared.mjs"; export let clicks = 0; export function bumpClicks() { clicks += 1; return clicks; } export function readState() { return { level, clicks }; } export function bumpShared(n) { return addLevel(n); } export async function loadOnDemand() { const m = await import("./sound.mjs"); return m.activate(); }',
+  './sound.mjs': 'import { level, addLevel } from "./shared.mjs"; import { clicks, bumpClicks } from "./entry.mjs"; export function activate() { const before = { level, clicks }; addLevel(10); bumpClicks(); return { before, after: { level, clicks }, readLive: () => ({ level, clicks }) }; }',
+};
+
+/** Builds both live-binding split fixtures into `directory/check/split-*`, loads them in the browser, and verifies on-demand fetching and live bindings. */
+export async function splitBundleCase(browser, origin, directory, served) {
+  const results = {};
+  for (const [name, sources] of [['direct', splitFixtureDirect], ['shared', splitFixtureShared]]) {
+    const built = await bundleJs('./entry.mjs', sources);
+    const emitted = built.chunks.map(c => c.file);
+    const dir = `${directory}/check/split-${name}`;
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(dir, { recursive: true });
+    for (const c of built.chunks) {
+      assertMinifiedJs(c.file, c.code, emitted);
+      await writeFile(`${dir}/${c.file}`, c.code);
+    }
+    const soundPath = `/check/split-${name}/sound.mjs`;
+    const countSound = () => served.filter(p => p === soundPath).length;
+    const page = await browser.newPage();
+    try {
+      const beforeLoad = countSound();
+      await page.goto(`${origin}/check/index.html?held&rest`);
+      const loaded = await page.evaluate(async ({ base, isShared }) => {
+        const entry = await import(`${base}/entry.mjs`);
+        entry.bumpClicks();
+        if (isShared) entry.bumpShared(2);
+        return isShared ? entry.readState() : { clicks: entry.readClicks() };
+      }, { base: `${origin}/check/split-${name}`, isShared: name === 'shared' });
+      assert.equal(countSound() - beforeLoad, 0, `${name}: sound.mjs must not be fetched before loadOnDemand()`);
+      assert.deepEqual(loaded, name === 'shared' ? { level: 3, clicks: 1 } : { clicks: 1 });
+      const live = await page.evaluate(async ({ base, isShared }) => {
+        const entry = await import(`${base}/entry.mjs`);
+        const res = await entry.loadOnDemand();
+        const entryAfter = isShared ? entry.readState() : { clicks: entry.readClicks() };
+        entry.bumpClicks();
+        if (isShared) entry.bumpShared(4);
+        const liveAfterEntry = res.readLive();
+        return { before: res.before, after: res.after, entryAfter, liveAfterEntry };
+      }, { base: `${origin}/check/split-${name}`, isShared: name === 'shared' });
+      assert.equal(countSound() - beforeLoad, 1, `${name}: sound.mjs must be fetched once on demand`);
+      if (name === 'shared') {
+        assert.deepEqual(live.before, { level: 3, clicks: 1 }, 'shared: sound sees live bindings mutated before load');
+        assert.deepEqual(live.after, { level: 13, clicks: 2 }, 'shared: sound updates live bindings');
+        assert.deepEqual(live.entryAfter, { level: 13, clicks: 2 }, 'shared: entry sees sound live mutations');
+        assert.deepEqual(live.liveAfterEntry, { level: 17, clicks: 3 }, 'shared: sound sees later entry live mutations');
+      } else {
+        assert.equal(live.before, 1, 'direct: sound sees entry live binding mutated before load');
+        assert.equal(live.after, 2, 'direct: sound updates entry live binding');
+        assert.deepEqual(live.entryAfter, { clicks: 2 }, 'direct: entry sees sound live mutation');
+        assert.equal(live.liveAfterEntry, 3, 'direct: sound sees later entry live mutation');
+      }
+      results[name] = { chunks: emitted, live };
+    } finally {
+      await page.close();
+    }
+  }
+  return results;
+}
+
+/** Table-derived message coverage: every message and every field in messages.json must be named here. */
+export const messageDrivers = {
+  start: {
+    fields: ['id', 'canvas', 'facts', 'options'],
+    async run(ctx) {
+      await ctx.page.goto(`${ctx.origin}/index.html?held&rest&bodies=64`);
+      await ctx.page.evaluate(() => window.game);
+      const s = await call(ctx.page, 'state');
+      const d = await call(ctx.page, 'draw', 1);
+      assert.deepEqual(d.report.pixels, [544, 544], 'start facts set canvas size');
+      assert(d.report.rectangles.length >= 64, 'start options.bodies reached worker');
+      return { tick: s.tick, hash: s.hash, pixels: d.report.pixels, rectangles: d.report.rectangles.length };
+    },
+  },
+  state: {
+    fields: ['id'],
+    async run(ctx) {
+      const s = await call(ctx.page, 'state');
+      return { tick: s.tick, hash: s.hash, x: s.x, pointer: s.pointer, cap: s.cap };
+    },
+  },
+  advance: {
+    fields: ['id', 'n'],
+    async run(ctx) {
+      const s = await call(ctx.page, 'advance', 5);
+      assert.equal(s.tick, 5, 'advance reads n');
+      return { tick: s.tick, hash: s.hash };
+    },
+  },
+  draw: {
+    fields: ['id', 'phase'],
+    async run(ctx) {
+      const d = await call(ctx.page, 'draw', 0.25);
+      assert.equal(d.report.phase, 0.25, 'draw reads phase');
+      return { digest: d.digest, hash: d.hash, tick: d.report.tick, phase: d.report.phase, pixels: d.report.pixels, colours: d.report.colours.length };
+    },
+  },
+  input: {
+    fields: ['id', 'kind'],
+    async run(ctx) {
+      const before = await call(ctx.page, 'state');
+      await ctx.page.locator('canvas').focus();
+      await ctx.page.keyboard.down('ArrowRight');
+      await call(ctx.page, 'advance', 1);
+      await ctx.page.keyboard.up('ArrowRight');
+      const afterKey = await call(ctx.page, 'state');
+      assert(afterKey.x > before.x, 'input reads key kind');
+      await ctx.page.locator('canvas').click({ position: { x: 100, y: 80 } });
+      await call(ctx.page, 'advance', 1);
+      const afterClick = await call(ctx.page, 'state');
+      assert.deepEqual(afterClick.pointer, [100 * 64, 80 * 64], 'input reads pointer kind');
+      return { moved: afterKey.x > before.x, x: afterKey.x, pointer: afterClick.pointer, hash: afterClick.hash };
+    },
+  },
+  resize: {
+    fields: ['id', 'facts'],
+    async run(ctx) {
+      await ctx.page.locator('canvas').evaluate(c => { c.style.width = '408px'; c.style.height = '340px'; });
+      await frames(ctx.page, 3);
+      await call(ctx.page, 'barrier');
+      const d = await call(ctx.page, 'draw', 1);
+      assert.deepEqual(d.report.pixels, [408, 340], 'resize reads facts');
+      return { pixels: d.report.pixels };
+    },
+  },
+  suspend: {
+    fields: ['id', 'value'],
+    async run(ctx) {
+      const before = await call(ctx.page, 'suspend', true);
+      await assert.rejects(call(ctx.page, 'advance', 1), /session suspended/, 'suspend(true) reads value');
+      await call(ctx.page, 'suspend', false);
+      const after = await call(ctx.page, 'advance', 1);
+      assert.equal(after.tick, before.tick + 1, 'suspend(false) reads value');
+      return { refusedWhileSuspended: true, tickDelta: after.tick - before.tick, hash: after.hash };
+    },
+  },
+  save: {
+    fields: ['id'],
+    async run(ctx) {
+      ctx.savedState = await call(ctx.page, 'state');
+      ctx.savedBytes = await call(ctx.page, 'save');
+      assert(Array.isArray(ctx.savedBytes) && ctx.savedBytes.length > 16, 'save returns bytes');
+      return { length: ctx.savedBytes.length, magic: String.fromCharCode(...ctx.savedBytes.slice(0, 8)), bytes: ctx.savedBytes };
+    },
+  },
+  load: {
+    fields: ['id', 'bytes'],
+    async run(ctx) {
+      await call(ctx.page, 'advance', 3);
+      const rewound = await call(ctx.page, 'load', ctx.savedBytes);
+      assert.equal(rewound.tick, ctx.savedState.tick, 'load reads bytes and restores tick');
+      assert.equal(rewound.hash, ctx.savedState.hash, 'load reads bytes and restores hash');
+      return { tick: rewound.tick, hash: rewound.hash };
+    },
+  },
+  barrier: {
+    fields: ['id'],
+    async run(ctx) {
+      const result = await call(ctx.page, 'barrier');
+      assert.equal(result, undefined, 'barrier settles without error');
+      return { ok: true };
+    },
+  },
+  reply: {
+    fields: ['id', 'result', 'error'],
+    async run(ctx) {
+      let error = '';
+      await assert.rejects(call(ctx.page, 'load', []), e => { error = cleanRefusal(e); return true; });
+      assert.equal(error, 'the bytes are not a save of this engine; fix: load a compatible save', 'reply carries error string');
+      return { error };
+    },
+  },
+  clock: {
+    fields: ['id', 'value'],
+    async run(ctx) {
+      await call(ctx.page, 'clock', 'live');
+      await assert.rejects(call(ctx.page, 'advance', 1), /clock live/, 'clock(live) reads value');
+      await call(ctx.page, 'clock', 'held');
+      const s = await call(ctx.page, 'advance', 1);
+      assert(Number.isSafeInteger(s.tick), 'clock(held) reads value');
+      return { refusedWhileLive: true, resumedHeld: true };
+    },
+  },
+  stop: {
+    fields: ['id'],
+    async run(ctx) {
+      await call(ctx.page, 'close');
+      return { stopped: true };
+    },
+  },
+  failure: {
+    fields: ['error'],
+    async run(ctx) {
+      const doomed = await ctx.browser.newPage({ viewport: { width: 800, height: 800 } });
+      try {
+        await doomed.goto(`${ctx.origin}/index.html?held&panic=1`);
+        await doomed.evaluate(() => window.game);
+        const pattern = ctx.profile === 'development'
+          ? /fixture panic at tick 1/
+          : ctx.aborts
+            ? /E0003: the game stopped; run the development build to read why/
+            : /E0001: game panicked/;
+        await assert.rejects(call(doomed, 'advance', 1), pattern);
+        await doomed.waitForFunction(() => !['Starting…', 'Ready'].includes(document.querySelector('#status').textContent));
+        const status = await doomed.locator('#status').textContent();
+        assert.match(status, pattern, 'failure message reached host onError');
+        ctx.failureStatus = status;
+        return { triggered: true };
+      } finally {
+        await doomed.close();
+      }
+    },
+  },
+};
+
+/** Refuses any message or field in messages.json not covered by a round-trip driver. */
+export function assertMessagesCovered(messages, drivers = messageDrivers) {
+  assert.deepEqual(
+    Object.keys(drivers).sort(),
+    Object.keys(messages).sort(),
+    'every message in messages.json must have a round-trip check; fix: add a driver in game/web/tests/messages.mjs',
+  );
+  for (const [name, schema] of Object.entries(messages)) {
+    assert.deepEqual(
+      [...drivers[name].fields].sort(),
+      Object.keys(schema).sort(),
+      `message ${name} must check every declared field of messages.json`,
+    );
+  }
+}
+
+/** Runs every message in messages.json through the emitted /index.html, /host.mjs and /worker.mjs bundles. */
+export async function messageCases(browser, origin, messages, profile, aborts) {
+  assertMessagesCovered(messages, messageDrivers);
+  const page = await browser.newPage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 });
+  const ctx = { browser, origin, page, profile, aborts };
+  const replies = {};
+  try {
+    // Run in deterministic lifecycle order while still iterating every key from messages.json.
+    const order = ['start', 'state', 'advance', 'draw', 'input', 'resize', 'suspend', 'save', 'load', 'barrier', 'reply', 'clock', 'stop', 'failure'];
+    const remaining = Object.keys(messages).filter(k => !order.includes(k));
+    for (const name of [...order, ...remaining]) {
+      replies[name] = await messageDrivers[name].run(ctx);
+    }
+    return { replies, failureStatus: ctx.failureStatus };
+  } finally {
+    if (!page.isClosed()) await page.close();
+  }
+}
+
+/** Verifies that both nightly and stable deliveries ran the complete browser check group with their distinct panic expectations. */
+export function assertDeliveryReportComplete(report) {
+  const requiredChecks = ['refusals', 'receipt-overflow', 'messages', 'split', 'picture', 'repeat', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save'];
+  for (const [label, run, panicPattern] of [
+    ['nightly', report, /E0003: the game stopped/],
+    ['stable', report.stable, /E0001: game panicked/],
+  ]) {
+    assert(run && typeof run === 'object', `${label} delivery report missing`);
+    for (const check of requiredChecks) {
+      assert(Array.isArray(run.checks) && run.checks.includes(check), `${label} delivery missing acceptance check ${check}`);
+    }
+    assert(Array.isArray(run.fixes) && run.fixes.some(r => r.name === 'encoder-surface' && r.status === 'PASS'), `${label} delivery missing encoder-token / fix2 checks`);
+    assert(Array.isArray(run.round) && run.round.some(r => r.name === 'panic-message' && r.status === 'PASS'), `${label} delivery missing round checks`);
+    assert(run.visibility && run.visibility.hidden === true, `${label} delivery missing lifecycle visibility check`);
+    assert.match(String(run.panic ?? ''), panicPattern, `${label} delivery panic expectation mismatch: ${run.panic}`);
+  }
+}

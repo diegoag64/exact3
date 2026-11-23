@@ -425,6 +425,7 @@ impl Sim {
     }
 
     /// A simulation over a world, with no arguments yet.
+    #[inline(never)]
     pub(crate) fn over(calls: Calls, world: World, identity: Identity) -> Result<Sim, SimError> {
         let pause = pause_prefix(world.schema.registration.pause, &(calls.args_shape)())?;
         Ok(Sim {
@@ -1151,12 +1152,9 @@ impl Sim {
             .map(Outbound::Message)
             .chain(cues.map(cue))
             .collect();
-        crate::data::shared_sort_by(&mut out, |a, b| {
-            let tick = |entry: &Outbound| match entry {
-                Outbound::Message(message) => message.tick,
-                Outbound::Cue(cue) | Outbound::Replayed(cue) => cue.key.tick,
-            };
-            tick(a).cmp(&tick(b))
+        crate::data::shared_sort_by_key(&mut out, |entry| match entry {
+            Outbound::Message(message) => message.tick.0,
+            Outbound::Cue(cue) | Outbound::Replayed(cue) => cue.key.tick.0,
         });
         Ok(out)
     }
@@ -1219,6 +1217,8 @@ impl Sim {
     /// (`Work::inject_unsound`).
     #[doc(hidden)]
     #[cfg(debug_assertions)]
+    // The crate's one `unsafe`: a development-only door to the store's soundness seeds.
+    #[allow(unsafe_code)]
     pub unsafe fn inject_unsound(&self, fault: Fault) {
         // SAFETY: the caller's contract is this function's.
         unsafe { self.world.store.work().inject_unsound(fault) };

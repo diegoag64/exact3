@@ -1,4 +1,5 @@
 //! A session-owned plain wasm boundary (LLP 1183 D10, D11).
+#![deny(unsafe_code)]
 mod exports;
 #[cfg(any(target_arch = "wasm32", test))]
 #[doc(hidden)]

@@ -4,6 +4,8 @@
 //! Nothing here is saved or hashed, and no device, connection or binding identity
 //! reaches `exact_game_core::InputEvent`.
 
+#![forbid(unsafe_code)]
+
 mod bindings;
 mod control;
 mod hub;

@@ -602,11 +602,17 @@ impl Schema {
                 return Err(SimError::DuplicateList { name: list.name });
             }
             resource_bases.push((list.id, resources.len() as u32));
-            columns.extend(list.columns);
-            resources.extend(list.resources);
-            names.extend(list.columns.iter().map(|c| (c.id, c.name)));
-            names.extend(list.resources.iter().map(|r| (r.id, r.name)));
-            names.extend(list.looks.iter().map(|l| (l.id, l.name)));
+            for c in list.columns {
+                columns.push(c);
+                names.push((c.id, c.name));
+            }
+            for r in list.resources {
+                resources.push(r);
+                names.push((r.id, r.name));
+            }
+            for l in list.looks {
+                names.push((l.id, l.name));
+            }
         }
         crate::data::shared_sort_by(&mut names, Ord::cmp);
         if let Some(pair) = names.windows(2).find(|pair| pair[0].0 == pair[1].0) {
@@ -615,50 +621,52 @@ impl Schema {
                 other: pair[1].1,
             });
         }
-        let is_saved = |id: u64| {
-            columns
-                .iter()
-                .any(|c| c.id == id && c.class == Class::Saved)
-                || resources.iter().any(|r| r.id == id)
-        };
-        for column in columns.iter().filter(|c| c.class == Class::Derived) {
+        for column in &columns {
+            if column.class != Class::Derived {
+                continue;
+            }
             if column.reads.is_empty() {
                 return Err(SimError::DerivedReadsNothing { name: column.name });
             }
-            if let Some(id) = column.reads.iter().find(|id| !is_saved(**id)) {
-                return Err(SimError::DerivedReadsUnknown {
-                    name: column.name,
-                    id: *id,
-                });
+            for &id in column.reads {
+                let saved_col = columns
+                    .iter()
+                    .any(|c| c.id == id && c.class == Class::Saved);
+                let saved_res = resources.iter().any(|r| r.id == id);
+                if !saved_col && !saved_res {
+                    return Err(SimError::DerivedReadsUnknown {
+                        name: column.name,
+                        id,
+                    });
+                }
             }
         }
         // A capability is made here once, to be asked its name.
-        let made = (registration.capabilities.iter()).map(|(list, make)| {
-            let key = EngineKey::of(*list);
-            (*list, make(key).name())
-        });
-        let (lists, named): (Vec<_>, Vec<&'static str>) = made.unzip();
-        for (second, name) in named.iter().enumerate() {
-            if let Some(first) = named[..second].iter().position(|other| other == name) {
+        let mut named = Vec::new();
+        let mut owners = Vec::new();
+        for &(list, make) in &registration.capabilities {
+            let name = make(EngineKey::of(list)).name();
+            if let Some(first) = named.iter().position(|other| *other == name) {
                 return Err(SimError::DuplicateCapability {
                     name,
                     first,
-                    second,
+                    second: named.len(),
                 });
             }
+            named.push(name);
+            if let Some(list) = list {
+                owners.push((list, name));
+            }
         }
-        let mut saved: Vec<usize> = (0..columns.len())
-            .filter(|i| columns[*i].class == Class::Saved)
-            .collect();
-        crate::data::shared_sort_by(&mut saved, |a, b| columns[*a].id.cmp(&columns[*b].id));
+        let mut saved = Vec::new();
+        for (i, c) in columns.iter().enumerate() {
+            if c.class == Class::Saved {
+                saved.push(i);
+            }
+        }
+        crate::data::shared_sort_by_key(&mut saved, |&i| columns[i].id);
         let mut resources_by_id: Vec<usize> = (0..resources.len()).collect();
-        crate::data::shared_sort_by(&mut resources_by_id, |a, b| {
-            resources[*a].id.cmp(&resources[*b].id)
-        });
-        let owners = lists.into_iter().zip(named);
-        let owners = owners
-            .filter_map(|(list, name)| Some((list?, name)))
-            .collect();
+        crate::data::shared_sort_by_key(&mut resources_by_id, |&i| resources[i].id);
         Ok(Schema {
             registration,
             columns,

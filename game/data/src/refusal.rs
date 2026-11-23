@@ -228,7 +228,7 @@ pub use last::raised;
 
 macro_rules! refusals {
     ($( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
-        $( #[inline(never)] #[cfg_attr(debug_assertions, track_caller)] fn $name($($arg: $ty),*) -> ! {
+        $( #[inline(never)] #[cfg_attr(debug_assertions, track_caller)] pub(crate) fn $name($($arg: $ty),*) -> ! {
             let _ = ($(&$arg),*);
             #[cfg(not(any(exact_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions)))))]
             panic!($message);
@@ -242,6 +242,7 @@ macro_rules! refusals {
 refusals! {
     clamp_f32_bounds(lo: f32, hi: f32) = "E0010": "min > max, or either was NaN. min = {lo:?}, max = {hi:?}";
     clamp_f64_bounds(lo: f64, hi: f64) = "E0011": "min > max, or either was NaN. min = {lo:?}, max = {hi:?}";
+    index_full(limit: u32) = "E0012": "an ordered index holds at most {limit} entries; keep a collection this large in a paged resource";
 }
 
 /// Clamps `x` to `[lo, hi]`, refusing NaN or inverted bounds unconditionally in every profile.

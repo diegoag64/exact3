@@ -6,7 +6,7 @@
 //! order; it is drawn one draw a chunk, whose instances are the chunk's entries.
 
 use crate::mirror::Mirror;
-use exact_game_core::data::OrderedSet;
+use exact_game_core::data::KeySet;
 use exact_game_core::Owner;
 use std::ops::Range;
 
@@ -42,7 +42,7 @@ struct Chunk {
 /// The chunks of one order buffer: the lowest free one is taken first.
 #[derive(Default)]
 pub(crate) struct Chunks {
-    free: OrderedSet<u32>,
+    free: KeySet<u32>,
     high: u32,
 }
 
@@ -56,7 +56,7 @@ impl Chunks {
 
     fn give(&mut self, id: u32) {
         self.free.insert(id);
-        while self.high > 0 && self.free.remove(&(self.high - 1)) {
+        while self.high > 0 && self.free.remove(self.high - 1) {
             self.high -= 1;
         }
     }
