@@ -553,7 +553,7 @@ fn only_a_catalogue_for_lists_and_timers_exports_their_entries() {
             }
         }
     }
-    assert_eq!(count, 42, "{failures:#?}");
+    assert_eq!(count, 50, "{failures:#?}");
     assert!(failures.is_empty(), "{failures:#?}");
     eprintln!("{count} Apple catalogue objects each define one selected runner; refused both seeds on each");
 }

@@ -154,8 +154,11 @@ final class ListChecks {
                 if button == nil { failures.append("no close button") }
                 button?.sendActions(for: .touchUpInside); return
             }
-            guard stepFrames > 30 else { return }
-            if field != nil { failures.append("the search did not close") }
+            if field != nil || host.acknowledgement != nil {
+                guard stepFrames > 30 else { return }
+                failures.append("the search did not close")
+            }
+            // A retained one-shot timer can cancel itself when its stale wake arrives.
             if host.wake.timer != nil { failures.append("a wake armed after the search closed") }
             wakesBefore = host.wake.wakes
             idleObserver = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, 0) { [weak self] _, _ in self?.loopWakes += 1 }

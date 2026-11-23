@@ -996,13 +996,20 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
         staged.join("app.contract"),
         r##"component App
   state status = "cold"
+  state entered = "ready"
   action focusing
     status = "focused"
   action blurring
     status = "blurred"
+  action pressing
+    entered = "pressed"
+  action editing(value: string)
+    entered = value
   view
     column
-      input focus=focusing blur=blurring aria-label="Station" width=100 height=40 testId="field"
+      input focus=focusing blur=blurring input=editing aria-label="Station" width=100 height=40 testId="field"
+      button "Press" press=pressing testId="field-press"
+      text entered testId="input-status"
       text status testId="status"
       canvas surface=rectangle(36,"#d02020") width=160 height=32 testId="drawing"
 "##,
@@ -1033,6 +1040,8 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
         "focus": {"text": "focused", "firstResponder": true},
         "blur": {"text": "blurred", "firstResponder": false},
         "stale": {"text": "blurred", "firstResponder": false, "turns": 0, "publications": 0},
+        "press": {"text": "pressed"},
+        "edit": {"text": "Palo"},
     });
     let seed = development.as_object_mut().unwrap().remove("seed").unwrap();
     let check = |phase, reading: &Value| {
@@ -1044,7 +1053,7 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
             ))
         }
     };
-    for phase in ["focus", "blur", "stale"] {
+    for phase in ["focus", "blur", "stale", "press", "edit"] {
         check(phase, &development[phase])?;
     }
     assert_eq!(
@@ -1052,7 +1061,7 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
         serde_json::json!({"text": "blurred", "firstResponder": true})
     );
     eprintln!("field seed refused: {}", check("focus", &seed).unwrap_err());
-    for phase in ["focus", "blur", "stale"] {
+    for phase in ["focus", "blur", "stale", "press", "edit"] {
         check(phase, &published[phase])?;
     }
     Ok(())

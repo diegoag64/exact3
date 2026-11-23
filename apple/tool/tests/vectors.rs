@@ -242,6 +242,7 @@ fn vector_feature_bytes_are_attributed() -> Result<()> {
     let product = build::build_app(options, "apple-vectors")?;
     let map_bytes = fs::read(product.bundle.parent().unwrap().join("link.map")).unwrap();
     let map = String::from_utf8_lossy(&map_bytes);
+    assert!(map.contains("/rust-vectors/aarch64-apple-ios/release/libexact_apple_images_shown.a("));
     let mut objects = BTreeMap::new();
     let mut section = "";
     let mut text_range = (0, 0);

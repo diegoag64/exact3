@@ -172,6 +172,7 @@ final class ResidentCanvasPixels {
             guard let session = host.session,
                   let id = find("field", session), let field = host.views[id] as? UITextField,
                   let status = find("status", session), let label = host.views[status] as? UILabel,
+                  let input = find("input-status", session), let inputLabel = host.views[input] as? UILabel,
                   let drawing = canvas("drawing", host), !drawing.drawing.bounds.isEmpty else { return }
             switch phase {
             case "mount":
@@ -205,6 +206,20 @@ final class ResidentCanvasPixels {
                 rows["stale"] = ["text": label.text ?? "", "firstResponder": field.isFirstResponder,
                                  "turns": turns - before.turns, "publications": revision - before.revision]
 #endif
+                guard let id = find("field-press", session), let button = host.views[id] as? UIButton else {
+                    return finish("field witness needs a mounted button")
+                }
+                button.sendActions(for: .touchUpInside)
+                phase = "field-press"
+                published()
+            case "field-press":
+                rows["press"] = ["text": inputLabel.text ?? ""]
+                field.text = "Palo"
+                field.sendActions(for: .editingChanged)
+                phase = "field-edit"
+                published()
+            case "field-edit":
+                rows["edit"] = ["text": inputLabel.text ?? ""]
 #if DEVELOPMENT
                 host.seedOverride = "field-drops-authored-focus"
                 guard field.becomeFirstResponder() else { return finish("UIKit refused seeded first responder") }

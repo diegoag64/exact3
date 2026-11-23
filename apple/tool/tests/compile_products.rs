@@ -187,6 +187,60 @@ fixture!(apple_vectors, "apple-vectors");
 fixture!(product_tabs, "product-tabs");
 
 #[cfg(target_os = "macos")]
+#[test]
+#[ignore = "type-checks the Caltrain simulator development archive"]
+fn caltrain_development_typechecks_both_input_sources() -> Result<()> {
+    use exact_apple_tool::{root, run, strings};
+    let compiler = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root().join("target/skelios"))
+        .join("rust-caltrain-typecheck");
+    let compiler = compiler
+        .to_str()
+        .ok_or("Caltrain compiler path must be UTF-8")?;
+    let flags = concat!(
+        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native',",
+        "'--cfg','exact_scene_admission','--cfg','exact_canvas_draw','--cfg','exact_apple_canvas',",
+        "'--cfg','exact_app_calls','--cfg','exact_canvas_measure','--cfg','exact_canvas_images',",
+        "'--cfg','exact_canvas_field_events'",
+    );
+    let mut failures = Vec::new();
+    for (source, seek) in [
+        ("clockless", ""),
+        ("seek clock", ",'--cfg','exact_canvas_seek'"),
+    ] {
+        let cfg = format!("{flags}{seek}]");
+        let args = strings(&[
+            "check",
+            "--locked",
+            "-p",
+            "exact-apple-development",
+            "--release",
+            "--lib",
+            "--target",
+            "aarch64-apple-ios-sim",
+            "--target-dir",
+            compiler,
+            "--features",
+            "canvas-draw,app-calls",
+            "--config",
+            "apple/tool/release.toml",
+            "--config",
+            &cfg,
+        ]);
+        match run("cargo", &args) {
+            Ok(_) => eprintln!("Caltrain {source} type-check passed"),
+            Err(error) => failures.push(format!("Caltrain {source}: {error}")),
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn notes_device_development_refuses_simulator_only_observation() {
     use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
 
@@ -245,23 +299,25 @@ exec /usr/bin/xcrun "${args[@]}"
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "compiles and links the Canvas simulator archive without app calls"]
 fn canvas_resident_simulator_without_app_calls_links_its_clock() -> Result<()> {
     use std::fs;
     let root = exact_apple_tool::root();
-    let out = root
-        .join("target/compile-only/canvas-clock")
+    let target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let out = target
+        .join("compile-only/canvas-clock")
         .join(std::process::id().to_string());
     let fixture = root.join("apple/tool/tests/canvas/resident");
     let staged = out.join("source");
-    fs::create_dir_all(staged.join("data/src")).map_err(|error| error.to_string())?;
-    for file in [
-        "app.contract",
-        "app.json",
-        "data/Cargo.toml",
-        "data/src/lib.rs",
-    ] {
+    fs::create_dir_all(&staged).map_err(|error| error.to_string())?;
+    // Keep the data manifest's path dependencies relative to the fixture.
+    std::os::unix::fs::symlink(fixture.join("data"), staged.join("data"))
+        .map_err(|error| error.to_string())?;
+    for file in ["app.contract", "app.json"] {
         fs::copy(fixture.join(file), staged.join(file)).map_err(|error| error.to_string())?;
     }
     let (plan, _) = contract::compile_path_mapped(&staged.join("app.contract"))

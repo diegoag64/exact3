@@ -159,15 +159,15 @@ fn catalogue_log(log: &str, restored: usize, total: usize) -> std::result::Resul
 #[cfg(target_os = "macos")]
 #[test]
 fn catalogue_log_refuses_an_archive_build_on_a_warm_checkout() {
-    let warm = "Apple device catalogue restored 42/42 archives";
-    catalogue_log(warm, 42, 42).unwrap();
+    let warm = "Apple device catalogue restored 50/50 archives";
+    catalogue_log(warm, 50, 50).unwrap();
     let seed = format!("Apple device catalogue builds rust/aarch64-apple-ios/release/libexact_apple_session.a\n{warm}");
-    assert!(catalogue_log(&seed, 42, 42)
+    assert!(catalogue_log(&seed, 50, 50)
         .unwrap_err()
         .contains("saw 1 builds"));
-    assert!(catalogue_log("Finished release in 85s", 42, 42)
+    assert!(catalogue_log("Finished release in 85s", 50, 50)
         .unwrap_err()
-        .contains("restored 42/42"));
+        .contains("restored 50/50"));
 }
 
 #[cfg(target_os = "macos")]
@@ -453,7 +453,7 @@ fn device_products_reuse_checkout_catalogue() -> Result<()> {
     let count = if std::env::var_os("EXACT_TEST_CATALOGUE_BASE_ONLY").is_some() {
         7
     } else {
-        42
+        50
     };
     check_capture(original, count, count);
 

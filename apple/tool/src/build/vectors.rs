@@ -26,27 +26,30 @@ pub(super) fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
                 ""
             };
             let flags = format!("build.rustflags=['--cfg','exact_vectors'{extra}{combined}]");
-            let mut args = strings(&[
-                "rustc",
-                "--locked",
-                "-p",
+            for package in [
                 "exact-apple-vectors",
-                "--release",
-                "--lib",
-                "--target",
-                target,
-                "--crate-type",
-                "staticlib",
-                "--target-dir",
-                &directory,
-                "--config",
-                "apple/tool/release.toml",
-                "--config",
-                &flags,
-            ]);
-            recipes.push(args.clone());
-            args[3] = "exact-apple-image-reports".into();
-            recipes.push(args);
+                "exact-apple-image-reports",
+                "exact-apple-images-shown",
+            ] {
+                recipes.push(strings(&[
+                    "rustc",
+                    "--locked",
+                    "-p",
+                    package,
+                    "--release",
+                    "--lib",
+                    "--target",
+                    target,
+                    "--crate-type",
+                    "staticlib",
+                    "--target-dir",
+                    &directory,
+                    "--config",
+                    "apple/tool/release.toml",
+                    "--config",
+                    &flags,
+                ]));
+            }
         }
     }
     recipes

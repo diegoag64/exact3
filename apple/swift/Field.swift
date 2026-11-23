@@ -151,7 +151,7 @@ extension SessionView: UITextFieldDelegate {
         hostWitness.delivered()
 #endif
 #endif
-#if CAPTURED_SHOWN
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
         if let shown = snapshot.shown(target) { deliverText(shown, delivered) }
 #else
         let bytes = Array(delivered.utf8)
@@ -159,7 +159,7 @@ extension SessionView: UITextFieldDelegate {
         runPosted()
 #endif
     }
-#if CAPTURED_SHOWN
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     func deliverText(_ shown: ShownTarget, _ value: String) {
         guard let session else { return }
         var target = shown.target, queued = false

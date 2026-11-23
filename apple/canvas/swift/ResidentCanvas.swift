@@ -1,5 +1,10 @@
 import UIKit
 
+#if CANVAS_FIELD_EVENTS
+let exact_session_press = exact_canvas_post_press
+let exact_session_text = exact_canvas_post_text
+#endif
+
 private final class CanvasWake {
     let source = DispatchSource.makeUserDataAddSource(queue: .main)
 

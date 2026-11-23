@@ -11,9 +11,16 @@ fn xcode_command(
     derived: &Path,
     destination: &str,
     action: &str,
-) -> Command {
+) -> Result<Command, String> {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let tools = Path::new(developer).join("usr/bin");
+    // Xcode's diagnostic subprocess can look up simctl with DEVELOPER_DIR unset.
+    let path =
+        std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(&inherited)))
+            .map_err(|error| format!("cannot add the selected developer tools to PATH: {error}"))?;
     let mut command = Command::new("xcodebuild");
     command.env("DEVELOPER_DIR", developer);
+    command.env("PATH", path);
     command.current_dir(root()).args([
         "-project",
         project.to_str().unwrap(),
@@ -31,7 +38,7 @@ fn xcode_command(
         destination,
         action,
     ]);
-    command
+    Ok(command)
 }
 
 fn xcode(mut command: Command) -> Result<String, String> {
@@ -58,13 +65,20 @@ fn xcodebuild_inherits_resolved_developer_directory() {
         Path::new("Derived"),
         "generic/platform=iOS Simulator",
         "build-for-testing",
-    );
+    )
+    .unwrap();
     assert!(
         command.get_envs().any(|(key, value)| {
             key == "DEVELOPER_DIR" && value == Some(std::ffi::OsStr::new(developer))
         }),
         "xcodebuild must receive the resolved DEVELOPER_DIR"
     );
+    let tools = command
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .and_then(|(_, value)| value)
+        .and_then(|path| std::env::split_paths(path).next());
+    assert_eq!(tools, Some(Path::new(developer).join("usr/bin")));
 }
 
 fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
@@ -96,15 +110,26 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
     swift.extend(fs::read(source.join("cases.swift"))?);
     fs::write(scratch.join("Observe.swift"), swift)?;
     let derived = scratch.join("Derived");
-    let developer =
-        run("/usr/bin/xcode-select", &strings(&["-p"])).map_err(|error| error.to_string())?;
+    let developer = match std::env::var("DEVELOPER_DIR") {
+        Ok(path) if !path.is_empty() => path,
+        _ => {
+            let xcodebuild = run("xcrun", &strings(&["--find", "xcodebuild"]))
+                .map_err(|error| error.to_string())?;
+            Path::new(&xcodebuild)
+                .ancestors()
+                .nth(3)
+                .and_then(Path::to_str)
+                .ok_or("xcrun returned no developer directory; set DEVELOPER_DIR")?
+                .into()
+        }
+    };
     xcode(xcode_command(
         &developer,
         &project,
         &derived,
         "generic/platform=iOS Simulator",
         "build-for-testing",
-    ))?;
+    )?)?;
 
     build::prebuild(true).map_err(|e| e.to_string())?;
     let [release, development] = [false, true].map(|development| {
@@ -133,7 +158,7 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
             &derived,
             &format!("id={}", device.id),
             "test-without-building",
-        ))
+        )?)
     })();
     let returned = device.delete();
     let report = report?;

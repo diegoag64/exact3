@@ -105,11 +105,7 @@ impl Listener {
             Record::Press(_) | Record::Type { .. } | Record::Back => {
                 let verdict = match self.alert_verdict.take() {
                     Some(verdict) => verdict,
-                    None => s
-                        .engine()?
-                        .press_turns()
-                        .pop()
-                        .map_or(Verdict::Idle, |t| t.verdict),
+                    None => s.engine()?.latest_press_verdict(),
                 };
                 let through = if platform {
                     Through::Platform
@@ -497,13 +493,15 @@ mod calls_wire;
 use calls::PressTurns;
 #[cfg(not(exact_app_calls))]
 trait PressTurns {
-    fn press_turns(&self) -> Vec<exact_engine_api::Turn>;
+    fn latest_press_verdict(&self) -> Verdict;
 }
 #[cfg(not(exact_app_calls))]
 impl<E: Engine> PressTurns for exact_loader::Loaded<E> {
     #[inline(always)]
-    fn press_turns(&self) -> Vec<exact_engine_api::Turn> {
+    fn latest_press_verdict(&self) -> Verdict {
         self.turns(0)
+            .last()
+            .map_or(Verdict::Idle, |turn| turn.verdict)
     }
 }
 

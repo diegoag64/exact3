@@ -202,8 +202,8 @@ pub(super) fn check_clock(
         || defines("CAPTURED_CLOCK") != clock
         || capture.is_some_and(|capture| capture.clock != clock)
         || match archive {
-            "vectors" | "image_reports" => false,
-            "images" | "inputs" => !clock,
+            "image_reports" => false,
+            "images" | "inputs" | "vectors" => !clock,
             _ => clock,
         }
     {
@@ -229,6 +229,11 @@ fn compile_clock_check_refuses_divergent_flags_and_archives() {
         .contains("disagree with the plan clock selection"));
     let wrong_archive = check_clock(true, inputs, "shown", &flags).unwrap_err();
     assert!(wrong_archive
+        .to_string()
+        .contains("disagree with the plan clock selection"));
+    assert!(check_clock(false, None, "images_shown", &[]).is_ok());
+    assert!(check_clock(false, None, "vectors", &[])
+        .unwrap_err()
         .to_string()
         .contains("disagree with the plan clock selection"));
 }

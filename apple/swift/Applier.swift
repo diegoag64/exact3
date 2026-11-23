@@ -1104,7 +1104,7 @@ final class SessionView: UIView {
         hostWitness.delivered()
 #endif
 #endif
-#if CAPTURED_SHOWN
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
         if let shown = snapshot.shown(target) { deliverPress(shown) }
 #elseif !CAPTURED_SESSION
         guard let session = session else { return }
@@ -1112,7 +1112,7 @@ final class SessionView: UIView {
         runPosted()
 #endif
     }
-#if CAPTURED_SHOWN
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     func deliverPress(_ shown: ShownTarget) {
         guard let session else { return }
         var target = shown.target, queued = false

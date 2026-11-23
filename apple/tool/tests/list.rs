@@ -21,23 +21,37 @@ fn the_list_asks_where_a_hand_built_table_asks_and_the_wake_is_one_timer() -> Re
         development: true,
         reference: false,
     };
-    let product = build::build_app(options, "apple-list")?;
+    let development = build::build_app(options, "apple-list")?;
+    let release = build::build_app(
+        Options {
+            development: false,
+            ..options
+        },
+        "apple-list",
+    )?;
     let mut device = Simulator::named(&format!("alist1-list-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
-        device.install(&product)?;
         let out = root().join("target/alist1-list");
         fs::create_dir_all(&out).map_err(|e| e.to_string())?;
         // Each seed mutates one behaviour the boundary claims; the check must name it.
-        for (seed, refusal) in [
-            ("control", ""),
-            ("reports-reset-offset", "the edge fired"),
-            ("reports-only-at-end", "page 2 asked at"),
-            ("keeps-wake", "a wake armed after the search closed"),
+        for (product, seed, refusal) in [
+            (&release, "release-control", ""),
+            (&development, "control", ""),
+            (&development, "reports-reset-offset", "the edge fired"),
+            (&development, "reports-only-at-end", "page 2 asked at"),
+            (
+                &development,
+                "keeps-wake",
+                "a wake armed after the search closed",
+            ),
         ] {
-            let report = device.documents(&product)?.join("list.json");
+            if refusal.is_empty() {
+                device.install(product)?;
+            }
+            let report = device.documents(product)?.join("list.json");
             let _ = fs::remove_file(&report);
-            let pid = device.start(&product, &["--list-suite", "--applier-seed", seed])?;
-            let row = device.tree(&product, "list.json", pid)?;
+            let pid = device.start(product, &["--list-suite", "--applier-seed", seed])?;
+            let row = device.tree(product, "list.json", pid)?;
             device.stop(pid)?;
             fs::write(
                 out.join(format!("{seed}.json")),

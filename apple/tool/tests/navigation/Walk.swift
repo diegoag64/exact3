@@ -640,7 +640,11 @@ extension FrameObserver {
         }
         if step["wake-before-edit"] != nil { wakeClock() }
 #endif
-#if NATIVE_HINTS
+#if NATIVE_HINTS && CAPTURED_SESSION && !CAPTURED_SHOWN
+        if step["fill"].flatMap(Int.init) != nil {
+            throw NSError(domain: "queue fill needs a shown native input receiver", code: 1)
+        }
+#elseif NATIVE_HINTS
         if let count = step["fill"].flatMap(Int.init) {
             let useLabel = h.seeded("field-fills-label")
             guard let control = h.views.values.first(where: {
@@ -849,7 +853,7 @@ extension FrameObserver {
             c.sendActions(for: .touchUpInside)
         }
     }
-#if NATIVE_HINTS
+#if NATIVE_HINTS && (!CAPTURED_SESSION || CAPTURED_SHOWN)
     private func postActivation(_ h: SessionView, _ session: UnsafeMutableRawPointer, _ target: inout ExactSceneTarget) -> Bool {
 #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
         guard let authority = h.snapshot?.authority else { return false }

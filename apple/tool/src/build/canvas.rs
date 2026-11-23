@@ -13,7 +13,7 @@ pub(super) fn prepare(
     app: &Path,
     out: &Path,
     simulator: bool,
-    measure: bool,
+    development: bool,
     drawers: Vec<String>,
     kind: ResidentKind,
     has_undrawn: bool,
@@ -74,7 +74,7 @@ pub unsafe extern "C" fn exact_host_canvas_session(
     )
     .map_err(|e| e.to_string())?;
     let target = catalogue::target(simulator);
-    let mut flags = prebuilt::Recipe::new(kind).rust_flags(measure);
+    let mut flags = prebuilt::Recipe::new(kind).rust_flags(development);
     if images {
         flags.pop();
         flags.push_str(",'--cfg','exact_canvas_images']");
@@ -83,12 +83,19 @@ pub unsafe extern "C" fn exact_host_canvas_session(
         flags.pop();
         flags.push_str(",'--cfg','exact_canvas_field_events']");
     }
+    if field_events && development && crate::selection::clock(plan) {
+        flags.pop();
+        flags.push_str(",'--cfg','exact_canvas_seek']");
+    }
     // The hourly guard owns one compiler directory per row. Outside the tier,
     // keep the worktree's Cargo cache for repeated local Canvas builds.
-    let target_dir = std::env::var_os("EXACT_HOURLY_PRODUCTS").map_or_else(
-        || product_directory("rust-canvas-product"),
-        |products| PathBuf::from(products).with_file_name("rust-canvas-product"),
-    );
+    let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map(|target| PathBuf::from(target).join("rust-canvas-product"))
+        .or_else(|| {
+            std::env::var_os("EXACT_HOURLY_PRODUCTS")
+                .map(|products| PathBuf::from(products).with_file_name("rust-canvas-product"))
+        })
+        .unwrap_or_else(|| product_directory("rust-canvas-product"));
     fs::create_dir_all(&target_dir).map_err(|error| error.to_string())?;
     let build_lock = fs::OpenOptions::new()
         .create(true)

@@ -65,9 +65,9 @@ fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String
 
 #[cfg(test)]
 #[test]
-fn both_sdk_catalogues_declare_forty_two_archives() {
-    assert_eq!(archive_recipes(true).len(), 42, "simulator");
-    assert_eq!(archive_recipes(false).len(), 42, "device");
+fn both_sdk_catalogues_declare_fifty_archives() {
+    assert_eq!(archive_recipes(true).len(), 50, "simulator");
+    assert_eq!(archive_recipes(false).len(), 50, "device");
 }
 
 fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
@@ -361,7 +361,8 @@ fn build_at(
             "apple-list-captured-inputs" | "apple-image-captured-inputs"
         )
         && resident.is_none();
-    let list_checks = (app == "apple-list-captured-inputs" || development && app == "apple-list")
+    let list_checks = (app == "apple-list-captured-inputs"
+        || (development || simulator) && app == "apple-list")
         && resident.is_none();
     let name = format!("{platform}-{app}-{flavor}");
     let matrix = compile_only.then(|| product_directory("compile-only"));
@@ -1100,9 +1101,9 @@ fn build_at(
         "development"
     } else if image_reports {
         "image_reports"
-    } else if vectors {
+    } else if vectors && clock {
         "vectors"
-    } else if images {
+    } else if images || vectors {
         if clock {
             "images"
         } else {

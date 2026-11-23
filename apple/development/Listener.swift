@@ -265,7 +265,7 @@ final class HostListener {
                     if seed == "engine-input" {
                         let row = host.snapshot!.node(node.uint32Value)!
                         var address = ExactSceneTarget(revision: host.snapshot!.header.revision, node: node.uint32Value, generation: row.generation)
-#if CAPTURED_SHOWN
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
                         if let shown = host.snapshot?.shown(address) {
                             var queued = false
                             if exact_session_press(host.session!, &address, shown.authority.raw, &queued), queued {

@@ -31,6 +31,9 @@ bool exact_canvas_apply_drawing(void *, void *, const void *, bool);
 ExactShownIdentity *exact_canvas_shown_identity(void *);
 bool exact_canvas_shown_identity_same(const ExactShownIdentity *, const ExactShownIdentity *);
 void exact_canvas_shown_identity_release(ExactShownIdentity *);
+bool exact_canvas_post_press(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);
+bool exact_canvas_post_text(void *, const ExactSceneTarget *, const ExactShownIdentity *,
+                            const uint8_t *, size_t, bool *);
 bool exact_canvas_post_native(void *, const ExactSceneTarget *, const ExactShownIdentity *,
                               uint32_t, uint64_t, const uint8_t *, size_t, bool *);
 bool exact_canvas_run_native(void *, bool *);

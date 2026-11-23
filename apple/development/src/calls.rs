@@ -257,20 +257,14 @@ unsafe extern "C" fn exact_app_calls_exchange(
 }
 
 pub(super) trait PressTurns {
-    fn press_turns(&self) -> PressTurn<'_>;
-}
-
-pub(super) struct PressTurn<'a>(Option<&'a exact_engine_api::Turn>);
-
-impl<'a> PressTurn<'a> {
-    pub fn pop(&mut self) -> Option<&'a exact_engine_api::Turn> {
-        self.0.take()
-    }
+    fn latest_press_verdict(&self) -> Verdict;
 }
 
 impl PressTurns for exact_loader::Loaded<CallEngine> {
-    fn press_turns(&self) -> PressTurn<'_> {
-        PressTurn(calling(&self.engine).latest_turn())
+    fn latest_press_verdict(&self) -> Verdict {
+        calling(&self.engine)
+            .latest_turn()
+            .map_or(Verdict::Idle, |turn| turn.verdict)
     }
 }
 

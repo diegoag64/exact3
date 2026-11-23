@@ -15,11 +15,11 @@ use std::{
 };
 
 #[cfg(all(exact_app_calls, exact_canvas_field_events))]
-pub type InputSource = exact_engine_interim::CapturedAppSources<false, true>;
+pub type InputSource = exact_engine_interim::CapturedAppSources<{ cfg!(exact_canvas_seek) }, true>;
 #[cfg(all(exact_app_calls, not(exact_canvas_field_events)))]
 pub type InputSource = exact_engine_interim::AppSources;
 #[cfg(all(not(exact_app_calls), exact_canvas_field_events))]
-type InputSource = exact_engine_interim::CapturedInputs<false, true>;
+type InputSource = exact_engine_interim::CapturedInputs<{ cfg!(exact_canvas_seek) }, true>;
 #[cfg(all(not(exact_app_calls), not(exact_canvas_field_events)))]
 type InputSource = exact_engine_interim::Declared;
 
@@ -546,7 +546,7 @@ pub unsafe extern "C" fn exact_canvas_image_sizes(
 #[cfg(exact_canvas_field_events)]
 mod shown_native {
     use super::*;
-    use exact_engine_api::{ShownIdentity, ShownInputs};
+    use exact_engine_api::{Event, ShownIdentity, ShownInputs};
     use exact_scene::Target;
 
     /// # Safety
@@ -577,6 +577,45 @@ mod shown_native {
     }
 
     /// # Safety
+    /// Session is exclusive. Target and identity are live and queued is writable.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_post_press(
+        raw: *mut c_void,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        queued: *mut bool,
+    ) -> bool {
+        post_input(
+            raw,
+            *target,
+            *identity,
+            Ok(Event::Press {
+                node: (*target).node,
+            }),
+            &mut *queued,
+        )
+    }
+
+    /// # Safety
+    /// As for exact_canvas_post_press, and value contains len readable bytes.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_post_text(
+        raw: *mut c_void,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        value: *const u8,
+        len: usize,
+        queued: *mut bool,
+    ) -> bool {
+        let target = *target;
+        let event = crate::captured_session::read(value, len).map(|text| Event::Text {
+            node: target.node,
+            text: text.into(),
+        });
+        post_input(raw, target, *identity, event, &mut *queued)
+    }
+
+    /// # Safety
     /// Session is exclusive. Target and identity are live, value is readable for len, and queued is writable.
     #[no_mangle]
     pub unsafe extern "C" fn exact_canvas_post_native(
@@ -589,18 +628,28 @@ mod shown_native {
         len: usize,
         queued: *mut bool,
     ) -> bool {
+        let target = *target;
+        let event = crate::captured_session::native_input(target, kind, request, value, len);
+        post_input(raw, target, *identity, event, &mut *queued)
+    }
+
+    unsafe fn post_input(
+        raw: *mut c_void,
+        target: Target,
+        identity: ShownIdentity,
+        event: Result<Event, String>,
+        queued: &mut bool,
+    ) -> bool {
         let session = &mut *raw.cast::<Session>();
         *queued = false;
-        let target = *target;
-        let result = crate::captured_session::native_input(target, kind, request, value, len)
-            .and_then(|event| {
-                Ok(session.engine()?.engine.post_shown(
-                    *identity,
-                    target.revision,
-                    target.generation,
-                    event,
-                ))
-            });
+        let result = event.and_then(|event| {
+            Ok(session.engine()?.engine.post_shown(
+                identity,
+                target.revision,
+                target.generation,
+                event,
+            ))
+        });
         match result {
             Ok(Verdict::Queued) => {
                 *queued = true;
@@ -608,7 +657,7 @@ mod shown_native {
             }
             Ok(Verdict::WrongSession | Verdict::StaleGeneration) => true,
             Ok(verdict) => session.record(Err(format!(
-                "native input {verdict:?}; inspect the event record"
+                "shown input {verdict:?}; inspect the event record"
             ))),
             Err(error) => session.record(Err(error)),
         }
