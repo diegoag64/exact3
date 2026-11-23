@@ -1,0 +1,327 @@
+import UIKit
+
+private final class Arrivals: @unchecked Sendable {
+  var count: Int?
+}
+
+final class ReuseScene: UIResponder, UIWindowSceneDelegate {
+  func scene(
+    _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
+  ) {
+    guard let scene = scene as? UIWindowScene else { return }
+    (UIApplication.shared.delegate as! ImageReuse).begin(scene)
+  }
+}
+
+@main final class ImageReuse: UIResponder, UIApplicationDelegate {
+  var window: UIWindow?
+
+  func application(
+    _ application: UIApplication, configurationForConnecting session: UISceneSession,
+    options: UIScene.ConnectionOptions
+  ) -> UISceneConfiguration {
+    let configuration = UISceneConfiguration(name: "Images", sessionRole: session.role)
+    configuration.delegateClass = ReuseScene.self
+    return configuration
+  }
+
+  func begin(_ scene: UIWindowScene) {
+    let args = CommandLine.arguments
+    let window = UIWindow(windowScene: scene)
+    let controller = UIViewController()
+    window.rootViewController = controller
+    self.window = window
+    window.makeKeyAndVisible()
+    let screenSize: CGSize? =
+      switch args[3] {
+      case "large-screen": CGSize(width: 2048, height: 2732)
+      case "small-screen": CGSize(width: 1206, height: 2622)
+      default: nil
+      }
+    let fixture = ImageList(
+      window: window, parent: controller.view, seed: args[2], screenSize: screenSize)
+    Task { @MainActor in
+      var report: [String: Any] = [:]
+      do {
+        if args[3] == "same-turn" {
+          report = try await fixture.sameTurn(args[1])
+        } else if let screenSize {
+          report = try await fixture.screen(args[1], size: screenSize)
+        } else if args[3] == "cold" {
+          _ = try await fixture.show(args[1] + "/fresh-control", row: 0)
+          _ = try await fixture.show(args[1] + "/expired", row: 0)
+        } else if args[3] == "refusal" {
+          try await fixture.checkRefusal(args[1])
+        } else if args[3] == "abort" {
+          try await fixture.checkAbort(args[1])
+        } else {
+          for (name, count, expired) in [
+            ("fresh-control", 2, false), ("fresh", 2, false), ("expired", 2, true),
+            ("wide", 16, true),
+          ] {
+            report[name] = try await fixture.revisit(
+              args[1] + "/" + name, count: count, expired: expired)
+          }
+          if args[2] == "control" {
+            try await fixture.checkRefusal(args[1])
+            try await fixture.checkAbort(args[1])
+            report["disk"] = try await fixture.disk(args[1] + "/cache-probe")
+          }
+        }
+      } catch {
+        report["error"] = String(describing: error)
+      }
+      let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+      try! JSONSerialization.data(withJSONObject: report).write(
+        to: directory.appendingPathComponent("image-reuse.json"), options: .atomic)
+    }
+  }
+}
+
+@MainActor private final class ImageList {
+  let scroll = UIScrollView()
+  let loader: ImageLoader
+  let scale: CGFloat
+  var rows: [SceneImageView] = []
+
+  init(window: UIWindow, parent: UIView, seed: String, screenSize: CGSize?) {
+    scale = window.windowScene!.screen.scale
+    scroll.frame = parent.bounds
+    if let screenSize {
+      scroll.frame.size = CGSize(width: screenSize.width / scale, height: screenSize.height / scale)
+      loader = ImageLoader()
+    } else {
+      loader = ImageLoader(decodedLimit: 4096)
+    }
+    parent.addSubview(scroll)
+    #if DEVELOPMENT
+      loader.seed = seed
+    #endif
+  }
+
+  func show(_ prefix: String, row index: Int) async throws -> UIImage {
+    try await showPage(prefix, page: index, tiles: 1, pixels: CGSize(width: 40, height: 20))[0]
+  }
+
+  // The first requests must reach the server before the fixture releases its main-queue turn.
+  private func awaitRequests(_ prefix: String, count: Int) throws {
+    let until = CACurrentMediaTime() + 3
+    while CACurrentMediaTime() < until {
+      let response = Arrivals()
+      let finished = DispatchSemaphore(value: 0)
+      URLSession.shared.dataTask(with: URL(string: prefix + "/arrived")!) { data, _, _ in
+        response.count = data.flatMap { Int(String(decoding: $0, as: UTF8.self)) }
+        finished.signal()
+      }.resume()
+      if finished.wait(timeout: .now() + 1) == .success, response.count == count { return }
+      Thread.sleep(forTimeInterval: 0.005)
+    }
+    throw NSError(domain: "the server did not receive \(count) initial requests at \(prefix)", code: 1)
+  }
+
+  func sameTurn(_ prefix: String) async throws -> [String: Any] {
+    let start = CACurrentMediaTime()
+    let direct = prefix + "/direct"
+    let url = URL(string: direct + "/0")!
+    let pixels = CGSize(width: 40, height: 20)
+    var cancelled = 0
+    let ticket = loader.load(url, pixels: pixels, fit: 2) { _ in cancelled += 1 }
+    try awaitRequests(direct, count: 1)
+    loader.cancel(url, ticket)
+    try await load(url)
+    guard cancelled == 0 else {
+      throw NSError(domain: "the cancelled ticket received an image", code: 1)
+    }
+    for count in [2, 20] {
+      let path = "\(prefix)/list-\(count)"
+      rows = (0..<count).map { index in
+        let view = SceneImageView(frame: .zero)
+        view.configure(
+          source: "\(path)/\(index)", kind: 0, fit: 2, tint: nil, label: "photo",
+          loader: loader)
+        return view
+      }
+      try awaitRequests(path, count: count)
+      for (index, view) in rows.enumerated() {
+        scroll.addSubview(view)
+        view.frame = CGRect(x: 0, y: index * 20, width: 40, height: 20)
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+      }
+      let until = CACurrentMediaTime() + 3
+      while rows.contains(where: { $0.image == nil }), CACurrentMediaTime() < until {
+        try await Task.sleep(nanoseconds: 5_000_000)
+      }
+      guard rows.allSatisfy({ $0.image?.cgImage?.width == 40 }) else {
+        throw NSError(domain: "the \(count) mounted images did not present", code: 1)
+      }
+      rows.forEach { $0.removeFromSuperview() }
+    }
+    return ["settled": 22, "cancelledDeliveries": cancelled, "elapsedMs": (CACurrentMediaTime() - start) * 1000]
+  }
+
+  private func showPage(_ prefix: String, page: Int, tiles: Int, pixels: CGSize) async throws
+    -> [UIImage]
+  {
+    for row in rows {
+      row.cancelImage()
+      row.removeFromSuperview()
+    }
+    let height = scroll.bounds.height
+    scroll.contentSize = CGSize(width: scroll.bounds.width, height: height * 17)
+    scroll.contentOffset.y = height * CGFloat(page)
+    let tileHeight = pixels.height / scale
+    rows = (0..<tiles).map { offset in
+      let row = SceneImageView(
+        frame: CGRect(
+          x: 0, y: scroll.contentOffset.y + CGFloat(offset) * tileHeight,
+          width: pixels.width / scale, height: tileHeight))
+      scroll.addSubview(row)
+      row.configure(
+        source: "\(prefix)/\(page * tiles + offset)", kind: 0, fit: 2, tint: nil, label: "photo",
+        loader: loader)
+      return row
+    }
+    let until = CACurrentMediaTime() + 2
+    while rows.contains(where: { $0.image == nil }), CACurrentMediaTime() < until {
+      try await Task.sleep(nanoseconds: 5_000_000)
+    }
+    return try rows.map { row in
+      guard let image = row.image, let cg = image.cgImage,
+        cg.width == Int(pixels.width), cg.height == Int(pixels.height)
+      else {
+        throw NSError(domain: "image list page \(page) did not present \(pixels) tiles", code: 1)
+      }
+      return image
+    }
+  }
+
+  func screen(_ prefix: String, size: CGSize) async throws -> [String: Any] {
+    let start = CACurrentMediaTime()
+    let pixels = CGSize(width: size.width, height: size.height / 2)
+    let previous = try await showPage(prefix, page: 0, tiles: 2, pixels: pixels).map { image in
+      { [weak image] (next: UIImage) in image === next }
+    }
+    let screenBytes = loader.decodedBytes
+    _ = try await showPage(prefix, page: 1, tiles: 2, pixels: pixels)
+    try await Task.sleep(nanoseconds: 1_400_000_000)
+    let disk = (0..<2).map { tile in
+      let request = URLRequest(url: URL(string: "\(prefix)/\(tile)")!)
+      return loader.session.configuration.urlCache?.cachedResponse(for: request)?.data.count ?? 0
+    }
+    #if DEVELOPMENT
+      let before = loader.decodes
+    #endif
+    let returned = try await showPage(prefix, page: 0, tiles: 2, pixels: pixels)
+    let retained = zip(previous, returned).filter { matches, image in matches(image) }.count
+    var usage = rusage()
+    guard getrusage(RUSAGE_SELF, &usage) == 0 else {
+      throw NSError(domain: "could not read the peak resident size", code: 1)
+    }
+    var result: [String: Any] = [
+      "elapsedMs": (CACurrentMediaTime() - start) * 1000,
+      "decodedLimit": loader.decodedLimit,
+      "diskBytes": disk,
+      "screenBytes": screenBytes,
+      "retained": retained,
+      "peakResidentBytes": usage.ru_maxrss,
+    ]
+    #if DEVELOPMENT
+      result["returnDecodes"] = loader.decodes - before
+    #endif
+    return result
+  }
+
+  func revisit(_ prefix: String, count: Int, expired: Bool) async throws -> [String: Any] {
+    let start = CACurrentMediaTime()
+    var first: UIImage?
+    for index in 0...count {
+      let image = try await show(prefix, row: index)
+      if index == 0 { first = image }
+    }
+    if expired { try await Task.sleep(nanoseconds: 1_400_000_000) }
+    let returnedAt = CACurrentMediaTime()
+    let request = URLRequest(url: URL(string: "\(prefix)/0")!)
+    let cachedBytes = loader.session.configuration.urlCache?.cachedResponse(for: request)?.data
+      .count
+    #if DEVELOPMENT
+      let before = loader.decodes
+    #endif
+    for index in 0..<count {
+      let image = try await show(prefix, row: index)
+      if image === first {
+        throw NSError(domain: "the first row was still in the decoded cache", code: 1)
+      }
+    }
+    var result: [String: Any] = [
+      "diskBytes": cachedBytes ?? 0,
+      "returnAfterMs": (returnedAt - start) * 1000,
+      "elapsedMs": (CACurrentMediaTime() - start) * 1000,
+    ]
+    #if DEVELOPMENT
+      result["returnDecodes"] = loader.decodes - before
+    #endif
+    return result
+  }
+
+  private func load(_ url: URL) async throws {
+    let _: LoadedImage = try await withCheckedThrowingContinuation { continuation in
+      loader.load(url, pixels: CGSize(width: 40, height: 20), fit: 2) {
+        continuation.resume(with: $0)
+      }
+    }
+  }
+
+  func checkRefusal(_ prefix: String) async throws {
+    let corrupt = URL(string: prefix + "/corrupt")!
+    var refused = false
+    do { try await load(corrupt) } catch { refused = true }
+    guard refused else { throw NSError(domain: "a corrupt image was delivered", code: 1) }
+    guard
+      loader.session.configuration.urlCache?.cachedResponse(for: URLRequest(url: corrupt)) != nil
+    else {
+      throw NSError(domain: "the refusal fixture did not prime the protocol cache", code: 1)
+    }
+    try await Task.sleep(nanoseconds: 1_400_000_000)
+    do { try await load(corrupt) } catch {
+      throw NSError(domain: "refused bytes were reused", code: 1)
+    }
+  }
+
+  func checkAbort(_ prefix: String) async throws {
+    let abort = URL(string: prefix + "/abort")!
+    let request = URLRequest(url: abort)
+    let (primed, _) = try await loader.session.data(for: request)
+    guard loader.session.configuration.urlCache?.cachedResponse(for: request)?.data == primed else {
+      throw NSError(domain: "the abort fixture did not prime the protocol cache", code: 1)
+    }
+    try await Task.sleep(nanoseconds: 1_400_000_000)
+    var called = false
+    let ticket = loader.load(abort, pixels: CGSize(width: 40, height: 20), fit: 2) { _ in
+      called = true
+    }
+    try await Task.sleep(nanoseconds: 200_000_000)
+    loader.cancel(abort, ticket)
+    try await Task.sleep(nanoseconds: 700_000_000)
+    guard !called else { throw NSError(domain: "a cancelled load settled", code: 1) }
+    try await load(abort)
+  }
+
+  func disk(_ prefix: String) async throws -> [String: Any] {
+    let session = loader.session
+    let cache = session.configuration.urlCache!
+    var stored: [String: Bool] = [:]
+    for size in [1, 1024, 2048, 3072, 3200, 3276, 3277, 4096] {
+      let request = URLRequest(url: URL(string: "\(prefix)/\(size)")!)
+      let (data, _) = try await session.data(for: request)
+      guard data.count == size * 1024 else {
+        throw NSError(domain: "cache probe size \(size) KiB was truncated", code: 1)
+      }
+      stored[String(size)] = cache.cachedResponse(for: request)?.data.count == data.count
+    }
+    return [
+      "storedKiB": stored, "memoryCapacity": cache.memoryCapacity,
+      "diskUsage": cache.currentDiskUsage,
+    ]
+  }
+}

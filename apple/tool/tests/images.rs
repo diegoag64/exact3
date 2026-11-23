@@ -8,6 +8,8 @@ use std::fs;
 
 #[path = "images/network.rs"]
 mod network;
+#[path = "images/reuse.rs"]
+mod reuse;
 use exact_apple_tool::{run, sdk_tool, simulator::Simulator};
 use serde_json::Value;
 use std::{
@@ -33,78 +35,18 @@ fn loader_checks(flights_only: bool) -> Result<()> {
         std::process::id()
     );
     let out = root().join("target").join(&name);
-    let bundle = out.join("Images.app");
-    fs::create_dir_all(&bundle).unwrap();
-    let sdk = sdk_tool(
-        "xcrun",
+    let product = loader_product(
+        &out,
+        true,
         &[
-            "--sdk".into(),
-            "iphonesimulator".into(),
-            "--show-sdk-path".into(),
+            "apple/tool/tests/images/Acceptance.swift",
+            "apple/tool/tests/images/LoaderChecks.swift",
         ],
     )?;
-    let executable = bundle.join("Images");
-    let mut args: Vec<String> = [
-        "--sdk",
-        "iphonesimulator",
-        "swiftc",
-        "-parse-as-library",
-        "-D",
-        "DEVELOPMENT",
-        "-D",
-        "IMAGE_CONTROL_HIT",
-        "-O",
-        "-target",
-        "arm64-apple-ios16.0-simulator",
-        "-sdk",
-        &sdk,
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-    for file in [
-        "apple/swift/ImageLoader.swift",
-        "apple/swift/ImageView.swift",
-        "apple/tool/tests/images/Acceptance.swift",
-        "apple/tool/tests/images/LoaderChecks.swift",
-    ] {
-        args.push(root().join(file).display().to_string());
-    }
-    args.extend(["-o".into(), executable.display().to_string()]);
-    exact_apple_tool::run_swift(&args, &out)?;
-    fs::write(bundle.join("Info.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.exact.images.acceptance</string><key>CFBundleExecutable</key><string>Images</string><key>CFBundleName</key><string>Images</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>MinimumOSVersion</key><string>16.0</string><key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict><key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict></dict></plist>"#).unwrap();
-    fs::write(bundle.join("sample.png"), network::png(40, 20)).unwrap();
-    run(
-        "/usr/bin/codesign",
-        &[
-            "--force".into(),
-            "--sign".into(),
-            "-".into(),
-            bundle.display().to_string(),
-        ],
-    )?;
-    let product = build::Product {
-        bundle,
-        executable,
-        identifier: "org.exact.images.acceptance".into(),
-        executable_bytes: 0,
-        bundle_bytes: 0,
-        ledger: BTreeMap::new(),
-    };
     let mut device = Simulator::named(&name)?;
     let result = (|| -> Result<()> {
         device.install(&product)?;
-        let data = sdk_tool(
-            "xcrun",
-            &[
-                "simctl".into(),
-                "get_app_container".into(),
-                device.id.clone(),
-                product.identifier.clone(),
-                "data".into(),
-            ],
-        )?;
-        let report = std::path::Path::new(&data).join("Documents/images.json");
+        let report = device.documents(&product)?.join("images.json");
         let mut observations = vec![];
         let flight_cases = [
             ("control", ""),
@@ -139,14 +81,7 @@ fn loader_checks(flights_only: bool) -> Result<()> {
                 args.push("--flights-only");
             }
             let pid = device.start(&product, &args)?;
-            let until = Instant::now() + Duration::from_secs(30);
-            while !report.exists() && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            let read = fs::read(&report)
-                .map_err(|e| format!("{seed}: image acceptance produced no readback: {e}"));
-            device.stop(pid)?;
-            let mut row: Value = serde_json::from_slice(&read?).unwrap();
+            let mut row = image_report(&mut device, pid, &report, seed)?;
             let count = *server
                 .counts
                 .lock()
@@ -189,11 +124,98 @@ fn loader_checks(flights_only: bool) -> Result<()> {
             serde_json::to_vec_pretty(&observations).unwrap(),
         )
         .unwrap();
+        if !flights_only {
+            reuse::same_turn(&mut device, &out.join("same-turn"))?;
+            reuse::check(&mut device, &out.join("reuse"))?;
+        }
         Ok(())
     })();
     let deleted = device.delete();
     result?;
     deleted
+}
+
+fn image_report(
+    device: &mut Simulator,
+    pid: i32,
+    report: &std::path::Path,
+    label: &str,
+) -> Result<Value> {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !report.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let read = fs::read(report)
+        .map_err(|e| format!("{label}: image acceptance produced no readback: {e}"));
+    device.stop(pid)?;
+    Ok(serde_json::from_slice(&read?).unwrap())
+}
+
+fn loader_product(
+    out: &std::path::Path,
+    development: bool,
+    checks: &[&str],
+) -> Result<build::Product> {
+    let bundle = out.join("Images.app");
+    fs::create_dir_all(&bundle).unwrap();
+    let sdk = sdk_tool(
+        "xcrun",
+        &[
+            "--sdk".into(),
+            "iphonesimulator".into(),
+            "--show-sdk-path".into(),
+        ],
+    )?;
+    let executable = bundle.join("Images");
+    let mut args: Vec<String> = [
+        "--sdk",
+        "iphonesimulator",
+        "swiftc",
+        "-parse-as-library",
+        "-D",
+        "IMAGE_CONTROL_HIT",
+        "-Osize",
+        "-target",
+        "arm64-apple-ios16.0-simulator",
+        "-sdk",
+        &sdk,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    if development {
+        args.extend(["-D".into(), "DEVELOPMENT".into()]);
+    }
+    for file in [
+        "apple/swift/ImageLoader.swift",
+        "apple/swift/ImageView.swift",
+    ]
+    .into_iter()
+    .chain(checks.iter().copied())
+    {
+        args.push(root().join(file).display().to_string());
+    }
+    args.extend(["-o".into(), executable.display().to_string()]);
+    exact_apple_tool::run_swift(&args, out)?;
+    fs::write(bundle.join("Info.plist"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.exact.images.acceptance</string><key>CFBundleExecutable</key><string>Images</string><key>CFBundleName</key><string>Images</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string><key>MinimumOSVersion</key><string>16.0</string><key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict><key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict></dict></plist>"#).unwrap();
+    fs::write(bundle.join("sample.png"), network::png(40, 20)).unwrap();
+    run(
+        "/usr/bin/codesign",
+        &[
+            "--force".into(),
+            "--sign".into(),
+            "-".into(),
+            bundle.display().to_string(),
+        ],
+    )?;
+    Ok(build::Product {
+        bundle,
+        executable,
+        identifier: "org.exact.images.acceptance".into(),
+        executable_bytes: 0,
+        bundle_bytes: 0,
+        ledger: BTreeMap::new(),
+    })
 }
 
 #[path = "images/admission.rs"]

@@ -185,16 +185,18 @@
 # The clockless image companion validates targets before posting shown input.
 # Image dispatch, publication checks and their outlined routines shift the measured groups.
 # The non-generic target walk removes the shared closure and restores the image, companion and runner attribution.
+# Delivered image reuse and same-turn flight retention reduce the linked Swift group.
+# The image product measures 4,629,656 executable bytes and 4,634,759 bundle bytes.
 "build-source-paths" = 132
-"headers-alignment-and-linkedit" = 88590
-"linker-synthesized" = 38592
+"headers-alignment-and-linkedit" = 90096
+"linker-synthesized" = 38695 # Image reuse adds 95 bytes and the mount and flight changes add 8.
 "resource:Info.plist" = 1406
 "resource:assets/sample.png" = 307
 "resource:hello.plan" = 3390
-"rust-unnamed-data" = 582773
+"rust-unnamed-data" = 582757
 "rust:___rust" = 472
 "rust:addr2line" = 10620
-"rust:alloc" = 323516
+"rust:alloc" = 323124
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
 "rust:core" = 527945
@@ -245,8 +247,8 @@
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1772
-"swift:ExactHello" = 129386
-"system-imports" = 6720
+"swift:ExactHello" = 128089
+"system-imports" = 6680
 
 [images-control]
 # 2831c737 resolves CSS logical insets from inherited direction in the shared layout kernel.

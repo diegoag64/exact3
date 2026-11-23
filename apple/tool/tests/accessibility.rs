@@ -101,8 +101,7 @@ fn the_product_screen_reads_as_a_hand_built_uikit_screen_through_each_state_chan
     deleted
 }
 
-/// The fixture's device bytes, recorded in the lane report, and selection by use read from the
-/// link maps: the fixture links the reader of state and its publisher; hello links neither
+/// Selection by use, read from the device link maps: the fixture links the reader of state and its publisher; hello links neither
 /// (the device ratchet holds hello's bytes).
 #[test]
 #[ignore = "links the product screen's device product from the prepared catalogue"]

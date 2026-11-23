@@ -10,7 +10,7 @@ final class LoadedImage {
     }
     var bytes: Int { image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0 }
 }
-// URLSession owns HTTP reuse. Main owns interests; the decode queue owns only immutable work.
+// URLSession owns the encoded bytes. Main owns interests; the decode queue owns immutable work.
 final class ImageLoader {
     struct Demand {
         let pixels: CGSize
@@ -18,15 +18,17 @@ final class ImageLoader {
         let scale: CGFloat
         let done: (Result<LoadedImage, Error>) -> Void
     }
-    // A flight stays registered, through its decodes, until no waiter is left; a waiter that joins is served by it.
+    // A flight stays registered through its decodes and a same-turn gap between waiters.
     final class Flight {
         var task: URLSessionDataTask?
         var demands: [UUID: Demand] = [:]
         var data: Data?, statusError: Error?, decoding = false
+        var cancellationPosted = false
     }
     let session: URLSession
     private let worker = DispatchQueue(label: "exact.image.decode", qos: .userInitiated)
     private var flights: [URL: Flight] = [:]
+    private var delivered: NSMutableSet?
     private var decoded: [NSString: LoadedImage] = [:]
     private var decodedOrder: [NSString] = []
     private(set) var decodedBytes = 0
@@ -79,13 +81,19 @@ final class ImageLoader {
 #if DEVELOPMENT
             if seed == "image-duplicate-request" { requests += 1; requestCounts[url.absoluteString, default: 0] += 1; session.dataTask(with: url).resume() }
 #endif
-            flight.demands[ticket] = demand; return ticket
+            flight.demands[ticket] = demand
+            decodeNext(url, flight)
+            return ticket
         }
         let flight = Flight(); flight.demands[ticket] = demand; flights[url] = flight
 #if DEVELOPMENT
         requests += 1; requestCounts[url.absoluteString, default: 0] += 1
+        if seed == "image-remembers-unaccepted" { rememberDelivery(url) }
 #endif
-        flight.task = session.dataTask(with: url) { [weak self, weak flight] data, response, error in
+        let policy: URLRequest.CachePolicy = delivered?.contains(url as NSURL) == true
+            ? .returnCacheDataElseLoad : .useProtocolCachePolicy
+        let request = URLRequest(url: url, cachePolicy: policy)
+        flight.task = session.dataTask(with: request) { [weak self, weak flight] data, response, error in
             DispatchQueue.main.async {
                 guard let self = self, let flight = flight, self.flights[url] === flight else { return }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 200
@@ -104,18 +112,24 @@ final class ImageLoader {
     // One decode per key at a time: every demand that shares the key when it finishes receives it.
     private func decodeNext(_ url: URL, _ flight: Flight) {
         guard flights[url] === flight, !flight.decoding, let data = flight.data else { return }
+        guard !flight.demands.isEmpty else {
+            if !flight.cancellationPosted { flights.removeValue(forKey: url) }
+            return
+        }
         flight.decoding = true
 #if DEVELOPMENT
         if seed == "image-forgot-decode-flight" { flights.removeValue(forKey: url) }
         beforeDecode?(url)
 #endif
-        guard let first = flight.demands.values.first else { flight.decoding = false; if flights[url] === flight { flights.removeValue(forKey: url) }; return }
+        guard let first = flight.demands.values.first else { flight.decoding = false; return }
         let key = self.key(url, first), statusError = flight.statusError
         let work = {
             let result = Result { try Self.decode(data, pixels: first.pixels, fit: first.fit, scale: first.scale) }.mapError { statusError ?? $0 }
             DispatchQueue.main.async {
                 flight.decoding = false
-                let tickets = flight.demands.filter { self.key(url, $0.value) == key }.map { $0.key }
+                let tickets = flight.demands.compactMap { ticket, demand in
+                    self.key(url, demand) == key ? ticket : nil
+                }
                 // Waiters that all cancelled during the decode leave nothing in the cache.
                 if !tickets.isEmpty {
 #if DEVELOPMENT
@@ -124,7 +138,20 @@ final class ImageLoader {
 #else
                     let accepted = result
 #endif
-                    if case .success(let loaded) = accepted { self.remember(loaded, key) }
+                    if case .success(let loaded) = accepted {
+                        self.remember(loaded, key)
+                        // Keep the first 1,024 delivered URLs for this loader's lifetime.
+                        // Further URLs use normal HTTP freshness after decoded eviction.
+                        if statusError == nil, (self.delivered?.count ?? 0) < 1024 {
+#if DEVELOPMENT
+                            if self.seed != "image-forgets-delivery" {
+                                self.rememberDelivery(url)
+                            }
+#else
+                            self.rememberDelivery(url)
+#endif
+                        }
+                    }
                     for ticket in tickets { flight.demands.removeValue(forKey: ticket)?.done(accepted) }
                 }
                 self.decodeNext(url, flight)
@@ -139,9 +166,29 @@ final class ImageLoader {
     }
     func cancel(_ url: URL, _ ticket: UUID) {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard let flight = flights[url] else { return }
-        flight.demands.removeValue(forKey: ticket)
-        if flight.demands.isEmpty && !flight.decoding { flight.task?.cancel(); flights.removeValue(forKey: url) }
+        guard let flight = flights[url], flight.demands.removeValue(forKey: ticket) != nil,
+              flight.demands.isEmpty, !flight.cancellationPosted else { return }
+#if DEVELOPMENT
+        if seed == "image-cancels-in-turn" && !flight.decoding {
+            flight.task?.cancel()
+            flights.removeValue(forKey: url)
+            return
+        }
+#endif
+        flight.cancellationPosted = true
+        DispatchQueue.main.async { [weak self, weak flight] in
+            guard let self, let flight, self.flights[url] === flight else { return }
+            flight.cancellationPosted = false
+            if flight.demands.isEmpty {
+                flight.task?.cancel()
+                self.flights.removeValue(forKey: url)
+            }
+        }
+    }
+    private func rememberDelivery(_ url: URL) {
+        let delivered = delivered ?? NSMutableSet()
+        delivered.add(url as NSURL)
+        self.delivered = delivered
     }
     // UIKit permits off-main named asset lookup on iOS 9 and later. Immutable images are safe on any thread.
     // https://developer.apple.com/documentation/uikit/uiimage/init(named:)

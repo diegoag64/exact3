@@ -19,6 +19,10 @@ extension SessionView {
 #else
         let imageSeed = ""
 #endif
+#if IMAGE_ACCEPTANCE
+        view.mountProbe = imageAcceptance?.mountProbe
+        view.mountProbe?.configured(view)
+#endif
 #if CANVAS
         let source = row == nil ? "" : imageSource(snapshot, id)
 #else
@@ -38,7 +42,8 @@ extension SessionView {
 #if !CANVAS
         let revision = snapshot.header.revision
 #endif
-        view.configure(source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, label: snapshot.name(id), loader: imageLoader, seed: imageSeed) { [weak self, weak view] size in
+        let initialSize = view.superview == nil && !seeded("image-requests-before-frame") ? n.frame.size : nil
+        view.configure(source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, label: snapshot.name(id), loader: imageLoader, seed: imageSeed, initialSize: initialSize) { [weak self, weak view] size in
             guard let self = self, let view = view, self.views[id] === view else {return}
 #if CANVAS
             guard let applied = self.snapshot, let mounted = applied.node(id),

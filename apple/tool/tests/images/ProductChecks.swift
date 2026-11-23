@@ -1,7 +1,57 @@
 import UIKit
 final class WeakImage { weak var value: UIView?; init(_ value: UIView) {self.value=value} }
+
+final class ImageMountProbe {
+    private var views: [ObjectIdentifier: WeakImage] = [:]
+    private var created = 0, retired = 0, demands = 0, cancelled = 0
+    private var replacements: [[String: Any]] = []
+
+    func configured(_ view: SceneImageView) {
+        let key = ObjectIdentifier(view)
+        if views[key]?.value !== view {
+            views[key] = WeakImage(view)
+            created += 1
+        }
+    }
+
+    func removed(_ view: SceneImageView, cancelled: Bool) {
+        views[ObjectIdentifier(view)] = nil
+        retired += 1
+        if cancelled { self.cancelled += 1 }
+    }
+
+    func requested(_ view: SceneImageView, from: CGSize, to: CGSize, replacing: Bool) {
+        demands += 1
+        if replacing {
+            cancelled += 1
+            replacements.append([
+                "node": view.tag, "from": [from.width, from.height], "to": [to.width, to.height],
+            ])
+        }
+    }
+
+    func read(_ mounted: [SceneImageView], visible: [SceneImageView], elapsed: Double) -> [String: Any] {
+        let reading: [String: Any] = [
+            "created": created, "removed": retired, "demands": demands, "cancelled": cancelled,
+            "replacements": replacements, "elapsedMs": elapsed, "mounted": urls(mounted),
+            "visible": urls(visible),
+        ]
+        created = 0; retired = 0; demands = 0; cancelled = 0
+        replacements.removeAll()
+        return reading
+    }
+
+    private func urls(_ views: [SceneImageView]) -> [String] {
+        views.compactMap { $0.readback()["source"] as? String }.sorted()
+    }
+}
+
 final class ImageProductChecks {
     weak var host: SessionView?
+    let mountProbe = CommandLine.arguments.contains("--image-mount") ? ImageMountProbe() : nil
+    var firstMount: [String: Any] = [:]
+    var mountStarted = CACurrentMediaTime()
+    var firstMountRevision: UInt64?
     var stage = 0, attempts = 0
     var failures: [String] = []
     var identities: [UInt32: ObjectIdentifier] = [:]
@@ -28,6 +78,7 @@ final class ImageProductChecks {
     }
     func step() {
         guard let host=host, let snapshot=host.snapshot else {return}
+        if let mountProbe { checkMount(host, snapshot.header.revision, mountProbe); return }
         attempts += 1
         if attempts > 600 {failures.append("product-timeout-stage-\(stage): \(host.failure?.text ?? "")");finish();return}
         let rows=grid(host)
@@ -64,6 +115,42 @@ final class ImageProductChecks {
             finish();return
         }
         poll()
+    }
+
+    func checkMount(_ host: SessionView, _ revision: UInt64, _ probe: ImageMountProbe) {
+        guard CACurrentMediaTime() - mountStarted < 15 else {
+            writeMount(["error": "image list did not settle", "first": firstMount,
+                        "refusal": host.failure?.text ?? ""])
+            return
+        }
+        guard let scroll = host.views.values.compactMap({ $0 as? UIScrollView }).first,
+              scroll.contentSize.height > scroll.bounds.height, host.presentationIsSettled else {
+            poll(); return
+        }
+        let mounted = host.views.values.compactMap { $0 as? SceneImageView }
+        let visible = mounted.filter { scroll.bounds.intersects($0.convert($0.bounds, to: scroll)) }
+        guard visible.count == 10, mounted.allSatisfy({ $0.image?.cgImage?.width == 40 }),
+              firstMountRevision != revision else {
+            poll(); return
+        }
+        let row = probe.read(mounted, visible: visible, elapsed: (CACurrentMediaTime() - mountStarted) * 1000)
+        if firstMount.isEmpty {
+            firstMount = row
+            firstMountRevision = revision
+            mountStarted = CACurrentMediaTime()
+            scroll.setContentOffset(
+                CGPoint(x: scroll.contentOffset.x, y: scroll.contentOffset.y + scroll.bounds.height),
+                animated: false)
+            poll()
+        } else {
+            writeMount(["first": firstMount, "scroll": row])
+        }
+    }
+
+    private func writeMount(_ report: [String: Any]) {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try! JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]).write(
+            to: directory.appendingPathComponent("image-mount.json"), options: .atomic)
     }
     func compare(_ host: SessionView,_ rows:[(UInt32,SceneImageView)]) {
         let modes:[UIView.ContentMode]=[.scaleToFill,.scaleAspectFit,.scaleAspectFill,.center,.scaleAspectFit]

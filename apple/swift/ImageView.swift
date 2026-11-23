@@ -18,6 +18,9 @@ final class SceneImageView: UIImageView {
     private var identity = UUID()
     private var source = "", kind: UInt32 = 0, fit: UInt32 = 0
     private var pixels = CGSize.zero, natural = CGSize.zero
+#if IMAGE_ACCEPTANCE
+    weak var mountProbe: ImageMountProbe?
+#endif
 #if DEVELOPMENT
     private var seed = ""
     private var loadFailure = ""
@@ -41,12 +44,18 @@ final class SceneImageView: UIImageView {
 #endif
     deinit { if let (url, ticket) = interest { loader?.cancel(url, ticket) } }
     func cancelImage() {
+#if IMAGE_ACCEPTANCE
+        if !source.isEmpty {
+            mountProbe?.removed(self, cancelled: interest != nil)
+        }
+#endif
         identity = UUID()
         if !seeded("image-stale-response"), let (url, ticket) = interest { loader?.cancel(url, ticket) }
         interest = nil; image = nil; pixels = .zero; natural = .zero
     }
     func configure(source: String, kind: UInt32, fit: UInt32, tint: UIColor?, label: String,
-                   loader: ImageLoader, seed: String = "", onNatural: ((CGSize?) -> Void)? = nil) {
+                   loader: ImageLoader, seed: String = "", initialSize: CGSize? = nil,
+                   onNatural: ((CGSize?) -> Void)? = nil) {
         let refit = self.fit != fit
         self.onNatural = onNatural
 #if DEVELOPMENT
@@ -77,11 +86,11 @@ final class SceneImageView: UIImageView {
         applyImageTint()
 #endif
         updateMode()
-        if kind != 2 { requestIfSized(changed || refit) }
+        if kind != 2 { requestIfSized(changed || refit, in: (kind == 0 ? initialSize : nil) ?? bounds.size) }
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        if kind != 2 { requestIfSized(false) }
+        if kind != 2 { requestIfSized(false, in: bounds.size) }
         updateMode()
     }
     private func updateMode() {
@@ -95,11 +104,17 @@ final class SceneImageView: UIImageView {
         }
         clipsToBounds = chosen == 3 || chosen == 4
     }
-    private func requestIfSized(_ changed: Bool) {
+    private func requestIfSized(_ changed: Bool, in points: CGSize) {
         guard let loader = loader, !source.isEmpty else { return }
         let scale = window?.screen.scale ?? UIScreen.main.scale
-        let size = CGSize(width: max(1,ceil((bounds.width > 0 ? bounds.width : 512) * scale)), height: max(1,ceil((bounds.height > 0 ? bounds.height : 512) * scale)))
+        let size = CGSize(width: max(1, ceil((points.width > 0 ? points.width : 512) * scale)),
+                          height: max(1, ceil((points.height > 0 ? points.height : 512) * scale)))
         guard changed || size != pixels else { return }
+#if IMAGE_ACCEPTANCE
+        if kind == 0 {
+            mountProbe?.requested(self, from: pixels, to: size, replacing: interest != nil)
+        }
+#endif
         pixels = size
         identity = UUID()
         let expected = identity
