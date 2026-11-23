@@ -6,11 +6,10 @@ mod common;
 
 use common::{id, playing, Rng, Seeded};
 use exact_game_clips::{
-    Blending, Clip, ClipId, Key, Kind, Library, Mode, Playing, Retarget, Space, SpaceId, Spring,
-    ONE,
+    Blending, Clip, ClipId, Key, Kind, Library, Mode, Playing, Space, SpaceId, Spring, ONE,
 };
 use exact_game_core::math::{acos, cos, Quat, Vec2, Vec3};
-use exact_game_core::{Curve, Tick, Track};
+use exact_game_core::{Curve, Phase, Tick, Track};
 
 // ---- Blends ----
 
@@ -149,13 +148,6 @@ fn a_one_tick_cycle_is_a_lap_a_tick() {
 /// every mode: a new blend starts at its start.
 #[test]
 fn a_blend_of_one_clip_crosses_what_a_run_of_it_crosses_in_a_world() {
-    let clip = Clip::build("ten", 10)
-        .marker(0, "start")
-        .marker(5, "mid")
-        .marker(10, "end");
-    let clip = clip.finish().unwrap();
-    let space = Space::line("ten", &[(0.0, clip.id())]);
-    let library = Library::new(vec![clip], vec![space]).unwrap();
     for (mode, rate) in [
         (Mode::Loop, ONE),
         (Mode::PingPong, 3 * ONE),
@@ -165,14 +157,13 @@ fn a_blend_of_one_clip_crosses_what_a_run_of_it_crosses_in_a_world() {
             scene: common::Scene::Empty,
             ..Default::default()
         });
-        let phase = if rate < 0 { 10 * ONE as u32 } else { 0 };
+        let phase = if rate < 0 { 20 * ONE as u32 } else { 0 };
         let (run, blend) = sim.edit(|w| {
-            w.insert_resource(library.clone());
-            let mut blending = Blending::new(SpaceId::of("ten"), [0.0, 0.0]);
+            let mut blending = Blending::new(SpaceId::of("plane"), [0.0, 0.0]);
             blending.set_rate(rate);
             blending.set_mode(mode);
             blending.seek(if rate < 0 { 1 << 32 } else { 0 });
-            let run = w.spawn(playing("ten", mode, rate, phase));
+            let run = w.spawn(playing("short", mode, rate, phase));
             (run, w.spawn(blending))
         });
         for tick in 0..40 {
@@ -652,29 +643,30 @@ fn a_spring_outside_its_range_is_refused_by_name() {
 
 /// Whether a retarget of `track` toward `to` at tick 5 and each phase is continuous
 /// and ends on `to`.
-fn continuous<T: exact_game_clips::Affine>(track: Track<T>, to: T, wide: fn(T) -> [f32; 4]) {
+fn continuous<T: exact_game_core::TrackValue>(track: Track<T>, to: T, wide: fn(T) -> [f32; 4]) {
     for phase in [0.0, 0.25, 0.5] {
         let before = wide(track.at(Tick(5), phase));
-        let moved = track.retarget(Tick(5), phase, to, 4).unwrap();
-        let after = wide(moved.at(Tick(5), phase));
+        let phase = Phase::from_bits((phase * 65536.0) as u16);
+        let moved = track.retarget(Tick(5), phase, to, 4);
+        let after = wide(moved.at(Tick(5), phase.as_f32()));
         let gap = (0..4)
             .map(|i| (before[i] - after[i]).abs())
             .fold(0.0, f32::max);
-        assert!(gap < 1e-5, "at phase {phase}: {before:?} to {after:?}");
+        assert!(gap < 1e-5, "at phase {phase:?}: {before:?} to {after:?}");
         assert_eq!(wide(moved.at(Tick(10), 0.0)), wide(to));
     }
 }
 
-/// A retarget is exact for an affine value at phases 0, 0.25 and 0.5, and refused for
-/// a rotation at a phase past zero and for a duration of zero.
+/// A retarget is exact for every value kind at phases 0, 0.25 and 0.5.
 #[test]
-fn a_retarget_is_exact_or_refused() {
-    fn track<T: exact_game_clips::Affine>(value: T, target: T) -> Track<T> {
+fn a_retarget_is_exact_between_ticks() {
+    fn track<T: exact_game_core::math::Lerp>(value: T, target: T) -> Track<T> {
         let curve = Curve::EaseInOut;
         Track {
             value,
             target,
             start: Tick(2),
+            phase: Phase::ZERO,
             ticks: 8,
             curve,
         }
@@ -690,27 +682,11 @@ fn a_retarget_is_exact_or_refused() {
         value: Quat::IDENTITY,
         target: turn(90.0),
         start: Tick(0),
+        phase: Phase::ZERO,
         ticks: 4,
         curve: Curve::Linear,
     };
-    let refused = rotation
-        .retarget(Tick(1), 0.5, turn(-90.0), 4)
-        .unwrap_err()
-        .0;
-    assert!(refused.contains("retarget at phase 0"), "{refused}");
-    assert!(refused.contains("`Track::retarget`"), "{refused}");
-    // At a whole tick it starts where the rotation is, to the rounding of bringing it
-    // back to length one.
-    let at_tick = rotation.retarget(Tick(1), 0.0, turn(-90.0), 4).unwrap();
-    let gap = apart(at_tick.at(Tick(1), 0.0), rotation.at(Tick(1), 0.0));
-    assert!(
-        gap < 1e-3,
-        "a rotation retargeted at a whole tick turns {gap}°"
-    );
-    let refused = Track::constant(1.0f32).retarget(Tick(1), 0.0, 2.0, 0);
-    assert!(refused.unwrap_err().0.contains("at least one tick"));
-    let refused = rotation.retarget(Tick(1), 0.0, turn(-90.0), 0);
-    assert!(refused.unwrap_err().0.contains("at least one tick"));
+    continuous(rotation, turn(-90.0), |q| [q.x, q.y, q.z, q.w]);
 }
 
 // ---- The rotation mean near ties ----
@@ -1173,81 +1149,6 @@ fn seeded_spring_whose_turns_saturate_is_refused() {
     let refused = check_phase(Seeded::TurnsSaturate).unwrap_err();
     println!("refused: {refused}");
     assert!(refused.contains("from a tick before"), "{refused}");
-}
-
-// ---- A retarget near its end ----
-
-/// A track retargeted with a seed in a development build.
-fn retargeted(
-    track: &Track<f32>,
-    phase: f32,
-    target: f32,
-    ticks: u32,
-    seeded: Seeded,
-) -> Result<Track<f32>, String> {
-    #[cfg(debug_assertions)]
-    let moved = exact_game_clips::retarget_seeded(track, Tick(5), phase, target, ticks, seeded);
-    #[cfg(not(debug_assertions))]
-    let moved = track.retarget(Tick(5), phase, target, ticks);
-    let _ = seeded;
-    moved.map_err(|e| e.0)
-}
-
-/// A retarget whose inversion would round away is refused, naming an earlier phase or
-/// a longer duration: for every curve, a number retargeted over one tick at phases
-/// 0.75, 0.99, 0.9999 and 1 is continuous within 2^-12 of its distance to the target,
-/// or refused. At 0.75 every curve is kept, and at 1 every curve is refused.
-fn check_near_one(seeded: Seeded) -> Result<(), String> {
-    let curves = [
-        Curve::Linear,
-        Curve::EaseIn,
-        Curve::EaseOut,
-        Curve::EaseInOut,
-        Curve::Step,
-    ];
-    for curve in curves {
-        let track = Track {
-            value: 1.0f32,
-            target: 5.0,
-            start: Tick(2),
-            ticks: 8,
-            curve,
-        };
-        for phase in [0.75, 0.99, 0.9999, 1.0] {
-            let here = track.at(Tick(5), phase);
-            match retargeted(&track, phase, -2.0, 1, seeded) {
-                Err(why) => {
-                    let named = why.contains("an earlier phase") && why.contains("more ticks");
-                    ensure!(
-                        phase != 0.75 && (named || phase == 1.0),
-                        "{curve:?} at phase {phase}: refused, {why}"
-                    );
-                }
-                Ok(moved) => {
-                    let jump = (moved.at(Tick(5), phase) - here).abs();
-                    let distance = (here + 2.0).abs();
-                    ensure!(
-                        phase != 1.0 && jump <= distance / 4096.0,
-                        "{curve:?} at phase {phase}: kept, and it moves {jump} of {distance}"
-                    );
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn a_retarget_whose_inversion_would_round_away_is_refused() {
-    check_near_one(Seeded::None).unwrap();
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_retarget_kept_near_its_end_is_refused() {
-    let refused = check_near_one(Seeded::NearOneKept).unwrap_err();
-    println!("refused: {refused}");
-    assert!(refused.contains("kept, and it moves"), "{refused}");
 }
 
 // ---- Names and ids ----

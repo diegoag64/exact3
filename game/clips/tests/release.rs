@@ -18,10 +18,6 @@ const PROBE: &[(&str, &str)] = &[
         "pub fn b() { let _ = exact_game_clips::sample_seeded; }",
     ),
     (
-        "retarget_seeded",
-        "pub fn c() { let _ = exact_game_clips::retarget_seeded::<f32>; }",
-    ),
-    (
         "seeded",
         "pub fn d() { let _ = exact_game_clips::Library::seeded; }",
     ),

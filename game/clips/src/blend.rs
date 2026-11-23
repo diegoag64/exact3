@@ -6,29 +6,7 @@ use crate::play::{self, fraction, travel, Crossed, Mode, Playing, Run, ONE};
 use crate::sample::Sampled;
 use crate::{seeded, Seeded};
 use exact_game_core::math::Vec3;
-use exact_game_core::{Data, Entity, World};
-
-/// How a crossfade's weight moves from the first run to the second.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
-#[data(name = "clips.Ease")]
-pub enum Ease {
-    Linear,
-    In,
-    Out,
-    InOut,
-}
-
-impl Ease {
-    /// The second run's weight a fraction `t` of the way through a fade.
-    pub fn at(self, t: f32) -> f32 {
-        match self {
-            Ease::Linear => t,
-            Ease::In => t * t,
-            Ease::Out => t * (2.0 - t),
-            Ease::InOut => t * t * (3.0 - 2.0 * t),
-        }
-    }
-}
+use exact_game_core::{Curve, Data, Entity, World};
 
 /// A crossfade, saved beside the [`Playing`] it fades to: the run it fades from, and
 /// how far the fade is. Both runs advance through it. A finished fade stays, and
@@ -39,7 +17,7 @@ pub struct Fading {
     pub from: Playing,
     pub elapsed: u32,
     pub ticks: u32,
-    pub ease: Ease,
+    pub ease: Curve,
 }
 
 impl Fading {
@@ -52,7 +30,7 @@ impl Fading {
             true => 1.0,
             false => ((self.elapsed as f32 + phase) / self.ticks as f32).min(1.0),
         };
-        let to = self.ease.at(t);
+        let to = self.ease.ease(t);
         [1.0 - to, to]
     }
 
@@ -82,7 +60,7 @@ impl Fading {
 /// # Panics
 /// When the entity has no `Playing`.
 #[track_caller]
-pub fn fade(w: &mut World, entity: Entity, to: Playing, ticks: u32, ease: Ease) {
+pub fn fade(w: &mut World, entity: Entity, to: Playing, ticks: u32, ease: Curve) {
     let from = w
         .get::<Playing>(entity)
         .map(|p| *p)

@@ -635,6 +635,7 @@ impl Game for Probe {
                 value: 0.0,
                 target: 1.0,
                 start: Tick(gauge.level as u64),
+                phase: Default::default(),
                 ticks: 6,
                 curve: Curve::Linear,
             };

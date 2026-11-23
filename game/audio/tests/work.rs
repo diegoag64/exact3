@@ -72,6 +72,7 @@ fn busy(n: u32) -> Vec<AudioCommand> {
                 value: 1.0,
                 target: 1.5,
                 start: Tick(10),
+                phase: Default::default(),
                 ticks: 20,
                 curve: Curve::EaseIn,
             },

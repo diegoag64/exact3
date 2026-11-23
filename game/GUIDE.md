@@ -120,6 +120,7 @@ fn guide_registration() -> Registration {
         .list(exact_game_2d::list())
         .list(exact_game_audio::list())
         .list(exact_game_clips::list())
+        .content::<Library>()
         .list(exact_game_render_core::list());
     kinematic::register::<GuideLimits>(collide::register::<GuideGrid>(registration))
 }
@@ -294,6 +295,7 @@ fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
             value: 0.2,
             target: 0.5,
             start: actor.voice_started,
+            phase: Default::default(),
             ticks: 30,
             curve: Curve::EaseOut,
         }));
@@ -449,7 +451,7 @@ What goes wrong: an invalid arrival radius says “arrive: `slow_radius` (…) m
 
 The one thing to know is to put animation in saved time only when a tick needs its result.
 
-A tick-known clip lives in saved `Library`, is identified by name hash, and advances through saved `Playing`; its library digest belongs in the build's content identity. Channels hold keys, markers report crossed moments, and an optional root channel moves the entity. A presentation-only clip is art: keep it outside `Library` and sample it with `sample` or `Cursor`. `Track`, `Spring`, and `Retarget` evaluate in closed form without per-tick integration.
+A tick-known clip lives in the content resource `Library`, is identified by name hash, and advances through saved `Playing`; its library digest belongs in each save's content identity. Channels hold keys, markers report crossed moments, and an optional root channel moves the entity. A presentation-only clip is art: keep it outside `Library` and sample it with `sample` or `Cursor`. `Track` and `Spring` evaluate in closed form without per-tick integration, and `Track::retarget` starts exactly between ticks.
 
 ```rust
 fn animation_library() -> Library {
@@ -470,6 +472,7 @@ pub fn presentation_track(start: Tick) -> Track<f32> {
         value: 0.0,
         target: 1.0,
         start,
+        phase: Default::default(),
         ticks: 12,
         curve: Curve::EaseInOut,
     }

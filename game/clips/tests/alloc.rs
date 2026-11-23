@@ -3,7 +3,7 @@
 
 mod common;
 
-use exact_game_clips::{advance, advance_into, Clip, Crossed, Library, Mode};
+use exact_game_clips::{advance, advance_into, Crossed, Mode};
 use exact_game_core::World;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,22 +34,16 @@ static COUNTING: Counting = Counting;
 /// How many times a tick of `advance` allocated, over 1,000 ticks of eight looping
 /// runs that cross markers, after the first.
 fn allocations(advance: &mut dyn FnMut(&World, &mut Vec<Crossed>)) -> Result<u64, String> {
-    let clip = Clip::build("loop", 4)
-        .marker(0, "a")
-        .marker(2, "b")
-        .finish();
-    let library = Library::new(vec![clip.unwrap()], vec![]).unwrap();
     let mut sim = common::sim(common::Args {
         scene: common::Scene::Empty,
         ..Default::default()
     });
     sim.edit(|w| {
-        w.insert_resource(library);
         for _ in 0..8 {
             w.spawn(common::playing(
-                "loop",
+                "idle",
                 Mode::Loop,
-                exact_game_clips::ONE * 3 / 2,
+                exact_game_clips::ONE * 40,
                 0,
             ));
         }

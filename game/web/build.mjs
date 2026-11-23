@@ -127,7 +127,7 @@ export function assertOrderedSpatialOnly(names) {
   assert.deepEqual(other, [], `non-spatial ordered map bodies linked: ${other.join(', ')}`);
 }
 export const refusalSources = [
-  ['game/data/src/refusal.rs', 3], ['game/web/src/refusal.rs', 53], ['game/2d/src/refusal.rs', 14],
+  ['game/data/src/refusal.rs', 3], ['game/web/src/refusal.rs', 59], ['game/2d/src/refusal.rs', 14],
   ['game/render-core/src/refusal.rs', 50], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 11],
   ['game/input/src/refusal.rs', 2], ['game/fixtures/lantern-field/src/refusal.rs', 2],
@@ -280,8 +280,8 @@ export async function build(argv = process.argv) {
     else shippedJsLines += lines;
   }
   const jsLines = shippedJsLines + buildJsLines;
-  // Rust 940, shipped JavaScript 402 (never grows) and build script 443.
-  assert(rustLines <= 940 && shippedJsLines <= 402 && buildJsLines <= 443, `source ceiling: Rust ${rustLines}/940, shipped JS ${shippedJsLines}/402, build.mjs ${buildJsLines}/443`);
+  // Rust 946: the 940 base plus six required content-class and header-refusal declarations; shipped JavaScript 402 (never grows) and build script 443.
+  assert(rustLines <= 946 && shippedJsLines <= 402 && buildJsLines <= 443, `source ceiling: Rust ${rustLines}/946, shipped JS ${shippedJsLines}/402, build.mjs ${buildJsLines}/443`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   // Development, tests and native builds stay on the pinned stable compiler.
   const toolchain = development ? { name: 'stable', nightly: false, kind: null } : selectToolchain(argv, process.env);
@@ -397,7 +397,7 @@ export async function build(argv = process.argv) {
     const { instrument } = await import('./tests/inject.mjs');
     const test = instrument(baseSources['./host.mjs'], baseSources['./worker.mjs'], seed, html);
     const checkProtocol = protocol({ ...messages, stats: { id: 'integer' }, lose: { id: 'integer' }, measure: { id: 'integer' }, rate: { id: 'integer' }, wakeTick: { id: 'integer' }, growNext: { id: 'integer' }, armResume: { id: 'integer' }, rawInput: { id: 'integer', bytes: 'bytes' } });
-    await writeFile(`${dist}/check/index.html`, test.html); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`);
+    await writeFile(`${dist}/check/index.html`, test.html); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`); await copyFile(`${dist}/names.json`, `${dist}/check/names.json`);
     if (development) {
       await writeFile(`${dist}/check/host.mjs`, test.host); await writeFile(`${dist}/check/worker.mjs`, test.worker); await writeFile(`${dist}/check/protocol.mjs`, checkProtocol);
       for (const name of ['schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs']) await writeFile(`${dist}/check/${name}`, baseSources[`./${name}`]);
@@ -414,7 +414,7 @@ export async function build(argv = process.argv) {
     await writeFile(`${dist}/check/probes.wasm`, probes);
     const worker = baseSources['./worker.mjs'].replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'").replace('// Test worker seam.', "let testTable = '';").replace('const { canvas, facts, options } = data;', "const { canvas, facts, options } = data; testTable = options.table ?? '';").replace("fetch(new URL('./refusals.json', import.meta.url))", "fetch(new URL(testTable || './refusals.json', import.meta.url))");
     const checkHtml = (development ? html : prodHtml).replace('allowFallback:', "wasm: query.get('wasm') ?? '', table: query.get('table') ?? '', allowFallback:");
-    await writeFile(`${dist}/check/index.html`, checkHtml); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`);
+    await writeFile(`${dist}/check/index.html`, checkHtml); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`); await copyFile(`${dist}/names.json`, `${dist}/check/names.json`);
     if (development) {
       await writeFile(`${dist}/check/worker.mjs`, worker);
       for (const name of ['host.mjs', 'browser-check.mjs', 'schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'protocol.mjs']) await writeFile(`${dist}/check/${name}`, baseSources[`./${name}`]);

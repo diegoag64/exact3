@@ -6,6 +6,8 @@
 //! saved state packed with no tag on any row. A release reads it without names.
 //! Neither the hash nor a save depends on the rows a page holds: a save written at
 //! one page size loads at the other.
+//! No landed save used `CONTENT` before this layout: clip libraries were `PACKED`,
+//! which a content registration refuses by name.
 
 use crate::chance::CHANCE_ID;
 use crate::data::{Data, DecodeError, Hasher, Reader, Shape, Wire, Writer};
@@ -27,35 +29,54 @@ const VERSION: u32 = 5;
 /// How a column or a resource is stored in a save: every present row, packed in
 /// entity order. It is the one form there is.
 const PACKED: u8 = 0;
+/// A content resource: its digest is in the entry and its value section is empty.
+const CONTENT: u8 = 1;
 
 /// Why a save was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadError {
-    /// The bytes are not a save of this engine.
+    #[doc = "The bytes are not a save of this engine."]
     NotASave,
-    /// The save's format version is not the one this build reads.
+    #[doc = "The save's format version is not the one this build reads."]
     Version { saved: u32 },
-    /// The save was made under another chance mix.
+    #[doc = "The save was made under another chance mix."]
     Chance { saved: u64, current: u64 },
-    /// The save holds a component this game does not register.
+    #[doc = "The save holds a component this game does not register."]
     UnknownComponent { id: u64 },
-    /// The save holds a resource this game does not register.
+    #[doc = "The save holds a resource this game does not register."]
     UnknownResource { id: u64 },
-    /// The save holds state of a capability this game does not register.
+    #[doc = "The header names one resource more than once."]
+    DuplicateResource { id: u64 },
+    #[doc = "A content resource has bytes in its value section."]
+    ContentSection { id: u64 },
+    #[doc = "The save holds state of a capability this game does not register."]
     UnknownCapability { name: String },
-    /// A column or a resource is stored in a form this build does not read.
+    #[doc = "A column or resource is stored in a form this build does not read."]
     UnknownStorage { id: u64, storage: u8 },
-    /// The save was made at another tick rate.
+    #[doc = "A resource changed between ordinary saved state and immutable content."]
+    ResourceClass {
+        id: u64,
+        name: &'static str,
+        saved_content: bool,
+    },
+    #[doc = "The save was made at another tick rate."]
     Mismatch {
         what: &'static str,
         saved: u32,
         current: u32,
     },
-    /// The game's registration is refused.
+    #[doc = "A content resource differs from the one that wrote the save."]
+    ContentMismatch {
+        id: u64,
+        name: &'static str,
+        saved: u64,
+        current: u64,
+    },
+    #[doc = "The game's registration is refused."]
     Registration(SimError),
-    /// A section does not decode.
+    #[doc = "A section does not decode."]
     Decode(DecodeError),
-    /// A relation row breaks a rule of the parent relation at this entity.
+    #[doc = "A relation row breaks a rule of the parent relation at this entity."]
     Links { entity: Entity, rule: LinkRule },
 }
 
@@ -69,52 +90,23 @@ impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotASave => f.write_str("the bytes are not a save of this engine"),
-            Self::Version { saved } => {
-                write!(
-                    f,
-                    "the save's format is version {saved}; this build reads {VERSION}"
-                )
+            Self::Version { saved } => write!(f, "the save's format is version {saved}; this build reads {VERSION}"),
+            Self::Chance { saved, current } => write!(f, "the save was made under chance mix {saved:#018x}; this build's is {current:#018x}"),
+            Self::UnknownComponent { id } => write!(f, "the save holds component {id:#018x}, which this game does not register; register its list, or migrate the save"),
+            Self::UnknownResource { id } => write!(f, "the save holds resource {id:#018x}, which this game does not register"),
+            Self::DuplicateResource { id } => write!(f, "the save's header names resource {id:#018x} twice; write each resource once"),
+            Self::ContentSection { id } => write!(f, "the content resource {id:#018x} has a non-empty value section; write its digest in the header and leave its section empty"),
+            Self::UnknownCapability { name } => write!(f, "the save holds state of the capability `{name}`, which this game does not register"),
+            Self::UnknownStorage { id, storage } => write!(f, "{id:#018x} is stored in form {storage}, which this build does not read"),
+            Self::ResourceClass { id: _, name, saved_content } => {
+                let (saved, current) = if *saved_content { ("content", "an ordinary resource") } else { ("an ordinary resource", "content") };
+                write!(f, "the resource `{name}` is {saved} in the save and {current} in this build; register it as content in both builds, or migrate the save")
             }
-            Self::Chance { saved, current } => write!(
-                f,
-                "the save was made under chance mix {saved:#018x}; this build's is {current:#018x}"
-            ),
-            Self::UnknownComponent { id } => write!(
-                f,
-                "the save holds component {id:#018x}, which this game does not register; \
-                 register its list, or migrate the save"
-            ),
-            Self::UnknownResource { id } => write!(
-                f,
-                "the save holds resource {id:#018x}, which this game does not register"
-            ),
-            Self::UnknownCapability { name } => write!(
-                f,
-                "the save holds state of the capability `{name}`, which this game does not register"
-            ),
-            Self::UnknownStorage { id, storage } => {
-                write!(
-                    f,
-                    "{id:#018x} is stored in form {storage}, which this build does not read"
-                )
-            }
-            Self::Mismatch {
-                what,
-                saved,
-                current,
-            } => {
-                write!(
-                    f,
-                    "the save's {what} is {saved}; the game registers {current}"
-                )
-            }
+            Self::Mismatch { what, saved, current } => write!(f, "the save's {what} is {saved}; the game registers {current}"),
+            Self::ContentMismatch { id: _, name, saved, current } => write!(f, "the content `{name}` has digest {current:#018x}, but the save names {saved:#018x}; use the content that wrote the save, or start a new game"),
             Self::Registration(error) => error.fmt(f),
             Self::Decode(error) => error.fmt(f),
-            Self::Links { entity, rule } => write!(
-                f,
-                "the save's parent relation is broken at {entity}: {rule}; a save this engine \
-                 wrote holds no such row"
-            ),
+            Self::Links { entity, rule } => write!(f, "the save's parent relation is broken at {entity}: {rule}; a save this engine wrote holds no such row"),
         }
     }
 }
@@ -125,6 +117,8 @@ impl std::error::Error for LoadError {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct SaveHeader {
     pub identity: Identity,
+    /// Content resources as `(id, digest)`, in id order.
+    pub content: Vec<(u64, u64)>,
     pub description: crate::Description,
     pub tick: crate::Tick,
     pub seed: u64,
@@ -134,7 +128,14 @@ pub struct SaveHeader {
 /// One column or resource of a save's header.
 pub(crate) struct Entry {
     pub id: u64,
-    pub shape: Shape,
+    pub shape: Option<Shape>,
+    pub digest: Option<u64>,
+}
+
+impl Entry {
+    pub(crate) fn shape(&self) -> &Shape {
+        self.shape.as_ref().expect("a packed entry has a shape")
+    }
 }
 
 /// A save taken apart: its header, and each section's bytes.
@@ -148,6 +149,7 @@ pub(crate) struct Parsed<'a> {
     pub tick: u64,
     pub seed: u64,
     pub args: &'a [u8],
+    pub content_args: &'a [u8],
     pub allocator: &'a [u8],
     pub column_rows: Vec<&'a [u8]>,
     pub resource_values: Vec<&'a [u8]>,
@@ -160,17 +162,28 @@ pub(crate) struct Parsed<'a> {
 
 impl<'a> Parsed<'a> {
     #[inline(never)]
-    fn read_entries(r: &mut Reader<'a>) -> Result<Vec<Entry>, LoadError> {
-        let mut entries = Vec::new();
-        for _ in 0..r.count()? {
-            let (id, storage) = (r.u64()?, r.u8()?);
-            if storage != PACKED {
-                return Err(LoadError::UnknownStorage { id, storage });
+    fn read_entries(r: &mut Reader<'a>, content: bool) -> Result<Vec<Entry>, LoadError> {
+        let at = r.position();
+        let count = r.count()?;
+        if count > r.rest().len() / 9 {
+            return Err(DecodeError::Invalid {
+                at,
+                what: "a count whose entries fit in the remaining bytes",
             }
-            entries.push(Entry {
-                id,
-                shape: Shape::decode(r)?,
-            });
+            .into());
+        }
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (id, storage) = (r.u64()?, r.u8()?);
+            let (shape, digest) = match storage {
+                PACKED => (Some(Shape::decode(r)?), None),
+                CONTENT if content => (None, Some(r.u64()?)),
+                _ => return Err(LoadError::UnknownStorage { id, storage }),
+            };
+            if content && entries.iter().any(|entry: &Entry| entry.id == id) {
+                return Err(LoadError::DuplicateResource { id });
+            }
+            entries.push(Entry { id, shape, digest });
         }
         Ok(entries)
     }
@@ -202,11 +215,24 @@ impl<'a> Parsed<'a> {
             });
         }
         let args_shape = Shape::decode(r)?;
-        let columns = Self::read_entries(r)?;
-        let resources = Self::read_entries(r)?;
-        let (tick, seed, args, allocator) = (r.u64()?, r.u64()?, r.bytes()?, r.bytes()?);
+        let columns = Self::read_entries(r, false)?;
+        let resources = Self::read_entries(r, true)?;
+        let (tick, seed, args) = (r.u64()?, r.u64()?, r.bytes()?);
+        let content_args = if resources.iter().any(|entry| entry.digest.is_some()) {
+            r.bytes()?
+        } else {
+            args
+        };
+        let allocator = r.bytes()?;
         let column_rows = Self::read_sections(r, columns.len())?;
         let resource_values = Self::read_sections(r, resources.len())?;
+        if let Some((entry, _)) = resources
+            .iter()
+            .zip(&resource_values)
+            .find(|(entry, value)| entry.digest.is_some() && !value.is_empty())
+        {
+            return Err(LoadError::ContentSection { id: entry.id });
+        }
         let (input, messages, cues, digest) = (r.bytes()?, r.bytes()?, r.bytes()?, r.u64()?);
         let mut capabilities = Vec::new();
         for _ in 0..r.count()? {
@@ -223,6 +249,7 @@ impl<'a> Parsed<'a> {
             tick,
             seed,
             args,
+            content_args,
             allocator,
             column_rows,
             resource_values,
@@ -249,13 +276,31 @@ impl Sim {
         let p = Parsed::read(bytes)?;
         Ok(SaveHeader {
             identity: p.identity,
+            content: p
+                .resources
+                .iter()
+                .filter_map(|e| e.digest.map(|digest| (e.id, digest)))
+                .collect(),
             tick: crate::Tick(p.tick),
             seed: p.seed,
             arguments: p.args.to_vec(),
             description: crate::Description {
                 arguments: p.args_shape,
-                columns: p.columns.into_iter().map(|e| (e.id, e.shape)).collect(),
-                resources: p.resources.into_iter().map(|e| (e.id, e.shape)).collect(),
+                columns: p
+                    .columns
+                    .into_iter()
+                    .map(|e| (e.id, e.shape.expect("a column is packed")))
+                    .collect(),
+                resources: p
+                    .resources
+                    .iter()
+                    .filter_map(|e| e.shape.clone().map(|shape| (e.id, shape)))
+                    .collect(),
+                content: p
+                    .resources
+                    .iter()
+                    .filter_map(|e| e.digest.map(|_| e.id))
+                    .collect(),
                 input_shapes: crate::InputEvent::shape(),
                 chance: CHANCE_ID,
                 tick_rate: p.hz,
@@ -359,21 +404,34 @@ impl Sim {
         for resource in schema
             .resources_by_id
             .iter()
-            .map(|slot| schema.resources[*slot])
+            .map(|slot| (*slot, schema.resources[*slot]))
         {
-            w.u64(resource.id);
-            w.u8(PACKED);
-            (resource.shape)().encode(w);
+            w.u64(resource.1.id);
+            if schema.content.contains(&resource.0) && !world.resources.bytes_in_save() {
+                w.u8(CONTENT);
+                let content = schema.registration.content_ops();
+                w.u64((content.digest)(&world.resources, resource.0));
+            } else {
+                w.u8(PACKED);
+                (resource.1.shape)().encode(w);
+            }
         }
         w.u64(world.tick);
         w.u64(world.seed);
         w.section(|w| (self.calls.encode_args)(&*self.args, w));
+        if !schema.content.is_empty() {
+            w.section(|w| (self.calls.encode_args)(&*self.content_args, w));
+        }
         w.section(|w| world.store.encode_allocator(w, at));
         for slot in &schema.saved {
             w.section(|w| columns[*slot].encode(w, at));
         }
         for slot in &schema.resources_by_id {
-            w.section(|w| world.resources.encode(*slot, w));
+            w.section(|w| {
+                if !schema.content.contains(slot) || world.resources.bytes_in_save() {
+                    world.resources.encode(*slot, w);
+                }
+            });
         }
         let outbox = world.outbox.borrow();
         w.section(|w| self.pending().encode(w));
@@ -476,7 +534,7 @@ impl Sim {
                 .kind()
                 .shape()
                 .expect("a saved column");
-            entry.shape.evolved(&current, entry.id, &mut wire)?;
+            entry.shape().evolved(&current, entry.id, &mut wire)?;
             let r = &mut Reader::evolving(rows, &wire);
             world.store.decode_column(&mut loaded, slot, r)?;
             r.finish()?;
@@ -492,9 +550,18 @@ impl Sim {
         for (entry, value) in p.resources.iter().zip(&p.resource_values) {
             let known = (0..schema.resources.len()).find(|s| schema.resources[*s].id == entry.id);
             let slot = known.ok_or(LoadError::UnknownResource { id: entry.id })?;
+            if entry.digest.is_some() {
+                continue;
+            }
+            if schema.content.contains(&slot) {
+                return Err(LoadError::UnknownStorage {
+                    id: entry.id,
+                    storage: PACKED,
+                });
+            }
             let mut wire = Wire::default();
             entry
-                .shape
+                .shape()
                 .evolved(&(schema.resources[slot].shape)(), entry.id, &mut wire)?;
             let r = &mut Reader::evolving(value, &wire);
             if r.bool()? {
@@ -534,11 +601,72 @@ impl Sim {
     ) -> Result<Sim, LoadError> {
         let p = Parsed::read(bytes)?;
         let schema = Rc::new(Schema::new((calls.registration)()).map_err(LoadError::Registration)?);
+        for entry in &p.resources {
+            let slot = (0..schema.resources.len())
+                .find(|slot| schema.resources[*slot].id == entry.id)
+                .ok_or(LoadError::UnknownResource { id: entry.id })?;
+            let saved_content = entry.digest.is_some();
+            let current_content = schema.content.contains(&slot);
+            if saved_content != current_content {
+                return Err(LoadError::ResourceClass {
+                    id: entry.id,
+                    name: schema.resources[slot].name,
+                    saved_content,
+                });
+            }
+        }
         let world = Self::load_world(&p, &schema, fault, hier)?;
         let mut sim = Sim::over(calls, world, p.identity).map_err(LoadError::Registration)?;
         let mut wire = Wire::default();
         p.args_shape.evolved(&(calls.args_shape)(), 0, &mut wire)?;
         sim.args = sim.decode_args(p.args, &wire)?;
+        let content_args = sim.decode_args(p.content_args, &wire)?;
+        #[cfg(debug_assertions)]
+        let content_args = if schema.registration.content_fault
+            == Some(crate::registry::ContentFault::CurrentArgsOnLoad)
+        {
+            sim.args.clone()
+        } else {
+            content_args
+        };
+        sim.content_args = content_args;
+        if let Some(content) = schema.registration.content_ops {
+            let store = Store::new(schema.registration.page_rows, schema.kinds());
+            let mut setup = World::new(schema.clone(), store, p.seed);
+            (calls.setup)(&mut setup, &*sim.content_args);
+            (content.seal)(&mut setup.resources);
+            (content.install)(&mut sim.world.resources, &setup.resources.capture());
+        }
+        for slot in &schema.content {
+            let entry = p
+                .resources
+                .iter()
+                .find(|e| e.id == schema.resources[*slot].id)
+                .ok_or(LoadError::UnknownResource {
+                    id: schema.resources[*slot].id,
+                })?;
+            let saved = entry.digest.ok_or(LoadError::UnknownStorage {
+                id: entry.id,
+                storage: PACKED,
+            })?;
+            let content = schema.registration.content_ops();
+            let current = (content.digest)(&sim.world.resources, *slot);
+            #[cfg(debug_assertions)]
+            let skip = sim
+                .world
+                .resources
+                .fault(crate::registry::ContentFault::SkipDigest);
+            #[cfg(not(debug_assertions))]
+            let skip = false;
+            if saved != current && !skip {
+                return Err(LoadError::ContentMismatch {
+                    id: entry.id,
+                    name: schema.resources[*slot].name,
+                    saved,
+                    current,
+                });
+            }
+        }
         // A queued change of arguments was encoded under the save's schema too: it
         // is read under that schema, and kept as this build encodes it.
         let keep = sim.world.store.work().fault(Fault::KeepQueuedArguments);

@@ -16,13 +16,12 @@
 //!   ([`Clip::flipbook`]) is a clip with one stepping channel.
 //!
 //! Durations are ticks (LLP 1183.003 T10). A clip a tick reads is simulation content
-//! (LLP 1183.000 F7): the library is a saved resource, so it is in every save and
-//! every hash, and [`Library::digest`] is the digest a game passes as its content's
-//! in the simulation's `Identity`. A clip only presentation samples is art: keep it
-//! outside the library, and it changes no hash.
+//! (LLP 1183.000 F7): the library's id and digest are in every save and hash, while
+//! its bytes are held by the running game. A clip only presentation samples is art:
+//! keep it outside the library, and it changes no hash.
 //!
-//! [`Spring`] and the retarget of the core's `Track` ([`Retarget`]) are values
-//! anchored at a tick and evaluated in closed form.
+//! [`Spring`] and the core's `Track` are values anchored at a tick and phase and
+//! evaluated in closed form.
 //!
 //! `sample` and a cursor cannot reach a writer: what advances a run takes a world or
 //! the run itself mutably, and `present` holds only a `Read`, whose rows are read.
@@ -78,16 +77,13 @@ mod play;
 mod refusal;
 mod sample;
 
-pub use blend::{fade, Blending, Ease, Fading, Weights};
+pub use blend::{fade, Blending, Fading, Weights};
 pub use clip::{Channel, Clip, ClipError, Draft, Interp, Key, Kind, Marker, Value, MAX_LENGTH};
 pub use library::{ClipId, Library, Point, Space, SpaceId};
-pub use motion::{Affine, Retarget, Spring};
+pub use motion::Spring;
 pub use play::{advance, advance_into, Crossed, Mode, Playing, ONE};
 pub use sample::{sample, Cursor, Sampled};
 
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub use motion::retarget_seeded;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use sample::sample_seeded;
@@ -124,8 +120,6 @@ pub enum Seeded {
     BlendByTime,
     /// Outside a blend space's triangles, weights are not clamped.
     Extrapolates,
-    /// A tween's retarget starts from the value its old track started from.
-    TweenFromStart,
     /// A blend of rotations takes the side of its first clip.
     FirstSide,
     /// A blend's markers come from every entry of its winning clip.
@@ -148,8 +142,6 @@ pub enum Seeded {
     Unsummed,
     /// The spring's angle is reduced by a count of turns in a `u64` and an `f32`.
     TurnsSaturate,
-    /// A retarget near its end is kept.
-    NearOneKept,
     /// A library finds a name by its id alone.
     IdAlone,
 }

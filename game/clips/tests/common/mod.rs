@@ -4,14 +4,14 @@
 pub mod table;
 
 use exact_game_clips::{
-    advance, fade, sample, Blending, Clip, ClipId, Cursor, Ease, Key, Kind, Library, Mode, Playing,
+    advance, fade, sample, Blending, Clip, ClipId, Cursor, Key, Kind, Library, Mode, Playing,
     Space, SpaceId, ONE,
 };
 use exact_game_core::data::Seq;
 use exact_game_core::math::{sin, Pose, Quat, Vec3};
 use exact_game_core::{
-    components, CueKind, Data, Game, Identity, Input, Present, Read, Registration, Settings, Sim,
-    Transform, World,
+    components, CueKind, Curve, Data, Game, Identity, Input, Phase, Present, Read, Registration,
+    Settings, Sim, Transform, World,
 };
 
 #[cfg(debug_assertions)]
@@ -50,7 +50,7 @@ pub fn sample_at(
 }
 
 /// A track retargeted with a seed, in a development build; a refusal is a panic.
-pub fn retarget<T: exact_game_clips::Affine>(
+pub fn retarget<T: exact_game_core::TrackValue>(
     track: &exact_game_core::Track<T>,
     now: exact_game_core::Tick,
     phase: f32,
@@ -58,14 +58,9 @@ pub fn retarget<T: exact_game_clips::Affine>(
     ticks: u32,
     seeded: Seeded,
 ) -> exact_game_core::Track<T> {
-    #[cfg(not(debug_assertions))]
-    use exact_game_clips::Retarget;
-    #[cfg(debug_assertions)]
-    let moved = exact_game_clips::retarget_seeded(track, now, phase, target, ticks, seeded);
-    #[cfg(not(debug_assertions))]
-    let moved = track.retarget(now, phase, target, ticks);
     let _ = seeded;
-    moved.unwrap()
+    let phase = Phase::from_bits((phase * 65536.0) as u16);
+    track.retarget(now, phase, target, ticks)
 }
 
 /// The clip of a name.
@@ -211,6 +206,7 @@ impl Game for Stage {
     fn registration() -> Registration {
         Registration::new()
             .list(exact_game_clips::list())
+            .content::<Library>()
             .list(list())
     }
 
@@ -257,11 +253,17 @@ impl Game for Stage {
             let entity = |w: &World, index| w.query::<&Playing>().iter().map(|(e, _)| e).nth(index);
             if now == 20 {
                 let e = entity(w, 0).unwrap();
-                fade(w, e, Playing::new(id("run"), Mode::Loop), 12, Ease::InOut);
+                fade(
+                    w,
+                    e,
+                    Playing::new(id("run"), Mode::Loop),
+                    12,
+                    Curve::EaseInOut,
+                );
             }
             if now == 50 {
                 let e = entity(w, 1).unwrap();
-                fade(w, e, Playing::new(id("walk"), Mode::Once), 8, Ease::Linear);
+                fade(w, e, Playing::new(id("walk"), Mode::Once), 8, Curve::Linear);
             }
             let param = 1.0 + sin(now as f32 * 0.05);
             w.query::<&mut Blending>()
@@ -299,11 +301,7 @@ impl Game for Stage {
 
 /// A simulation of the test game.
 pub fn sim(args: Args) -> Sim {
-    let identity = Identity {
-        logic: 0,
-        content: library().digest(),
-    };
-    Sim::new::<Stage>(args, 7, identity).unwrap()
+    Sim::new::<Stage>(args, 7, Identity::default()).unwrap()
 }
 
 /// The markers the tick just run crossed: entity index, clip and marker.

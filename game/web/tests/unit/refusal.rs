@@ -90,12 +90,30 @@ fn every_core_error_variant_matches_its_display_verbatim() {
         },
         LoadError::UnknownComponent { id: 0x33 },
         LoadError::UnknownResource { id: 0x44 },
+        LoadError::DuplicateResource { id: 0x44 },
+        LoadError::ContentSection { id: 0x44 },
         LoadError::UnknownCapability {
             name: "audio".into(),
         },
         LoadError::UnknownStorage {
             id: 0x55,
             storage: 7,
+        },
+        LoadError::ResourceClass {
+            id: 0x44,
+            name: "library",
+            saved_content: true,
+        },
+        LoadError::ResourceClass {
+            id: 0x44,
+            name: "library",
+            saved_content: false,
+        },
+        LoadError::ContentMismatch {
+            id: 0x44,
+            name: "library",
+            saved: 0x11,
+            current: 0x22,
         },
         LoadError::Mismatch {
             what: "tick rate",

@@ -4,11 +4,10 @@ mod common;
 
 use common::{id, library, playing, sim, Args, Scene, Seeded};
 use exact_game_clips::{
-    fade, sample, Blending, ClipId, Ease, Fading, Library, Mode, Playing, Retarget, SpaceId,
-    Spring, ONE,
+    fade, sample, Blending, ClipId, Fading, Library, Mode, Playing, SpaceId, Spring, ONE,
 };
 use exact_game_core::math::{sin, Vec2, Vec3};
-use exact_game_core::{Curve, Sim, Tick, Track};
+use exact_game_core::{Curve, Phase, Sim, Tick, Track};
 
 // ---- 6. Crossfade ----
 
@@ -26,7 +25,7 @@ fn check_crossfade(seeded: Seeded) -> Result<(), String> {
     sim.step(7);
     sim.edit(|w| {
         let to = playing("run", Mode::Loop, 3 * ONE / 2, 0);
-        fade(w, e, to, 12, Ease::InOut)
+        fade(w, e, to, 12, Curve::EaseInOut)
     });
     let read = |sim: &Sim| {
         let w = sim.world();
@@ -102,7 +101,7 @@ fn a_mid_fade_mix_is_both_clips_by_their_weights() {
         from: playing("walk", Mode::Loop, ONE, 6 * ONE as u32),
         elapsed: 3,
         ticks: 12,
-        ease: Ease::Linear,
+        ease: Curve::Linear,
     };
     let to = playing("run", Mode::Loop, ONE, 4 * ONE as u32);
     let [a, b] = fading.weights();
@@ -370,6 +369,7 @@ fn check_tween(seeded: Seeded) -> Result<(), String> {
         value: 0.0f32,
         target: 10.0,
         start: Tick(0),
+        phase: Phase::ZERO,
         ticks: 20,
         curve: Curve::EaseInOut,
     };
@@ -388,12 +388,14 @@ fn check_tween(seeded: Seeded) -> Result<(), String> {
         value: Vec2::new(1.0, 2.0),
         target: Vec2::new(-3.0, 4.0),
         start: Tick(5),
+        phase: Phase::ZERO,
         ticks: 12,
         curve: Curve::Linear,
     };
     let before = vector.at(Tick(9), 0.25);
-    let after = vector.retarget(Tick(9), 0.25, Vec2::ZERO, 6);
-    let after = after.map_err(|e| e.0)?.at(Tick(9), 0.25);
+    let phase = Phase::from_bits(1 << 14);
+    let after = vector.retarget(Tick(9), phase, Vec2::ZERO, 6);
+    let after = after.at(Tick(9), phase.as_f32());
     ensure!(
         (before - after).length() < 1e-5,
         "a vector's retarget jumps"
@@ -404,12 +406,4 @@ fn check_tween(seeded: Seeded) -> Result<(), String> {
 #[test]
 fn a_tween_retargeted_in_flight_is_continuous() {
     check_tween(Seeded::None).unwrap();
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_tween_that_restarts_from_its_old_start_is_refused() {
-    let refused = check_tween(Seeded::TweenFromStart).unwrap_err();
-    println!("refused: {refused}");
-    assert!(refused.contains("jumps"), "{refused}");
 }

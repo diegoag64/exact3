@@ -191,7 +191,10 @@ pub use hier::{Children, HierFault, HierWork, LinkRule, ParentRefused, WorldMatr
 #[doc(hidden)]
 pub use input::InputFault;
 pub use input::{Inbound, Input, InputEvent, InputKind, PlayerInput, Pointer, PointerPhase, Ray};
-pub use looks::{Change, Curve, LookChange, Looks, Owner, Track};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use looks::TrackFault;
+pub use looks::{Change, Curve, LookChange, Looks, Owner, Phase, Track, TrackValue};
 pub use outbox::{Cue, CueKey, CueKind, Delivery, Message, Outbound, Policy};
 pub use pose::{list, Transform, WorldPose};
 pub use present::{
@@ -199,6 +202,9 @@ pub use present::{
     PresentWork, Settings,
 };
 pub use read::Read;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use registry::ContentFault;
 pub use registry::{
     ByEngine, ByGame, Capability, Cleared, ColumnEntry, Cost, Derived, GameBundle, GameQuery, List,
     Look, LookEntry, Rebuild, Registration, Resource, ResourceEntry, Saved, SimError, Writable,

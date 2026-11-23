@@ -376,6 +376,7 @@ impl Game for Drift {
                 value: 0.0,
                 target: gusts + drifter.phase,
                 start,
+                phase: Default::default(),
                 ticks: 6,
                 curve: Curve::EaseOut,
             }));

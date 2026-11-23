@@ -262,13 +262,20 @@ fn compare(a: &[u8], b: &[u8], deep: bool) -> Result<Option<Difference>, LoadErr
         .iter()
         .zip(pa.column_rows.iter().zip(&pb.column_rows))
     {
-        if let Some(found) = column(Section::Component(entry.id), &entry.shape, x, y)? {
+        if let Some(found) = column(Section::Component(entry.id), entry.shape(), x, y)? {
             return Ok(Some(found));
         }
     }
+    let entries = pa.resources.iter().zip(&pb.resources);
     let values = pa.resource_values.iter().zip(&pb.resource_values);
-    for (entry, (x, y)) in pa.resources.iter().zip(values) {
-        let shape = Shape::Option(Box::new(entry.shape.clone()));
+    for ((entry, other), (x, y)) in entries.zip(values) {
+        if let (Some(a), Some(b)) = (entry.digest, other.digest) {
+            if a != b {
+                return differ(Section::Resource(entry.id), &a, &b);
+            }
+            continue;
+        }
+        let shape = Shape::Option(Box::new(entry.shape().clone()));
         if let Some(found) = shaped(Section::Resource(entry.id), &shape, x, y)? {
             return Ok(Some(found));
         }

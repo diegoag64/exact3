@@ -576,8 +576,10 @@ fn named_cases_cross_as_stated() {
 // ---- 10. Architectures ----
 
 /// The table's digest on this machine. `scripts/three-architectures` compares it
-/// with the same table built for wasm32 and run under Bun.
-const PINNED_DIGEST: u64 = 0xbd4b_59e3_80cf_4f1b;
+/// with the same table built for wasm32 and run under Bun. It moved because the
+/// table now pins 64 public `Curve::ease` values a curve, exact phased retargets,
+/// and every start-phase bit at each short and large track boundary.
+const PINNED_DIGEST: u64 = 0x44da_2605_ef73_9ee9;
 
 #[test]
 fn the_table_of_samples_has_its_pinned_digest() {

@@ -411,8 +411,9 @@ pub(crate) fn render(
         let held = if at.ramp_enveloped { envelope } else { 1.0 };
         let shaped = if at.ramp_enveloped { 1.0 } else { envelope };
         let gain_phase = if at.gain_per_tick { 0.0 } else { phase };
-        let gain = slot.gain.at(tick, gain_phase) * held;
-        let Some((left, right)) = slot.frame(sound, slot.pitch.at(tick, phase), at.rate) else {
+        let gain = slot.gain.at_fraction(tick, gain_phase) * held;
+        let Some((left, right)) = slot.frame(sound, slot.pitch.at_fraction(tick, phase), at.rate)
+        else {
             return Some(f);
         };
         let gains = slot.ramp.apply([gain * slot.pan[0], gain * slot.pan[1]]);

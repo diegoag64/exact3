@@ -15,6 +15,10 @@ pub struct Args {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
 struct ProbeMode(u64);
 
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+#[data(name = "Receipt")]
+struct ProbeContent(u32);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ProbeDraw;
 
@@ -22,7 +26,7 @@ struct ProbeDraw;
 struct OverflowDraw;
 
 components! {
-    resources: [ProbeMode],
+    resources: [ProbeMode, ProbeContent],
     looks: [ProbeDraw, OverflowDraw],
 }
 
@@ -131,11 +135,15 @@ impl Game for Probe {
     type Args = Args;
 
     fn registration() -> Registration {
-        Registration::new().list(exact_game_2d::list()).list(list())
+        Registration::new()
+            .list(exact_game_2d::list())
+            .list(list())
+            .content::<ProbeContent>()
     }
 
     fn setup(w: &mut World, _: &Args) {
         w.insert_resource(ProbeMode(0));
+        w.insert_resource(ProbeContent(7));
         w.spawn(Transform(Pose::IDENTITY));
     }
 

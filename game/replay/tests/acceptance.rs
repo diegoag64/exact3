@@ -108,6 +108,57 @@ fn seeded_recorder_drop_arguments() {
 fn seeded_recorder_queue_at_target() {
     assert!(replay_check(Fault::QueueAtTarget).is_err());
 }
+
+mod content_replay {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Data)]
+    #[data(name = "replay-test.ContentBlob")]
+    struct Blob {
+        #[data(owned)]
+        bytes: Vec<u8>,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
+    #[data(name = "replay-test.ContentArgs")]
+    struct Args {
+        bytes: u32,
+    }
+
+    components! { resources: [Blob] }
+
+    struct Content;
+    impl Game for Content {
+        type Args = Args;
+
+        fn registration() -> Registration {
+            Registration::new().list(list()).content::<Blob>()
+        }
+
+        fn setup(world: &mut World, args: &Args) {
+            world.insert_resource(Blob {
+                bytes: vec![0x35; args.bytes as usize],
+            });
+        }
+
+        fn tick(_: &mut World, _: &Input, _: &Args) {}
+    }
+
+    #[test]
+    fn a_capsule_plays_across_arguments_changed_after_content_was_sealed() {
+        let mut live = Sim::new::<Content>(Args { bytes: 1 }, 9, Identity::default()).unwrap();
+        let mut recorder = Recorder::start(&live, 1);
+        live.set_args(Args { bytes: 2 });
+        live.step(1);
+        recorder.observe(&live).unwrap();
+        let capsule = recorder.finish();
+
+        let mut replay = Replay::open::<Content>(&capsule, Identity::default()).unwrap();
+        replay.step_to(Tick(1)).unwrap();
+        assert_eq!(replay.sim().hash(), live.hash());
+        assert_eq!(replay.sim().world().resource::<Blob>().bytes.len(), 1);
+    }
+}
 #[test]
 fn ordered_frames_duplicate_occurrences_and_conflicts() {
     let mut r = Rollback::new(sim(64));

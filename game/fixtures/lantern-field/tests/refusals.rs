@@ -4,7 +4,7 @@ use exact_game_camera::{
     look_rotation, Bounds, Director, Follow, Frame, Orbit, Rig, RigTick, Shake,
 };
 use exact_game_clips::{
-    self as clips, Blending, Clip, ClipId, Ease, Key, Kind, Library, Mode, Playing, Space, SpaceId,
+    self as clips, Blending, Clip, ClipId, Key, Kind, Library, Mode, Playing, Space, SpaceId,
 };
 use exact_game_collide::{
     self as collide, Cast, Collider, Contact, Contacts, Filter, Phase, Probe, Ray, Shape,
@@ -885,7 +885,7 @@ fn all_cases() -> Vec<Case> {
             let mut s = sim();
             s.edit(|w| {
                 w.insert_resource(lib);
-                clips::fade(w, e3v1, Playing::new(basic, Mode::Loop), 10, Ease::Linear);
+                clips::fade(w, e3v1, Playing::new(basic, Mode::Loop), 10, Curve::Linear);
             });
         }),
     );

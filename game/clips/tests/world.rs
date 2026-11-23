@@ -5,9 +5,9 @@
 mod common;
 
 use common::{heard, id, playing, sim, Args, Scene, Seeded, Shown};
-use exact_game_clips::{Clip, Cursor, Mode, Playing, ONE};
+use exact_game_clips::{Clip, Cursor, Library, Mode, Playing, ONE};
 use exact_game_core::math::{Pose, Quat, Vec3};
-use exact_game_core::{Settings, Sim, Tick, Transform};
+use exact_game_core::{Component, Settings, Sim, Tick, Transform};
 
 // ---- 3. A tick-run clip is saved state ----
 
@@ -36,14 +36,11 @@ fn check_saved(seeded: Seeded) -> Result<(), String> {
     let mut whole = sim(args);
     run(&mut whole, 25);
     let bytes = whole.save();
-    let named = Sim::inspect(&bytes)
-        .map_err(|e| e.to_string())?
-        .identity
-        .content;
+    let named = Sim::inspect(&bytes).map_err(|e| e.to_string())?.content;
     let digest = common::library().digest();
     ensure!(
-        named == digest,
-        "the save names content {named:#x}, not the library's {digest:#x}"
+        named == [(<Library as Component>::ID, digest)],
+        "the save names content {named:?}, not the library's id and {digest:#x}"
     );
     let mut loaded = Sim::load::<common::Stage>(&bytes).map_err(|e| e.to_string())?;
     ensure!(loaded.hash() == whole.hash(), "a load hashes otherwise");

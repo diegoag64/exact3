@@ -1,9 +1,9 @@
 //! The look store (LLP 1183.000 F1): what `present` and `view` declared, by owner
 //! and look, with the value each row had before the latest present changed it.
 
-use crate::math::Lerp;
+use crate::math::{Lerp, Pose, Quat, Vec2, Vec3};
 use crate::registry::Look;
-use crate::Tick;
+use crate::{Data, Tick};
 use exact_game_store::{Entity, Indexed, PreparedMap};
 use std::any::Any;
 use std::rc::Rc;
@@ -571,7 +571,8 @@ impl PartialEq for Looks {
 }
 
 /// How a track moves from its value to its target.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
+#[data(name = "core.Curve")]
 pub enum Curve {
     #[default]
     Linear,
@@ -583,7 +584,9 @@ pub enum Curve {
 }
 
 impl Curve {
-    fn ease(self, t: f32) -> f32 {
+    /// Eases `t`. The usual domain is `0..=1`; outside it the polynomial curves
+    /// continue their polynomial and `Step` changes at one.
+    pub fn ease(self, t: f32) -> f32 {
         match self {
             Curve::Linear => t,
             Curve::EaseIn => t * t,
@@ -594,6 +597,64 @@ impl Curve {
     }
 }
 
+/// A fraction of one tick in 16-bit fixed point. Its value is in `0..1` and has
+/// the same bits on every architecture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Data)]
+#[data(name = "core.Phase")]
+pub struct Phase(u16);
+
+impl Phase {
+    pub const ZERO: Phase = Phase(0);
+    /// Makes a phase from its fixed-point bits.
+    pub const fn from_bits(bits: u16) -> Phase {
+        Phase(bits)
+    }
+    /// Its fixed-point bits.
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+    /// Its fraction as an exactly representable `f32`.
+    pub fn as_f32(self) -> f32 {
+        self.0 as f32 / 65536.0
+    }
+}
+
+/// A value a track may retarget. Every scalar field must be finite.
+pub trait TrackValue: Lerp {
+    /// Whether every scalar field is finite.
+    fn is_finite(self) -> bool;
+}
+impl TrackValue for f32 {
+    fn is_finite(self) -> bool {
+        self.is_finite()
+    }
+}
+impl<T: TrackValue, const N: usize> TrackValue for [T; N] {
+    fn is_finite(self) -> bool {
+        self.into_iter().all(TrackValue::is_finite)
+    }
+}
+macro_rules! finite_fields {
+    ($ty:ty; $($field:ident),+) => { impl TrackValue for $ty {
+        fn is_finite(self) -> bool { $(self.$field.is_finite())&&+ }
+    } };
+}
+finite_fields!(Vec2; x, y);
+finite_fields!(Vec3; x, y, z);
+finite_fields!(Quat; x, y, z, w);
+finite_fields!(Pose; translation, rotation, scale);
+
+/// A track behaviour broken on purpose for its acceptance check.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TrackFault {
+    FloatBoundary = 1,
+    ZeroDurationValue,
+    NonFiniteTarget,
+}
+
 /// A look value that moves on its own: a value, a target, a start tick, a duration
 /// in ticks and a curve. It is written once, when its cause happens; a frame
 /// evaluates it, and nothing rewrites it each tick.
@@ -602,6 +663,8 @@ pub struct Track<T> {
     pub value: T,
     pub target: T,
     pub start: Tick,
+    /// The fixed-point phase within `start` at which the track begins.
+    pub phase: Phase,
     pub ticks: u32,
     pub curve: Curve,
 }
@@ -613,6 +676,7 @@ impl<T: Lerp> Track<T> {
             value,
             target: value,
             start: Tick(0),
+            phase: Phase::ZERO,
             ticks: 0,
             curve: Curve::Linear,
         }
@@ -620,20 +684,136 @@ impl<T: Lerp> Track<T> {
 
     /// The tick the track reaches its target at.
     pub fn ends(&self) -> Tick {
-        Tick(self.start.0 + self.ticks as u64)
+        Tick(self.start.0 + self.ticks as u64 + u64::from(self.phase != Phase::ZERO))
     }
 
     /// The track's value at a tick and a phase between it and the next, in `0..1`.
     pub fn at(&self, tick: Tick, phase: f32) -> T {
-        let elapsed = tick.0.saturating_sub(self.start.0) as f32 + phase;
-        let t = if tick < self.start {
-            0.0
-        } else if elapsed >= self.ticks as f32 {
-            1.0
+        self.sample::<false>(tick, phase, 0)
+    }
+
+    /// The track's value at a caller's full-precision fraction of the next tick.
+    pub fn at_fraction(&self, tick: Tick, fraction: f32) -> T {
+        self.sample::<true>(tick, fraction, 0)
+    }
+
+    /// [`Track::at`] with a behaviour broken on purpose.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn at_seeded(&self, tick: Tick, phase: f32, fault: TrackFault) -> T {
+        self.sample::<false>(tick, phase, fault as u8)
+    }
+
+    fn sample<const PRECISE: bool>(&self, tick: Tick, phase: f32, _fault: u8) -> T {
+        if tick < self.start {
+            self.value
         } else {
-            elapsed / self.ticks as f32
-        };
-        self.value.lerp(self.target, self.curve.ease(t))
+            let whole = tick.0 - self.start.0;
+            if whole > u64::from(u32::MAX) {
+                return self.target;
+            }
+            let phase_units = (phase * 65_536.0) as u64;
+            let elapsed = whole * 65_536 + phase_units;
+            let start = u64::from(self.phase.bits());
+            if elapsed < start {
+                return self.value;
+            }
+            let elapsed = elapsed - start;
+            let duration = u64::from(self.ticks) * 65_536;
+            #[cfg(debug_assertions)]
+            if _fault == TrackFault::FloatBoundary as u8
+                && whole as f32 + phase - self.phase.as_f32() >= self.ticks as f32
+            {
+                return self.target;
+            }
+            if duration == 0 {
+                #[cfg(debug_assertions)]
+                if _fault == TrackFault::ZeroDurationValue as u8 {
+                    return self.value;
+                }
+                return self.target;
+            }
+            if elapsed >= duration {
+                return self.target;
+            }
+            if elapsed == 0 || self.curve == Curve::Step {
+                return self.value;
+            }
+            let t = if PRECISE {
+                (whole as f32 + phase - self.phase.as_f32()) / self.ticks as f32
+            } else {
+                elapsed as f32 / duration as f32
+            };
+            if t >= 1.0 {
+                return self.target;
+            }
+            self.value.lerp(self.target, self.curve.ease(t))
+        }
+    }
+}
+
+impl<T: TrackValue> Track<T> {
+    /// Starts a track at `(now, phase)` from this track's exact value there and
+    /// reaches `target` after `ticks`. The rotation implementation of `Lerp` takes
+    /// the shorter arc. The value is continuous at the splice to the bit for every
+    /// curve. For a continuous curve, the first derivative's jump is at most the
+    /// old track's speed there plus the new track's maximum speed. For scalar and
+    /// vector values that maximum is `c * span / ticks`, where `c` is 1 for Linear,
+    /// 2 for EaseIn and EaseOut, and 1.5 for EaseInOut. In the rotation's angle
+    /// metric it is `c * 4 * sin(angle / 2) / (1 + cos(angle / 2)) / ticks`, the
+    /// bound for normalized linear interpolation along the shorter arc. `Step`
+    /// promises continuity of value only; its jump at the end has no finite bound.
+    ///
+    /// # Panics
+    /// When `ticks` is zero or `target` has a non-finite field.
+    #[track_caller]
+    pub fn retarget(&self, now: Tick, phase: Phase, target: T, ticks: u32) -> Track<T> {
+        self.retarget_with(now, phase, target, ticks, 0)
+    }
+
+    /// [`Track::retarget`] with a behaviour broken on purpose.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn retarget_seeded(
+        &self,
+        now: Tick,
+        phase: Phase,
+        target: T,
+        ticks: u32,
+        fault: TrackFault,
+    ) -> Track<T> {
+        self.retarget_with(now, phase, target, ticks, fault as u8)
+    }
+
+    #[track_caller]
+    fn retarget_with(
+        &self,
+        now: Tick,
+        phase: Phase,
+        target: T,
+        ticks: u32,
+        _fault: u8,
+    ) -> Track<T> {
+        assert!(
+            ticks > 0,
+            "a track retarget needs at least one tick; pass a positive duration"
+        );
+        #[cfg(debug_assertions)]
+        let finite = _fault == TrackFault::NonFiniteTarget as u8 || target.is_finite();
+        #[cfg(not(debug_assertions))]
+        let finite = target.is_finite();
+        assert!(
+            finite,
+            "a track retarget needs a finite target; pass a value with finite fields"
+        );
+        Track {
+            value: self.at(now, phase.as_f32()),
+            target,
+            start: now,
+            phase,
+            ticks,
+            curve: self.curve,
+        }
     }
 }
 

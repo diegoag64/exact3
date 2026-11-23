@@ -216,8 +216,8 @@ struct Contents {
 }
 
 /// A game's clips and blend spaces, each with an id and a name. It is inserted as a
-/// resource at setup and never written, so a checkpoint shares it, its hash is
-/// computed once, and every save holds it.
+/// content resource at setup and never written, so its digest is computed once and
+/// saves and checkpoints hold none of its bytes.
 #[derive(Clone)]
 pub struct Library {
     contents: Shared<Contents>,

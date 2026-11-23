@@ -2,9 +2,7 @@
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
 use exact_game_core::data::refusal::{Argument, Refusal};
 use exact_game_core::{data::DecodeError, LinkRule, LoadError, Refused, SimError};
-
 const SAVE_VERSION: u32 = 5;
-
 pub(crate) struct WebRefusal {
     #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     pub sentence: String,
@@ -33,7 +31,6 @@ impl WebRefusal {
         });
     }
 }
-
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
 #[inline(never)]
 fn make_data(code: &'static str, args: &mut [Option<Argument>]) -> Refusal {
@@ -45,7 +42,6 @@ fn make_data(code: &'static str, args: &mut [Option<Argument>]) -> Refusal {
     }
     Refusal { code, arguments }
 }
-
 macro_rules! refusals {
     ($( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
         $( #[allow(dead_code)] pub(crate) fn $name($($arg: $ty),*) -> WebRefusal {
@@ -59,7 +55,6 @@ macro_rules! refusals {
         } )*
     };
 }
-
 // The web build reads these declarations for the sidecar so both profiles render the same sentence.
 refusals! {
     panicked() = "E0001": "game panicked; fix: open a new session from a save";
@@ -93,6 +88,7 @@ refusals! {
     sim_shape(what: &'static str) = "E0134": "the registration is refused: {what}";
     sim_pause(field: &'static str, why: &'static str) = "E0135": "pause field `{field}`: {why}";
     sim_duplicate_capability(name: &'static str, first: usize, second: usize) = "E0136": "capabilities {first} and {second} of the registration, counted from zero, are both named `{name}`; a save finds a capability's state by its name: give each a name of its own";
+    sim_content(id: u64, why: &'static str) = "E0137": "content resource {id:#018x} {why}; register its list once, then call `Registration::content` once";
     link_dead(index: u32, generation: u32) = "E0140": "it names {index}v{generation}, which is not alive";
     link_not_reciprocal() = "E0141": "it and a sibling do not name each other";
     link_not_an_end() = "E0142": "its first or its last child is not an end of its list";
@@ -104,10 +100,15 @@ refusals! {
     load_chance(saved: u64, current: u64) = "E0152": "the save was made under chance mix {saved:#018x}; this build's is {current:#018x}";
     load_unknown_component(id: u64) = "E0153": "the save holds component {id:#018x}, which this game does not register; register its list, or migrate the save";
     load_unknown_resource(id: u64) = "E0154": "the save holds resource {id:#018x}, which this game does not register";
+    load_duplicate_resource(id: u64) = "E0167": "the save's header names resource {id:#018x} twice; write each resource once";
+    load_content_section(id: u64) = "E0168": "the content resource {id:#018x} has a non-empty value section; write its digest in the header and leave its section empty";
     load_unknown_capability(name: String) = "E0155": "the save holds state of the capability `{name}`, which this game does not register";
     load_unknown_storage(id: u64, storage: u8) = "E0156": "{id:#018x} is stored in form {storage}, which this build does not read";
     load_mismatch(what: &'static str, saved: u32, current: u32) = "E0157": "the save's {what} is {saved}; the game registers {current}";
     load_links(index: u32, generation: u32, rule: WebRefusal) = "E0158": "the save's parent relation is broken at {index}v{generation}: {rule}; a save this engine wrote holds no such row";
+    load_content(content_id: u64, content: &'static str, saved: u64, current: u64) = "E0159": "the content `{content}` has digest {current:#018x}, but the save names {saved:#018x}; use the content that wrote the save, or start a new game";
+    load_saved_content(resource_id: u64, resource: &'static str) = "E0169": "the resource `{resource}` is content in the save and an ordinary resource in this build; register it as content in both builds, or migrate the save";
+    load_saved_resource(resource_id: u64, resource: &'static str) = "E0170": "the resource `{resource}` is an ordinary resource in the save and content in this build; register it as content in both builds, or migrate the save";
     refused_press_limit(player: u8, action: String) = "E0160": "player {player} action `{action}` exceeds 256 buffered actions; consume presses or bind fewer actions";
     refused_input_before_now(at: u64, now: u64) = "E0161": "an input for tick {at} cannot be admitted at tick {now}: stamp it with a tick that has not run";
     refused_restore_confirmed(checkpoint: u64, confirmed: u64) = "E0162": "a checkpoint at tick {checkpoint} is at or before the confirmed tick {confirmed}: what left the world then cannot be taken back; open the checkpoint as a new history";
@@ -136,6 +137,7 @@ pub(crate) fn sim_error(error: SimError) -> WebRefusal { match error {
     SimError::Shape { what } => sim_shape(what),
     SimError::Pause { field, why } => sim_pause(field, why),
     SimError::DuplicateCapability { name, first, second } => sim_duplicate_capability(name, first, second),
+    SimError::Content { id, why } => sim_content(id, why),
 } }
 #[rustfmt::skip]
 pub(crate) fn link_rule(rule: LinkRule) -> WebRefusal { match rule {
@@ -153,9 +155,13 @@ pub(crate) fn load_error(error: LoadError) -> WebRefusal { match error {
     LoadError::Chance { saved, current } => load_chance(saved, current),
     LoadError::UnknownComponent { id } => load_unknown_component(id),
     LoadError::UnknownResource { id } => load_unknown_resource(id),
+    LoadError::DuplicateResource { id } => load_duplicate_resource(id),
+    LoadError::ContentSection { id } => load_content_section(id),
     LoadError::UnknownCapability { name } => load_unknown_capability(name),
     LoadError::UnknownStorage { id, storage } => load_unknown_storage(id, storage),
+    LoadError::ResourceClass { id, name, saved_content } => match saved_content { true => load_saved_content(id, name), false => load_saved_resource(id, name) },
     LoadError::Mismatch { what, saved, current } => load_mismatch(what, saved, current),
+    LoadError::ContentMismatch { id, name, saved, current } => load_content(id, name, saved, current),
     LoadError::Registration(e) => sim_error(e),
     LoadError::Decode(e) => decode_error(e),
     LoadError::Links { entity, rule } => load_links(entity.index, entity.generation, link_rule(rule)),

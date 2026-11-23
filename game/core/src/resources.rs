@@ -4,6 +4,8 @@
 //! after a checkpoint copies it. A write marks it with the world's revision.
 
 use crate::data::{Hasher, Writer};
+#[cfg(debug_assertions)]
+use crate::registry::ContentFault;
 use crate::registry::{Resource, Schema};
 use exact_game_store::{Count, Fault, ListId, Revision, Store, Work};
 use std::any::{type_name, Any};
@@ -40,12 +42,20 @@ impl<R: Resource> AnyResource for R {
 
 type Value = Option<Rc<dyn AnyResource>>;
 
+/// Resource references and sealed content digests held by a checkpoint.
+pub(crate) struct ResourceCapture {
+    values: Vec<Value>,
+    content_hashes: Vec<Option<u64>>,
+}
+
 #[derive(Default)]
 struct Slot {
     value: RefCell<Value>,
     /// The revision of the last write.
     mark: Cell<u64>,
     hash: Cell<Option<u64>>,
+    content: bool,
+    name: &'static str,
     /// The line that made the last write.
     #[cfg(debug_assertions)]
     at: Cell<Option<&'static std::panic::Location<'static>>>,
@@ -69,14 +79,27 @@ impl Slot {
 pub(crate) struct Resources {
     slots: Vec<Slot>,
     bases: Vec<(ListId, u32)>,
+    #[cfg(debug_assertions)]
+    fault: Option<ContentFault>,
 }
 
 impl Resources {
     pub fn new(schema: &Schema) -> Resources {
-        let slots = schema.resources.iter().map(|_| Slot::default()).collect();
+        let slots = schema
+            .resources
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| Slot {
+                content: schema.content.contains(&i),
+                name: entry.name,
+                ..Slot::default()
+            })
+            .collect();
         Resources {
             slots,
             bases: schema.resource_bases.clone(),
+            #[cfg(debug_assertions)]
+            fault: schema.registration.content_fault,
         }
     }
 
@@ -109,13 +132,9 @@ impl Resources {
 
     #[track_caller]
     pub fn get_mut<'w, R: Resource>(&'w self, store: &'w Store) -> ResMut<'w, R> {
-        assert!(
-            !store.frozen(),
-            "the resource `{}` cannot be written here: the world is read-only in `present` \
-             and `view`; change saved state in `tick`",
-            type_name::<R>()
-        );
+        assert!(!store.frozen(), "the resource `{}` cannot be written here: the world is read-only in `present` and `view`; change saved state in `tick`", type_name::<R>());
         let slot = self.slot::<R>();
+        assert!(!slot.content, "the content resource `{}` is immutable; change the content the game is built with, not the running world", slot.name);
         let value = slot.value.try_borrow_mut().unwrap_or_else(|_| {
             panic!(
                 "the resource `{}` is borrowed, so it cannot be written",
@@ -146,33 +165,76 @@ impl Resources {
     pub fn insert<R: Resource>(&mut self, value: R, revision: Revision, work: &Work) {
         #[cfg(debug_assertions)]
         (self.slot::<R>().at).set(Some(std::panic::Location::caller()));
+        let slot = self.slot::<R>();
+        if slot.content && slot.value.borrow().is_some() {
+            panic!("the content resource `{}` is already fixed; set it once in `Game::setup`, before the first tick", slot.name);
+        }
         let first = work.fault(Fault::DropResourceFirst);
-        drop(
-            self.slot::<R>()
-                .replace(Some(Rc::new(value)), revision, first),
-        );
+        drop(slot.replace(Some(Rc::new(value)), revision, first));
+        if slot.content {
+            let mut bytes = Writer::new();
+            slot.value.borrow().as_ref().unwrap().encode(&mut bytes);
+            let mut hash = Hasher::new();
+            hash.bytes(bytes.as_bytes());
+            work.add(Count::BytesHashed, bytes.as_bytes().len() as u64);
+            slot.hash.set(Some(hash.finish()));
+        }
     }
 
     /// Puts a decoded resource in its slot.
     pub fn set(&mut self, slot: usize, value: Rc<dyn AnyResource>, revision: Revision) {
+        assert!(
+            !self.slots[slot].content,
+            "a load installs content from setup"
+        );
         drop(self.slots[slot].replace(Some(value), revision, false));
     }
 
+    /// Fixes every content value after setup.
+    pub fn seal_content(&mut self) {
+        for slot in self.slots.iter().filter(|s| s.content) {
+            assert!(
+                slot.value.borrow().is_some(),
+                "the content resource `{}` is not set; set it once in `Game::setup`",
+                slot.name
+            );
+        }
+    }
+
+    /// Installs the sealed content references a setup or checkpoint capture holds.
+    pub fn install_content(&mut self, source: &ResourceCapture) {
+        for (i, slot) in self.slots.iter().enumerate().filter(|p| p.1.content) {
+            *slot.value.borrow_mut() = source.values[i].clone();
+            slot.hash.set(source.content_hashes[i]);
+        }
+    }
+
     /// Every resource as it is now, shared.
-    pub fn capture(&self) -> Vec<Value> {
-        self.slots
-            .iter()
-            .map(|slot| slot.value.borrow().clone())
-            .collect()
+    pub fn capture(&self) -> ResourceCapture {
+        ResourceCapture {
+            values: self
+                .slots
+                .iter()
+                .map(|slot| slot.value.borrow().clone())
+                .collect(),
+            content_hashes: self
+                .slots
+                .iter()
+                .map(|slot| slot.hash.get().filter(|_| slot.content))
+                .collect(),
+        }
     }
 
     /// Makes the resources what a capture holds, and returns the values it
     /// replaced, for the caller to drop once everything else is in place. Each
     /// one that changed is marked.
     #[must_use]
-    pub fn restore(&mut self, capture: &[Value], revision: Revision) -> Vec<Value> {
+    pub fn restore(&mut self, capture: &ResourceCapture, revision: Revision) -> Vec<Value> {
         let mut replaced = Vec::new();
-        for (slot, value) in self.slots.iter().zip(capture) {
+        for (slot, value) in self.slots.iter().zip(&capture.values) {
+            if slot.content {
+                continue;
+            }
             let same = match (&*slot.value.borrow(), value) {
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
                 (None, None) => true,
@@ -199,10 +261,40 @@ impl Resources {
         }
     }
 
+    /// The digest computed when content was set.
+    pub fn content_digest(&self, slot: usize) -> u64 {
+        self.slots[slot]
+            .hash
+            .get()
+            .expect("sealed content has a digest")
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn fault(&self, fault: ContentFault) -> bool {
+        self.fault == Some(fault)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn bytes_in_save(&self) -> bool {
+        self.fault(ContentFault::BytesInSave)
+    }
+    #[cfg(not(debug_assertions))]
+    pub fn bytes_in_save(&self) -> bool {
+        false
+    }
+
     /// The hash of the resource in a slot, cached until it is written.
     pub fn hash(&self, slot: usize, scratch: &mut Writer, cached: bool, store: &Store) -> u64 {
         let cell = &self.slots[slot].hash;
-        if let Some(hash) = cell.get().filter(|_| cached) {
+        let content = self.slots[slot].content;
+        #[cfg(debug_assertions)]
+        let rehash = content && self.fault(ContentFault::Rehash);
+        #[cfg(not(debug_assertions))]
+        let rehash = false;
+        if content && !rehash {
+            return cell.get().expect("sealed content has a digest");
+        }
+        if let Some(hash) = cell.get().filter(|_| cached && !rehash) {
             return hash;
         }
         scratch.clear();

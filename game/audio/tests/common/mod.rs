@@ -307,6 +307,7 @@ impl Game for Hum {
                     value: 1.0,
                     target: 0.0,
                     start: Tick(hummer.fade),
+                    phase: Default::default(),
                     ticks: 6,
                     curve: Curve::Linear,
                 });

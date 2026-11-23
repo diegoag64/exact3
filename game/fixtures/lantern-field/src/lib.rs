@@ -254,6 +254,7 @@ impl Game for LanternField {
                     value: 0.92,
                     target: 1.0,
                     start: Tick(w.tick().0.saturating_sub(phase)),
+                    phase: Default::default(),
                     ticks: 17,
                     curve: Curve::EaseInOut,
                 };
@@ -292,6 +293,7 @@ impl Game for LanternField {
                     value: 0.0,
                     target: BELL_RADIUS,
                     start: round.bell_at,
+                    phase: Default::default(),
                     ticks: 20,
                     curve: Curve::EaseOut,
                 };

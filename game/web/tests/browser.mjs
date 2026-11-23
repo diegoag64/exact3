@@ -180,6 +180,21 @@ export async function refusalCases(browser, origin, profile, aborts, served) {
         'E0002: refusal receipt exceeded 1,024 bytes; fix: see the console or reproduce in a development build',
         'oversized typed refusal reports distinct overflow code',
       );
+  const contentPage = await browser.newPage({ viewport: { width: 800, height: 800 } });
+  let contentMismatch = '';
+  try {
+    await contentPage.goto(`${origin}/check/index.html?held&wasm=probes.wasm`); await contentPage.evaluate(() => window.game);
+    const names = await (await fetch(`${origin}/names.json`)).json(), id = Object.keys(names).find(k => names[k] === 'Receipt');
+    const save = Buffer.from(await call(contentPage, 'save')), entry = Buffer.alloc(9);
+    entry.writeBigUInt64LE(BigInt(id)); entry[8] = 1;
+    const at = save.indexOf(entry);
+    assert(at > 0, 'the delivery probe save names Receipt as content');
+    save[at + 9] ^= 1;
+    await assert.rejects(call(contentPage, 'load', [...save]), error => {
+      contentMismatch = cleanRefusal(error); return true;
+    });
+    assert.match(contentMismatch, /^the content `Receipt` has digest 0x[0-9a-f]{16}, but the save names 0x[0-9a-f]{16}; use the content that wrote the save, or start a new game; fix: load a compatible save$/);
+  } finally { await contentPage.close(); }
   const page = await browser.newPage({ viewport: { width: 800, height: 800 } });
   try {
     await page.goto(`${origin}/check/index.html?held`); await page.evaluate(() => window.game);
@@ -214,7 +229,7 @@ export async function refusalCases(browser, origin, profile, aborts, served) {
     });
     await page.close();
     const table = profile === 'release' ? await tableFetches(browser, origin, served, aborts) : 'the development build carries its sentences';
-    return { refusals: { loadEmpty, saveVersion, incompatible, badArg, pastInput, drawRange, atlas, circleRadius }, receiptOverflow, table, incompatible: { id, name: names[id] } };
+    return { refusals: { loadEmpty, saveVersion, incompatible, badArg, pastInput, drawRange, atlas, circleRadius, contentMismatch }, receiptOverflow, table, incompatible: { id, name: names[id] } };
   } finally { if (!page.isClosed()) await page.close(); }
 }
 

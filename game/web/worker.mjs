@@ -7,7 +7,7 @@ import { input, argumentsShape, tickRate, seed } from './schema.mjs';
 
 const cap = 4, step = 1000 / tickRate;
 export function serve() {
-let wasm, pointer, device, submitFrame, raw, refusals, held = true, suspended = false, failed = false;
+let wasm, pointer, device, submitFrame, raw, refusals, names, held = true, suspended = false, failed = false;
 let resting = false;
 let callback, last = 0, remainder = 0, inputPending = false, submission = 0n;
 let chain = Promise.resolve();
@@ -16,14 +16,14 @@ const output = () => new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wa
 // held; a fetch that fails, or a table that is not an object, is fetched at the next.
 const table = () => refusals ??= fetch(new URL('./refusals.json', import.meta.url))
   .then(r => r.ok ? r.json() : null).then(rows => rows instanceof Object ? rows : Promise.reject())
-  .catch(() => { refusals = undefined; return null; });
+  .catch(() => { refusals = undefined; return null; }); const nameTable = () => names ??= fetch(new URL('./names.json', import.meta.url)).then(r => r.ok ? r.json() : null).then(rows => rows instanceof Object ? rows : Promise.reject()).catch(() => { names = undefined; return null; });
 // A receipt's sentence: any fault of the table gives the code and says so.
 async function sentence(bytes) {
   const text = new TextDecoder().decode(bytes), typed = bytes[0] === 0;
   if (!typed && !/^E\d{4}$/.test(text)) return text;
   const code = typed ? text.slice(1, 6) : text, rows = await table();
   try {
-    const found = typed ? decodeRefusal(bytes, rows) : typeof rows[code].template === 'string' && `${code}: ${rows[code].template}`;
+    const sidecar = typed ? await nameTable() : {}, found = typed ? decodeRefusal(bytes, rows, sidecar) : typeof rows[code].template === 'string' && `${code}: ${rows[code].template}`;
     if (typeof found === 'string') return found;
   } catch {}
   return `${code}: the refusal table could not be read; fix: reload the page`;

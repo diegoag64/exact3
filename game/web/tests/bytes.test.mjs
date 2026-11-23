@@ -196,6 +196,14 @@ test('typed refusal receipts decode integers, signed, hex, nested, formats, text
     "the save was made under chance mix 0x0000000000000123; this build's is 0x0000000000000456",
   );
   assert.equal(
+    decodeRefusal(
+      record('E0159', [[1, 0x44n], [3, ''], [1, 0x11n], [1, 0x22n]]),
+      table,
+      { '0x0000000000000044': 'clips.Library' },
+    ),
+    'the content `clips.Library` has digest 0x0000000000000022, but the save names 0x0000000000000011; use the content that wrote the save, or start a new game',
+  );
+  assert.equal(
     decodeRefusal(record('E0245', [[3, 'probe'], [3, 'color'], [6, [1, 3]], [6, [2]]]), table),
     '`probe` in pass `color` drew geometry of [Float32x2, Float32x4] through a pipeline that reads [Float32x3]: register the pipeline with the geometry\'s layout',
   );

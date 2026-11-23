@@ -1,14 +1,14 @@
 // Typed refusals carry a code and plain data; only the host builds the sentence.
 const FORMATS = ['Float32', 'Float32x2', 'Float32x3', 'Float32x4', 'Uint32', 'Unorm8x4'];
 
-export function decodeRefusal(bytes, table) {
+export function decodeRefusal(bytes, table, names = {}) {
   if (bytes[0] !== 0) return null;
-  const decoded = decodeBody(bytes, new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), new TextDecoder(), table, 1);
+  const decoded = decodeBody(bytes, new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), new TextDecoder(), table, names, 1);
   if (decoded.at !== bytes.length) throw Error('refusal argument count differs from sidecar');
   return decoded.text;
 }
 
-function decodeBody(bytes, view, text, table, at) {
+function decodeBody(bytes, view, text, table, names, at) {
   if (at + 5 > bytes.length) throw Error('truncated refusal code');
   const code = text.decode(bytes.subarray(at, at + 5)), row = table[code];
   if (!row) throw Error(`unknown refusal ${code}; fix: load the matching sidecar`);
@@ -30,10 +30,10 @@ function decodeBody(bytes, view, text, table, at) {
       const slice = bytes.subarray(at, at + length); at += length;
       args[name] = tag === 3 ? text.decode(slice) : `[${[...slice].map(i => FORMATS[i] ?? '?').join(', ')}]`;
     } else if (tag === 5) {
-      const inner = decodeBody(bytes, view, text, table, at);
+      const inner = decodeBody(bytes, view, text, table, names, at);
       args[name] = inner.text; at = inner.at;
     } else throw Error('invalid refusal argument tag');
-  }
+  } for (const id of row.arguments.filter(name => name.endsWith('_id'))) { const name = id.slice(0, -3), key = '0x' + args[id].toString(16).padStart(16, '0'); if (name in args) args[name] = names[key] ?? key; }
   const formatted = row.template.replace(/\{\{|\}\}|\{(\w+)(?::([^}]+))?\}/g, (m, name, spec) => {
     if (m === '{{' || m === '}}') return m[0];
     if (!(name in args)) throw Error(`missing refusal argument ${name}`);

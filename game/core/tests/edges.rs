@@ -400,6 +400,7 @@ fn a_track_is_evaluated_and_not_rewritten() {
         value: 2.0f32,
         target: 6.0,
         start: Tick(10),
+        phase: Default::default(),
         ticks: 4,
         curve: Curve::Linear,
     };

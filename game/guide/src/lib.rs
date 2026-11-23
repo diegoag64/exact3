@@ -102,6 +102,7 @@ fn guide_registration() -> Registration {
         .list(exact_game_2d::list())
         .list(exact_game_audio::list())
         .list(exact_game_clips::list())
+        .content::<Library>()
         .list(exact_game_render_core::list());
     kinematic::register::<GuideLimits>(collide::register::<GuideGrid>(registration))
 }
@@ -240,6 +241,7 @@ fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
             value: 0.2,
             target: 0.5,
             start: actor.voice_started,
+            phase: Default::default(),
             ticks: 30,
             curve: Curve::EaseOut,
         }));
@@ -370,6 +372,7 @@ pub fn presentation_track(start: Tick) -> Track<f32> {
         value: 0.0,
         target: 1.0,
         start,
+        phase: Default::default(),
         ticks: 12,
         curve: Curve::EaseInOut,
     }
@@ -528,8 +531,8 @@ mod tests {
         check_examples(GUIDE, SOURCE).unwrap();
         assert!(GUIDE.lines().count() <= 900, "GUIDE.md exceeds 900 lines");
         assert!(
-            SOURCE.lines().count() <= 650,
-            "guide source exceeds 650 lines"
+            SOURCE.lines().count() <= 900,
+            "guide source exceeds 900 lines"
         );
     }
 

@@ -299,6 +299,8 @@ pub enum Fault {
     MixIdleSlots,
     /// A stream with bytes after its last command decodes.
     AcceptTrailing,
+    /// A zero-phase track is accepted in the longer fractional form.
+    AcceptZeroPhase,
     /// A sequence the mixer took is protected from 64 commands on no longer.
     AgeOut,
     /// A rebuild drops no queued look command.

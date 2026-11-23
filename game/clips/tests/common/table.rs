@@ -4,12 +4,12 @@
 //! digest: the same on every architecture.
 
 use exact_game_clips::{
-    sample, Blending, Clip, ClipId, Ease, Fading, Interp, Key, Kind, Library, Mode, Playing,
-    Retarget, Space, SpaceId, Spring, ONE,
+    sample, Blending, Clip, ClipId, Fading, Interp, Key, Kind, Library, Mode, Playing, Space,
+    SpaceId, Spring, ONE,
 };
 use exact_game_core::data::Hasher;
 use exact_game_core::math::{Quat, Vec2, Vec3};
-use exact_game_core::{Curve, Tick, Track};
+use exact_game_core::{Curve, Phase, Tick, Track};
 
 /// Keys of every interpolation for a kind: a step, a line and a cubic.
 fn keys(kind: Kind) -> Vec<Key> {
@@ -154,7 +154,7 @@ pub fn digest() -> u64 {
             from,
             elapsed,
             ticks: 10,
-            ease: Ease::InOut,
+            ease: Curve::EaseInOut,
         };
         let to = Playing::new(ClipId::of("other"), Mode::PingPong);
         let s = fading.sample(&library, &to, 0.5);
@@ -234,10 +234,11 @@ pub fn digest() -> u64 {
         value: 0.25f32,
         target: 8.0,
         start: Tick(3),
+        phase: Phase::ZERO,
         ticks: 16,
         curve: Curve::EaseOut,
     };
-    let moved = track.retarget(Tick(9), 0.75, -2.0, 7).unwrap();
+    let moved = track.retarget(Tick(9), Phase::from_bits(3 << 14), -2.0, 7);
     for tick in 0..20 {
         put([
             track.at(Tick(tick), 0.5),
@@ -245,6 +246,53 @@ pub fn digest() -> u64 {
             0.0,
             0.0,
         ]);
+    }
+    // Every start-phase bit at each precision boundary is part of the cross-architecture pin.
+    for ticks in [1, 127, 128, 512, 65_536, 1 << 31] {
+        for bits in 0..=u16::MAX {
+            for curve in [
+                Curve::Linear,
+                Curve::EaseIn,
+                Curve::EaseOut,
+                Curve::EaseInOut,
+                Curve::Step,
+            ] {
+                let track = Track {
+                    value: 0.0f32,
+                    target: 1.0,
+                    start: Tick(3),
+                    phase: Phase::from_bits(bits),
+                    ticks,
+                    curve,
+                };
+                let end = u64::from(bits) + u64::from(ticks) * 65_536;
+                let before = end - 1;
+                let prior = bits.saturating_sub(1);
+                put([
+                    track.at(Tick(3), Phase::from_bits(prior).as_f32()),
+                    track.at(Tick(3), Phase::from_bits(bits).as_f32()),
+                    track.at(
+                        Tick(3 + before / 65_536),
+                        Phase::from_bits((before % 65_536) as u16).as_f32(),
+                    ),
+                    track.at(
+                        Tick(3 + end / 65_536),
+                        Phase::from_bits((end % 65_536) as u16).as_f32(),
+                    ),
+                ]);
+            }
+        }
+    }
+    for curve in [
+        Curve::Linear,
+        Curve::EaseIn,
+        Curve::EaseOut,
+        Curve::EaseInOut,
+        Curve::Step,
+    ] {
+        for i in 0..64 {
+            put([curve.ease((i as f32 - 8.0) / 47.0), 0.0, 0.0, 0.0]);
+        }
     }
     hash.finish()
 }

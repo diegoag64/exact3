@@ -4,7 +4,7 @@
 use crate::data::{Data, DecodeError, Reader, Shape, Writer};
 use crate::engine::EngineKey;
 use crate::outbox::CueKind;
-use crate::resources::AnyResource;
+use crate::resources::{AnyResource, ResourceCapture, Resources};
 use crate::world::World;
 use exact_game_store::{Bundle, Class, Component, Fetch, Kind, ListId, Stored, Term};
 use std::any::Any;
@@ -289,6 +289,18 @@ tuples!(query A, B, C, D, E, F);
 )]
 pub trait Resource: Saved {}
 
+/// A content-resource behaviour broken on purpose for its acceptance check.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentFault {
+    BytesInSave,
+    SkipDigest,
+    Rehash,
+    RebuildOnOpen,
+    CurrentArgsOnLoad,
+}
+
 /// What a derived component is computed from, and how.
 ///
 /// A cache names the saved components it reads; one that names none is refused when
@@ -423,12 +435,24 @@ pub struct Registration {
     pub(crate) hz: u32,
     pub(crate) page_rows: usize,
     pub(crate) pause: Option<&'static str>,
+    pub(crate) content: Vec<u64>,
+    pub(crate) content_ops: Option<ContentOps>,
+    #[cfg(debug_assertions)]
+    pub(crate) content_fault: Option<ContentFault>,
     /// Each capability's maker, and the list it registered.
     pub(crate) capabilities: Vec<(Option<ListId>, Make)>,
 }
 
 /// Makes a capability, given the key it keeps.
 type Make = fn(EngineKey) -> Box<dyn Capability>;
+
+/// Content work reached only from a registration that names content.
+#[derive(Clone, Copy)]
+pub(crate) struct ContentOps {
+    pub seal: fn(&mut Resources),
+    pub install: fn(&mut Resources, &ResourceCapture),
+    pub digest: fn(&Resources, usize) -> u64,
+}
 
 impl Default for Registration {
     fn default() -> Self {
@@ -446,6 +470,10 @@ impl Registration {
             page_rows: 512,
             capabilities: Vec::new(),
             pause: None,
+            content: Vec::new(),
+            content_ops: None,
+            #[cfg(debug_assertions)]
+            content_fault: None,
         }
     }
 
@@ -453,6 +481,44 @@ impl Registration {
     pub fn list(mut self, list: &'static List) -> Self {
         self.lists.push(list);
         self
+    }
+
+    /// Declares a registered resource as immutable simulation content. It is set
+    /// once in [`crate::Game::setup`]; saves name its id and digest, not its bytes.
+    pub fn content<R: Resource>(self) -> Self {
+        self.with_content::<R>()
+    }
+
+    /// [`Registration::content`] with a seeded failure.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn content_seeded<R: Resource>(mut self, fault: ContentFault) -> Self {
+        self = self.with_content::<R>();
+        self.content_fault = Some(fault);
+        self
+    }
+
+    fn with_content<R: Resource>(mut self) -> Self {
+        fn seal(resources: &mut Resources) {
+            resources.seal_content();
+        }
+        fn install(resources: &mut Resources, source: &ResourceCapture) {
+            resources.install_content(source);
+        }
+        fn digest(resources: &Resources, slot: usize) -> u64 {
+            resources.content_digest(slot)
+        }
+        self.content.push(<R as Component>::ID);
+        self.content_ops = Some(ContentOps {
+            seal,
+            install,
+            digest,
+        });
+        self
+    }
+
+    pub(crate) fn content_ops(&self) -> ContentOps {
+        self.content_ops.expect("content ops missing")
     }
 
     /// Sets the tick rate, in ticks a second.
@@ -518,6 +584,8 @@ pub enum SimError {
         first: usize,
         second: usize,
     },
+    /// Content names no registered resource, or names one twice.
+    Content { id: u64, why: &'static str },
 }
 
 impl fmt::Display for SimError {
@@ -550,6 +618,10 @@ impl fmt::Display for SimError {
                  both named `{name}`; a save finds a capability's state by its name: give each \
                  a name of its own"
             ),
+            Self::Content { id, why } => write!(
+                f,
+                "content resource {id:#018x} {why}; register its list once, then call `Registration::content` once"
+            ),
         }
     }
 }
@@ -569,6 +641,8 @@ pub(crate) struct Schema {
     pub resource_bases: Vec<(ListId, u32)>,
     /// The slots of resources, by id.
     pub resources_by_id: Vec<usize>,
+    /// Resource slots declared as content, by id.
+    pub content: Vec<usize>,
     /// The list each capability registered, and the capability's name.
     pub owners: Vec<(ListId, &'static str)>,
 }
@@ -667,6 +741,26 @@ impl Schema {
         crate::data::shared_sort_by_key(&mut saved, |&i| columns[i].id);
         let mut resources_by_id: Vec<usize> = (0..resources.len()).collect();
         crate::data::shared_sort_by_key(&mut resources_by_id, |&i| resources[i].id);
+        let mut content = registration
+            .content
+            .iter()
+            .map(|id| {
+                resources
+                    .iter()
+                    .position(|r| r.id == *id)
+                    .ok_or(SimError::Content {
+                        id: *id,
+                        why: "is not registered",
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        crate::data::shared_sort_by_key(&mut content, |&i| resources[i].id);
+        if let Some(pair) = content.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(SimError::Content {
+                id: resources[pair[0]].id,
+                why: "is declared twice",
+            });
+        }
         Ok(Schema {
             registration,
             columns,
@@ -674,6 +768,7 @@ impl Schema {
             resources,
             resource_bases,
             resources_by_id,
+            content,
             owners,
         })
     }

@@ -52,6 +52,7 @@ fn track(value: f32, target: f32, start: u64, ticks: u32) -> Track<f32> {
         value,
         target,
         start: Tick(start),
+        phase: Default::default(),
         ticks,
         curve: Curve::EaseInOut,
     }

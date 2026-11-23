@@ -128,6 +128,10 @@ pub(crate) fn schema(d: &Description) -> Vec<u8> {
             shape.encode(&mut w);
         }
     }
+    if !d.content.is_empty() {
+        w.len(d.content.len());
+        d.content.iter().for_each(|id| w.u64(*id));
+    }
     w.into_bytes()
 }
 pub(crate) fn shapes(d: &Description) -> Vec<u8> {
