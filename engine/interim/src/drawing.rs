@@ -487,7 +487,7 @@ impl<S: Answering> Engine for Drawing<S> {
             {
                 return match self
                     .core
-                    .pop_posted::<false>()
+                    .pop_posted::<false>(&mut false)
                     .expect("queued native input")
                 {
                     Ok(event) => self.core.turn(Cause::Event(event), |_| Verdict::Dropped),
@@ -509,13 +509,28 @@ impl<S: Answering> Engine for Drawing<S> {
         };
         if let Some(revision) = revision {
             let Some(inner) = translate(*revision) else {
+                #[cfg(exact_native)]
+                let mut secure = false;
                 return match self
                     .core
-                    .pop_posted::<false>()
+                    .pop_posted::<false>(
+                        #[cfg(exact_native)]
+                        &mut secure,
+                    )
                     .expect("queued revision input")
                 {
                     Ok(Event::Shown { .. }) => Verdict::Dropped,
-                    Ok(event) => self.core.turn(Cause::Event(event), |_| Verdict::Dropped),
+                    Ok(event) => {
+                        #[cfg(exact_native)]
+                        if secure {
+                            return self
+                                .core
+                                .private_turn(Cause::Event(record::mask_capture(event)), |_| {
+                                    Verdict::Dropped
+                                });
+                        }
+                        self.core.turn(Cause::Event(event), |_| Verdict::Dropped)
+                    }
                     Err(verdict) => verdict,
                 };
             };
@@ -541,7 +556,7 @@ impl<S: Answering> Engine for Drawing<S> {
                     if target.revision != outer || stale_mount {
                         return self
                             .core
-                            .pop_posted::<false>()
+                            .pop_posted::<false>(&mut false)
                             .expect("queued shown input")
                             .map_or_else(|verdict| verdict, |_| Verdict::Dropped);
                     }

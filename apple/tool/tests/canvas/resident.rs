@@ -1097,6 +1097,8 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
     for phase in ["focus", "blur", "stale", "press", "edit"] {
         check(phase, &published[phase])?;
     }
+    canvas_field_reverted_before_blur_is_quiet()?;
+    canvas_unfocused_change_only_field_commits_once()?;
     assert_eq!(
         published["deadline"],
         serde_json::json!({"text": "settled"})
@@ -1180,16 +1182,117 @@ fn canvas_key_product_keeps_its_editor_and_button() -> Result<(), String> {
     deleted
 }
 
-fn check_canvas_field_entries(symbols: &str) -> Result<(), String> {
-    let contains = |symbol| {
-        symbols
-            .lines()
-            .take_while(|line| *line != "# Dead Stripped Symbols:")
-            .any(|line| {
-                line.rsplit_once("] ")
-                    .is_some_and(|(_, name)| name == symbol)
-            })
+fn field_change_fixture(out: &Path, options: Value, readers: bool) -> Result<PathBuf, String> {
+    let staged = stage(out, "change-field-app", options)?;
+    let mut source = r##"component App
+  state value = "A"
+  state changes = 0
+  action change(text: string)
+    value = text
+    changes = changes + 1
+  action key(name: string)
+    changes = changes + 10
+  action hover(entered: bool)
+    changes = changes + 100
+  view
+    column
+      input value=value change=change aria-label="Editor" width=180 height=40 testId="field"
+      text `${value}:${changes}` testId="status"
+      canvas surface=rectangle(36,"#d02020") width=160 height=32 testId="drawing"
+"##
+    .to_owned();
+    if readers {
+        source
+            .push_str("      input key=key aria-label=\"Key\"\n      text \"Hover\" hover=hover\n");
+    }
+    fs::write(staged.join("app.contract"), source).map_err(|error| error.to_string())?;
+    Ok(staged)
+}
+
+fn canvas_field_reverted_before_blur_is_quiet() -> Result<(), String> {
+    let out = output();
+    let staged = field_change_fixture(&out, serde_json::json!({"fieldChange": true}), true)?;
+    let check = |publication: &str, witness: Value| {
+        for (step, editor) in [
+            ("initial", "A"),
+            ("typed", "B"),
+            ("undone", "A"),
+            ("blurred", "A"),
+        ] {
+            assert_eq!(
+                witness[step],
+                serde_json::json!({"editor": editor, "result": "A:0"}),
+                "{publication}, {step}: {witness}"
+            );
+        }
+        assert_eq!(witness.get("error"), None);
+        eprintln!("{publication}: {witness}");
     };
+    check("release", release(&staged, "canvas-field-change")?);
+    let (_host, witness) = resident(&staged, &out, "field-change")?;
+    let map = fs::read(out.join("field-change/link.map")).map_err(|e| e.to_string())?;
+    let map = String::from_utf8_lossy(&map);
+    let (_, symbols) = map
+        .split_once("# Symbols:\n")
+        .ok_or("Canvas link map has no live symbols")?;
+    for name in [
+        "_exact_canvas_install_key_receiver",
+        "_exact_canvas_install_hover_receiver",
+    ] {
+        assert!(
+            canvas_symbol_is_live(symbols, name),
+            "{name} omitted from the resident plan"
+        );
+    }
+    let row = read_witness(&witness)?;
+    assert_eq!(
+        row["seed"],
+        serde_json::json!({"editor": "A", "result": "A:1"}),
+        "{row}"
+    );
+    check("development", row);
+    Ok(())
+}
+
+fn canvas_unfocused_change_only_field_commits_once() -> Result<(), String> {
+    let out = output();
+    let staged = field_change_fixture(&out, serde_json::json!({"unfocusedChange": true}), false)?;
+    let check = |publication, row: Value| {
+        assert_eq!(row.get("error"), None, "{publication}: {row}");
+        assert_eq!(
+            row["initial"],
+            serde_json::json!({"editor": "A", "result": "A:0"})
+        );
+        assert_eq!(
+            row["unfocused"],
+            serde_json::json!({"editor": "B", "result": "B:1"}),
+            "{publication}: {row}"
+        );
+        eprintln!("{publication}: {row}");
+    };
+    check("release", release(&staged, "canvas-field-fill")?);
+    let (_host, path) = resident(&staged, &out, "field-fill")?;
+    let row = read_witness(&path)?;
+    assert_eq!(
+        row["seed"],
+        serde_json::json!({"editor": "C", "result": "B:1"})
+    );
+    check("development", row);
+    Ok(())
+}
+
+fn canvas_symbol_is_live(symbols: &str, symbol: &str) -> bool {
+    symbols
+        .lines()
+        .take_while(|line| *line != "# Dead Stripped Symbols:")
+        .any(|line| {
+            line.rsplit_once("] ")
+                .is_some_and(|(_, name)| name == symbol)
+        })
+}
+
+fn check_canvas_field_entries(symbols: &str) -> Result<(), String> {
+    let contains = |symbol| canvas_symbol_is_live(symbols, symbol);
     if contains("_exact_session_native") {
         return Err("captured Canvas links the raw exact_session_native entry".into());
     }

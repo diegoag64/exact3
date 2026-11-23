@@ -55,8 +55,11 @@ final class SessionView: UIView {
 #if FIELD
     var fieldValues: [UInt32: String] = [:]
     var dirtyFields: [UInt32: String?] = [:]
+#if DEVELOPMENT
+    var privateFieldCaptures: Set<UInt32> = []
+#endif
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-    var changeDrafts: [UInt32: ShownTarget] = [:]
+    var changeDrafts: [UInt32: FieldChangeDraft] = [:]
 #endif
     var composingFields: [UInt32: String?] = [:]
 #if FIELD_KEYS

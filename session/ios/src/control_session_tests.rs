@@ -6,6 +6,471 @@ use exact_session_host::lease::Holder;
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
+pub(super) fn resident_change_only_field_commits_on_blur() {
+    use crate::Ios;
+    use exact_session_host::{Answered, Host, Record, Verdict};
+
+    let out = root().join(format!("target/resident-change-{}", std::process::id()));
+    let app = out.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy(root().join("apps/hello/app.json"), app.join("app.json")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App
+  state value = "A"
+  state count = 0
+  action finish(draft: string)
+    value = draft
+    count = count + 1
+  view
+    column
+      input value=value change=finish testId="change" aria-label="Change"
+      input readonly=false testId="other" aria-label="Other"
+      text `${value}:${count}` testId="result"
+"#,
+    )
+    .unwrap();
+    let mut host = Ios::launch("core-change", &app, &out).unwrap();
+    eprintln!(
+        "core-change: executable {} bytes, bundle {} bytes",
+        host.product.executable_bytes, host.product.bundle_bytes
+    );
+    assert!(matches!(
+        host.send(Record::Open("/".into())).result,
+        Ok(Answered::Opened(Ok(_)))
+    ));
+    let type_in = |host: &mut Ios, id: &str, value: &str| {
+        let typed = host.send(Record::Type {
+            test_id: id.into(),
+            text: value.into(),
+        });
+        assert!(
+            matches!(
+                typed.result,
+                Ok(Answered::Input {
+                    verdict: Verdict::Accepted,
+                    ..
+                })
+            ),
+            "{typed:?}"
+        );
+    };
+    let result = |host: &mut Ios| host.send(Record::Texts("result".into())).result.unwrap();
+    type_in(&mut host, "change", "B");
+    assert!(matches!(result(&mut host), Answered::Texts(texts) if texts == ["A:0"]));
+    type_in(&mut host, "other", "blur");
+    let settled = result(&mut host);
+    assert!(
+        matches!(&settled, Answered::Texts(texts) if texts == &["B:1"]),
+        "{settled:?}"
+    );
+}
+
+pub(super) fn resident_type_obeys_the_field_policy_before_mutating() {
+    use crate::Ios;
+    use exact_session_host::{Answered, Host, Record, Verdict};
+
+    let out = root().join(format!("target/resident-policy-{}", std::process::id()));
+    let app = out.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy(root().join("apps/hello/app.json"), app.join("app.json")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App
+  view
+    column
+      input testId="unread" aria-label="Unread"
+      input readonly=false testId="editable" aria-label="Editable"
+"#,
+    )
+    .unwrap();
+    let mut host = Ios::launch("field-policy", &app, &out).unwrap();
+    for omit in [false, true] {
+        if omit {
+            host.seed = "field-ignores-policy".into();
+            host.send(Record::Relaunch).result.unwrap();
+        }
+        assert!(matches!(
+            host.send(Record::Open("/".into())).result,
+            Ok(Answered::Opened(Ok(_)))
+        ));
+        let editor = |host: &mut Ios, name: &str| {
+            let Answered::Texts(texts) = host.send(Record::Texts(name.into())).result.unwrap()
+            else {
+                panic!("the host did not report the mounted field");
+            };
+            texts
+        };
+        let before = editor(&mut host, "unread");
+        assert!(before.iter().all(String::is_empty));
+        let journal = host.journal.len();
+        let typed = host.send(Record::Type {
+            test_id: "unread".into(),
+            text: "Changed".into(),
+        });
+        if omit {
+            assert!(
+                matches!(
+                    typed.result,
+                    Ok(Answered::Input {
+                        verdict: Verdict::Accepted,
+                        ..
+                    })
+                ),
+                "{typed:?}"
+            );
+            assert_eq!(editor(&mut host, "unread"), ["Changed"]);
+        } else {
+            let error = typed.result.unwrap_err();
+            assert!(error.message.contains("editable field"), "{error:?}");
+            assert_eq!(editor(&mut host, "unread"), before);
+            assert_eq!(host.journal.len(), journal);
+            let editable = host.send(Record::Type {
+                test_id: "editable".into(),
+                text: "Allowed".into(),
+            });
+            assert!(matches!(
+                editable.result,
+                Ok(Answered::Input {
+                    verdict: Verdict::Accepted,
+                    ..
+                })
+            ));
+            assert_eq!(editor(&mut host, "editable"), ["Allowed"]);
+        }
+    }
+}
+
+pub(super) fn resident_type_preserves_readonly_marked_text() {
+    use crate::Ios;
+    use exact_session_host::{Answered, Host, Record};
+
+    let out = root().join(format!(
+        "target/resident-composition-{}",
+        std::process::id()
+    ));
+    let app = out.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy(root().join("apps/hello/app.json"), app.join("app.json")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App
+  state locked = false
+  action lock
+    locked = true
+  view
+    column
+      input readonly=locked testId="composing" aria-label="Composing"
+      button "Lock" press=lock testId="lock"
+      text (locked ? "Locked" : "Editable") testId="policy"
+"#,
+    )
+    .unwrap();
+    let mut host = Ios::launch("field-composition", &app, &out).unwrap();
+    let replace = |host: &mut Ios, text: &str| {
+        host.send(Record::Type {
+            test_id: "composing".into(),
+            text: text.into(),
+        })
+    };
+    let read = |host: &mut Ios, id: &str| {
+        let Answered::Texts(texts) = host.send(Record::Texts(id.into())).result.unwrap() else {
+            panic!("the resident did not report the mounted text");
+        };
+        texts
+    };
+    for (seed, bypass) in [
+        ("field-holds-composition", false),
+        ("field-holds-composition-ignores-policy", true),
+    ] {
+        host.seed = seed.into();
+        host.send(Record::Relaunch).result.unwrap();
+        assert!(matches!(
+            host.send(Record::Open("/".into())).result,
+            Ok(Answered::Opened(Ok(_)))
+        ));
+        replace(&mut host, "Marked").result.unwrap();
+        assert_eq!(read(&mut host, "composing"), ["Marked"]);
+        host.send(Record::Press("lock".into())).result.unwrap();
+        assert_eq!(read(&mut host, "policy"), ["Locked"]);
+        assert_eq!(read(&mut host, "composing"), ["Marked"]);
+        let journal = host.journal.len();
+        let answer = replace(&mut host, "Overwrite");
+        let after = read(&mut host, "composing");
+        if bypass {
+            assert!(answer.result.is_ok(), "{answer:?}");
+            assert_eq!(
+                after,
+                ["Overwrite"],
+                "the seed must replace the marked value"
+            );
+        } else {
+            assert!(
+                matches!(&answer.result, Err(error) if error.message.contains("editable field"))
+                    && after == ["Marked"]
+                    && host.journal.len() == journal,
+                "resident type during readonly composition: {answer:?}, editor {after:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "reads secure field replies through an owned UIKit simulator"]
+fn secure_platform_reply_cells() {
+    use crate::Ios;
+    use exact_session_host::{Answered, Host, Record};
+
+    fn field_reply(answer: &Answered) -> Option<String> {
+        match answer {
+            Answered::Texts(_) | Answered::ReplayDrafts(_) => {
+                Some(serde_json::to_string(answer).unwrap())
+            }
+            Answered::State(_)
+            | Answered::Build(_)
+            | Answered::StyleTrace(_)
+            | Answered::Opened(_)
+            | Answered::Input { .. }
+            | Answered::Scrolled { .. }
+            | Answered::Clocked { .. }
+            | Answered::Url(_)
+            | Answered::Requests(_)
+            | Answered::Cancelled(_)
+            | Answered::Replied(_)
+            | Answered::Inspected { .. }
+            | Answered::PublishedSite { .. }
+            | Answered::SelectionRead(_)
+            | Answered::SelectionStale(_)
+            | Answered::Mounted(_)
+            | Answered::TokenSet(_)
+            | Answered::StyleSet(_)
+            | Answered::Style(_)
+            | Answered::Revisions
+            | Answered::Relaunched
+            | Answered::Closed => None,
+        }
+    }
+
+    const SECRET: &str = "sample-private-value";
+    let out = root().join(format!("target/resident-privacy-{}", std::process::id()));
+    let app = out.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy(root().join("apps/hello/app.json"), app.join("app.json")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App
+  state saved = ""
+  state revealed = false
+  action store(value: string)
+    saved = value
+  action reveal
+    revealed = true
+  view
+    column
+      input type=(revealed ? "text" : "password") value=saved input=store testId="editor" aria-label="Editor"
+      button "Reveal" press=reveal testId="reveal"
+      text (revealed ? "Revealed" : "Secure") testId="mode"
+"#,
+    )
+    .unwrap();
+    let mut host = Ios::launch("secure-platform-replies", &app, &out).unwrap();
+    let mut checked = 0;
+    for seed in ["", "queues-reveal-before-capture", "unmasks-captured-field"] {
+        let queued = seed == "queues-reveal-before-capture";
+        let exposes = seed == "unmasks-captured-field";
+        if !seed.is_empty() {
+            host.seed = seed.into();
+            host.send(Record::Relaunch).result.unwrap();
+        }
+        assert!(matches!(
+            host.send(Record::Open("/".into())).result,
+            Ok(Answered::Opened(Ok(_)))
+        ));
+        let mode = |host: &mut Ios, expected: &str| {
+            assert!(matches!(
+                host.send(Record::Texts("mode".into())).result,
+                Ok(Answered::Texts(texts)) if texts == [expected]
+            ));
+        };
+        mode(&mut host, "Secure");
+        let journal_start = host.journal.len();
+        assert!(matches!(
+            host.send(Record::Type {
+                test_id: "editor".into(),
+                text: SECRET.into(),
+            })
+            .result,
+            Ok(Answered::Input {
+                verdict: exact_engine_api::Verdict::Accepted,
+                ..
+            })
+        ));
+        assert!(matches!(
+            &host.journal[journal_start..],
+            [crate::replay::Entry::SecureType]
+        ));
+        assert!(!format!("{:?}", host.journal).contains(SECRET));
+
+        let mut leaks = Vec::new();
+        let mut cells = Vec::new();
+        let mut secure_witness = None;
+        let stages: &[_] = if queued {
+            &["queued Reveal"]
+        } else {
+            &["secure", "revealed"]
+        };
+        for &stage in stages {
+            if stage == "revealed" {
+                host.send(Record::Press("reveal".into())).result.unwrap();
+            }
+            mode(
+                &mut host,
+                if stage == "secure" {
+                    "Secure"
+                } else {
+                    "Revealed"
+                },
+            );
+            let mut record = |name, value: String| {
+                let cell = format!("{stage}/{name}");
+                let leaked = value.contains(SECRET);
+                println!("{cell} {}", if leaked { "LEAK" } else { "clear" });
+                if leaked {
+                    leaks.push(cell.clone());
+                }
+                cells.push(cell);
+            };
+            for (surface, id) in [("texts", "editor"), ("screen", "")] {
+                let reply = host.send(Record::Texts(id.into())).result.unwrap();
+                record(surface, field_reply(&reply).expect("a field text reply"));
+            }
+            host.send(Record::Revisions).result.unwrap();
+            assert!(
+                host.presentation.is_array(),
+                "the ordinary reply omitted its platform nodes"
+            );
+            record("platformNodes", host.presentation.to_string());
+            let drafts = host.exchange(&Record::ReplayDrafts).unwrap();
+            record(
+                "replayDrafts",
+                field_reply(&drafts).expect("a draft witness reply"),
+            );
+            let Answered::ReplayDrafts(drafts) = drafts else {
+                panic!("no drafts reply")
+            };
+            assert_eq!(drafts.fields.len(), 1);
+            let witness = drafts.fields.into_values().next().unwrap();
+            if !exposes {
+                assert!(witness.starts_with('\0'));
+            }
+            if let Some(earlier) = secure_witness.replace(witness.clone()) {
+                assert_eq!(earlier, witness, "Reveal must preserve draft equality");
+            }
+        }
+        if exposes {
+            assert_eq!(leaks, cells, "the seed must expose every captured reply");
+        } else {
+            assert!(
+                leaks.is_empty(),
+                "{}/{} cells leak: {leaks:?}",
+                leaks.len(),
+                cells.len()
+            );
+            checked += cells.len();
+        }
+        if seed.is_empty() {
+            let at = host.at;
+            let journal = host.journal.clone();
+            let product = host
+                .replacement(&host.private_source(), None, None, None)
+                .unwrap();
+            let refusal = host
+                .with_candidate(product, |candidate, _| {
+                    candidate.play(&journal, |_, _, _| Ok(()))
+                })
+                .unwrap_err();
+            assert!(refusal
+                .message
+                .contains("secure field input and cannot be replayed"));
+            assert_eq!(host.journal, journal);
+            assert_eq!(host.at, at);
+        }
+    }
+    println!("0/{checked} UIKit capture cells leak");
+}
+
+#[test]
+#[ignore = "awaited: a refused open after secure typing keeps the accepted iOS session usable"]
+fn refused_open_after_secure_typing_keeps_the_live_session() {
+    use crate::Ios;
+    use exact_session_host::{Answered, Host, Record, Verdict};
+
+    let out = root().join(format!(
+        "target/resident-secure-open-{}",
+        std::process::id()
+    ));
+    let app = out.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::copy(root().join("apps/hello/app.json"), app.join("app.json")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"routes nav
+  home "/"
+  invalid "/invalid"
+component App
+  state saved = ""
+  action store(value: string)
+    saved = value
+  view
+    main navigationBack="back" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` navigationScroll="content" navigationBar="none" width="100%" height="100%"
+          if e.name == "home"
+            scroll id="content" flex=1
+              input type="password" value=saved input=store testId="editor" aria-label="Editor"
+          else
+            scroll id="content" height=100
+            scroll id="content" height=100
+"#,
+    )
+    .unwrap();
+    let mut host = Ios::launch("secure-open", &app, &out).unwrap();
+    assert!(matches!(
+        host.send(Record::Open("/".into())).result,
+        Ok(Answered::Opened(Ok(_)))
+    ));
+    assert!(matches!(
+        host.send(Record::Type {
+            test_id: "editor".into(),
+            text: "sample-private-value".into(),
+        })
+        .result,
+        Ok(Answered::Input {
+            verdict: Verdict::Accepted,
+            ..
+        })
+    ));
+    assert!(matches!(
+        host.journal.last(),
+        Some(crate::replay::Entry::SecureType)
+    ));
+    let refusal = host
+        .send(Record::Open("/invalid".into()))
+        .result
+        .unwrap_err();
+    assert!(
+        refusal
+            .message
+            .contains("navigationScroll `content` names 2 nodes"),
+        "{refusal:?}"
+    );
+    let current = host.send(Record::Url);
+    assert!(
+        matches!(&current.result, Ok(Answered::Url(url)) if url == "/"),
+        "the accepted session is unusable after the refused open: {current:?}; {refusal:?}"
+    );
+}
+
 fn control_test_command(test: &str, developer: &str) -> Result<Command, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(executable);

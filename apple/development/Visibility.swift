@@ -57,6 +57,16 @@ func visibleCentre(_ view: UIView, work: VisibilityWork? = nil) -> CGPoint? {
     }
     return covered(view, centre, window, work) ? nil : centre
 }
+extension SessionView {
+    func hidesCapturedText(_ field: UITextField) -> Bool {
+        if argument("--host-seed") == "unmasks-captured-field" { return false }
+#if FIELD
+        let id = UInt32(clamping: field.tag)
+        if views[id] === field && privateFieldCaptures.contains(id) { return true }
+#endif
+        return field.isSecureTextEntry
+    }
+}
 func platformTexts(_ root: UIView, _ host: SessionView, work: VisibilityWork? = nil) -> [String] {
     work?.steps += 1
 #if VECTORS
@@ -70,7 +80,9 @@ func platformTexts(_ root: UIView, _ host: SessionView, work: VisibilityWork? = 
             at = parent.superview
         }
     }
-    if let field = root as? UITextField { return visibleCentre(field, work: work) == nil ? [] : [field.text ?? ""] }
+    if let field = root as? UITextField {
+        return visibleCentre(field, work: work) == nil ? [] : [host.hidesCapturedText(field) ? "•••" : field.text ?? ""]
+    }
     if let button = root as? UIButton { return visibleCentre(button, work: work) == nil ? [] : [button.title(for: .normal) ?? ""].filter { !$0.isEmpty } }
     if let label = root as? UILabel { return visibleCentre(label, work: work) == nil ? [] : [label.text ?? ""].filter { !$0.isEmpty } }
     return root.subviews.flatMap { platformTexts($0, host, work: work) }

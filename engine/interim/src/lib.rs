@@ -438,8 +438,13 @@ impl<S: Answering> Interim<S> {
         #[cfg(exact_native)]
         let pressed = self.native_pressed();
         #[cfg(exact_native)]
+        let input_flags = self.input_slots.flags(runner);
+        #[cfg(exact_native)]
         let facts = Facts {
             pressed: Some(&|id| pressed.contains(&id)),
+            input_flags: input_flags
+                .as_ref()
+                .map(|read| read as &exact_scene::InputFlags<'_>),
             ..presented_stack::facts(&self.at, facts)
         };
         self.scene.walk(runner.kernel(), &facts).map(Some)
@@ -628,10 +633,9 @@ impl<S: Answering> Interim<S> {
         Some(Site { source, tokens })
     }
 }
+#[inline(never)]
 fn json(value: &Value) -> String {
-    let mut out = String::new();
-    agent::untyped_json(value, &mut out);
-    out
+    record::slot_value(value, agent::untyped_json)
 }
 fn committed<T>(cause: &mut Option<String>, result: Result<T, RunnerError>) -> Verdict {
     match result {
@@ -658,7 +662,12 @@ macro_rules! engine {
         self.enqueue(event)
     }
     fn run(&mut self) -> Verdict {
-        let event = match self.pop_posted::<true>() {
+        #[cfg(exact_native)]
+        let mut shown_secure = false;
+        let event = match self.pop_posted::<true>(
+            #[cfg(exact_native)]
+            &mut shown_secure,
+        ) {
             Some(Ok(event)) => event,
             Some(Err(verdict)) => return verdict,
             None => return Verdict::Idle,
@@ -668,7 +677,7 @@ macro_rules! engine {
         }
         #[cfg(exact_native)]
         if matches!(&event, Event::Native { kind, .. } if input_slots::reader(*kind)) {
-            return self.run_reader(event);
+            return self.run_reader(event, shown_secure);
         }
         let (cause, event) = match event {
             Event::Shown { revision, generation, input } => {
@@ -688,11 +697,21 @@ macro_rules! engine {
         #[cfg(exact_native)]
         let event = match (event, self.selected_text()) {
             (Event::Text { node, text }, Some(receive)) => {
-                return receive(self, cause, node, text)
+                return receive(self, cause, node, text, shown_secure)
             }
             (event, _) => event,
         };
-        self.turn(Cause::Event(cause), |me| {
+        #[cfg(exact_native)]
+        let capture = self.input_slots.capture.filter(|_| shown_secure);
+        #[cfg(exact_native)]
+        let cause = {
+            let mut cause = cause;
+            if let Some(capture) = capture {
+                capture(self, record::Capture::Cause(&mut cause));
+            }
+            cause
+        };
+        let verdict = self.turn(Cause::Event(cause), |me| {
             let event = match event {
                 Event::Observed { record, value } => {
                     let Some(runner) = &me.runner else {
@@ -725,7 +744,12 @@ macro_rules! engine {
                 e @ (Event::Scroll { .. } | Event::Clock { .. }) => me.input_event(e, true),
                 Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
             }
-        })
+        });
+        #[cfg(exact_native)]
+        if let Some(capture) = capture {
+            capture(self, record::Capture::Writes);
+        }
+        verdict
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
         while self.run() != Verdict::Idle {}

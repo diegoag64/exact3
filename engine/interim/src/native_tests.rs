@@ -34,7 +34,7 @@ pub(super) enum Seed {
     ReaderHandler,
     KeyLength,
     KeyRecord,
-    #[cfg(debug_assertions)]
+    CaptureAgain,
     ReaderWalk,
     #[cfg(debug_assertions)]
     Walk,

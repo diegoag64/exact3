@@ -141,6 +141,8 @@ macro_rules! entry {
                 *shown,
                 *t,
                 Event::Press { node: (*t).node },
+                #[cfg(exact_native)]
+                false,
                 &mut *queued,
             )
         }
@@ -164,6 +166,8 @@ macro_rules! entry {
                         node: (*t).node,
                         text: text.into(),
                     },
+                    #[cfg(exact_native)]
+                    true,
                     &mut *queued,
                 ),
                 Err(error) => s.base.record(Err(error)),

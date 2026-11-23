@@ -8,6 +8,9 @@ pub struct ShownQueue(
     #[cfg(all(test, exact_native))] crate::native_tests::Seed,
 );
 
+#[cfg(exact_native)]
+const _: () = assert!(QUEUE_BOUND <= u16::BITS as usize);
+
 impl<S: Answering> Interim<S> {
     /// Capture the construction when publishing the target, before queuing input for it.
     #[inline(never)]
@@ -47,21 +50,51 @@ impl<S: Answering> Interim<S> {
 
     #[inline(always)]
     pub(super) fn transfer_shown(&self) {
+        let empty = self
+            .replies
+            .as_ref()
+            .and_then(|book| book.clock.shown())
+            .and_then(|q| q.0)
+            .unwrap_or(0)
+            == 0;
+        #[cfg(exact_native)]
+        let empty = empty && self.input_slots.secure_positions == 0;
         assert!(
-            self.replies
-                .as_ref()
-                .and_then(|book| book.clock.shown())
-                .and_then(|q| q.0)
-                .unwrap_or(0)
-                == 0,
+            empty,
             "run captured shown inputs before moving the host queue"
         );
     }
 
     #[inline(always)]
     pub(super) fn enqueue(&mut self, event: Event) -> Verdict {
+        #[cfg(exact_native)]
+        if let Event::Native {
+            kind: exact_scene::NativeEvent::Key,
+            value,
+            ..
+        } = match &event {
+            Event::Shown { input, .. } => input.as_ref(),
+            event => event,
+        } {
+            let too_long = self
+                .key_payload_bound()
+                .is_some_and(|bound| bound(exact_scene::NativeEvent::Key, value.len()).is_err());
+            #[cfg(test)]
+            let too_long = too_long && self.native_seed() != crate::native_tests::Seed::KeyLength;
+            if too_long {
+                return Verdict::AppRefused;
+            }
+        }
         if self.at.queue.len() >= QUEUE_BOUND {
             return Verdict::QueueFull;
+        }
+        #[cfg(exact_native)]
+        if self
+            .input_slots
+            .capture
+            .is_some_and(|capture| capture(self, record::Capture::Input(&event)))
+        {
+            self.input_slots.secure_positions |= 1 << self.at.queue.len();
         }
         self.at.queue.push_back(event);
         Verdict::Queued
@@ -76,22 +109,6 @@ impl<S: Answering> Interim<S> {
     ) -> Verdict {
         if let Err(verdict) = self.check_shown(identity) {
             return verdict;
-        }
-        #[cfg(exact_native)]
-        if let Event::Native {
-            kind: exact_scene::NativeEvent::Key,
-            value,
-            ..
-        } = &input
-        {
-            let too_long = self
-                .key_payload_bound()
-                .is_some_and(|bound| bound(exact_scene::NativeEvent::Key, value.len()).is_err());
-            #[cfg(test)]
-            let too_long = too_long && self.native_seed() != crate::native_tests::Seed::KeyLength;
-            if too_long {
-                return Verdict::AppRefused;
-            }
         }
         let index = self.at.queue.len();
         let verdict = self.enqueue(Event::Shown {
@@ -111,8 +128,16 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline(always)]
-    pub(super) fn pop_posted<const DISPATCH: bool>(&mut self) -> Option<Result<Event, Verdict>> {
+    pub(super) fn pop_posted<const DISPATCH: bool>(
+        &mut self,
+        #[cfg(exact_native)] shown_secure: &mut bool,
+    ) -> Option<Result<Event, Verdict>> {
         let event = self.at.queue.pop_front()?;
+        #[cfg(exact_native)]
+        {
+            *shown_secure = self.input_slots.secure_positions & 1 != 0;
+            self.input_slots.secure_positions >>= 1;
+        }
         if let Some(queued) = self
             .replies
             .as_mut()
@@ -171,7 +196,65 @@ shown_inputs!(impl<S: CapturesShown> ShownInputs for Calling<S>);
 #[cfg(exact_canvas_draw)]
 shown_inputs!(impl<S: CapturesShown> ShownInputs for Drawing<S>);
 
+#[cfg(exact_native)]
+fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
+    use exact_scene::{NativeEvent, Observed};
+    match event {
+        Event::Text { node, .. } => Some((*node, None)),
+        Event::Native { target, kind, .. } => match kind {
+            NativeEvent::Key => Some((target.node, Some(target.generation))),
+            NativeEvent::Activate
+            | NativeEvent::Close
+            | NativeEvent::RequestClose
+            | NativeEvent::Navigate
+            | NativeEvent::HoverEnter
+            | NativeEvent::HoverLeave => None,
+            #[cfg(exact_canvas_field_events)]
+            NativeEvent::Focus | NativeEvent::Blur => None,
+        },
+        Event::Observed { record, .. } => match Observed::of(record.kind)? {
+            Observed::Value | Observed::Composition => {
+                Some((record.node, Some(record.node_generation)))
+            }
+            Observed::Scroll | Observed::Navigation | Observed::Focus => None,
+            #[cfg(exact_canvas_images)]
+            Observed::NaturalSize => None,
+        },
+        Event::Shown {
+            generation, input, ..
+        } => {
+            let (node, inner_generation) = captured_field(input)?;
+            Some((node, inner_generation.or(Some(*generation))))
+        }
+        Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => None,
+    }
+}
 impl<S: Answering> Interim<S> {
+    #[cfg(exact_native)]
+    pub(super) fn captures_secure_field(&mut self, event: &Event) -> bool {
+        let Some((node, generation)) = captured_field(event) else {
+            return false;
+        };
+        let shown = self.scene.snapshot();
+        #[cfg(test)]
+        {
+            self.input_slots.capture_reads[0] += 1;
+        }
+        if !shown
+            .item(node)
+            .is_some_and(|item| generation.is_none_or(|g| item.node.generation == g))
+        {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.input_slots.capture_reads[1] += 1;
+        }
+        shown
+            .row::<exact_scene::FieldHints>(node)
+            .is_some_and(|(field, _)| field.secure != 0)
+    }
+
     #[inline(always)]
     fn check_shown(&self, identity: ShownIdentity) -> Result<(), Verdict> {
         let book = self.construction(&identity.construction)?;
@@ -180,6 +263,22 @@ impl<S: Answering> Interim<S> {
         } else {
             Err(Verdict::StaleGeneration)
         }
+    }
+}
+impl<S: Answering> Calling<S> {
+    /// Preserve the companion publisher's captured field type across its dispatch.
+    #[doc(hidden)]
+    #[cfg(exact_native)]
+    pub fn with_shown_privacy(
+        &mut self,
+        secure: bool,
+        dispatch: impl FnOnce(&mut Self) -> Verdict,
+    ) -> Verdict {
+        let previous = self.input_slots.companion_secure;
+        self.input_slots.companion_secure |= secure;
+        let verdict = dispatch(self);
+        self.input_slots.companion_secure = previous;
+        verdict
     }
 }
 
@@ -215,7 +314,11 @@ impl<S: CapturesShown> Interim<S> {
         #[cfg(exact_native)]
         if let (Some(receive), Some(text)) = (self.selected_text(), text) {
             let text = text.clone();
-            return receive(self, input, node, text);
+            return receive(self, input, node, text, self.input_slots.companion_secure);
+        }
+        #[cfg(exact_native)]
+        if self.input_slots.companion_secure {
+            return Verdict::AppRefused;
         }
         let raw = text.map_or(Raw::Press, |text| {
             Raw::Input(ControlValue::Text(text.clone()))
@@ -252,12 +355,15 @@ impl<S: Answering> Interim<S> {
             if native != target || !resolve(self, target) {
                 return Verdict::Dropped;
             }
-            return self.run_reader(Event::Native {
-                target,
-                kind,
-                request,
-                value,
-            });
+            return self.run_reader(
+                Event::Native {
+                    target,
+                    kind,
+                    request,
+                    value,
+                },
+                self.input_slots.companion_secure,
+            );
         }
         if native != target || !self.native_target(target, kind) || !resolve(self, target) {
             return Verdict::Dropped;
@@ -328,5 +434,9 @@ impl<S: Answering> Interim<S> {
             .and_then(|book| book.clock.shown_mut())
             .expect("the fixture has captured shown input")
             .1 = seed;
+    }
+
+    pub(super) fn forget_shown_privacy(&mut self) {
+        self.input_slots.secure_positions = 0;
     }
 }

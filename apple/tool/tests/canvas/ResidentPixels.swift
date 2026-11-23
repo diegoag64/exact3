@@ -9,6 +9,8 @@ final class ResidentCanvasPixels {
     private let imageCanvas: Bool
     private let fieldFocus: Bool
     private let fieldInput: Bool
+    private let fieldChange: Bool
+    private let unfocusedChange: Bool
     private let undrawn: Bool
     private let traitScale: Double?
     private let measure: Int?
@@ -76,6 +78,8 @@ final class ResidentCanvasPixels {
         imageCanvas = options?["imageCanvas"] as? Bool ?? false
         fieldFocus = options?["fieldFocus"] as? Bool ?? false
         fieldInput = options?["fieldInput"] as? Bool ?? false
+        fieldChange = options?["fieldChange"] as? Bool ?? false
+        unfocusedChange = options?["unfocusedChange"] as? Bool ?? false
         undrawn = options?["undrawn"] as? Bool ?? false
         traitScale = options?["traitScale"] as? Double
         measure = options?["measure"] as? Int
@@ -172,6 +176,7 @@ final class ResidentCanvasPixels {
         }
 #endif
 #if CANVAS_FIELD_EVENTS && FIELD
+        if fieldChange || unfocusedChange { sampleFieldChange(host); return }
         if fieldInput {
             guard let session = host.session,
                   let id = find("field", session), let field = host.views[id] as? UITextField,
@@ -381,6 +386,61 @@ final class ResidentCanvasPixels {
         default: break
         }
     }
+
+#if CANVAS_FIELD_EVENTS && FIELD
+    private func sampleFieldChange(_ host: SessionView) {
+        guard let session = host.session,
+              let id = find("field", session), let field = host.views[id] as? UITextField,
+              let status = find("status", session), let label = host.views[status] as? UILabel,
+              let drawing = canvas("drawing", host), !drawing.drawing.bounds.isEmpty else { return }
+        guard host.postedRuns == 0, host.acknowledgement == nil else { published(); return }
+        let observation = ["editor": field.text ?? "", "result": label.text ?? ""]
+        func replace(_ value: String) {
+            field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
+            field.insertText(value)
+        }
+        switch phase {
+        case "mount", "seed-change":
+            if phase == "mount" { rows["initial"] = observation }
+            if unfocusedChange {
+                guard !field.isEditing, !field.isFirstResponder else { return finish("the fill needs an unfocused field") }
+                phase = "unfocused-change"
+                field.text = seeded ? "C" : "B"
+                field.sendActions(for: .editingChanged)
+                published()
+                return
+            }
+            guard field.becomeFirstResponder() else { return finish("UIKit refused the change field") }
+            phase = "typed-change"
+            replace("B")
+        case "typed-change":
+            if !seeded { rows["typed"] = observation }
+            phase = "undone-change"
+            replace("A")
+        case "undone-change":
+            if !seeded { rows["undone"] = observation }
+            phase = "blurred-change"
+            guard field.resignFirstResponder() else { return finish("UIKit retained the change field") }
+        case "unfocused-change", "blurred-change":
+            let result = unfocusedChange ? "unfocused" : "blurred"
+            rows[seeded ? "seed" : result] = observation
+#if DEVELOPMENT
+            if !seeded {
+                seeded = true
+                host.seedOverride = unfocusedChange ? "field-awaits-inactive-blur" : "field-reports-reverted-change"
+                phase = "seed-change"
+                published()
+                return
+            }
+            host.seedOverride = nil
+#endif
+            finish(nil)
+            return
+        default: return
+        }
+        published()
+    }
+#endif
 
 #if CANVAS_DEVELOPMENT
     func seedSideCopies() -> Bool { copySides && phase == "press" }

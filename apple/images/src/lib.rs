@@ -34,7 +34,7 @@ struct ImageSession<S: Answering> {
 
 enum Pending {
     Engine(Event),
-    Shown(ShownIdentity, Target, Event),
+    Shown(ShownIdentity, Target, Event, #[cfg(exact_native)] bool),
 }
 
 type Dispatch<S> = fn(&ImageScene, &mut Calling<S>, ShownIdentity, Target, Event) -> Verdict;
@@ -75,14 +75,36 @@ impl<S: Answering> ImageSession<S> {
         shown: ShownIdentity,
         target: Target,
         event: Event,
+        #[cfg(exact_native)] field: bool,
         queued: &mut bool,
     ) -> bool {
         *queued = false;
         if self.shown != Some(shown) || (!SKIP_TARGET && !self.accepts_shown_target(target)) {
             return true;
         }
-        *queued = self.post_pending(event, |event| Pending::Shown(shown, target, event));
+        #[cfg(exact_native)]
+        let secure = field && self.shown_field_secure(target);
+        *queued = self.post_pending(event, |event| {
+            Pending::Shown(
+                shown,
+                target,
+                event,
+                #[cfg(exact_native)]
+                secure,
+            )
+        });
         *queued
+    }
+
+    #[cfg(exact_native)]
+    fn shown_field_secure(&self, target: Target) -> bool {
+        let shown = self.images.producer.snapshot();
+        shown
+            .item(target.node)
+            .is_some_and(|item| item.node.generation == target.generation)
+            && shown
+                .row::<scene::FieldHints>(target.node)
+                .is_some_and(|(field, _)| field.secure != 0)
     }
 
     fn accepts_shown_target(&mut self, target: Target) -> bool {
@@ -138,8 +160,13 @@ impl<S: Answering> ImageSession<S> {
                     Err(post_error(verdict))
                 }
             }
-            Pending::Shown(shown, target, event) => {
+            Pending::Shown(shown, target, event, ..) => {
                 let (shown, target, event) = (*shown, *target, event.clone());
+                #[cfg(exact_native)]
+                let Pending::Shown(_, _, _, secure) = pending
+                else {
+                    unreachable!("a shown record carries its field's privacy");
+                };
                 #[cfg(test)]
                 if SEED == POP_THEN_POST {
                     let verdict = engine.post(event);
@@ -157,13 +184,20 @@ impl<S: Answering> ImageSession<S> {
                 }
                 let images = &self.images;
                 run_captured(&mut self.base, |loaded| {
-                    dispatch.expect("the companion selected shown input")(
+                    #[cfg(not(exact_native))]
+                    return dispatch.expect("the companion selected shown input")(
                         images,
                         &mut loaded.engine,
                         shown,
                         target,
                         event,
-                    )
+                    );
+                    #[cfg(exact_native)]
+                    loaded.engine.with_shown_privacy(*secure, |engine| {
+                        dispatch.expect("the companion selected shown input")(
+                            images, engine, shown, target, event,
+                        )
+                    })
                 })
             }
         };
@@ -412,7 +446,14 @@ impl<S: Answering> ImageSession<S> {
             return true;
         }
         let result = (|| {
+            let Event::Native { kind, value, .. } = &event else {
+                return Err("native queue requires a native input".to_string());
+            };
             let engine = self.base.engine()?;
+            let key = *kind == exact_core_scene::NativeEvent::Key;
+            if let Some(bound) = engine.engine.key_payload_bound() {
+                bound(*kind, value.len())?;
+            }
             let verdict = reserve_input(
                 engine,
                 self.pending.len(),
@@ -426,7 +467,9 @@ impl<S: Answering> ImageSession<S> {
                 .pop_back()
                 .expect("the native reservation was appended");
             self.pending.extend(queue.drain(..).map(Pending::Engine));
-            self.pending.push_back(Pending::Shown(shown, target, event));
+            let secure = key && self.shown_field_secure(target);
+            self.pending
+                .push_back(Pending::Shown(shown, target, event, secure));
             Ok(())
         })();
         match result {

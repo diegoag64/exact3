@@ -516,17 +516,24 @@ fn build_at(
         accessibility |= alerts;
         field = resident.is_some() || crate::selection::native(&plan, "Field");
         field_policy = resident.is_some() || crate::selection::field_policy(&plan);
-        field_change = crate::selection::field_handles(&plan, exact_plan::EventKind::Change);
+        if let Some(canvas) = canvas_product {
+            field_change = canvas.field_change;
+            field_keys = canvas.field_keys;
+            hover = canvas.hover;
+        } else {
+            field_change = resident.is_some()
+                || crate::selection::field_handles(&plan, exact_plan::EventKind::Change);
+            field_keys = resident.is_some()
+                || crate::selection::field_handles(&plan, exact_plan::EventKind::Key);
+            hover = resident.is_some()
+                || plan
+                    .handlers
+                    .iter()
+                    .any(|handler| handler.event == exact_plan::EventKind::Hover);
+        }
         field_input = resident.is_some()
             || field_change
             || crate::selection::field_handles(&plan, exact_plan::EventKind::Input);
-        field_keys = (resident.is_some() && !canvas)
-            || crate::selection::field_handles(&plan, exact_plan::EventKind::Key);
-        hover = (resident.is_some() && !canvas)
-            || plan
-                .handlers
-                .iter()
-                .any(|handler| handler.event == exact_plan::EventKind::Hover);
         if alerts || hrefs || canvas_field_events || field_keys || hover {
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }

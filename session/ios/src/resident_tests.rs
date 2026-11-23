@@ -1328,6 +1328,9 @@ fn dialog_input_uses_the_presented_control_and_its_delivery() {
 #[test]
 #[ignore = "checks point admission and focus changes on an iOS simulator"]
 fn targeted_native_input_rejects_a_lost_hit() {
+    crate::control_session_tests::resident_type_preserves_readonly_marked_text();
+    crate::control_session_tests::resident_change_only_field_commits_on_blur();
+    crate::control_session_tests::resident_type_obeys_the_field_policy_before_mutating();
     for rows in [8, 64] {
         let root = std::env::temp_dir().join(format!("ex-ios-hit-{}-{rows}", std::process::id()));
         let app = root.join("app");

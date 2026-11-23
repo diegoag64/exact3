@@ -508,6 +508,8 @@ fn companion_edit_refuses_a_full_engine_queue_at_post() {
                 node: target.node,
                 text: std::str::from_utf8(text).unwrap().into(),
             },
+            #[cfg(exact_native)]
+            false,
         ));
         true
     });
@@ -590,6 +592,8 @@ fn stale_press_with_a_full_queue<const SEED: bool>(
             shown,
             stale,
             Event::Press { node: stale.node },
+            #[cfg(exact_native)]
+            false,
             &mut queued,
         )
     } else {

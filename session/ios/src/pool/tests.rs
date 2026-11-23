@@ -633,6 +633,11 @@ fn ignored_ios_library_shards_cover_the_harness() {
     shard_list::assert_ignored_shards(
         &exact_apple_tool::root(),
         "cargo test -p exact-session-ios --lib",
-        &["resident_tests::crash_holder_child"],
+        &[
+            "resident_tests::crash_holder_child",
+            // The awaited secure-field cases run on demand.
+            "control_session_tests::refused_open_after_secure_typing_keeps_the_live_session",
+            "control_session_tests::secure_platform_reply_cells",
+        ],
     );
 }

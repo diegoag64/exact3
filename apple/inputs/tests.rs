@@ -136,17 +136,123 @@ fn the_leeway_is_a_tenth_of_the_wait_or_the_declared_tolerance() {
     assert_eq!(arm(None, 1_000.0), None);
 }
 
+#[test]
+#[cfg(exact_native)]
+#[ignore = "awaits a captured value completion that dispatches only the change reader"]
+fn a_field_with_both_readers_observes_input_then_change() {
+    let plan = contract::compile(
+        r#"component App
+  state during = ""
+  state after = ""
+  state edits = 0
+  state changes = 0
+  action edit(value: string)
+    during = value
+    edits = edits + 1
+  action finish(value: string)
+    after = value
+    changes = changes + 1
+  view
+    input input=edit change=finish testId="field" aria-label="Field"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut engine = E::from_plan_inputs::<false>(
+        &plan,
+        3,
+        Box::new(Measured),
+        exact_engine_interim::DEFAULT_VIEWPORT,
+        Interim::required_links(&plan).unwrap(),
+    )
+    .unwrap();
+    engine.install_field_policy();
+    engine.open("/").unwrap();
+    let revision = engine.take_revision().unwrap().unwrap();
+    let h = revision.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+        test_id: "field".into(),
+    }) else {
+        panic!("the field was not shown");
+    };
+    let generation = revision
+        .nodes
+        .iter()
+        .find(|n| n.node == node)
+        .unwrap()
+        .generation;
+    let shown = engine.shown_identity();
+    let slots = [
+        "during".into(),
+        "after".into(),
+        "edits".into(),
+        "changes".into(),
+    ];
+    assert_eq!(
+        engine.post_shown(
+            shown,
+            h.revision,
+            generation,
+            Event::Text {
+                node,
+                text: "B".into(),
+            },
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&slots).unwrap(), ["\"B\"", "\"\"", "1", "0"]);
+    let mut record = Observation::new(
+        h.session,
+        h.revision,
+        h.generation,
+        node,
+        generation,
+        0,
+        exact_scene::Observed::Value as u32,
+        exact_scene::Phase::Completed as u32,
+    );
+    record.value_count = 1;
+    assert_eq!(
+        engine.post(Event::Observed {
+            record,
+            value: b"B".to_vec(),
+        }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&slots).unwrap(), ["\"B\"", "\"B\"", "1", "1"]);
+}
+
 #[cfg(exact_native)]
 fn secure_field_session() -> (SelectedSession, ShownIdentity, exact_scene::Target) {
-    let plan = contract::compile(
+    field_session_with_reader(Some(true))
+}
+
+#[cfg(exact_native)]
+fn field_session_with_reader(
+    key: Option<bool>,
+) -> (SelectedSession, ShownIdentity, exact_scene::Target) {
+    let reader = match key {
+        Some(true) => "key=save",
+        Some(false) => "hover=show",
+        None => "",
+    };
+    let plan = contract::compile(&format!(
         r#"component App
   state saved = ""
   action save(value: string)
     saved = value
+  action show(entered: bool)
+    saved = "hover"
   view
-    input type="password" key=save input=save testId="field" aria-label="Password"
+    input type="password" {reader} input=save testId="field" aria-label="Password"
 "#,
-    )
+    ))
     .unwrap()
     .encode();
     let links = Interim::required_links(&plan).unwrap();
@@ -163,7 +269,11 @@ fn secure_field_session() -> (SelectedSession, ShownIdentity, exact_scene::Targe
     )
     .unwrap();
     engine.install_field_policy();
-    engine.install_key_receiver();
+    match key {
+        Some(true) => engine.install_key_receiver(),
+        Some(false) => engine.install_hover_receiver(),
+        None => {}
+    }
     let mut session = Session::prepared::<true>(engine).unwrap();
     let revision = session.take().unwrap();
     let mut shown = exact_scene::Snapshot::default();
@@ -197,7 +307,7 @@ fn post_key(
     session: &mut SelectedSession,
     identity: &ShownIdentity,
     target: &exact_scene::Target,
-    key: &str,
+    key: &[u8],
 ) -> (bool, bool) {
     let mut queued = false;
     let accepted = unsafe {
@@ -222,16 +332,51 @@ fn oversized_key_is_refused_without_disclosing_it_in_diagnostics() {
     let key = "é".repeat(128);
     let oversized = format!("{key}x");
     assert_eq!(
-        post_key(&mut session, &shown, &target, &oversized),
+        post_key(&mut session, &shown, &target, oversized.as_bytes()),
         (false, false)
     );
     let diagnostic = std::str::from_utf8(session.error_output()).unwrap();
     assert!(diagnostic.contains("256"));
     assert!(!diagnostic.contains(&key));
     assert_eq!(session.engine().unwrap().run(), Verdict::Idle);
-    assert_eq!(post_key(&mut session, &shown, &target, &key), (true, true));
+    assert_eq!(
+        post_key(&mut session, &shown, &target, key.as_bytes()),
+        (true, true)
+    );
     assert!(session.run());
     assert_eq!(session.engine().unwrap().turns(0).len(), 2);
+}
+
+#[test]
+#[cfg(exact_native)]
+fn oversized_native_key_is_refused_with_no_key_receiver() {
+    for reader in [Some(false), None] {
+        let (mut session, shown, target) = field_session_with_reader(reader);
+        for oversized in [[b'A'; 257], [0xff; 257]] {
+            assert_eq!(
+                post_key(&mut session, &shown, &target, &oversized),
+                (false, false)
+            );
+            let diagnostic = std::str::from_utf8(session.error_output()).unwrap();
+            assert!(diagnostic.contains("256"), "{diagnostic}");
+            assert_eq!(session.engine().unwrap().run(), Verdict::Idle);
+            assert_eq!(session.engine().unwrap().turns(0).len(), 1);
+        }
+        let engine = session.engine().unwrap();
+        let input = Event::Native {
+            target,
+            kind: exact_scene::NativeEvent::Key,
+            request: 0,
+            value: "A".repeat(257),
+        };
+        assert_eq!(
+            engine
+                .engine
+                .post_shown(shown, target.revision, target.generation, input),
+            Verdict::AppRefused
+        );
+        assert_eq!(engine.run(), Verdict::Idle);
+    }
 }
 
 #[test]
@@ -239,7 +384,10 @@ fn oversized_key_is_refused_without_disclosing_it_in_diagnostics() {
 fn secure_key_payload_is_absent_from_session_recorder_json() {
     let (mut session, shown, target) = secure_field_session();
     let key = "private-chord";
-    assert_eq!(post_key(&mut session, &shown, &target, key), (true, true));
+    assert_eq!(
+        post_key(&mut session, &shown, &target, key.as_bytes()),
+        (true, true)
+    );
     let turn = assert_private_turn(&mut session, key);
     assert_eq!(turn["cause"]["Event"]["Native"]["kind"], "Key");
     assert_eq!(turn["cause"]["Event"]["Native"]["value"], "");

@@ -156,25 +156,6 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
     }
 }
 
-fn check_navigation_text(ceiling: u64, after: u64) -> Result<()> {
-    if after > ceiling {
-        return Err(format!(
-            "navigation linked text exceeds its recorded ceiling of {ceiling} bytes by {}",
-            after - ceiling
-        )
-        .into());
-    }
-    Ok(())
-}
-
-#[test]
-fn device_navigation_check_refuses_one_byte_over_its_allowance() {
-    check_navigation_text(8192, 8191).unwrap();
-    check_navigation_text(8192, 8192).unwrap();
-    let error = check_navigation_text(8192, 8193).unwrap_err();
-    assert!(error.to_string().contains("ceiling of 8192 bytes by 1"));
-}
-
 fn unchanged_native_tab_bundle() -> Result<()> {
     use std::{collections::BTreeMap, fs, path::Path};
     let Some(path) = std::env::var_os("EXACT_IMAGE_MAIN_PRODUCTS") else {
@@ -288,8 +269,14 @@ fn compare_recorded_product(
     use std::{fs, path::Path};
     let bytes = fs::read(&product.executable).map_err(|error| error.to_string())?;
     let digest = identity::digest(&bytes)?;
+    let product_map = product
+        .bundle
+        .parent()
+        .ok_or("product has no build directory")?
+        .join("link.map");
+    let baseline = control.and_then(|products| products.get(app));
     let mut control_ledger = None;
-    if let Some(baseline) = control.and_then(|products| products.get(app)) {
+    if let Some(baseline) = baseline {
         let recorded_bytes = baseline["executable_bytes"]
             .as_u64()
             .ok_or_else(|| format!("{app} control needs executable_bytes"))?;
@@ -308,11 +295,6 @@ fn compare_recorded_product(
         };
         let executable = reference_path("executable")?;
         let link_map = reference_path("link_map")?;
-        let product_map = product
-            .bundle
-            .parent()
-            .ok_or("product has no build directory")?
-            .join("link.map");
         for (reference, candidate) in [
             (executable, product.executable.as_path()),
             (link_map, product_map.as_path()),
@@ -342,15 +324,11 @@ fn compare_recorded_product(
             link_map: &product_map,
         };
         if app == "navigation" {
-            let ceiling = recorded["linked_text_bytes"]
-                .as_u64()
-                .ok_or("record Navigation's linked text ceiling")?;
             let (before, after, changes) = identity::text_growth(control, built)?;
             eprintln!("navigation: linked text {before} -> {after} bytes");
             for change in changes {
                 eprintln!("navigation: {change}");
             }
-            check_navigation_text(ceiling, after)?;
         } else if !recorded_payload_matches(recorded, control_digest, &digest) {
             let accepted = identity::compare(control, built)
                 .map_err(|error| format!("{app} changes unused-feature release payload:\n{error}\nInspect the changed sections and select optional link units by use."))?;

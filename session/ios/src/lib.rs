@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufReader, ErrorKind, Write},
+    io::{BufReader, ErrorKind, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -33,6 +33,7 @@ pub struct Ios {
     reinstalled: bool,
     retiring: Option<(String, i32)>,
     journal: Vec<replay::Entry>,
+    draft_key: String,
     carrier: Option<carrier::Carrier>,
     call_cursor: carrier::Exchange,
     kept_publications: Vec<KeptPublication>,
@@ -147,6 +148,11 @@ impl Ios {
         let out = root.join(session);
         let lease = out.join("lease.json");
         let holder = exact_session_host::lease::Holder::current(session, app)?;
+        let mut draft_key = [0; 32];
+        checked(
+            fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut draft_key)),
+        )?;
+        let draft_key = draft_key.iter().map(|byte| format!("{byte:02x}")).collect();
         let product = checked(Resident::launch_with(session, &out, app, |name| {
             exact_session_host::stage::advance(root, name).map_err(Into::into)
         }))?;
@@ -184,6 +190,7 @@ impl Ios {
             reinstalled: false,
             retiring: None,
             journal: vec![],
+            draft_key,
             carrier,
             call_cursor: Default::default(),
             kept_publications: vec![],
@@ -216,7 +223,8 @@ impl Ios {
         seed: &'a str,
         witness: &'a Path,
         socket: &'a Path,
-    ) -> Result<[&'a str; 6], String> {
+        draft_key: &'a str,
+    ) -> Result<[&'a str; 8], String> {
         Ok([
             "--host-seed",
             seed,
@@ -224,6 +232,8 @@ impl Ios {
             witness.to_str().ok_or("witness path is not UTF-8")?,
             "--host-socket",
             socket.to_str().ok_or("socket is not UTF-8")?,
+            "--host-draft-key",
+            draft_key,
         ])
     }
     #[cfg(test)]
@@ -237,7 +247,7 @@ impl Ios {
         #[cfg(test)]
         self.count_edit_work("starts", 1);
         let product = self.active.as_ref().unwrap_or(&self.product);
-        let base = Self::arguments(seed, &self.witness, &self.socket)?;
+        let base = Self::arguments(seed, &self.witness, &self.socket, &self.draft_key)?;
         #[cfg(test)]
         let counted = [base.as_slice(), &["--navigation-walk", "count"]].concat();
         #[cfg(test)]
@@ -281,6 +291,12 @@ impl Ios {
         self.exchange_wire(&serde_json::to_value(record).map_err(refused)?)
     }
     fn exchange_wire(&mut self, wire: &Value) -> Result<Answered, Box<Diagnostic>> {
+        self.exchange_wire_captured(wire).map(|(answer, _)| answer)
+    }
+    fn exchange_wire_captured(
+        &mut self,
+        wire: &Value,
+    ) -> Result<(Answered, Option<bool>), Box<Diagnostic>> {
         #[cfg(test)]
         if self.seed.starts_with("count-style-replay") {
             self.count_edit_work("records", 1);
@@ -307,7 +323,9 @@ impl Ios {
         }
         #[cfg(test)]
         self.count_edit_work("replies-bytes", line.len() as u64);
-        self.answer_wire(wire, serde_json::from_slice(&line).map_err(refused)?)
+        let reply: Value = serde_json::from_slice(&line).map_err(refused)?;
+        let captured = reply["secureType"].as_bool();
+        Ok((self.answer_wire(wire, reply)?, captured))
     }
     fn answer_wire(&mut self, wire: &Value, value: Value) -> Result<Answered, Box<Diagnostic>> {
         #[cfg(test)]
@@ -390,7 +408,12 @@ impl Ios {
                 ) =>
             {
                 // UIKit can suspend an app while the simulator presents the candidate.
-                let arguments = Self::arguments(&self.started_seed, &self.witness, &self.socket)?;
+                let arguments = Self::arguments(
+                    &self.started_seed,
+                    &self.witness,
+                    &self.socket,
+                    &self.draft_key,
+                )?;
                 self.device
                     .as_mut()
                     .ok_or("device closed")?
@@ -411,7 +434,12 @@ impl Ios {
         let answer = self.answer_wire(&wire, value);
         if matches!(answer, Ok(Answered::Revisions)) && background && !foregrounded {
             // A background listener can answer briefly before UIKit suspends it.
-            let arguments = Self::arguments(&self.started_seed, &self.witness, &self.socket)?;
+            let arguments = Self::arguments(
+                &self.started_seed,
+                &self.witness,
+                &self.socket,
+                &self.draft_key,
+            )?;
             self.device
                 .as_mut()
                 .ok_or("device closed")?

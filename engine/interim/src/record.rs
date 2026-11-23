@@ -43,6 +43,14 @@ impl std::fmt::Display for Place {
 
 pub(super) type Declarations = BTreeMap<(Declaration, String), Place>;
 
+/// The value of a slot as written into a turn or a development state reply.
+#[inline(always)]
+pub(super) fn slot_value(value: &Value, encode: impl FnOnce(&Value, &mut String)) -> String {
+    let mut text = String::new();
+    encode(value, &mut text);
+    text
+}
+
 /// The declarations the source map's JSON lists, by kind and name.
 pub(super) fn declarations(json: &str, app: &Path) -> Declarations {
     let Ok(map) = serde_json::from_str::<Json>(json) else {
@@ -71,15 +79,67 @@ pub(super) fn declarations(json: &str, app: &Path) -> Declarations {
     out
 }
 
+#[cfg(exact_native)]
+pub(super) enum Capture<'a> {
+    Input(&'a Event),
+    Cause(&'a mut Event),
+    Writes,
+}
+
+#[cfg(exact_native)]
+pub(super) fn mask_capture(mut event: Event) -> Event {
+    clear_capture(&mut event);
+    event
+}
+
+#[cfg(exact_native)]
+fn clear_capture(event: &mut Event) {
+    match event {
+        Event::Text { text, .. } => *text = String::new(),
+        Event::Native { value, .. } => *value = String::new(),
+        Event::Observed { record, value } => {
+            record.value_offset = 0;
+            record.value_count = 0;
+            *value = Vec::new();
+        }
+        Event::Shown { input, .. } => clear_capture(input),
+        Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => {}
+    }
+}
+
 impl<S: Answering> Interim<S> {
+    #[cfg(exact_native)]
+    pub(super) fn capture_field_text(&mut self, capture: Capture<'_>) -> bool {
+        match capture {
+            Capture::Input(event) => {
+                #[cfg(test)]
+                if self.native_seed() == crate::native_tests::Seed::CaptureAgain {
+                    self.captures_secure_field(event);
+                }
+                return self.captures_secure_field(event);
+            }
+            Capture::Cause(event) => clear_capture(event),
+            Capture::Writes => self.mask_capture_writes(),
+        }
+        true
+    }
+
+    /// The record masks a secure field's captured input and its own turn's writes.
+    /// A later turn's record of app state is not masked.
     #[cfg(exact_native)]
     pub(super) fn private_turn(
         &mut self,
         cause: Cause<Firing<S>>,
         act: impl FnOnce(&mut Self) -> Verdict,
     ) -> Verdict {
-        const MASK: &str = "\"•••\"";
         let verdict = self.turn(cause, act);
+        self.mask_capture_writes();
+        verdict
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn mask_capture_writes(&mut self) {
+        const MASK: &str = "\"•••\"";
         for write in &mut self
             .turns
             .last_mut()
@@ -101,7 +161,6 @@ impl<S: Answering> Interim<S> {
                 *refusal = "secure input was refused".into();
             }
         }
-        verdict
     }
 
     #[inline(always)]

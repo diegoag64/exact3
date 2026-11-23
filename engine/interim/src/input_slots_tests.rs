@@ -3,6 +3,98 @@ use exact_engine_api::reply_authority::{Comparison, ReplyEpoch};
 
 const TARGET: u64 = 7;
 
+#[test]
+#[cfg(exact_canvas_draw)]
+fn canvas_input_flags_survive_a_refused_drawing_only_publication() {
+    use exact_scene::flag;
+
+    let source = r#"component App
+  state hot = false
+  action hover(entered: bool)
+    hot = entered
+  view
+    column
+      input readonly=true testId="owner" aria-label="Read only"
+      text "Hover" hover=hover testId="hover"
+      canvas surface=tile width=40 height=40
+"#;
+    let plan = contract::compile(source).unwrap().encode();
+    let core = || {
+        Calling::<CapturedInputs<false, true>>::from_plan_inputs::<false>(
+            &plan,
+            TARGET,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+        .unwrap()
+    };
+    let mask = flag::FIELDPOLICY | flag::FIELDREADONLY | flag::NATIVEHOVER;
+    for omit in [false, true] {
+        let mut engine =
+            Drawing::new(core(), DrawSession::new(TARGET).advance(), &["tile"], 1.).unwrap();
+        engine.install_field_policy();
+        engine.install_hover_receiver();
+        engine.open("/").unwrap();
+        let initial = engine.take_canvas_revision().unwrap().unwrap();
+        let cold = initial
+            .scene
+            .nodes
+            .iter()
+            .filter(|node| node.flags & mask != 0)
+            .map(|node| (node.node, node.flags & mask))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(cold.len(), 2);
+        assert!(cold.values().any(|&flags| flags == flag::NATIVEHOVER));
+        assert!(cold
+            .values()
+            .any(|&flags| flags == flag::FIELDPOLICY | flag::FIELDREADONLY));
+        assert_eq!(
+            engine.acknowledge_canvas(&initial.acknowledgement),
+            Verdict::Accepted
+        );
+        let [draw] = engine.take_draws().unwrap().try_into().ok().unwrap();
+        assert_eq!(
+            engine.deliver(
+                &draw.capability,
+                Reply::Drawn(Ok(DrawList {
+                    lists: vec![],
+                    wants_frame: false,
+                })),
+            ),
+            Verdict::Accepted
+        );
+        let delta = engine.take_canvas_revision().unwrap().unwrap();
+        assert_eq!(delta.scene.header.whole, 0);
+        assert_eq!(delta.scene.header.tables, 0);
+        assert_eq!(delta.drawings.len(), 1);
+        assert_eq!(
+            engine.refuse_canvas(&delta.acknowledgement),
+            Verdict::Accepted
+        );
+        assert_eq!(
+            engine.acknowledge_canvas(&delta.acknowledgement),
+            Verdict::OutOfOrder
+        );
+        if omit {
+            engine.input_slots = Default::default();
+        }
+        let repaired = engine.take_canvas_revision().unwrap().unwrap();
+        assert_eq!(repaired.scene.header.whole, 1);
+        let mut snapshot = exact_scene::Snapshot::default();
+        snapshot.apply(&repaired.scene).unwrap();
+        let rebuilt = cold
+            .keys()
+            .map(|&node| (node, snapshot.item(node).unwrap().node.flags & mask))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            rebuilt == cold,
+            !omit,
+            "recovered input flags {rebuilt:?}, cold flags {cold:?}"
+        );
+    }
+}
+
 fn reader_subject(retained: usize) -> (Captured, ShownIdentity, Target) {
     let bytes = contract::compile(&format!(
         r#"component App
@@ -10,6 +102,7 @@ fn reader_subject(retained: usize) -> (Captured, ShownIdentity, Target) {
   state visible = true
   state off = false
   state inert = false
+  state pointer = true
   action hearKey(value: string)
     count = count + 1
   action hearHover(entered: bool)
@@ -20,11 +113,15 @@ fn reader_subject(retained: usize) -> (Captured, ShownIdentity, Target) {
     off = true
   action putAside
     inert = true
+  action ignorePointer
+    pointer = false
   view
     column
       button "Remove" press=remove testId="remove"
       button "Disable" press=disable testId="disable"
       button "Inert" press=putAside testId="inert"
+      button "Ignore pointer" press=ignorePointer testId="ignore-pointer"
+      text "Hover" hover=hearHover pointer-events=(pointer ? "auto" : "none") testId="hover"
       column inert=inert
         if visible
           input type="password" key=hearKey hover=hearHover disabled=off testId="owner" aria-label="owner"
@@ -188,7 +285,54 @@ fn captured_key_and_hover_refuse_each_bad_identity_and_eligibility() {
 }
 
 #[test]
-#[cfg(debug_assertions)]
+fn queued_hover_reads_the_live_pointer_gate() {
+    for rows in [8, 64] {
+        for kind in [NativeEvent::HoverEnter, NativeEvent::HoverLeave] {
+            for omit in [false, true] {
+                let (mut engine, identity, _) = reader_subject(rows);
+                let target = find_target(&mut engine, "hover");
+                let button = find_target(&mut engine, "ignore-pointer");
+                engine.input_slots.allow_blocked_hover = omit;
+                assert_eq!(
+                    engine.post(Event::Press { node: button.node }),
+                    Verdict::Queued
+                );
+                assert_eq!(
+                    engine.post_shown(
+                        identity,
+                        target.revision,
+                        target.generation,
+                        Event::Native {
+                            target,
+                            kind,
+                            request: 0,
+                            value: String::new(),
+                        },
+                    ),
+                    Verdict::Queued
+                );
+                assert_eq!(engine.run(), Verdict::Accepted);
+                let started = std::time::Instant::now();
+                let verdict = engine.run();
+                let delivered = engine.turns(2).len();
+                assert_eq!(
+                    (verdict, delivered),
+                    if omit {
+                        (Verdict::Accepted, 1)
+                    } else {
+                        (Verdict::Dropped, 0)
+                    }
+                );
+                eprintln!(
+                    "{rows} retained rows, {kind:?}, omit={omit}: {delivered} turns in {:?}",
+                    started.elapsed()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn reader_admission_does_not_walk_retained_nodes() {
     for rows in [8, 64] {
         for kind in [
@@ -199,17 +343,23 @@ fn reader_admission_does_not_walk_retained_nodes() {
             let accept = |seed| {
                 let (mut engine, identity, target) = reader_subject(rows);
                 engine.seed_native(seed);
-                let before = engine.scene.input_work();
                 let started = std::time::Instant::now();
                 assert_eq!(fire(&mut engine, identity, target, kind), Verdict::Accepted);
-                let [walks, builds] = engine.scene.input_work();
-                let counts = [walks - before[0], builds - before[1]];
+                let counts = engine.input_slots.reader_fallback;
                 assert_eq!(engine.turns(0).len(), 2);
                 eprintln!("{rows} retained rows, {kind:?}, {seed:?}: {counts:?} walks and temporary revisions, 1 turn, {:?}", started.elapsed());
-                counts
+                if counts != [0, 0] {
+                    return Err(
+                        "matching visits must use the retained publication without rebuilding",
+                    );
+                }
+                Ok(())
             };
-            assert_eq!(accept(Seed::None), [0, 0]);
-            assert_eq!(accept(Seed::ReaderWalk), [1, 1]);
+            assert_eq!(accept(Seed::None), Ok(()));
+            assert_eq!(
+                accept(Seed::ReaderWalk),
+                Err("matching visits must use the retained publication without rebuilding")
+            );
         }
     }
 }
@@ -287,6 +437,162 @@ fn key_payload_is_absent_from_turn_trace() {
         !payload_absent(&record(Seed::KeyRecord)),
         "the trace check must detect a retained key"
     );
+}
+
+fn secure_record_subject() -> (Captured, ShownIdentity, Target) {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    std::fs::write(
+        &source,
+        r#"component App
+  state saved = "initial"
+  state doomed = 0
+  state divisor = 0
+  state revealed = false
+  state visible = true
+  action save(value: string)
+    saved = value
+  action reveal
+    revealed = true
+  action refuse
+    saved = "refused"
+    doomed = 1 / divisor
+  action remove
+    visible = false
+  action reset
+    saved = "reset"
+  action clear
+    saved = "clear"
+  view
+    column
+      if visible
+        input type=(revealed ? "text" : "password") value=saved input=save key=save testId="owner" aria-label="Owner"
+      button "Reveal" press=reveal testId="reveal"
+      button "Refuse" press=refuse testId="refuse"
+      button "Remove" press=remove testId="remove"
+      button "Reset" press=reset testId="reset"
+      button "Clear" press=clear testId="clear"
+"#,
+    )
+    .unwrap();
+    let mut engine = Captured::from_captured_app(&source, TARGET).unwrap();
+    engine.install_field_policy();
+    engine.install_key_receiver();
+    engine.open("/").unwrap();
+    let h = engine.take_revision().unwrap().unwrap().header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    let target = find_target(&mut engine, "owner");
+    let identity = engine.shown_identity();
+    (engine, identity, target)
+}
+
+#[test]
+fn secure_record_masks_queued_input_across_a_reveal() {
+    let secret = "sample-secret";
+    for (use_key, forget_shown) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut engine, identity, target) = secure_record_subject();
+        let reveal = find_target(&mut engine, "reveal");
+        assert_eq!(
+            engine.post(Event::Press { node: reveal.node }),
+            Verdict::Queued
+        );
+        let input = if use_key {
+            key(target, format!("{secret}\nKeyA\nfalse\nfalse"))
+        } else {
+            Event::Text {
+                node: target.node,
+                text: secret.into(),
+            }
+        };
+        assert_eq!(
+            engine.post_shown(identity, target.revision, target.generation, input),
+            Verdict::Queued
+        );
+        if forget_shown {
+            engine.forget_shown_privacy();
+        }
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let turn = &engine.turns(2)[0];
+        assert_eq!(turn.writes[0].value == "\"•••\"", !forget_shown);
+        assert_eq!(format!("{turn:?}").contains(secret), forget_shown);
+    }
+}
+
+#[test]
+fn secure_record_boundary_for_a_later_app_write() {
+    let secret = "sample-secret";
+    for use_key in [false, true] {
+        let (mut engine, identity, target) = secure_record_subject();
+        let input = if use_key {
+            key(target, format!("{secret}\nKeyA\nfalse\nfalse"))
+        } else {
+            Event::Text {
+                node: target.node,
+                text: secret.into(),
+            }
+        };
+        assert_eq!(
+            engine.post_shown(identity, target.revision, target.generation, input),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.turns(1)[0].writes[0].value, "\"•••\"");
+        let refused = find_target(&mut engine, "refuse");
+        assert_eq!(
+            engine.post(Event::Press { node: refused.node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::CommitRefused);
+        assert!(engine.turns(2)[0].writes.is_empty());
+        change(&mut engine, "reset");
+        let reset = &engine.turns(3)[0];
+        assert_eq!(reset.writes[0].value, "\"reset\"");
+        let old = &engine.detail(reset.index).unwrap().old;
+        println!("plaintext under the capture boundary; decision pending: {old:?}");
+        change(&mut engine, "clear");
+        assert_eq!(engine.detail(4).unwrap().old, [Some("\"reset\"".into())]);
+    }
+}
+
+#[test]
+fn aborting_a_queued_secure_edit_leaves_the_next_record_public() {
+    for use_key in [false, true] {
+        let (mut engine, identity, target) = secure_record_subject();
+        let remove = find_target(&mut engine, "remove");
+        let reset = find_target(&mut engine, "reset");
+        let input = if use_key {
+            key(target, "sample-secret\nKeyA\nfalse\nfalse".into())
+        } else {
+            Event::Text {
+                node: target.node,
+                text: "sample-secret".into(),
+            }
+        };
+        assert_eq!(
+            engine.post(Event::Press { node: remove.node }),
+            Verdict::Queued
+        );
+        assert_eq!(
+            engine.post_shown(identity, target.revision, target.generation, input),
+            Verdict::Queued
+        );
+        assert_eq!(
+            engine.post(Event::Press { node: reset.node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.run(), Verdict::Dropped);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        assert_eq!(engine.run(), Verdict::Idle);
+        let turns = engine.turns(0);
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[2].writes[0].value, "\"reset\"");
+        assert_eq!(engine.detail(2).unwrap().old, [Some("\"initial\"".into())]);
+    }
 }
 
 #[test]
@@ -461,7 +767,90 @@ component App
             "the outlet now covers the original node"
         );
         let turns = engine.turns(0).len();
+        let before = engine.input_slots.reader_fallback;
         assert_eq!(engine.run(), Verdict::Dropped, "{kind:?}");
         assert_eq!(engine.turns(0).len(), turns);
+        assert_eq!(
+            engine.input_slots.reader_fallback,
+            [before[0] + 1, before[1] + 1],
+            "the live outlet change must use one walk and one temporary revision"
+        );
     }
+}
+
+#[path = "input_privacy_tests.rs"]
+mod privacy;
+
+#[test]
+fn ordinary_change_draft_survives_an_unrelated_publication_in_the_record() {
+    let bytes = contract::compile(
+        r#"component App
+  state value = "A"
+  state count = 0
+  action finish(draft: string)
+    value = draft
+  action tick
+    count = count + 1
+  view
+    column
+      input value=value change=finish testId="owner" aria-label="Owner"
+      button "Tick" press=tick testId="tick"
+      text `${count}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut engine = Captured::from_captured_plan::<false>(
+        &bytes,
+        TARGET,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    engine.install_field_policy();
+    engine.open("/").unwrap();
+    let publish = |engine: &mut Captured| {
+        let h = engine.take_revision().unwrap().unwrap().header;
+        assert_eq!(
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+        h.revision
+    };
+    publish(&mut engine);
+    let owner = find_target(&mut engine, "owner");
+    let shown = engine.shown_identity();
+    change(&mut engine, "tick");
+    assert!(publish(&mut engine) > owner.revision);
+    assert_eq!(
+        find_target(&mut engine, "owner").generation,
+        owner.generation
+    );
+    let input = Event::Text {
+        node: owner.node,
+        text: "B".into(),
+    };
+    assert_eq!(
+        engine.post_shown(shown, owner.revision, owner.generation, input.clone()),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine.state(&["value".into(), "count".into()]).unwrap(),
+        ["\"B\"", "1"]
+    );
+    let turn = &engine.turns(2)[0];
+    assert_eq!(
+        (&turn.cause, turn.writes[0].value.as_str()),
+        (
+            &Cause::Event(Event::Shown {
+                revision: owner.revision,
+                generation: owner.generation,
+                input: Box::new(input),
+            }),
+            "\"B\""
+        ),
+        "an unrelated publication must keep the ordinary cause and write public"
+    );
 }

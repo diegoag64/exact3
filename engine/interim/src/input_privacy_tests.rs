@@ -1,0 +1,567 @@
+use super::*;
+
+use exact_scene::{Observed, Phase};
+
+const SECRET: &str = "sample-private-value";
+
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    Text,
+    RawText,
+    RefusedText,
+    EqualAssignment,
+    LateMap,
+    Observation(Observed, Phase),
+    StaleObservation,
+    DroppedObservation,
+    Key,
+    #[cfg(exact_canvas_draw)]
+    CanvasInputOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Timing {
+    Secure,
+    RevealQueued,
+    RevealPublished,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Surface {
+    Cause,
+    Old,
+    New,
+    Refusal,
+}
+
+fn subject(input: Input, rows: usize) -> (Captured, ShownIdentity, Target) {
+    subject_with_field_policy(input, rows, true)
+}
+
+fn subject_with_field_policy(
+    input: Input,
+    rows: usize,
+    field_policy: bool,
+) -> (Captured, ShownIdentity, Target) {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    let initial = if matches!(input, Input::EqualAssignment) {
+        SECRET
+    } else {
+        "initial"
+    };
+    let refused = if matches!(input, Input::RefusedText) {
+        "    divided = 1 / divisor\n"
+    } else {
+        ""
+    };
+    std::fs::write(
+        &source,
+        format!(
+            r#"component App
+  state saved = "{initial}"
+  state revealed = false
+  state divided = 0
+  state divisor = 0
+  action save(value: string)
+    saved = value
+{refused}  action reveal
+    revealed = true
+  view
+    column
+      input type=(revealed ? "text" : "password") value=saved input=save key=save testId="editor" aria-label="Editor"
+      button "Reveal" press=reveal testId="reveal"
+      for row in range({rows}) key=row
+        text `${{row}}`
+"#,
+        ),
+    )
+    .unwrap();
+    let mut engine = Captured::from_captured_app(&source, TARGET).unwrap();
+    if field_policy {
+        engine.install_field_policy();
+    }
+    engine.install_key_receiver();
+    engine.open("/").unwrap();
+    publish(&mut engine);
+    let editor = find_target(&mut engine, "editor");
+    let shown = engine.shown_identity();
+    (engine, shown, editor)
+}
+
+fn publish(engine: &mut Captured) {
+    let h = engine.take_revision().unwrap().unwrap().header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+}
+
+fn sample(input: Input, timing: Timing, forget_privacy: bool) -> Vec<(u64, Surface, String)> {
+    #[cfg(exact_canvas_draw)]
+    if matches!(input, Input::CanvasInputOnly) {
+        return canvas_input_only(timing);
+    }
+
+    let (mut engine, shown, editor) = subject(input, 0);
+    let session = engine.scene.session();
+    if matches!(input, Input::LateMap) {
+        engine.map = None;
+    }
+    let start = engine.turns(0).len();
+    let text = Event::Text {
+        node: editor.node,
+        text: SECRET.into(),
+    };
+    if timing != Timing::Secure {
+        let node = find_target(&mut engine, "reveal").node;
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    }
+    let observed = |kind: exact_scene::Observed, phase: exact_scene::Phase| {
+        let mut record = Observation::new(
+            session,
+            editor.revision,
+            if matches!(input, Input::StaleObservation) {
+                2
+            } else {
+                1
+            },
+            editor.node,
+            editor.generation,
+            0,
+            kind as u32,
+            phase as u32,
+        );
+        record.value_count =
+            SECRET.len() as u32 + u32::from(matches!(input, Input::DroppedObservation));
+        Event::Observed {
+            record,
+            value: SECRET.as_bytes().to_vec(),
+        }
+    };
+    let queued = match input {
+        Input::Observation(kind, phase) => engine.post(observed(kind, phase)),
+        Input::StaleObservation | Input::DroppedObservation => {
+            engine.post(observed(Observed::Value, Phase::Completed))
+        }
+        Input::RawText => engine.post(text),
+        #[cfg(exact_canvas_draw)]
+        Input::CanvasInputOnly => unreachable!("the Canvas product uses the ordinary queue"),
+        Input::Key => engine.post_shown(
+            shown,
+            editor.revision,
+            editor.generation,
+            key(editor, format!("{SECRET}\nKeyA\nfalse\nfalse")),
+        ),
+        _ => engine.post_shown(shown, editor.revision, editor.generation, text),
+    };
+    assert_eq!(queued, Verdict::Queued, "{input:?}");
+    if forget_privacy {
+        engine.forget_shown_privacy();
+    }
+
+    if timing != Timing::Secure {
+        assert_eq!(engine.run(), Verdict::Accepted, "{input:?} reveal");
+    }
+    if timing == Timing::RevealPublished {
+        publish(&mut engine);
+    }
+    let expected_verdict = match input {
+        Input::RefusedText => Verdict::CommitRefused,
+        Input::StaleObservation => Verdict::StaleGeneration,
+        Input::DroppedObservation => Verdict::Dropped,
+        Input::Observation(..) if timing == Timing::RevealPublished => Verdict::Dropped,
+        _ => Verdict::Accepted,
+    };
+    assert_eq!(engine.run(), expected_verdict, "{input:?}/{timing:?}");
+    let saved = engine.state(&["saved".into()]).unwrap();
+    let writes_value = match input {
+        Input::Observation(Observed::Value, phase) => match phase {
+            Phase::Began | Phase::Changed | Phase::Completed => true,
+            Phase::Cancelled => false,
+        },
+        Input::Observation(Observed::Composition, phase) => match phase {
+            Phase::Completed => true,
+            Phase::Began | Phase::Changed | Phase::Cancelled => false,
+        },
+        Input::Observation(Observed::Focus | Observed::Navigation | Observed::Scroll, _) => {
+            unreachable!("these observations carry no field text")
+        }
+        #[cfg(exact_canvas_images)]
+        Input::Observation(Observed::NaturalSize, _) => {
+            unreachable!("natural sizes carry no field text")
+        }
+        _ => true,
+    };
+    let expected = if writes_value && expected_verdict == Verdict::Accepted {
+        SECRET
+    } else {
+        "initial"
+    };
+    assert_eq!(saved, [format!("\"{expected}\"")], "{input:?}/{timing:?}");
+    turn_cells(&engine, start)
+}
+
+fn turn_cells<S: Answering>(engine: &Interim<S>, start: usize) -> Vec<(u64, Surface, String)> {
+    let turns = &engine.turns[start..];
+    assert!(!turns.is_empty());
+    turns
+        .iter()
+        .flat_map(|turn| {
+            let detail = engine.detail(turn.index);
+            [
+                (
+                    turn.index,
+                    Surface::Cause,
+                    match &turn.cause {
+                        Cause::Event(event) => serde_json::to_string(event).unwrap(),
+                        Cause::Open(_)
+                        | Cause::Deliver(_)
+                        | Cause::Edit(_)
+                        | Cause::ClockFired(_) => String::new(),
+                    },
+                ),
+                (
+                    turn.index,
+                    Surface::Old,
+                    serde_json::to_string(&detail.map(|d| &d.old)).unwrap(),
+                ),
+                (
+                    turn.index,
+                    Surface::New,
+                    serde_json::to_string(&turn.writes).unwrap(),
+                ),
+                (
+                    turn.index,
+                    Surface::Refusal,
+                    serde_json::to_string(&detail.and_then(|d| d.refusal.as_ref())).unwrap(),
+                ),
+            ]
+        })
+        .collect()
+}
+
+fn leaks(surface: Surface, reply: &str) -> bool {
+    reply.contains(SECRET)
+        || (surface == Surface::Cause
+            && reply.contains(&serde_json::to_string(SECRET.as_bytes()).unwrap()))
+}
+
+#[test]
+fn secure_value_privacy_matrix() {
+    let mut failures = Vec::new();
+    let mut cells = 0;
+    let observations = Observed::SPELLINGS
+        .split_whitespace()
+        .map(|name| Observed::named(name).expect("generated observation spelling"))
+        .filter(|kind| match kind {
+            Observed::Value | Observed::Composition => true,
+            Observed::Focus | Observed::Navigation | Observed::Scroll => false,
+            #[cfg(exact_canvas_images)]
+            Observed::NaturalSize => false,
+        })
+        .flat_map(|kind| {
+            Phase::SPELLINGS.split_whitespace().map(move |name| {
+                Input::Observation(kind, Phase::named(name).expect("generated phase spelling"))
+            })
+        });
+    for input in [
+        Input::Text,
+        Input::RawText,
+        Input::RefusedText,
+        Input::EqualAssignment,
+        Input::LateMap,
+        Input::StaleObservation,
+        Input::DroppedObservation,
+        Input::Key,
+        #[cfg(exact_canvas_draw)]
+        Input::CanvasInputOnly,
+    ]
+    .into_iter()
+    .chain(observations)
+    {
+        for timing in [
+            Timing::Secure,
+            Timing::RevealQueued,
+            Timing::RevealPublished,
+        ] {
+            for (turn, surface, reply) in sample(input, timing, false) {
+                let cell = format!("{input:?}/{timing:?}/{turn}/{surface:?}");
+                let leaked = leaks(surface, &reply);
+                println!("{cell} {}", if leaked { "LEAK" } else { "clear" });
+                cells += 1;
+                if leaked {
+                    failures.push(cell);
+                }
+            }
+        }
+    }
+    println!("{}/{} engine capture cells leak", failures.len(), cells);
+    assert!(
+        failures.is_empty(),
+        "{}/{} cells leak: {}",
+        failures.len(),
+        cells,
+        failures.join(", ")
+    );
+}
+
+#[test]
+fn privacy_matrix_recognizes_text_and_observation_seeds() {
+    let text = serde_json::to_string(SECRET).unwrap();
+    let bytes = serde_json::to_string(SECRET.as_bytes()).unwrap();
+    for surface in [Surface::Cause, Surface::Old, Surface::New, Surface::Refusal] {
+        assert!(!leaks(surface, "\"•••\""));
+        assert!(leaks(surface, &text), "{surface:?}");
+    }
+    assert!(leaks(Surface::Cause, &bytes));
+}
+
+#[test]
+#[ignore = "awaited: dropped value and composition observations with a stale node generation omit captured bytes"]
+fn stale_node_generation_keeps_observation_bytes_out_of_the_cause() {
+    let mut exposed = Vec::new();
+    for kind in [Observed::Value, Observed::Composition] {
+        let (mut engine, _, editor) = subject(Input::StaleObservation, 0);
+        let start = engine.turns(0).len();
+        let mut record = Observation::new(
+            engine.scene.session(),
+            editor.revision,
+            1,
+            editor.node,
+            editor.generation + 1,
+            0,
+            kind as u32,
+            Phase::Completed as u32,
+        );
+        record.value_count = SECRET.len() as u32;
+        assert_eq!(
+            engine.post(Event::Observed {
+                record,
+                value: SECRET.as_bytes().to_vec(),
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Dropped, "{kind:?}");
+        assert_eq!(engine.state(&["saved".into()]).unwrap(), ["\"initial\""]);
+        for (_, surface, cell) in turn_cells(&engine, start) {
+            if leaks(surface, &cell) {
+                exposed.push((kind, surface));
+            }
+        }
+    }
+    assert!(
+        exposed.is_empty(),
+        "dropped observation exposed {exposed:?}"
+    );
+}
+
+#[test]
+#[ignore = "awaited: the key-only selection masks writes from an accepted secure field key"]
+fn key_receiver_alone_keeps_secure_writes_out_of_the_record() {
+    let (mut engine, shown, editor) = subject_with_field_policy(Input::Key, 0, false);
+    let start = engine.turns(0).len();
+    assert_eq!(
+        engine.post_shown(
+            shown,
+            editor.revision,
+            editor.generation,
+            key(editor, format!("{SECRET}\nKeyA\nfalse\nfalse")),
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine.state(&["saved".into()]).unwrap(),
+        [format!("\"{SECRET}\"")]
+    );
+    let exposed: Vec<_> = turn_cells(&engine, start)
+        .into_iter()
+        .filter_map(|(_, surface, cell)| leaks(surface, &cell).then_some(surface))
+        .collect();
+    assert!(exposed.is_empty(), "key-only selection exposed {exposed:?}");
+}
+
+#[test]
+#[ignore = "awaited: installing the development map after earlier turns preserves the global detail index"]
+fn late_development_map_indexes_details_by_the_recorded_turn() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    std::fs::write(
+        &source,
+        r#"component App
+  state count = 0
+  action increment
+    count = count + 1
+  view
+    button "Increment" press=increment testId="increment"
+"#,
+    )
+    .unwrap();
+    let (plan, map) = contract::compile_path_mapped(&source).unwrap();
+    let plan = plan.encode();
+    let sites = map.development_table(&plan, app.path()).unwrap();
+    let mut engine = Captured::from_captured_plan::<false>(
+        &plan,
+        TARGET,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    publish(&mut engine);
+    let node = find_target(&mut engine, "increment").node;
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let unmapped = engine.turns(0).last().unwrap().index;
+    assert!(engine.detail(unmapped).is_none());
+    engine.development_sites(&sites).unwrap();
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let turns = engine.turns(0);
+    let mapped = turns.last().unwrap();
+    assert_eq!(mapped.index, unmapped + 1);
+    assert!(mapped.writes[0].source.is_some(), "map is installed");
+    assert_eq!(
+        engine
+            .detail(mapped.index)
+            .and_then(|detail| detail.handler.as_deref()),
+        Some("increment"),
+        "turn {} has a development map",
+        mapped.index
+    );
+    assert!(
+        engine.detail(unmapped).is_none(),
+        "turn {unmapped} preceded the map"
+    );
+}
+
+#[cfg(exact_canvas_draw)]
+fn canvas_input_only(timing: Timing) -> Vec<(u64, Surface, String)> {
+    let app = tempfile::tempdir().unwrap();
+    let path = app.path().join("app.contract");
+    std::fs::write(
+        &path,
+        r#"component App
+  state saved = "initial"
+  state revealed = false
+  action save(value: string)
+    saved = value
+  action reveal
+    revealed = true
+  view
+    column
+      canvas surface=tile width=40 height=40
+      input type=(revealed ? "text" : "password") value=saved input=save testId="editor" aria-label="Editor"
+      button "Reveal" press=reveal testId="reveal"
+"#,
+    )
+    .unwrap();
+    let compiled = build::Compiled::new(&path).unwrap();
+    let core = Calling::<Declared>(Interim::compiled_with_source(&compiled, TARGET).unwrap());
+    let mut engine = Drawing::new(core, DrawSession::new(TARGET).advance(), &["tile"], 1.).unwrap();
+    engine.install_field_policy();
+    engine.open("/").unwrap();
+    let revision = engine.take_canvas_revision().unwrap().unwrap();
+    assert_eq!(
+        engine.acknowledge_canvas(&revision.acknowledgement),
+        Verdict::Accepted
+    );
+    let mut snapshot = exact_scene::Snapshot::default();
+    snapshot.apply(&revision.scene).unwrap();
+    let target = |engine: &mut Drawing<Declared>, id: &str| {
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find { test_id: id.into() })
+        else {
+            panic!("missing {id}");
+        };
+        Target::new(
+            snapshot.header.revision,
+            node,
+            snapshot.item(node).unwrap().node.generation,
+        )
+    };
+    let editor = target(&mut engine, "editor");
+    let reveal = target(&mut engine, "reveal").node;
+    if timing != Timing::Secure {
+        assert_eq!(engine.post(Event::Press { node: reveal }), Verdict::Queued);
+    }
+    assert_eq!(
+        engine.post(Event::Shown {
+            revision: editor.revision,
+            generation: editor.generation,
+            input: Box::new(Event::Text {
+                node: editor.node,
+                text: SECRET.into()
+            }),
+        }),
+        Verdict::Queued
+    );
+    if timing != Timing::Secure {
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+    if timing == Timing::RevealPublished {
+        let revealed = engine.take_canvas_revision().unwrap().unwrap();
+        assert_eq!(
+            engine.acknowledge_canvas(&revealed.acknowledgement),
+            Verdict::Accepted
+        );
+    }
+    let (verdict, value) = if timing == Timing::RevealPublished {
+        (Verdict::Dropped, "initial")
+    } else {
+        (Verdict::Accepted, SECRET)
+    };
+    assert_eq!(engine.run(), verdict);
+    assert_eq!(
+        engine.runner.as_ref().unwrap().slot("saved"),
+        Some(&Value::str(value))
+    );
+    turn_cells(&engine, 1)
+}
+
+#[test]
+fn privacy_matrix_detects_a_lost_capture_bit() {
+    let observed = |forget| {
+        sample(Input::Text, Timing::RevealQueued, forget)
+            .into_iter()
+            .filter_map(|(_, surface, reply)| {
+                ([Surface::Cause, Surface::New].contains(&surface) && leaks(surface, &reply))
+                    .then_some(surface)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(observed(false).is_empty());
+    assert_eq!(observed(true), [Surface::Cause, Surface::New]);
+}
+
+#[test]
+fn captured_field_reads_one_node_and_one_hint() {
+    for rows in [8, 64] {
+        for seed in [Seed::None, Seed::CaptureAgain] {
+            let (mut engine, shown, field) = subject(Input::Text, rows);
+            engine.seed_native(seed);
+            let start = std::time::Instant::now();
+            assert_eq!(
+                engine.post_shown(
+                    shown,
+                    field.revision,
+                    field.generation,
+                    Event::Text {
+                        node: field.node,
+                        text: SECRET.into()
+                    },
+                ),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            let counts = engine.input_slots.capture_reads;
+            eprintln!(
+                "{rows} retained rows, {seed:?}: node and hint reads {counts:?}, {:?}",
+                start.elapsed()
+            );
+            let meets_bound = counts == [1, 1];
+            assert_eq!(meets_bound, seed == Seed::None);
+        }
+    }
+}

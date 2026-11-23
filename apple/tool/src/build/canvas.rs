@@ -8,25 +8,36 @@ pub(super) struct CanvasProduct {
     pub fixture: bool,
     pub images: bool,
     pub field_events: bool,
+    pub field_change: bool,
+    pub field_keys: bool,
+    pub hover: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Configuration {
     images: bool,
     field_events: bool,
+    field_change: bool,
+    field_keys: bool,
+    hover: bool,
     seek_clock: bool,
 }
 
 impl Configuration {
     fn for_plan(plan: &exact_plan::Plan) -> Self {
         use exact_plan::EventKind::{Blur, Change, Focus, Hover, Key};
-        let field_events = [Blur, Change, Focus, Key]
-            .iter()
-            .any(|&event| crate::selection::field_handles(plan, event))
-            || plan.handlers.iter().any(|handler| handler.event == Hover);
+        let field_handles = |event| crate::selection::field_handles(plan, event);
+        let field_change = field_handles(Change);
+        let field_keys = field_handles(Key);
+        let hover = plan.handlers.iter().any(|handler| handler.event == Hover);
+        let field_events =
+            field_change || field_keys || hover || field_handles(Blur) || field_handles(Focus);
         Self {
             images: crate::selection::native(plan, "Image"),
             field_events,
+            field_change,
+            field_keys,
+            hover,
             seek_clock: field_events && crate::selection::clock(plan),
         }
     }
@@ -105,6 +116,9 @@ pub(super) fn prepare(
         drawers,
         images: configuration.images,
         field_events: configuration.field_events,
+        field_change: configuration.field_change,
+        field_keys: configuration.field_keys,
+        hover: configuration.hover,
         fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
     })
 }

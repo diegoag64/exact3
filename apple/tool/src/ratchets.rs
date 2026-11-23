@@ -7,6 +7,60 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// Compare Navigation's linked instruction section with the control reading.
+#[doc(hidden)]
+pub fn check_navigation_linked_text(map: &[u8], control: u64) -> Result<u64> {
+    let size = linked_text_section(map, "__text")?;
+    let growth = size.saturating_sub(control);
+    if growth >= 100 {
+        return Err(format!(
+            "linked text {size} bytes exceeds the {control}-byte control by {growth}; require growth below 100 bytes"
+        )
+        .into());
+    }
+    Ok(size)
+}
+
+/// The two sections compared with Navigation's device control.
+#[doc(hidden)]
+pub fn navigation_linked_sections(map: &[u8]) -> Result<(u64, u64)> {
+    Ok((
+        linked_text_section(map, "__text")?,
+        linked_text_section(map, "__unwind_info")?,
+    ))
+}
+
+fn linked_text_section(map: &[u8], section: &str) -> Result<u64> {
+    let mut lines = map.split(|byte| *byte == b'\n');
+    if !lines.any(|line| line == b"# Sections:") {
+        return Err("the linker emitted no section table".into());
+    }
+    let mut sizes = lines
+        .skip_while(|line| line.starts_with(b"# Address\t"))
+        .take_while(|line| !line.starts_with(b"# "))
+        .filter_map(|line| {
+            let mut fields = std::str::from_utf8(line).ok()?.split_whitespace();
+            let (_, Some(size), Some("__TEXT"), Some(name), None) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                return None;
+            };
+            (name == section).then_some(size)
+        });
+    let size = sizes
+        .next()
+        .ok_or_else(|| format!("the linker emitted no __TEXT,{section} row"))?;
+    if sizes.next().is_some() {
+        return Err(format!("the linker emitted multiple __TEXT,{section} rows").into());
+    }
+    u64::from_str_radix(size.trim_start_matches("0x"), 16)
+        .map_err(|_| format!("the linker emitted an invalid __TEXT,{section} size").into())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Size {

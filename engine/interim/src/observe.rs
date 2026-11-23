@@ -39,9 +39,7 @@ impl<S: Answering> Interim<S> {
                 let value = runner.slot(path).ok_or_else(|| {
                     format!("state `{path}` is not declared by the running app; reopen it")
                 })?;
-                let mut text = String::new();
-                persist::encode(value, &mut text);
-                Ok(text)
+                Ok(record::slot_value(value, persist::encode))
             })
             .collect()
     }

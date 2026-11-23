@@ -1,8 +1,18 @@
 import UIKit
 
+#if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+struct FieldChangeDraft {
+    let original: String?
+    let owner: ShownTarget?
+}
+#endif
+
 extension SessionView: UITextFieldDelegate {
-#if CANVAS_FIELD_EVENTS || FIELD_KEYS
+#if CANVAS_FIELD_EVENTS || FIELD_KEYS || (FIELD_CHANGE && CAPTURED_SHOWN)
     func textFieldDidBeginEditing(_ field: UITextField) {
+#if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+        beginFieldChange(field)
+#endif
 #if FIELD_KEYS
         (field.window as? KeyWindow)?.editing = field
 #endif
@@ -10,6 +20,7 @@ extension SessionView: UITextFieldDelegate {
         fieldFocus(field, .focus)
 #endif
     }
+#if CANVAS_FIELD_EVENTS || FIELD_KEYS
     func textFieldDidEndEditing(_ field: UITextField) {
 #if FIELD_KEYS
         let id = UInt32(clamping: field.tag)
@@ -22,6 +33,7 @@ extension SessionView: UITextFieldDelegate {
         fieldFocus(field, .blur)
 #endif
     }
+#endif
 #endif
 #if CANVAS_FIELD_EVENTS
     private func fieldFocus(_ field: UITextField, _ kind: SceneNativeEvent) {
@@ -46,16 +58,26 @@ extension SessionView: UITextFieldDelegate {
 #endif
     }
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+    private func beginFieldChange(_ field: UITextField) {
+        let id = UInt32(clamping: field.tag)
+        guard views[id] === field, let node = snapshot?.node(id),
+              node.flags & SceneFlag.fieldChange != 0, node.flags & SceneFlag.fieldInput == 0 else { return }
+        changeDrafts[id] = FieldChangeDraft(original: readField(id, field), owner: nil)
+    }
+
     @objc private func finishFieldChange(_ field: UITextField) {
         let id = UInt32(clamping: field.tag)
-        guard views[id] === field, let owner = changeDrafts.removeValue(forKey: id),
+        guard views[id] === field, let draft = changeDrafts.removeValue(forKey: id),
+              let owner = draft.owner,
               !seeded("field-drops-change") else { return }
         let value = readField(id, field)
+        if draft.original?.utf8.elementsEqual(value.utf8) == true &&
+            !seeded("field-reports-reverted-change") { return }
         dirtyFields[id] = value
         deliverText(owner, value)
     }
     func cancelFieldChange(_ id: UInt32) {
-        if changeDrafts.removeValue(forKey: id) != nil {
+        if changeDrafts.removeValue(forKey: id)?.owner != nil {
             dirtyFields[id] = .some(nil)
         }
     }
@@ -66,11 +88,14 @@ extension SessionView: UITextFieldDelegate {
         return flags & SceneFlag.fieldReadonly == 0 &&
             flags & (SceneFlag.fieldEditable | SceneFlag.fieldInput | SceneFlag.fieldChange) != 0
     }
-    func textField(_ field: UITextField, shouldChangeCharactersIn _: NSRange, replacementString _: String) -> Bool {
+    func permitsFieldEdit(_ field: UITextField, continuingComposition: Bool = false) -> Bool {
         let id = UInt32(clamping: field.tag)
         guard views[id] === field, let snapshot, let node = snapshot.node(id),
               !snapshot.inert(id), node.flags & SceneFlag.disabled == 0 else { return false }
-        return field.markedTextRange != nil || permitsEdit(node.flags)
+        return (continuingComposition && field.markedTextRange != nil) || permitsEdit(node.flags)
+    }
+    func textField(_ field: UITextField, shouldChangeCharactersIn _: NSRange, replacementString _: String) -> Bool {
+        permitsFieldEdit(field, continuingComposition: true)
     }
 #endif
     func retireField(_ id: UInt32, _ field: UITextField) {
@@ -80,6 +105,9 @@ extension SessionView: UITextFieldDelegate {
 #endif
 #if FIELD_KEYS
         heldKeys = heldKeys.filter { $0.value != id }
+#endif
+#if DEVELOPMENT
+        privateFieldCaptures.remove(id)
 #endif
         if field.isSecureTextEntry { field.text = nil }
     }
@@ -91,6 +119,9 @@ extension SessionView: UITextFieldDelegate {
         guard live != value || (seeded("field-compares-live-bytes") && !live.utf8.elementsEqual(value.utf8)) else { return false }
         worked("field-write", id)
         field.text = value
+#if DEVELOPMENT
+        privateFieldCaptures.remove(id)
+#endif
         return true
     }
     func settleFields() {
@@ -211,12 +242,26 @@ extension SessionView: UITextFieldDelegate {
             return
         }
         if !allowed && seeded("field-ignores-disabled") { return }
+#if DEVELOPMENT
+        if allowed {
+            if field.isSecureTextEntry { privateFieldCaptures.insert(id) }
+            else { privateFieldCaptures.remove(id) }
+        }
+#endif
 #if FIELD_POLICY
         if allowed && n.flags & SceneFlag.fieldPolicy != 0 &&
             n.flags & SceneFlag.fieldInput == 0 {
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-            if n.flags & SceneFlag.fieldChange != 0 && changeDrafts[id] == nil {
-                changeDrafts[id] = snapshot.shown(target)
+            if n.flags & SceneFlag.fieldChange != 0 && !field.isEditing &&
+                !seeded("field-awaits-inactive-blur"), let owner = snapshot.shown(target) {
+                let value = readField(id, field)
+                changeDrafts[id] = nil
+                dirtyFields[id] = value
+                deliverText(owner, value)
+            } else if n.flags & SceneFlag.fieldChange != 0 && changeDrafts[id]?.owner == nil,
+                      let owner = snapshot.shown(target) {
+                changeDrafts[id] = FieldChangeDraft(
+                    original: changeDrafts[id]?.original ?? fieldValues[id], owner: owner)
             }
 #endif
             return

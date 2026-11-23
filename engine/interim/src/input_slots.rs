@@ -1,15 +1,16 @@
 //! The native carrier installs only the readers selected by its plan.
 use super::*;
-use exact_kernel::{NodeRef, NodeType, PropId};
+use exact_kernel::{NodeRef, NodeType, PropId, RowValue, StyleId};
 use exact_plan::{BindingKind, EventKind};
 use exact_scene::{flag, NativeEvent, Target};
 
 type FieldPolicy<S> = fn(&Runner<S>, &NodeRef<'_>) -> u32;
 type Key<S> = fn(&mut Interim<S>, Target, String) -> Verdict;
 type Hover<S> = fn(&mut Interim<S>, Target, bool) -> Verdict;
-type Dispatch<S> = fn(&mut Interim<S>, Event) -> Verdict;
+type Dispatch<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
 type Admit<S> = fn(&mut Interim<S>, Target) -> Result<(), Verdict>;
-type Text<S> = fn(&mut Interim<S>, Event, u32, String) -> Verdict;
+type Text<S> = fn(&mut Interim<S>, Event, u32, String, bool) -> Verdict;
+type Capture<S> = fn(&mut Interim<S>, record::Capture<'_>) -> bool;
 type HoverPolicy<S> = fn(&Runner<S>, u32) -> bool;
 pub type KeyBound = fn(NativeEvent, usize) -> Result<(), &'static str>;
 
@@ -26,11 +27,19 @@ pub(super) struct InputSlots<S: Answering> {
     field: Option<FieldPolicy<S>>,
     text: Option<Text<S>>,
     key: Option<Key<S>>,
-    key_bound: Option<KeyBound>,
     hover: Option<Hover<S>>,
     hover_policy: Option<HoverPolicy<S>>,
     dispatch: Option<Dispatch<S>>,
     admit: Option<Admit<S>>,
+    pub(super) capture: Option<Capture<S>>,
+    pub(super) companion_secure: bool,
+    pub(super) secure_positions: u16,
+    #[cfg(test)]
+    pub(super) reader_fallback: [usize; 2],
+    #[cfg(test)]
+    pub(super) capture_reads: [usize; 2],
+    #[cfg(test)]
+    pub(super) allow_blocked_hover: bool,
 }
 
 impl<S: Answering> Default for InputSlots<S> {
@@ -39,11 +48,19 @@ impl<S: Answering> Default for InputSlots<S> {
             field: None,
             text: None,
             key: None,
-            key_bound: None,
             hover: None,
             hover_policy: None,
             dispatch: None,
             admit: None,
+            capture: None,
+            companion_secure: false,
+            secure_positions: 0,
+            #[cfg(test)]
+            reader_fallback: [0; 2],
+            #[cfg(test)]
+            capture_reads: [0; 2],
+            #[cfg(test)]
+            allow_blocked_hover: false,
         }
     }
 }
@@ -77,13 +94,20 @@ impl<S: Answering> Interim<S> {
     pub fn install_field_policy(&mut self) {
         self.input_slots.field = Some(field_policy);
         self.input_slots.text = Some(Self::run_selected_text);
+        self.input_slots.capture = Some(Self::capture_field_text);
     }
 
     pub(super) fn selected_text(&self) -> Option<Text<S>> {
         self.input_slots.text
     }
 
-    fn run_selected_text(&mut self, mut cause: Event, node: u32, text: String) -> Verdict {
+    fn run_selected_text(
+        &mut self,
+        cause: Event,
+        node: u32,
+        text: String,
+        shown_secure: bool,
+    ) -> Verdict {
         let change_only = self.runner.as_ref().is_some_and(|runner| {
             let handlers = runner.handlers_of(node);
             handlers.contains(&EventKind::Change) && !handlers.contains(&EventKind::Input)
@@ -100,42 +124,20 @@ impl<S: Answering> Interim<S> {
             };
             committed(&mut engine.at.refusal, runner.dispatch(node, raw))
         };
-        if self.secure_field(node) {
-            let recorded = match &mut cause {
-                Event::Shown { input, .. } => input.as_mut(),
-                event => event,
-            };
-            if let Event::Text { text, .. } = recorded {
-                text.clear();
-            }
-            self.private_turn(Cause::Event(cause), deliver)
+        if shown_secure {
+            self.private_turn(Cause::Event(record::mask_capture(cause)), deliver)
         } else {
             self.turn(Cause::Event(cause), deliver)
         }
     }
 
-    fn secure_field(&self, node: u32) -> bool {
-        self.runner
-            .as_ref()
-            .and_then(|runner| runner.kernel().node(node))
-            .is_some_and(|node| {
-                node.node_type == NodeType::TextInput
-                    && node
-                        .props
-                        .str(PropId::Type)
-                        .is_some_and(|kind| kind.eq_ignore_ascii_case("password"))
-            })
-    }
-
     pub fn install_key_receiver(&mut self) {
-        let readers = self.readers();
-        readers.key = Some(Self::key);
-        readers.key_bound = Some(check_key_bytes);
+        self.readers().key = Some(Self::key);
     }
 
     #[doc(hidden)]
     pub fn key_payload_bound(&self) -> Option<KeyBound> {
-        self.input_slots.key_bound
+        Some(check_key_bytes)
     }
 
     pub fn install_hover_receiver(&mut self) {
@@ -161,9 +163,9 @@ impl<S: Answering> Interim<S> {
         self.input_slots.dispatch.is_some() && reader(kind)
     }
 
-    pub(super) fn run_reader(&mut self, event: Event) -> Verdict {
+    pub(super) fn run_reader(&mut self, event: Event, shown_secure: bool) -> Verdict {
         match self.input_slots.dispatch {
-            Some(dispatch) => dispatch(self, event),
+            Some(dispatch) => dispatch(self, event, shown_secure),
             None => Verdict::AppRefused,
         }
     }
@@ -174,7 +176,7 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline(never)]
-    fn dispatch_reader(&mut self, event: Event) -> Verdict {
+    fn dispatch_reader(&mut self, event: Event, shown_secure: bool) -> Verdict {
         let Event::Native {
             target,
             kind,
@@ -207,12 +209,13 @@ impl<S: Answering> Interim<S> {
                 } else {
                     recorded
                 };
-                let deliver = |me: &mut Self| receive(me, target, value);
-                if self.secure_field(target.node) {
-                    self.private_turn(cause(recorded), deliver)
-                } else {
-                    self.turn(cause(recorded), deliver)
+                let verdict = self.turn(cause(recorded), |me| receive(me, target, value));
+                if shown_secure {
+                    if let Some(capture) = self.input_slots.capture {
+                        capture(self, record::Capture::Writes);
+                    }
                 }
+                verdict
             }
             NativeEvent::HoverEnter | NativeEvent::HoverLeave => {
                 let Some(receive) = self.input_slots.hover else {
@@ -238,6 +241,16 @@ impl<S: Answering> Interim<S> {
         let Some(mut node) = kernel.node(target.node) else {
             return checked!(self, ReaderLive, false);
         };
+        let blocked_hover = kind == EventKind::Hover
+            && matches!(
+                node.computed(StyleId::PointerEvents),
+                RowValue::Enum("none")
+            );
+        #[cfg(test)]
+        let blocked_hover = blocked_hover && !self.input_slots.allow_blocked_hover;
+        if blocked_hover {
+            return false;
+        }
         if !checked!(
             self,
             ReaderGeneration,
@@ -354,22 +367,6 @@ fn check_key_bytes(kind: NativeEvent, len: usize) -> Result<(), &'static str> {
 
 impl<S: Answering> Interim<S> {
     fn check_core_reader_target(&mut self, target: Target) -> Result<(), Verdict> {
-        #[cfg(all(test, debug_assertions))]
-        if self.native_seed() == crate::native_tests::Seed::ReaderWalk {
-            let observation = Observation::new(
-                self.scene.session(),
-                target.revision,
-                1,
-                target.node,
-                target.generation,
-                0,
-                exact_scene::Observed::Navigation as u32,
-                exact_scene::Phase::Cancelled as u32,
-            );
-            let kernel = self.runner.as_ref().ok_or(Verdict::Dropped)?.kernel();
-            self.scene
-                .observed(observation, &[], kernel, &self.at.scene_facts())?;
-        }
         let shown = self.scene.snapshot();
         let node = shown.item(target.node).ok_or(Verdict::Dropped)?.node;
         if !checked!(
@@ -384,12 +381,24 @@ impl<S: Answering> Interim<S> {
         }
         let facts = self.at.scene_facts();
         let kernel = self.runner.as_ref().ok_or(Verdict::Dropped)?.kernel();
-        if shown.reader_visits_match(kernel, facts.visits, facts.presented) {
+        let visits_match = shown.reader_visits_match(kernel, facts.visits, facts.presented);
+        #[cfg(test)]
+        let visits_match =
+            visits_match && self.native_seed() != crate::native_tests::Seed::ReaderWalk;
+        if visits_match {
             return Ok(());
         }
         let mut producer =
             exact_scene::Producer::new(self.scene.session(), 1).map_err(|_| Verdict::Dropped)?;
+        #[cfg(test)]
+        {
+            self.input_slots.reader_fallback[0] += 1;
+        }
         let tables = exact_scene::walk(kernel, &facts).map_err(|_| Verdict::Dropped)?;
+        #[cfg(test)]
+        {
+            self.input_slots.reader_fallback[1] += 1;
+        }
         let revision = producer
             .next(tables)
             .map_err(|_| Verdict::Dropped)?

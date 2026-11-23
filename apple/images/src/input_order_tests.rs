@@ -133,6 +133,25 @@ fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
     let raw = (&mut session as *mut ImageSession<Source>).cast();
     let before = session.base.engine().unwrap().turns(0).len();
     let mut queued = false;
+    if matches!(input, Input::Key) {
+        let Event::Native {
+            target,
+            kind,
+            request,
+            ..
+        } = input.event(owner)
+        else {
+            unreachable!("the key fixture constructs a typed key");
+        };
+        let oversized = Event::Native {
+            target,
+            kind,
+            request,
+            value: "x".repeat(MAX_NATIVE_KEY_BYTES + 1),
+        };
+        assert!(!session.post_native(shown, target, oversized, &mut queued));
+        assert!(!queued && session.pending.is_empty());
+    }
     assert!(unsafe { exact_images_press(raw, &remove, &shown, &mut queued) } && queued);
     assert!(input.post(raw, owner, shown));
     if overtakes {
@@ -170,6 +189,178 @@ fn an_image_press_retires_the_later_edit_key_and_hover_before_they_run() {
                 order(input, rows, true),
                 Err(format!("{input:?} ran a turn before its owner retired"))
             );
+        }
+    }
+}
+
+#[test]
+fn ordinary_change_draft_survives_an_unrelated_image_publication_in_the_record() {
+    let plan = contract::compile(
+        r#"component App
+  state draft = "old"
+  state count = 0
+  action finish(value: string)
+    draft = value
+  action tick
+    count = count + 1
+  view
+    column
+      image "symbol:star"
+      input value=draft change=finish testId="owner" aria-label="Owner"
+      button "Tick" press=tick testId="tick"
+      text `${count}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut session = ImageSession::<Source>::build::<true>(7, || {
+        let mut engine = Calling::from_plan_inputs::<false>(
+            &plan,
+            7,
+            Box::new(Fixed),
+            exact_engine_interim::DEFAULT_VIEWPORT,
+            Links::ALL,
+        )?;
+        engine.install_field_policy();
+        Ok(engine)
+    })
+    .unwrap();
+    let publish = |session: &mut ImageSession<Source>| {
+        let revision = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
+        let h = revision.header;
+        assert_eq!(
+            session
+                .images
+                .acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+        h.revision
+    };
+    let revision = publish(&mut session);
+    let shown = unsafe { *Box::from_raw(capture(&mut session)) };
+    let mut find = |name: &str| {
+        let Ok(Answered::Node(Some(node))) = session.base.engine().unwrap().sync(Question::Find {
+            test_id: name.into(),
+        }) else {
+            panic!("missing {name}");
+        };
+        let item = session.images.producer.snapshot().item(node).unwrap();
+        Target::new(revision, node, item.node.generation)
+    };
+    let owner = find("owner");
+    let tick = find("tick");
+    let raw = (&mut session as *mut ImageSession<Source>).cast();
+    let mut queued = false;
+    assert!(unsafe { exact_images_press(raw, &tick, &shown, &mut queued) } && queued);
+    assert!(unsafe { exact_images_run(raw) });
+    assert!(publish(&mut session) > owner.revision);
+    assert_eq!(
+        session
+            .images
+            .producer
+            .snapshot()
+            .item(owner.node)
+            .unwrap()
+            .node
+            .generation,
+        owner.generation
+    );
+    assert!(Input::Text.post(raw, owner, shown));
+    assert!(unsafe { exact_images_run(raw) });
+    let engine = &session.base.engine().unwrap().engine;
+    assert_eq!(
+        engine.state(&["draft".into(), "count".into()]).unwrap(),
+        ["\"new\"", "1"]
+    );
+    let turn = &engine.turns(2)[0];
+    assert_eq!(
+        (&turn.cause, turn.writes[0].value.as_str()),
+        (&Cause::Event(Input::Text.event(owner)), "\"new\""),
+        "an unrelated image publication must keep the ordinary cause and write public"
+    );
+}
+
+#[test]
+fn image_field_capture_stays_secure_when_an_earlier_turn_reveals_the_field() {
+    let plan = contract::compile(
+        r#"component App
+  state revealed = false
+  state draft = "old"
+  action reveal
+    revealed = true
+  action store(value: string)
+    draft = value
+  view
+    column
+      image "symbol:star"
+      button "Reveal" press=reveal testId="reveal"
+      input type=(revealed ? "text" : "password") value=draft input=store key=store testId="owner" aria-label="Owner"
+"#,
+    )
+    .unwrap()
+    .encode();
+    for (input, visible) in [(Input::Text, "new"), (Input::Key, "x")] {
+        for forget in [false, true] {
+            let mut session = ImageSession::<Source>::build::<true>(7, || {
+                let mut engine = Calling::from_plan_inputs::<false>(
+                    &plan,
+                    7,
+                    Box::new(Fixed),
+                    exact_engine_interim::DEFAULT_VIEWPORT,
+                    Links::ALL,
+                )?;
+                engine.install_field_policy();
+                engine.install_key_receiver();
+                Ok(engine)
+            })
+            .unwrap();
+            let revision = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
+            let h = revision.header;
+            assert_eq!(
+                session.images.acknowledge(Acknowledgement::new(
+                    h.session,
+                    h.revision,
+                    h.generation
+                )),
+                Verdict::Accepted
+            );
+            let shown = unsafe { *Box::from_raw(capture(&mut session)) };
+            let mut find = |name: &str| {
+                let Ok(Answered::Node(Some(node))) =
+                    session.base.engine().unwrap().sync(Question::Find {
+                        test_id: name.into(),
+                    })
+                else {
+                    panic!("missing {name}");
+                };
+                let item = session.images.producer.snapshot().item(node).unwrap();
+                Target::new(h.revision, node, item.node.generation)
+            };
+            let reveal = find("reveal");
+            let owner = find("owner");
+            let raw = (&mut session as *mut ImageSession<Source>).cast();
+            let mut queued = false;
+            assert!(unsafe { exact_images_press(raw, &reveal, &shown, &mut queued) } && queued);
+            assert!(input.post(raw, owner, shown));
+            if forget {
+                let Some(Pending::Shown(_, _, _, secure)) = session.pending.back_mut() else {
+                    panic!("the fixture requires a secure captured edit");
+                };
+                assert!(*secure);
+                *secure = false;
+            }
+            assert!(unsafe { exact_images_run(raw) });
+            assert!(unsafe { exact_images_run(raw) });
+            let engine = &session.base.engine().unwrap().engine;
+            let turn = &engine.turns(2)[0];
+            let plain = format!("\"{visible}\"");
+            assert_eq!(engine.state(&["draft".into()]).unwrap(), [plain.clone()]);
+            let expected = if forget {
+                plain.as_str()
+            } else {
+                "\"•••\""
+            };
+            assert_eq!(turn.writes[0].value, expected, "{input:?}, seed={forget}");
         }
     }
 }

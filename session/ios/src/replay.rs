@@ -89,6 +89,7 @@ impl Outcome {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Entry {
     Record(Recorded),
+    SecureType,
     AppCall(Call<CapabilityInfo>, Reply, Verdict),
 }
 
@@ -163,7 +164,11 @@ impl Ios {
                 .find(|row| &row.capability == capability),
             _ => None,
         };
-        let mut answer = self.exchange(&record)?;
+        let (mut answer, captured) = if matches!(&record, Record::Type { .. }) {
+            self.exchange_wire_captured(&serde_json::to_value(&record).map_err(refused)?)?
+        } else {
+            (self.exchange(&record)?, None)
+        };
         if let Answered::Requests(work) = &mut answer {
             for row in work {
                 if let Some((old, current)) = self.restored_capabilities.get(&row.capability.ticket)
@@ -174,7 +179,28 @@ impl Ios {
                 }
             }
         }
-        self.remember_event(record, &answer, request);
+        if matches!(record, Record::Type { .. }) {
+            match (captured, &answer) {
+                (
+                    Some(true),
+                    Answered::Input {
+                        verdict: Verdict::Accepted,
+                        ..
+                    },
+                ) => {
+                    self.journal.push(Entry::SecureType);
+                }
+                (Some(true), _) => {}
+                (Some(false), _) => self.remember_event(record, &answer, request),
+                (None, _) => {
+                    return Err(refused(
+                        "resident type omitted its capture policy; rebuild the development app",
+                    ))
+                }
+            }
+        } else {
+            self.remember_event(record, &answer, request);
+        }
         Ok(answer)
     }
 
@@ -304,6 +330,10 @@ impl Ios {
             }
             match entry {
                 Some(Entry::Record(record)) => self.play_record(point - 1, record, &mut after)?,
+                Some(Entry::SecureType) => return Err(refused(format!(
+                    "replay event {} is secure field input and cannot be replayed; reopen a checkpoint before it",
+                    point - 1,
+                ))),
                 Some(Entry::AppCall(call, reply, verdict)) => {
                     self.play_call(call, reply, *verdict, &mut calls)?;
                 }

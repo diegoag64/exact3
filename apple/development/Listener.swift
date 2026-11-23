@@ -1,5 +1,6 @@
 import UIKit
 import Darwin
+import CryptoKit
 
 final class OpenPresentation {
     enum End { case presented, refused(String) }
@@ -16,6 +17,9 @@ final class HostListener {
     var server: Int32 = -1, client: Int32 = -1
     var accepting: DispatchSourceRead?, reading: DispatchSourceRead?
     var buffer = Data()
+    private let draftKey = argument("--host-draft-key").map { SymmetricKey(data: Data($0.utf8)) }
+        ?? SymmetricKey(size: .bits256)
+
     var seed: String { argument("--host-seed") ?? "" }
 #if CANVAS_DEVELOPMENT
     private var homeRotationError: String?
@@ -101,6 +105,7 @@ final class HostListener {
             let startingRevision = host.snapshot?.header.revision ?? 0
             let startingRefusals = host.refusedChanges
             var shown: Any = [String](), tree: [String] = [], platform = false, scrolled: UIScrollView?
+            var secureType: Bool?
             func finish() {
                 settled { [self] in
                     if let scroll = scrolled { let at = mainAxis(scroll); shown = ["offset": at.offset, "maximum": at.maximum] }
@@ -166,6 +171,7 @@ final class HostListener {
                                 value["editWork"] = work
                             }
                             value["platform"] = platform; value["platformTexts"] = tree
+                            if let secureType { value["secureType"] = secureType }
                             if seed == "engine-input", var result = value["result"] as? [String: Any], var ok = result["Ok"] as? [String: Any], var input = ok["input"] as? [String: Any] {
                                 input["through"] = "platform"; ok["input"] = input; result["Ok"] = ok; value["result"] = result
                             }
@@ -286,6 +292,18 @@ final class HostListener {
                 guard let field = host.views[node.uint32Value] as? UITextField else {
                     rejectWrongKind("type", target, "use the test id of a text field"); return
                 }
+                let replacement = action["text"] as? String
+                let compositionProbe = seed.hasPrefix("field-holds-composition")
+                let beginComposition = compositionProbe && replacement == "Marked"
+                if compositionProbe && !beginComposition && (!field.isFirstResponder || field.markedTextRange == nil) {
+                    rejectInput("type", target, "the fixture lost its marked text before the type command"); return
+                }
+#if FIELD_POLICY
+                let bypassPolicy = seed == "field-ignores-policy" || seed == "field-holds-composition-ignores-policy"
+                guard bypassPolicy || host.permitsFieldEdit(field) else {
+                    rejectInput("type", target, "enable and reveal the editable field"); return
+                }
+#endif
                 let alreadyFocused = field.isFirstResponder
                 guard field.isEnabled, field.isUserInteractionEnabled, admitsPoint(field),
                       field.becomeFirstResponder() else {
@@ -303,7 +321,29 @@ final class HostListener {
                     if !alreadyFocused && field.isFirstResponder { field.resignFirstResponder() }
                     rejectInput("type", target, "the focused field lost its hit target. Reveal it and try again"); return
                 }
-                field.text = action["text"] as? String; field.sendActions(for: .editingChanged); platform = true
+#if FIELD_POLICY
+                guard bypassPolicy || host.permitsFieldEdit(field) else {
+                    if !alreadyFocused { field.resignFirstResponder() }
+                    rejectInput("type", target, "enable and reveal the editable field"); return
+                }
+#endif
+                if seed == "queues-reveal-before-capture" {
+                    let matches = host.views.values.compactMap { $0 as? UIButton }.filter { $0.currentTitle == "Reveal" }
+                    guard matches.count == 1, field.isSecureTextEntry else {
+                        throw NSError(domain: "the fixture needs one Reveal button and a secure field", code: 1)
+                    }
+                    host.press(matches[0])
+                }
+                secureType = field.isSecureTextEntry
+                if beginComposition {
+                    field.setMarkedText(replacement, selectedRange: NSRange(location: 0, length: 0))
+                    guard field.markedTextRange != nil else {
+                        rejectInput("type", target, "the fixture did not acquire marked text"); return
+                    }
+                } else {
+                    field.text = replacement; field.sendActions(for: .editingChanged)
+                }
+                platform = true
             } else if action["back"] as? Bool == true {
 #if NAVIGATION
                 if let nav = host.navigation.values.first, nav.viewControllers.count > 1 {
@@ -348,7 +388,12 @@ final class HostListener {
 #else
                 tree = try host.observedTexts(node.uint32Value, action["testId"] as? String)
 #endif
-                if seed == "scene-texts" { shown = host.snapshot!.subtree([node.uint32Value]).map { host.snapshot!.text($0) }.filter { !$0.isEmpty } }
+                if seed == "scene-texts" {
+                    shown = host.snapshot!.subtree([node.uint32Value]).map { id in
+                        if let field = host.views[id] as? UITextField, host.hidesCapturedText(field) { return "•••" }
+                        return host.snapshot!.text(id)
+                    }.filter { !$0.isEmpty }
+                }
                 else { shown = tree }
             } else if action["replayDrafts"] as? Bool == true {
                 var drafts: [String: String] = [:]
@@ -356,7 +401,12 @@ final class HostListener {
                 for (id, view) in host.views {
                     guard let field = view as? UITextField else { continue }
                     let value = field.text ?? ""
-                    drafts[String(id)] = value
+                    if host.hidesCapturedText(field) {
+                        let witness = HMAC<SHA256>.authenticationCode(for: Data(value.utf8), using: draftKey)
+                        drafts[String(id)] = "\0" + Data(witness).base64EncodedString()
+                    } else {
+                        drafts[String(id)] = value.hasPrefix("\0") ? "\0" + value : value
+                    }
                     if value != (host.snapshot?.text(id) ?? "") {
                         uncommitted = min(id, uncommitted ?? id)
                     }
