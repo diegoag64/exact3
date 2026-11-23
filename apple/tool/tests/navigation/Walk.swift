@@ -674,6 +674,11 @@ extension FrameObserver {
             var target = ExactSceneTarget(revision: snapshot.header.revision, node: node.node, generation: node.generation)
             for _ in 0..<count {
                 guard postActivation(h, session, &target) else { throw NSError(domain: h.sessionError(), code: 1) }
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+                h.runPosted(shown: true)
+#else
+                h.runPosted()
+#endif
             }
             walk[walk.count - 1]["fillTarget"] = ["accepted": count, "button": control is UIButton, "node": node.node]
         }
@@ -746,13 +751,10 @@ extension FrameObserver {
                 edit.text = value
                 edit.selectedTextRange = edit.textRange(from: edit.endOfDocument, to: edit.endOfDocument)
                 edit.sendActions(for: .editingChanged)
-                if let count = step["fill"].flatMap(Int.init) {
+                if step["fill"].flatMap(Int.init) != nil {
                     let checkpoint = walk.count - 1
                     walk[checkpoint]["afterRefusedEdit"] = edit.text
                     walk[checkpoint]["editRefusal"] = h.failure?.text
-                    DispatchQueue.main.async {
-                        for _ in 0..<count { h.runPosted() }
-                    }
                 }
             }
             if let value = step["compose"] ?? step["compose-undelivered"] {

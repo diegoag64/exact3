@@ -47,7 +47,7 @@ fn resident_caltrain_home() {
 }
 
 #[test]
-#[ignore = "tracks the native capabilities still awaited by Caltrain Home"]
+#[ignore = "tracks the UIKit observations still awaited by Caltrain Home"]
 fn resident_caltrain_home_remaining_coverage() {
     run_caltrain_home(true);
 }
@@ -248,7 +248,7 @@ fn seed_automatic_insets(host: &mut Ios) {
 }
 
 fn check_remaining_coverage(host: &mut Ios) {
-    let mut remaining = vec!["station key", "result hover enters", "result hover leaves"];
+    let mut remaining = Vec::new();
     let draws = |host: &mut Ios, id: &str| {
         host.send(Record::Texts(id.into()));
         let work = canvas_work(host);
@@ -262,6 +262,8 @@ fn check_remaining_coverage(host: &mut Ios) {
     if !draws(host, "deck") {
         remaining.push("stack pixels");
     }
+    // The linked readers still need platform observations for the station key and both hover edges.
+    remaining.extend(["station key", "result hover"]);
     let deck = host.send(Record::Open("/web-deck".into()));
     if !matches!(deck.result, Ok(Answered::Opened(Ok(ref url))) if url == "/web-deck")
         || texts(host, "deck-loaded") != ["true"]

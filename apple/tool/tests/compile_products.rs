@@ -293,21 +293,26 @@ fn canvas_resident_simulator_without_app_calls_links_its_clock() -> Result<()> {
     result
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "links a standalone Canvas plan with a clock and a key receiver"]
 fn canvas_standalone_simulator_links_its_clock_and_key_reader() -> Result<()> {
     use std::fs;
     let root = exact_apple_tool::root();
-    let out = root
-        .join("target/compile-only/canvas-clock-reader")
+    let out = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map(|target| std::path::PathBuf::from(target).join("compile-only"))
+        .unwrap_or_else(|| build::product_directory("compile-only"))
+        .join("canvas-clock-reader")
         .join(std::process::id().to_string());
     let staged = out.join("source");
     let source = staged.join("app.contract");
     let fixture = root.join("apple/tool/tests/canvas/resident");
-    fs::create_dir_all(staged.join("data/src")).map_err(|error| error.to_string())?;
-    for file in ["app.json", "data/Cargo.toml", "data/src/lib.rs"] {
-        fs::copy(fixture.join(file), staged.join(file)).map_err(|error| error.to_string())?;
-    }
+    fs::create_dir_all(&staged).map_err(|error| error.to_string())?;
+    // Keep the data crate's relative dependencies rooted at the fixture.
+    std::os::unix::fs::symlink(fixture.join("data"), staged.join("data"))
+        .map_err(|error| error.to_string())?;
+    fs::copy(fixture.join("app.json"), staged.join("app.json"))
+        .map_err(|error| error.to_string())?;
     fs::write(
         &source,
         r##"component App

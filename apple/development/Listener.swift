@@ -240,8 +240,9 @@ final class HostListener {
                 }
                 do {
 #if ALERTS
+                    let readsLastAlertTurn = seed == "last-alert-turn"
                     if try host.dialogues.press(node.uint32Value, deliver: { [self] target, close in
-                        if seed == "last-alert-turn" {
+                        if readsLastAlertTurn {
                             return host.dialogues.deliverAlert(target, then: close)
                         }
                         guard let session = host.session else { return false }
@@ -256,7 +257,14 @@ final class HostListener {
                         host.take()
                         close(.immediate)
                         return true
-                    }, finished: finish) {
+                    }, finished: {
+                        if readsLastAlertTurn {
+                            // The Close post schedules its own run before finish samples the verdict.
+                            DispatchQueue.main.async(execute: finish)
+                        } else {
+                            finish()
+                        }
+                    }) {
                         platform = true
                         return
                     }
