@@ -1,6 +1,6 @@
 //! A held run: a script drives the world with no window and no clock, so two runs
 //! of one script draw the same frames, and the picture is drawn offscreen.
-use crate::world::{Display, Event, Held, Shown, World, VIEW};
+use crate::world::{Display, Event, Held, Shown, Time, World, VIEW};
 use crate::{Command, Gpu, Host, Options, Seed};
 use exact_game_core::Tick;
 use exact_game_core::{data, Game, InputEvent, InputKind, Player, Pointer, PointerPhase as Phase};
@@ -9,6 +9,8 @@ use exact_game_render_core::LookReport;
 use exact_gpu_device::Frame;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 /// One step of a script: a device event, the game's arguments in the core's
 /// encoding (which is how a paused game is resumed), or a draw at a phase.
@@ -189,6 +191,20 @@ impl Display for () {
 /// picture is drawn on the GPU when a screenshot or a report asks for it. A world
 /// that stays paused is refused with how to resume it.
 pub fn run<G: Game>(options: &Options<G>, command: &Command) -> Result<(World<G>, Drawn), String> {
+    run_on(options, command, None, &mut Instant::now())
+}
+
+/// Runs as `run` does, presenting to a window's display when one is given, with
+/// its events, which the script's run ignores. A frame the window does not show
+/// is drawn again, once a surface being made again has come, for up to ten
+/// seconds by `time`; the held ticks wait. Its picture is of a frame shown.
+pub fn run_on<G: Game>(
+    options: &Options<G>,
+    command: &Command,
+    window: Option<(Box<dyn Display>, &Receiver<Event>)>,
+    time: &mut dyn Time,
+) -> Result<(World<G>, Drawn), String> {
+    let (display, events) = window.unzip();
     let text = command.input.as_deref().map(read).transpose()?;
     let lines = script(&String::from_utf8_lossy(&text.unwrap_or_default()))?;
     let mut lines = lines.into_iter().peekable();
@@ -204,9 +220,13 @@ pub fn run<G: Game>(options: &Options<G>, command: &Command) -> Result<(World<G>
     };
     let size = command.size.unwrap_or(options.size);
     host.attach(VIEW, size, command.scale.unwrap_or(1.0))?;
-    let display: Box<dyn Display> = match command.screenshot.is_some() || command.report.is_some() {
-        true => Box::new(Gpu::offscreen(host.seat(VIEW)?.view.size_pixels())?),
-        false => Box::new(()),
+    let display: Box<dyn Display> = match (
+        display,
+        command.screenshot.is_some() || command.report.is_some(),
+    ) {
+        (Some(display), _) => display,
+        (None, true) => Box::new(Gpu::offscreen(host.seat(VIEW)?.view.size_pixels())?),
+        (None, false) => Box::new(()),
     };
     let mut world = World::new(host, options.bindings.clone(), display)?;
     world.resume(held);
@@ -219,13 +239,33 @@ pub fn run<G: Game>(options: &Options<G>, command: &Command) -> Result<(World<G>
     }
     let mut frames = vec![];
     let mut draw = |world: &mut World<G>, phase: f32, read: bool| {
-        let (mut frame, tick) = (0, now(world));
-        let shown = world.draw(phase, read, &mut |f| frame = digest(f))?;
-        frames.push((tick, phase, frame));
-        match shown {
-            Shown::Done(picture) => Ok(picture),
-            _ => Err("the frame was not shown in a held run; fix: run it again".to_string()),
+        let (mut frame, tick) = (None, now(world));
+        let (deadline, skips) = (
+            time.now() + Duration::from_secs(10),
+            world.host.seeded(Seed::HeldSkipsReady),
+        );
+        while time.now() < deadline {
+            if skips || world.display.ready()? {
+                let shown = world.draw(phase, read, &mut |f| {
+                    frame.get_or_insert(digest(f));
+                })?;
+                match shown {
+                    Shown::Done(picture) => {
+                        frames.push((tick, phase, frame.unwrap_or_default()));
+                        return Ok(picture);
+                    }
+                    Shown::Again if events.is_some() => {}
+                    _ => break,
+                }
+            }
+            let Some(events) = events else { break };
+            // A surface made again wakes the wait; at most 5 ms between tries.
+            if let Err(RecvTimeoutError::Disconnected) = time.wait(events, Duration::from_millis(5))
+            {
+                return Err("the window closed during a held run".into());
+            }
         }
+        Err("the frame was not shown in a held run; fix: run it again".to_string())
     };
     loop {
         while let Some((at, line)) = lines.next_if(|(at, _)| *at == now(&world)) {

@@ -196,11 +196,11 @@ impl<G: Game<Args: Send>> App<G> {
         let surface = self.windows.surface(window.clone())?;
         let (pixels, scale) = (window.inner_size(), window.scale_factor());
         let points = [pixels.width, pixels.height].map(|v| (v as f64 / scale) as f32);
-        let command = Command {
-            size: Some(points),
-            scale: Some(scale as f32),
-            ..self.command.clone()
-        };
+        // A held run draws at the size and scale it was given, in a window or not.
+        let mut command = self.command.clone();
+        if !command.held {
+            (command.size, command.scale) = (Some(points), Some(scale as f32));
+        }
         let ((events, rx), surfaces) = (mpsc::channel(), shared());
         let (proxy, tell) = (self.proxy.clone(), self.proxy.clone());
         let renewal = Renewal {
@@ -208,8 +208,12 @@ impl<G: Game<Args: Send>> App<G> {
             surfaces: surfaces.clone(),
             seed: self.command.seed,
         };
+        let transposed = cfg!(debug_assertions) && command.seed == Some(Seed::BlitTransposed);
         let display = move |pixels| {
-            let made = Gpu::for_window(surface, pixels)?;
+            let mut made = Gpu::for_window(surface, pixels)?;
+            if let (Ok(device), true) = (&mut made, transposed) {
+                device.seed_transposed_blit();
+            }
             Ok(Box::new(Gpu::window(made, renewal)?) as Box<dyn Display>)
         };
         let tell = move |note| drop(tell.send_event(note));
@@ -306,6 +310,8 @@ impl<G: Game<Args: Send>> ApplicationHandler<Note> for App<G> {
             return;
         };
         let (title, exit) = side.note(&note);
+        // A held run's window ends with its world, stopped or not.
+        let exit = exit || (self.command.held && matches!(note, Note::Stopped(_)));
         match note {
             // A surface is made from the window on this thread, as the platform requires.
             Note::Renew => side.renewed(self.windows.surface(side.window().clone())),

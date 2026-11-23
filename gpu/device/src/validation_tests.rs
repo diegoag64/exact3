@@ -18,6 +18,8 @@ fn retained(n: u32) -> ResourceTable {
     table.commit(validate(&frame, &table).unwrap());
     table
 }
+/// Work is counted in development builds only.
+#[cfg(debug_assertions)]
 fn work(clone_retained: bool) -> bool {
     let mut accepted = true;
     for n in [100, 6400] {
@@ -63,10 +65,12 @@ fn work(clone_retained: bool) -> bool {
     }
     accepted
 }
+#[cfg(debug_assertions)]
 #[test]
 fn validation_work_follows_commands() {
     assert!(work(false));
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_validator_clones_retained_table() {
     assert!(!work(true));

@@ -256,3 +256,211 @@ fn seeded_retired_surfaces_kept_until_teardown_are_refused() {
         "after 1 renewals the main thread holds 2",
     );
 }
+
+// An acquire's outcome is kept and used once. A turn whose wait for the display
+// came to nothing presents nothing, and the clock's due ticks still run, once: a
+// frame shown later shows the ticks the clock owed at its turn. A surface lost
+// at the acquire is asked for at once, nothing is presented until it comes, and
+// a repaint is owed, moving or at rest. Every present is to a texture its turn
+// acquired.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Acquire {
+    /// None came at the sixth acquire, of a moving world.
+    Again,
+    /// The surface was lost at the sixth acquire, of a moving world.
+    LostMoving,
+    /// The surface was lost at the acquire after a world at rest showed its frame.
+    LostAtRest,
+}
+
+/// A world on a window's display over a panel whose acquire moves the time to
+/// the next refresh, 50 a second, for a second; a main thread that makes a surface
+/// asked for 30 ms later. The panel's board, the world's summary and the surfaces
+/// asked for.
+fn on_panel(
+    args: DriftArgs,
+    acquires: &[Presented],
+    seed: Option<Seed>,
+) -> Result<(Board, exact_game_native::Summary, u64), String> {
+    let (gpu, board, notes, surfaces) = panel(0u32, seed);
+    let time = Simulated::new(Duration::from_secs(1), vec![]);
+    let period = Duration::from_millis(20);
+    board.lock().unwrap().vsync = Some((time.now.clone(), period));
+    board.lock().unwrap().acquires.extend(acquires);
+    let main = Main::new(time, (notes, surfaces), || 1);
+    let renews = main.renews.clone();
+    let options = drift(args);
+    let mut host = Host::seeded_new(options.start, seed)?;
+    host.attach(VIEW, [544.0, 544.0], 1.0)?;
+    let mut world = World::new(host, options.bindings, Box::new(gpu))?;
+    world.apply(Event::Period(period))?;
+    world.timing = true;
+    world.host.advance(1);
+    let (_events, rx) = mpsc::channel();
+    let summary = match world.run_by(rx, main) {
+        Note::Closed(summary) => summary,
+        note => return Err(format!("the world ended with {note:?}")),
+    };
+    let board = std::mem::take(&mut *board.lock().unwrap());
+    Ok((
+        board,
+        summary,
+        renews.load(std::sync::atomic::Ordering::SeqCst),
+    ))
+}
+
+fn acquires(case: Acquire, seed: Option<Seed>) -> Check {
+    use Presented::{Again, Lost, Shown};
+    let (args, outcomes) = match case {
+        Acquire::Again => (
+            DriftArgs::default(),
+            vec![Shown, Shown, Shown, Shown, Shown, Again],
+        ),
+        Acquire::LostMoving => (
+            DriftArgs::default(),
+            vec![Shown, Shown, Shown, Shown, Shown, Lost],
+        ),
+        Acquire::LostAtRest => (
+            DriftArgs {
+                rest: true,
+                ..DriftArgs::default()
+            },
+            vec![Shown, Lost],
+        ),
+    };
+    let (board, summary, asked) = on_panel(args, &outcomes, seed)?;
+    ensure!(
+        board.unheld == 0 && board.acquires.is_empty(),
+        "{case:?}: {} presents acquired their own texture",
+        board.unheld
+    );
+    let lost = usize::from(case != Acquire::Again);
+    ensure!(
+        asked == lost as u64 && board.renewals == lost as u64,
+        "{case:?}: {asked} surfaces were asked for and {} renewed",
+        board.renewals
+    );
+    if case == Acquire::LostAtRest {
+        ensure!(
+            summary.frames == 2,
+            "{case:?}: a world at rest showed {} frames, not its first and the repaint owed",
+            summary.frames
+        );
+        return Ok(());
+    }
+    // The clock started at the first turn, after one tick was run by hand.
+    let first = summary.times.first().map(|t| t.read).unwrap_or_default();
+    for t in &summary.times {
+        let owed = 1 + ((t.read - first).as_nanos() * 60 / 1_000_000_000) as u64;
+        ensure!(
+            t.ticks[1] == owed,
+            "{case:?}: the frame drawn at {:?} shows tick {}, where the clock owed {owed}",
+            t.read,
+            t.ticks[1]
+        );
+    }
+    ensure!(
+        summary.frames >= 40,
+        "{case:?}: a moving world showed {} frames in a second at 50 Hz",
+        summary.frames
+    );
+    Ok(())
+}
+
+#[test]
+fn an_acquire_that_comes_to_nothing_presents_nothing_and_its_ticks_run_once() {
+    acquires(Acquire::Again, None).unwrap();
+}
+
+#[test]
+fn a_surface_lost_at_the_acquire_is_asked_for_at_once_moving_or_at_rest() {
+    acquires(Acquire::LostMoving, None).unwrap();
+    acquires(Acquire::LostAtRest, None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_an_acquires_outcome_dropped_is_refused() {
+    let seed = Some(Seed::OutcomeDropped);
+    refused(
+        acquires(Acquire::Again, seed),
+        "presents acquired their own texture",
+    );
+    refused(acquires(Acquire::LostAtRest, seed), "showed 1 frames");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_ticks_run_twice_at_a_failed_acquire_are_refused() {
+    refused(
+        acquires(Acquire::Again, Some(Seed::TicksTwice)),
+        "where the clock owed",
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_ticks_skipped_at_a_failed_acquire_are_refused() {
+    refused(
+        acquires(Acquire::LostMoving, Some(Seed::TicksSkipped)),
+        "where the clock owed",
+    );
+}
+
+// A held run in a window draws again, after a present to a lost surface, only
+// once the surface made again has come, and its held ticks wait for it; it gives
+// up at a deadline on its own time, not after a count of tries.
+
+fn held_window(after: Option<Duration>, seed: Option<Seed>) -> Result<Duration, String> {
+    let (gpu, board, notes, surfaces) = panel(0u32, seed);
+    board.lock().unwrap().outcomes.push_back(Presented::Lost);
+    let mut main = Main::new(
+        Simulated::new(Duration::from_secs(60), vec![]),
+        (notes, surfaces),
+        || 1,
+    );
+    main.after = after;
+    let (options, mut command) = (drift(DriftArgs::default()), held(60));
+    command.seed = seed;
+    let (_events, rx) = mpsc::channel();
+    let window = Some((Box::new(gpu) as Box<dyn Display>, &rx));
+    let (_, drawn) = exact_game_native::held::run_on(&options, &command, window, &mut main)?;
+    let (_, alone) = exact_game_native::held::run(&options, &command)?;
+    let board = board.lock().unwrap();
+    ensure!(
+        drawn.hash == alone.hash && drawn.frames == alone.frames && board.renewals == 1,
+        "a held run in a window whose surface was lost drew {:?} (hash {:016x}), where with none it drew {:?} (hash {:016x}); {} surfaces renewed",
+        drawn.frames,
+        drawn.hash,
+        alone.frames,
+        alone.hash,
+        board.renewals
+    );
+    let now = *main.time.now.lock().unwrap();
+    Ok(now)
+}
+
+#[test]
+fn a_held_run_in_a_window_waits_for_a_renewed_surface_until_a_deadline() {
+    let waited = held_window(Some(Duration::from_millis(30)), None).unwrap();
+    assert!(
+        waited >= Duration::from_millis(30),
+        "the run ended at {waited:?}"
+    );
+    let error = held_window(None, None).expect_err("a surface never made was not refused");
+    assert!(
+        error.contains("not shown"),
+        "refused for another reason: {error}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_held_run_that_draws_before_its_surface_comes_is_refused() {
+    let seed = Some(Seed::HeldSkipsReady);
+    refused(
+        held_window(Some(Duration::from_millis(30)), seed).map(drop),
+        "a surface being replaced",
+    );
+}

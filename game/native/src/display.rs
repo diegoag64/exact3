@@ -57,6 +57,17 @@ pub trait Screen: Device {
     type Surface: Send + 'static;
     /// The window's last present: the submission that made it, and what became of it.
     fn presented(&self) -> Option<(SubmissionId, Presented)>;
+    /// Waits for the window's next texture and holds it for the next present;
+    /// `Shown` when one is held, else what became of the wait. Refuses what the
+    /// platform refused.
+    fn acquire(&mut self) -> Result<Presented, String>;
+    /// Discards the texture held, if any, without presenting it.
+    fn release(&mut self) -> Result<(), String>;
+    /// Whether the acquire hands out at most one texture a refresh.
+    fn paces(&self) -> bool;
+    /// Asks the next present to read the window's texture back as `into`; refuses
+    /// where the platform will not copy it.
+    fn read_window(&mut self, into: exact_gpu_device::ReadbackId) -> Result<(), String>;
     /// Puts a surface made again in the lost one's place and gives back the one it
     /// replaces; a refusal gives back the one it was given.
     fn renew(
@@ -78,6 +89,22 @@ impl Screen for WgpuDevice {
     fn presented(&self) -> Option<(SubmissionId, Presented)> {
         self.window_presented(SURFACE)
     }
+    fn acquire(&mut self) -> Result<Presented, String> {
+        match self.acquire_window(SURFACE) {
+            Ok(()) => Ok(Presented::Shown),
+            Err((_, Some(e))) => Err(format!("window acquire: {e}; fix: recover the device")),
+            Err((outcome, None)) => Ok(outcome),
+        }
+    }
+    fn release(&mut self) -> Result<(), String> {
+        self.release_window(SURFACE)
+    }
+    fn paces(&self) -> bool {
+        self.window_paces(SURFACE)
+    }
+    fn read_window(&mut self, into: exact_gpu_device::ReadbackId) -> Result<(), String> {
+        WgpuDevice::read_window(self, SURFACE, into)
+    }
     fn renew(
         &mut self,
         surface: WindowSurface,
@@ -98,18 +125,21 @@ impl Screen for WgpuDevice {
     }
     fn describe(&self) -> String {
         let (name, backend) = (&self.adapter().name, self.adapter().backend);
-        let format = self.window_format(SURFACE);
+        let format = self.window_setup(SURFACE);
         let format = format.unwrap_or_else(|| "Rgba8Unorm (offscreen)".into());
         format!("adapter {name} ({backend:?}), surface {format}")
     }
 }
 
-/// A device and the surface view zero presents to. A window's present blocks for
-/// a drawable while it is visible, which paces the world; an offscreen target is
-/// paced by a timer. A lost device is recovered, and a failed recovery is tried
-/// again at the next frame, three times. A lost window surface is asked of the
-/// main thread, and no frame is presented until it arrives; one that cannot be
-/// made stops the world with the reason.
+/// A device and the surface view zero presents to. A visible window paces the
+/// world: a turn waits for its next texture before it reads input, and presents
+/// to it; one the turn did not present is discarded before the world waits. A
+/// mailbox window, and an offscreen target, are paced by a timer. A window's frame read back is
+/// compared with the window's own texture after the blit. A lost device is
+/// recovered, and a failed recovery is tried again at the next frame, three
+/// times. A lost window surface is asked of the main thread, and no frame is
+/// presented until it arrives; one that cannot be made stops the world with the
+/// reason.
 ///
 /// The device is dropped on the world thread, which made it and alone may hold it,
 /// after its window surface is given back: the main thread drops the surface,
@@ -122,6 +152,8 @@ pub struct Gpu<D: Screen = WgpuDevice> {
     window: Option<(Renewal<D::Surface>, bool)>,
     /// The device is lost; it was lost as a driver loses it; recoveries failed.
     lost: (bool, bool, u32),
+    /// Times the window's surface was configured or replaced.
+    configured: u64,
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
@@ -156,12 +188,13 @@ impl Gpu {
 impl<D: Screen> Gpu<D> {
     fn on(device: D, window: Option<Renewal<D::Surface>>) -> Self {
         let window = window.map(|renewal| (renewal, false));
-        let (submission, lost, seed) = (0, (false, false, 0), None);
+        let (submission, lost, configured, seed) = (0, (false, false, 0), 0, None);
         Gpu {
             device,
             submission,
             window,
             lost,
+            configured,
             seed,
         }
     }
@@ -187,11 +220,27 @@ impl<D: Screen> Gpu<D> {
         cfg!(debug_assertions) && self.seed == Some(seed)
     }
 
+    /// Asks the main thread for the window's surface again, once until it comes.
+    fn renew(&mut self) {
+        if let Some((renewal, asked)) = &mut self.window {
+            if !std::mem::replace(asked, true) {
+                (renewal.ask)(Note::Renew);
+            }
+        }
+    }
+
     pub fn device(&mut self) -> &mut D {
         &mut self.device
     }
 
+    /// Takes the device as lost, its notice with it, to be recovered at the next frame.
+    fn lose(&mut self) {
+        drop(self.device.poll());
+        self.lost.0 = true;
+    }
+
     fn recover(&mut self) -> Result<Shown, String> {
+        self.configured += 1;
         let gives_up = self.seeded(Seed::RecoveryGivesUp);
         let (_, physical, tries) = std::mem::replace(&mut self.lost, (true, false, 0));
         match self.device.restore(physical) {
@@ -213,7 +262,8 @@ impl<D: Screen> Gpu<D> {
 
 impl<D: Screen> Display for Gpu<D> {
     /// Submits a frame and waits for its own replies: its commit, its pixels when
-    /// `read`, and what its present became.
+    /// `read`, and what its present became. A window's frame read and shown is
+    /// refused unless the window's texture holds the same picture.
     fn show(&mut self, mut frame: Frame, read: bool) -> Result<Shown, String> {
         if self.lost.0 {
             return self.recover();
@@ -230,18 +280,29 @@ impl<D: Screen> Display for Gpu<D> {
             let read = Command::ReadTexture { texture, into: 1 };
             frame.commands.insert(at, read);
         }
+        let armed = texture.is_some() && self.window.is_some();
+        if armed {
+            self.device.read_window(2)?;
+        }
         self.submission += 1;
         let id = SubmissionId(self.submission);
         self.device.submit(id, &frame);
-        let (reads, mut pixels, mut committed) = (texture.is_some(), None, false);
+        // The target's pixels, and the window's texture in its format.
+        let (reads, mut got, mut committed) = (texture.is_some(), [None, None], false);
+        let shown = |d: &D| d.presented() == Some((id, Presented::Shown));
         let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline && !(committed && (pixels.is_some() || !reads)) {
+        let done = |committed, got: &[Option<_>; 2], d: &D| {
+            committed && (got[0].is_some() || !reads) && (got[1].is_some() || !(armed && shown(d)))
+        };
+        while Instant::now() < deadline && !done(committed, &got, &self.device) {
             for reply in self.device.poll() {
                 match reply.body {
                     ReplyBody::DeviceLost { .. } => return self.recover(),
                     _ if reply.submission != id => {}
                     ReplyBody::Committed => committed = true,
-                    ReplyBody::Readback { bytes, .. } => pixels = Some(bytes),
+                    ReplyBody::Readback {
+                        id, bytes, format, ..
+                    } => got[usize::from(id == 2)] = Some((bytes, format)),
                     ReplyBody::Refused(r) if r.reason.contains("device lost") => {
                         return self.recover()
                     }
@@ -257,23 +318,29 @@ impl<D: Screen> Display for Gpu<D> {
             }
             std::thread::yield_now();
         }
-        if !(committed && (pixels.is_some() || !reads)) {
+        if !done(committed, &got, &self.device) {
             return Err("the device did not answer in ten seconds; fix: recover the device".into());
         }
+        if let [Some((target, _)), Some((window, format))] = &got {
+            same(target, window, *format)?;
+        }
+        let pixels = got[0].take().map(|(bytes, _)| bytes);
         // Only this submission's present says what became of it.
         let stale = self.seeded(Seed::StaleOutcome);
         let presented = self.device.presented().filter(|(at, _)| *at == id || stale);
         if pixels.is_some() && self.seeded(Seed::ReadbackDone) {
             return Ok(Shown::Done(pixels));
         }
-        Ok(match (presented.map(|p| p.1), &mut self.window) {
-            (Some(Presented::Lost), Some((renewal, asked))) => {
-                if !std::mem::replace(asked, true) {
-                    (renewal.ask)(Note::Renew);
-                }
+        Ok(match presented.map(|p| p.1) {
+            Some(Presented::Lost) => {
+                self.renew();
                 Shown::Again
             }
-            (Some(Presented::Again | Presented::Lost), _) => Shown::Again,
+            Some(Presented::Again) => Shown::Again,
+            Some(Presented::Device) => {
+                self.lose();
+                Shown::Again
+            }
             _ => Shown::Done(pixels),
         })
     }
@@ -291,7 +358,7 @@ impl<D: Screen> Display for Gpu<D> {
             Some(Err(e)) => return Err(format!("the window's surface was not made again: {e}")),
             Some(Ok(surface)) => self.device.renew(surface),
         };
-        *asked = false;
+        (*asked, self.configured) = (false, self.configured + 1);
         match renewed {
             Ok(old) => old.into_iter().for_each(|old| renewal.retire(old)),
             Err((e, surface)) => {
@@ -303,15 +370,56 @@ impl<D: Screen> Display for Gpu<D> {
     }
 
     fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {
+        self.configured += 1;
         self.device.resize(pixels)
     }
 
+    fn configured(&self) -> u64 {
+        self.configured
+    }
+
     fn paced(&self) -> bool {
-        self.window.is_some()
+        self.window.is_some() && self.device.paces()
+    }
+
+    /// Waits for the window's next texture, once a surface made again is taken;
+    /// holds none while its device or its surface is being made again. A lost
+    /// surface is asked of the main thread at once; a lost device, of a window or
+    /// an offscreen target, is recovered at the next frame.
+    fn acquire(&mut self) -> Result<Presented, String> {
+        if self.lost.0 || !self.ready()? {
+            return Ok(Presented::Shown);
+        }
+        let acquired = self.device.acquire()?;
+        match acquired {
+            Presented::Device if self.seeded(Seed::AcquireLossStops) => {
+                return Err("window acquire: the device is lost".into())
+            }
+            Presented::Device => self.lose(),
+            Presented::Lost => self.renew(),
+            _ => {}
+        }
+        Ok(acquired)
+    }
+
+    fn release(&mut self) -> Result<(), String> {
+        self.device.release()
     }
 
     fn describe(&self) -> String {
         self.device.describe()
+    }
+}
+
+/// Refuses a window's texture, in its format, that is not the target's picture.
+fn same(target: &[u8], window: &[u8], format: exact_gpu_device::Format) -> Result<(), String> {
+    let bgra = format == exact_gpu_device::Format::Bgra8Unorm;
+    let order = [[0, 1, 2, 3], [2, 1, 0, 3]][usize::from(bgra)];
+    let mut pairs = target.chunks_exact(4).zip(window.chunks_exact(4));
+    let at = pairs.position(|(t, w)| *t != order.map(|i| w[i]));
+    match (at, target.len() == window.len()) {
+        (None, true) => Ok(()),
+        (at, _) => Err(format!("the window's texture is not the picture ({} bytes against {}; first differing pixel {at:?}); fix: the blit", window.len(), target.len())),
     }
 }
 

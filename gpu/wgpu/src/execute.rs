@@ -165,7 +165,10 @@ impl WgpuDevice {
             ReadTexture {
                 texture: h,
                 into: id,
-            } => self.readback(*h, *id, index),
+            } => {
+                let (texture, desc) = &self.resources.textures[&h.index];
+                self.copy_out(texture, desc, *id, index);
+            }
             Present { target } => match target {
                 PresentTarget::Surface { surface, texture } => {
                     self.present_surface(*surface, *texture);
@@ -371,8 +374,14 @@ impl WgpuDevice {
             nanos: None,
         });
     }
-    fn readback(&mut self, h: Handle<Texture>, id: ReadbackId, index: usize) {
-        let (texture, d) = &self.resources.textures[&h.index];
+    /// Copies `texture`, as `d` describes it, to a buffer and replies its bytes as `id`.
+    pub(crate) fn copy_out(
+        &self,
+        texture: &wgpu::Texture,
+        d: &TextureDesc,
+        id: ReadbackId,
+        index: usize,
+    ) {
         let row = d.size.width * d.format.bytes_per_pixel();
         let pitch = row.div_ceil(256) * 256;
         let buffer = self.raw.create_buffer(&wgpu::BufferDescriptor {

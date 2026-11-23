@@ -50,6 +50,7 @@ fn refused_creation_commits_no_upload_or_handle_and_retry_succeeds() {
             .iter()
             .any(|r| matches!(r.body, ReplyBody::Refused(_)))
     );
+    #[cfg(debug_assertions)]
     assert_eq!(
         device.uploaded_bytes(),
         0,
@@ -64,6 +65,7 @@ fn refused_creation_commits_no_upload_or_handle_and_retry_succeeds() {
             .all(|r| !matches!(r.body, ReplyBody::Refused(_))),
         "repair reuses every uncommitted handle"
     );
+    #[cfg(debug_assertions)]
     assert_eq!(device.uploaded_bytes(), 4);
 }
 #[test]

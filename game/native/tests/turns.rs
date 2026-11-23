@@ -5,8 +5,8 @@
 mod common;
 
 use common::*;
+use exact_game_core::Game;
 use exact_game_core::PointerPhase;
-use exact_game_core::{Game, Registration};
 use exact_game_input::PointerButton;
 use exact_game_native::{shared, Display, Event, Gpu, Host, Next, Note, Renewal, Seed, Side};
 use exact_game_native::{Summary, World, VIEW};
@@ -208,78 +208,85 @@ fn seeded_a_covered_window_that_draws_is_refused() {
 // 11 (of the fixes). A window is paced by its display: in simulated time, a moving
 // world turns at each display period that starts before the end and presents,
 // so over T there are ceil(T / p) presents, and the ticks are those due at the
-// last turn, floor((presents - 1) p hz). A present to a window waits for the
-// display's next period; an offscreen target's timer runs at the period.
+// last turn, floor((presents - 1) p hz), with at most one present a period. A
+// first-in-first-out window's acquire waits for the display's next period; a
+// mailbox's does not (it has textures to spare), so a timer at the period paces
+// it, as it paces an offscreen target.
 
-/// The fixture at 30 ticks a second.
-struct Half;
-
-impl Game for Half {
-    type Args = DriftArgs;
-    fn registration() -> Registration {
-        Drift::registration().hz(30)
-    }
-    fn setup(w: &mut exact_game_core::World, args: &DriftArgs) {
-        Drift::setup(w, args)
-    }
-    fn tick(w: &mut exact_game_core::World, input: &exact_game_core::Input, args: &DriftArgs) {
-        Drift::tick(w, input, args)
-    }
-    fn present(
-        w: &exact_game_core::Read,
-        p: &mut exact_game_core::Present,
-        s: &exact_game_core::Settings,
-    ) {
-        Drift::present(w, p, s)
-    }
-    fn view(w: &exact_game_core::Read, v: &mut exact_game_core::ViewTick) {
-        Drift::view(w, v)
-    }
+/// Where a world presents: offscreen, a first-in-first-out window or a mailbox.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Offscreen,
+    Window,
+    Mailbox,
 }
 
-/// A moving `G` on a display of `period` nanoseconds, a window's or offscreen, for
-/// `end` nanoseconds of simulated time: its presents and its ticks.
-fn paced_run<G: Game<Args = DriftArgs>>(
+/// A `G` started with `args` at `place` with a display of period `p`, run in
+/// simulated time until `end` through `script`, keeping each frame's times:
+/// its display, its summary, and the times a wait began with a texture held.
+fn on_display<G: Game<Args = DriftArgs>>(
     seed: Option<Seed>,
-    period: u64,
-    window: bool,
-    end: u64,
-) -> Result<(u64, u64), String> {
-    let time = Simulated::new(Duration::from_nanos(end), vec![]);
+    args: DriftArgs,
+    (place, p): (Place, Duration),
+    script: Vec<(Duration, Event)>,
+    end: Duration,
+) -> Result<(Count, Summary, Vec<Duration>), String> {
+    let mut time = Simulated::new(end, script);
     let count = Count {
         now: Some(time.now.clone()),
-        vsync: window.then_some(Duration::from_nanos(period)),
+        vsync: (place != Place::Offscreen).then_some(p),
+        mailbox: place == Place::Mailbox,
         ..Count::default()
     };
-    let mut world = world_of(
-        drift_as::<G>(DriftArgs::default()),
-        seed,
-        Box::new(count.clone()),
-    )?;
-    world.apply(Event::Period(Duration::from_nanos(period)))?;
-    // One tick first, so that every turn has motion to show.
+    time.drawable = Some(count.drawable.clone());
+    let holding = time.holding.clone();
+    let mut world = world_of(drift_as::<G>(args), seed, Box::new(count.clone()))?;
+    world.apply(Event::Period(p))?;
+    world.timing = true;
+    // One tick first, so that a moving world has motion to show at every turn.
     world.host.advance(1);
     let summary = simulate(world, time)?;
-    Ok((summary.frames, summary.ticks - 1))
+    let holding = holding.lock().unwrap().clone();
+    Ok((count, summary, holding))
 }
+
+type Half = Marked<30>;
 
 fn paced(seed: Option<Seed>) -> Check {
     const SECOND: u64 = 1_000_000_000;
     let end = 2 * SECOND;
-    for (hz, rate, window) in (0..12).map(|i| ([30, 60][i / 6], [60, 120, 144][i % 3], i % 6 < 3)) {
-        let period = SECOND / rate;
+    let places = [Place::Window, Place::Mailbox, Place::Offscreen];
+    for (hz, rate, place) in
+        (0..18).map(|i| ([30, 60][i / 9], [60, 120, 144][i % 3], places[i / 3 % 3]))
+    {
+        let (period, span) = (SECOND / rate, Duration::from_nanos(end));
         let presents = end.div_ceil(period);
         let ticks = (presents - 1) * period * hz / SECOND;
-        let got = match hz {
-            30 => paced_run::<Half>(seed, period, window, end)?,
-            _ => paced_run::<Drift>(seed, period, window, end)?,
+        let at = (place, Duration::from_nanos(period));
+        let args = DriftArgs::default();
+        let (count, summary, _) = match hz {
+            30 => on_display::<Half>(seed, args, at, vec![], span)?,
+            _ => on_display::<Drift>(seed, args, at, vec![], span)?,
         };
-        let place = ["offscreen", "a window"][usize::from(window)];
+        let got = (summary.frames, summary.ticks - 1);
+        let name = ["offscreen", "a window", "a mailbox window"][place as usize];
         ensure!(
             got == (presents, ticks),
-            "a {hz}-tick game on {place} at {rate} Hz presented {} frames and ran {} ticks in 2 s, not {presents} and {ticks}",
+            "a {hz}-tick game on {name} at {rate} Hz presented {} frames and ran {} ticks in 2 s, not {presents} and {ticks}",
             got.0,
             got.1
+        );
+        let mut periods: Vec<u128> = count
+            .at
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_nanos() / u128::from(period))
+            .collect();
+        periods.dedup();
+        ensure!(
+            periods.len() as u64 == count.frames(),
+            "a {hz}-tick game on {name} at {rate} Hz presented more than once in a period"
         );
     }
     Ok(())
@@ -294,6 +301,212 @@ fn a_window_is_paced_by_its_display_not_by_the_games_rate() {
 #[test]
 fn seeded_a_window_paced_at_the_tick_rate_is_refused() {
     refused(paced(Some(Seed::PacedByTicks)), "on a window at 60 Hz");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_mailbox_with_no_deadline_is_refused() {
+    refused(paced(Some(Seed::MailboxUnpaced)), "on a mailbox window at");
+}
+
+// A window that presents nothing holds no texture: what a turn acquired and did
+// not present is given back before the loop waits or sleeps. On a paced display,
+// a still world shows its frame and rests through 120 redraws holding nothing
+// and submitting nothing; an input then acquires again and shows one frame. A
+// moving world covered, then minimised, just after an acquire holds nothing
+// while it ticks unseen.
+
+fn holds(seed: Option<Seed>) -> Check {
+    let (p, ms) = (Duration::from_nanos(16_666_666), Duration::from_millis);
+    let mut script: Vec<_> = (0..120).map(|i| (ms(500 + i), Event::Redraw)).collect();
+    script.push((ms(1000), mark(0)));
+    let at = (Place::Window, p);
+    let (count, summary, holding) = on_display::<Marked<60>>(seed, STILL, at, script, ms(1500))?;
+    let (rest, after) = (
+        count.between(ms(500), ms(1000)),
+        count.between(ms(1000), ms(1500)),
+    );
+    ensure!(
+        holding.is_empty() && count.presented() > 0 && rest == 0 && summary.idle >= 120,
+        "at rest after {} frames shown, {} waits began with a texture held (the first at {:?}), and {rest} frames were submitted in {} idle turns",
+        count.presented(),
+        holding.len(),
+        holding.first(),
+        summary.idle
+    );
+    let unheld = count.unheld.load(Ordering::SeqCst);
+    ensure!(
+        after == 1 && unheld == 0,
+        "an input at rest showed {after} frames, {unheld} of all presented without a texture acquired before the turn"
+    );
+    let script = vec![
+        (ms(300) + p / 2, Event::Visible(false)),
+        (ms(500), Event::Visible(true)),
+        (ms(700) + p / 2, zero()),
+        (ms(900), Event::Size([544, 544], 1.0)),
+    ];
+    let args = DriftArgs::default();
+    let (count, _, holding) = on_display::<Marked<60>>(seed, args, at, script, ms(1100))?;
+    let unseen = count.between(ms(320), ms(500)) + count.between(ms(720), ms(900));
+    ensure!(
+        holding.is_empty() && unseen == 0 && count.between(ms(500), ms(700)) > 0,
+        "covered and minimised after an acquire, {} waits began with a texture held (the first at {:?}), and {unseen} frames were submitted unseen",
+        holding.len(),
+        holding.first()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_window_that_presents_nothing_holds_no_texture() {
+    holds(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_texture_held_across_a_wait_is_refused() {
+    refused(
+        holds(Some(Seed::HoldKept)),
+        "waits began with a texture held",
+    );
+}
+
+// A turn waits for the display before it reads input. In simulated time, on a
+// display double at a frame latency of one, for tick rates 30 and 60 against
+// displays at 60, 120 and 144 Hz, the time from an input's arrival to the
+// present of the first frame that carries it is at most
+// B = p * ceil(SECOND / (hz * p)), for a display period of p nanoseconds: the
+// whole periods that cover the exact tick period, 10^9 / hz nanoseconds, which
+// is not truncated. The bound, stated before the run: an input that arrives
+// after the turn at r is read at the next; it is stamped with the tick after the
+// last that turn r ran, which is due at most a tick period after r, and runs at
+// the first turn from then; turns are a period apart. Inputs arrive from
+// start-up, just before, at and just after every tick and display boundary. The
+// fixture admits the n-th pointer event only n-th and the frame carries how many
+// it admitted, so an input dropped is never shown and one stamped late shows a
+// tick late. The old order (tick, encode, then wait for the display) presents
+// each frame a period after it read input.
+
+/// A moving `G` on a window of period `p`, with the n-th marked pointer event at
+/// `arrivals[n]`: for each, the time from its arrival to the first present of a
+/// frame that carries it.
+fn latencies<G: Game<Args = DriftArgs>>(
+    seed: Option<Seed>,
+    p: Duration,
+    arrivals: &[Duration],
+) -> Result<Vec<Duration>, String> {
+    let script = arrivals
+        .iter()
+        .enumerate()
+        .map(|(n, at)| (*at, mark(n)))
+        .collect();
+    let at = (Place::Window, p);
+    let (count, ..) = on_display::<G>(
+        seed,
+        DriftArgs::default(),
+        at,
+        script,
+        Duration::from_secs(2),
+    )?;
+    let carried = count.carried.lock().unwrap();
+    let mut out = vec![];
+    for (n, at) in arrivals.iter().enumerate() {
+        let shown = carried.iter().find(|(_, carried)| *carried > n as i64);
+        let shown = shown.ok_or(format!("pointer event {n}, at {at:?}, was never shown"))?;
+        let latency = shown.0.checked_sub(*at);
+        out.push(latency.ok_or(format!("pointer event {n} was shown before it arrived"))?);
+    }
+    Ok(out)
+}
+
+/// The table, one row a rate and a display: the longest latency in display
+/// periods, against the bound.
+fn law(seed: Option<Seed>) -> Result<String, String> {
+    const SECOND: u64 = 1_000_000_000;
+    let last = 1_800_000_000;
+    let (mut table, mut over) = (String::new(), vec![]);
+    for (hz, rate) in (0..6).map(|i| ([30u64, 60][i / 3], [60u64, 120, 144][i % 3])) {
+        let p = SECOND / rate;
+        let bound = Duration::from_nanos(p * SECOND.div_ceil(hz * p));
+        let ticks = (1..).map(|m| (m * SECOND).div_ceil(hz));
+        let refreshes = (1..).map(|k| k * p);
+        let boundaries = ticks
+            .take_while(|t| *t < last)
+            .chain(refreshes.take_while(|t| *t < last));
+        let mut arrivals: Vec<u64> = boundaries
+            .flat_map(|b| [b - 1, b, b + 1])
+            .chain([0, 1])
+            .collect();
+        arrivals.sort();
+        arrivals.dedup();
+        let arrivals: Vec<Duration> = arrivals.into_iter().map(Duration::from_nanos).collect();
+        let period = Duration::from_nanos(p);
+        let got = match hz {
+            30 => latencies::<Marked<30>>(seed, period, &arrivals)?,
+            _ => latencies::<Marked<60>>(seed, period, &arrivals)?,
+        };
+        let (worst, most) = got
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, d)| **d)
+            .map(|(i, d)| (i, *d))
+            .unwrap();
+        let ps = |d: Duration| d.as_secs_f64() * rate as f64;
+        let later = got[1..].iter().max().copied().unwrap_or_default();
+        let row = format!(
+            "{hz} ticks/s at {rate} Hz: {} inputs, longest {:.3} periods ({:.3} ms, arrived at {:?}), after start-up {:?} under it, bound {:.3} (p + T {:.3})\n",
+            got.len(),
+            ps(most),
+            most.as_secs_f64() * 1e3,
+            arrivals[worst],
+            bound.saturating_sub(later),
+            ps(bound),
+            1.0 + rate as f64 / hz as f64,
+        );
+        if most > bound {
+            over.push(row.clone());
+        }
+        table += &row;
+    }
+    ensure!(over.is_empty(), "over the bound: {over:?}\n{table}");
+    Ok(table)
+}
+
+#[test]
+fn input_is_presented_within_a_display_period_and_a_tick_of_its_arrival() {
+    eprintln!("{}", law(None).unwrap());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_turn_that_waits_for_the_display_after_its_encode_is_refused() {
+    let error = law(Some(Seed::WaitsAfterEncode)).expect_err("the old order was not refused");
+    eprintln!("{error}");
+    assert!(
+        error.contains("over the bound"),
+        "refused for another reason: {error}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_host_that_stamps_input_a_tick_late_is_refused() {
+    let error = law(Some(Seed::StampLate)).expect_err("a late stamp was not refused");
+    eprintln!("{error}");
+    assert!(
+        error.contains("over the bound"),
+        "refused for another reason: {error}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_host_that_drops_input_is_refused() {
+    let error = law(Some(Seed::InputDropped)).expect_err("dropped input was not refused");
+    assert!(
+        error.contains("pointer event 0, at 0ns, was never shown"),
+        "refused for another reason: {error}"
+    );
 }
 
 // 13 (of the fixes). Ordinary play keeps no growing record.
@@ -391,8 +604,9 @@ fn unreachable(seed: Option<Seed>) -> Check {
         Note::Closed(summary) => summary.turns,
         _ => u64::MAX,
     };
+    // The first turn waits for the display, and finds no sender there.
     ensure!(
-        turns == 1,
+        turns == 0,
         "a moving world whose senders were dropped turned {turns} times and ended with {note:?}"
     );
     Ok(())

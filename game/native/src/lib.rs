@@ -2,8 +2,9 @@
 //!
 //! The window's event loop runs on the main thread and only forwards plain values
 //! ([`Event`]) down a channel. A world thread owns the [`Host`] (the `Sim`, the
-//! `Renderer`, the view), the device and the surface; it admits input, ticks,
-//! encodes and presents, serially, and sends one [`Note`] back when it ends. A
+//! `Renderer`, the view), the device and the surface; it waits for the display,
+//! then admits input, ticks, encodes and presents, serially, and sends one
+//! [`Note`] back when it ends. A
 //! resize is a value like any other: the world applies the last size of a turn
 //! between frames, so the frame in flight finishes on the old target, which is
 //! destroyed by the next submission, in queue order.
@@ -25,7 +26,7 @@ pub use exact_game_input::Bindings;
 pub use exact_game_render_core::Renderer;
 pub use host::{Host, Seat, Start};
 pub use window::Side;
-pub use world::{Display, Event, Got, Held, Next, Note, Shown, Summary, Time, World, VIEW};
+pub use world::{Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed, World, VIEW};
 
 use exact_game_core::Game;
 use std::path::PathBuf;
@@ -33,19 +34,32 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-/// A mutation a check must refuse, kept as a test (LLP 1177.010 W1). It has an
-/// effect only in a development build.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[rustfmt::skip]
-pub enum Seed {
+macro_rules! seeds {
+    ($($seed:ident),* $(,)?) => {
+        /// A mutation a check must refuse, kept as a test (LLP 1177.010 W1). It has
+        /// an effect only in a development build, where `--seed <Name>` gives one.
+        #[doc(hidden)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Seed { $($seed),* }
+
+        impl Seed {
+            fn named(name: &str) -> Option<Seed> {
+                [$(Seed::$seed),*].into_iter().find(|s| format!("{s:?}") == name)
+            }
+        }
+    };
+}
+
+seeds! {
     WallPhase, TargetInPoints, ScreenshotFlipped, AlwaysDraws, StampLate, FocusKeepsHeld,
     PointerInPixels, ResizeIgnoresScale, RebuildSkipped, PanicKeepsTicking, LoadStartsOver,
     PresentAssumed, CoveredDraws, IdentityDropped, LoadAnyIdentity, CapsTheSum,
     ReadsGoBack, PausedEndsQuietly, PointerBeforeSize, PointerRoundsAway, FocusKeepsButtons,
     HoverDropped, IgnoresDisconnect, NoJoin, RecoveryGivesUp, PacedByTicks, TakeBeforeCheck,
     PollsAtRest, ContactKeepsPress, ResumeUnchecked, StaleOutcome, ReadbackDone, RenewsUnasked,
-    RenewalFailureKept, RetiredKept, QueuedKept, ConstructionDrops, ClosesEarly,
+    RenewalFailureKept, RetiredKept, QueuedKept, ConstructionDrops, ClosesEarly, WaitsAfterEncode,
+    BlitTransposed, HoldKept, OutcomeDropped, TicksTwice, TicksSkipped, HeldSkipsReady,
+    InputDropped, MailboxUnpaced, AcquireLossStops, StaleAcquire, RestsOwed,
 }
 
 /// What a game gives the host: its title, its start, its bindings and its view's
@@ -72,11 +86,13 @@ pub struct Command {
     pub scale: Option<f32>,
     pub seconds: Option<f64>,
     pub offscreen: bool,
+    /// A held run presented to a window.
+    pub window: bool,
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
 
-const USAGE: &str = "fix: use --held [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T, --size WxH, --scale S";
+const USAGE: &str = "fix: use --held [--window] [--ticks N] [--input FILE] [--screenshot PNG] [--report JSON] [--hash] [--save FILE] [--load FILE], --offscreen, --seconds T, --size WxH, --scale S";
 
 impl Command {
     /// Reads the arguments after the program's name; refuses an unknown one.
@@ -95,6 +111,10 @@ impl Command {
                 "--held" => c.held = true,
                 "--hash" => c.hash = true,
                 "--offscreen" => c.offscreen = true,
+                "--window" => c.window = true,
+                "--seed" if cfg!(debug_assertions) => {
+                    c.seed = Some(Seed::named(&value()?).ok_or_else(bad)?)
+                }
                 "--ticks" => c.ticks = value()?.parse().map_err(|_| bad())?,
                 "--input" => c.input = Some(value()?.into()),
                 "--screenshot" => c.screenshot = Some(value()?.into()),
@@ -113,7 +133,7 @@ impl Command {
         }
         let script =
             c.ticks > 0 || c.input.is_some() || c.screenshot.is_some() || c.report.is_some();
-        if (script || c.hash || c.save.is_some() || c.load.is_some()) && !c.held {
+        if (script || c.hash || c.save.is_some() || c.load.is_some() || c.window) && !c.held {
             return Err("a script needs a held clock; fix: add --held".into());
         }
         if c.held && (c.seconds.is_some() || c.offscreen) {
@@ -129,7 +149,7 @@ impl Command {
 pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
     let started = Instant::now();
     let result = Command::parse(std::env::args().skip(1)).and_then(|command| match command {
-        Command { held: true, .. } => held::run(&options, &command)
+        Command { held: true, .. } if !command.window => held::run(&options, &command)
             .and_then(|(world, drawn)| held::write(&command, &world, &drawn))
             .map(|out| print!("{out}")),
         Command {
@@ -172,23 +192,35 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
     let Note::Closed(summary) = note else {
         return Err(String::new());
     };
+    if summary.turns == 0 {
+        return Ok(());
+    }
     let first = |at: Instant| (at - started).as_secs_f64() * 1e3;
     let (first, s) = (summary.first.map_or(f64::NAN, first), &summary);
     println!(
-        "{}\nframes {}, the first {first:.1} ms after start; turns {}, idle {}, at rest {}",
-        s.display, s.frames, s.turns, s.idle, s.resting
+        "{}\nframes {}, the first {first:.1} ms after start; turns {}, idle {}, at rest {}; display period {:.3} ms",
+        s.display, s.frames, s.turns, s.idle, s.resting, s.period.as_secs_f64() * 1e3
     );
-    for (name, pick) in [("advance and frame", 0), ("advance, frame and submit", 1)] {
-        let block =
-            |b: &[(Duration, Duration)]| b.iter().map(|t| [t.0, t.1][pick]).sum::<Duration>();
-        let ms = |b: &[(Duration, Duration)]| block(b).as_secs_f64() * 20.0;
-        let mut blocks: Vec<f64> = summary.times.chunks_exact(50).map(ms).collect();
-        blocks.sort_by(f64::total_cmp);
-        let at = |p: f64| blocks.get(((blocks.len().max(1) - 1) as f64 * p).round() as usize);
-        let [median, low, high, max] =
-            [0.5, 0.25, 0.75, 1.0].map(|p| at(p).copied().unwrap_or(f64::NAN));
-        let n = blocks.len();
-        println!("{name}, ms a frame in blocks of 50: median {median:.3}, quartiles {low:.3} to {high:.3}, max {max:.3}, {n} blocks");
+    let periods = |d: Duration| d.as_secs_f64() / summary.period.as_secs_f64();
+    let names = [
+        "turn start to present returned, periods",
+        "input read to present returned, periods",
+        "advance and encode, ms",
+    ];
+    for (span, name) in names.into_iter().enumerate() {
+        let read = |t: &Timed| {
+            [
+                periods(t.presented - t.start),
+                periods(t.presented - t.read),
+                t.encode.as_secs_f64() * 1e3,
+            ][span]
+        };
+        let mut all: Vec<f64> = summary.times.iter().map(read).collect();
+        all.sort_by(f64::total_cmp);
+        let at = |p: f64| all.get(((all.len().max(1) - 1) as f64 * p).round() as usize);
+        let [low, median, high, p99, max] =
+            [0.05, 0.5, 0.95, 0.99, 1.0].map(|p| at(p).copied().unwrap_or(f64::NAN));
+        println!("{name}: 5% {low:.3}, median {median:.3}, 95% {high:.3}, 99% {p99:.3}, max {max:.3}, {} frames", all.len());
     }
     Ok(())
 }
@@ -206,10 +238,16 @@ pub(crate) fn spawn<G: Game<Args: Send>>(
         command.size.unwrap_or(options.size),
         command.scale.unwrap_or(1.0),
     );
-    let (seed, timing) = (command.seed, command.seconds.is_some());
+    let (seed, timing, command) = (command.seed, command.seconds.is_some(), command.clone());
     let body = move || {
         let note = world::caught(|| {
             let display = display(Host::<G>::pixels(points, scale)?)?;
+            if command.held {
+                let window = Some((display, &events));
+                let (world, drawn) = held::run_on(&options, &command, window, &mut Instant::now())?;
+                print!("{}", held::write(&command, &world, &drawn)?);
+                return Ok(Note::Closed(Summary::default()));
+            }
             let mut host = Host::seeded_new(options.start, seed)?;
             host.attach(VIEW, points, scale)?;
             let mut world = World::new(host, options.bindings, display)?;

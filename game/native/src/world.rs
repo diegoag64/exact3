@@ -4,8 +4,9 @@ use crate::{Clock, Host, Seed};
 use exact_game_core::{Game, InputEvent, Player, Pointer, PointerPhase as Phase, Tick, ViewId};
 use exact_game_input::{Bindings, ConnectionId, Device, Hub, PointerButton, RawEvent};
 use exact_gpu_device::Frame;
+use exact_gpu_wgpu::Presented;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// The one view a native host draws.
@@ -46,13 +47,28 @@ pub enum Held {
     Contact(Pointer),
 }
 
+/// A presented frame of a timing run. Times are since the run began, on its clock.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Timed {
+    /// When the turn began, before any wait for the display; when it read input
+    /// and the clock; when its present returned.
+    pub start: Duration,
+    pub read: Duration,
+    pub presented: Duration,
+    /// The work of advancing and encoding, on the machine's clock.
+    pub encode: Duration,
+    /// The tick that input read then is stamped with, and the ticks run when the
+    /// frame was drawn: the frame shows the input of every tick before the second.
+    pub ticks: [u64; 2],
+}
+
 /// What a live world did, for a timing report. Only a timing run (`--seconds`)
 /// keeps each frame's times; the rest are counts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
-    /// Each frame's work: advance and frame, and then with its submit, which to
-    /// a window includes waiting for a drawable.
-    pub times: Vec<(Duration, Duration)>,
+    pub times: Vec<Timed>,
+    /// The display's period when the world ended.
+    pub period: Duration,
     pub first: Option<Instant>,
     /// Frames presented, turns, turns that ran no tick and presented nothing,
     /// and turns that ended at rest, waiting on events.
@@ -119,9 +135,27 @@ pub trait Display {
         Ok(true)
     }
     fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String>;
-    /// Whether a present blocks until the display takes the frame, which then
-    /// paces the world; otherwise a timer at the display's period does.
+    /// Whether the display's acquire paces the world, handing out at most one
+    /// texture a refresh. Otherwise a timer at the display's period does, and
+    /// the acquire follows it (an offscreen target's acquires nothing; a
+    /// mailbox's may hand out more than one texture a refresh).
     fn paced(&self) -> bool;
+    /// Waits until the display can take a frame and holds a texture for it, so
+    /// that the turn after reads input as late as the display allows: `Shown`
+    /// when one is held or none is to be (no window, or a surface or device being
+    /// made again), else what became of the wait.
+    fn acquire(&mut self) -> Result<Presented, String> {
+        Ok(Presented::Shown)
+    }
+    /// Discards a texture held and not presented.
+    fn release(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Times the surface was configured or replaced, each discarding a texture
+    /// held: an acquire made at another count holds nothing.
+    fn configured(&self) -> u64 {
+        0
+    }
     /// The adapter and the surface, for a report.
     fn describe(&self) -> String;
 }
@@ -175,6 +209,10 @@ struct On {
     /// The display's period, and the last size given, not yet followed.
     period: Duration,
     size: Option<([u32; 2], f64)>,
+    /// When the turn began, if before it was given the time; what its wait for
+    /// the display came to, and on the surface as configured when.
+    start: Option<Duration>,
+    acquired: Option<(Presented, u64)>,
 }
 
 /// A world: the host, player zero's devices under the game's bindings, a clock
@@ -311,7 +349,8 @@ impl<G: Game> World<G> {
                 if pointer && !self.host.seeded(Seed::PointerBeforeSize) {
                     self.follow()?;
                 }
-                for event in self.admit(event)? {
+                let dropped = self.host.seeded(Seed::InputDropped);
+                for event in self.admit(event)?.into_iter().filter(|_| !dropped) {
                     self.on.input = true;
                     self.host.input(event).map_err(|e| e.to_string())?;
                 }
@@ -386,7 +425,16 @@ impl<G: Game> World<G> {
         self.summary.turns += 1;
         let always = self.host.seeded(Seed::AlwaysDraws);
         let seen = self.host.seeded(Seed::CoveredDraws);
+        // A wait for the display that held nothing, or whose texture a configure
+        // since discarded, owes the frame, drawn at the next; ticks run anyway. A
+        // device lost there owes it too, and the draw recovers the device.
         let ready = self.display.ready()?;
+        let stale = !self.host.seeded(Seed::StaleAcquire);
+        let stale =
+            stale && matches!(self.on.acquired, Some((_, at)) if at != self.display.configured());
+        let acquired = self.on.acquired.take().map_or(Presented::Shown, |a| a.0);
+        let failed = matches!(acquired, Presented::Again | Presented::Lost) || stale;
+        self.on.owed |= failed || acquired == Presented::Device;
         let shows = seen || !(self.on.covered || self.on.minimised || !ready);
         let owed = always || (self.on.owed && shows);
         // A view that cannot be shown keeps the stamp of its last frame, so what it
@@ -399,27 +447,41 @@ impl<G: Game> World<G> {
         if std::mem::take(&mut self.on.resting) {
             self.clock.stop();
         }
+        let start = self.on.start.take().unwrap_or(now);
+        let read = self.host.sim().tick().0;
         let (started, (due, phase)) = (Instant::now(), self.clock.due(now));
-        if due > 0 {
-            self.host.advance(due);
+        if due > 0 && !(failed && self.host.seeded(Seed::TicksSkipped)) {
+            let twice = u64::from(failed && self.host.seeded(Seed::TicksTwice));
+            self.host.advance(due * (1 + twice));
             self.on.input = false;
         }
         let (wants, mut shown, mut encoded) = (self.host.wants_frame(VIEW), None, Duration::ZERO);
-        if shows && (owed || wants) {
+        if shows && !failed && (owed || wants) {
             shown = Some(self.draw(phase, false, &mut |_| encoded = started.elapsed())?);
         }
         let done = matches!(shown, Some(Shown::Done(_)));
         let assumed = self.host.seeded(Seed::PresentAssumed);
         self.on.owed = (self.on.owed || shown.is_some()) && !done && !assumed;
         if done && self.timing {
-            self.summary.times.push((encoded, started.elapsed()));
+            let (ticks, encode) = ([read, self.host.sim().tick().0], encoded);
+            let (read, presented) = (now, now);
+            self.summary.times.push(Timed {
+                start,
+                read,
+                presented,
+                encode,
+                ticks,
+            });
         }
         self.summary.frames += u64::from(done);
         self.summary.first = self.summary.first.or(done.then(Instant::now));
         self.summary.idle += u64::from(due == 0 && !done);
+        let again = acquired == Presented::Again || matches!(shown, Some(Shown::Again));
+        let owed = self.on.owed && shows && !self.host.seeded(Seed::RestsOwed);
         Ok(match shown {
             Some(Shown::Done(_) | Shown::Lost(_)) => Next::Frame,
-            Some(Shown::Again) => Next::Sleep(self.on.period),
+            _ if again => Next::Sleep(self.on.period),
+            _ if owed => Next::Frame,
             _ if wants || self.on.input || always => Next::Sleep(self.clock.until_next()),
             _ => {
                 (self.on.resting, self.summary.resting) = (true, self.summary.resting + 1);
@@ -436,34 +498,74 @@ impl<G: Game> World<G> {
     }
 
     /// Runs turns as `run` does, reading the time and waiting for events by `time`.
+    /// Before each turn it waits: at rest for an event, after a frame for the
+    /// display, else as the last turn asked. It takes the events that came, and
+    /// the acquire's outcome for the turn to use once; then the turn ticks,
+    /// encodes and presents. A texture the turn did not present is given back
+    /// before the next wait.
+    ///
+    /// The wait for the display paces when a frame is submitted, not when it is
+    /// seen: the compositor shows a submitted frame at a refresh of its own. A
+    /// first-in-first-out window's wait is its acquire, which returns when a
+    /// texture leaves the screen at a refresh. A mailbox window's acquire does
+    /// not wait, so a timer at the display's period comes first, and then the
+    /// acquire. That costs latency: an input that arrives just after the timer
+    /// starts is applied at once, but starts no turn until the deadline, nearly
+    /// a period later than a mailbox submitted to at once would show it.
+    ///
+    /// An acquisition is the surface's as it was configured then. A size that
+    /// came during the wait discards the texture held, so it is followed and
+    /// the texture acquired again before input is read. A surface replaced
+    /// after the acquire (a renewal the turn takes) is not drawn to by that
+    /// turn: it ticks, owes the repaint, and the next turn acquires on the new
+    /// surface before it reads input.
     pub fn run_by(mut self, events: Receiver<Event>, mut time: impl Time) -> Note {
-        let mut timer = None::<Duration>;
+        let (mut timer, mut next) = (None::<Duration>, Next::Sleep(Duration::ZERO));
         loop {
             let turn = caught(|| {
                 let by_ticks = self.host.seeded(Seed::PacedByTicks);
                 let period = [self.on.period, self.clock.period()][usize::from(by_ticks)];
-                let wait = match self.turn(time.now())? {
+                let unpaced = self.host.seeded(Seed::MailboxUnpaced);
+                let paced = !by_ticks && (self.display.paced() || unpaced);
+                let now = time.now();
+                let until = match next {
                     Next::Stop => return Ok(false),
-                    Next::Wait => Duration::MAX,
-                    Next::Frame if self.display.paced() && !by_ticks => Duration::ZERO,
+                    Next::Wait => None,
+                    Next::Frame if paced => Some(now),
                     Next::Frame => {
-                        let now = time.now();
-                        *timer.insert(timer.map_or(now + period, |at| (at + period).max(now))) - now
+                        Some(*timer.insert(timer.map_or(now + period, |at| (at + period).max(now))))
                     }
-                    Next::Sleep(wait) => wait,
+                    Next::Sleep(wait) => Some(now.saturating_add(wait)),
                 };
-                let wait = [wait, Duration::ZERO][usize::from(self.host.seeded(Seed::PollsAtRest))];
-                let gone = Ok(self.host.seeded(Seed::IgnoresDisconnect));
-                let mut got = match time.wait(&events, wait) {
-                    Err(RecvTimeoutError::Disconnected) => return gone,
-                    got => got.ok(),
-                };
-                while let Some(event) = got {
-                    self.apply(event)?;
-                    got = match events.try_recv() {
-                        Err(TryRecvError::Disconnected) => return gone,
-                        got => got.ok(),
-                    };
+                let until = [until, Some(now)][usize::from(self.host.seeded(Seed::PollsAtRest))];
+                let kept = self.host.seeded(Seed::IgnoresDisconnect);
+                if !self.take(&events, &mut time, until, next == Next::Frame)? && !kept {
+                    return Ok(false);
+                }
+                let hidden = |on: &On| on.covered || on.minimised;
+                let late = self.host.seeded(Seed::WaitsAfterEncode);
+                let draws = next != Next::Wait || self.on.input || self.on.owed;
+                // A size that came during the wait discards the texture held: it is
+                // followed, and the texture acquired again, before input is read.
+                let mut acquires = draws && !(hidden(&self.on) || late || by_ticks);
+                while std::mem::take(&mut acquires) {
+                    self.follow()?;
+                    let acquired = Some((self.display.acquire()?, self.display.configured()));
+                    self.on.acquired = acquired.filter(|_| !self.host.seeded(Seed::OutcomeDropped));
+                    if !self.take(&events, &mut time, Some(Duration::ZERO), false)? && !kept {
+                        return Ok(false);
+                    }
+                    let stale = self.host.seeded(Seed::StaleAcquire);
+                    acquires = self.on.size.is_some() && !hidden(&self.on) && !stale;
+                }
+                let frames = self.summary.times.len();
+                next = self.turn(time.now())?;
+                if let Some(timed) = self.summary.times.get_mut(frames) {
+                    timed.presented = time.now();
+                }
+                self.on.start = (next == Next::Frame).then(|| time.now());
+                if !self.host.seeded(Seed::HoldKept) {
+                    self.display.release()?;
                 }
                 Ok(true)
             });
@@ -471,6 +573,7 @@ impl<G: Game> World<G> {
                 Ok(true) => {}
                 Ok(false) => {
                     self.summary.ticks = self.host.sim().tick().0;
+                    self.summary.period = self.on.period;
                     return Note::Closed(self.summary);
                 }
                 Err(message) if !self.host.seeded(Seed::PanicKeepsTicking) => {
@@ -479,5 +582,29 @@ impl<G: Game> World<G> {
                 Err(_) => {}
             }
         }
+    }
+
+    /// Applies the events that come until `until` (none: until the first), then
+    /// those already come; `keep` waits out `until` whatever comes. False when no
+    /// sender is left; a close ends the wait.
+    fn take(
+        &mut self,
+        events: &Receiver<Event>,
+        time: &mut impl Time,
+        until: Option<Duration>,
+        keep: bool,
+    ) -> Result<bool, String> {
+        let left =
+            |time: &mut _| until.map_or(Duration::MAX, |at| at.saturating_sub(Time::now(time)));
+        let mut wait = left(time);
+        while !self.on.closed {
+            match time.wait(events, wait) {
+                Ok(event) => self.apply(event)?,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return Ok(false),
+            }
+            wait = [Duration::ZERO, left(time)][usize::from(keep)];
+        }
+        Ok(true)
     }
 }

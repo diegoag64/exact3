@@ -46,6 +46,7 @@ fn texture_creation_uses_dimensions_and_readback_uses_buffer_limit() {
         0
     );
 }
+#[cfg(debug_assertions)]
 fn steady_uploads(replace_belt: bool) -> u64 {
     let mut device = pollster::block_on(WgpuDevice::new(Capabilities::default())).unwrap();
     device.submit(
@@ -98,10 +99,12 @@ fn steady_uploads(replace_belt: bool) -> u64 {
     );
     allocations
 }
+#[cfg(debug_assertions)]
 #[test]
 fn steady_uploads_allocate_zero_after_first_frame() {
     assert_eq!(steady_uploads(false), 0);
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_upload_replaces_belt_each_frame() {
     assert_ne!(steady_uploads(true), 0);
@@ -173,6 +176,7 @@ fn frames_behind_staged_creation_wait_in_submission_order() {
         },
     );
     assert!(device.poll().is_empty());
+    #[cfg(debug_assertions)]
     assert_eq!(device.uploaded_bytes(), 0);
     device.defer_scopes = false;
     let replies = device.poll();
@@ -183,6 +187,7 @@ fn frames_behind_staged_creation_wait_in_submission_order() {
     assert!(matches!(replies[0].body, ReplyBody::Refused(_)));
     assert!(matches!(replies[1].body, ReplyBody::Committed));
     assert!(matches!(replies[2].body, ReplyBody::Committed));
+    #[cfg(debug_assertions)]
     assert_eq!(device.uploaded_bytes(), 4);
 }
 fn identity_acceptance(wrong_identity: bool) -> bool {

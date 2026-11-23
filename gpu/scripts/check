@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs the GPU runtime's checks: format, then lints and tests in the development
+# and the release profile, with every target, and the web lint of the executor.
+set -u
+
+case "$#" in
+    0) ;;
+    *) echo "usage: gpu/scripts/check" >&2; exit 2 ;;
+esac
+
+cd "$(dirname "$0")/.."
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+
+run_step() {
+    label="$1"
+    shift
+    started="$(date +%s)"
+    if "$@"; then
+        status=PASS
+    else
+        code="$?"
+        status=FAIL
+    fi
+    finished="$(date +%s)"
+    echo "$status $label $((finished - started))s"
+    [ "$status" = PASS ] || exit "$code"
+}
+
+web="-p exact-gpu-wgpu --target wasm32-unknown-unknown"
+run_step format cargo fmt --manifest-path Cargo.toml --all -- --check
+run_step lint-development cargo clippy --manifest-path Cargo.toml --workspace --all-targets -- -D warnings
+run_step lint-release cargo clippy --release --manifest-path Cargo.toml --workspace --all-targets -- -D warnings
+run_step lint-web-development cargo clippy --manifest-path Cargo.toml $web -- -D warnings
+run_step lint-web-release cargo clippy --release --manifest-path Cargo.toml $web -- -D warnings
+run_step test-development cargo test --manifest-path Cargo.toml --workspace
+run_step test-release cargo test --release --manifest-path Cargo.toml --workspace

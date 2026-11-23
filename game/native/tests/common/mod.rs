@@ -3,10 +3,10 @@
 #![allow(dead_code)]
 
 use exact_game_core::{Game, Identity, Player};
-use exact_game_native::{shared, Bindings, Command, Display, Event, Gpu, Note, Options, Renderer};
-use exact_game_native::{Renewal, Screen, Seed, Shared, Shown, Start, Time};
+use exact_game_native::{shared, Bindings, Command, Display, Event, Gpu, Note, Options};
+use exact_game_native::{Renderer, Renewal, Screen, Seed, Shared, Shown, Start, Time};
 use exact_gpu_device::{Capabilities, Command as Do, Device, Frame, PresentTarget, Reply};
-use exact_gpu_device::{ReplyBody, SubmissionId};
+use exact_gpu_device::{ReplyBody, Span, SubmissionId};
 use exact_gpu_wgpu::Presented;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -99,6 +99,16 @@ pub type Now = Arc<Mutex<Duration>>;
 /// A display that counts what it is asked to do and draws nothing. It refuses a
 /// frame that presents a texture it was never told to make, and answers a present
 /// as not shown while `missed` is above zero, counting it down.
+///
+/// With a `vsync` it is a window's display at a frame latency of one: two
+/// textures, one on screen until the next frame is shown at a period's start.
+/// Its acquire waits until the frame before the last presented is replaced on
+/// screen, and holds a texture; a present without one waits so first; a release
+/// gives the texture back, and so does a resize, which configures the surface
+/// again. As a `mailbox` it has spare textures: its acquire never waits.
+///
+/// Each frame shown records when, and the value it carries: the instances its
+/// indexed draws make, over the fixture's three parts, less its three props.
 #[derive(Clone, Default)]
 pub struct Count {
     pub frames: Arc<AtomicU64>,
@@ -109,9 +119,45 @@ pub struct Count {
     /// The simulated time, at which each present is recorded.
     pub now: Option<Now>,
     pub at: Arc<Mutex<Vec<Duration>>>,
-    /// The display's period: a present waits for the next, as a window's present
-    /// waits for a drawable.
+    /// The display's period.
     pub vsync: Option<Duration>,
+    /// When the last frame presented is shown, and whether a texture is held.
+    pub drawable: Arc<Mutex<(Duration, bool)>>,
+    pub mailbox: bool,
+    /// Textures acquired; presents that acquired their own; frames shown and the
+    /// value each carries.
+    pub acquires: Arc<AtomicU64>,
+    pub unheld: Arc<AtomicU64>,
+    pub carried: Arc<Mutex<Vec<(Duration, i64)>>>,
+    /// Times the surface was configured again.
+    pub configured: Arc<AtomicU64>,
+}
+
+/// The value a frame carries: what [`Marked`] spawned.
+pub fn carried(frame: &Frame) -> i64 {
+    let instances = frame.commands.iter().map(|c| match c {
+        Do::DrawIndexed(_, _, Span { start, end }) => i64::from(end - start),
+        _ => 0,
+    });
+    instances.sum::<i64>() / 3 - 3
+}
+
+impl Count {
+    /// Waits for a free texture, as a window's acquire does, and holds it.
+    fn wait_for_texture(&self) {
+        let (Some(now), Some(_)) = (&self.now, self.vsync) else {
+            return;
+        };
+        let mut drawable = self.drawable.lock().unwrap();
+        if !drawable.1 {
+            self.acquires.fetch_add(1, Ordering::SeqCst);
+            if !self.mailbox {
+                let mut now = now.lock().unwrap();
+                *now = (*now).max(drawable.0);
+            }
+            drawable.1 = true;
+        }
+    }
 }
 
 impl Display for Count {
@@ -139,28 +185,50 @@ impl Display for Count {
             return Ok(Shown::Done(None));
         }
         self.frames.fetch_add(1, Ordering::SeqCst);
+        if self.vsync.is_some() && !self.drawable.lock().unwrap().1 {
+            self.unheld.fetch_add(1, Ordering::SeqCst);
+        }
+        self.wait_for_texture();
+        let missed = self.missed.load(Ordering::SeqCst);
         if let Some(now) = &self.now {
-            let mut now = now.lock().unwrap();
-            self.at.lock().unwrap().push(*now);
-            if let Some(period) = self.vsync {
-                let next = now.as_nanos() / period.as_nanos() + 1;
-                *now = period * next as u32;
+            let now = *now.lock().unwrap();
+            self.at.lock().unwrap().push(now);
+            let mut drawable = self.drawable.lock().unwrap();
+            if let (Some(period), 0) = (self.vsync, missed) {
+                let next = period * (now.as_nanos() / period.as_nanos() + 1) as u32;
+                *drawable = (next.max(drawable.0 + period), false);
             }
         }
-        let missed = self.missed.load(Ordering::SeqCst);
         if missed > 0 {
             self.missed.store(missed - 1, Ordering::SeqCst);
             return Ok(Shown::Again);
         }
         self.presented.fetch_add(1, Ordering::SeqCst);
+        if let Some(now) = &self.now {
+            let now = *now.lock().unwrap();
+            self.carried.lock().unwrap().push((now, carried(&frame)));
+        }
         Ok(Shown::Done(None))
     }
     fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {
         self.resized.lock().unwrap().push(pixels);
+        self.drawable.lock().unwrap().1 = false;
+        self.configured.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+    fn configured(&self) -> u64 {
+        self.configured.load(Ordering::SeqCst)
+    }
     fn paced(&self) -> bool {
-        self.vsync.is_some()
+        self.vsync.is_some() && !self.mailbox
+    }
+    fn acquire(&mut self) -> Result<Presented, String> {
+        self.wait_for_texture();
+        Ok(Presented::Shown)
+    }
+    fn release(&mut self) -> Result<(), String> {
+        self.drawable.lock().unwrap().1 = false;
+        Ok(())
     }
     fn describe(&self) -> String {
         "a count".into()
@@ -186,12 +254,15 @@ impl Count {
 /// A simulated time that delivers each scheduled event at its time and ends with
 /// a close at `end`. A wait that reaches the end closes; a wait with nothing due
 /// moves the time on. It closes too after a hundred thousand waits, as a loop
-/// that polls without end would never stop.
+/// that polls without end would never stop. Given a display's `drawable`, it
+/// keeps the time of each wait begun while a texture is held (`holding`).
 pub struct Simulated {
     pub now: Now,
     pub end: Duration,
     pub script: VecDeque<(Duration, Event)>,
     pub waits: u64,
+    pub drawable: Option<Arc<Mutex<(Duration, bool)>>>,
+    pub holding: Arc<Mutex<Vec<Duration>>>,
 }
 
 impl Simulated {
@@ -203,6 +274,8 @@ impl Simulated {
             end,
             script,
             waits,
+            drawable: None,
+            holding: Arc::default(),
         }
     }
 }
@@ -219,6 +292,10 @@ impl Time for Simulated {
         self.waits += 1;
         if self.waits > 100_000 {
             return Ok(Event::Close);
+        }
+        if self.drawable.as_ref().is_some_and(|d| d.lock().unwrap().1) && !wait.is_zero() {
+            let now = *self.now.lock().unwrap();
+            self.holding.lock().unwrap().push(now);
         }
         match events.try_recv() {
             Ok(event) => return Ok(event),
@@ -254,17 +331,63 @@ pub struct Board {
     pub renewals: u64,
     /// The surface is lost and not yet renewed.
     pub lost: bool,
+    /// What each acquire comes to, in turn; shown when none is queued. Whether a
+    /// texture is held; presents that acquired their own.
+    pub acquires: VecDeque<Presented>,
+    pub held: bool,
+    pub unheld: u64,
+    /// A display's period, by which an acquire moves the time to the next refresh.
+    pub vsync: Option<(Now, Duration)>,
+    /// The device is lost and not yet recovered; recoveries, each a generation.
+    pub device_lost: bool,
+    pub restores: u32,
+    /// What the panel did, in order, at the time it did it.
+    pub steps: Vec<(Duration, Step)>,
+    /// The value each frame shown carries ([`carried`]).
+    pub carried: Vec<i64>,
+}
+
+/// A step of a [`Panel`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A texture acquired and held; one discarded by a configure or a renewal.
+    Acquire,
+    Discard,
+    /// A present to the texture held; one that acquired its own.
+    Present,
+    Unheld,
+}
+
+impl Board {
+    fn step(&mut self, step: Step) {
+        let now = self.vsync.as_ref().map(|v| *v.0.lock().unwrap());
+        self.steps.push((now.unwrap_or_default(), step));
+    }
+    /// Drops the texture held, as a configure or a renewal does.
+    fn discard(&mut self) {
+        if std::mem::take(&mut self.held) {
+            self.step(Step::Discard);
+        }
+    }
+    fn generation(&self) -> u32 {
+        1 + self.restores
+    }
 }
 
 /// A device double that executes nothing. It answers each submission by its own
 /// identity: committed, with four zero bytes where it reads a texture back, and
-/// with its present's outcome the next one queued. A present to a lost surface
-/// not yet renewed is a fault.
+/// with its present's outcome: shown into a texture held, else the next one
+/// queued. A present to a lost surface not yet renewed is a fault. A resize and
+/// a renewal discard the texture held. A device lost at an acquire queues its
+/// notice, refuses every submission until restored, and is restored into the
+/// next generation; a present of a texture of another generation is a fault.
 pub struct Panel<S> {
     pub board: Arc<Mutex<Board>>,
     pub surface: Option<S>,
     replies: Vec<Reply>,
     last: Option<(SubmissionId, Presented)>,
+    /// The window readback the next shown present answers.
+    read: Option<exact_gpu_device::ReadbackId>,
 }
 
 impl<S> Device for Panel<S> {
@@ -272,14 +395,24 @@ impl<S> Device for Panel<S> {
         Capabilities::default()
     }
     fn generation(&self) -> u32 {
-        1
+        self.board.lock().unwrap().generation()
     }
     fn submit(&mut self, id: SubmissionId, frame: &Frame) {
-        let (mut board, reply) = (self.board.lock().unwrap(), |body| Reply {
+        let mut board = self.board.lock().unwrap();
+        let generation = board.generation();
+        let reply = |body| Reply {
             submission: id,
-            generation: 1,
+            generation,
             body,
-        });
+        };
+        if board.device_lost {
+            let reason = "device lost; fix: recover and rebuild resources".into();
+            let refused = exact_gpu_device::Refusal {
+                command_index: 0,
+                reason,
+            };
+            return self.replies.push(reply(ReplyBody::Refused(refused)));
+        }
         for command in &frame.commands {
             match command {
                 Do::ReadTexture { .. } => {
@@ -302,12 +435,48 @@ impl<S> Device for Panel<S> {
                     }));
                     return;
                 }
+                Do::Present {
+                    target: PresentTarget::Surface { texture, .. },
+                } if texture.generation != generation => {
+                    let reason = format!(
+                        "a present of a texture of stale generation {}",
+                        texture.generation
+                    );
+                    self.replies.push(reply(ReplyBody::Fault {
+                        command_index: None,
+                        reason,
+                    }));
+                    return;
+                }
                 Do::Present { .. } => {
-                    let outcome = board.outcomes.pop_front().unwrap_or(Presented::Shown);
+                    let outcome = match std::mem::take(&mut board.held) {
+                        true => Presented::Shown,
+                        false => {
+                            board.unheld += 1;
+                            board.outcomes.pop_front().unwrap_or(Presented::Shown)
+                        }
+                    };
+                    let step =
+                        [Step::Unheld, Step::Present][usize::from(outcome == Presented::Shown)];
+                    board.step(step);
+                    if outcome == Presented::Shown {
+                        board.carried.push(carried(frame));
+                    }
                     board.presents += 1;
                     board.shown += u64::from(outcome == Presented::Shown);
                     board.lost = outcome == Presented::Lost;
                     self.last = Some((id, outcome));
+                    if let Some(read) = self.read.take().filter(|_| outcome == Presented::Shown) {
+                        let (format, bytes) = (exact_gpu_device::Format::Bgra8Unorm, vec![0; 4]);
+                        let body = ReplyBody::Readback {
+                            id: read,
+                            width: 1,
+                            height: 1,
+                            format,
+                            bytes,
+                        };
+                        self.replies.push(reply(body));
+                    }
                 }
                 _ => {}
             }
@@ -324,18 +493,62 @@ impl<S: Send + 'static> Screen for Panel<S> {
     fn presented(&self) -> Option<(SubmissionId, Presented)> {
         self.last
     }
+    fn acquire(&mut self) -> Result<Presented, String> {
+        let mut board = self.board.lock().unwrap();
+        if board.held || board.device_lost {
+            return Ok([Presented::Shown, Presented::Device][usize::from(board.device_lost)]);
+        }
+        if let Some((now, period)) = &board.vsync {
+            let mut now = now.lock().unwrap();
+            *now = *period * (now.as_nanos() / period.as_nanos() + 1) as u32;
+        }
+        let outcome = board.acquires.pop_front().unwrap_or(Presented::Shown);
+        board.held = outcome == Presented::Shown;
+        board.lost |= outcome == Presented::Lost;
+        if board.held {
+            board.step(Step::Acquire);
+        }
+        if outcome == Presented::Device {
+            let generation = board.generation();
+            board.device_lost = true;
+            self.replies.push(Reply {
+                submission: SubmissionId(0),
+                generation,
+                body: ReplyBody::DeviceLost { generation },
+            });
+        }
+        Ok(outcome)
+    }
+    fn release(&mut self) -> Result<(), String> {
+        self.board.lock().unwrap().held = false;
+        Ok(())
+    }
+    fn paces(&self) -> bool {
+        true
+    }
+    fn read_window(&mut self, into: exact_gpu_device::ReadbackId) -> Result<(), String> {
+        self.read = Some(into);
+        Ok(())
+    }
     fn renew(&mut self, surface: S) -> Result<Option<S>, (String, S)> {
         let mut board = self.board.lock().unwrap();
         (board.lost, board.renewals) = (false, board.renewals + 1);
+        board.discard();
         Ok(self.surface.replace(surface))
     }
     fn take_window(&mut self) -> Option<S> {
         self.surface.take()
     }
     fn restore(&mut self, _: bool) -> Result<(), String> {
+        let mut board = self.board.lock().unwrap();
+        if !board.device_lost {
+            return Err("the device is not lost; fix: recover only after a loss".into());
+        }
+        (board.device_lost, board.restores, board.held) = (false, board.restores + 1, false);
         Ok(())
     }
     fn resize(&mut self, _: [u32; 2]) -> Result<(), String> {
+        self.board.lock().unwrap().discard();
         Ok(())
     }
     fn describe(&self) -> String {
@@ -363,6 +576,7 @@ pub fn panel<S: Send + 'static>(surface: S, seed: Option<Seed>) -> Panelled<S> {
         surface,
         replies,
         last,
+        read: None,
     };
     let mut gpu = Gpu::window(Ok(device), renewal).unwrap();
     gpu.seed = seed;
@@ -519,4 +733,124 @@ pub fn areas(
         out.get_mut(&tint).expect("a painted tint").0 += 1;
     }
     out
+}
+
+/// Simulated time with the main thread's part in a renewal: a surface asked for
+/// (a `Renew` note) is made `after` that long, or never, or at the `at_wait`-th
+/// wait after the note is read (the first is the one that reads it), and the
+/// world is woken by a redraw. It counts the surfaces asked for.
+pub struct Main<S> {
+    pub time: Simulated,
+    pub notes: Receiver<Note>,
+    pub surfaces: Shared<S>,
+    pub make: fn() -> S,
+    pub after: Option<Duration>,
+    pub asked: Option<Duration>,
+    pub renews: Arc<AtomicU64>,
+    pub at_wait: Option<u64>,
+    waited: u64,
+}
+
+impl<S> Main<S> {
+    pub fn new(time: Simulated, panelled: (Receiver<Note>, Shared<S>), make: fn() -> S) -> Self {
+        let (notes, surfaces) = panelled;
+        let (after, asked) = (Some(Duration::from_millis(30)), None);
+        let renews = Arc::default();
+        Main {
+            time,
+            notes,
+            surfaces,
+            make,
+            after,
+            asked,
+            renews,
+            at_wait: None,
+            waited: 0,
+        }
+    }
+}
+
+impl<S> Time for Main<S> {
+    fn now(&mut self) -> Duration {
+        self.time.now()
+    }
+    fn wait(
+        &mut self,
+        events: &Receiver<Event>,
+        wait: Duration,
+    ) -> Result<Event, RecvTimeoutError> {
+        let now = self.time.now();
+        for note in self.notes.try_iter().filter(|n| *n == Note::Renew) {
+            self.renews.fetch_add(1, Ordering::SeqCst);
+            self.asked.get_or_insert(now);
+            drop(note);
+        }
+        self.waited = [0, self.waited + 1][usize::from(self.asked.is_some())];
+        let made = match self.at_wait {
+            Some(n) => (self.waited == n).then_some(now),
+            None => self.asked.zip(self.after).map(|(at, after)| at + after),
+        };
+        if let Some(made) = made.filter(|made| *made <= now.saturating_add(wait)) {
+            *self.time.now.lock().unwrap() = now.max(made);
+            self.surfaces.lock().unwrap().made = Some(Ok((self.make)()));
+            self.asked = None;
+            return Ok(Event::Redraw);
+        }
+        self.time.wait(events, wait)
+    }
+}
+
+/// The fixture at `HZ` ticks a second, whose frames carry the pointer events it
+/// admitted: the n-th (from zero) is at n pixels on x ([`mark`]), and each one
+/// admitted in that order spawns a prop, so a frame draws three props more than
+/// it has admitted.
+pub struct Marked<const HZ: u32>;
+
+impl<const HZ: u32> Game for Marked<HZ> {
+    type Args = DriftArgs;
+    fn registration() -> exact_game_core::Registration {
+        Drift::registration().hz(HZ)
+    }
+    fn setup(w: &mut exact_game_core::World, args: &DriftArgs) {
+        Drift::setup(w, args)
+    }
+    fn tick(w: &mut exact_game_core::World, input: &exact_game_core::Input, args: &DriftArgs) {
+        Drift::tick(w, input, args);
+        let mut query = w.query::<&exact_game_core::Transform>();
+        let props: Vec<_> = query.iter().map(|(e, _)| e).collect();
+        drop(query);
+        let mut n = props
+            .iter()
+            .filter(|e| !w.has::<exact_game_drift::Body>(**e))
+            .count() as i32
+            - 3;
+        for pointer in input.player(Player(0)).pointers() {
+            if pointer.position[0] == 64 * n {
+                let at = exact_game_core::math::Vec3::new(-9.0, -12.0, -1.0);
+                let pose = exact_game_core::math::Pose::IDENTITY;
+                w.spawn(exact_game_core::Transform(exact_game_core::math::Pose {
+                    translation: at,
+                    ..pose
+                }));
+                n += 1;
+            }
+        }
+    }
+    fn present(
+        w: &exact_game_core::Read,
+        p: &mut exact_game_core::Present,
+        s: &exact_game_core::Settings,
+    ) {
+        Drift::present(w, p, s)
+    }
+    fn view(w: &exact_game_core::Read, v: &mut exact_game_core::ViewTick) {
+        Drift::view(w, v)
+    }
+}
+
+/// The pointer event a [`Marked`] world admits `n`-th: the first presses, which
+/// starts the contact the others move.
+pub fn mark(n: usize) -> Event {
+    use exact_game_core::PointerPhase::{Down, Move};
+    Event::Pointer([n as f64, 0.0], [Move, Down][usize::from(n == 0)])
 }

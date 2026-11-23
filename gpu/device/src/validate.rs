@@ -240,6 +240,7 @@ fn validate_inner(
     if clone_retained {
         // The seeded implementation copies each retained entry through the validation path.
         let copied = table.clone();
+        #[cfg(debug_assertions)]
         view.changes
             .visited
             .set((copied.live.len() + copied.retired.len()) as u64);

@@ -58,6 +58,13 @@ fn headless_record_replay_loss_and_upload_work() {
     ));
     let rebuilt = scene(device.generation());
     assert_eq!(draw(&mut device, &rebuilt), pixels);
+    #[cfg(debug_assertions)]
+    upload_work(&mut device);
+}
+
+/// Writing k bytes writes exactly k bytes; the count is development-only.
+#[cfg(debug_assertions)]
+fn upload_work(device: &mut WgpuDevice) {
     let h = Handle::new(99, device.generation());
     device.submit(
         SubmissionId(1),
@@ -126,6 +133,7 @@ fn seeded_recording_changes_the_clear_colour() {
     }
     assert_ne!(draw(&mut open(), &replay), expected);
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_upload_repeats_the_same_requested_range() {
     let mut device = open();
@@ -165,6 +173,7 @@ fn seeded_upload_repeats_the_same_requested_range() {
     }
 }
 
+#[cfg(debug_assertions)]
 fn work_bound(changed: u64, written: u64) -> bool {
     changed == written
 }
@@ -335,6 +344,7 @@ fn seeded_ungranted_indirect_is_refused_before_upload() {
         }
     }
     device.submit(SubmissionId(1), &frame);
+    #[cfg(debug_assertions)]
     assert_eq!(device.uploaded_bytes(), 0);
     assert!(device.poll().iter().any(
         |r| matches!(&r.body,ReplyBody::Refused(r) if r.reason.contains("ungranted IndirectFirstInstance"))
@@ -385,6 +395,7 @@ fn seeded_pipeline_entry_refusal_leaves_replay_handles_available() {
             .iter()
             .any(|r| matches!(r.body, ReplyBody::PipelineReady(_) | ReplyBody::Committed))
     );
+    #[cfg(debug_assertions)]
     assert_eq!(device.uploaded_bytes(), 0);
     check_pixels(&draw(&mut device, &good)).unwrap();
 }

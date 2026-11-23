@@ -356,6 +356,137 @@ fn seeded_a_recovery_that_gives_up_at_its_first_failure_is_refused() {
     }
 }
 
+// A device lost at a wait for the display, before the turn reads input, is
+// recovered by the turn's draw, and the picture after it is the one an unbroken
+// run shows at the same time, shown once.
+
+/// Each picture shown, and when.
+type Pictures = Vec<(Duration, Vec<u8>)>;
+
+/// The GPU display, read back at every present, whose device is lost at the
+/// `lose_at`-th acquire.
+struct AtAcquire {
+    gpu: Gpu,
+    lose_at: u32,
+    now: Now,
+    pictures: Arc<Mutex<Pictures>>,
+}
+
+impl Display for AtAcquire {
+    fn show(&mut self, frame: Frame, _: bool) -> Result<Shown, String> {
+        match self.gpu.show(frame, true)? {
+            Shown::Done(Some(picture)) => {
+                let now = *self.now.lock().unwrap();
+                self.pictures.lock().unwrap().push((now, picture));
+                Ok(Shown::Done(None))
+            }
+            shown => Ok(shown),
+        }
+    }
+    fn ready(&mut self) -> Result<bool, String> {
+        self.gpu.ready()
+    }
+    fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {
+        self.gpu.resize(pixels)
+    }
+    fn paced(&self) -> bool {
+        false
+    }
+    fn acquire(&mut self) -> Result<exact_gpu_wgpu::Presented, String> {
+        self.lose_at = self.lose_at.saturating_sub(1);
+        if self.lose_at == 1 {
+            self.gpu.device().simulate_loss();
+        }
+        self.gpu.acquire()
+    }
+    fn release(&mut self) -> Result<(), String> {
+        self.gpu.release()
+    }
+    fn configured(&self) -> u64 {
+        self.gpu.configured()
+    }
+    fn describe(&self) -> String {
+        self.gpu.describe()
+    }
+}
+
+/// The pictures a world shows in 0.4 s at 50 frames a second, its device lost
+/// at the `lose_at`-th acquire (none at 0).
+fn pictures(rest: bool, lose_at: u32, seed: Option<Seed>) -> Result<Pictures, String> {
+    let options = drift(DriftArgs {
+        rest,
+        ..DriftArgs::default()
+    });
+    let mut host = Host::seeded_new(options.start, seed)?;
+    host.attach(VIEW, [544.0, 544.0], 1.0)?;
+    let time = Simulated::new(Duration::from_millis(400), vec![]);
+    let mut gpu = Gpu::offscreen([544, 544])?;
+    gpu.seed = seed;
+    let pictures = Arc::new(Mutex::new(vec![]));
+    let display = AtAcquire {
+        gpu,
+        lose_at: lose_at + 1,
+        now: time.now.clone(),
+        pictures: pictures.clone(),
+    };
+    let mut world = World::new(host, options.bindings, Box::new(display))?;
+    world.apply(Event::Period(Duration::from_millis(20)))?;
+    world.host.advance(1);
+    let (_events, rx) = std::sync::mpsc::channel();
+    match world.run_by(rx, time) {
+        exact_game_native::Note::Closed(_) => {}
+        note => return Err(format!("the world ended with {note:?}")),
+    }
+    let pictures = std::mem::take(&mut *pictures.lock().unwrap());
+    Ok(pictures)
+}
+
+/// At rest, the run lost shows its first picture and the same repaint, once;
+/// moving, it shows the unbroken run's pictures at the same times, less the one
+/// its recovering turn did not show.
+fn lost_at_acquire(rest: bool, seed: Option<Seed>) -> Check {
+    let unbroken = pictures(rest, 0, seed)?;
+    let lost = pictures(rest, [6, 2][usize::from(rest)], seed)?;
+    let (shown, want) = (lost.len(), [unbroken.len() - 1, 2][usize::from(rest)]);
+    ensure!(
+        shown == want,
+        "the run whose device was lost at an acquire showed {shown} pictures, not {want}"
+    );
+    for (at, picture) in &lost {
+        let same = match rest {
+            true => Some(&unbroken[0]),
+            false => unbroken.iter().find(|u| u.0 == *at),
+        };
+        ensure!(
+            same.is_some_and(|u| u.1 == *picture),
+            "the picture shown at {at:?} after the device was lost differs from the unbroken run's"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_device_lost_at_the_acquire_draws_the_same_picture_once() {
+    if adapter("a_device_lost_at_the_acquire_draws_the_same_picture_once") {
+        lost_at_acquire(true, None).unwrap();
+        lost_at_acquire(false, None).unwrap();
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_device_lost_at_the_acquire_that_stops_the_world_or_skips_the_rebuild_is_refused() {
+    let test =
+        "seeded_a_device_lost_at_the_acquire_that_stops_the_world_or_skips_the_rebuild_is_refused";
+    if adapter(test) {
+        let seed = Some(Seed::AcquireLossStops);
+        refused(lost_at_acquire(true, seed), "the device is lost");
+        refused(lost_at_acquire(false, seed), "the device is lost");
+        let seed = Some(Seed::RebuildSkipped);
+        refused(lost_at_acquire(true, seed), "stale generation");
+    }
+}
+
 // 15 (of the fixes). Only a missing adapter skips a GPU test.
 
 #[test]

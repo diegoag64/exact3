@@ -10,6 +10,7 @@ Build: `cargo build --manifest-path gpu/Cargo.toml`.
 Test: `cargo test --manifest-path gpu/Cargo.toml`.
 Format: `cargo fmt --manifest-path gpu/Cargo.toml --all -- --check`.
 Lint: `cargo clippy --manifest-path gpu/Cargo.toml --all-targets -- -D warnings`.
+Check before reporting a change: `gpu/scripts/check` (format, then lints and tests in the development and the release profile with every target, and the executor's web lint). A test that reads a development-only counter carries `#[cfg(debug_assertions)]`.
 Web: `cargo build --manifest-path gpu/Cargo.toml -p exact-gpu-wgpu --target wasm32-unknown-unknown`.
 
 Non-test source ceilings: device 1,900 lines; wgpu 1,620 lines (120 lines allowed for surface attachment).
