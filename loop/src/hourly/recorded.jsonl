@@ -476,3 +476,5 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-replay -- --skip confirmed_log_is_bounded_at_two_lengths_and_excess_is_refused","seconds":5.103,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"game/spatial/scripts/three-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-spatial -- --skip fallback::","seconds":5.765,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun game/web/check.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-web","seconds":0.077,"build_seconds":0.0,"evidence":"apportioned"}

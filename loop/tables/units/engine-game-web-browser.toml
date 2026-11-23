@@ -1,0 +1,13 @@
+check = "bun game/web/check.mjs"
+
+builds = "The check builds the delivery Wasm and JavaScript before driving the game host in Chromium."
+
+exclusive = ["build-directory", "browser"]
+
+gate = false
+
+platform = "macos"
+
+paths = ["game/web", "game/core", "game/render-core", "game/2d", "game/mesh", "game/fixtures/drift"]
+
+reason = "The game Web host's wire, lifecycle, rendering and seeded browser acceptance runs hourly."

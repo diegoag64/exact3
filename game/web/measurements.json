@@ -1,0 +1,361 @@
+{
+  "status": "PASS",
+  "seed": "",
+  "browser": "156.0.8078.4",
+  "development": {
+    "checks": [
+      "picture",
+      "repeat",
+      "input",
+      "rest",
+      "backlog",
+      "resize",
+      "loss",
+      "panic",
+      "save"
+    ],
+    "failures": []
+  },
+  "checks": [
+    "picture",
+    "repeat",
+    "input",
+    "rest",
+    "backlog",
+    "resize",
+    "loss",
+    "panic",
+    "save"
+  ],
+  "failures": [],
+  "refusals": {
+    "load": "the bytes are not a save of this engine; fix: load a compatible save"
+  },
+  "rest": [
+    {
+      "bodies": 64,
+      "submissions": 0,
+      "polls": 0,
+      "callbacks": 0
+    },
+    {
+      "bodies": 512,
+      "submissions": 0,
+      "polls": 0,
+      "callbacks": 0
+    }
+  ],
+  "cpu": {
+    "blocks": [
+      0.31000001907348634,
+      0.2899999928474426,
+      0.2740000033378601,
+      0.26799998998641966,
+      0.2579999852180481,
+      0.23799999475479125,
+      0.24599998712539672,
+      0.2540000128746033,
+      0.26399999380111694,
+      0.2540000057220459
+    ],
+    "framesPerBlock": 50,
+    "warmup": 100,
+    "includes": "advance + frame + synchronous submit; GPU drain outside timing",
+    "median": 0.26399999380111694
+  },
+  "firstFrameMs": {
+    "samples": 30,
+    "median": 51.299999952316284,
+    "boundary": "navigation to worker ready after first frame submission"
+  },
+  "inputToPresented": "not measured",
+  "fixes": [
+    {
+      "name": "encoder-surface",
+      "status": "PASS",
+      "measured": {
+        "properties": [
+          "device",
+          "draw",
+          "pointer",
+          "wasm"
+        ],
+        "externalToken": "REFUSED"
+      }
+    },
+    {
+      "name": "queued-growth-64",
+      "status": "PASS",
+      "measured": {
+        "bodies": 64,
+        "immediateCopies": 0,
+        "stagedCopies": 1,
+        "queuedCopies": 1,
+        "queuedBytes": 3814,
+        "grew": true,
+        "overwritten": true,
+        "lossRefused": 2
+      }
+    },
+    {
+      "name": "queued-growth-512",
+      "status": "PASS",
+      "measured": {
+        "bodies": 512,
+        "immediateCopies": 0,
+        "stagedCopies": 1,
+        "queuedCopies": 1,
+        "queuedBytes": 23566,
+        "grew": true,
+        "overwritten": true,
+        "lossRefused": 2
+      }
+    },
+    {
+      "name": "rest-wake-clock",
+      "status": "PASS",
+      "measured": {
+        "restMs": 3000,
+        "callbacks": [
+          {
+            "ticks": 0,
+            "time": 3173.7
+          },
+          {
+            "ticks": 1,
+            "time": 3190.4
+          }
+        ]
+      }
+    },
+    {
+      "name": "held-recovery",
+      "status": "PASS",
+      "measured": {
+        "unsolicitedSubmits": 0,
+        "generation": 2,
+        "digests": [
+          "c30a9972d7d08f8a6653286f4e9e6c9d1d29e501bd0d8e1b6e30ac44bfda4275",
+          "603abfd7273494cb0452d3deb6a5174aa4a997b3fdd8dbb69040a17b7cdcfa19",
+          "dc443bfc56f6b7b820fc9b6df635553e9592f72ad3162c967a5e88c5388a4bb4"
+        ]
+      }
+    }
+  ],
+  "round": [
+    {
+      "name": "encoder-module",
+      "status": "PASS"
+    },
+    {
+      "name": "encoder-pointer",
+      "status": "PASS"
+    },
+    {
+      "name": "staged-growth",
+      "status": "PASS",
+      "measured": {
+        "grows": 1
+      }
+    },
+    {
+      "name": "rate",
+      "status": "PASS",
+      "measured": {
+        "ticks": 119,
+        "callbacks": 240,
+        "stallTicks": 4,
+        "cap": 4
+      }
+    },
+    {
+      "name": "wake-rate",
+      "status": "PASS"
+    },
+    {
+      "name": "suspended-advance",
+      "status": "PASS"
+    },
+    {
+      "name": "contact-capture",
+      "status": "PASS"
+    },
+    {
+      "name": "contact-blur",
+      "status": "PASS"
+    },
+    {
+      "name": "contact-suspend",
+      "status": "PASS"
+    },
+    {
+      "name": "atomic-resize",
+      "status": "PASS"
+    },
+    {
+      "name": "one-session",
+      "status": "PASS"
+    },
+    {
+      "name": "panic-message",
+      "status": "PASS"
+    },
+    {
+      "name": "arena-copies-64",
+      "status": "PASS",
+      "measured": {
+        "bodies": 64,
+        "immediateCopies": 0,
+        "stagedCopies": 1,
+        "bytes": 376
+      }
+    },
+    {
+      "name": "arena-copies-512",
+      "status": "PASS",
+      "measured": {
+        "bodies": 512,
+        "immediateCopies": 0,
+        "stagedCopies": 1,
+        "bytes": 376
+      }
+    }
+  ],
+  "visibility": {
+    "hidden": true,
+    "milliseconds": 3000,
+    "ticks": 0
+  },
+  "bytes": {
+    "profile": "release",
+    "files": [
+      {
+        "file": "fixture.wasm",
+        "raw": 500708,
+        "gzip": 181607,
+        "brotli": 141257
+      },
+      {
+        "file": "schema.mjs",
+        "raw": 758,
+        "gzip": 383,
+        "brotli": 329
+      },
+      {
+        "file": "protocol.mjs",
+        "raw": 613,
+        "gzip": 264,
+        "brotli": 213
+      },
+      {
+        "file": "refusals.json",
+        "raw": 1001,
+        "gzip": 459,
+        "brotli": 366
+      },
+      {
+        "file": "host.mjs",
+        "raw": 5709,
+        "gzip": 2096,
+        "brotli": 1798
+      },
+      {
+        "file": "worker.mjs",
+        "raw": 8286,
+        "gzip": 2921,
+        "brotli": 2535
+      },
+      {
+        "file": "wire.mjs",
+        "raw": 3872,
+        "gzip": 1571,
+        "brotli": 1376
+      },
+      {
+        "file": "record.mjs",
+        "raw": 1243,
+        "gzip": 618,
+        "brotli": 504
+      },
+      {
+        "file": "index.html",
+        "raw": 1234,
+        "gzip": 727,
+        "brotli": 554
+      },
+      {
+        "file": "ring/ring.mjs",
+        "raw": 30244,
+        "gzip": 9236,
+        "brotli": 8229
+      },
+      {
+        "file": "ring/command-reader.mjs",
+        "raw": 18218,
+        "gzip": 3185,
+        "brotli": 2768
+      },
+      {
+        "file": "ring/reply-schema.mjs",
+        "raw": 867,
+        "gzip": 441,
+        "brotli": 364
+      },
+      {
+        "file": "ring/shared/replies.mjs",
+        "raw": 2629,
+        "gzip": 1132,
+        "brotli": 1006
+      }
+    ],
+    "total": {
+      "raw": 575382,
+      "gzip": 204640,
+      "brotli": 161299
+    },
+    "ceiling": 122880,
+    "within": false,
+    "shaders": "WGSL strings and palette in fixture.wasm; the atlas is generated at startup",
+    "functionBodies": {
+      "exact-game-data": {
+        "bytes": 49185,
+        "functions": 307
+      },
+      "other": {
+        "bytes": 88522,
+        "functions": 569
+      },
+      "exact-game-core": {
+        "bytes": 81383,
+        "functions": 251
+      },
+      "exact-game-store": {
+        "bytes": 40751,
+        "functions": 263
+      },
+      "exact-game-render-core": {
+        "bytes": 51143,
+        "functions": 118
+      },
+      "standard generics": {
+        "bytes": 107847,
+        "functions": 1002
+      },
+      "drop glue": {
+        "bytes": 6584,
+        "functions": 153
+      },
+      "formatting, strings and panics": {
+        "bytes": 17028,
+        "functions": 139
+      },
+      "slice sort": {
+        "bytes": 4233,
+        "functions": 18
+      }
+    },
+    "codeBytes": 446676,
+    "dataBytes": 45788,
+    "compressor": "Bun 1.3.14 gzipSync and brotliCompressSync defaults"
+  }
+}

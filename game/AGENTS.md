@@ -26,6 +26,7 @@ An optional engine, written fresh (LLP 1183), in a workspace of its own: nothing
 | `exact-game-drift` | `fixtures/drift` | The game the acceptance check runs. |
 | `exact-game-bench` | `bench` | The two measurements of LLP 1183 §8. |
 | `exact-game-compare` | `trials/compare` | A comparison trial over fixed simulations and cost laws. |
+| `exact-game-web` | `web` | The Wasm host boundary, bounded refusal reports and browser fixture. |
 
 No cargo features, no `build.rs`, no other dependency but the device's commands (`../gpu/device`), and in the render core's tests the executor that draws them (`../gpu/wgpu`). A capability is its own crate.
 

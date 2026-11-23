@@ -1,0 +1,16 @@
+{
+  "start": { "id": "integer", "canvas": "canvas", "facts": "size", "options": "object" },
+  "input": { "id": "integer", "kind": "object" },
+  "advance": { "id": "integer", "n": "integer" },
+  "draw": { "id": "integer", "phase": "number" },
+  "resize": { "id": "integer", "facts": "size" },
+  "clock": { "id": "integer", "value": "clock" },
+  "suspend": { "id": "integer", "value": "boolean" },
+  "state": { "id": "integer" },
+  "save": { "id": "integer" },
+  "load": { "id": "integer", "bytes": "bytes" },
+  "barrier": { "id": "integer" },
+  "stop": { "id": "integer" },
+  "reply": { "id": "integer", "result": "any", "error": "string" },
+  "failure": { "error": "string" }
+}

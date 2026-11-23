@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-web"
+measured_ms = 77
+budget_ms = 200
+readings_ms = [77, 68, 69, 77, 72]
+
+gate = true
+
+paths = ["game/web"]
+
+reason = "The native web bridge and fixture laws block changes to the game web crate."

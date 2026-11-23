@@ -1,0 +1,16 @@
+[package]
+name = "exact-game-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+exact-game-core.workspace = true
+exact-game-render-core.workspace = true
+exact-gpu-device.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(web_seed_sessions)'] }

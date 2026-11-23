@@ -342,6 +342,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-web"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-render-core",
+ "exact-gpu-device",
+]
+
+[[package]]
+name = "exact-game-web-fixture"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-core",
+ "exact-game-drift",
+ "exact-game-render-core",
+ "exact-game-web",
+ "exact-gpu-device",
+]
+
+[[package]]
 name = "exact-gpu-device"
 version = "0.1.0"
 
@@ -1015,9 +1036,9 @@ dependencies = [
 
 [[package]]
 name = "wgpu-core-deps-windows-linux-android"
-version = "30.0.1"
+version = "30.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7586165fd5f6d881cb9ce4bb71f40d6caab2c0f1837e3fc1d9788a197fb6004f"
+checksum = "1331b08fa2362c5d454eccc4448e6e4f01eccfea569a00e310adbfc4415f2bdc"
 dependencies = [
  "wgpu-hal",
 ]

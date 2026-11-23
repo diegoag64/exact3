@@ -1,0 +1,114 @@
+// Mutations replace release operations in the check copy, never production hooks.
+export function instrument(host, worker, seed, html = '') {
+  host = host.replace('// Test control seam.', "armResume: () => request('armResume'), firstResumed: async () => { for (;;) { const s = await request('stats'); if (s.firstResumed) return s.firstResumed; await new Promise(r => setTimeout(r, 5)); } }, stats: () => request('stats'), lose: () => request('lose'), measure: () => request('measure'), rate: () => request('rate'), wakeTick: () => request('wakeTick'), growNext: () => request('growNext'), resizeTest: (width, height, ratio) => resize({ width, height, ratio }), rawInput: bytes => request('rawInput', { bytes }),");
+  if (html) html = html.replace('allowFallback: query.has(\'allow-fallback\'),', 'wasm: query.get(\'wasm\') ?? \'\', rawArgs: query.get(\'raw-args\') ?? \'\', allowFallback: query.has(\'allow-fallback\'),');
+  worker = worker.replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'");
+  worker = worker.replace('const args = encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);',
+    'const args = options.rawArgs ? Uint8Array.from(options.rawArgs.split(\',\'), Number) : encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);');
+  worker = worker.replace('// Test worker seam.', `const counts = { submits: 0, polls: 0, ticks: 0, callbacks: 0, grows: 0, copies: 0, copied: 0, arena: 0, events: [] };
+let testingClock = false, fakeTime = 0, growAfterSubmit = false, captureResume = false;
+const clockNow = () => testingClock ? fakeTime : performance.now();
+const requestFrame = cb => testingClock ? 0 : requestAnimationFrame(cb);
+const nativeAdvance = advance;
+`);
+  worker = worker.replaceAll('performance.now()', 'clockNow()').replace('fakeTime : clockNow()', 'fakeTime : performance.now()').replaceAll('requestAnimationFrame(now =>', 'requestFrame(now =>');
+  worker = worker.replace('const digest = inspect ?', 'if (inspect) counts.frame = [...output()]; const digest = inspect ?');
+  worker = worker.replace('async function live(now) {', 'async function live(now) { counts.callbacks++;');
+  worker = worker.replace('if (changed || wants() || inputPending) schedule();', `if (counts.wakeCallbacks?.length < 2) counts.wakeCallbacks.push({ ticks: counts.ticks - counts.wakeStart, time: now });
+  if (captureResume === 'next') { counts.firstResumed = state(); held = true; captureResume = false; }
+  if (changed || wants() || inputPending) schedule();`);
+  worker = worker.replace("case 'suspend': stopCallback();", "case 'suspend': if (captureResume) captureResume = data.value ? 'hidden' : 'next'; stopCallback();");
+  worker = worker.replace("invoke('input'); inputPending", "invoke('input'); if (!held && !counts.wakeCallbacks) { counts.wakeCallbacks = []; counts.wakeStart = counts.ticks; } counts.events.push(data.kind); inputPending");
+  worker = worker.replace('if (!await drain()) return;', `if (growAfterSubmit) {
+    growAfterSubmit = false; const buffer = wasm.memory.buffer;
+    wasm.allocate(pointer, buffer.byteLength + 1024 * 1024);
+    if (buffer.byteLength === 0) counts.grows++;
+  } if (!await drain()) return;`);
+  worker = worker.replace("const advance = n => {", "const advance = n => { counts.ticks += n;");
+  worker = worker.replace('const binding = bindEncoder', 'const binding = bindEncoder');
+  worker = worker.replace('held = options.held ?? false;', `
+      const slice = Uint8Array.prototype.slice;
+      Uint8Array.prototype.slice = function(...args) {
+        if (this.buffer === wasm.memory.buffer) { counts.copies++; counts.copied += this.byteLength; }
+        return slice.apply(this, args);
+      };
+      const submit = submitFrame, poll = device.poll.bind(device);
+      submitFrame = (...args) => { counts.submits++; const result = submit(...args); counts.arena = wasm.output_arena_len(pointer); return result; };
+      device.poll = (...args) => { counts.polls++; return poll(...args); };
+      held = options.held ?? false;`);
+  worker = worker.replace('// Test message seam.', `case 'stats': return { ...counts, generation: device.generation() };
+    case 'rawInput': put(Uint8Array.from(data.bytes)); invoke('input'); return;
+    case 'armResume': captureResume = 'armed'; counts.firstResumed = null; return;
+    case 'growNext': growAfterSubmit = true; return;
+    case 'wakeTick': {
+      stopCallback(); testingClock = true; fakeTime = 0; last = 0; remainder = 0; held = false; inputPending = false;
+      const before = counts.ticks, callbacks = counts.callbacks; wake();
+      for (let i = 1; i <= 2 && callback !== undefined; i++) { callback = undefined; fakeTime = i * 1000 / 120; await live(fakeTime); }
+      stopCallback(); held = true; testingClock = false;
+      return { ticks: counts.ticks - before, callbacks: counts.callbacks - callbacks };
+    }
+    case 'rate': {
+      stopCallback(); testingClock = true; fakeTime = 0; last = 0; remainder = 0; held = false;
+      const before = counts.ticks, callbacks = counts.callbacks; schedule();
+      for (let i = 1; i <= 240; i++) {
+        fakeTime = i * 1000 / 120;
+        await dispatch({ type: 'input', kind: { name: 'Pointer', 0: { position: [i, i], view_size: [34816, 34816], view: 0, phase: { name: 'Move' }, ray: null } } });
+        callback = undefined; await live(fakeTime);
+      }
+      const ticks = counts.ticks - before, callbacksRun = counts.callbacks - callbacks;
+      fakeTime += 3000; callback = undefined; await live(fakeTime);
+      const stallTicks = counts.ticks - before - ticks;
+      stopCallback(); held = true; testingClock = false;
+      return { ticks, callbacks: callbacksRun, stallTicks, cap };
+    }
+    case 'lose': raw.destroy(); await device.lost(); return;
+    case 'measure': {
+      const blocks = [];
+      for (let block = 0; block < 12; block++) {
+        let elapsed = 0;
+        for (let i = 0; i < 50; i++) {
+          const begin = performance.now(); advance(1); submitFrame(++submission, 0, 1);
+          elapsed += performance.now() - begin; await drain();
+        }
+        if (block >= 2) blocks.push(elapsed / 50);
+      }
+      return { blocks, framesPerBlock: 50, warmup: 100, includes: 'advance + frame + synchronous submit; GPU drain outside timing' };
+    }`);
+  const replace = (from, to) => { if (!worker.includes(from)) throw Error(`seed source missing: ${seed}`); worker = worker.replace(from, to); };
+  if (seed === 'rest-wake') replace('if (resting) { last = now; remainder = 0; resting = false; }', 'resting = false;');
+  if (seed === 'held-recovery') replace('if (!held) await draw(1, false); watchLoss();', 'await draw(1, false); watchLoss();');
+  if (seed === 'clock-picture') replace('async function draw(phase, inspect = true) {', 'async function draw(phase, inspect = true) { phase = (performance.now() % 1000) / 1000;');
+  if (seed === 'input') replace("invoke('input');", '/* dropped admission */');
+  if (seed === 'rest') { replace('const changed = wants();', 'const changed = true;'); }
+  if (seed === 'backlog') {
+    replace('Math.min(Math.max(0, now - last), cap * step)', 'Math.max(0, now - last)');
+    replace('Math.min(cap, Math.floor(remainder / step))', 'Math.floor(remainder / step)');
+  }
+  if (seed === 'rest-callback') replace('if (changed || wants() || inputPending) schedule(); else resting = true;', 'schedule();');
+  if (seed === 'wake') replace('const wake = () => { inputPending = true; schedule(); };', 'const wake = () => schedule();');
+  if (seed === 'rate') replace('if (due) { advance(due); inputPending = false; }', 'if (due || inputPending) { advance(Math.max(1, due)); inputPending = false; }');
+  if (seed === 'suspended-advance') replace("if (suspended) throw Error('session suspended; fix: resume before advancing');", '');
+  if (seed === 'typed-refusal') replace('return decodeRefusal(bytes, refusals) ?? refusal(new TextDecoder().decode(bytes));', "return refusal('E0001');");
+  if (seed === 'panic-message') replace('const refusal = raw => refusals[raw] ?', 'const refusal = raw => false ?');
+  if (seed === 'contact-capture') host = host.replace("listen(canvas, 'lostpointercapture', e => cancel(e.pointerId));", '');
+  if (seed === 'contact-blur') host = host.replace("listen(canvas, 'blur', release); listen(window, 'blur', release);", '');
+  if (seed === 'contact-suspend') host = host.replace('if (value) release();', '');
+  if (seed === 'atomic-resize') host = host.replace('n >= 1 && n <= 8192', 'n > 0 && n <= 8192');
+  if (seed === 'resize') host = host.replace('ratio = Math.fround(ratio);', 'ratio = 1;');
+  if (seed === 'loss') replace("invoke('rebuild', device.generation());", '/* missing rebuild */');
+  if (seed === 'panic') replace('if (wasm?.panicked(pointer)) fail(error);', '/* missing fatal panic notification */');
+  if (seed === 'save') replace("invoke('load'); inputPending", '/* ignored load */ inputPending');
+  return { host, worker, html };
+}
+
+export function ringSeed(source, seed) {
+  if (seed === 'encoder-token') return source.replace('bind({wasm,pointer,draw:', 'bind({wasm,pointer,frame:()=>Object.freeze({}),draw:');
+  if (seed === 'queued-borrow') return source.replace('if(encoded){work.bytes=work.bytes.slice();work.owned=true;}', 'if(encoded)work.owned=true;');
+  if (seed === 'picture') return source.replace('const bytes=new Uint8Array(memory.buffer,output(pointer),output_len(pointer));', `const bytes=new Uint8Array(memory.buffer,output(pointer),output_len(pointer));
+        for(let i=0;i<bytes.length-4;i++)if(bytes[i]===60&&bytes[i+1]===90&&bytes[i+2]===200&&bytes[i+3]===255)bytes[i]=255;`);
+  if (seed === 'encoder-module') return source.replace("if(!(module instanceof WebAssembly.Module))throw Error('encoder module required; fix: pass a compiled WebAssembly.Module');", "if(!(module instanceof WebAssembly.Module))return {};");
+  if (seed === 'encoder-pointer') return source.replace("||'pointer' in options", '');
+  if (seed === 'arena-borrow') return source.replace('if(work.encoded&&!work.owned)work.frame.bytes=work.frame.bytes.slice();', '');
+  if (seed === 'arena-copy') return source.replace('r.at=16;r.end=end;', 'frameCopy(bytes);r.at=16;r.end=end;').replace('const visitCommand=readCommand;', 'const visitCommand=readCommand; const frameCopy = bytes => bytes.slice();');
+  return source;
+}

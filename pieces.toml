@@ -1903,3 +1903,12 @@ seeded = "cargo test --manifest-path game/scenario/Cargo.toml seeded_"
 interface = "game/scenario/src/lib.rs"
 ceiling = 1850
 grow = []
+
+# The Wasm host boundary and bounded refusal reports.
+[[piece]]
+path = "game/web"
+check = "cargo test --manifest-path game/web/fixture/Cargo.toml native_script_matches_the_pin"
+seeded = "cargo test --manifest-path game/web/fixture/Cargo.toml seeded_wrong_tick_is_refused_by_the_pin"
+interface = "game/web/src/lib.rs"
+ceiling = 1086
+grow = []

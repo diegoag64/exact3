@@ -68,6 +68,7 @@ grow = [
   [5, "The game base's four blocking rows and whole-workspace row build in the game workspace's build directory."],
   [7, "The renderer layer's seven blocking and hourly rows build in the game workspace's build directory."],
   [11, "The core-only capability layer's eleven blocking and hourly rows build in the game workspace's build directory."],
+  [2, "The browser host's native and browser rows build in the game workspace's build directory."],
 ]
 
 [measured_seconds]
