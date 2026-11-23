@@ -13,11 +13,15 @@
 //! commit that is not light waits is served once more behind those calls, and one
 //! answered `Busy` is sent again on that reply.
 //!
-//! Beside some shapes a person posts a window of 50 of the rows kept every 250 ms and
-//! a strict one-row edit of one every 500 ms, on one clock. The clocks are in µs, two
+//! Beside some shapes a person posts a window of 50 rows every 250 ms, by turns of the
+//! rows kept and at the first deleted key, and a strict one-row edit of a row kept
+//! every 500 ms, on one clock. The clocks are in µs, two
 //! phones': a call of the worker's own that flushes no file, one that flushes any, a
-//! file flush inside a commit, and a window. Without a person the turns do not depend
-//! on the clock, so one drop is timed on both.
+//! file flush inside a commit, a window, a row of a commit, accepted or refused, and a
+//! file call of a window that reads through deletes. The window due with an edit is
+//! posted behind it and begins at the first deleted key, inside the span being dropped:
+//! it is charged the file calls it makes. Without a person the turns do not depend on
+//! the clock, so one drop is timed on all.
 //!
 //! Counted: the bytes the worker's calls and the slices inside commits wrote; each
 //! publication that left the oldest run another length, which wrote that run whole;
@@ -25,16 +29,32 @@
 //! reply, in calls and in the bytes maintenance wrote meanwhile; each commit's charge,
 //! at the charge for a byte it was accepted at; the shortest the oldest run was; the
 //! bytes in files over live bytes; the commits served once more and the `Busy` replies;
-//! and the calls and the time each of the person's requests waited.
+//! and the calls, the commits of the drop served and the time each of the person's
+//! requests waited.
 use super::super::even::at;
 use super::*;
 use exact_store_api::Refusal;
 use std::collections::VecDeque;
 
-/// A call that flushes nothing, one that flushes, a flush inside a commit, a window.
-const CLOCKS: [(&str, [u64; 4]); 2] = [
-    ("the faster phone", [470, 13_000, 1_000, 1_000]),
-    ("the slower phone", [830, 20_000, 5_000, 2_000]),
+/// A call that flushes nothing, one that flushes, a flush inside a commit, a window, and
+/// a row of a commit the store accepts and of one it refuses: a commit is one call into
+/// the module, which decodes its entries and applies them where it accepts them, and the
+/// worker takes no request while it runs. The slower phone read three commits at the
+/// limit, 51,200 rows, at 1,215 to 1,233 ms accepted, their seven flushes in it, and the
+/// two it refused first, 31,782 rows, at 288 to 298 ms. No commit's own time is read on
+/// the faster phone: its rows are the slower's by the fill's rows on the two clocks, 30
+/// to 80 (`fill.rs`). Last, a file call of a window at the first deleted key, which
+/// reads through the deletes: the slower phone's took 58 to 81 ms at the median over
+/// 1,266 to 1,656 reads and 117 to 163 ms at the most over 2,000 to 2,977, and the
+/// faster's is that by the two clocks' windows. The last clock is the seed: a commit
+/// charged its flushes alone.
+const CLOCKS: [(&str, [u64; 7]); 3] = [
+    ("the faster phone", [470, 13_000, 1_000, 1_000, 9, 3, 25]),
+    ("the slower phone", [830, 20_000, 5_000, 2_000, 23, 9, 50]),
+    (
+        "the slower phone with a commit charged its flushes alone",
+        [830, 20_000, 5_000, 2_000, 0, 0, 50],
+    ),
 ];
 
 /// The rows of the largest batch of deletes: 4 MiB over a row's five keys, 176 bytes,
@@ -77,6 +97,9 @@ struct Shape {
     /// The worker's own calls between a reply and the next commit, where work is in flight.
     lag: u64,
     pace: Pace,
+    /// The rows of a batch of the fill that left the store: relaxed, at the batch limit
+    /// with one strict commit behind the last, or smaller with each tenth strict.
+    fill: u64,
 }
 
 const fn shape(name: &'static str, batch: u64, strict: u64) -> Shape {
@@ -88,6 +111,7 @@ const fn shape(name: &'static str, batch: u64, strict: u64) -> Shape {
         person: None,
         lag: 1,
         pace: Pace::Worker,
+        fill: FILLS,
     }
 }
 
@@ -105,9 +129,11 @@ struct Posted {
     batch: Option<(Batch, Durability)>,
     /// The request's bytes (`INTERFACE.md`), none for a read.
     bytes: usize,
-    /// The worker's calls and each clock when it was first posted.
+    /// The worker's calls, the drop's commits it had served, a refused one counted, and
+    /// each clock when it was first posted.
     calls: u64,
-    due: [u64; 2],
+    served: u64,
+    due: [u64; 3],
     /// A commit refused as busy that waits at the head to be served once more.
     tried: bool,
     /// What maintenance had written and the drop's commits had been charged when it
@@ -117,6 +143,9 @@ struct Posted {
     before: u64,
     owes: u64,
 }
+
+/// A person's request: the calls and the µs it waited, and the drop's commits served.
+type Wait = (u64, u64, u64);
 
 enum Turn {
     Call,
@@ -145,24 +174,30 @@ struct Count {
     /// The publications that left the oldest run another length, and their bytes.
     oldest: (u64, u64),
     /// Each clock at the last reply of the drop's commits, and at rest.
-    replied: [u64; 2],
-    rested: [u64; 2],
+    replied: [u64; 3],
+    rested: [u64; 3],
     /// What maintenance wrote, to the last reply and through the rest.
     behind: u64,
     written: u64,
     /// Each of the drop's commits: the calls and each clock between its post and its reply.
-    waits: Vec<(u64, [u64; 2])>,
+    waits: Vec<(u64, [u64; 3])>,
     /// The most bytes in files over live bytes, in thousandths, and at rest.
     ratio: u64,
     rest: u64,
-    /// The person's windows and edits: the calls ahead of each and its wait in µs, and
-    /// the windows that did not return their 50 rows.
-    windows: Vec<(u64, u64)>,
-    edits: Vec<(u64, u64)>,
+    /// The person's windows and edits: the calls ahead of each, its wait in µs and the
+    /// drop's commits served ahead of it; and the windows that did not return their 50
+    /// rows.
+    windows: Vec<Wait>,
+    edits: Vec<Wait>,
+    /// The windows at the first deleted key, and the file calls each made.
+    inside: Vec<Wait>,
+    reads: Vec<u64>,
     short: u64,
-    /// The charge for a byte when the drop began, and the oldest run's length then.
+    /// The charge for a byte when the drop began, and the oldest run's length then,
+    /// with the lengths of the runs above it.
     rate: u64,
     run: u64,
+    above: Vec<u64>,
     /// The drop's commits that were not light: of more than 4,096 request bytes.
     heavy: u64,
     /// The charge of the drop's commits by their entries, each at the charge for a
@@ -181,8 +216,9 @@ struct Sim {
     store: Session,
     rows: u64,
     shape: Shape,
-    now: [u64; 2],
+    now: [u64; 3],
     calls: u64,
+    served: u64,
     waiting: VecDeque<Posted>,
     held: Option<(Posted, bool)>,
     /// The length of the oldest run listed, and the rows of the drop accepted.
@@ -222,21 +258,62 @@ fn sent(store: &mut Session, batch: &Batch, durability: Durability) {
     store.own();
 }
 
+/// The calls the worker makes between a reply and the next batch of a fill at its pace,
+/// where work is in flight. With eight the fill of 512,000 rows in batches of 1,000
+/// rests in the four runs the slower phone's fill left, the three above the oldest to
+/// the byte; with one to four it rests in one run, and with sixteen in three.
+const BETWEEN: u64 = 8;
+
+/// A commit at the worker's pace with no request beside it: one the store refuses as
+/// busy is served once more behind the calls it waits for, its reply is held while it
+/// waits for a call, and `BETWEEN` calls follow the reply where work is in flight.
+fn paced(store: &mut Session, batch: &Batch, durability: Durability) {
+    let mut tried = 0;
+    while let Err(refusal) = store.commit(batch, durability) {
+        assert_eq!(refusal, Refusal::Busy);
+        let _ = store.maintain();
+        while store.debt.state(0) == 1 {
+            let _ = store.maintain();
+        }
+        tried += 1;
+        assert!(tried < 1 << 20, "a batch of the fill is refused for ever");
+    }
+    if store.debt.state(request(batch)) == 1 {
+        while store.debt.state(0) == 1 {
+            let _ = store.maintain();
+        }
+    }
+    for _ in 0..BETWEEN {
+        if store.debt.state(0) == 2 {
+            let _ = store.maintain();
+        }
+    }
+}
+
 /// The files of a store of `rows` rows of the harness at rest, filled in relaxed
-/// batches at the batch limit with one strict commit behind the last.
-fn filled_files(rows: u64) -> Vec<Vec<u8>> {
+/// batches of `fill` rows with one strict commit behind the last: at the batch limit,
+/// each sent behind the calls the debt owes; smaller, each tenth strict, at the
+/// worker's pace.
+fn filled_files(rows: u64, fill: u64) -> Vec<Vec<u8>> {
     let mut store = Session::open(crate::debt::Seed::Sound, Options::default());
     store.sizes = Some(request);
-    for from in (0..rows).step_by(FILLS as usize) {
-        let entries = (from..rows.min(from + FILLS)).flat_map(|at| harness(at, 0));
-        sent(
-            &mut store,
-            &Batch::new(entries).unwrap(),
-            Durability::Relaxed,
-        );
-    }
     let last = Batch::new(queued(rows - 1)).unwrap();
-    sent(&mut store, &last, Durability::Strict);
+    if fill != FILLS {
+        paced(&mut store, &last, Durability::Strict);
+    }
+    for (place, from) in (0..rows).step_by(fill as usize).enumerate() {
+        let entries = (from..rows.min(from + fill)).flat_map(|at| harness(at, 0));
+        let strict = usize::from(fill != FILLS && place % 10 == 9);
+        let durability = [Durability::Relaxed, Durability::Strict][strict];
+        let batch = Batch::new(entries).unwrap();
+        match fill == FILLS {
+            true => sent(&mut store, &batch, durability),
+            false => paced(&mut store, &batch, durability),
+        }
+    }
+    if fill == FILLS {
+        sent(&mut store, &last, Durability::Strict);
+    }
     rest(&mut store);
     store.left()
 }
@@ -252,6 +329,7 @@ impl Sim {
         let count = Count {
             rate: crate::debt::rate(store.pool.held()),
             run: store.listed().0.last().copied().unwrap(),
+            above: store.listed().0.split_last().unwrap().1.to_vec(),
             least: store.listed().0.last().copied().unwrap(),
             ..Count::default()
         };
@@ -260,8 +338,9 @@ impl Sim {
             store,
             rows,
             shape,
-            now: [0; 2],
+            now: [0; 3],
             calls: 0,
+            served: 0,
             waiting: VecDeque::new(),
             held: None,
             dropped: 0,
@@ -272,12 +351,19 @@ impl Sim {
         }
     }
 
-    fn post(&mut self, ask: Ask, batch: Option<(Batch, Durability)>, into: u64, due: [u64; 2]) {
+    fn post(
+        &mut self,
+        ask: Ask,
+        batch: Option<(Batch, Durability)>,
+        into: [u64; 2],
+        due: [u64; 3],
+    ) {
         self.waiting.push_back(Posted {
             ask,
             bytes: batch.as_ref().map_or(0, |batch| request(&batch.0)),
             batch,
-            calls: self.calls - into,
+            calls: self.calls - into[0],
+            served: self.served - into[1],
             due,
             tried: false,
             wrote: self.store.store.written().maintained,
@@ -348,8 +434,10 @@ impl Sim {
             return Turn::Idle;
         };
         let Some((batch, durability)) = &head.batch else {
-            let seen = self.window(head.ask);
+            let (seen, read) = self.window(head.ask);
             self.spend(3, 1);
+            self.spend(6, read.unwrap_or(0));
+            self.count.reads.extend(read);
             return Turn::Reply(head, seen);
         };
         let before = self.store.flushed();
@@ -361,6 +449,12 @@ impl Sim {
         };
         let after = self.store.flushed();
         self.spend(2, after[0] + after[1] - before[0] - before[1]);
+        let rows = match head.ask {
+            Ask::Drop(rows) => rows,
+            _ => 1,
+        };
+        self.spend([5, 4][usize::from(good)], rows);
+        self.served += u64::from(matches!(head.ask, Ask::Drop(_)));
         if good && rested {
             self.rate = crate::debt::rate(self.store.pool.held());
         }
@@ -397,18 +491,26 @@ impl Sim {
         Turn::Reply(head, good)
     }
 
-    /// A window of 50 rows, and whether it returned them.
-    fn window(&mut self, ask: Ask) -> bool {
+    /// A window of 50 rows, and whether it returned them. One at the first deleted key
+    /// returns the rows that follow the drop's accepted commits, is judged by their
+    /// count, and is read with the file calls it made.
+    fn window(&mut self, ask: Ask) -> (bool, Option<u64>) {
         let Ask::Window(from) = ask else {
             unreachable!()
         };
-        let (low, mut next, mut seen) = (key(from), from, true);
+        let (low, high, mut next, mut seen) = (key(from), b"n".to_vec(), from, true);
         let range = Range {
             lo: Bound::Included(&low),
-            hi: Bound::Unbounded,
+            hi: Bound::Excluded(&high),
             limit: 50,
             reverse: false,
         };
+        let kept = self.rows - self.rows / 10;
+        if from == kept {
+            let (answer, rows, calls) = self.store.ranged(range, true);
+            let left = (self.rows - kept - self.dropped).min(50);
+            return (answer == Ok(()) && rows == left, Some(calls));
+        }
         let owed = self.store.store.written().owes;
         let ranged = self.store.store.range(range, &mut |found, _| {
             seen &= found == key(next);
@@ -416,32 +518,37 @@ impl Sim {
             true
         });
         self.store.debt.read(owed, self.store.store.written());
-        ranged == Ok(()) && seen && next == from + 50
+        (ranged == Ok(()) && seen && next == from + 50, None)
     }
 
-    /// The person's arrivals that fell due in the turn that began at `began`: `call`
-    /// says that turn was a call of the worker's own, which is then counted ahead. A
-    /// window is of 50 of the rows kept, and an edit is the harness's of one of them.
-    fn arrive(&mut self, clock: usize, began: u64, call: bool, next: &mut [u64; 2]) {
+    /// The person's arrivals that fell due in the turn that began at `began`: `turn`
+    /// says that turn was a call of the worker's own, or served a commit of the drop,
+    /// which is then counted ahead. An edit is the harness's of one of the rows kept. The
+    /// window due with it is posted behind it and begins at the first deleted key; the
+    /// window between two edits is of 50 of the rows kept.
+    fn arrive(&mut self, clock: usize, began: u64, turn: [bool; 2], next: &mut [u64; 2]) {
         let kept = self.rows - self.rows / 10;
         loop {
-            let which = usize::from(next[1] < next[0]);
+            let which = usize::from(next[1] <= next[0]);
             let due = next[which];
             if due > self.now[clock] {
                 return;
             }
-            let into = u64::from(call && due > began);
+            let into = turn.map(|turn| u64::from(turn && due > began));
             let scattered = |turn: u64| turn.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
             if which == 0 {
-                let from = (scattered(due / 250_000) * (kept - 50)) >> 32;
-                self.post(Ask::Window(from), None, into, [due; 2]);
+                let from = match due % 500_000 {
+                    0 => kept,
+                    _ => (scattered(due / 250_000) * (kept - 50)) >> 32,
+                };
+                self.post(Ask::Window(from), None, into, [due; 3]);
             } else {
                 let at = (scattered(self.edits) * kept) >> 32;
                 let version = &mut self.versions[at as usize];
                 let batch = edited(at, *version, self.edits, Edit::Harness, self.rows);
                 *version += 1;
                 self.edits += 1;
-                self.post(Ask::Edit, Some((batch, Durability::Strict)), into, [due; 2]);
+                self.post(Ask::Edit, Some((batch, Durability::Strict)), into, [due; 3]);
             }
             next[which] += [250_000, 500_000][which];
         }
@@ -472,14 +579,14 @@ impl Sim {
         loop {
             while next < self.rows && (shape.ahead || posting == Some(0)) {
                 let (to, ask, batch) = self.batch(next, posted);
-                self.post(ask, Some(batch), 0, self.now);
+                self.post(ask, Some(batch), [0; 2], self.now);
                 (next, posted, posting) = (to, posted + 1, None);
             }
             turns += 1;
             assert!(turns < 1 << 28, "the queue did not empty");
-            let began = self.now;
+            let (began, served) = (self.now, self.served);
             let turn = self.turn();
-            let call = matches!(turn, Turn::Call);
+            let call = [matches!(turn, Turn::Call), self.served > served];
             match turn {
                 Turn::Call => posting = posting.map(|left: u64| left.saturating_sub(1)),
                 Turn::Served => {}
@@ -489,10 +596,14 @@ impl Sim {
                         let waited = (
                             self.calls - posted.calls,
                             self.now[clock] - posted.due[clock],
+                            self.served - posted.served,
                         );
-                        let window = posted.ask != Ask::Edit;
-                        [&mut self.count.edits, &mut self.count.windows][usize::from(window)]
-                            .push(waited);
+                        let inside = Ask::Window(self.rows - self.rows / 10);
+                        match posted.ask {
+                            Ask::Edit => self.count.edits.push(waited),
+                            ask if ask == inside => self.count.inside.push(waited),
+                            _ => self.count.windows.push(waited),
+                        }
                         self.count.short += u64::from(!good);
                     }
                     _ if !good => {
@@ -501,7 +612,7 @@ impl Sim {
                         self.waiting.push_back(posted);
                     }
                     _ => {
-                        let waited = [0, 1].map(|clock| self.now[clock] - posted.due[clock]);
+                        let waited = [0, 1, 2].map(|clock| self.now[clock] - posted.due[clock]);
                         self.count.waits.push((self.calls - posted.calls, waited));
                         let wrote = self.store.store.written().maintained - posted.wrote;
                         let (was, over) = (self.count.over > 0, wrote > posted.owes);
@@ -574,7 +685,7 @@ fn thousandths(ratio: u64) -> String {
 }
 
 /// The calls ahead of the request at `part` in 100, and its wait.
-fn spread(waits: &[(u64, u64)], part: usize) -> String {
+fn spread(waits: &[Wait], part: usize) -> String {
     let mut calls: Vec<u64> = waits.iter().map(|wait| wait.0).collect();
     calls.sort_unstable();
     let mut late: Vec<u64> = waits.iter().map(|wait| wait.1).collect();
@@ -656,12 +767,60 @@ fn allowed(count: &Count, shape: Shape) -> Result<Allowed, String> {
     })
 }
 
-/// The law. Beside a person: an edit and a window each wait for at most one call at
-/// the 95th percentile, and for at most `calls` calls where `calls` is stated. Every
+/// What the law allows a person's request beside a drop, between its post and its
+/// reply: calls of the worker's own, and commits of the drop served, a refused one
+/// counted. The worker takes no request while it serves a commit, which is one call
+/// into the module for all its entries.
+#[derive(Clone, Copy)]
+struct Beside {
+    calls: u64,
+    served: u64,
+}
+
+/// Beside commits that are served at once and flushed before they stand alone past five
+/// sixths of a bound: the call under way and the commit under way.
+const ONE: Beside = Beside {
+    calls: 1,
+    served: 1,
+};
+
+/// Beside commits at the batch limit: the commit under way, served once more where the
+/// store refused it first, and the calls that flush it, since an edit is light and
+/// waits while the batch stands alone in the logs past five sixths of a bound. The
+/// batch's 4 MiB are 128 slices; the run's own blocks, its publication and the flush a
+/// refused commit waits for are fewer than as many again.
+const LIMITS: Beside = Beside {
+    calls: 2 * FLUSH,
+    served: 2,
+};
+
+/// The slower phone beside three strict commits of 19,418, 19,418 and 12,364 rows over a
+/// store filled in relaxed batches of 1,000 rows with each tenth strict: the most an
+/// edit and a window at the first deleted key, posted together, waited from post to
+/// reply, in µs, in its two runs. The model reads each within a fifth of them on that
+/// phone's clock: its commit of one size took 448 to 524 ms on the phone, and its
+/// seconds are a clock's. The phone's window of the rows kept waited as long, since its
+/// page posted all three together behind the packet it was building; the model's is
+/// posted 250 ms behind the edit and is not held to the phone's.
+const PHONE: [[u64; 2]; 2] = [[995_950, 1_062_760], [1_102_420, 1_182_060]];
+
+/// The person's requests of `waits` that waited for a commit of the drop or for more
+/// than one call.
+fn held_up(waits: &[Wait]) -> u64 {
+    waits.iter().filter(|wait| wait.0 > 1 || wait.2 > 0).count() as u64
+}
+
+/// The law. Beside a person each request waits for at most `beside`'s calls and commits.
+/// Where that is one call it holds at the 95th percentile as at the most. Beside
+/// commits at the limit the 95th percentile is not judged: the requests that wait are
+/// those posted while one commit is served and flushed, a twentieth of all or so, and
+/// the 95th is one of them or not by a single request. They are counted in its place:
+/// for each commit, no more than the person posts in the longest wait, and one. On the
+/// slower phone's clock, over the phone's store and commits, the longest waits of an
+/// edit and of a window at the first deleted key are the phone's within a fifth. Every
 /// failure is stated.
-fn law(count: &Count, shape: Shape, calls: Option<u64>) -> Result<(), String> {
+fn law(count: &Count, shape: Shape, beside: Option<Beside>) -> Result<(), String> {
     let (allowed, mut failed) = (allowed(count, shape)?, Vec::new());
-    let person = shape.person.is_some();
     if count.oldest.0 > allowed.rewrites || count.oldest.0 == 0 {
         failed.push(format!(
             "the oldest run was written {} times behind {} commits of {} entries, where the law allows {}",
@@ -692,13 +851,15 @@ fn law(count: &Count, shape: Shape, calls: Option<u64>) -> Result<(), String> {
             thousandths(count.rest)
         ));
     }
-    if person {
-        let ahead = |waits: &[(u64, u64)], part: usize| {
+    if let (Some(clock), Some(beside)) = (shape.person, beside) {
+        let ahead = |waits: &[Wait], part: usize| {
             let mut calls: Vec<u64> = waits.iter().map(|wait| wait.0).collect();
             calls.sort_unstable();
-            [0, at(&calls, part)][usize::from(!calls.is_empty())]
+            at(&calls, part)
         };
-        let (edits, windows) = (&count.edits, &count.windows);
+        let most = |waits: &[Wait], what: fn(&Wait) -> u64| waits.iter().map(what).max();
+        let (edits, kept) = (&count.edits, &count.windows);
+        let windows = &[&kept[..], &count.inside[..]].concat();
         if edits.len() < 8 || windows.len() < 16 {
             failed.push(format!(
                 "the person posted {} edits and {} windows, where the check needs 8 and 16",
@@ -706,9 +867,9 @@ fn law(count: &Count, shape: Shape, calls: Option<u64>) -> Result<(), String> {
                 windows.len()
             ));
         }
-        let most = calls.unwrap_or(u64::MAX);
-        let late = ahead(edits, 95) > 1 || ahead(windows, 95) > 1;
-        if late || ahead(edits, 100) > most || ahead(windows, 100) > most || count.short > 0 {
+        let late = beside.calls == 1 && (ahead(edits, 95) > 1 || ahead(windows, 95) > 1);
+        let over = ahead(edits, 100) > beside.calls || ahead(windows, 100) > beside.calls;
+        if late || over || count.short > 0 {
             failed.push(format!(
                 "an edit waited for {} calls at the 95th percentile and {} at the most, and a window for {} and {}, and {} windows did not return their rows",
                 ahead(edits, 95),
@@ -716,6 +877,37 @@ fn law(count: &Count, shape: Shape, calls: Option<u64>) -> Result<(), String> {
                 ahead(windows, 95),
                 ahead(windows, 100),
                 count.short
+            ));
+        }
+        let served = most(edits, |wait| wait.2).max(most(windows, |wait| wait.2));
+        if served > Some(beside.served) {
+            failed.push(format!(
+                "{} commits of the drop were served ahead of one request, where the law allows {}",
+                served.unwrap_or(0),
+                beside.served
+            ));
+        }
+        let inside = &count.inside;
+        let longest = [edits, inside].map(|waits| most(waits, |wait| wait.1).unwrap_or(0));
+        if beside.calls > 1 {
+            let held = [held_up(edits), held_up(windows)];
+            let longest = longest[0].max(most(windows, |wait| wait.1).unwrap_or(0));
+            let posts = [500_000, 250_000].map(|every| longest / every + 1);
+            if held[0] > count.commits * posts[0] || held[1] > count.commits * posts[1] {
+                failed.push(format!(
+                    "{} edits and {} windows waited for a commit or for more than one call, where the law allows {} and {} behind each of {} commits",
+                    held[0], held[1], posts[0], posts[1], count.commits
+                ));
+            }
+        }
+        let near = |kind: usize| {
+            let [least, most] = PHONE[kind];
+            (least * 4 / 5..=most * 6 / 5).contains(&longest[kind])
+        };
+        if clock > 0 && shape.fill == 1_000 && !(near(0) && near(1)) {
+            failed.push(format!(
+                "an edit waited {} µs at the most and a window at the first deleted key {}, where the slower phone read {:?} and the model is held to a fifth of them",
+                longest[0], longest[1], PHONE
             ));
         }
     }
@@ -737,7 +929,7 @@ fn line(rows: u64, shape: Shape, count: &Count) -> String {
     let mut text = format!(
         "{rows} rows, {}, {:?} ({} rows a commit, every {} strict, {posting}): {} commits of {} entries and {} B of keys; \
          maintenance wrote {} B to the last reply and {} B to rest, {:.1} for a byte of delete; \
-         the oldest run of {} B written {} times, {} B, where the law allows {}: the commits' charge is {} B, \
+         the oldest run of {} B under {:?} written {} times, {} B, where the law allows {}: the commits' charge is {} B, \
          {} of that run at its shortest, {} B, and {} of it at rest at the {} for a byte read there; \
          the bytes to the last reply are allowed {}; the most written behind a commit that waited {} B, where it waits for {}; \
          {} freezes, {} flushes published, {} joins, {} merges between levels; \
@@ -756,6 +948,7 @@ fn line(rows: u64, shape: Shape, count: &Count) -> String {
         count.written,
         count.written as f64 / count.committed as f64,
         count.run,
+        count.above,
         count.oldest.0,
         count.oldest.1,
         allowed.as_ref().map_or(0, |allowed| allowed.rewrites),
@@ -791,9 +984,19 @@ fn line(rows: u64, shape: Shape, count: &Count) -> String {
         thousandths(count.rest),
     );
     if let Some(clock) = shape.person {
+        let mut reads = count.reads.clone();
+        reads.sort_unstable();
+        let all = count
+            .edits
+            .iter()
+            .chain(&count.windows)
+            .chain(&count.inside);
         text = format!(
             "{text}\n    a person on {}: {} edits, ahead of one at the 95th percentile {}, at the most {}; \
-             {} windows, at the 95th {}, at the most {}, {} short",
+             {} windows of the rows kept, at the 95th {}, at the most {}; \
+             {} windows at the first deleted key, at the 95th {}, at the most {}, of {} file calls at the median and {} at the most; {} windows short; \
+             {} edits and {} windows waited for a commit of the drop or for more than one call, \
+             and at the most {} commits were served ahead of one request{}",
             CLOCKS[clock].0,
             count.edits.len(),
             spread(&count.edits, 95),
@@ -801,7 +1004,17 @@ fn line(rows: u64, shape: Shape, count: &Count) -> String {
             count.windows.len(),
             spread(&count.windows, 95),
             spread(&count.windows, 100),
+            count.inside.len(),
+            spread(&count.inside, 95),
+            spread(&count.inside, 100),
+            at(&reads, 50),
+            at(&reads, 100),
             count.short,
+            held_up(&count.edits),
+            held_up(&count.windows) + held_up(&count.inside),
+            all.map(|wait| wait.2).max().unwrap_or(0),
+            ["", "; the 95th percentile is not judged beside commits a batch at the limit or near it, where the requests that wait are counted"]
+                [usize::from(shape.batch >= 19_418)],
         );
     }
     text
@@ -810,13 +1023,13 @@ fn line(rows: u64, shape: Shape, count: &Count) -> String {
 /// Each of `cases`, a size and a shape, over the files of its store's size, six at a
 /// time, in order; the seeds are begun first, since they write most.
 fn table(cases: &[(u64, Shape)]) -> Vec<Result<Count, String>> {
-    let mut sizes: Vec<u64> = cases.iter().map(|case| case.0).collect();
+    let mut sizes: Vec<(u64, u64)> = cases.iter().map(|case| (case.0, case.1.fill)).collect();
     sizes.sort_unstable();
     sizes.dedup();
-    let stores: Vec<(u64, Vec<Vec<u8>>)> = std::thread::scope(|scope| {
+    let stores: Vec<((u64, u64), Vec<Vec<u8>>)> = std::thread::scope(|scope| {
         let fills: Vec<_> = sizes
             .iter()
-            .map(|&rows| scope.spawn(move || (rows, filled_files(rows))))
+            .map(|&(rows, fill)| scope.spawn(move || ((rows, fill), filled_files(rows, fill))))
             .collect();
         fills.into_iter().map(|fill| fill.join().unwrap()).collect()
     });
@@ -832,7 +1045,8 @@ fn table(cases: &[(u64, Shape)]) -> Vec<Result<Count, String>> {
                     break;
                 };
                 let (rows, shape) = cases[place];
-                let left = &stores.iter().find(|store| store.0 == rows).unwrap().1;
+                let left = &stores.iter().find(|store| store.0 == (rows, shape.fill));
+                let left = &left.unwrap().1;
                 let result = Sim::over(left, rows, shape).run();
                 counted.lock().unwrap().push((place, result));
             });
@@ -851,7 +1065,7 @@ fn table(cases: &[(u64, Shape)]) -> Vec<Result<Count, String>> {
 /// charge's rewrites without the one behind the last reply, is refused here.
 #[derive(Clone, Copy)]
 enum Wants {
-    Law(Option<u64>),
+    Law(Option<Beside>),
     Whole,
     Once,
     Reading,
@@ -859,16 +1073,17 @@ enum Wants {
     Same(usize),
 }
 
-/// The calls that flush a batch at the limit, 4 MiB in slices of 32 KiB: the most a
-/// person's edit waits beside one, which is written behind a held reply and waits only
-/// while the batch stands alone in the logs.
+/// The calls that write a batch at the limit, 4 MiB in slices of 32 KiB.
 const FLUSH: u64 = (4 << 20) / (32 << 10);
 
 /// The cases, at 512,000 rows where no size is stated. Three strict commits at the
 /// batch limit on replies and at once; strict commits of 100 rows; light commits of 18
 /// rows and of one, relaxed with each tenth strict; and beside a person on each clock
 /// relaxed batches of 1,000 and of 2,000 rows with each tenth strict, the three at the
-/// limit, and the light commits. At 64,000 rows the limit's one commit, commits of 100
+/// limit, the slower phone's three, of 19,418 rows over a store filled in relaxed
+/// batches of 1,000 rows, and the light commits. Those three alone; and beside a person
+/// on the seed's clock, which charges a commit its flushes alone and is refused by the
+/// phone's longest waits. At 64,000 rows the limit's one commit, commits of 100
 /// rows and light ones. The light commits again with no call between a reply and the
 /// next, at both sizes, and with eight. At 112,000 rows commits of 100 rows, which
 /// write every rewrite the law allows. Three readings on the slower clock: the three
@@ -887,6 +1102,10 @@ fn cases() -> Vec<(u64, Shape, Wants)> {
         ahead: true,
         ..limit
     };
+    let phone = Shape {
+        fill: 1_000,
+        ..shape("the slower phone's commits", 19_418, 1)
+    };
     let mut cases = vec![
         (512_000, limit, Wants::Law(None)),
         (512_000, ahead, Wants::Law(None)),
@@ -898,11 +1117,16 @@ fn cases() -> Vec<(u64, Shape, Wants)> {
         let person = Some(clock);
         for batch in [1_000, 2_000] {
             let relaxed = shape("relaxed batches", batch, 10);
-            cases.push((512_000, Shape { person, ..relaxed }, Wants::Law(Some(1))));
+            cases.push((512_000, Shape { person, ..relaxed }, Wants::Law(Some(ONE))));
         }
-        cases.push((512_000, Shape { person, ..limit }, Wants::Law(Some(FLUSH))));
-        cases.push((512_000, Shape { person, ..light }, Wants::Law(Some(1))));
+        cases.push((512_000, Shape { person, ..limit }, Wants::Law(Some(LIMITS))));
+        cases.push((512_000, Shape { person, ..phone }, Wants::Law(Some(LIMITS))));
+        cases.push((512_000, Shape { person, ..light }, Wants::Law(Some(ONE))));
     }
+    cases.push((512_000, phone, Wants::Law(None)));
+    let unpaid = "an edit waited 242710 µs at the most and a window at the first deleted key 344760, where the slower phone read [[995950, 1062760], [1102420, 1182060]] and the model is held to a fifth of them";
+    let person = Some(2);
+    cases.push((512_000, Shape { person, ..phone }, Wants::Refused(unpaid)));
     for shape in [limit, hundreds, light, Shape { lag: 0, ..light }] {
         cases.push((64_000, shape, Wants::Law(None)));
     }
@@ -925,9 +1149,9 @@ fn cases() -> Vec<(u64, Shape, Wants)> {
         ..shape("relaxed batches", 1_000, 10)
     };
     let late = "the oldest run was written 12 times behind 52 commits of 256000 entries, where the law allows 6; \
-                maintenance wrote 3077938460 B to the last reply, where the law allows 1084839936; \
-                12 commits were answered after maintenance wrote more than they wait for, one after 310027124 B where its charge is 24169504; \
-                an edit waited for 8313 calls at the 95th percentile and 10453 at the most, and a window for 8313 and 10453, \
+                maintenance wrote 3077941472 B to the last reply, where the law allows 1084839936; \
+                12 commits were answered after maintenance wrote more than they wait for, one after 310027470 B where its charge is 24169504; \
+                an edit waited for 8309 calls at the 95th percentile and 10256 at the most, and a window for 8351 and 10441, \
                 and 0 windows did not return their rows";
     cases.push((512_000, relaxed, Wants::Refused(late)));
     let merges = "the oldest run was written 15 times behind 2845 commits of 256000 entries, where the law allows 2; \
@@ -937,7 +1161,7 @@ fn cases() -> Vec<(u64, Shape, Wants)> {
     // At the limit alone no request waits while a reply is held, so the seed is the
     // worker; beside a person it is refused by what waits beside the drop.
     cases.push((512_000, Shape { pace, ..limit }, Wants::Same(0)));
-    let beside = "an edit waited for 9493 calls at the 95th percentile and 10512 at the most, and a window for 9493 and 10631, \
+    let beside = "an edit waited for 9603 calls at the 95th percentile and 10725 at the most, and a window for 9769 and 10727, \
                   and 0 windows did not return their rows";
     let seeded = Shape {
         pace,
@@ -987,12 +1211,15 @@ fn a_drop_that_mixes_light_commits_with_others_is_not_judged() {
 /// A drop of the last tenth of a store in each shape of `cases`: each leaves the rows
 /// kept and no other entry, rests under the space mark, writes the oldest run no more
 /// often and no more bytes to the last reply than the law allows, and answers each
-/// commit before maintenance has written what it waits for; beside relaxed batches a
-/// person's edit and window wait for at most one call, and beside the three at the
-/// limit for at most the calls that flush a batch. The design's worker writes that run
+/// commit before maintenance has written what it waits for; beside relaxed batches and
+/// light commits a person's edit and window wait for at most one call and the commit
+/// under way, and beside three at the limit for at most that commit served twice and
+/// the calls that flush it, which on the slower phone's clock over that phone's store
+/// and commits is the phone's longest wait within a fifth. The design's worker writes that run
 /// once behind three commits at the limit. The seed is refused by its rewrites, its
 /// bytes, a commit's wait and the person's wait, each where the shape lets it differ
-/// from the worker, and reads the worker's counts at the limit alone.
+/// from the worker, and reads the worker's counts at the limit alone; a clock that
+/// charges a commit its flushes alone is refused by the phone's longest waits.
 #[test]
 #[ignore = "hourly: a drop at the worker's pace by its shape, at 64,000, 112,000 and 512,000 rows"]
 fn hourly_a_drop_keeps_its_law_at_the_workers_pace() {
@@ -1039,7 +1266,8 @@ fn hourly_a_drop_keeps_its_law_at_the_workers_pace() {
             }),
             Wants::Reading => counted.map(|_| ()),
             Wants::Refused(words) => {
-                match counted.and_then(|counted| law(counted, shape, Some(1))) {
+                let beside = [ONE, LIMITS][usize::from(shape.batch >= 19_418)];
+                match counted.and_then(|counted| law(counted, shape, Some(beside))) {
                     Err(refusal) if refusal == words => Ok(()),
                     other => Err(format!("the seed was answered {other:?}")),
                 }
