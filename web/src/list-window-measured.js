@@ -64,7 +64,7 @@ function measuredWindowExtent(state,observer,widthTarget,signal,scrollTarget){
       if(actual>=0&&y>0&&state.keys.has(key))anchor??={k:key,d,y};
       invalid=false;
       heights.clear();
-      tree.clear();
+      tree.clear();/*control.reset-rail*/
       for(const slot of state.slots.values()){observer.unobserve(slot);observer.observe(slot);}
     }
     const before=rows.length,after=next.length;

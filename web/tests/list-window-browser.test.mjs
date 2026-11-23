@@ -354,7 +354,7 @@ test('an excess retained-row walk fails the counted scroll acceptance', async ()
   await expect(withPage(port, mode, page => counts(page, port, mode), '-excess')).rejects.toThrow('scroll work in row positions at 24');
 });
 registerFirstMeasuredPaint(withPage, seed, engine);
-registerMeasuredCases({ withPage, seed, frames, changeDocument, engine });
+registerMeasuredCases({ withPage, seed, frames, changeDocument, engine, replyUrl });
 registerMountedControls({ cli, engine });
 async function layoutsDuringCrossing(page, port) {
   const cdp = await page.context().newCDPSession(page);
@@ -572,9 +572,9 @@ for (const port of ['document', 'element']) for (const mode of ['release', 'deve
 
 test('an estimate used as edge geometry fails the measured paging acceptance', async () => {
   changeDocument('element-release-tall','-premature-edge',html=>once(once(html,
-    'const b=window?.measured?.(last)===false?0:', 'const b='),
-    '(window.slots.get(len-1)?.firstElementChild?.getBoundingClientRect()||{})',
-    '{top:window.offsetAt(len-1)-window.offset+topOfPort(),bottom:window.offsetAt(len)-window.offset+topOfPort()}'.replaceAll('topOfPort()', 'n.getBoundingClientRect().top+n.clientTop')));
+    'const b=w.measured?.(last)===false?0:', 'const b='),
+    'w.slots.get(len-1)?.firstElementChild?.getBoundingClientRect()',
+    '{top:w.offsetAt(len-1)-w.offset+topOfPort(),bottom:w.offsetAt(len)-w.offset+topOfPort()}'.replaceAll('topOfPort()', 'n.getBoundingClientRect().top+n.clientTop')));
   await expect(withPage('element','release',offPortTail,'-tall-premature-edge'))
     .rejects.toThrow('a displaced tail has no laid-out edge');
 });
@@ -733,8 +733,8 @@ for (const [kind,anchor] of [
 test('using the whole spacer for the edge fails the same paging acceptance', async () => {
   const port = 'document', mode = 'release';
   seed(port, mode, 'end',
-    '(window.slots.get(len-1)?.firstElementChild?.getBoundingClientRect()||{})',
-    'window.rail.getBoundingClientRect()');
+    'w.slots.get(len-1)?.firstElementChild?.getBoundingClientRect()',
+    'w.rail.getBoundingClientRect()');
   await expect(withPage(port, mode, page => edges(page, port), '-end')).rejects.toThrow('Expected: "0"');
 });
 
@@ -1071,7 +1071,7 @@ async function edgeRearm(page) {
   await frames(page);
   await scroll(page,'element',100000);
   await frames(page);
-  expect(await reads(), 'the same tail does not re-arm from scrolling').toBe('1');
+  expect(await reads(), 'leaving and returning rearms the same tail').toBe('2');
 }
 
 async function fragments(page, port) {
@@ -1113,7 +1113,7 @@ for (const mode of ['release','development']) {
     withPage('element',mode,bottomCorrection,'-anchor'));
   test('' + mode + ' inherits anchoring suppression at zero', () =>
     withPage('element',mode,prependAtZero));
-  test('' + mode + ' re-arms a laid-out edge only when data changes', () =>
+  test('' + mode + ' re-arms a laid-out edge when it leaves the band', () =>
     withPage('element',mode,edgeRearm,'-tall'));
   for (const port of ['document','element']) test('' + mode + ' realizes fragments in a ' + port + ' port', () =>
     withPage(port,mode,page=>fragments(page,port),'-fragment-baked'));
@@ -1385,15 +1385,15 @@ for(const port of ['document','element'])for(const mode of ['release','developme
     return withPage(port,mode,page=>laidOutVisibility(page,port),'-visibility-events');
   });
 
-test('seed rearms an unchanged window tail on exit',async()=>{
+test('seed leaves an unchanged window tail spent after exit',async()=>{
   changeDocument('element-release-tall','-tail-exit',html=>once(html,
-    'if(within&&armed)', 'if(!within)armed=true;\nif(within&&armed)'));
+    'if(!within&&b!==0&&(w.scrolling!==1||b?.bottom<=top-before))armed=true;', ''));
   await expect(withPage('element','release',edgeRearm,'-tall-tail-exit'))
-    .rejects.toThrow('the same tail does not re-arm from scrolling');
+    .rejects.toThrow('leaving and returning rearms the same tail');
 });
 
 for(const [name,anchor,replacement,failure] of [
-  ['start-uses-tail','window.slots.get(start?0:len-1)','window.slots.get(len-1)','the leading laid-out edge reports once'],
+  ['start-uses-tail','w.slots.get(start?0:len-1)','w.slots.get(len-1)','the leading laid-out edge reports once'],
   ['indexed-first','||rect.bottom<=top','','the first visible key comes from its rect'],
   ['unseen-is-visible','isIntersecting:entry.isIntersecting','isIntersecting:true','an off-port tail does not intersect'],
 ])test('seed refuses '+name,async()=>{

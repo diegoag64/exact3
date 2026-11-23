@@ -1,13 +1,13 @@
 # Vertical list edge geometry, re-entry/growth rearming and browser row containment.
 # Pages without these list rows retain all publication bytes.
-# DOM row identity and count rearm growth; exit rearms success and failure alike.
+# Accepted pages rearm through their retained tail key. A settled exit rearms the spent tail.
 # Named view functions reduce repeated source traversal during activation.
 [reach]
 # Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
 # Failed-source projection restores the accepted state when preparation refuses.
 # Mounted row content publishes in the accepted event task.
 # A key change also places the accepted mounted band in that task.
-raw = 26050
-brotli = 7753
-script = 25445
-script_brotli = 7590
+raw = 26085
+brotli = 7770
+script = 25480
+script_brotli = 7609

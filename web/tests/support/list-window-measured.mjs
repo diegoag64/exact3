@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test';
 import { once } from './differential.mjs';
+import { rearmSource, registerRearmCases } from './list-window-rearm.mjs';
 
 const portHeight = 725;
 const growingEdgeEstimate = 330;
 const growingEdgePage = 12;
-const authoredMarkers = 'b.top<top+port+after /*control.observe-approach*/ /*control.approached*/';
+const authoredMarkers = 'b.top<top+port+after /*control.observe-approach*/ /*control.approached*/ /*control.reset-rail*/';
 
 const deepSelections = ['-deep', '-deep-no-edge'];
 const travelSelections = ['-anchor-travel', '-anchor-travel-ordinary'];
@@ -13,6 +14,7 @@ export const measuredSelections = [
   '-deep-ordinary', '-deep-first-ordinary', '-deep-mixed-ordinary',
   '-approach-tall', '-approach-short', '-approach-ordinary',
   '-approach-retry', '-approach-retry-ordinary',
+  '-rearm-measured', '-rearm-proven', '-rearm-ordinary', '-rearm-forward', '-scroll-before-append', '-retry-next-gesture',
   '-growing-edge', '-edge-short-page', '-edge-long-page', '-edge-short-settled',
 ];
 
@@ -26,7 +28,27 @@ function travelSource(source, ordinary, port) {
   return once(source, 'estimated-item-height=96', 'estimated-item-height=100');
 }
 
+function railOrderingSource(source, selection, port) {
+  if (port === 'element') source = once(source, 'height=480 overflow-y="auto"', 'height=100 overflow-y="auto"');
+  source = once(source, 'state count = 0', 'state count = ' + (selection === '-scroll-before-append' ? 20 : 22));
+  source = once(source, 'count = count + 12', 'count = count + 2');
+  source = once(source, 'estimated-item-height=96', 'estimated-item-height=50');
+  source = once(source, 'reach-margin="0px"', 'reach-margin="100px"');
+  const height = selection === '-scroll-before-append' ? '(position == 20 ? 500 : 50)' : '(position == 20 ? 650 : 50)';
+  source = once(source, 'row height=96 gap=8', `row height=${height} overflow="hidden" gap=8`);
+  source = once(source, 'height=96 flex=1', 'height="100%" flex=1');
+  if (selection === '-retry-next-gesture') {
+    source = once(source, '  state edges = 0', '  state edges = 0\n  state allowed = 0');
+    source = once(source, '    edges = edges + 1', '    edges = edges + 1\n    allowed = allowed / allowed\n  action enable\n    allowed = 1');
+    source = once(source, '            text `${edges}` testId="edges"',
+      '            text `${edges}` testId="edges"\n            button press=enable testId="enable"\n              text "Enable"');
+  }
+  return source;
+}
+
 export function measuredSource(source, selection, port) {
+  if (selection.startsWith('-rearm-')) return rearmSource(source, selection, port);
+  if (selection === '-scroll-before-append' || selection === '-retry-next-gesture') return railOrderingSource(source, selection, port);
   if (travelSelections.includes(selection)) return travelSource(source, selection.endsWith('-ordinary'), port);
   if (selection.startsWith('-edge-')) {
     if (port === 'element') source = once(source, 'height=480 overflow-y="auto"', 'height=725 overflow-y="auto"');
@@ -70,7 +92,7 @@ export function measuredSource(source, selection, port) {
   }
   if (selection.startsWith('-approach-retry')) {
     source = once(source, '  state edges = 0', '  state edges = 0\n  state allowed = 0');
-    source = once(source, '    edges = edges + 1', '    edges = edges + 1 / allowed\n  action enable\n    allowed = 1');
+    source = once(source, '    edges = edges + 1', '    edges = edges + 1\n    allowed = allowed / allowed\n  action enable\n    allowed = 1');
     source = once(source, '            text `${edges}` testId="edges"',
       '            text `${edges}` testId="edges"\n            button press=enable testId="enable"\n              text "Enable"');
   }
@@ -132,16 +154,17 @@ function goTo(page, port, offset, settle = false) {
   }, [port, offset, settle]);
 }
 
-function scrollSteps(page, distance, finish = false) {
-  return page.getByTestId('list').evaluate(async (list, { distance, finish }) => {
-    const start = list.scrollTop;
+function scrollSteps(page, port, distance, finish = false) {
+  return page.getByTestId('list').evaluate(async (list, { port, distance, finish }) => {
+    const target = port === 'document' ? document.scrollingElement : list;
+    const start = target.scrollTop;
     for (let moved = 0; moved < distance;) {
       moved = Math.min(moved + 115, distance);
       if (finish && moved === distance) window.holdScrollEnd = false;
-      list.scrollTop = start + moved;
+      target.scrollTop = start + moved;
       await new Promise(requestAnimationFrame);
     }
-  }, { distance, finish });
+  }, { port, distance, finish });
 }
 
 async function loadFixtureFont(page) {
@@ -403,7 +426,7 @@ async function wheelApproach(page, port, frames, engine, short = false, ordinary
         .toBeGreaterThanOrEqual(before.extent);
     }
     const started = performance.now();
-    if (change) await scrollSteps(page, travel);
+    if (change) await scrollSteps(page, port, travel);
     else await wheel(page, port, short ? 30 : travel, short ? undefined : engine);
     await frames(page);
     const after = await portGeometry(page, port);
@@ -810,51 +833,36 @@ async function correctionTravel(page, frames, ordinary, idle = false, step, hold
   expect(end.edges, 'the actual end still reports once').toBe(1);
 }
 
-async function prependAtEnd(page, frames) {
-  const port = 'element';
-  for (let i = 0; i < 2; i++) {
-    await goTo(page, port, 1e9);
-    await frames(page);
-  }
+async function scrollBeforeAppend(page, port, frames) {
+  await page.setViewportSize({ width: 420, height: port === 'document' ? 100 : 160 });
+  await frames(page);
+  const initial = await portGeometry(page, port);
+  await goTo(page, port, initial.railStart + 750);
+  await frames(page);
   const before = await portGeometry(page, port);
-  expect(before.leading?.key).toBe('row-9');
-  expect(before.edges).toBe(1);
-  await page.getByTestId('prepend').evaluate(button => button.click());
+  expect(before.edges, 'the reader starts short of the old band').toBe(0);
+  const positions = await page.evaluate(({ port, start }) => {
+    const scroller = port === 'document' ? document.scrollingElement : document.querySelector('[data-testid=list]');
+    const list = document.querySelector('[data-testid=list]');
+    const rail = list.querySelector('[data-k=window-rail]');
+    scroller.scrollTop = start + 900;
+    const old = [scroller.scrollTop, rail.offsetHeight];
+    document.querySelector('[data-testid=append]').click();
+    return [old, [scroller.scrollTop, rail.offsetHeight]];
+  }, { port, start: initial.railStart });
   await frames(page);
   const after = await portGeometry(page, port);
-  const tail = after.tail;
-  expect(tail?.key).toBe('row-9');
-  console.info('WINDOW_PREPEND_END=' + JSON.stringify({ before, after }));
-  expect(after.edges, 'prepending cannot fetch the same end page again').toBe(1);
+  console.info('WINDOW_SCROLL_APPEND=' + JSON.stringify({ port, before, positions, after }));
+  expect(positions[0], 'the movement lands against the old rail').toEqual([initial.railStart + 900, 1000]);
+  expect(positions[1], 'the append presents a longer rail in the same task').toEqual([initial.railStart + 900, 1100]);
+  expect(after.rail, 'the appended page measures much taller').toBeGreaterThan(1400);
+  expect(after.edges, 'travel on the old rail does not report the appended page').toBe(0);
+  await goTo(page, port, endOfRail(after));
+  await frames(page);
+  expect((await portGeometry(page, port)).edges, 'new travel reports the appended page').toBe(1);
 }
 
-async function jumpToEnd(page, frames, kind) {
-  const port = 'element';
-  await prepare(page, port, 24);
-  await frames(page);
-  if (kind === 'fragment') {
-    await page.evaluate(() => { location.hash = 'row-23'; });
-  } else {
-    const landed = await page.evaluate(() => {
-      document.querySelector('[data-testid=append]').click();
-      const list = document.querySelector('[data-testid=list]');
-      list.scrollTop = list.scrollHeight;
-      return { actual: list.scrollTop, end: list.scrollHeight - list.clientHeight };
-    });
-    expect(landed.actual, 'the accepted append can be scrolled before the next frame').toBe(landed.end);
-  }
-  await frames(page);
-  const view = await portGeometry(page, port);
-  console.info('WINDOW_JUMP_END=' + JSON.stringify({ kind, view }));
-  if (kind === 'fragment') expect(view.leading?.key).toBe('row-23');
-  expect(view.edges, 'an end landing reports the visible end').toBe(1);
-}
-
-async function refusedApproach(page, frames, ordinary) {
-  const port = 'element', distance = 3 * portHeight;
-  await prepare(page, port, 24);
-  await frames(page);
-  await beforeApproach(page, port, frames, ordinary, distance, true);
+async function refusalAttempts(page) {
   await page.getByTestId('list').evaluate(list => {
     window.endAttempts = [];
     let invoke = list._eventRun;
@@ -867,8 +875,136 @@ async function refusedApproach(page, frames, ordinary) {
       set: run => { invoke = run; },
     });
   });
+}
+async function retryNextGesture(page, port, frames) {
+  await page.setViewportSize({ width: 420, height: port === 'document' ? 100 : 160 });
+  await frames(page);
+  const initial = await portGeometry(page, port);
+  const sample = () => portGeometry(page, port);
+  await refusalAttempts(page);
+  await page.evaluate(() => { window.holdRowMeasurements = 'row-20'; });
+  await goTo(page, port, initial.railStart + 750, true);
+  await frames(page);
   await page.evaluate(() => { window.holdScrollEnd = true; });
-  await scrollSteps(page, distance, true);
+  await goTo(page, port, initial.railStart + 950);
+  await frames(page);
+  await page.evaluate(() => window.releaseRowMeasurements());
+  await frames(page);
+  const refused = await sample();
+  const attempts = await page.evaluate(() => window.endAttempts);
+  console.info('WINDOW_REFUSED_CROSSING=' + JSON.stringify({ port, initial, refused, attempts }));
+  expect(refused.edges).toBe(0);
+  expect(attempts, 'the first gesture genuinely refuses the report').toContain('CommitRefused');
+  expect(refused.rail, 'measurement grows the rail beyond the saved crossing').toBeGreaterThan(1500);
+  await page.getByTestId('list').evaluate((list, port) => {
+    window.holdScrollEnd = false;
+    (port === 'document' ? document : list).dispatchEvent(new Event('scrollend'));
+    window.holdScrollEnd = true;
+  }, port);
+  await goTo(page, port, refused.offset - 25);
+  await frames(page);
+  await page.getByTestId('enable').evaluate(button => button.click());
+  await frames(page);
+  const enabled = await sample();
+  expect(refused.tail?.top, 'the measured tail is far beyond the refused gesture').toBeGreaterThan(300);
+  console.info('WINDOW_NEW_GESTURE=' + JSON.stringify({ port, initial, refused, enabled, attempts }));
+  expect(enabled.offset, 'the second gesture retreats').toBe(refused.offset - 25);
+  expect(enabled.edges, 'enabling after retreat does not revive the previous crossing').toBe(0);
+  await goTo(page, port, endOfRail(enabled));
+  await frames(page);
+  expect((await sample()).edges, 'the current rail can still report after a new approach').toBe(1);
+}
+
+async function prependAtEnd(page, port, frames) {
+  if (port === 'document') await page.setViewportSize({ width: 420, height: 100 });
+  await frames(page);
+  expect((await portGeometry(page, port)).edges, 'a prepend check starts outside the end').toBe(0);
+  for (let i = 0; i < 2; i++) {
+    await goTo(page, port, 1e9);
+    await frames(page);
+  }
+  const before = await portGeometry(page, port);
+  expect(before.leading?.key).toBe('row-9');
+  expect(before.edges, 'the first approach reports once before prepending').toBe(1);
+  await page.getByTestId('prepend').evaluate(button => button.click());
+  await frames(page);
+  const after = await portGeometry(page, port);
+  const tail = after.tail;
+  expect(tail, 'the same tail stays in the same place after prepending').toEqual(before.tail);
+  console.info('WINDOW_PREPEND_END=' + JSON.stringify({ port, before, after }));
+  expect(after.edges, 'growth around the retained tail in the band rearms it').toBe(2);
+}
+
+async function jumpToEnd(page, port, frames, kind) {
+  await prepare(page, port, 24);
+  if (kind === 'held append') {
+    await page.evaluate(() => { window.holdScrollEnd = true; });
+    await goTo(page, port, 1);
+  }
+  await frames(page);
+  expect((await portGeometry(page, port)).edges, 'the app has not reported before its scroll').toBe(0);
+  if (kind === 'fragment') {
+    await page.evaluate(() => { location.hash = 'row-23'; });
+  } else {
+    const landed = await page.evaluate(port => {
+      document.querySelector('[data-testid=append]').click();
+      const target = port === 'document' ? document.scrollingElement : document.querySelector('[data-testid=list]');
+      target.scrollTop = target.scrollHeight;
+      return { actual: target.scrollTop, end: target.scrollHeight - target.clientHeight };
+    }, port);
+    expect(landed.actual, 'the accepted append can be scrolled before the next frame').toBe(landed.end);
+  }
+  await frames(page);
+  const view = await portGeometry(page, port);
+  console.info('WINDOW_JUMP_END=' + JSON.stringify({ port, kind, view }));
+  if (kind === 'fragment') expect(view.leading?.key).toBe('row-23');
+  expect(view.edges, 'an end landing reports the visible end').toBe(1);
+}
+
+async function widthApproach(page, port, frames, kind = 'direct') {
+  await prepare(page, port, 24);
+  await frames(page);
+  await page.evaluate(() => { window.holdScrollEnd = true; });
+  await goTo(page, port, kind === 'not-fit' ? 1200 : 1);
+  await frames(page);
+  const before = await portGeometry(page, port);
+  if (kind === 'not-fit') expect(before.offset - before.railStart + before.height,
+    'the viewport exceeds the reset estimate').toBeGreaterThan(24 * 64);
+  const list = page.getByTestId('list');
+  const width = await list.evaluate(list => {
+    const width = list.clientWidth;
+    list.style.width = (width - 15) + 'px';
+    return width;
+  });
+  await frames(page);
+  const resized = await portGeometry(page, port);
+  expect(await list.evaluate(list => list.clientWidth)).toBe(width - 15);
+  if (kind !== 'not-fit') expect(resized.offset, 'the width reset keeps the platform offset').toBe(before.offset);
+  expect(resized.edges, 'width alone does not report the end').toBe(0);
+  const distance = endOfRail(resized) - resized.offset;
+  if (kind === 'direct') await goTo(page, port, endOfRail(resized));
+  else if (kind === 'not-fit') await scrollSteps(page, port, distance);
+  else {
+    expect(distance, 'the wheel begins outside the margin').toBeGreaterThan(resized.height);
+    await page.mouse.move(port === 'document' ? 410 : 150, 220);
+    await pulseWheel(page, frames, distance, 115);
+  }
+  await frames(page);
+  const after = await portGeometry(page, port);
+  console.info('WINDOW_WIDTH_END=' + JSON.stringify({ port, kind, before, resized, after }));
+  expect(after.offset, 'physical travel follows the width reset').toBeGreaterThan(resized.offset);
+  if (kind === 'stepped') expect(after.rail, 'measurements change the rail during the stepped approach').not.toBe(resized.rail);
+  expect(after.edges, 'travel after the width reset reports once').toBe(1);
+}
+
+async function refusedApproach(page, port, frames, ordinary) {
+  const distance = 3 * portHeight;
+  await prepare(page, port, 24);
+  await frames(page);
+  await beforeApproach(page, port, frames, ordinary, distance, true);
+  await refusalAttempts(page);
+  await page.evaluate(() => { window.holdScrollEnd = true; });
+  await scrollSteps(page, port, distance, true);
   await frames(page);
   const before = await portGeometry(page, port);
   const attempts = await page.evaluate(() => window.endAttempts);
@@ -878,11 +1014,12 @@ async function refusedApproach(page, frames, ordinary) {
   await page.getByTestId('enable').evaluate(button => button.click());
   await frames(page);
   const enabled = await portGeometry(page, port);
-  if (enabled.edges === 0) await goTo(page, port, enabled.offset + 30);
+  console.info('WINDOW_RETRY_END=' + JSON.stringify({ port, attempts, before, enabled }));
+  expect(enabled.offset, 'enabling preserves the platform offset').toBe(before.offset);
+  expect(enabled.edges, 'handler enable retries without another scroll').toBe(1);
+  await goTo(page, port, enabled.offset + 30);
   await frames(page);
-  const after = await portGeometry(page, port);
-  console.info('WINDOW_RETRY_END=' + JSON.stringify({ attempts, before, after }));
-  expect(after.edges, 'a later input retries a refused end report').toBe(1);
+  expect((await portGeometry(page, port)).edges, 'acceptance spends the retried approach').toBe(1);
 }
 
 function observeMixedPlacement() {
@@ -926,7 +1063,7 @@ async function mixedPlacement(page, frames, ordinary = false) {
 // gesture's wheel packets seconds apart; a seeded gesture awaits its own failure instead.
 const failure = run => run.then(() => { throw Error('the seeded page passed'); }, error => error.message);
 
-export function registerMeasuredCases({ withPage, frames, seed, changeDocument, engine }) {
+export function registerMeasuredCases({ withPage, frames, seed, changeDocument, engine, replyUrl }) {
   const heldMeasurements = [pauseRowMeasurements, holdScrollEnd];
   const heldBand = [...heldMeasurements, holdGrowingBand];
   function sequence(port, mode, scenario, change = html => html, suffix = '', settlesInside = false) {
@@ -938,6 +1075,14 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
       'const windowLists=new WeakMap();',
       'const windowLists=new WeakMap();window.readWindowState=list=>windowLists.get(list);')));
     return withPage(port, mode, page => edgeSequence(page, port, frames, scenario, settlesInside), fixture + name, heldBand);
+  }
+  for (const mode of ['release', 'development']) for (const port of ['element', 'document']) {
+    test(`scroll before append ${port} ${mode}`, () =>
+      withPage(port, mode, page => scrollBeforeAppend(page, port, frames), '-scroll-before-append'));
+    test(`retry next gesture ${port} ${mode}`, () =>
+      withPage(port, mode, page => retryNextGesture(page, port, frames), '-retry-next-gesture', heldMeasurements));
+    for (const kind of ['stepped', 'not-fit']) test(`width ${kind} crossing ${port} ${mode}`, () =>
+      withPage(port, mode, page => widthApproach(page, port, frames, kind), '-approach-tall', holdScrollEnd));
   }
   for (const mode of ['release', 'development']) for (const port of ['element', 'document']) {
     for (const scenario of ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'return']) {
@@ -997,31 +1142,37 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
         '-deep-first', pauseRowMeasurements));
     test(`${mode} mixed window places rows before publishing the rail`, () =>
       withPage('element', mode, page => mixedPlacement(page, frames), '-deep-mixed', observeMixedPlacement));
+    for (const port of ['element', 'document']) {
+      test(`${port} ${mode} rearms when prepending at the end`, () =>
+        withPage(port, mode, page => prependAtEnd(page, port, frames), '-anchor-travel'));
+      test(`${port} ${mode} reports the end after task scroll`, () =>
+        withPage(port, mode, page => jumpToEnd(page, port, frames, 'task scroll'), '-approach-tall'));
+      test(`${port} ${mode} retries a refused measured edge`, () =>
+        withPage(port, mode, page => refusedApproach(page, port, frames, false), '-approach-retry', holdScrollEnd));
+      test(`${port} ${mode} measured window approaches after append within a gesture`, () =>
+        withPage(port, mode, page => wheelApproach(page, port, frames, engine, false, false, 1, 'append'),
+          '-approach-tall', holdScrollEnd));
+      test(`${port} ${mode} samples the accepted rail before mounting during a held gesture`, () =>
+        withPage(port, mode, page => jumpToEnd(page, port, frames, 'held append'), '-approach-tall', holdScrollEnd));
+      test(`${port} ${mode} measured window approaches after width reset within a gesture`, () =>
+        withPage(port, mode, page => widthApproach(page, port, frames), '-approach-tall', holdScrollEnd));
+    }
+    test(`${mode} ordinary list rearms when prepending at the end`, () =>
+      withPage('element', mode, page => prependAtEnd(page, 'element', frames), '-anchor-travel-ordinary'));
     if (engine === 'chromium') {
-      for (const selection of travelSelections) test(`${mode} awaits one report when prepending at the end ${selection}`, async () => {
-        await expect(withPage('element', mode, page => prependAtEnd(page, frames), selection))
-          .rejects.toThrow(/prepending cannot fetch the same end page again[\s\S]+Received: 2\b/);
-      });
       for (const ordinary of [false, true]) {
         const fixture = ordinary ? '-approach-ordinary' : '-approach-tall';
         const name = ordinary ? 'ordinary list' : 'measured window';
-        for (const change of ['append', 'width', 'font']) test(`${mode} ${name} approaches after ${change} within a gesture`, async () => {
-          const run = withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, false, ordinary, 1, change),
-            fixture, holdScrollEnd);
-          if (ordinary || change !== 'width') await run;
-          else expect(await failure(run)).toMatch(/one wheel reports the approached edge[\s\S]+Received: 0\b/);
-        });
-        for (const kind of ['fragment', 'task scroll']) test(`${mode} ${name} reports the end after ${kind}`, async () => {
-          const run = withPage('element', mode, page => jumpToEnd(page, frames, kind), fixture);
-          if (ordinary || kind === 'fragment') await run;
-          else await expect(run).rejects.toThrow(/an end landing reports the visible end[\s\S]+Received: 0\b/);
-        });
-        test(`${mode} ${name} retries a refused edge`, async () => {
-          const run = withPage('element', mode, page => refusedApproach(page, frames, ordinary),
-            ordinary ? '-approach-retry-ordinary' : '-approach-retry', holdScrollEnd);
-          if (ordinary) await run;
-          else expect(await failure(run)).toMatch(/a later input retries a refused end report[\s\S]+Received: 0\b/);
-        });
+        for (const change of ordinary ? ['append', 'width', 'font'] : ['font'])
+          test(`${mode} ${name} approaches after ${change} within a gesture`, () =>
+            withPage('element', mode, page => wheelApproach(page, 'element', frames, engine, false, ordinary, 1, change),
+              fixture, holdScrollEnd));
+        for (const kind of ordinary ? ['fragment', 'task scroll'] : ['fragment'])
+          test(`${mode} ${name} reports the end after ${kind}`, () =>
+            withPage('element', mode, page => jumpToEnd(page, 'element', frames, kind), fixture));
+        if (ordinary) test(`${mode} ${name} retries a refused edge`, () =>
+          withPage('element', mode, page => refusedApproach(page, 'element', frames, true),
+            '-approach-retry-ordinary', holdScrollEnd));
       }
     }
     test(`${mode} ordinary list keeps its geometry after width, font and input`, async () => {
@@ -1034,7 +1185,42 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     });
   }
   const neverReport = html => once(html, 'if(within&&armed){armed=false;', 'if(false){armed=false;');
-  const snapshot = 'if(d&&state.total&&state.rows===state.next&&node._edgeQueue)';
+  const alwaysReport = html => once(html, 'if(within&&armed){armed=false;', 'if(true){armed=false;');
+  registerRearmCases({ withPage, frames, portGeometry, goTo, changeDocument, failure, holdScrollEnd, neverReport, alwaysReport, replyUrl });
+  const snapshot = 'if(d&&s.total&&node._edgeQueue)';
+  const oldSnapshot = html => once(html, snapshot, snapshot.replace('&&node', '&&s.rows===s.next&&node'));
+  for (const [name, fixture, run, old, oldReading, silentReading, repeatedReading] of [
+    ['scroll before append', '-scroll-before-append', page => scrollBeforeAppend(page, 'element', frames),
+      html => once(html, 'state.a=null;state.y=port.scrollTop;', 'state.a=null;'),
+      'travel on the old rail does not report the appended page[\\s\\S]+Received: 1\\b', 'new travel reports the appended page', 'the reader starts short'],
+    ['new gesture', '-retry-next-gesture', page => retryNextGesture(page, 'element', frames),
+      html => once(html, 'let a=s.scrolling&&s.a', 'let a=s.a'),
+      'enabling after retreat does not revive the previous crossing[\\s\\S]+Received: 1\\b', 'the first gesture genuinely refuses', 'Expected: 0'],
+    ['task scroll', '-approach-tall', page => jumpToEnd(page, 'element', frames, 'task scroll'),
+      oldSnapshot,
+      'an end landing reports the visible end[\\s\\S]+Received: 0\\b',
+      'an end landing reports the visible end', 'the app has not reported before its scroll'],
+    ['retry', '-approach-retry', page => refusedApproach(page, 'element', frames, false),
+      html => once(html, 'if(positions.length){state.a=null;state.y=port.scrollTop;}', 'state.a=null;'),
+      'handler enable retries without another scroll[\\s\\S]+Received: 0\\b',
+      'the first gesture attempts a real report', 'handler enable retries without another scroll|acceptance spends the retried approach'],
+    ['held append', '-approach-tall', page => jumpToEnd(page, 'element', frames, 'held append'),
+      oldSnapshot, 'an end landing reports the visible end[\\s\\S]+Received: 0\\b',
+      'an end landing reports the visible end', 'the app has not reported before its scroll'],
+    ['width reset', '-approach-tall', page => widthApproach(page, 'element', frames),
+      html => once(html, 'const n=next.length*pitch;if(node._edgeQueue&&actual+state.height<=n)state.publish(n,true);', ''),
+      'travel after the width reset reports once[\\s\\S]+Received: 0\\b',
+      'travel after the width reset reports once', 'width alone does not report the end'],
+  ]) test(`the ${name} acceptance refuses the old, silent and unconditional reports`, async () => {
+    for (const [control, change, reading] of [
+      ['old', old, oldReading], ['silent', neverReport, silentReading], ['unconditional', alwaysReport, repeatedReading],
+    ]) {
+      const suffix = '-' + control + '-' + name.replaceAll(' ', '-');
+      changeDocument('element-release' + fixture, suffix, change);
+      expect(await failure(withPage('element', 'release', run, fixture + suffix, heldMeasurements)))
+        .toMatch(new RegExp(reading));
+    }
+  });
   const keepHeight = 'if(state.a.h!==height)state.a=null;';
   const bandStart = 'a.n>a.o+h+m&&';
   const minimum = 'a.o=Math.min(a.o,a.x+=d);';
@@ -1044,9 +1230,9 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     ['document', 'S8', 'relayout counts as travel',
       html => once(html, keepHeight, keepHeight + 'else state.a.x=actual;'), 2],
     ['element', 'S9', 'spent approach',
-      html => once(html, snapshot, snapshot.replace('if(', 'if((state.a||!state.scrolling)&&')), 1],
+      html => once(html, snapshot, snapshot.replace('if(', 'if((s.a||!s.scrolling)&&')), 1],
     ['element', 'S10', 'spent approach',
-      html => once(html, snapshot, snapshot.replace('if(', 'if((state.a||!state.scrolling)&&')), 1],
+      html => once(html, snapshot, snapshot.replace('if(', 'if((s.a||!s.scrolling)&&')), 1],
     ['element', 'S11', 'height revival', html => once(html, keepHeight, ''), 2],
     ['element', 'return', 'gesture origin', html => once(html, minimum, 'a.x+=d;'), 1],
   ]) test(`seed ${name} fails ${scenario} on ${port}`, async () => {
@@ -1068,8 +1254,8 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
     expect(await failure(run('-no-explicit-report', neverReport))).toMatch(taken);
   });
   test('discarding the approach before publication fails the growing rail acceptance', async () => {
-    seed('element', 'release', 'early-approach-clear', 'within||near&&(window.frame||!b)||window.scrolling',
-      'within||window.scrolling', '-growing-edge');
+    seed('element', 'release', 'early-approach-clear', 'within||near&&(w.frame||!b)||w.scrolling',
+      'within||w.scrolling', '-growing-edge');
     const run = name => withPage('element', 'release',
       page => growingEdge(page, 'element', frames, engine, { held: true }), name, heldMeasurements);
     const missed = /the first approach reports one end[\s\S]+Received: 0\b/;
@@ -1079,7 +1265,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
   });
   test('judging any pending approach by the new height fails the short stop acceptance', async () => {
     growingBandDocument(changeDocument, 'release', '-late-height', html => once(once(once(html,
-      'within||near&&(window.frame||!b)||window.scrolling', 'within||window.frame||window.scrolling'),
+      'within||near&&(w.frame||!b)||w.scrolling', 'within||w.frame||w.scrolling'),
       'a?.h===h&&', 'a&&'), keepHeight, ''));
     expect(await failure(withPage('element', 'release',
       page => shortStop(page, frames, engine, true), '-growing-edge-late-height', heldBand)))
@@ -1087,8 +1273,8 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
   });
   test('waiting for measurement before expiration fails the short stop acceptance', async () => {
     growingBandDocument(changeDocument, 'release', '-pending-tail', html => once(html,
-      'const b=window?.measured?.(last)===false?0:',
-      'if(window?.measured?.(last)===false)return;const b='));
+      'const b=w.measured?.(last)===false?0:',
+      'if(w.measured?.(last)===false)return;const b='));
     expect(await failure(withPage('element', 'release',
       page => shortUnmeasuredStop(page, frames, engine), '-growing-edge-pending-tail', heldBand)))
       .toMatch(/short travel expires even while the tail is unmeasured[\s\S]+Received: true\b/);
@@ -1176,7 +1362,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
       withPage('element', mode, page => unreadyTail(page, frames, engine, retire), '-approach-tall', pauseRowMeasurements));
   }
   test('a guessed tail fails the measured edge acceptance', async () => {
-    seed('element', 'release', 'guessed-tail', 'const b=window?.measured?.(last)===false?0:', 'const b=', '-approach-tall');
+    seed('element', 'release', 'guessed-tail', 'const b=w.measured?.(last)===false?0:', 'const b=', '-approach-tall');
     expect(await failure(withPage('element', 'release', page => unreadyTail(page, frames, engine, false),
       '-guessed-tail', pauseRowMeasurements))).toContain('an unmeasured real tail cannot report the approach');
   });
@@ -1185,7 +1371,7 @@ export function registerMeasuredCases({ withPage, frames, seed, changeDocument, 
       page => approachWork(page, port, frames, size), '-approach-short');
   });
   for (const [name, anchor, replacement, actual] of [
-    ['no snapshot fallback', '||near&&window.total>near', '', 0],
+    ['no snapshot fallback', '||near&&w.total>near', '', 0],
     ['live extent only', 'a.n<=a.x+h+m', 'state.total<=a.x+h+m', 0],
     ['arm twice', 'if(within&&armed){armed=false;', 'if(within&&armed){armed=!n._seedArmed;n._seedArmed=true;', 2],
   ]) test(`${name} fails the measured edge acceptance`, async () => {

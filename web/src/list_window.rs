@@ -446,10 +446,16 @@ impl Selection {
         self.pins |= window.pins;
         self.unpinned |= !window.pins;
         if window.start || window.end {
-            self.margin = if self.reach && self.margin != window.margin {
+            let previous = self.margin.and_then(EdgeMargin::uniform);
+            let margin = if self.reach && previous != window.margin {
                 None
             } else {
                 window.margin
+            };
+            self.margin = if self.end || window.end {
+                margin
+            } else {
+                Some(EdgeMargin::start_only(margin))
             };
             self.reach = true;
         }
@@ -541,12 +547,12 @@ pub(crate) fn runtime(
     };
     let measured_port = port_part("port", "rail", "port===node?port:rail");
     let listen_pins = "node.addEventListener('focusout',queue,{signal});document.addEventListener('selectionchange',queue,{signal});";
-    // Capture the published rail before measurement and use physical scroll
-    // travel from that origin, including after acceptance within a gesture.
+    // Start each gesture against the published rail, including a rail
+    // that an accepted append has published before mounting its rows.
     let live_offset = port_part(
         "y",
         "-rail.getBoundingClientRect().top",
-        "port===node?y:-rail.getBoundingClientRect().top",
+        "(port===node?y:-rail.getBoundingClientRect().top)",
     );
     let samples = counter("node.windowRowWork.endMoves++;");
     let end_work = if selection.measured_end {
@@ -555,21 +561,29 @@ pub(crate) fn runtime(
         ""
     };
     let snapshot = if selection.measured_end {
-        format!(concat!(
-            "const y=port.scrollTop,d=y-(state.y||0);state.y=y;",
-            "if(d&&state.total&&state.rows===state.next&&node._edgeQueue){{{samples}",
-            "if(!state.scrolling||!state.a){{const x=({live_offset})-d;state.a={{n:state.total,o:x,x,h:port.clientHeight}};}}",
-            "const a=state.a;a.o=Math.min(a.o,a.x+=d);}}"
-        ), live_offset = live_offset, samples = samples)
+        format!(
+            concat!(
+                "const s=state,y=port.scrollTop,d=y-(s.y||0);s.y=y;",
+                "if(d&&s.total&&node._edgeQueue){{{samples}",
+                "let a=s.scrolling&&s.a;if(!a){{const x={live_offset}-d;a=s.a={{n:s.total,o:x,x,h:port.clientHeight}};}}",
+                "a.o=Math.min(a.o,a.x+=d);}}"
+            ),
+            live_offset = live_offset,
+            samples = samples
+        )
     } else {
         String::new()
     };
+    // A measured end distinguishes retreat from forward travel. The rail's
+    // gesture owner only reads whether scrolling is active.
     let scroll = if mixed_extent && selection.measured_end {
-        format!("if(state.observer){{{snapshot}state.scrolling=true;}}")
+        format!("if(state.observer){{{snapshot}s.scrolling=d<0?-1:1;}}")
     } else if mixed_extent {
         "if(state.observer)state.scrolling=true;".into()
+    } else if selection.measured_end {
+        format!("{snapshot}s.scrolling=d<0?-1:1;")
     } else {
-        format!("{snapshot}{}", measured("state.scrolling=true;"))
+        measured("state.scrolling=true;").to_owned()
     };
     let scroll_report = if selection.scroll {
         "if(row.windowScroll)state.scrollPending=true;"
@@ -603,6 +617,13 @@ pub(crate) fn runtime(
         "windowBand(node,state,undefined,true);"
     } else {
         "windowBand(node,state,true);"
+    };
+    // A retained key must move inside the last index unless the list grows.
+    // Remember the transition here; two accepted turns can precede one band.
+    let rearm = if selection.end {
+        "const len=rows.length;state.arm||=!len||keys.get(before.at(-1)?.key)<len-(len<=before.length);"
+    } else {
+        ""
     };
     #[rustfmt::skip]
     let mut source = crate::control_emission::parts(
@@ -688,11 +709,11 @@ pub(crate) fn runtime(
             ("disconnect-intersection", if intersection { "node._windowIntersection?.disconnect();" } else { "" }),
             (
                 "mark-keys",
-                if mixed_extent {
+                &format!("{rearm}{}", if mixed_extent {
                     "state.markKeys?.(changed);"
                 } else {
                     measured("state.markKeys(changed);")
-                },
+                }),
             ),
             ("prepare-extent", &extent(
                 "state.publish(state.offsetAt(rows.length));",
@@ -841,7 +862,8 @@ pub(crate) fn runtime(
         )?);
     }
     if selection.edge_margin {
-        let (read, [before, after]) = match selection.margin {
+        let uniform_margin = selection.margin.and_then(EdgeMargin::uniform);
+        let (read, [before, after]) = match uniform_margin {
             Some(margin) => ("", margin.expressions("height")),
             None => (
                 "const [before,after]=listEdgeMargins(node,height);",
@@ -861,7 +883,7 @@ pub(crate) fn runtime(
                         let seen = format!("state.near?.(height,{after})");
                         if before == "0" && after == "0" {
                             seen
-                        } else if selection.margin.is_none() {
+                        } else if uniform_margin.is_none() {
                             format!("(({before}>0||{after}>0)&&{nearby}||{seen})")
                         } else {
                             format!("({nearby}||{seen})")
@@ -940,8 +962,19 @@ pub(crate) fn runtime(
                         "node.windowRowWork.corrections=(node.windowRowWork.corrections??0)+1;",
                     ),
                 ),
-                ("retire-approach", approach("state.a=null;")),
+                (
+                    "retire-approach",
+                    approach("if(positions.length){state.a=null;state.y=port.scrollTop;}"),
+                ),
                 ("reset-approach", approach("state.a=null;")),
+                (
+                    "reset-rail",
+                    // A reset can replace the old rail during travel if the
+                    // current viewport still fits at the same offset.
+                    approach(
+                        "const n=next.length*pitch;if(node._edgeQueue&&actual+state.height<=n)state.publish(n,true);",
+                    ),
+                ),
                 ("travel-before", ""),
                 ("scroll-owner", scroll_owner),
                 (

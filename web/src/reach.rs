@@ -4,12 +4,17 @@ use exact_plan::{BindingKind, EventKind, Plan};
 const RUNTIME: &str = include_str!("reach.js");
 const MARGIN: &str = r#"parts=(n.getAttribute('data-exact-margin')||'100%').trim().split(/\s+/),px=s=>parseFloat(s)*(s.endsWith('%')?port/100:1),before=px(parts[0]),after=px(parts[1]||parts[0]),"#;
 
+// The margin crosses the emitter boundary with the window selection.
+// A start-only window keeps the same helper when a plain list reports end.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct EdgeMargin([(f64, bool); 2]);
+pub(crate) enum EdgeMargin {
+    Uniform([(f64, bool); 2]),
+    StartOnly(Option<[(f64, bool); 2]>),
+}
 
 impl Default for EdgeMargin {
     fn default() -> Self {
-        Self([(100.0, true); 2])
+        Self::Uniform([(100.0, true); 2])
     }
 }
 
@@ -29,21 +34,42 @@ impl EdgeMargin {
             Some(after) => after?,
             None => before,
         };
-        parts.next().is_none().then_some(Self([before, after]))
+        parts
+            .next()
+            .is_none()
+            .then_some(Self::Uniform([before, after]))
+    }
+
+    fn lengths(self) -> Option<[(f64, bool); 2]> {
+        match self {
+            Self::Uniform(lengths) => Some(lengths),
+            Self::StartOnly(lengths) => lengths,
+        }
+    }
+
+    pub(crate) fn start_only(margin: Option<Self>) -> Self {
+        Self::StartOnly(margin.and_then(Self::lengths))
+    }
+
+    pub(crate) fn uniform(self) -> Option<Self> {
+        self.lengths().map(Self::Uniform)
     }
 
     pub(crate) fn nonzero(self) -> bool {
-        self.0.iter().any(|(number, _)| *number > 0.0)
+        self.lengths()
+            .is_none_or(|lengths| lengths.iter().any(|(number, _)| *number > 0.0))
     }
 
     pub(crate) fn expressions(self, port: &str) -> [String; 2] {
-        self.0.map(|(number, percent)| {
-            if percent && number != 0.0 {
-                format!("{number}*({port}/100)")
-            } else {
-                number.to_string()
-            }
-        })
+        self.lengths()
+            .expect("a uniform margin supplies both edges")
+            .map(|(number, percent)| {
+                if percent && number != 0.0 {
+                    format!("{number}*({port}/100)")
+                } else {
+                    number.to_string()
+                }
+            })
     }
 }
 
@@ -81,49 +107,57 @@ pub(crate) fn runtime(
     margin: bool,
     uniform: Option<EdgeMargin>,
 ) -> String {
-    let uniform = uniform.filter(|_| !contained);
+    let start_only = matches!(uniform, Some(EdgeMargin::StartOnly(_)));
+    let uniform = uniform.and_then(EdgeMargin::uniform).filter(|_| !contained);
+    let state = if start_only { "window" } else { "w" };
+    let queue = if start_only { "queue" } else { "q" };
+    let second = if start_only { "neighbor" } else { "second" };
     let end_only = if start { "!start&&" } else { "" };
+    let window_only = window_rows && !contained;
+    let window_ref = if window_only { "w" } else { "w?" };
     let finish = if measured_end {
         // A reached rail can wait for the tail measurement or its queued publication.
-        format!("if({end_only}window?.a&&(!armed||!(within||near&&(window.frame||!b)||window.scrolling)))window.a=null;")
+        format!("if({end_only}{window_ref}.a&&(!armed||!(within||near&&(w.frame||!b)||w.scrolling)))w.a=null;")
     } else {
         String::new()
     };
     // The real tail supplies the box even when the observation supplies the forward bound.
     let live = "b.top<top+port+after";
     let forward = if measured_end {
-        format!("({live}||near&&window.total>near)")
+        format!("({live}||near&&w.total>near)")
     } else {
         live.into()
     };
-    let bounds = if start {
-        "(window.slots.get(start?0:len-1)?.firstElementChild?.getBoundingClientRect()||{})"
+    let index = if start { "start?0:len-1" } else { "len-1" };
+    let rect = format!("{state}.slots.get({index})?.firstElementChild?.getBoundingClientRect()");
+    let bounds = if start_only {
+        format!("({rect}||{{}})")
     } else {
-        "(window.slots.get(len-1)?.firstElementChild?.getBoundingClientRect()||{})"
+        rect
     };
     let last = if start {
-        "(start?window.next[0]:window.next.at(-1))?.key"
+        format!("(start?{state}.next[0]:{state}.next.at(-1))?.key")
     } else {
-        "window.next.at(-1)?.key"
+        format!("{state}.next.at(-1)?.key")
     };
-    let origin = "(window.port===n?n.getBoundingClientRect().top+n.clientTop:0)";
+    let origin = format!("({state}.port===n?n.getBoundingClientRect().top+n.clientTop:0)");
     let ordinary = "n.getBoundingClientRect().top+n.clientTop";
     let (init, geometry, owns, bounds, top, listen) = match (window_rows, contained) {
         (false, _) => (
-            "", "last=n.lastElementChild,len=n.children.length,port=n.clientHeight".into(),
-            "n.contains(end)&&", "last.getBoundingClientRect()".into(), ordinary.into(),
+            String::new(), "last=n.lastElementChild,len=n.children.length,port=n.clientHeight".into(),
+            String::new(), "last.getBoundingClientRect()".into(), ordinary.into(),
             "n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
         (true, false) => (
-            "const window=windowLists.get(n);if(!window||window.rows!==window.next)return;",
-            format!("len=window.next.length,last={last},port=window.height"),
-            "", bounds.into(), origin.into(), "",
+            format!("const {state}=windowLists.get(n);if(!{state}||{state}.rows!=={state}.next)return;"),
+            format!("len={state}.next.length,last={last},port={state}.height"),
+            String::new(), bounds, origin, "",
         ),
         (true, true) => (
-            "const window=windowLists.get(n);if(window&&window.rows!==window.next)return;",
-            format!("last=window?{last}:n.lastElementChild,len=window?.next.length??n.children.length,port=window?window.height:n.clientHeight"),
-            "(window||n.contains(end))&&", format!("window?{bounds}:last.getBoundingClientRect()"),
-            format!("window?{}{origin}:{ordinary}", if measured_end { "b&&" } else { "" }),
+            format!("const {state}=windowLists.get(n);if({state}&&{state}.rows!=={state}.next)return;"),
+            format!("last={state}?{last}:n.lastElementChild,len={state}?.next.length??n.children.length,port={state}?{state}.height:n.clientHeight"),
+            format!("({state}||n.contains(end))&&"), format!("{state}?{bounds}:last.getBoundingClientRect()"),
+            format!("{state}?{}{origin}:{ordinary}", if measured_end { "b&&" } else { "" }),
             "if(!windowLists.has(n))n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
     };
@@ -138,7 +172,7 @@ pub(crate) fn runtime(
     let (settled, bounds, top, ready) = if measured_end {
         (
             String::new(),
-            format!("window?.measured?.(last)===false?0:{bounds}"),
+            format!("{window_ref}.measured?.(last)===false?0:{bounds}"),
             if window_rows && contained {
                 top
             } else {
@@ -149,48 +183,91 @@ pub(crate) fn runtime(
     } else {
         (
             if measured {
-                "if(window?.measured&&!window.measured(last))return;".into()
+                format!("if({state}?.measured&&!{state}.measured(last))return;")
             } else {
                 String::new()
             },
             bounds,
             top,
-            "",
+            if window_rows && !start_only {
+                "b&&"
+            } else {
+                ""
+            },
         )
+    };
+    let remember = !window_only || start;
+    let window_page = "armed||=w.arm;w.arm=0;";
+    let dom_page =
+        "if(!len||end&&n.contains(end)&&(end!==last||len>size))armed=true;end=last;size=len;";
+    let rearm = if start_only {
+        format!("if(!len||end&&{owns}(end!==last||len>size&&(!start||{second}!=={state}.next[1]?.key)))armed=true;end=last;size=len;if(start){second}={state}.next[1]?.key;")
+    } else {
+        match (window_rows, contained, start) {
+            (false, _, _) => dom_page.into(),
+            (true, false, false) => window_page.into(),
+            (true, true, false) => format!("if(w){{{window_page}}}else{{{dom_page}}}"),
+            (true, false, true) => format!(
+                "if(start){{armed||=!len||end&&(end!==last||len>size&&second!==w.next[1]?.key);end=last;size=len;second=w.next[1]?.key;}}else{{{window_page}}}"
+            ),
+            (true, true, true) => format!(
+                "if(start||!w){{armed||=!len||end&&{owns}(end!==last||len>size&&(!start||second!==w.next[1]?.key));end=last;size=len;if(start)second=w.next[1]?.key;}}else{{{window_page}}}"
+            ),
+        }
+    };
+    let queue_start = if start {
+        format!("let fire=row.press,{second};const start=row.event[0]==='reachstart',{queue}=start?'_startQueue':'_edgeQueue';if(n[{queue}]){{n[{queue}](fire);return;}}")
+    } else {
+        "if(n._edgeQueue){n._edgeQueue();return;}".into()
+    };
+    let queue_edge = if start {
+        format!("n[{queue}]=next=>{{if(typeof next==='function')fire=next;if(pending)return;pending=true;requestAnimationFrame(check);}};")
+    } else {
+        "n._edgeQueue=()=>{if(pending)return;pending=true;requestAnimationFrame(check);};".into()
+    };
+    let initial = if start {
+        format!("n[{queue}]();")
+    } else {
+        "n._edgeQueue();".into()
+    };
+    let nonempty = match (window_rows, contained) {
+        (false, _) => ready.into(),
+        (true, false) => format!("{ready}b.bottom>b.top&&"),
+        (true, true) => format!("{ready}(!{state}||b.bottom>b.top)&&"),
     };
     let source = crate::control_emission::parts(
         RUNTIME,
         &[
             ("retired", if retire { "||n._retired" } else { "" }),
-            ("queue-start", if start {
-                "let fire=row.press,neighbor;const start=row.event[0]==='reachstart',queue=start?'_startQueue':'_edgeQueue';if(n[queue]){n[queue](fire);return;}"
-            } else { "if(n._edgeQueue){n._edgeQueue();return;}" }),
-            ("window", init),
+            ("queue-start", &queue_start),
+            ("window", &init),
             ("geometry", &geometry),
-            ("rearm", &if window_rows && !contained && !start {
-                "armed||=end!==last||len>size;".to_owned()
-            } else {
-                let grew = if start { "len>size&&(!start||neighbor!==window.next[1]?.key)" } else { "len>size" };
-                format!("if(!len||end&&{owns}(end!==last||{grew}))armed=true;")
-            }),
-            ("save-neighbor", if start { "if(start)neighbor=window.next[1]?.key;" } else { "" }),
+            ("rearm", &rearm),
+            ("remember", if remember { "end,size," } else { "" }),
             ("deliver", if start { "fire" } else { "n._eventRun" }),
-            ("queue-end", if start {
-                "n[queue]=next=>{if(typeof next==='function')fire=next;if(pending)return;pending=true;requestAnimationFrame(check);};"
-            } else { "n._edgeQueue=()=>{if(pending)return;pending=true;requestAnimationFrame(check);};" }),
-            ("initial", if start { "n[queue]();" } else { "n._edgeQueue();" }),
+            ("queue-end", &queue_edge),
+            ("initial", &initial),
             ("settled", &settled),
             ("bounds", &bounds),
             ("margin", &margin_read),
             ("approached", &if measured_end {
-                format!("near={end_only}window?.near?.(port,after,true),")
+                format!("near={end_only}{window_ref}.near?.(port,after,true),")
             } else { String::new() }),
-            ("nonempty", &format!("{ready}{}", if window_rows {
-                if contained { "(!window||b.bottom>b.top)&&" } else { "b.bottom>b.top&&" }
-            } else { "" })),
+            ("nonempty", &nonempty),
             ("forward-bound", &forward),
-            ("rearm-on-exit", if !window_rows { "if(!within)armed=true;" }
-                else if contained { "if(!window&&!within)armed=true;" } else { "" }),
+            ("rearm-on-exit", &if !window_rows {
+                "if(!within)armed=true;".into()
+            } else if start_only {
+                if contained { "if(!window&&!within)armed=true;".into() } else { String::new() }
+            } else {
+                // An absent pin can show an exit. Forward travel can lose a
+                // pin while the real tail catches up with the approached rail.
+                if measured_end {
+                    format!("if({end_only}!within&&b!==0&&({window_ref}.scrolling!==1||b?.bottom<=top-before))armed=true;")
+                } else {
+                    format!("if({end_only}!within)armed=true;")
+                }
+            }),
             ("finish", &finish),
             ("port-top", &top),
             ("listen", listen),
