@@ -1,0 +1,456 @@
+//! Vectors, a rotation and a pose, as plain records of `f32`.
+
+use crate::{sin_cos, sqrt, Lerp};
+use exact_game_data::{Data, DecodeError, Field, Reader, Record, SavedField, Shape, Writer};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
+
+/// Declares a record of same-typed fields with its canonical encoding, in field order.
+macro_rules! record {
+    ($(#[$doc:meta])* $name:ident { $($field:ident),+ }: $of:ty) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        #[repr(C)]
+        pub struct $name {
+            $(pub $field: $of),+
+        }
+
+        impl Data for $name {
+            #[inline]
+            fn encode(&self, w: &mut Writer) {
+                $(self.$field.encode(w);)+
+            }
+            #[inline]
+            fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
+                Ok(Self { $($field: Data::decode(r)?),+ })
+            }
+            fn shape() -> Shape {
+                let names = [$(stringify!($field)),+];
+                let field = |(tag, name)| Field { tag: tag as u32, name, shape: <$of>::shape() };
+                Shape::Record(Record {
+                    id: exact_game_data::fnv1a(stringify!($name).as_bytes()),
+                    name: stringify!($name),
+                    fields: names.into_iter().enumerate().map(field).collect(),
+                })
+            }
+        }
+
+        impl SavedField for $name {
+            const INLINE: bool = true;
+        }
+    };
+}
+
+/// Declares componentwise arithmetic and the products of a vector.
+macro_rules! vector {
+    ($name:ident { $($field:ident),+ }) => {
+        impl $name {
+            #[inline]
+            pub const fn new($($field: f32),+) -> Self {
+                Self { $($field),+ }
+            }
+            #[inline]
+            pub const fn splat(v: f32) -> Self {
+                Self { $($field: v),+ }
+            }
+            #[inline]
+            pub fn dot(self, other: Self) -> f32 {
+                0.0 $(+ self.$field * other.$field)+
+            }
+            #[inline]
+            pub fn length_squared(self) -> f32 {
+                self.dot(self)
+            }
+            #[inline]
+            pub fn length(self) -> f32 {
+                sqrt(self.length_squared())
+            }
+            /// The vector at length one, or zero when it has no direction.
+            pub fn normalize_or_zero(self) -> Self {
+                let length = self.length();
+                if length > 0.0 && length.is_finite() {
+                    self / length
+                } else {
+                    Self::ZERO
+                }
+            }
+            pub const ZERO: Self = Self::splat(0.0);
+            pub const ONE: Self = Self::splat(1.0);
+        }
+        impl Add for $name {
+            type Output = Self;
+            #[inline]
+            fn add(self, o: Self) -> Self {
+                Self { $($field: self.$field + o.$field),+ }
+            }
+        }
+        impl Sub for $name {
+            type Output = Self;
+            #[inline]
+            fn sub(self, o: Self) -> Self {
+                Self { $($field: self.$field - o.$field),+ }
+            }
+        }
+        impl Mul<f32> for $name {
+            type Output = Self;
+            #[inline]
+            fn mul(self, s: f32) -> Self {
+                Self { $($field: self.$field * s),+ }
+            }
+        }
+        impl Mul for $name {
+            type Output = Self;
+            #[inline]
+            fn mul(self, o: Self) -> Self {
+                Self { $($field: self.$field * o.$field),+ }
+            }
+        }
+        impl Div<f32> for $name {
+            type Output = Self;
+            #[inline]
+            fn div(self, s: f32) -> Self {
+                Self { $($field: self.$field / s),+ }
+            }
+        }
+        impl Neg for $name {
+            type Output = Self;
+            #[inline]
+            fn neg(self) -> Self {
+                Self { $($field: -self.$field),+ }
+            }
+        }
+        impl AddAssign for $name {
+            #[inline]
+            fn add_assign(&mut self, o: Self) {
+                *self = *self + o;
+            }
+        }
+        impl SubAssign for $name {
+            #[inline]
+            fn sub_assign(&mut self, o: Self) {
+                *self = *self - o;
+            }
+        }
+        impl MulAssign<f32> for $name {
+            #[inline]
+            fn mul_assign(&mut self, s: f32) {
+                *self = *self * s;
+            }
+        }
+        impl Lerp for $name {
+            #[inline]
+            fn lerp(self, to: Self, t: f32) -> Self {
+                Self { $($field: self.$field.lerp(to.$field, t)),+ }
+            }
+        }
+    };
+}
+
+record! {
+    /// A vector in the plane.
+    Vec2 { x, y }: f32
+}
+vector!(Vec2 { x, y });
+
+record! {
+    /// A vector in space.
+    Vec3 { x, y, z }: f32
+}
+vector!(Vec3 { x, y, z });
+
+impl Vec2 {
+    pub const X: Self = Self::new(1.0, 0.0);
+    pub const Y: Self = Self::new(0.0, 1.0);
+
+    /// The vector turned counterclockwise by an angle in radians.
+    pub fn rotate(self, angle: f32) -> Self {
+        let (s, c) = sin_cos(angle);
+        Self::new(self.x * c - self.y * s, self.x * s + self.y * c)
+    }
+}
+
+impl Vec3 {
+    pub const X: Self = Self::new(1.0, 0.0, 0.0);
+    pub const Y: Self = Self::new(0.0, 1.0, 0.0);
+    pub const Z: Self = Self::new(0.0, 0.0, 1.0);
+
+    #[inline]
+    pub fn cross(self, o: Self) -> Self {
+        Self::new(
+            self.y * o.z - self.z * o.y,
+            self.z * o.x - self.x * o.z,
+            self.x * o.y - self.y * o.x,
+        )
+    }
+}
+
+record! {
+    /// A rotation, as a unit quaternion.
+    Quat { x, y, z, w }: f32
+}
+
+impl Quat {
+    pub const IDENTITY: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
+
+    /// The rotation by an angle in radians about an axis of length one.
+    pub fn from_axis_angle(axis: Vec3, angle: f32) -> Self {
+        let (s, c) = sin_cos(angle * 0.5);
+        Self {
+            x: axis.x * s,
+            y: axis.y * s,
+            z: axis.z * s,
+            w: c,
+        }
+    }
+
+    #[inline]
+    pub fn length(self) -> f32 {
+        sqrt(self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w)
+    }
+
+    /// The rotation as a pose admits it: itself when its length is within 1e-5 of
+    /// one, at length one otherwise, and the identity when it has no length.
+    pub fn unit(self) -> Self {
+        let squared = self.dot(self);
+        match (squared - 1.0).abs() <= 1e-5 {
+            true => self,
+            false => self.normalize(),
+        }
+    }
+
+    /// The rotation at length one. The identity when it has no length.
+    pub fn normalize(self) -> Self {
+        let length = self.length();
+        if length > 0.0 && length.is_finite() {
+            let k = 1.0 / length;
+            Self {
+                x: self.x * k,
+                y: self.y * k,
+                z: self.z * k,
+                w: self.w * k,
+            }
+        } else {
+            Self::IDENTITY
+        }
+    }
+
+    /// The rotation that undoes this one, for a unit quaternion.
+    #[inline]
+    pub fn inverse(self) -> Self {
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+            w: self.w,
+        }
+    }
+
+    /// The vector turned by this rotation.
+    pub fn rotate(self, v: Vec3) -> Vec3 {
+        let q = Vec3::new(self.x, self.y, self.z);
+        let t = q.cross(v) * 2.0;
+        v + t * self.w + q.cross(t)
+    }
+
+    /// The cosine of half the turn between two unit rotations, signed by which of
+    /// the two quaternions of `o` is nearer.
+    #[inline]
+    pub fn dot(self, o: Self) -> f32 {
+        self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w
+    }
+
+    /// The rotation that takes the axes to `x`, `y` and `z`, which are of length
+    /// one, at right angles and right-handed.
+    pub fn from_columns(x: Vec3, y: Vec3, z: Vec3) -> Self {
+        let q = |x, y, z, w| Self { x, y, z, w };
+        let trace = x.x + y.y + z.z;
+        let quat = if trace > 0.0 {
+            let s = sqrt(trace + 1.0) * 2.0;
+            q((y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25 * s)
+        } else if x.x > y.y && x.x > z.z {
+            let s = sqrt(1.0 + x.x - y.y - z.z) * 2.0;
+            q(0.25 * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s)
+        } else if y.y > z.z {
+            let s = sqrt(1.0 + y.y - x.x - z.z) * 2.0;
+            q((y.x + x.y) / s, 0.25 * s, (z.y + y.z) / s, (z.x - x.z) / s)
+        } else {
+            let s = sqrt(1.0 + z.z - x.x - y.y) * 2.0;
+            q((z.x + x.z) / s, (z.y + y.z) / s, 0.25 * s, (x.y - y.x) / s)
+        };
+        quat.normalize()
+    }
+}
+
+impl Mul for Quat {
+    type Output = Self;
+    /// The rotation that applies `o`, then `self`.
+    fn mul(self, o: Self) -> Self {
+        Self {
+            x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
+            y: self.w * o.y - self.x * o.z + self.y * o.w + self.z * o.x,
+            z: self.w * o.z + self.x * o.y - self.y * o.x + self.z * o.w,
+            w: self.w * o.w - self.x * o.x - self.y * o.y - self.z * o.z,
+        }
+    }
+}
+
+impl Quat {
+    /// Mixed componentwise toward `to`, or toward `-to` (the same rotation) when
+    /// `nearer` and that is the nearer of the two, and brought back to length one.
+    fn mix(self, to: Self, t: f32, nearer: bool) -> Self {
+        let sign = if nearer && self.dot(to) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        Self {
+            x: self.x.lerp(to.x * sign, t),
+            y: self.y.lerp(to.y * sign, t),
+            z: self.z.lerp(to.z * sign, t),
+            w: self.w.lerp(to.w * sign, t),
+        }
+        .normalize()
+    }
+}
+
+impl Lerp for Quat {
+    /// The short way round, mixed componentwise and brought back to length one.
+    fn lerp(self, to: Self, t: f32) -> Self {
+        self.mix(to, t, true)
+    }
+}
+
+/// Where something is: a translation, a rotation and a scale, in 40 bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct Pose {
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+}
+
+impl Pose {
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    /// A point of this pose's space, in its parent's.
+    pub fn transform(self, point: Vec3) -> Vec3 {
+        self.rotation.rotate(point * self.scale) + self.translation
+    }
+
+    /// The pose of a child whose parent is at `self` and whose own pose, in the
+    /// parent's space, is `local`. It is exact when this scale is the same on
+    /// every axis or `local` does not rotate; otherwise the product shears, which
+    /// no pose holds.
+    pub fn compose(self, local: Pose) -> Pose {
+        Pose {
+            translation: self.transform(local.translation),
+            rotation: self.rotation * local.rotation,
+            scale: self.scale * local.scale,
+        }
+    }
+
+    /// The pose drawn at `phase` (0 at `a`, 1 at `b`) between two ticks' poses.
+    /// After a break (`epoch_changed`) it is `b`. Rotation turns along the shorter
+    /// arc when that arc is at most [`Pose::MAX_DRAWN_TURN`], whichever of its two
+    /// quaternions `b` holds, and is `b`'s at once otherwise: a larger turn in one
+    /// tick may have gone either way. Each rotation, a break's too, is first
+    /// brought to length one ([`Quat::unit`]), so a rotation of no length is drawn
+    /// as none.
+    pub fn between(a: Pose, b: Pose, phase: f32, epoch_changed: bool) -> Pose {
+        Self::drawn(a, b, phase, epoch_changed, true)
+    }
+
+    /// As [`Pose::between`], mixing toward `b`'s quaternion as given rather than
+    /// the nearer of its two: a seeded failure for the check of `between`.
+    #[doc(hidden)]
+    pub fn between_unsigned(a: Pose, b: Pose, phase: f32, epoch_changed: bool) -> Pose {
+        Self::drawn(a, b, phase, epoch_changed, false)
+    }
+
+    /// As [`Pose::between`], drawing a break's rotation at the length it has: a
+    /// seeded failure for the check of `between`.
+    #[doc(hidden)]
+    pub fn between_as_given(a: Pose, b: Pose, phase: f32, epoch_changed: bool) -> Pose {
+        match epoch_changed {
+            true => b,
+            false => Self::drawn(a, b, phase, false, true),
+        }
+    }
+
+    fn drawn(a: Pose, b: Pose, phase: f32, epoch_changed: bool, nearer: bool) -> Pose {
+        if epoch_changed {
+            let rotation = b.rotation.unit();
+            return Pose { rotation, ..b };
+        }
+        let (from, to) = (a.rotation.unit(), b.rotation.unit());
+        // The turn is at most 120 degrees when its half's cosine is at least 0.5.
+        let rotation = match from.dot(to).abs() >= 0.5 {
+            true => from.mix(to, phase, nearer),
+            false => to,
+        };
+        Pose {
+            translation: a.translation.lerp(b.translation, phase),
+            rotation,
+            scale: a.scale.lerp(b.scale, phase),
+        }
+    }
+
+    /// The largest turn between two ticks that [`Pose::between`] draws turning:
+    /// 120 degrees, in radians.
+    pub const MAX_DRAWN_TURN: f32 = 2.0 * core::f32::consts::FRAC_PI_3;
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl Lerp for Pose {
+    fn lerp(self, to: Self, t: f32) -> Self {
+        Self {
+            translation: self.translation.lerp(to.translation, t),
+            rotation: self.rotation.lerp(to.rotation, t),
+            scale: self.scale.lerp(to.scale, t),
+        }
+    }
+}
+
+impl Data for Pose {
+    fn encode(&self, w: &mut Writer) {
+        self.translation.encode(w);
+        self.rotation.encode(w);
+        self.scale.encode(w);
+    }
+    fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
+        Ok(Self {
+            translation: Data::decode(r)?,
+            rotation: Data::decode(r)?,
+            scale: Data::decode(r)?,
+        })
+    }
+    fn shape() -> Shape {
+        let field = |tag, name, shape| Field { tag, name, shape };
+        Shape::Record(Record {
+            id: exact_game_data::fnv1a(b"Pose"),
+            name: "Pose",
+            fields: vec![
+                field(0, "translation", Vec3::shape()),
+                field(1, "rotation", Quat::shape()),
+                field(2, "scale", Vec3::shape()),
+            ],
+        })
+    }
+}
+
+impl SavedField for Pose {
+    const INLINE: bool = true;
+}

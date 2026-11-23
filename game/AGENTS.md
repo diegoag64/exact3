@@ -1,0 +1,44 @@
+# The game engine (`game/`)
+
+An optional engine, written fresh (LLP 1183), in a workspace of its own: nothing in the root workspace depends on a crate here, and nothing here depends on the root workspace. Read LLP 1177.010 before writing a piece.
+
+## Crates
+
+| Crate | Directory | Owns |
+|---|---|---|
+| `exact-game-data` | `data` | The `Data` trait (canonical encode, decode, shape), the writer, the reader and the hasher (SipHash-1-3 under a fixed key, checked against its published vectors), field tags, `Str`, `Seq`, `Shared`. No dependencies. |
+| `exact-game-derive` | `derive` | `#[derive(Data)]` and `components!`. |
+| `exact-game-math` | `math` | Vectors, a quaternion, a pose, and the transcendental functions simulation code may call. `libm` is allowed here and nowhere else. |
+| `exact-game-store` | `store` | Entities, pages shared by reference, columns, holds, queries, marks, work counters. All of the engine's `unsafe`, each block with its invariant; the crate's documentation states what makes it sound. |
+
+No cargo features, no `build.rs`, no other dependency but the device's commands (`../gpu/device`), and in the render core's tests the executor that draws them (`../gpu/wgpu`). A capability is its own crate.
+
+## Commands (from the repository's root; at most four build jobs)
+
+- `game/scripts/check`: the format, development and release lint, and development and release test checks every change runs before it is reported.
+- `cargo fmt --manifest-path game/Cargo.toml --all -- --check` and `cargo clippy --manifest-path game/Cargo.toml --all-targets -- -D warnings`.
+- `cargo test --manifest-path game/Cargo.toml`: every base-layer check.
+
+## Determinism (LLP 1183 §1)
+
+- Simulation code uses `exact_game_core::math`, never host math (`f32::sin`, `powf`), and never fuses a multiply with an add.
+- No `HashMap` or `HashSet` iteration, no clocks, no threads. Iteration is in entity order.
+- Nothing hashed or saved holds an address, a `TypeId` or padding: only the canonical encoding is hashed. Neither the hash nor a save depends on the page size, and the hash does not cover what was emitted and not yet handed over.
+- Arithmetic that may wrap says so (`wrapping_add`); overflow is checked in every profile.
+- Chance is `World::roll(key, purpose)`: no generator, and nothing mutable is process-wide.
+
+## Rules of the pieces
+
+- A component is in one crate's `components!` list, in one class: saved, derived or a look. A look is written only in `present`; its cause is saved.
+- `tick` writes through `&mut World`. `present` and `view` are given a `Read`, which cannot write and reaches no capability: a capability publishes what presentation reads as derived components, and a scope reruns when a saved or a derived component of its entity changed. Between ticks a test or a tool writes through `Sim::edit`.
+- A loop over a query is `for_each` or `for_each_entity`; `iter` yields the same rows.
+- A renderer reads what changed: `Looks::changes`, `Read::changed_pages` and `Read::pages`, `WorldPose`, `View::camera`. One that interpolates between the last two ticks reads after each present, in `Sim::advance_with`, and runs `Sim::view` there. A host calls `Renderer::advance` with its views and then `Renderer::frame` for each; a view is known by the `ViewId` its host gave it.
+- A `Lens` and a `Camera` are made by their constructors and matched with `..`, so each can gain a field.
+- A store's columns and its allocator are always from one capture: a restore installs all of them, then the simulation's own state, and only then releases what it replaced; a load is read into a capture apart from the store and installed by a restore.
+- A panic in a component's `Clone` or `Drop`, or a call from one back into the world, poisons the store; a panic out of `tick`, `Sim::edit` or a restore poisons the simulation. Each then refuses every call, naming the cause, and a poisoned store is leaked: write no path that recovers one. A host opens its last checkpoint (`Checkpoint::open`). A panic in `present` or `view` poisons nothing.
+- A query holds its terms' columns and its filters', so a filter's component is not written on an entity a live query matches.
+- A clip a tick reads is in the `Library` resource, so in every save and hash, and its digest is the content's in the game's `Identity`; a clip only presentation samples is art, kept outside it.
+- Work that follows change is counted (`Sim::counters`, development builds only), and a check states its bound at sizes eightfold apart.
+- A seeded failure is a `Fault` (engine) or a `Seeded` (fixture); add one with each behaviour a check claims.
+
+The design: LLP 1183 (how it is built; §8 is the order), LLP 1183.000 (F1 to F8), LLP 1183.001 (A2, A9, A17, A18), LLP 1183.003 (T1, T2, T4, T10).

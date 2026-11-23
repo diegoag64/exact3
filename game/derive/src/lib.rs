@@ -1,0 +1,51 @@
+//! `#[derive(Data)]` and the `components!` list (LLP 1183 D3, D4).
+//!
+//! Both expand to paths under `::exact_game_core`, which a game's logic depends on.
+
+mod data;
+mod list;
+
+use proc_macro::TokenStream;
+
+/// Derives the canonical encoding of a struct or an enum, and checks what it holds.
+///
+/// - Field tags are small stable integers: declaration order, or `#[data(tag = n)]`.
+/// - `#[data(default)]` lets a field be absent from a save written before it existed.
+/// - `#[data(name = "…")]` on the type sets the name its id is the hash of.
+/// - A field is inline, `Shared<T>`, or a growing `Vec` or `String` marked
+///   `#[data(owned)]`. Anything else is refused, with the field named.
+/// - A type whose fields are all inline must be `Copy`: its pages are copied as bytes.
+#[proc_macro_derive(Data, attributes(data))]
+pub fn derive_data(input: TokenStream) -> TokenStream {
+    data::derive(input.into())
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Declares a crate's components, in one list.
+///
+/// ```ignore
+/// components! {
+///     saved: [Body, Drifter],
+///     derived: [Reach],
+///     engine: [Contact],
+///     looks: [Tint],
+///     resources: [Wind],
+///     cues: [CROSSED],
+/// }
+/// ```
+///
+/// Each type gets its `Component` identity (this crate's list, its place in it, its
+/// class) and its class's marker trait, and the crate gets `fn list() -> &'static
+/// List` for a game's registration. A saved component or a resource derives `Data`;
+/// a derived component implements `Rebuild`; a cue is a `CueKind` constant. An
+/// `engine:` component is derived and engine-owned: a game reads it, and only the
+/// key of the capability that registers the list writes it, through
+/// `exact_game_core::engine`. Each type's writer is declared once here
+/// (`WrittenBy`), so its crate cannot make an engine-owned type writable.
+#[proc_macro]
+pub fn components(input: TokenStream) -> TokenStream {
+    list::expand(input.into())
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}

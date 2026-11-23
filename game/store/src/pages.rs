@@ -1,0 +1,84 @@
+//! A column's pages, read whole: for a consumer that copies runs of rows, and for
+//! a loop written by hand over the pages a query would walk.
+
+use crate::column::{Column, Reading};
+use crate::component::Stored;
+use crate::page::{offset_of, Kind, HEAD};
+use std::cell::Cell;
+use std::marker::PhantomData;
+use std::mem::MaybeUninit;
+
+/// One column held for reading, as a query's term holds it: while it lives, no row
+/// of the column can be written through the store.
+pub struct Pages<'w, C> {
+    reading: Reading<'w>,
+    _rows: PhantomData<&'w C>,
+}
+
+impl<'w, C: Stored> Pages<'w, C> {
+    /// `column` holds `C`.
+    pub(crate) fn new(reading: Reading<'w>) -> Self {
+        Pages {
+            reading,
+            _rows: PhantomData,
+        }
+    }
+
+    fn column(&self) -> &Column {
+        self.reading.column()
+    }
+
+    /// How many rows a page holds.
+    pub fn rows(&self) -> usize {
+        self.column().kind().rows
+    }
+
+    /// How many page slots the column has. The page of entity `i` is `i / rows()`.
+    pub fn len(&self) -> usize {
+        self.column().pages()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The page at a slot, or `None` when the column has no page there.
+    pub fn page(&self, page: usize) -> Option<Page<'_, C>> {
+        let ptr = self.column().page(page);
+        // SAFETY: a non-null slot is a page of `rows()` rows of `C`, each initialized
+        // or not, which the column's table holds while this hold is live; the hold
+        // keeps every writer away, so the rows do not change under the slice.
+        (!ptr.is_null()).then(|| unsafe {
+            Page {
+                mask: Kind::mask(ptr),
+                rows: std::slice::from_raw_parts(ptr.add(offset_of::<C>()).cast(), self.rows()),
+            }
+        })
+    }
+}
+
+/// One page of a column: its rows in index order, and which of them are present.
+pub struct Page<'p, C> {
+    mask: &'p [Cell<u64>; HEAD / 8],
+    rows: &'p [MaybeUninit<C>],
+}
+
+impl<'p, C> Page<'p, C> {
+    /// Every row of the page, present or not, for a reader that copies bytes.
+    pub fn rows(&self) -> &'p [MaybeUninit<C>] {
+        self.rows
+    }
+
+    /// The presence bits of rows `64 * word..`.
+    pub fn word(&self, word: usize) -> u64 {
+        self.mask[word].get()
+    }
+
+    /// A row, if it is present.
+    #[inline]
+    pub fn get(&self, row: usize) -> Option<&'p C> {
+        let present = row < self.rows.len() && self.word(row / 64) >> (row % 64) & 1 == 1;
+        // SAFETY: a row whose bit is set is initialized.
+        present.then(|| unsafe { self.rows[row].assume_init_ref() })
+    }
+}

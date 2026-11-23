@@ -1,0 +1,797 @@
+//! A column: one component's table of pages, with the marks, the cached hashes and
+//! the holds that are this world's and no capture's (LLP 1183 D4, D5).
+
+use crate::holds::{At, Holds, Shape, ROWS};
+use crate::page::{offset_of, Kind, Slot, Table};
+use crate::work::{Count, Fault, Work};
+use crate::{Revision, Store, Stored};
+use exact_game_data::{Hasher, Writer};
+use std::any::type_name;
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
+use std::rc::Rc;
+
+/// What the columns of one store share: its revision, its work, whether it is
+/// read-only for now, and whether it is poisoned.
+#[derive(Default)]
+pub(crate) struct Shared {
+    pub revision: Cell<u64>,
+    pub frozen: Cell<bool>,
+    pub work: Work,
+    /// What the store is doing while it runs a component's `Clone` or `Drop`, and
+    /// to which component. It stays set when that code unwinds.
+    changing: Cell<Option<(&'static str, &'static str)>>,
+    /// Whether a call was refused while `changing` was set. The step that set it
+    /// then leaves it set: code that caught the refusal has still poisoned the
+    /// store.
+    refused: Cell<bool>,
+    /// The changes to watched rows that no one has taken yet.
+    #[cfg(debug_assertions)]
+    pub wrote: RefCell<Vec<crate::Wrote>>,
+}
+
+impl Shared {
+    /// The next revision: the mark of the write being made.
+    #[inline]
+    pub fn advance(&self) -> u64 {
+        let next = self.revision.get() + 1;
+        self.revision.set(next);
+        next
+    }
+
+    /// What poisoned the store, if it is: what it was doing, and to which
+    /// component.
+    #[inline]
+    pub fn poisoned(&self) -> Option<(&'static str, &'static str)> {
+        match self.work.fault(Fault::ForgetPoison) {
+            true => None,
+            false => self.changing.get(),
+        }
+    }
+
+    /// Refuses a call on a poisoned store, naming what poisoned it.
+    #[inline]
+    #[track_caller]
+    pub fn whole(&self) {
+        if let Some((what, component)) = self.poisoned() {
+            self.refused.set(true);
+            refuse_poisoned(what, component);
+        }
+    }
+
+    /// Runs a step that calls a `Clone` or a `Drop` of `component`. The store is
+    /// poisoned while the step runs, so that code is refused if it calls back
+    /// into the store. It stays poisoned if the step unwinds, and if the step
+    /// returns after such a refusal, which is then this call's own.
+    #[track_caller]
+    pub fn changing<T>(
+        &self,
+        what: &'static str,
+        component: &'static str,
+        step: impl FnOnce() -> T,
+    ) -> T {
+        self.whole();
+        self.changing.set(Some((what, component)));
+        let out = step();
+        if self.refused.get() && !self.work.fault(Fault::ReturnClearsPoison) {
+            refuse_poisoned(what, component);
+        }
+        self.changing.set(None);
+        out
+    }
+}
+
+#[cold]
+#[track_caller]
+fn refuse_poisoned(what: &str, component: &str) -> ! {
+    panic!(
+        "the store is poisoned: {what} `{component}` did not finish, because a `Clone` or a \
+         `Drop` of the component panicked or called back into the store. Nothing more is \
+         read from this store: open a capture taken before it (`Store::open`)"
+    )
+}
+
+/// No page: what [`Column::prepared`] holds when none is being written.
+const NONE: usize = usize::MAX;
+
+/// What a store keeps beside each page of a column and never shares with a capture.
+#[derive(Default)]
+struct Side {
+    /// The revision each row was last marked at. Empty until the page exists.
+    marks: Box<[Cell<u64>]>,
+    /// At least the newest mark in this page, once its writes are closed.
+    newest: Cell<u64>,
+    /// The revision at which a restore or a load replaced this page: every row of
+    /// it reads as marked then.
+    floor: Cell<u64>,
+    /// The column's epoch when this page was last known to be this store's alone.
+    epoch: Cell<u64>,
+    /// The wrapping sum of the page's row hashes, when `hashed`. A page with no
+    /// rows sums to zero, so an emptied page and one never made hash alike.
+    hash: Cell<u64>,
+    hashed: Cell<bool>,
+}
+
+/// One component's rows, by entity index.
+pub struct Column {
+    pub(crate) table: Table,
+    sides: Vec<Side>,
+    /// Advanced by a capture and a restore: a page last owned in an older epoch may
+    /// be shared, and is checked before it is written.
+    epoch: Cell<u64>,
+    newest: Cell<u64>,
+    /// The page being written: this store's own in this epoch, with no cached
+    /// hash. A write to it marks its row and does nothing else. [`NONE`] between
+    /// writes: after the marks or the hashes are read, a capture or a restore.
+    prepared: Cell<usize>,
+    /// The prepared page's rows and its marks, read by every write to it. Both are
+    /// that page's while `prepared` names it: its slot changes only in `prepare`,
+    /// a capture, a restore or a load, each of which closes its writes first, and
+    /// a page's marks are allocated once and kept while the column lives.
+    hot: Cell<(*mut u8, *const Cell<u64>)>,
+    pub(crate) holds: Holds,
+    #[cfg(debug_assertions)]
+    pub(crate) watching: crate::watch::Watching,
+    /// Pages a write replaced while borrows could still see them.
+    retired: RefCell<Vec<Slot>>,
+    pub(crate) shared: Rc<Shared>,
+    shift: u32,
+}
+
+/// A whole column held for reading while it is hashed, saved or read by pages. No
+/// row of it can be written through the store until this is dropped.
+pub(crate) struct Reading<'a>(&'a Column, u32);
+
+impl<'a> Reading<'a> {
+    pub fn column(&self) -> &'a Column {
+        self.0
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0.release(self.1);
+    }
+}
+
+impl Column {
+    pub(crate) fn new(kind: Rc<Kind>, shared: Rc<Shared>) -> Column {
+        Self::adopt(Table::new(kind), shared)
+    }
+
+    /// A column over a captured table. Every page reads as changed.
+    pub(crate) fn adopt(table: Table, shared: Rc<Shared>) -> Column {
+        let shift = table.kind.rows.trailing_zeros();
+        let mut column = Column {
+            table,
+            sides: Vec::new(),
+            epoch: Cell::new(1),
+            newest: Cell::new(0),
+            prepared: Cell::new(NONE),
+            hot: Cell::new((std::ptr::null_mut(), std::ptr::null())),
+            holds: Holds::default(),
+            #[cfg(debug_assertions)]
+            watching: Default::default(),
+            retired: RefCell::default(),
+            shared,
+            shift,
+        };
+        let revision = column.shared.advance();
+        for page in 0..column.table.slots.len() {
+            column.ready(page);
+            column.replaced(page, revision);
+        }
+        column
+    }
+
+    pub fn kind(&self) -> &Kind {
+        &self.table.kind
+    }
+
+    /// Holds every row for reading, to be `what`. A row held for writing refuses
+    /// it, naming the component and both source lines.
+    pub(crate) fn reading(&self, at: At, what: &str) -> Reading<'_> {
+        self.shared.whole();
+        let check = !self.work().fault(Fault::NoHoldCheck);
+        match self.holds.acquire(ROWS, false, at, &Shape::ALL, check) {
+            Ok(hold) => Reading(self, hold),
+            Err(conflict) => panic!(
+                "`{}` is written by the {} at {}, so it cannot be {what} at {at}: end the \
+                 write first",
+                self.table.kind.name,
+                if conflict.query { "query" } else { "borrow" },
+                conflict.at
+            ),
+        }
+    }
+
+    fn work(&self) -> &Work {
+        &self.shared.work
+    }
+
+    #[inline]
+    fn split(&self, index: u32) -> (usize, usize) {
+        (
+            (index >> self.shift) as usize,
+            index as usize & (self.table.kind.rows - 1),
+        )
+    }
+
+    /// How many page slots the column has.
+    #[inline]
+    pub(crate) fn pages(&self) -> usize {
+        self.table.slots.len()
+    }
+
+    /// The page at a slot, or null.
+    #[inline]
+    pub(crate) fn page(&self, page: usize) -> *mut u8 {
+        self.table.slot(page).ptr
+    }
+
+    /// Whether the row is present.
+    #[inline]
+    pub(crate) fn has(&self, index: u32) -> bool {
+        let (page, row) = self.split(index);
+        let ptr = self.page(page);
+        // SAFETY: a non-null slot is a page this table holds.
+        !ptr.is_null() && unsafe { Kind::mask(ptr)[row / 64].get() } >> (row % 64) & 1 == 1
+    }
+
+    /// The address of a row.
+    ///
+    /// # Safety
+    /// The row is present.
+    #[inline]
+    pub(crate) unsafe fn row(&self, index: u32) -> *mut u8 {
+        let (page, row) = self.split(index);
+        self.table
+            .kind
+            .row(self.table.slots.get_unchecked(page).get().ptr, row)
+    }
+
+    /// The first index at or after `from` whose row is absent.
+    pub(crate) fn first_absent(&self, from: u32) -> u32 {
+        let mut index = from;
+        loop {
+            let (page, row) = self.split(index);
+            let ptr = self.page(page);
+            // SAFETY: a non-null slot is a page this table holds.
+            let word = if ptr.is_null() {
+                0
+            } else {
+                unsafe { Kind::mask(ptr)[row / 64].get() }
+            };
+            let absent = !word >> (row % 64);
+            if absent != 0 {
+                return index + absent.trailing_zeros();
+            }
+            index = (index | 63) + 1;
+        }
+    }
+
+    /// Makes the slot and its marks exist.
+    fn ready(&mut self, page: usize) {
+        if self.table.slots.len() <= page {
+            self.table.slots.resize(page + 1, Cell::new(Slot::NONE));
+        }
+        if self.sides.len() <= page {
+            self.sides.resize_with(page + 1, Side::default);
+        }
+        if self.sides[page].marks.is_empty() {
+            self.sides[page].marks = (0..self.table.kind.rows).map(|_| Cell::new(0)).collect();
+        }
+    }
+
+    /// Makes the page this store's own, copying it first if a capture shares it.
+    /// The copy runs the component's `Clone`. One that panics leaves the slot and
+    /// every count as they were. One that calls back into the store is refused
+    /// before a second copy of this page could retire it twice.
+    #[cold]
+    fn own(&self, page: usize) {
+        let slot = self.table.slots[page].get();
+        if !slot.ptr.is_null() && self.table.kind.shared(slot.id) {
+            let kind = &self.table.kind;
+            // SAFETY: the slot is a page this table holds.
+            let copy = || unsafe { kind.copy(slot, self.work()) };
+            let copy = self.shared.changing("copying a page of", kind.name, copy);
+            self.table.slots[page].set(copy);
+            self.retired.borrow_mut().push(slot);
+            self.work().add(Count::PagesCopied, 1);
+            self.work()
+                .add(Count::BytesCopied, self.table.kind.page_bytes());
+        }
+        self.sides[page].epoch.set(self.epoch.get());
+    }
+
+    /// Makes a page ready to be written: this store's own, copied first if a
+    /// capture shares it, with no cached hash. The writes that follow pay none of
+    /// this until another page is written or the page's writes are closed.
+    #[inline(never)]
+    fn prepare(&self, page: usize) {
+        // A guard taken before the store was poisoned is refused its first write
+        // to a page here.
+        self.shared.whole();
+        self.close();
+        let side = &self.sides[page];
+        if side.epoch.get() != self.epoch.get() {
+            self.own(page);
+        }
+        side.hashed.set(false);
+        let rows = self.table.slots[page].get().ptr;
+        // What `mark` relies on: the page is there, with a mark for each row.
+        assert!(!rows.is_null() && side.marks.len() == self.table.kind.rows);
+        self.hot.set((rows, side.marks.as_ptr()));
+        self.prepared.set(page);
+        self.work().add(Count::PagesPrepared, 1);
+    }
+
+    /// Ends the writes to the prepared page: its newest mark is recorded as the
+    /// store's revision, which no mark in it is past, and the next write prepares
+    /// again. Called before marks or cached hashes are read, and before a page
+    /// can become shared.
+    fn close(&self) {
+        let page = self.prepared.replace(NONE);
+        if page != NONE {
+            let revision = self.shared.revision.get();
+            self.sides[page].newest.set(revision);
+            self.newest.set(revision);
+        }
+    }
+
+    /// Marks a row as written now and returns its page and its place in it. The
+    /// first write to a page prepares it; a later one sets the row's mark,
+    /// advances the revision and does nothing else.
+    ///
+    /// The caller holds the row exclusively, or the whole store.
+    #[inline]
+    fn mark(&self, index: u32) -> (*mut u8, usize) {
+        let (page, row) = self.split(index);
+        if self.prepared.get() != page || self.work().fault(Fault::PrepareEveryWrite) {
+            self.prepare(page);
+        }
+        let (rows, marks) = self.hot.get();
+        // SAFETY: `prepared` names this page, so `marks` is its marks, one for each
+        // of its rows, and `row` is less than the rows a page holds.
+        unsafe { (*marks.add(row)).set(self.shared.advance()) };
+        self.work().add(Count::RowsMarked, 1);
+        (rows, row)
+    }
+
+    /// Marks a row as written now and returns its address ([`Column::mark`]).
+    #[inline]
+    pub(crate) fn touch(&self, index: u32) -> *mut u8 {
+        let (page, row) = self.mark(index);
+        // SAFETY: the slot holds a page and `row` is within it.
+        unsafe { self.table.kind.row(page, row) }
+    }
+
+    /// As [`Column::touch`], counted as a row written.
+    #[inline]
+    pub(crate) fn write(&self, index: u32) -> *mut u8 {
+        self.work().add(Count::RowsWritten, 1);
+        self.touch(index)
+    }
+
+    /// As [`Column::write`], for a caller that knows the column's component: the
+    /// row's address is computed from the type, with nothing read from the kind.
+    ///
+    /// # Safety
+    /// `C` is this column's component.
+    #[inline]
+    pub(crate) unsafe fn write_as<C>(&self, index: u32) -> *mut C {
+        self.work().add(Count::RowsWritten, 1);
+        let (page, row) = self.mark(index);
+        // SAFETY: the slot holds a page of `C`, and `row` is within it.
+        page.add(crate::page::offset_of::<C>()).cast::<C>().add(row)
+    }
+
+    /// Releases the pages writes replaced, once no borrow can see them. A page
+    /// leaves the list before its rows are dropped, so it is released once. A
+    /// poisoned store releases nothing: a guard that ends while a component's
+    /// code runs, or after it panicked, leaves the list as it is.
+    pub(crate) fn settle(&self) {
+        let pop = || self.retired.borrow_mut().pop();
+        if self.holds.is_empty() && self.shared.poisoned().is_none() {
+            let kind = &self.table.kind;
+            while let Some(slot) = pop() {
+                let release = || kind.release(slot);
+                self.shared
+                    .changing("releasing a replaced page of", kind.name, release);
+            }
+        }
+    }
+
+    /// Makes the slot, its marks and its page exist.
+    fn grow(&mut self, page: usize) {
+        self.ready(page);
+        if self.page(page).is_null() {
+            let slot = self.table.kind.alloc(self.work());
+            self.table.slots[page].set(slot);
+        }
+    }
+
+    /// Sets a row, replacing the value it had.
+    ///
+    /// # Safety
+    /// `C` is this column's component.
+    #[track_caller]
+    pub(crate) unsafe fn insert<C>(&mut self, index: u32, value: C) {
+        #[cfg(debug_assertions)]
+        let seen = self.seen(index);
+        let (page, row) = self.split(index);
+        self.grow(page);
+        let at = self.write(index).cast::<C>();
+        let word = &Kind::mask(self.page(page))[row / 64];
+        self.settle();
+        // SAFETY: `at` is row `row` of a page that is now this store's alone, and
+        // the mask says whether it holds a value.
+        if word.get() >> (row % 64) & 1 == 1 {
+            let (old, name) = (at.replace(value), self.table.kind.name);
+            self.shared
+                .changing("replacing a row of", name, || drop(old));
+        } else {
+            at.write(value);
+            word.set(word.get() | 1 << (row % 64));
+        }
+        #[cfg(debug_assertions)]
+        self.did(index, crate::How::Inserted, seen);
+    }
+
+    /// Takes a row out, if it is present.
+    ///
+    /// # Safety
+    /// `C` is this column's component.
+    #[track_caller]
+    pub(crate) unsafe fn take<C>(&mut self, index: u32) -> Option<C> {
+        #[cfg(debug_assertions)]
+        self.did(index, crate::How::Removed, self.seen(index));
+        // SAFETY: `vacate` cleared the row's bit, so the value is moved out once.
+        Some(self.vacate(index)?.cast::<C>().read())
+    }
+
+    /// Makes a present row absent and returns its address. The value is still
+    /// there, and is the caller's to move out or drop, once.
+    pub(crate) fn vacate(&mut self, index: u32) -> Option<*mut u8> {
+        if !self.has(index) {
+            return None;
+        }
+        let (page, row) = self.split(index);
+        let at = self.write(index);
+        // SAFETY: the row is present in a page that is now this store's alone.
+        let word = unsafe { &Kind::mask(self.page(page))[row / 64] };
+        word.set(word.get() & !(1 << (row % 64)));
+        self.settle();
+        Some(at)
+    }
+
+    /// Removes a row, if it is present, and drops its value: a despawn's step.
+    #[track_caller]
+    pub(crate) fn remove(&mut self, index: u32) {
+        #[cfg(debug_assertions)]
+        self.did(index, crate::How::Despawned, self.seen(index));
+        let (row, kind) = (self.vacate(index), &self.table.kind);
+        if let Some(row) = row.filter(|_| kind.drops()) {
+            // SAFETY: the row was present and its bit is clear, so it is dropped once.
+            let drop_row = || unsafe { kind.drop_one(row) };
+            self.shared
+                .changing("removing a row of", kind.name, drop_row);
+        }
+    }
+
+    /// Records that a page slot now holds other rows than it did.
+    fn replaced(&self, page: usize, revision: u64) {
+        let side = &self.sides[page];
+        side.floor.set(revision);
+        side.newest.set(revision);
+        side.hashed.set(false);
+        self.newest.set(revision);
+    }
+
+    /// Removes every row.
+    pub(crate) fn clear(&mut self) {
+        let empty = self.incoming(&Table::new(self.table.kind.clone()));
+        let revision = self.shared.advance();
+        let (held, name) = (self.install(empty, revision).0, self.table.kind.name);
+        self.shared.changing("clearing", name, || drop(held));
+    }
+
+    /// The table as it is now, sharing every page. Later writes copy what they reach.
+    pub(crate) fn capture(&mut self) -> Table {
+        self.close();
+        self.epoch.set(self.epoch.get() + 1);
+        if self.work().fault(Fault::CopyOnCapture) {
+            (0..self.pages()).for_each(|page| {
+                let slot = self.table.slots[page].get();
+                if !slot.ptr.is_null() {
+                    // SAFETY: the slot is a page this table holds.
+                    self.table.slots[page].set(unsafe { self.table.kind.copy(slot, self.work()) });
+                    self.table.kind.release(slot);
+                    self.work().add(Count::PagesCopied, 1);
+                    self.work()
+                        .add(Count::BytesCopied, self.table.kind.page_bytes());
+                }
+            });
+        }
+        self.table.clone()
+    }
+
+    /// A table made ready to be this column's: a reference to each of its pages,
+    /// a slot for every page the column keeps marks for, and marks for each page
+    /// that will change. The column's rows are as they were.
+    pub(crate) fn incoming(&mut self, table: &Table) -> Table {
+        for page in 0..self.pages().max(table.slots.len()) {
+            if self.table.slot(page).ptr != table.slot(page).ptr {
+                self.ready(page);
+            }
+        }
+        let mut table = table.clone();
+        table.slots.resize(self.sides.len(), Cell::new(Slot::NONE));
+        table
+    }
+
+    /// Makes a table that [`Column::incoming`] readied this column's, and returns
+    /// the table it held with how many page slots changed; each reads as marked
+    /// at `revision`. It allocates nothing and drops nothing, so it cannot fail:
+    /// the pages the column held are the caller's to release.
+    #[must_use]
+    pub(crate) fn install(&mut self, table: Table, revision: u64) -> (Table, u64) {
+        self.close();
+        let mut changed = 0;
+        for page in 0..self.sides.len() {
+            if self.table.slot(page).ptr != table.slot(page).ptr {
+                self.replaced(page, revision);
+                changed += 1;
+            }
+        }
+        self.epoch.set(self.epoch.get() + 1);
+        (std::mem::replace(&mut self.table, table), changed)
+    }
+
+    /// The pages that hold a row marked after `since`, in order.
+    fn marked_sides(&self, since: u64) -> impl Iterator<Item = (usize, &Side)> {
+        self.shared.whole();
+        self.close();
+        let pages = match self.newest.get() > since {
+            true => self.sides.len(),
+            false => 0,
+        };
+        let sides = self.sides[..pages].iter().enumerate();
+        sides.filter(move |(_, side)| side.newest.get() > since)
+    }
+
+    /// Each row marked after `since`, in order, with whether it is present. Pages
+    /// whose newest mark is older are skipped, and nothing is allocated.
+    pub fn marked(&self, since: u64) -> impl Iterator<Item = (u32, bool)> + '_ {
+        self.marked_sides(since).flat_map(move |(page, side)| {
+            let all = side.floor.get() > since;
+            let marks = side.marks.iter().enumerate();
+            let rows = marks.filter(move |(_, mark)| all || mark.get() > since);
+            rows.map(move |(row, _)| {
+                let index = (page << self.shift | row) as u32;
+                (index, self.has(index))
+            })
+        })
+    }
+
+    /// Each page with a row marked after `since`: its number, and the rows from
+    /// its first marked row to its last. A page a restore replaced is marked whole.
+    pub fn marked_pages(&self, since: u64) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
+        self.marked_sides(since).filter_map(move |(page, side)| {
+            if side.floor.get() > since {
+                return Some((page, 0..side.marks.len()));
+            }
+            let after = |mark: &Cell<u64>| mark.get() > since;
+            let first = side.marks.iter().position(after)?;
+            let last = side.marks.iter().rposition(after)?;
+            Some((page, first..last + 1))
+        })
+    }
+
+    /// The index of a row of a page.
+    #[inline]
+    fn index(&self, page: usize, row: usize) -> u32 {
+        (page << self.shift | row) as u32
+    }
+
+    /// A row's hash: of its entity's index, then its canonical encoding. One
+    /// component's encoding says where it ends, so the pair is one byte string.
+    #[inline]
+    fn row_hash(&self, index: u32, encoding: &[u8]) -> u64 {
+        if self.work().fault(Fault::FoldRowWords) {
+            // Seeded: each word is folded in by one multiply and one shift.
+            let fold = |state: u64, word: u64| {
+                let x = (state ^ word).wrapping_mul(0xff51_afd7_ed55_8ccd);
+                x ^ (x >> 29)
+            };
+            let word = |bytes: &[u8]| bytes.iter().rev().fold(0, |w, b| w << 8 | *b as u64);
+            let words = encoding.chunks(8).map(word);
+            return words.fold(fold(0x9e37_79b9_7f4a_7c15, index as u64), fold);
+        }
+        let mut hash = Hasher::new();
+        hash.u64(index as u64);
+        hash.raw(encoding);
+        hash.finish()
+    }
+
+    /// The hash of the column's rows, or zero when it holds none.
+    ///
+    /// A row hashes as its entity's index and its canonical encoding. A page's
+    /// value is the wrapping sum of its rows' hashes, cached until the page is
+    /// written (`cached` false computes every one again); the root is the sum of
+    /// the pages' values, mixed with the column's id. A sum does not depend on how
+    /// rows are grouped, so the root is the same at any page size.
+    ///
+    /// The column is held for reading meanwhile: a row held for writing refuses
+    /// the hash, naming `at`.
+    pub fn root(&self, scratch: &mut Writer, cached: bool, at: At) -> u64 {
+        let _reading = self.reading(at, "hashed");
+        // A page hashed now has its hash cleared by the next write to it.
+        if !self.work().fault(Fault::HashKeepsPrepared) {
+            self.close();
+        }
+        let kind = &*self.table.kind;
+        let mut sum = 0u64;
+        for (page, side) in self.sides.iter().enumerate() {
+            let ptr = self.page(page);
+            if !(cached && side.hashed.get()) {
+                let (mut value, mut bytes) = (0u64, 0);
+                // SAFETY (both): a non-null slot is a page this table holds, each
+                // row named by its mask is present, and the read hold keeps every
+                // writer away.
+                let rows = (!ptr.is_null()).then(|| unsafe { kind.present(ptr) });
+                for row in rows.into_iter().flatten() {
+                    scratch.clear();
+                    unsafe { kind.encode_row(ptr, row, scratch) };
+                    let hash = self.row_hash(self.index(page, row), scratch.as_bytes());
+                    value = value.wrapping_add(hash);
+                    bytes += scratch.as_bytes().len();
+                }
+                if value != 0 && self.work().fault(Fault::HashPageNumber) {
+                    value = value.wrapping_add(page as u64 + 1);
+                }
+                side.hash.set(value);
+                side.hashed.set(true);
+                self.work().add(Count::BytesHashed, bytes as u64);
+            }
+            sum = sum.wrapping_add(side.hash.get());
+        }
+        if sum == 0 {
+            return 0;
+        }
+        let mut root = Hasher::new();
+        root.u64(kind.id());
+        root.u64(sum);
+        root.finish()
+    }
+
+    /// The present rows, in index order.
+    fn rows(&self) -> impl Iterator<Item = (*mut u8, usize, usize)> + '_ {
+        let pages = (0..self.pages()).map(|page| (page, self.page(page)));
+        pages
+            .filter(|(_, ptr)| !ptr.is_null())
+            .flat_map(move |(page, ptr)| {
+                // SAFETY: a non-null slot is a page this table holds.
+                unsafe { self.table.kind.present(ptr) }.map(move |row| (ptr, page, row))
+            })
+    }
+
+    /// Appends the column: its runs of consecutive present rows, each a first
+    /// index and a length, then every present row in index order with no tag. The
+    /// runs do not follow pages, so the bytes are the same at any page size. The
+    /// column is held for reading meanwhile, as [`Column::root`] holds it.
+    pub fn encode(&self, w: &mut Writer, at: At) {
+        let _reading = self.reading(at, "saved");
+        let by_page = self.work().fault(Fault::SaveRunsByPage);
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for (_, page, row) in self.rows() {
+            let index = self.index(page, row);
+            match runs.last_mut() {
+                Some((start, len)) if *start + *len == index && !(by_page && row == 0) => *len += 1,
+                _ => runs.push((index, 1)),
+            }
+        }
+        w.len(runs.len());
+        for (start, len) in runs {
+            w.u32(start);
+            w.u32(len);
+        }
+        for (ptr, _, row) in self.rows() {
+            // SAFETY: the row is present in a page this table holds, and the read
+            // hold keeps every writer away.
+            unsafe { self.table.kind.encode_row(ptr, row, w) };
+        }
+    }
+}
+
+impl Drop for Column {
+    /// Releases the column's pages. A poisoned store releases none, and so runs
+    /// no `Drop` of a component after one has panicked: what it holds is leaked.
+    fn drop(&mut self) {
+        let kind = self.table.kind.clone();
+        let table = std::mem::replace(&mut self.table, Table::new(kind.clone()));
+        if self.shared.poisoned().is_some() {
+            return std::mem::forget(table);
+        }
+        // The table goes first: a slot of the list has no destructor, so the
+        // pages still in it are leaked if a row of the table panics.
+        let retired = std::mem::take(self.retired.get_mut());
+        self.shared.changing("dropping", kind.name, || {
+            drop(table);
+            retired.into_iter().for_each(|slot| kind.release(slot));
+        });
+    }
+}
+
+impl Store {
+    /// Sets `D` from `S` on rows of `S` marked after `since`, a page at a time: a
+    /// derived column that follows a saved one. `pick` is given the store, a
+    /// page's number and a word for each 64 of its rows naming those marked; it
+    /// clears the rows not to set, and writes no `S`. Each row left that holds an
+    /// `S` is set to `f` of it and marked once, and each page of `D` is prepared
+    /// once. A column of `S` marked nowhere after `since` is not walked.
+    ///
+    /// # Panics
+    /// When `S` and `D` are one component: a row would be read as it is written.
+    #[track_caller]
+    pub fn derive_marked<S: Stored, D: Stored + Copy>(
+        &mut self,
+        since: Revision,
+        mut pick: impl FnMut(&Store, usize, &mut [u64]),
+        mut f: impl FnMut(&S) -> D,
+    ) {
+        self.shared.whole();
+        let (s, d, mut words) = (self.slot::<S>(), self.slot::<D>(), [0u64; 8]);
+        assert_ne!(s, d, "`{}` cannot be set from itself", type_name::<D>());
+        let words = &mut words[..self.columns[s].kind().rows / 64];
+        let bit = |w: u64, mark: &Cell<u64>| w << 1 | (mark.get() > since.0) as u64;
+        self.columns[s].close();
+        let pages = self.columns[s].pages() * (self.columns[s].newest.get() > since.0) as usize;
+        for page in 0..pages {
+            let from = &self.columns[s];
+            let Some(side) = from.sides.get(page).filter(|x| x.newest.get() > since.0) else {
+                continue;
+            };
+            let all = 0u64.wrapping_sub((side.floor.get() > since.0) as u64);
+            for (word, marks) in words.iter_mut().zip(side.marks.chunks(64)) {
+                *word = all | marks.iter().rev().fold(0, bit);
+            }
+            pick(self, page, words);
+            let [from, to] = self.columns.get_disjoint_mut([s, d]).expect("two columns");
+            let source = from.page(page);
+            for (i, word) in words.iter().enumerate().filter(|_| !source.is_null()) {
+                // SAFETY: a non-null slot is a page `from`'s table holds.
+                let mut rows = word & unsafe { Kind::mask(source)[i].get() };
+                if rows == 0 {
+                    continue;
+                } else if to.prepared.get() != page {
+                    to.grow(page);
+                    to.prepare(page);
+                }
+                // SAFETY: `prepare` named this page: these are its rows, its marks
+                // and its presence word.
+                let ((at, marks), mask) = (to.hot.get(), unsafe { &Kind::mask(to.page(page))[i] });
+                while rows != 0 {
+                    let row = i * 64 + rows.trailing_zeros() as usize;
+                    rows &= rows - 1;
+                    // SAFETY: the row is present in `from`, a column of `S` that is
+                    // not `to`, so no write here reaches it.
+                    let value = f(unsafe { &*source.add(offset_of::<S>()).cast::<S>().add(row) });
+                    #[cfg(debug_assertions)]
+                    let seen = to.seen(to.index(page, row));
+                    // SAFETY: the page is this store's alone and holds `D`s, which
+                    // are `Copy`, so one replaced needs no drop; the presence bit is
+                    // set after the row is written.
+                    unsafe { at.add(offset_of::<D>()).cast::<D>().add(row).write(value) };
+                    unsafe { (*marks.add(row)).set(to.shared.advance()) };
+                    mask.set(mask.get() | 1 << (row % 64));
+                    to.work().add(Count::RowsWritten, 1);
+                    to.work().add(Count::RowsMarked, 1);
+                    #[cfg(debug_assertions)]
+                    to.did(to.index(page, row), crate::How::Inserted, seen);
+                }
+            }
+            to.settle();
+        }
+    }
+}

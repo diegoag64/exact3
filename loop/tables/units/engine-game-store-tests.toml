@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store"
+measured_ms = 491
+budget_ms = 1000
+readings_ms = [474, 462, 444, 491, 463]
+
+gate = true
+
+paths = ["game/store"]
+
+reason = "The store's development acceptance and fault seeds block changes to the store crate."

@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store derive_metadata"
+measured_ms = 56
+budget_ms = 200
+readings_ms = [54, 52, 55, 53, 56]
+
+gate = true
+
+paths = ["game/derive"]
+
+reason = "The store's derive metadata acceptance blocks changes to the procedural derive crate."

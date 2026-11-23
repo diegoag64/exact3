@@ -1,0 +1,336 @@
+//! Counted work (LLP 1177.010 W10; LLP 1183.001 A17), and the seeded faults the
+//! acceptance checks refuse.
+//!
+//! Counting exists in development builds only. A release build has no counters: the
+//! handle and the readings are zero-sized and every call is empty.
+
+#[cfg(debug_assertions)]
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+macro_rules! counts {
+    ($($(#[$doc:meta])* $name:ident = $variant:ident;)*) => {
+        /// One kind of counted work.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Count {
+            $($variant),*
+        }
+
+        #[cfg(debug_assertions)]
+        const KINDS: usize = [$(Count::$variant),*].len();
+
+        /// Work counted since the last reset. Every reading is zero in a release
+        /// build, where [`Counters::COUNTED`] is false.
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub struct Counters {
+            #[cfg(debug_assertions)]
+            values: [u64; KINDS],
+        }
+
+        impl Counters {
+            /// Whether this build counts.
+            pub const COUNTED: bool = cfg!(debug_assertions);
+
+            $(
+                $(#[$doc])*
+                pub fn $name(&self) -> u64 {
+                    self.get(Count::$variant)
+                }
+            )*
+        }
+    };
+}
+
+counts! {
+    /// Rows a write reached: a first mutable dereference, an insert or a remove.
+    rows_written = RowsWritten;
+    /// Rows given a mark.
+    rows_marked = RowsMarked;
+    /// Pages made ready for writing: owned, and their cached hash cleared.
+    pages_prepared = PagesPrepared;
+    /// Presence words a query read.
+    words_inspected = WordsInspected;
+    /// Rows a query considered one by one.
+    rows_inspected = RowsInspected;
+    /// Rows of `Transform` copied to `WorldPose` after a tick.
+    rows_propagated = RowsPropagated;
+    /// Pages copied because a capture shared them.
+    pages_copied = PagesCopied;
+    /// Bytes of those pages.
+    bytes_copied = BytesCopied;
+    /// Pages taken from the allocator, not from the pool.
+    pages_allocated = PagesAllocated;
+    /// Bytes of canonical encoding hashed.
+    bytes_hashed = BytesHashed;
+    /// Scopes of `present` that ran because something they read changed.
+    scopes_rerun = ScopesRerun;
+    /// Scopes of `present` that run every time.
+    scopes_always = ScopesAlways;
+    /// Look rows a scope declared.
+    look_rows_written = LookRowsWritten;
+    /// Messages emitted.
+    messages = Messages;
+    /// Cues emitted.
+    cues = Cues;
+    /// Changes a watch recorded.
+    changes_recorded = ChangesRecorded;
+    /// Rows encoded for a watch.
+    rows_encoded = RowsEncoded;
+    /// Watch mask tests, instrumented only in the store unit-test build.
+    watch_mask_tests = WatchMaskTests;
+    /// Searches of the sorted watched rows.
+    watch_membership_tests = WatchMembershipTests;
+    /// Comparisons in the permuted walk's sort.
+    sort_comparisons = SortComparisons;
+}
+
+impl Counters {
+    #[inline]
+    fn get(&self, _count: Count) -> u64 {
+        #[cfg(debug_assertions)]
+        return self.values[_count as usize];
+        #[cfg(not(debug_assertions))]
+        0
+    }
+}
+
+/// A behaviour broken on purpose, for a check to refuse (LLP 1177.010 W1). A fault
+/// can be injected in a development build only.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// A mutable query term marks its row when it is yielded.
+    MarkOnBorrow,
+    /// A capture copies every page.
+    CopyOnCapture,
+    /// A step computes the world's hash.
+    HashInStep,
+    /// `present` reruns every scope.
+    RerunEveryScope,
+    /// Messages and cues of unconfirmed ticks are delivered.
+    DeliverUnconfirmed,
+    /// A save holds no queued input.
+    SaveDropsInput,
+    /// A fork delivers what it emits.
+    ForkDelivers,
+    /// A fork's delivery takes what it emitted and returns nothing.
+    ForkTakes,
+    /// A load keeps a queued change of arguments as the save encoded it.
+    KeepQueuedArguments,
+    /// The world's hash covers what was emitted and not yet handed over.
+    HashCoversOutbox,
+    /// A page's hash covers the page's number.
+    HashPageNumber,
+    /// A saved column's runs of rows end where a page ends.
+    SaveRunsByPage,
+    /// Every write prepares its page, not the first to the page alone.
+    PrepareEveryWrite,
+    /// A hash leaves the page being written prepared, so the next write to it
+    /// does not clear the hash just cached.
+    HashKeepsPrepared,
+    /// A query considers every row of a page, not the rows its presence words name.
+    InspectEveryRow,
+    /// A present logs a look declared again with an equal value as changed.
+    LogKeptLooks,
+    /// The step after a tick copies every `Transform`, not the ones the tick wrote.
+    PropagateEveryPose,
+    /// A view's camera keeps no value before.
+    CameraForgetsBefore,
+    /// `advance_with` calls its reader after the last present alone.
+    ReadAfterLastPresent,
+    /// A single-row access does not look for a conflicting hold.
+    NoHoldCheck,
+    /// A query that is refused keeps the holds it took before the refusal, so it
+    /// iterates under them when it is asked again.
+    KeepPartialHolds,
+    /// Freeing a row keeps its generation.
+    KeepGeneration,
+    /// A row's hash folds each word in with one multiply and a shift, so a
+    /// difference in one word's top bit can cancel in the next.
+    FoldRowWords,
+    /// A store and a simulation that are poisoned refuse nothing, and drop what
+    /// they hold.
+    ForgetPoison,
+    /// A query takes no hold on the columns of its `with` and `without` filters.
+    NoFilterHold,
+    /// A resource that is replaced is dropped before it is marked.
+    DropResourceFirst,
+    /// A simulation's restore releases the pages it replaced, and drops the
+    /// changes of arguments that were queued, before it installs its own state.
+    ReleaseBeforeState,
+    /// An argument event whose bytes do not decode is accepted, and dropped.
+    AcceptAnyArguments,
+    /// A present that follows one a panic interrupted keeps the look store.
+    PresentKeepsLooks,
+    /// Presentation's dirty set leaves out the marks of derived columns.
+    PresentSkipsDerived,
+    /// A query given a filter after it was iterated keeps the holds it had, and
+    /// so takes none on the filter's column.
+    RefineKeepsHolds,
+    /// `set_args` queues the value it was given, not the one its bytes decode to.
+    KeepGivenArguments,
+    /// A view whose last application a panic interrupted keeps its overlay.
+    ViewKeepsLooks,
+    /// A step of a component's code that returns after a call it made back into
+    /// its store was refused leaves the store whole, not poisoned.
+    ReturnClearsPoison,
+    /// A reduction keeps the first row it walked among those that share a key.
+    TieByOrder,
+    /// A watch records every row written in its column.
+    WatchEveryRow,
+    /// A restore keeps warning streaks and omits watch entries.
+    WatchForgetsRestore,
+    /// `why_awake` reports no marked row.
+    AwakeSkipsMarks,
+    /// `why_awake` hashes the world.
+    AwakeWalksWorld,
+    /// Repeats comparisons before sorting a permuted walk.
+    SortExtraWork,
+    /// Repeats each watch membership lookup.
+    WatchExtraWork,
+    /// A watched guard reads its row after poisoning.
+    WatchReadsPoison,
+    /// Nearest accepts a non-finite coordinate.
+    NearestUnchecked,
+    /// A watch accepts a token from another history.
+    WatchOtherHistory,
+    /// The order comparison skips emitted state.
+    OrderSkipsEmitted,
+    /// Looks discard their declared deadline.
+    LookSkipsUntil,
+    /// Marks use the tick boundary instead of the present boundary.
+    AwakeBeforePresent,
+}
+
+impl Fault {
+    /// Whether the fault lets safe calls break memory safety.
+    #[cfg(debug_assertions)]
+    fn unsound(self) -> bool {
+        matches!(
+            self,
+            Fault::NoHoldCheck
+                | Fault::KeepPartialHolds
+                | Fault::ForgetPoison
+                | Fault::NoFilterHold
+                | Fault::RefineKeepsHolds
+        )
+    }
+}
+
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct Inner {
+    values: [Cell<u64>; KINDS],
+    faults: Cell<u64>,
+    seed: Cell<Option<u64>>,
+    ties: RefCell<Vec<Tie>>,
+}
+
+/// A reduction's tied key and the source location that observed it.
+#[cfg(debug_assertions)]
+pub type Tie = (crate::At, crate::Entity, crate::Entity, String);
+
+/// The handle through which one world counts its work.
+#[derive(Clone, Default)]
+pub struct Work {
+    #[cfg(debug_assertions)]
+    inner: Rc<Inner>,
+}
+
+impl Work {
+    #[inline(always)]
+    pub fn add(&self, _count: Count, _n: u64) {
+        #[cfg(debug_assertions)]
+        {
+            let cell = &self.inner.values[_count as usize];
+            cell.set(cell.get() + _n);
+        }
+    }
+
+    pub fn counters(&self) -> Counters {
+        Counters {
+            #[cfg(debug_assertions)]
+            values: std::array::from_fn(|i| self.inner.values[i].get()),
+        }
+    }
+
+    pub fn reset(&self) {
+        #[cfg(debug_assertions)]
+        self.inner.values.iter().for_each(|cell| cell.set(0));
+    }
+
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn fault(&self, _fault: Fault) -> bool {
+        #[cfg(debug_assertions)]
+        return self.inner.faults.get() & (1 << _fault as u32) != 0;
+        #[cfg(not(debug_assertions))]
+        false
+    }
+
+    /// Notes a tie for the simulation to count and explain.
+    #[cfg(debug_assertions)]
+    pub fn note_tie(&self, tie: Tie) {
+        self.inner.ties.borrow_mut().push(tie);
+    }
+
+    /// Takes the ties since the last call.
+    #[cfg(debug_assertions)]
+    pub fn ties(&self) -> Vec<Tie> {
+        std::mem::take(&mut self.inner.ties.borrow_mut())
+    }
+
+    /// Selects the order test's seed, or ordinary entity order.
+    #[cfg(debug_assertions)]
+    pub fn permute(&self, seed: Option<u64>) {
+        self.inner.seed.set(seed);
+    }
+
+    #[cfg(debug_assertions)]
+    #[inline(always)]
+    pub(crate) fn permuted(&self) -> Option<u64> {
+        self.inner.seed.get()
+    }
+
+    /// Copies development test settings into a fresh simulation's work handle.
+    #[cfg(debug_assertions)]
+    pub fn copy_mode(&self, other: &Self) {
+        other.inner.seed.set(self.inner.seed.get());
+        other.inner.faults.set(self.inner.faults.get());
+    }
+
+    /// Breaks a behaviour on purpose. A fault that can break memory safety is
+    /// refused here ([`Work::inject_unsound`]).
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn inject(&self, fault: Fault) {
+        assert!(
+            !fault.unsound(),
+            "{fault:?} can break memory safety: inject it with `inject_unsound`"
+        );
+        // SAFETY: the fault is not one that can break memory safety.
+        unsafe { self.inject_unsound(fault) }
+    }
+
+    /// Breaks a behaviour on purpose, including one the store's soundness rests on.
+    ///
+    /// # Safety
+    /// `Fault::NoHoldCheck` turns off the check that refuses a second guard on a
+    /// row that is held for writing, and `Fault::KeepPartialHolds` lets a refused
+    /// query iterate. While either is injected, the caller dereferences no guard
+    /// that the store would have refused. `Fault::NoFilterHold` and
+    /// `Fault::RefineKeepsHolds` let a page of a query's filter be released under
+    /// the query; the caller releases none while one is iterated.
+    /// `Fault::ForgetPoison` lets a store be used after a component's `Clone` or
+    /// `Drop` panicked in it or called back into it; the caller makes no call
+    /// that leaves such a store with a row dropped twice or a page retired twice.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub unsafe fn inject_unsound(&self, fault: Fault) {
+        self.inner
+            .faults
+            .set(self.inner.faults.get() | (1 << fault as u32));
+    }
+}

@@ -1,0 +1,11 @@
+check = "game/scripts/check"
+
+builds = "The script formats, lints and tests both profiles in the game workspace."
+
+exclusive = ["build-directory"]
+
+gate = false
+
+paths = ["game"]
+
+reason = "The whole game workspace, including release tests and the replay retained-log scale law, runs hourly."

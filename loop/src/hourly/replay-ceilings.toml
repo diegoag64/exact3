@@ -39,6 +39,7 @@ grow = [
   [49, "The measured resident app-call command includes the pooled HTTP and app-call relaunch check."],
   [87, "The measured UIKit native callback walks extend the cold replay on the shared simulator."],
   [1, "The GPU workspace's hourly rows extend the cold replay beside the rows that landed since they were measured."],
+  [1, "The game engine's base rows extend the cold replay."],
 ]
 
 [shared_writers]
@@ -62,6 +63,7 @@ grow = [
   [3, "The list-window rows prepare the static publisher for the three browser engines."],
   [1, "The store owner's explorer is a Bun test, an opaque command, and so a shared writer of the build directory it does not write."],
   [6, "The GPU workspace's six blocking and hourly rows each build in its own workspace's build directory."],
+  [5, "The game base's four blocking rows and whole-workspace row build in the game workspace's build directory."],
 ]
 
 [measured_seconds]

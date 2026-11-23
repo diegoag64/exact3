@@ -1718,8 +1718,47 @@ interface = "gpu/ring/ring.mjs"
 ceiling = 1196
 grow = []
 
-# The public engine guide lands with its design before the fresh engine crates.
+# The standalone game workspace contains separately listed engine pieces.
 [[piece]]
 path = "game"
-exception = "record"
-reason = "The guide states the engine interface before the fresh workspace and its separately listed pieces arrive."
+check = "cargo test --manifest-path game/store/Cargo.toml"
+seeded = "cargo test --manifest-path game/store/Cargo.toml seeded_"
+interface = "game/Cargo.toml"
+ceiling = 40
+grow = []
+
+# Canonical game data, shapes, strings, sequences and hashes.
+[[piece]]
+path = "game/data"
+check = "cargo test --manifest-path game/data/Cargo.toml"
+seeded = "cargo test --manifest-path game/data/Cargo.toml seeded_"
+interface = "game/data/src/lib.rs"
+ceiling = 1043
+grow = []
+
+# The Data derive and component-list macros.
+[[piece]]
+path = "game/derive"
+check = "cargo test --manifest-path game/store/Cargo.toml derive_marked_preserves_hashes_restores_and_last_word_presence"
+seeded = "cargo test --manifest-path game/store/Cargo.toml seeded_derive_metadata_failures_are_refused"
+interface = "game/derive/src/lib.rs"
+ceiling = 431
+grow = []
+
+# Deterministic vectors, quaternions, poses and transcendental functions.
+[[piece]]
+path = "game/math"
+check = "cargo test --manifest-path game/math/Cargo.toml transcendental_functions_have_pinned_bits"
+seeded = "cargo test --manifest-path game/store/Cargo.toml seeded_a_row_hash_that_folds_each_word_with_one_multiply_is_refused"
+interface = "game/math/src/lib.rs"
+ceiling = 485
+grow = []
+
+# The paged component store, queries, holds and change counters.
+[[piece]]
+path = "game/store"
+check = "cargo test --manifest-path game/store/Cargo.toml"
+seeded = "cargo test --manifest-path game/store/Cargo.toml seeded_"
+interface = "game/store/src/lib.rs"
+ceiling = 2852
+grow = []

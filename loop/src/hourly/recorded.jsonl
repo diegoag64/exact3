@@ -453,3 +453,8 @@
 {"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml","seconds":1.146,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun gpu/web/check.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-apple-tool --test native_callbacks -- --ignored --nocapture --test-threads=1","seconds":572.41,"build_seconds":2.39,"evidence":"measured"}
+{"command":"game/scripts/check","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-data","seconds":0.079,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store derive_metadata","seconds":0.056,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-math","seconds":0.074,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-store","seconds":0.491,"build_seconds":0.0,"evidence":"apportioned"}
