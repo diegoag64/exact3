@@ -144,7 +144,7 @@ finding = []
 [[row]]
 configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
 id = "c-clock"
-explorer = ["restored-timer-instance-alias"]
+explorer = ["restored-timer-instance-alias", "refused-timer-reload"]
 family = "C"
 kind = "clock"
 protocol = ["exact_engine_api::Event::Clock", "exact_engine_api::Deadlines::post_deadline", "exact_engine_api::Deadlines::deadline", "exact_engine_api::Deadlines::armed_deadline", "exact_engine_api::Deadlines::live_clock"]
@@ -184,7 +184,7 @@ status = "carried"
 interim = "image"
 shell = "absent"
 evidence = "engine/interim/src/images.rs: ImageScene::sizes; apple/images/src/lib.rs"
-scope = "Optional image dimensions compare session, node generation, live node and current source. No separate UI generation field exists in ImageSize; do not count the entire mixed F family."
+scope = "Scoped image reports compare the issuing publication's construction before checking session, node generation, live node and current source. The Apple carrier still uses the entry without construction identity."
 finding = []
 
 [[row]]

@@ -111,10 +111,48 @@ impl<D: DataSource> Runner<D> {
         viewport: crate::Viewport,
         launch: &str,
     ) -> Result<Runner<D>, RunnerError> {
-        let snapshot = carried.map_or(snapshot, |value| value.store.clone());
-        let seed = carried.map_or(Seed::Fresh, Seed::Carried);
+        let Some(carried) = carried else {
+            return Self::boot_fresh_with_delivery_linked(
+                links, plan, data, kernel, snapshot, delivery, viewport, launch,
+            );
+        };
+        let mut runner = Self::boot_inner(
+            links,
+            plan,
+            data,
+            kernel,
+            Seed::Carried(carried),
+            carried.store.clone(),
+            delivery,
+            viewport,
+            launch,
+        )?;
+        runner.restore_task_deadlines(carried);
+        Ok(runner)
+    }
+
+    /// Boot a fresh document with its host facts and only the selected links.
+    #[allow(clippy::too_many_arguments)] // the host boot facts
+    pub fn boot_fresh_with_delivery_linked(
+        links: RunnerLinks,
+        plan: Plan,
+        data: D,
+        kernel: Kernel,
+        snapshot: Vec<(String, Vec<u8>)>,
+        delivery: Delivery,
+        viewport: crate::Viewport,
+        launch: &str,
+    ) -> Result<Runner<D>, RunnerError> {
         Self::boot_inner(
-            links, plan, data, kernel, seed, snapshot, delivery, viewport, launch,
+            links,
+            plan,
+            data,
+            kernel,
+            Seed::Fresh,
+            snapshot,
+            delivery,
+            viewport,
+            launch,
         )
     }
 

@@ -12,6 +12,8 @@ pub struct Prepared {
     pub(crate) app: Fixture,
     pub(crate) plan: Arc<Plan>,
     pub(crate) host: HostPolicy,
+    #[cfg(test)]
+    pub(crate) wrong_delivery_refusal: bool,
 }
 
 /// How the host treats completions that outlive a runner instance.
@@ -54,6 +56,8 @@ impl Prepared {
             app,
             plan: Arc::new(plan),
             host: HostPolicy::Discard,
+            #[cfg(test)]
+            wrong_delivery_refusal: false,
         })
     }
 
@@ -92,6 +96,8 @@ impl Prepared {
             refuse: false,
             parsed: 0,
             notification_at: 0,
+            #[cfg(test)]
+            wrong_delivery_refusal: self.wrong_delivery_refusal,
         }
     }
 
@@ -128,6 +134,8 @@ pub struct Carrier {
     pub refuse: bool,
     pub parsed: usize,
     pub(crate) notification_at: usize,
+    #[cfg(test)]
+    pub(crate) wrong_delivery_refusal: bool,
 }
 
 impl DataSource for Carrier {
@@ -263,7 +271,7 @@ pub(crate) fn deliver_subscription(
             Err(SubscriptionRefusal::Ended) => return Delivery::Ended,
             Err(SubscriptionRefusal::Consumed) => return Delivery::Reported(Verdict::Consumed),
             Err(SubscriptionRefusal::StaleConstruction) => {
-                return Delivery::Reported(Verdict::StaleGeneration);
+                return Delivery::StaleConstruction;
             }
             Ok(None) => {
                 panic!("fixture sends mapper messages, so an admitted delivery must settle")

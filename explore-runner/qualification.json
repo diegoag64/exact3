@@ -3,27 +3,6 @@
   "bound": 2,
   "seed": 4660,
   "steps": 80,
-  "warm_command": "target/debug/exact-explore-runner run",
-  "warm_runs": [
-    {
-      "exit_status": 1,
-      "states": 4682,
-      "transitions": 5258,
-      "wall_ms": 13719.950667
-    },
-    {
-      "exit_status": 1,
-      "states": 4682,
-      "transitions": 5258,
-      "wall_ms": 13358.866250000001
-    },
-    {
-      "exit_status": 1,
-      "states": 4682,
-      "transitions": 5258,
-      "wall_ms": 12405.243625000001
-    }
-  ],
   "search": {
     "apps": [
       {
@@ -538,7 +517,7 @@
     "steps_requested": 80,
     "transitions": 5258,
     "verdict": "fail",
-    "wall_ms": 14073.646417000002
+    "wall_ms": 17219.648916000002
   },
   "keeping_host_search": {
     "apps": [
@@ -644,6 +623,10 @@
         "app": "MutationRefetch",
         "cannot_take": [
           {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
             "lacks": "the runner has no owner-pause input",
             "transition": "life 3 HiddenPaused"
           },
@@ -669,16 +652,11 @@
           }
         ],
         "exhaustive": {
-          "bound_reached": 1,
+          "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "The door did not return its required refusal.",
-            "law": "StaleGeneration",
-            "schedule": "exact-schedule 2 2 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nreload\ncall post 3 1\ndrain\ndeliver 1 0 value 1\n",
-            "seed": 0
-          },
-          "states": 37,
-          "transitions": 36
+          "finding": null,
+          "states": 790,
+          "transitions": 788
         },
         "root_findings": [],
         "scenario": 2,
@@ -1051,105 +1029,36 @@
     "host": "keep",
     "scope": "finite-fixture-history-domains-until-first-edge-failure",
     "seed": 4660,
-    "states": 3929,
+    "states": 4682,
     "steps_requested": 80,
-    "transitions": 4506,
+    "transitions": 5258,
     "verdict": "fail",
-    "wall_ms": 11863.189042
+    "wall_ms": 17405.713541
   },
   "known": {
     "classes": {
-      "interface-hazard": 4,
+      "interface-hazard": 0,
       "runner": 0
     },
-    "findings": [
-      {
-        "class": "interface-hazard",
-        "control_passes": true,
-        "discarding_host_passes": true,
-        "evidence": "runner/src/runner.rs:904; runner/src/runner/reply.rs:107-113,144-155,492-501",
-        "finding": {
-          "detail": "The door did not return its required refusal.",
-          "law": "StaleGeneration",
-          "schedule": "exact-schedule 2 1 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nreload\ncall post 3 0\ndrain\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "keep",
-        "name": "generation-ticket-alias",
-        "reproduced": true
-      },
-      {
-        "class": "interface-hazard",
-        "control_passes": true,
-        "discarding_host_passes": true,
-        "evidence": "runner/src/runner.rs:904; runner/src/runner/reply.rs:107-113,144-155,492-501",
-        "finding": {
-          "detail": "The door did not return its required refusal.",
-          "law": "StaleGeneration",
-          "schedule": "exact-schedule 2 2 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nreload\ncall post 3 1\ndrain\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "keep",
-        "name": "mutation-refetch-generation-ticket-alias",
-        "reproduced": true
-      },
-      {
-        "class": "interface-hazard",
-        "control_passes": true,
-        "discarding_host_passes": true,
-        "evidence": "runner/src/runner.rs:896-904; runner/src/runner/reply.rs:107-113,144-155",
-        "finding": {
-          "detail": "The door did not return its required refusal.",
-          "law": "SessionIsolation",
-          "schedule": "exact-schedule 2 1 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nend\nrestore\ncreate 0 Visit 1\ncreate 4 Component 2\ncreate 5 Argument 3\ncall post 6 0\ndrain\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "keep",
-        "name": "restored-request-ticket-alias",
-        "reproduced": true
-      },
-      {
-        "class": "interface-hazard",
-        "control_passes": true,
-        "discarding_host_passes": true,
-        "evidence": "runner/src/runner.rs:641-668; runner/src/runner/waits.rs:259-295; explore-runner/src/adapter.rs:35-39",
-        "finding": {
-          "detail": "The door did not return its required refusal.",
-          "law": "SessionIsolation",
-          "schedule": "exact-schedule 2 5 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nend\nrestore\ncreate 0 Visit 1\ncreate 4 Component 2\ncreate 5 Argument 3\ncall post 6 0\ndrain\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "keep",
-        "name": "restored-timer-instance-alias",
-        "reproduced": true
-      }
-    ],
+    "findings": [],
     "scope": "classified-runner-findings-and-interface-hazards",
     "verdict": "pass",
-    "wall_ms": 61.954333
+    "wall_ms": 0.17650000000000002
   },
   "checks": [
     {
-      "command": "cargo test -p exact-runner -p exact-explore-runner -p exact-model -p exact-engine-interim --no-fail-fast",
-      "explore_runner_passed": 44,
-      "explore_runner_failed": 0
+      "command": "cargo test -p exact-runner -p exact-explore-runner -p exact-model -p exact-engine-interim -p exact-engine-host -p exact-engine-api",
+      "passed": 1625,
+      "failed": 0
     },
     {
-      "command": "cargo test --release -p exact-explore-runner --test subscription",
-      "passed": 9,
+      "command": "cargo test --release -p exact-explore-runner --lib --test regressions --test subscription",
+      "passed": 44,
       "failed": 0
     },
     {
       "command": "cargo clippy -p exact-explore-runner --all-targets --no-deps -- -D warnings",
       "exit_status": 0
-    },
-    {
-      "command": "cargo run -p exact-explore-runner -- known",
-      "exit_status": 0,
-      "runner_rows": 0,
-      "interface_hazard_rows": 4,
-      "passing_nearest_controls": 4,
-      "passing_discarding_host_hazard_controls": 4
     }
   ],
   "baseline_regressions": {
@@ -1175,50 +1084,43 @@
   },
   "source_checks": {
     "public_rule": "No private references or restricted LLP citations in the changed files.",
-    "max_rust_lines": 572,
+    "max_rust_lines": 623,
     "diff_check": "pass"
   },
   "hourly": {
     "command": "cargo run -p exact-explore-runner -- run --bound 3 --seed 4660 --steps 1000",
     "exit_status": 1,
     "host": "discard",
-    "states": 75443,
-    "transitions": 79691,
-    "wall_ms": 550362.164292,
-    "subscription": {
-      "exhaustive": {
-        "states": 20374,
-        "transitions": 20373
-      },
-      "seeded": {
-        "states": 1001,
-        "transitions": 1000
-      }
-    },
+    "states": 93721,
+    "transitions": 98628,
+    "wall_ms": 579966.77525,
     "findings": [
       {
-        "app": "Timer",
-        "mode": "exhaustive",
-        "law": "AcceptedEffects",
-        "detail": "Runner admitted work with no corresponding accepted intent."
-      },
-      {
-        "app": "Durable",
-        "mode": "exhaustive",
-        "law": "DurableOnceOrUnknown",
-        "detail": "Input 6: runner has no work for tickets [2]."
-      },
-      {
+        "name": "durable-operation-recovery",
         "app": "Durable",
         "mode": "root",
+        "detail": "Input 6: runner has no work for tickets [2].",
         "law": "DurableOnceOrUnknown",
-        "detail": "Input 6: runner has no work for tickets [2]."
+        "schedule": "exact-schedule 2 6 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nend\nrestore\n",
+        "seed": 0
       },
       {
+        "name": "durable-operation-recovery",
+        "app": "Durable",
+        "mode": "exhaustive",
+        "detail": "Input 6: runner has no work for tickets [2].",
+        "law": "DurableOnceOrUnknown",
+        "schedule": "exact-schedule 2 6 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nend\nrestore\n",
+        "seed": 0
+      },
+      {
+        "name": "durable-operation-recovery",
         "app": "DurableOrdered",
         "mode": "exhaustive",
+        "detail": "Input 6: runner has no work for tickets [2].",
         "law": "DurableOnceOrUnknown",
-        "detail": "Input 6: runner has no work for tickets [2]."
+        "schedule": "exact-schedule 2 9 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 1\ndrain\nend\nrestore\n",
+        "seed": 0
       }
     ]
   },
@@ -1235,7 +1137,7 @@
     ],
     "reason": "each schedule now keeps RefusedCheckpoint: the runner spends and journals the refused completion, as the law asks"
   },
-  "cause": "Numbered subscription messages reach the mapper only at the next committed sequence. The walks continue past the former gap and duplicate failures and can cancel the subscription when its owner leaves.",
+  "cause": "A numbered subscription admits only its next committed sequence. Retained one-shots, subscriptions and timers keep their issuing construction. The replacement subscription can still spend sequence zero after the old reply is refused.",
   "baseline_search": {
     "discard": {
       "states": 3870,
@@ -1330,5 +1232,38 @@
         }
       }
     }
-  ]
+  ],
+  "replacement_regressions": {
+    "command": "cargo test -p exact-explore-runner --test regressions replacement_",
+    "before": {
+      "passed": 0,
+      "failed": 5
+    },
+    "after": {
+      "passed": 5,
+      "failed": 0,
+      "hosts": [
+        "keep",
+        "discard"
+      ],
+      "positive_controls": 4
+    },
+    "release": {
+      "passed": 5,
+      "failed": 0
+    },
+    "cases": [
+      "generation-ticket-alias",
+      "mutation-refetch-generation-ticket-alias",
+      "restored-request-ticket-alias",
+      "restored-timer-instance-alias",
+      "refused-timer-reload"
+    ]
+  },
+  "retained_one_shot": {
+    "test": "retained_one_shot_cannot_spend_the_replacement_streams_zero",
+    "control_verdict": "Accepted",
+    "merged_verdict": "StaleGeneration",
+    "replacement_sequence_zero": "Accepted"
+  }
 }

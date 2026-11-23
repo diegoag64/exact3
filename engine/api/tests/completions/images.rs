@@ -427,3 +427,79 @@ fn the_native_cover_reads_one_live_handler_projection() {
         }
     }
 }
+
+#[test]
+fn a_size_report_names_its_image_publication_construction() {
+    let published = || {
+        let mut base = interim(SOURCE, 7);
+        base.open("/").unwrap();
+        let mut engine = Imaged::new(base, 7).unwrap();
+        let mut shown = Snapshot::default();
+        present(&mut engine, &mut shown);
+        let size = report(&mut engine, &shown);
+        let scope = engine.scene.size_scope();
+        (engine, shown, scope, size)
+    };
+    let (original, _, old_scope, old) = published();
+    let (mut replacement, mut shown, current_scope, mut current) = published();
+    assert_eq!(old, current, "all numeric fields and the source are reused");
+    current.width = 80.;
+    assert_eq!(
+        replacement.image_sizes_scoped(&current_scope, &[current]),
+        Verdict::Accepted
+    );
+    present(&mut replacement, &mut shown);
+    let before = Inspect::state(&replacement.engine);
+    let held = format!("{shown:?}");
+    drop(original);
+    assert_eq!(
+        replacement.image_sizes_scoped(&old_scope, std::slice::from_ref(&old)),
+        Verdict::StaleGeneration
+    );
+    assert_eq!(Inspect::state(&replacement.engine), before);
+    present(&mut replacement, &mut shown);
+    assert_eq!(format!("{shown:?}"), held);
+    assert_eq!(
+        replacement.image_sizes_scoped(&current_scope, &[old]),
+        Verdict::Accepted,
+        "the unscoped fields would name the replacement image"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn size_report_scope_admission_reads_one_identity_per_batch() {
+    for retained in [8, 64] {
+        let source = format!("{SOURCE}{}", "      text \"retained\"\n".repeat(retained));
+        let mut base = interim(&source, 7);
+        base.open("/").unwrap();
+        let mut engine = Imaged::new(base, 7).unwrap();
+        let mut shown = Snapshot::default();
+        present(&mut engine, &mut shown);
+        let value = report(&mut engine, &shown);
+        let scope = engine.scene.size_scope();
+        let reports = [value.clone(), value];
+        assert_eq!(
+            engine.image_sizes_scoped(&scope, &reports),
+            Verdict::Accepted
+        );
+        assert_eq!(engine.scene.take_size_scope_reads(), 1);
+        for seeded in [false, true] {
+            let start = std::time::Instant::now();
+            let verdict = if seeded {
+                engine
+                    .scene
+                    .seed_second_size_scope_read(&mut engine.engine, &scope, &reports)
+            } else {
+                engine.image_sizes_scoped(&scope, &reports)
+            };
+            assert_eq!(verdict, Verdict::Idle);
+            let reads = engine.scene.take_size_scope_reads();
+            println!(
+                "{retained} retained, seed {seeded}: {reads} scope reads in {:?}",
+                start.elapsed()
+            );
+            assert_eq!(reads <= 1, !seeded);
+        }
+    }
+}

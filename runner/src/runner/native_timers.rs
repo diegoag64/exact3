@@ -60,7 +60,14 @@ impl<D: DataSource> Runner<D> {
 
     /// Deliver only the native timer whose callback ran. Other due native
     /// timers remain the platform's; inputs and frame callbacks do not pull them in.
-    pub fn fire_native_timer(&mut self, index: u32, generation: u64, cutoff: f64) -> Advanced {
+    pub fn fire_native_timer(
+        &mut self,
+        scope: &CompletionScope,
+        index: u32,
+        generation: u64,
+        cutoff: f64,
+    ) -> Result<Advanced, StaleCompletion> {
+        self.admit_completion(scope)?;
         let mut result = Advanced {
             receipts: Vec::new(),
             now_ms: self.now_ms,
@@ -76,7 +83,7 @@ impl<D: DataSource> Runner<D> {
                 .is_none_or(|t| !t.next_ms.is_finite() || t.generation != generation)
             || !self.native_timer(i)
         {
-            return result;
+            return Ok(result);
         }
         if !cutoff.is_finite() || cutoff > MAX_CLOCK_MS {
             result.error = Some(if cutoff.is_finite() {
@@ -84,11 +91,11 @@ impl<D: DataSource> Runner<D> {
             } else {
                 RunnerError::NonFiniteClock
             });
-            return result;
+            return Ok(result);
         }
         let nominal = self.timers[i].next_ms;
         if cutoff < nominal {
-            return result;
+            return Ok(result);
         }
         self.now_ms = self.now_ms.max(cutoff);
         match self.fire_timer(i, nominal, self.now_ms, cutoff, false) {
@@ -109,7 +116,7 @@ impl<D: DataSource> Runner<D> {
             }
         }
         result.now_ms = self.now_ms;
-        result
+        Ok(result)
     }
 }
 

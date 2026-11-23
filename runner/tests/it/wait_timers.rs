@@ -346,3 +346,132 @@ fn continuing_a_refused_frame_does_not_repeat_completed_frame_tasks() {
     assert_eq!(number(&r, "first"), 2.0);
     assert_eq!(number(&r, "last"), 2.0);
 }
+
+fn reload(r: &Runner<Empty>) -> Runner<Empty> {
+    Runner::boot_carrying(
+        r.plan().clone(),
+        Empty,
+        Kernel::with_monospace(),
+        &r.carry(),
+        Default::default(),
+        "/",
+    )
+    .unwrap()
+}
+
+fn duplicate_tasks_after_reload(spent_first: bool) {
+    let spent = "  task ping when enabled\n    after(10, tick)";
+    let pending = "  task ping when second\n    after(10, tick)";
+    let [first, second] = if spent_first {
+        [spent, pending]
+    } else {
+        [pending, spent]
+    };
+    let mut runner = boot_source(&format!(
+        "component App\n  state count = 0\n  state enabled = true\n  state second = false\n  action tick\n    count = count + 1\n  action arm\n    second = true\n{first}\n{second}\n  view\n    text \"timer\"\n"
+    ));
+    assert_eq!(runner.advance(10.).unwrap().len(), 1);
+    runner.act("arm", vec![]).unwrap();
+    let mut runner = reload(&runner);
+    assert_eq!(runner.timer_due_ms(), Some(20.));
+    assert_eq!(runner.advance(20.).unwrap().len(), 1);
+    assert_eq!(number(&runner, "count"), 2.);
+    assert_eq!(runner.timer_due_ms(), None);
+}
+
+#[test]
+fn duplicate_tasks_keep_the_first_row_spent_on_reload() {
+    duplicate_tasks_after_reload(true);
+}
+
+#[test]
+fn duplicate_tasks_keep_the_last_row_spent_on_reload() {
+    duplicate_tasks_after_reload(false);
+}
+
+#[test]
+fn a_carried_overdue_arm_keeps_the_seek_takeover_time() {
+    for real_clock in [false, true] {
+        let mut runner = boot("  task once when enabled\n    after(1, tick)");
+        if real_clock {
+            let start = std::time::Instant::now();
+            runner.set_live_clock(Some(Box::new(move || {
+                start.elapsed().as_secs_f64() * 1000.
+            })));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        } else {
+            live(&mut runner).set(10.);
+        }
+        runner.set_live_clock(None);
+        let takeover = runner.now_ms();
+        assert!(takeover > 1.);
+        if !real_clock {
+            assert_eq!(takeover, 10.);
+        }
+        assert_eq!(runner.timer_due_ms(), Some(takeover));
+        let mut reloaded = reload(&runner);
+        assert_eq!(reloaded.timer_due_ms(), Some(takeover));
+        let fired = reloaded.advance_timed(takeover);
+        assert_eq!(fired.receipts.len(), 1);
+        assert_eq!(fired.receipts[0].at_ms, takeover);
+        assert_eq!(number(&reloaded, "seen"), takeover);
+        assert_eq!(number(&reloaded, "count"), 1.);
+        assert_eq!(reloaded.timer_due_ms(), None);
+        assert!(reloaded.advance(takeover + 1.).unwrap().is_empty());
+    }
+}
+
+fn ungated_after_reload(refuse: bool) {
+    let mut runner = boot_source(&format!(
+        "component App\n  state count = 0\n  state divisor = {}\n  action go\n    count = count + 1 / divisor\n  task once mount\n    after(1000, go)\n  view\n    text \"timer\"\n",
+        if refuse { 0 } else { 1 }
+    ));
+    let fired = runner.advance_timed(1000.);
+    assert_eq!(fired.error.is_some(), refuse);
+    assert_eq!(fired.receipts.len(), usize::from(!refuse));
+    let count = number(&runner, "count");
+    let mut reloaded = reload(&runner);
+    assert_eq!(reloaded.timer_due_ms(), None);
+    assert!(reloaded.advance(2000.).unwrap().is_empty());
+    assert_eq!(number(&reloaded, "count"), count);
+}
+
+#[test]
+fn a_spent_ungated_one_shot_stays_spent_on_reload() {
+    ungated_after_reload(false);
+}
+
+#[test]
+fn a_refused_ungated_one_shot_stays_spent_on_reload() {
+    ungated_after_reload(true);
+}
+
+#[test]
+fn a_changed_declaration_and_a_document_checkpoint_arm_from_boot() {
+    let mut original = boot("  task once mount\n    after(10, tick)");
+    assert_eq!(original.advance(10.).unwrap().len(), 1);
+    let mut changed_plan = original.plan().clone();
+    changed_plan.timers[0].interval_ms = 20;
+    let changed = Runner::boot_carrying(
+        changed_plan,
+        Empty,
+        Kernel::with_monospace(),
+        &original.carry(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    assert_eq!(changed.timer_due_ms(), Some(30.));
+    let restored = Runner::boot_checkpoint(
+        original.plan().clone(),
+        Empty,
+        Kernel::with_monospace(),
+        &original.document_checkpoint("/"),
+        original.store().snapshot(),
+        Default::default(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    assert_eq!(restored.timer_due_ms(), Some(20.));
+}

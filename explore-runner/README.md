@@ -45,8 +45,8 @@ a recorded schedule's meaning.
 | Numbered mapper message | Deliver through the capability issued by `bind_subscription`, then land the accepted continuation |
 | Request drop | Assign the matching mutation slot `none`; verify `holds` is false |
 | Timer drop | Set its task's `armed` gate false; verify its deadline disappears |
-| Timer issuance | Observe a new `(deadline, serial)` from the task's runner state |
-| Timer delivery | Verify that instance still exists, configure payload, then `advance` |
+| Timer issuance | Capture runner scope with the new `(deadline, serial)` from its task state |
+| Timer delivery | Admit the issuing scope and live task instance, configure payload, then `advance` |
 | Counter or timer owner lifetime | Change the mounted sender's gate only when its bound owner changes |
 | Request reload | `carry` and `boot_carrying`; discard or retain bindings by host policy |
 | End / restore | Replace the runner; apply host policy to bindings; restore only declared store state |
@@ -108,7 +108,7 @@ result. The CLI and search use the checked entry points.
 | Other request sender retirement or inactivity | Contract rejects child resources, mutations and tasks; these fixtures have no root action to cancel their requests when the sender leaves |
 | Concurrent sender identities | One mounted sender cannot represent several independent requesting owners |
 | A second independent task or mutation while its native instance is pending | Native re-arm/send supersedes the old instance; the model fixture asks for independent work |
-| Reload with an armed timer | Boot re-arms the carried root task; no UI-generation cancellation input expresses the fixture's transition |
+| Reload with an armed timer | The model cancels the UI timer; the runner carries the matching root task's due time under a fresh scope |
 | Reload with a pending durable operation | No native durable capability class preserves that operation across reload |
 | `restore-from` | No API imports the model's durable-operation checkpoint |
 | `call Press …` in shared law checks | The shared equivalence probe unconditionally invokes unsupported `resume` |
@@ -141,25 +141,19 @@ complete command schedule and law against the catalogue, ignoring only seed.
 It permits two exact schedules for the named `durable-operation-recovery` gap.
 An unrelated failure with an already catalogued law fails the test.
 
-The original skipped and repeated stream schedules and their controls are
-regressions under both host policies. The catalogue has four interface hazards
-under the keeping host: two reload ticket aliases, a restored request alias,
-and a restored timer-instance alias. Each has a passing nearest control that
-delivers current work, and each passes under the discarding host. The
-unnumbered one-shot path accepts a bare ticket, and timer delivery matches
-deadline and serial, which can repeat after a fresh boot. Qualification
-records the observed counts for each host and the longer discarding-host run.
+The catalogue has two durable recovery gaps. The skipped and repeated stream
+schedules and their controls run as regressions under both host policies.
+The replacement regressions cover two reload ticket aliases, a restored
+request alias, a restored timer alias and a refused one-shot that stays
+spent on reload. The identity schedules have controls that deliver current
+work. The retaining-host stream regression checks that a stale one-shot
+cannot spend the replacement subscription's first sequence.
 
-The copied web host behaves as the discarding host: successful replacement
-increments its incarnation (`host/web/wasm/boot.js:225`), and fulfillment rejects
-a request from an older incarnation before invoking the ABI
-(`host/web/glue.js:606-620`). Reload constructs a new host from carried state
-(`host/web/src/abi.rs:333-359`); timers are disposed on replacement
-(`host/web/wasm/boot.js:231`, `host/web/timer-glue.js:51-58`). Retaining an inert
-entry behind that guard is equivalent to discarding its binding for delivery.
-The direct `boot_carrying` callers outside this adapter are tests, with no
-asynchronous transport forwarded into their replacement runners; they do not
-establish a second live host policy. No copied live keeping host was found.
+The adapter retains each binding's issuing runner scope. A replacement can
+reuse a raw number while its guarded door refuses the old scope before the
+reply parser or clock runs. A carried arm retains its deadline and receives
+authority from the replacement construction. Qualification records the
+executed checks over the supported domain.
 
 The longer search runs with:
 

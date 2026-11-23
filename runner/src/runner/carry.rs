@@ -4,17 +4,10 @@ use exact_plan::Value;
 /// What survives a reload: slots whose names/types still fit, settled
 /// resources with matching sources, arguments and logic identity, app secrets, and
 /// the clock. A logic edit re-asks resources rather than preserving old answers.
+// Shared boot reads this prefix. Append reload-only facts after it.
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Carried {
-    /// Picked paths survive reloads, including copies still being imported.
-    pub picked_count: u64,
-    /// Router slot name and its value decoded through the old plan's shapes.
-    /// @ref LLP 1038 D5 — preserves named params when their field order changes.
-    pub router: Option<(String, exact_route::Router)>,
-    /// The replaceable data module that produced these resource answers.
-    pub data_revision: Option<String>,
-    /// Preserve kept-answer persistence when a live candidate is already loaded.
-    pub keeps_answers: bool,
     /// Slot name → value.
     pub slots: Vec<(String, Value)>,
     /// Tab panels' state (LLP 1075.003 §9.14): (panel `id`, slot name, value).
@@ -36,16 +29,11 @@ pub struct Carried {
     /// is not asked again by a store change after the reload either
     /// (LLP 1069.005 D2).
     pub read_contents: Vec<(String, String, bool)>,
-    /// The clock, milliseconds.
-    pub now_ms: f64,
     /// The store's kept values (LLP 1018): what the host has persisted.
     pub store: Vec<(String, Vec<u8>)>,
     /// Each queue's waiting sends, by mutation name: never carried, only
     /// said once the new runner boots (LLP 1092 D4).
     pub forgot_waiting: Vec<(String, usize)>,
-    /// The driver's fetch faults as they are (LLP 1103 D3, `Faults::spec`),
-    /// so a replacement neither revives a spent fault nor loses an armed one.
-    pub faults: Option<String>,
     /// The window's app modes, (axis, value) (LLP 1121 D5): an app's
     /// `setMode` or the agent's `prefer mode` outlives a reload.
     pub modes: Vec<(String, String)>,
@@ -53,9 +41,55 @@ pub struct Carried {
     /// the data module: none is sent again at its resource and arguments,
     /// and one still on its way is cut off.
     pub uploads: Vec<crate::UploadMark>,
+    /// Router slot name and its value decoded through the old plan's shapes.
+    /// @ref LLP 1038 D5 — preserves named params when their field order changes.
+    pub router: Option<(String, exact_route::Router)>,
+    /// The replaceable data module that produced these resource answers.
+    pub data_revision: Option<String>,
+    /// The driver's fetch faults as they are (LLP 1103 D3, `Faults::spec`),
+    /// so a replacement neither revives a spent fault nor loses an armed one.
+    pub faults: Option<String>,
+    /// Picked paths survive reloads, including copies still being imported.
+    pub picked_count: u64,
+    /// The clock, milliseconds.
+    pub now_ms: f64,
+    /// Preserve kept-answer persistence when a live candidate is already loaded.
+    pub keeps_answers: bool,
+    /// Accepted one-shot arms, including spent arms whose gate still holds.
+    pub tasks: Vec<CarriedTask>,
+    /// The live clock's final sample when the seek clock took over.
+    pub takeover_ms: Option<f64>,
+}
+
+/// A retained task arm, matched by declaration index, name, delay and key.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CarriedTask {
+    index: usize,
+    name: String,
+    delay: u32,
+    key: Option<String>,
+    next_ms: f64,
 }
 
 impl<D: super::DataSource> super::Runner<D> {
+    pub(super) fn restore_task_deadlines(&mut self, carried: &Carried) {
+        self.clock.takeover = carried.takeover_ms;
+        for old in &carried.tasks {
+            let Some(row) = self.plan.timers.get(old.index) else {
+                continue;
+            };
+            let task = &mut self.timers[old.index];
+            if row.once
+                && task.armed
+                && old.name == self.plan.str(row.name)
+                && old.delay == row.interval_ms
+                && old.key == task.key
+            {
+                task.next_ms = old.next_ms;
+            }
+        }
+    }
+
     /// Everything a reload keeps.
     pub fn carry(&self) -> Carried {
         Carried {
@@ -131,6 +165,22 @@ impl<D: super::DataSource> super::Runner<D> {
                 })
                 .collect(),
             now_ms: self.now_ms,
+            tasks: self
+                .plan
+                .timers
+                .iter()
+                .zip(&self.timers)
+                .enumerate()
+                .filter(|(_, (row, task))| row.once && task.armed)
+                .map(|(index, (row, task))| CarriedTask {
+                    index,
+                    name: self.plan.str(row.name).into(),
+                    delay: row.interval_ms,
+                    key: task.key.clone(),
+                    next_ms: task.next_ms,
+                })
+                .collect(),
+            takeover_ms: self.clock.takeover,
             store: self.store.snapshot(),
             forgot_waiting: self.queued(),
             faults: (!self.faults.is_empty()).then(|| self.faults.spec()),
@@ -178,6 +228,15 @@ mod tests {
         fn grants(&self) -> &str {
             "secret.keep token\n"
         }
+        fn parse(
+            &mut self,
+            _: &mut Store,
+            _: &str,
+            _: &[Value],
+            _: crate::Outcome,
+        ) -> Result<Answer, DataError> {
+            Ok(Answer::Now(Value::str("landed")))
+        }
         fn ready(&self) -> bool {
             !self.deferred
         }
@@ -195,6 +254,77 @@ mod tests {
         b.resource("answer", source, &[], string, None);
         b.node(NodeType::View as u8, None, None, 0, &[], &[], None);
         b.finish().unwrap()
+    }
+
+    #[test]
+    fn current_request_lands_after_carry_or_document_checkpoint() {
+        let source = || Source {
+            pending: true,
+            ..Default::default()
+        };
+        let kernel = Kernel::with_monospace;
+        let mut original = Runner::boot(
+            plan("fresh", false),
+            source(),
+            kernel(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let old = original.take_requests().remove(0);
+        let old_scope = original.completion_scope();
+        let carried = original.carry();
+        let checkpoint = original.document_checkpoint("/");
+        let snapshot = original.store().snapshot();
+        drop(original);
+        let restored = Runner::boot_checkpoint(
+            plan("fresh", false),
+            source(),
+            kernel(),
+            &checkpoint,
+            snapshot,
+            Default::default(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let reloaded = Runner::boot_carrying(
+            plan("fresh", false),
+            source(),
+            kernel(),
+            &carried,
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        for mut runner in [reloaded, restored] {
+            let current = runner.take_requests().remove(0);
+            assert_eq!(
+                old.ticket, current.ticket,
+                "the schedule must reuse the number"
+            );
+            let before = runner.resource("answer").cloned();
+            let outcome = || {
+                crate::Outcome::Response(crate::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: vec![],
+                })
+            };
+            let stale = runner.deliver_scoped(&old_scope, |r| r.fulfill(old.ticket, outcome()));
+            assert!(matches!(stale, Err(crate::runner::StaleCompletion)));
+            assert_eq!(runner.resource("answer"), before.as_ref());
+            assert!(runner.holds(current.ticket));
+
+            let scope = runner.completion_scope();
+            assert!(runner
+                .deliver_scoped(&scope, |r| r.fulfill(current.ticket, outcome()))
+                .unwrap()
+                .unwrap()
+                .is_some());
+            assert_eq!(runner.resource("answer"), Some(&Value::str("landed")));
+            assert!(!runner.holds(current.ticket));
+        }
     }
 
     #[test]

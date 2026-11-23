@@ -375,18 +375,97 @@ impl ImageScene {
             Verdict::Accepted
         })
     }
+
+    /// Add construction identity for a carrier that can return it with size reports.
+    pub fn scope_sizes(self) -> ScopedImageScene {
+        ScopedImageScene {
+            scene: self,
+            scope: ImageSizeScope(std::sync::Arc::new(())),
+            #[cfg(debug_assertions)]
+            size_scope_reads: Default::default(),
+        }
+    }
+}
+
+/// Issuing image scene, retained with the measurements from its publication.
+#[derive(Clone)]
+pub struct ImageSizeScope(std::sync::Arc<()>);
+
+/// An image publisher whose delayed size reports carry construction identity.
+pub struct ScopedImageScene {
+    scene: ImageScene,
+    scope: ImageSizeScope,
+    #[cfg(debug_assertions)]
+    size_scope_reads: std::cell::Cell<usize>,
+}
+
+impl ScopedImageScene {
+    /// Capture with the published revision before requesting its image measurements.
+    pub fn size_scope(&self) -> ImageSizeScope {
+        self.scope.clone()
+    }
+
+    /// Admit the issuing scene before consulting any report or changing dimensions.
+    pub fn sizes<S: Answering>(
+        &self,
+        engine: &mut Interim<S>,
+        scope: &ImageSizeScope,
+        sizes: &[ImageSize],
+    ) -> Verdict {
+        if !self.admits_size_scope(scope) {
+            return Verdict::StaleGeneration;
+        }
+        self.scene.sizes::<S, 0>(engine, sizes)
+    }
+
+    fn admits_size_scope(&self, scope: &ImageSizeScope) -> bool {
+        #[cfg(debug_assertions)]
+        self.size_scope_reads.set(self.size_scope_reads.get() + 1);
+        std::sync::Arc::ptr_eq(&self.scope.0, &scope.0)
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn take_size_scope_reads(&self) -> usize {
+        self.size_scope_reads.take()
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn seed_second_size_scope_read<S: Answering>(
+        &self,
+        engine: &mut Interim<S>,
+        scope: &ImageSizeScope,
+        sizes: &[ImageSize],
+    ) -> Verdict {
+        std::hint::black_box(self.admits_size_scope(scope));
+        self.sizes(engine, scope, sizes)
+    }
+}
+
+impl std::ops::Deref for ScopedImageScene {
+    type Target = ImageScene;
+    fn deref(&self) -> &Self::Target {
+        &self.scene
+    }
+}
+
+impl std::ops::DerefMut for ScopedImageScene {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.scene
+    }
 }
 
 /// A hostless image host drives the same companion that the Apple session selects.
 pub struct Imaged<S: Answering = Declared> {
     pub engine: Interim<S>,
-    pub scene: ImageScene,
+    pub scene: ScopedImageScene,
 }
 impl<S: Answering> Imaged<S> {
     pub fn new(engine: Interim<S>, session: u64) -> Result<Self, String> {
         Ok(Self {
             engine,
-            scene: ImageScene::new(session)?,
+            scene: ImageScene::new(session)?.scope_sizes(),
         })
     }
     pub fn take_revision(&mut self) -> Result<Option<scene::Revision>, String> {
@@ -395,20 +474,25 @@ impl<S: Answering> Imaged<S> {
     pub fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
         self.scene.acknowledge(a)
     }
+    pub fn image_sizes_scoped(&mut self, scope: &ImageSizeScope, sizes: &[ImageSize]) -> Verdict {
+        self.scene.sizes(&mut self.engine, scope, sizes)
+    }
     #[doc(hidden)]
     pub fn seed_duplicate_size(&mut self, sizes: &[ImageSize]) -> Verdict {
         self.scene
+            .scene
             .sizes::<S, SEED_DUPLICATE>(&mut self.engine, sizes)
     }
     #[doc(hidden)]
     pub fn seed_kept_clear(&mut self, sizes: &[ImageSize]) -> Verdict {
         self.scene
+            .scene
             .sizes::<S, SEED_KEEP_CLEARED>(&mut self.engine, sizes)
     }
 }
 impl<S: Answering> ImageObservations for Imaged<S> {
     fn image_sizes(&mut self, sizes: &[ImageSize]) -> Verdict {
-        self.scene.sizes::<S, 0>(&mut self.engine, sizes)
+        self.scene.scene.sizes::<S, 0>(&mut self.engine, sizes)
     }
 }
 impl<S: Answering> std::ops::Deref for Imaged<S> {

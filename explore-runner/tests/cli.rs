@@ -33,22 +33,11 @@ fn replay_checks_a_real_schedule_and_names_invalid_input_fixes() {
         std::env::temp_dir().join(format!("exact-explore-runner-{}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
     let file = directory.join("case.schedule");
-    let known = exact_explore_runner::known_findings().unwrap().remove(0);
-    std::fs::write(&file, known.schedule.to_text()).unwrap();
-    let result = run(
-        &[
-            "replay",
-            file.to_str().unwrap(),
-            "--host",
-            known.host.as_str(),
-        ],
-        1,
-    );
-    assert_eq!(result["finding"]["law"], known.law);
-    let large = known
-        .schedule
-        .to_text()
-        .replace("value 1", "value 9223372036854775807");
+    let durable = "exact-schedule 2 6 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\nend\nrestore\n";
+    std::fs::write(&file, durable).unwrap();
+    let result = run(&["replay", file.to_str().unwrap()], 1);
+    assert_eq!(result["finding"]["law"], "DurableOnceOrUnknown");
+    let large = format!("{durable}deliver 1 0 value 9223372036854775807\n");
     std::fs::write(&file, large).unwrap();
     assert_eq!(
         run(&["replay", file.to_str().unwrap()], 2)["verdict"],

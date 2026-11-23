@@ -31,12 +31,11 @@ impl<S: Answering> Interim<S> {
                 &selection.drawers,
             );
         }
-        Runner::boot_with_delivery_linked(
+        Runner::boot_fresh_with_delivery_linked(
             self.links,
             self.plan.clone(),
             S::fresh(),
             kernel,
-            None,
             vec![],
             Default::default(),
             viewport,

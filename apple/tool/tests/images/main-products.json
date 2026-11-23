@@ -2,10 +2,10 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 4168040,
-    "sha256": "a7de677f2d9afb15bcb6f9174cc8b8f914c3351a30b9ed45b3ef7bfea7bd04c7",
-    "content_sha256": "3579eb7da0378c570185505e3a46b4db71da93c1b4a7e036a667e60366c56642",
-    "control_content_sha256": "3579eb7da0378c570185505e3a46b4db71da93c1b4a7e036a667e60366c56642",
-    "why": "ac7a5953e shares the turn collector and skips encoding on quiet turns. a0cd9ee11 reads scroll bounds without building row snapshots. The dc7c39ee4 scroll certificate and accessibility publication shifts return 4 text bytes.",
+    "sha256": "beb31b27abce5a566b3f7b5a9ec220c8dd895ba51124c365723907566a49604d",
+    "content_sha256": "815011ce396020b1a8b5f15578a90787654d7a94726481672c3e475b07e92e9e",
+    "control_content_sha256": "815011ce396020b1a8b5f15578a90787654d7a94726481672c3e475b07e92e9e",
+    "why": "ac7a5953e shares the turn collector and skips encoding on quiet turns. a0cd9ee11 reads scroll bounds without building row snapshots. The dc7c39ee4 scroll certificate and accessibility publication shifts return 4 text bytes. Numbered-subscription request offsets add 8 linked text bytes on main. The stable carry prefix keeps the lane executable identical to that control with the UUID excluded.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9312,
@@ -38,16 +38,16 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3613416,
+      "__TEXT,__text": 3613424,
       "__TEXT,__unwind_info": 22800
     }
   },
   "notes": {
     "executable_bytes": 4626896,
-    "sha256": "539f0fb3cebcdbd6e17c2e7f2c00c48ae0b3c1c0b6e03393ee72c7da7d2471a7",
-    "content_sha256": "3773dc9ce56d96fdc293e18ba2c05d257606da2c73c8dadf134d21ae9d3511a1",
-    "control_content_sha256": "8cd0e838d4d27c7cc4f3ddc26810136d7024a84d5f9fbaf0673fff5e21caf988",
-    "why": "Pending field edits preserve newer typing across blur and retire when marked posts settle. The focus and settlement repair adds 68 Swift bytes within the same executable and bundle sizes.",
+    "sha256": "a8e4f8a557ca234ada9769033f9d4a58568272a5520893cb0589bf9024cb22fa",
+    "content_sha256": "8ba7eef13cc77f0cba3398e41f52591ee57cf0e42a5d425fda8d403430c19c21",
+    "control_content_sha256": "3773dc9ce56d96fdc293e18ba2c05d257606da2c73c8dadf134d21ae9d3511a1",
+    "why": "Pending field edits preserve newer typing across blur and retire when marked posts settle. The focus and settlement repair adds 68 Swift bytes within the same executable and bundle sizes. The fresh interim path keeps deadline restoration on the carried path. The loader's open path adds 4 linked text bytes.",
     "sections": {
       "__DATA,__bss": 1000,
       "__DATA,__data": 10864,
@@ -83,16 +83,16 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1688,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3994592,
+      "__TEXT,__text": 3994596,
       "__TEXT,__unwind_info": 25576
     }
   },
   "images": {
     "executable_bytes": 4613272,
-    "sha256": "5982f2b32500206c3cd9072e7da82d2194362e74a18d8ed7b99a1e12f009151e",
-    "content_sha256": "84905bac20cd8a7cf7cb6716cba303df7fca40f3b4cf535a0f364f6dd1b25958",
-    "control_content_sha256": "84905bac20cd8a7cf7cb6716cba303df7fca40f3b4cf535a0f364f6dd1b25958",
-    "why": "dc7c39ee4 keeps quiet image-only scrolls off the scene walk and releases one 16 KB executable page. ac7a5953e shares the turn collector. a0cd9ee11 reads retained bounds and shifts 64 bytes into constants.",
+    "sha256": "52b86e760b5ad4033348946ce0f76da8e3ee57a012d8ec4222287c5580fd6474",
+    "content_sha256": "a904357795903af6c89ec9c140ade20d5f6a5a1ee936b104cd09e51c6750ff1b",
+    "control_content_sha256": "a904357795903af6c89ec9c140ade20d5f6a5a1ee936b104cd09e51c6750ff1b",
+    "why": "dc7c39ee4 keeps quiet image-only scrolls off the scene walk and releases one 16 KB executable page. ac7a5953e shares the turn collector. a0cd9ee11 reads retained bounds and shifts 64 bytes into constants. Numbered-subscription request offsets add 24 linked text bytes on main. The carry prefix and preserved image-report source positions keep the lane executable identical to that control with the UUID excluded.",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -128,16 +128,16 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3999676,
+      "__TEXT,__text": 3999700,
       "__TEXT,__unwind_info": 26656
     }
   },
   "list": {
     "executable_bytes": 4770944,
-    "sha256": "77501f6a466f7ffc072b649c0488cd5c927fe8dd04f2d7119b0f099384f8873f",
-    "content_sha256": "ab3f35ff263f70f09886f0ac1766ec7bf0c98226d872346178854c26c87dbf64",
-    "control_content_sha256": "e2ab35ac0d8f434d3c8f9d7edbc9318483e6780db19007024314caf65498b64c",
-    "why": "Pending field edits preserve newer typing across blur and retire when marked posts settle. The focus and settlement repair adds 80 Swift bytes within the same executable and bundle sizes.",
+    "sha256": "fc9b5990c265a39da2f6c07dc97aabb67e06b7e34770800b25d91ea4e72ad6f3",
+    "content_sha256": "5cb81d30de4c9672790bdecf484be68543aa98a109bb09ce52d651ad0542e88c",
+    "control_content_sha256": "ab3f35ff263f70f09886f0ac1766ec7bf0c98226d872346178854c26c87dbf64",
+    "why": "Pending field edits preserve newer typing across blur and retire when marked posts settle. The focus and settlement repair adds 80 Swift bytes within the same executable and bundle sizes. The fresh interim path keeps deadline restoration on the carried path. The loader's open path adds 4 linked text bytes.",
     "sections": {
       "__DATA,__bss": 232,
       "__DATA,__data": 10928,
@@ -173,16 +173,16 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1042,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 4154296,
+      "__TEXT,__text": 4154300,
       "__TEXT,__unwind_info": 25448
     }
   },
   "navigation": {
     "executable_bytes": 4911024,
-    "sha256": "fde511799578dd237506b9d8b9145b22ce0fb2ffcb51aa9d197e7d1ce0b01353",
-    "content_sha256": "137117ceecff9a7bdc067c100bda4591f4bbe4446e17e12bfdd972b5f56fbd42",
-    "control_content_sha256": "0ddde2f8907da5f80307808122b24313bb3697384761f0ff2bbf05f81471ff90",
-    "why": "14a7a8a8c stamps capture privacy and shares the slot-value writer. dc7c39ee4 keeps quiet scrolls off the scene walk and republishes reader changes. ac7a5953e shares the turn collector and releases one 16 KB page. a0cd9ee11 reads retained scroll bounds. adc92ce14 uses QuartzCore layer properties for eligible boxes and adds 3,360 text bytes and 64 executable bytes.",
+    "sha256": "28a560af24c81f16745426afa92210ca6322f3a06534c63ae4c8c6fd9b7279b6",
+    "content_sha256": "70ccdd6438a3538fb0212538775871a0a3c22ce06945f3bc7cf11f5b5bd84fdd",
+    "control_content_sha256": "70ccdd6438a3538fb0212538775871a0a3c22ce06945f3bc7cf11f5b5bd84fdd",
+    "why": "14a7a8a8c stamps capture privacy and shares the slot-value writer. dc7c39ee4 keeps quiet scrolls off the scene walk and republishes reader changes. ac7a5953e shares the turn collector and releases one 16 KB page. a0cd9ee11 reads retained scroll bounds. adc92ce14 uses QuartzCore layer properties for eligible boxes and adds 3,360 text bytes and 64 executable bytes. Numbered-subscription request offsets add 12 linked text bytes on main. The carry prefix and preserved image-report source positions keep the lane executable identical to that control with the UUID excluded.",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 11848,
@@ -215,7 +215,7 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2095,
       "__TEXT,__swift5_types": 136,
-      "__TEXT,__text": 4265980,
+      "__TEXT,__text": 4265992,
       "__TEXT,__unwind_info": 28344
     },
     "control_linked_text_bytes": 4265572,

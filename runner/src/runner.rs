@@ -16,7 +16,9 @@ use native_timers::Timer;
 pub use retirement::{ModuleIdentity, ModuleInstance};
 mod background;
 mod commit;
+mod completion;
 mod console;
+pub use completion::{CompletionScope, StaleCompletion};
 pub use console::Console;
 mod control;
 pub use control::control_payload;
@@ -164,7 +166,7 @@ mod transport_tests;
 mod uploads;
 mod viewport;
 mod writes;
-pub use carry::Carried;
+pub use carry::{Carried, CarriedTask};
 pub use checkpoint::Checkpoint;
 pub use router::{launch_matches, routing, RouterChange, Routing};
 pub use split::{press_writes_router, StackSplit};
@@ -439,7 +441,7 @@ pub struct Runner<D: DataSource> {
     canvases: Option<Box<dyn canvas2d::CanvasEngine>>,
     #[cfg(exact_canvas_draw)]
     selected_draws: Option<canvas2d::Selected>,
-    canvas_owner: std::sync::Arc<()>,
+    construction: std::sync::Arc<()>,
     canvas_captures: Vec<(
         crate::Request,
         std::sync::Weak<std::sync::Mutex<crate::canvas_capture::CaptureState>>,
@@ -670,12 +672,9 @@ impl<D: DataSource> Runner<D> {
         .map(Runner::linking_every_device)
     }
 
-    /// Boot a new plan with the state of an old runner (a dev reload that
-    /// keeps its place — LLP 1007 §6). The tree, ids, timers, and every
-    /// derive are fresh; only slots, matching resources, and the clock are
-    /// taken, and each only where it still fits the new plan, so carried
-    /// state can never be why a boot fails. Nothing compiled into the plan
-    /// is trusted over carried state.
+    /// Reload with carried state (LLP 1007 §6). The tree, ids and derives are fresh.
+    /// Slots, settled resources, the clock and matching one-shot arms
+    /// carry forward where they fit. In-flight UI requests are issued afresh.
     pub fn boot_carrying(
         plan: Plan,
         data: D,
@@ -684,7 +683,7 @@ impl<D: DataSource> Runner<D> {
         viewport: crate::Viewport,
         launch: &str,
     ) -> Result<Runner<D>, RunnerError> {
-        Runner::boot_inner(
+        let mut runner = Runner::boot_inner(
             RunnerLinks::ALL,
             plan,
             data,
@@ -694,8 +693,9 @@ impl<D: DataSource> Runner<D> {
             Default::default(),
             viewport,
             launch,
-        )
-        .map(Runner::linking_every_device)
+        )?;
+        runner.restore_task_deadlines(carried);
+        Ok(runner.linking_every_device())
     }
 
     #[allow(clippy::too_many_arguments)] // the host boot facts
@@ -933,7 +933,7 @@ impl<D: DataSource> Runner<D> {
             canvases: links.canvas.map(|engine| engine()),
             #[cfg(exact_canvas_draw)]
             selected_draws: canvas2d::Selected::from_seed(seed),
-            canvas_owner: std::sync::Arc::new(()),
+            construction: std::sync::Arc::new(()),
             canvas_captures: Vec::new(),
             pending: Vec::new(),
             pending_mut: Vec::new(),

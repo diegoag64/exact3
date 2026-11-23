@@ -32,10 +32,10 @@ impl<D: DataSource> Runner<D> {
             || self.pending.iter().any(|p| p.ticket == ticket)
     }
 
-    /// The host brought back the outcome of request `ticket`: the source
-    /// parses it, the resource takes its value or the mutation's slot its
-    /// `some`, and everything downstream settles as after an action — one
-    /// commit. A ticket no longer held (forgotten, D5) is dropped with a
+    /// Fulfill a ticket admitted by the carrier. If work can outlive the runner,
+    /// capture its scope at issue and use [`Self::deliver_scoped`].
+    /// The source parses the outcome and settles the resource or mutation and
+    /// its dependents in one commit. A ticket no longer held is dropped with a
     /// journal line and no commit.
     pub fn fulfill(
         &mut self,

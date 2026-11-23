@@ -61,7 +61,6 @@ fn two_runners_do_not_share_state_or_transport() {
 #[test]
 fn catalogue_rows_reproduce_under_their_named_host_and_are_single_deletion_minimal() {
     let findings = known_findings().expect("known catalog");
-    assert!(!findings.is_empty());
     for known in findings {
         let app = Fixture::from_id(known.schedule.scenario).unwrap();
         assert!(
@@ -138,6 +137,7 @@ fn timer_retirement_cancels_the_native_task() {
 
 #[test]
 fn gate_search_keeps_runner_findings_distinct_from_the_durable_interface_gap() {
+    let mut observed_gaps = std::collections::BTreeSet::new();
     for app in Fixture::ALL {
         let prepared = Prepared::compile(app).unwrap();
         let result = search_checked_detailed(&prepared, app, 2, 4660, 80);
@@ -154,12 +154,19 @@ fn gate_search_keeps_runner_findings_distinct_from_the_durable_interface_gap() {
             });
             let recovery_gap = recovery_gap(&finding).is_some();
             assert!(documented || recovery_gap, "Untriaged {app:?}: {finding:?}");
+            if recovery_gap {
+                observed_gaps.insert(app as u16);
+            }
             assert_eq!(
                 shrink_checked(&prepared, finding.clone()).schedule,
                 finding.schedule
             );
         }
     }
+    assert_eq!(
+        observed_gaps,
+        [Fixture::Durable as u16, Fixture::DurableOrdered as u16].into()
+    );
 }
 
 #[test]

@@ -414,21 +414,20 @@ fn completion_captured_live_clock_refuses_raw_and_invalid_firings() {
 pub(super) fn completion_explorer_restored_timer_instance_alias() {
     use exact_model::{Answer, Call, Command, Schedule};
     use std::collections::BTreeMap;
-    let known: toml::Value = include_str!("../../../../explore-runner/known.toml")
-        .parse()
-        .unwrap();
-    let row = known["finding"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["name"].as_str() == Some("restored-timer-instance-alias"))
-        .unwrap();
     let source = include_str!("../../../../explore-runner/apps/timer.contract");
-    for (script, expected) in [
-        ("schedule", Verdict::StaleGeneration),
-        ("control", Verdict::Accepted),
+    for (script, expected, text) in [
+        (
+            "schedule",
+            Verdict::StaleGeneration,
+            include_str!("../../../../explore-runner/tests/regression/restored-timer-instance-alias.schedule"),
+        ),
+        (
+            "control",
+            Verdict::Accepted,
+            include_str!("../../../../explore-runner/tests/regression/restored-timer-instance-alias.control"),
+        ),
     ] {
-        let schedule = Schedule::from_text(row[script].as_str().unwrap()).unwrap();
+        let schedule = Schedule::from_text(text).unwrap();
         let boot = || {
             let mut e = captured::<true, false>(source, 7);
             e.open("/").unwrap();

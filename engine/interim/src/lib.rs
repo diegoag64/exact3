@@ -876,13 +876,13 @@ macro_rules! engine {
                 let kernel = Kernel::new((me.measure)());
                 #[cfg(all(not(exact_canvas_draw), exact_native))]
                 let kernel = me.boot_with_insets(kernel);
+                // Fresh boot keeps deadline restoration out of this link.
                 #[cfg(not(exact_canvas_draw))]
-                let booted = Runner::boot_with_delivery_linked(
+                let booted = Runner::boot_fresh_with_delivery_linked(
                     me.links,
                     me.plan.clone(),
                     Answering::fresh(),
                     kernel,
-                    None,
                     vec![],
                     Default::default(),
                     exact_runner::Viewport::sized(

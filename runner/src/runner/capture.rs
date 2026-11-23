@@ -81,7 +81,7 @@ impl<D: DataSource> Runner<D> {
             let refusal = target
                 .is_none()
                 .then(|| self.canvas_capture(&request).unwrap());
-            let job = crate::canvas_capture::CaptureJob::new(target, refusal, &self.canvas_owner);
+            let job = crate::canvas_capture::CaptureJob::new(target, refusal, &self.construction);
             self.canvas_captures.push((request, job.weak()));
             if let Some(crate::SurfaceRequest::Canvas { job: slot, .. }) =
                 self.requests[i].request.surface.as_deref_mut()

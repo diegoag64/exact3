@@ -11,6 +11,7 @@ pub enum Delivery {
     Gap,
     Settling,
     Ended,
+    StaleConstruction,
 }
 
 /// The real engine operations used by the explorer's host and law projections.
@@ -19,6 +20,13 @@ pub trait Subject: Sized {
     fn reload(self, prepared: &Prepared) -> Self;
     fn action(&mut self, action: u16, refuse: bool) -> bool;
     fn act(&mut self, action: &str, args: Vec<Value>) -> Result<(), String>;
+    /// Subjects with opaque carrier authority attach it to the emitted binding.
+    /// Other subjects keep their own capability table behind the raw work handle.
+    fn bind_work(&self, work: RawWork) -> RawWork {
+        work
+    }
+    /// Return the observed door verdict. The raw runner has no reason for an
+    /// absent current-construction ticket, which the carrier ledger tracks.
     fn deliver_work(
         &mut self,
         work: &RawWork,
@@ -64,29 +72,45 @@ impl Subject for Runner<Carrier> {
             .map(|_| ())
             .map_err(|e| format!("{e:?}"))
     }
+    fn bind_work(&self, work: RawWork) -> RawWork {
+        if matches!(work, RawWork::Subscription { .. }) {
+            return work;
+        }
+        RawWork::Scoped {
+            work: Box::new(work),
+            scope: self.completion_scope(),
+        }
+    }
     fn deliver_work(
         &mut self,
         work: &RawWork,
         completion: Completion,
         refuse: bool,
     ) -> Option<Delivery> {
-        match *work {
-            RawWork::Request(ticket) => runtime::deliver(self, ticket, completion, refuse),
-            RawWork::Subscription { ref deliver, .. } => Some(runtime::deliver_subscription(
+        // A numbered binding already carries its issuing construction.
+        if let RawWork::Subscription { deliver, .. } = work {
+            return Some(runtime::deliver_subscription(
                 self,
                 deliver.as_ref(),
                 completion,
                 refuse,
-            )),
+            ));
+        }
+        let RawWork::Scoped { work, scope } = work else {
+            panic!("capture the issuing runner with its work")
+        };
+        let delivery = self.deliver_scoped(scope, |runner| match **work {
+            RawWork::Request(ticket) => runtime::deliver(runner, ticket, completion, refuse),
             RawWork::Timer { due, .. } => {
-                let live = work.held(self);
-                let mut refused = false;
-                if live {
-                    let (value, failed) = match completion.answer {
-                        exact_model::Answer::Value(v) => (v, false),
-                        exact_model::Answer::Failed(_) => (0, true),
-                    };
-                    self.act(
+                if !work.held(runner) {
+                    return None;
+                }
+                let (value, failed) = match completion.answer {
+                    exact_model::Answer::Value(v) => (v, false),
+                    exact_model::Answer::Failed(_) => (0, true),
+                };
+                runner
+                    .act(
                         "configure",
                         vec![
                             Value::Number(value as f64),
@@ -95,19 +119,26 @@ impl Subject for Runner<Carrier> {
                         ],
                     )
                     .expect("configure timer");
-                    refused = self.advance(due).is_err();
-                    assert!(
-                        !refused || refuse,
-                        "only the injected timer commit may refuse"
-                    );
-                }
-                live.then_some(Delivery::Reported(if refused {
+                let refused = runner.advance(due).is_err();
+                assert!(
+                    !refused || refuse,
+                    "only the injected timer commit may refuse"
+                );
+                Some(Delivery::Reported(if refused {
                     Verdict::CommitRefused
                 } else {
                     Verdict::Accepted
                 }))
             }
+            RawWork::Scoped { .. } | RawWork::Subscription { .. } => {
+                unreachable!("one scope per binding")
+            }
+        });
+        #[cfg(test)]
+        if delivery.is_err() && self.data_ref().wrong_delivery_refusal {
+            return Some(Delivery::Reported(Verdict::Cancelled));
         }
+        delivery.unwrap_or(Some(Delivery::StaleConstruction))
     }
     fn take_requests(&mut self) -> Vec<(u64, crate::differential::RequestDescription)> {
         Runner::take_requests(self)

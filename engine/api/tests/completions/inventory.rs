@@ -138,13 +138,17 @@ pub fn verify(table: &Inventory) -> Vec<String> {
             );
         }
         for finding in &row.explorer {
+            let regression = root()
+                .join("explore-runner/tests/regression")
+                .join(format!("{finding}.schedule"));
             require(
-                known["finding"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|r| r["name"].as_str() == Some(finding)),
-                "name an existing explorer finding",
+                regression.is_file()
+                    || known["finding"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|r| r["name"].as_str() == Some(finding)),
+                "name an existing explorer finding or regression",
             );
         }
         require(

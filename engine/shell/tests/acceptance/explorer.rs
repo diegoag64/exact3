@@ -113,8 +113,7 @@ impl<const SEED: u8> Subject for ShellSubject<SEED> {
         if verdict == Verdict::Accepted {
             self.0.land();
         }
-        matches!(verdict, Verdict::Accepted | Verdict::CommitRefused)
-            .then_some(exact_explore_runner::Delivery::Reported(verdict))
+        Some(exact_explore_runner::Delivery::Reported(verdict))
     }
     fn take_requests(
         &mut self,

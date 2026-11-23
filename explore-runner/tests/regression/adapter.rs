@@ -48,7 +48,7 @@ mod timer_identity_regression {
         assert!(subject.settle_action(0, false));
         let runner = subject.runner.as_ref().unwrap();
         assert_eq!(runner.timer_due_ms(), Some(1.0));
-        assert!(!old.held(runner));
+        assert!(!old.1.held(runner));
     }
 }
 

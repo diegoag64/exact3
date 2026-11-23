@@ -11,7 +11,8 @@ pub struct RunnerSubject<S: Subject = Runner<Carrier>> {
     prepared: Prepared,
     ledger: Model<Fixture>,
     runner: Option<S>,
-    bindings: BTreeMap<Ticket, RawWork>,
+    bindings: BTreeMap<Ticket, (u64, RawWork)>,
+    session: u64,
     bind_request: fn(&S, u64) -> RawWork,
     waiting: VecDeque<RawWork>,
     pub(crate) actual_releases: Vec<crate::differential::RequestDescription>,
@@ -35,13 +36,25 @@ pub enum RawWork {
         due: f64,
         serial: u64,
     },
+    Scoped {
+        work: Box<RawWork>,
+        scope: exact_runner::runner::CompletionScope,
+    },
 }
 
 impl RawWork {
-    pub(crate) fn held<S: Subject>(&self, runner: &S) -> bool {
+    pub(crate) fn raw(&self) -> &Self {
         match self {
+            Self::Scoped { work, .. } => work,
+            work => work,
+        }
+    }
+
+    pub(crate) fn held<S: Subject>(&self, runner: &S) -> bool {
+        match self.raw() {
             Self::Request(ticket) | Self::Subscription { ticket, .. } => runner.holds(*ticket),
             Self::Timer { due, serial } => runner.timer() == Some((*due, *serial)),
+            Self::Scoped { .. } => unreachable!("one scope per binding"),
         }
     }
 }
@@ -78,10 +91,17 @@ fn owner_refusal(observation: &Observation, mut owner: OwnerId) -> Option<Verdic
     }
 }
 
-fn delivery_verdict(delivery: Delivery, before: &Observation, ticket: Ticket) -> Verdict {
+fn delivery_verdict(
+    delivery: Delivery,
+    before: &Observation,
+    ticket: Ticket,
+    same_session: bool,
+) -> Verdict {
     match delivery {
         Delivery::Duplicate | Delivery::Gap | Delivery::Settling => Verdict::OutOfOrder,
-        Delivery::Ended | Delivery::Reported(Verdict::Consumed | Verdict::StaleGeneration) => {
+        Delivery::StaleConstruction if same_session => Verdict::StaleGeneration,
+        Delivery::StaleConstruction => Verdict::WrongSession,
+        Delivery::Ended | Delivery::Reported(Verdict::Consumed) => {
             let Some(view) = before
                 .capabilities
                 .iter()
@@ -93,10 +113,10 @@ fn delivery_verdict(delivery: Delivery, before: &Observation, ticket: Ticket) ->
             if identity.session != before.session {
                 return Verdict::WrongSession;
             }
-            let terminal = match delivery {
-                Delivery::Ended => Verdict::Cancelled,
-                Delivery::Reported(Verdict::Consumed) => Verdict::Consumed,
-                _ => return Verdict::StaleGeneration,
+            let terminal = if delivery == Delivery::Ended {
+                Verdict::Cancelled
+            } else {
+                Verdict::Consumed
             };
             owner_refusal(before, identity.owner).unwrap_or(terminal)
         }
@@ -138,6 +158,7 @@ impl Prepared {
             ledger,
             runner: Some(S::boot(self, vec![])),
             bindings: BTreeMap::new(),
+            session: 0,
             bind_request,
             waiting: VecDeque::new(),
             actual_releases: vec![],
@@ -333,7 +354,7 @@ impl<S: Subject> RunnerSubject<S> {
         self.waiting.extend(
             requests
                 .into_iter()
-                .map(|(ticket, _)| (self.bind_request)(r, ticket)),
+                .map(|(ticket, _)| r.bind_work((self.bind_request)(r, ticket))),
         );
         if self.prepared.app == Fixture::Timer {
             let timer = r.timer();
@@ -341,7 +362,8 @@ impl<S: Subject> RunnerSubject<S> {
             if identity != self.timer_seen
                 && let Some((due, serial)) = timer
             {
-                self.waiting.push_back(RawWork::Timer { due, serial });
+                self.waiting
+                    .push_back(r.bind_work(RawWork::Timer { due, serial }));
             }
             self.timer_seen = identity;
         }
@@ -355,7 +377,8 @@ impl<S: Subject> RunnerSubject<S> {
         let mut missing = vec![];
         for work in &expected {
             if let Some(raw) = self.waiting.pop_front() {
-                self.bindings.insert(work.identity.ticket, raw);
+                self.bindings
+                    .insert(work.identity.ticket, (self.session, raw));
             } else {
                 missing.push(work.identity.ticket);
             }
@@ -454,10 +477,13 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
         }
         match &command {
             Command::Deliver { ticket, completion } => {
-                if let (Some(raw), Some(r)) = (self.bindings.get(ticket), self.runner.as_mut()) {
+                if let (Some((session, raw)), Some(r)) =
+                    (self.bindings.get(ticket), self.runner.as_mut())
+                {
                     let delivery = r.deliver_work(raw, *completion, before.refuse_next);
                     if let Some(delivery) = delivery {
-                        response.verdict = delivery_verdict(delivery, &before, *ticket);
+                        response.verdict =
+                            delivery_verdict(delivery, &before, *ticket, *session == self.session);
                     }
                     // The witness spends a refused completion; a runner that
                     // still holds it left it deliverable, which the law refuses.
@@ -475,8 +501,10 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
                 }
             }
             Command::Drop(ticket) if response.verdict == Verdict::Dropped => {
-                if let (Some(raw), Some(r)) = (self.bindings.get(ticket), self.runner.as_mut()) {
-                    match raw {
+                if let (Some((_, raw)), Some(r)) =
+                    (self.bindings.remove(ticket), self.runner.as_mut())
+                {
+                    match raw.raw() {
                         RawWork::Request(ticket) | RawWork::Subscription { ticket, .. } => {
                             if let Some((name, _)) =
                                 r.pending().into_iter().find(|(_, t)| t == ticket)
@@ -535,6 +563,7 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
             Command::Restore if response.verdict == Verdict::Accepted => {
                 self.replaced();
                 self.runner = Some(S::boot(&self.prepared, self.stored.clone()));
+                self.session += 1;
             }
             Command::RestoreFrom(_) => {
                 self.mismatches

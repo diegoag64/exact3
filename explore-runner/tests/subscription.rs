@@ -187,7 +187,6 @@ deliver 1 2 value 1
 }
 
 #[test]
-#[ignore = "awaits scoped delivery for retained one-shot replies"]
 fn retained_one_shot_cannot_spend_the_replacement_streams_zero() {
     let prepared = Prepared::compile(Fixture::Subscription)
         .unwrap()

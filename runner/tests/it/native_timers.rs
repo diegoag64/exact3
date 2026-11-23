@@ -50,7 +50,8 @@ fn native_callbacks_own_independent_full_tolerances_and_delivery_order() {
     press(&mut r, "rekey");
     assert_eq!((count(&r, "a"), count(&r, "b")), (0.0, 0.0));
     assert_eq!(
-        r.fire_native_timer(1, rows[1].generation, 180.0)
+        r.fire_native_timer(&r.completion_scope(), 1, rows[1].generation, 180.0)
+            .unwrap()
             .receipts
             .len(),
         1
@@ -58,7 +59,8 @@ fn native_callbacks_own_independent_full_tolerances_and_delivery_order() {
     assert_eq!((count(&r, "a"), count(&r, "b")), (0.0, 1.0));
     assert_eq!(r.native_timers(), [rows[0].clone()]);
     assert_eq!(
-        r.fire_native_timer(0, rows[0].generation, 200.0)
+        r.fire_native_timer(&r.completion_scope(), 0, rows[0].generation, 200.0)
+            .unwrap()
             .receipts
             .len(),
         1
@@ -66,7 +68,8 @@ fn native_callbacks_own_independent_full_tolerances_and_delivery_order() {
     assert_eq!(count(&r, "a"), 1.0);
     assert!(r.native_timers().is_empty());
     assert!(r
-        .fire_native_timer(0, rows[0].generation, 250.0)
+        .fire_native_timer(&r.completion_scope(), 0, rows[0].generation, 250.0)
+        .unwrap()
         .receipts
         .is_empty());
 }
@@ -76,17 +79,20 @@ fn zero_tolerance_is_also_native_and_repeats_keep_their_phase_and_identity() {
     let original = r.native_timers()[0].clone();
     assert_eq!(original.tolerance_ms, 0);
     time.set(340.0);
-    r.fire_native_timer(0, original.generation, 340.0);
+    r.fire_native_timer(&r.completion_scope(), 0, original.generation, 340.0)
+        .unwrap();
     let next = &r.native_timers()[0];
     assert_eq!(next.generation, original.generation);
     assert_eq!(next.due_ms, 400.0);
     assert_eq!(count(&r, "a"), 1.0);
     assert!(r
-        .fire_native_timer(0, original.generation, 340.0)
+        .fire_native_timer(&r.completion_scope(), 0, original.generation, 340.0)
+        .unwrap()
         .receipts
         .is_empty());
     time.set(400.0);
-    r.fire_native_timer(0, original.generation, 400.0);
+    r.fire_native_timer(&r.completion_scope(), 0, original.generation, 400.0)
+        .unwrap();
     assert_eq!(count(&r, "a"), 2.0);
     assert_eq!(r.native_timers()[0].due_ms, 500.0);
 }
@@ -106,12 +112,14 @@ fn cancellation_and_rearming_at_the_same_instant_reject_the_old_callback() {
     time.set(100.0);
     for stale in [original, rearmed] {
         assert!(r
-            .fire_native_timer(0, stale.generation, 100.0)
+            .fire_native_timer(&r.completion_scope(), 0, stale.generation, 100.0)
+            .unwrap()
             .receipts
             .is_empty());
     }
     assert_eq!(count(&r, "a"), 0.0);
-    r.fire_native_timer(0, rekeyed.generation, 100.0);
+    r.fire_native_timer(&r.completion_scope(), 0, rekeyed.generation, 100.0)
+        .unwrap();
     assert_eq!(count(&r, "a"), 1.0);
 }
 #[test]
@@ -119,7 +127,9 @@ fn early_invalid_and_stale_callbacks_do_not_move_the_clock() {
     let (mut r, _) = boot("  task x mount\n    after(100, first)");
     let original = r.native_timers();
     for (index, generation, cutoff) in [(0, 0, 99.0), (1, 0, 200.0), (0, 1, 200.0)] {
-        let a = r.fire_native_timer(index, generation, cutoff);
+        let a = r
+            .fire_native_timer(&r.completion_scope(), index, generation, cutoff)
+            .unwrap();
         assert!(a.error.is_none());
         assert!(a.receipts.is_empty());
     }
@@ -128,7 +138,11 @@ fn early_invalid_and_stale_callbacks_do_not_move_the_clock() {
         f64::INFINITY,
         exact_runner::MAX_CLOCK_MS.next_up(),
     ] {
-        assert!(r.fire_native_timer(0, 0, cutoff).error.is_some());
+        assert!(r
+            .fire_native_timer(&r.completion_scope(), 0, 0, cutoff)
+            .unwrap()
+            .error
+            .is_some());
     }
     assert_eq!(r.now_ms(), 0.0);
     assert_eq!(r.native_timers(), original);
@@ -139,7 +153,11 @@ fn takeover_and_seek_bypass_native_delegation_without_losing_overdue_timers() {
     time.set(340.0);
     r.set_live_clock(None);
     assert!(r.native_timers().is_empty());
-    assert!(r.fire_native_timer(0, 0, 500.0).receipts.is_empty());
+    assert!(r
+        .fire_native_timer(&r.completion_scope(), 0, 0, 500.0)
+        .unwrap()
+        .receipts
+        .is_empty());
     r.advance(0.0).unwrap();
     assert_eq!(count(&r, "a"), 3.0);
     assert_eq!(r.tasks()[0].1, Some(400.0));
@@ -169,7 +187,8 @@ fn a_callback_can_cancel_or_rekey_its_own_native_timer() {
         let original = r.native_timers()[0].clone();
         time.set(100.0);
         assert!(r
-            .fire_native_timer(0, original.generation, 100.0)
+            .fire_native_timer(&r.completion_scope(), 0, original.generation, 100.0)
+            .unwrap()
             .error
             .is_none());
         if cancelled {
@@ -180,7 +199,8 @@ fn a_callback_can_cancel_or_rekey_its_own_native_timer() {
             assert_eq!(replacement.due_ms, 200.0);
         }
         assert!(r
-            .fire_native_timer(0, original.generation, 200.0)
+            .fire_native_timer(&r.completion_scope(), 0, original.generation, 200.0)
+            .unwrap()
             .receipts
             .is_empty());
     }
@@ -191,7 +211,8 @@ fn a_refused_native_callback_rolls_back_writes_but_spends_the_firing() {
     let original = r.native_timers()[0].clone();
     time.set(100.0);
     assert!(r
-        .fire_native_timer(0, original.generation, 100.0)
+        .fire_native_timer(&r.completion_scope(), 0, original.generation, 100.0)
+        .unwrap()
         .error
         .is_some());
     assert_eq!(count(&r, "a"), 0.0);
@@ -201,4 +222,34 @@ fn a_refused_native_callback_rolls_back_writes_but_spends_the_firing() {
     assert!(r
         .journal()
         .any(|line| line.contains("native timer") && line.contains("refused")));
+}
+
+#[test]
+fn a_reused_native_arm_refuses_the_old_construction() {
+    let tasks = "  task once mount\n    after(100, first)";
+    let (original, _) = boot(tasks);
+    let old = original.native_timers().remove(0);
+    let stale = original.completion_scope();
+    drop(original);
+    let (mut replacement, clock) = boot(tasks);
+    let current = replacement.native_timers().remove(0);
+    assert_eq!(
+        (old.index, old.generation),
+        (current.index, current.generation)
+    );
+    clock.set(100.);
+    assert!(matches!(
+        replacement.fire_native_timer(&stale, old.index, old.generation, 100.),
+        Err(exact_runner::runner::StaleCompletion)
+    ));
+    assert_eq!(replacement.now_ms(), 0.);
+    assert_eq!(count(&replacement, "a"), 0.);
+    assert_eq!(replacement.native_timers(), [current.clone()]);
+    let live = replacement.completion_scope();
+    let fired = replacement
+        .fire_native_timer(&live, current.index, current.generation, 100.)
+        .unwrap();
+    assert_eq!(fired.receipts.len(), 1);
+    assert_eq!(count(&replacement, "a"), 1.);
+    assert!(replacement.native_timers().is_empty());
 }

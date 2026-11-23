@@ -1,70 +1,5 @@
-# Runner findings and interface hazards with passing controls (LLP 1172.005 E11–E12).
-
-[[finding]]
-class = "interface-hazard"
-host = "keep"
-name = "generation-ticket-alias"
-law = "StaleGeneration"
-app = "apps/retired-reply.contract"
-detail = "A host retaining in-flight bindings can apply an old reply to a new boot through the bare-ticket interface."
-evidence = "runner/src/runner.rs:904; runner/src/runner/reply.rs:107-113,144-155,492-501"
-schedule = '''
-exact-schedule 2 1 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-reload
-call post 3 0
-drain
-deliver 1 0 value 1
-'''
-control = '''
-exact-schedule 2 1 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-reload
-call post 3 0
-drain
-deliver 2 0 value 1
-'''
-
-[[finding]]
-class = "interface-hazard"
-host = "keep"
-name = "mutation-refetch-generation-ticket-alias"
-law = "StaleGeneration"
-app = "apps/mutation-refetch.contract"
-detail = "A retaining host can apply an old reply to newly issued work; fulfill receives no boot generation."
-evidence = "runner/src/runner.rs:904; runner/src/runner/reply.rs:107-113,144-155,492-501"
-schedule = '''
-exact-schedule 2 2 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-reload
-call post 3 1
-drain
-deliver 1 0 value 1
-'''
-control = '''
-exact-schedule 2 2 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-reload
-call post 3 1
-drain
-deliver 2 0 value 1
-'''
+# Runner findings and recovery gaps (LLP 1172.005 E11–E12).
+finding = []
 
 [[gap]]
 name = "durable-operation-recovery"
@@ -78,7 +13,6 @@ drain
 end
 restore
 '''
-
 [[gap]]
 name = "durable-operation-recovery"
 schedule = '''
@@ -90,86 +24,4 @@ call post 3 1
 drain
 end
 restore
-'''
-
-[[finding]]
-class = "interface-hazard"
-host = "keep"
-name = "restored-request-ticket-alias"
-law = "SessionIsolation"
-app = "apps/retired-reply.contract"
-detail = "A retaining host can match an old completion to a new runner instance after end and restore."
-evidence = "runner/src/runner.rs:896-904; runner/src/runner/reply.rs:107-113,144-155"
-schedule = '''
-exact-schedule 2 1 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-end
-restore
-create 0 Visit 1
-create 4 Component 2
-create 5 Argument 3
-call post 6 0
-drain
-deliver 1 0 value 1
-'''
-control = '''
-exact-schedule 2 1 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-end
-restore
-create 0 Visit 1
-create 4 Component 2
-create 5 Argument 3
-call post 6 0
-drain
-deliver 2 0 value 1
-'''
-
-[[finding]]
-class = "interface-hazard"
-host = "keep"
-name = "restored-timer-instance-alias"
-law = "SessionIsolation"
-app = "apps/timer.contract"
-detail = "A retaining host matches an old timer deadline and serial after both reset on a fresh boot; advance has no boot identity."
-evidence = "runner/src/runner.rs:641-668; runner/src/runner/waits.rs:259-295; explore-runner/src/adapter.rs:35-39"
-schedule = '''
-exact-schedule 2 5 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-end
-restore
-create 0 Visit 1
-create 4 Component 2
-create 5 Argument 3
-call post 6 0
-drain
-deliver 1 0 value 1
-'''
-control = '''
-exact-schedule 2 5 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-end
-restore
-create 0 Visit 1
-create 4 Component 2
-create 5 Argument 3
-call post 6 0
-drain
-deliver 2 0 value 1
 '''

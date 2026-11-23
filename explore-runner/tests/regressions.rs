@@ -76,6 +76,15 @@ fn dropping_a_timer_disarms_the_native_task() {
 }
 
 #[test]
+fn a_retaining_host_discards_explicitly_dropped_transport() {
+    for app in [Fixture::Durable, Fixture::Unrecoverable] {
+        let prepared = Prepared::compile(app).unwrap().with_host(HostPolicy::Keep);
+        let cancelled = schedule(app, "drop 1\nreload\ndeliver 1 0 value 1\n");
+        assert_eq!(replay_checked(&prepared, &cancelled), Ok(None));
+    }
+}
+
+#[test]
 fn root_requests_do_not_claim_child_retirement_coverage() {
     cannot_step(Fixture::RetiredReply, Command::Retire(2), "retire");
 }
@@ -328,36 +337,6 @@ fn a_failing_recovery_root_does_not_skip_exhaustive_exploration() {
 }
 
 #[test]
-fn interface_hazards_require_a_retaining_host_and_a_discarding_control() {
-    let rows = known_findings().unwrap();
-    let mut count = 0;
-    for row in rows
-        .iter()
-        .filter(|row| row.class == FindingClass::InterfaceHazard)
-    {
-        count += 1;
-        assert_eq!(row.host, HostPolicy::Keep, "{}", row.name);
-        let prepared = Prepared::compile(Fixture::from_id(row.schedule.scenario).unwrap()).unwrap();
-        assert_eq!(
-            replay_checked(&prepared, &row.schedule),
-            Ok(None),
-            "{}",
-            row.name
-        );
-        let retaining = prepared.with_host(HostPolicy::Keep);
-        let failure = replay_checked(&retaining, &row.schedule).unwrap().unwrap();
-        assert_eq!(format!("{:?}", failure.law), row.law, "{}", row.name);
-        assert_eq!(
-            replay_checked(&retaining, &row.control),
-            Ok(None),
-            "{}",
-            row.name
-        );
-    }
-    assert_eq!(count, 4);
-}
-
-#[test]
 fn an_admitted_synchronous_wait_runs_independent_slots_in_order() {
     for tail in [
         "deliver 1 0 value 1\ncall post 3 0\ncall Agent 3 1\ndeliver 2 0 value 1\ndeliver 3 0 value 1\n",
@@ -367,6 +346,64 @@ fn an_admitted_synchronous_wait_runs_independent_slots_in_order() {
         assert_eq!(
             replay_checked(&Prepared::compile(app).unwrap(), &schedule(app, tail)),
             Ok(None)
+        );
+    }
+}
+
+fn replacement_schedule(fixture: Fixture, text: &str, host: HostPolicy) {
+    let prepared = Prepared::compile(fixture).unwrap().with_host(host);
+    let schedule = Schedule::from_text(text).unwrap();
+    assert_eq!(replay_checked(&prepared, &schedule), Ok(None), "{host:?}");
+}
+
+macro_rules! replacement {
+    ($name:ident, $fixture:ident, $file:literal) => {
+        #[test]
+        fn $name() {
+            for host in [HostPolicy::Keep, HostPolicy::Discard] {
+                replacement_schedule(
+                    Fixture::$fixture,
+                    include_str!(concat!("regression/", $file, ".control")),
+                    host,
+                );
+                replacement_schedule(
+                    Fixture::$fixture,
+                    include_str!(concat!("regression/", $file, ".schedule")),
+                    host,
+                );
+            }
+        }
+    };
+}
+
+replacement!(
+    replacement_generation_ticket,
+    RetiredReply,
+    "generation-ticket-alias"
+);
+replacement!(
+    replacement_mutation_refetch,
+    MutationRefetch,
+    "mutation-refetch-generation-ticket-alias"
+);
+replacement!(
+    replacement_restored_request,
+    RetiredReply,
+    "restored-request-ticket-alias"
+);
+replacement!(
+    replacement_restored_timer,
+    Timer,
+    "restored-timer-instance-alias"
+);
+
+#[test]
+fn replacement_after_refused_timer() {
+    for host in [HostPolicy::Discard, HostPolicy::Keep] {
+        replacement_schedule(
+            Fixture::Timer,
+            include_str!("regression/refused-timer-reload.schedule"),
+            host,
         );
     }
 }
