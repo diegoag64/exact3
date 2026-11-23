@@ -411,7 +411,7 @@ fn build_at(
         (false, false, false, false);
     let mut field_change = false;
     let mut image_reports = false;
-    let mut routed_paint = false;
+    let (mut box_paint, mut routed_paint) = (false, false);
     let mut typography = resident.is_some();
     let mut input_catalogue = false;
     let mut request_catalogue = false;
@@ -563,7 +563,9 @@ fn build_at(
         };
         navigation = router;
         appearance = canvas || colour_scopes || hover || crate::selection::appearance(&plan);
-        routed_paint = navigation && (resident.is_some() || crate::selection::emits_paint(&plan));
+        let plan_paints = crate::selection::emits_paint(&plan);
+        box_paint = plan_paints || resident.is_some() || notes_checks;
+        routed_paint = navigation && (resident.is_some() || plan_paints);
         text_styles =
             canvas || resident.is_some() || crate::selection::text_styles(&plan) || typography;
         typography |= canvas;
@@ -1043,6 +1045,7 @@ fn build_at(
             (field_keys, "FIELD_KEYS"),
             (hover, "HOVER"),
             (appearance, "APPEARANCE"),
+            (box_paint, "BOX_PAINT"),
             (text_styles, "TEXT_STYLES"),
             (typography, "TYPOGRAPHY"),
             (native_hints, "NATIVE_HINTS"),

@@ -1,0 +1,289 @@
+use super::source;
+use exact_apple_tool::{
+    build::{self, Options, Product},
+    run,
+    simulator::Simulator,
+    strings, Result,
+};
+use serde_json::Value;
+use std::{fs, io::BufReader, path::Path};
+
+struct Pixels {
+    width: usize,
+    height: usize,
+    channels: usize,
+    bytes: Vec<u8>,
+}
+
+impl Pixels {
+    fn read(path: &Path) -> Result<Self> {
+        let file = fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut decoder = png::Decoder::new(BufReader::new(file));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut bytes).map_err(|e| e.to_string())?;
+        let channels = match frame.color_type {
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+            other => return Err(format!("unexpected screenshot format {other:?}").into()),
+        };
+        Ok(Self {
+            width: frame.width as usize,
+            height: frame.height as usize,
+            channels,
+            bytes,
+        })
+    }
+
+    fn rgb(&self, x: usize, y: usize) -> &[u8] {
+        assert!(x < self.width && y < self.height);
+        let offset = (y * self.width + x) * self.channels;
+        &self.bytes[offset..offset + 3]
+    }
+}
+
+fn capture(
+    simulator: &mut Simulator,
+    product: &Product,
+    label: &str,
+    args: &[&str],
+) -> Result<(Value, Pixels)> {
+    let docs = simulator.documents(product)?;
+    for name in ["appearance.json", "paint-presented.json"] {
+        let file = docs.join(name);
+        if file.exists() {
+            fs::remove_file(file).map_err(|e| e.to_string())?;
+        }
+    }
+    let pid = simulator.start(
+        product,
+        &[
+            &[
+                "--appearance-suite",
+                "--paint-census",
+                "--tree",
+                "paint-presented.json",
+            ],
+            args,
+        ]
+        .concat(),
+    )?;
+    let result = (|| -> Result<_> {
+        let row = simulator.tree(product, "appearance.json", pid)?;
+        simulator.tree(product, "paint-presented.json", pid)?;
+        let path = simulator.screenshot(&format!("paint-{label}.png"))?;
+        Ok((row, Pixels::read(&path)?))
+    })();
+    simulator.stop(pid)?;
+    result
+}
+
+struct Region {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+}
+
+impl Region {
+    fn read(record: &Value, label: &str) -> Self {
+        let scale = record["scale"]
+            .as_f64()
+            .expect("no screen scale from fixture");
+        let points = &record["kinds"][label]["frame"];
+        let [x, y, w, h] = [0, 1, 2, 3].map(|i| {
+            let p = points[i].as_f64().expect("no frame coordinate") * scale;
+            assert!(
+                p >= 1.0 && (p - p.round()).abs() < 0.001,
+                "{label}: {points}"
+            );
+            p.round() as usize
+        });
+        Self { x, y, w, h }
+    }
+}
+
+fn on_corner_aa(
+    x: f64,
+    y: f64,
+    region: &Region,
+    radius: f64,
+    border: f64,
+    corner_bits: u8,
+) -> bool {
+    if radius == 0.0 {
+        return false;
+    }
+    let right = x > region.w as f64 / 2.0;
+    let bottom = y > region.h as f64 / 2.0;
+    let bit = u8::from(right) + 2 * u8::from(bottom);
+    if corner_bits & (1 << bit) == 0 {
+        return false;
+    }
+    let x = if right { region.w as f64 - x } else { x };
+    let y = if bottom { region.h as f64 - y } else { y };
+    let curve = (x - radius).hypot(y - radius);
+    // The masked border antialiases each side's diagonal cut separately.
+    let join = border > 0.0
+        && (radius - border..radius).contains(&curve)
+        && (x - y).abs() <= std::f64::consts::FRAC_1_SQRT_2;
+    x <= radius
+        && y <= radius
+        && (join
+            || (curve - radius).abs() <= 1.0
+            || (border > 0.0 && (curve - (radius - border)).abs() <= 1.0))
+}
+
+fn compare(masked: &(Value, Pixels), actual: &(Value, Pixels), publication: &str) -> Vec<String> {
+    let mut failures = Vec::new();
+    assert_eq!(masked.0["scale"], actual.0["scale"]);
+    let scale = masked.0["scale"].as_f64().unwrap();
+    for (label, radius, border, corners) in [
+        ("Plain", 0.0, 0.0, 0),
+        ("Circular", 12.0, 0.0, 15),
+        ("Uniform border", 12.0, 2.0, 15),
+        ("Two corners", 12.0, 0.0, 9),
+        ("Separator", 0.0, 0.0, 0),
+        ("Scaled radius", 24.0, 0.0, 15),
+        ("Scaled uneven ring", 24.0, 0.0, 15),
+        ("Rounded pill", 25.0, 0.0, 15),
+        ("Bordered rounded pill", 25.0, 2.0, 15),
+        ("Short pill", 16.0, 0.0, 15),
+        ("Bordered short pill", 16.0, 2.0, 15),
+        ("Circle", 22.0, 0.0, 15),
+        ("Bordered circle", 22.0, 2.0, 15),
+        ("Scaled circle", 22.0, 0.0, 15),
+        ("Bordered scaled circle", 22.0, 2.0, 15),
+        ("Overlapping square bands", 0.0, 0.0, 0),
+    ] {
+        let record = &masked.0["kinds"][label]["frame"];
+        assert_eq!(record, &actual.0["kinds"][label]["frame"], "{label}");
+        let region = Region::read(&masked.0, label);
+        if label == "Overlapping square bands" {
+            assert_eq!(region.h, (10.0 * scale) as usize, "{record}");
+        }
+        let centre = masked
+            .1
+            .rgb(region.x + region.w / 2, region.y + region.h / 2);
+        assert_ne!(
+            centre,
+            masked.1.rgb(region.x - 1, region.y + region.h / 2),
+            "{label} paint missing"
+        );
+        let mut max = 0;
+        let mut different = 0;
+        let mut defect = 0;
+        // The short pill's outer curve meets the flat border nearly tangent to a pixel row.
+        // UIKit and the masked path use different coverage there.
+        let corner_delta = match (label, border > 0.0) {
+            ("Bordered short pill", _) => 88,
+            (_, true) => 80,
+            (_, false) => 64,
+        };
+        for y in region.y - 1..=region.y + region.h {
+            for x in region.x - 1..=region.x + region.w {
+                let delta = masked
+                    .1
+                    .rgb(x, y)
+                    .iter()
+                    .zip(actual.1.rgb(x, y))
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap();
+                if delta == 0 {
+                    continue;
+                }
+                max = max.max(delta);
+                different += 1;
+                let local_x = x as f64 + 0.5 - region.x as f64;
+                let local_y = y as f64 + 0.5 - region.y as f64;
+                if !on_corner_aa(
+                    local_x,
+                    local_y,
+                    &region,
+                    radius * scale,
+                    border * scale,
+                    corners,
+                ) || delta > corner_delta
+                {
+                    defect += 1;
+                }
+            }
+        }
+        let result = format!("{publication} {label}: max channel delta {max}, {different} differing pixels, {defect} outside corner anti-aliasing tolerance");
+        eprintln!("{result}");
+        if defect > 0 {
+            failures.push(result);
+        }
+    }
+    failures
+}
+
+#[test]
+#[ignore = "compares rendered native and masked box pixels on an owned simulator"]
+fn simple_box_pixels_match_the_masked_path() -> Result<()> {
+    super::super::hourly::catalogue(true)?;
+    let mut device =
+        Simulator::named_for_automation(&format!("paint-pixels-{}", std::process::id()))?;
+    run(
+        "xcrun",
+        &strings(&["simctl", "ui", &device.id, "appearance", "light"]),
+    )?;
+    let source = source()?;
+    let development = Options {
+        simulator: true,
+        development: true,
+        reference: false,
+    };
+    let dev = build::build_app_from(development, "apple-appearance", &source)?;
+    device.install(&dev)?;
+    let masked = capture(
+        &mut device,
+        &dev,
+        "masked",
+        &["--applier-seed", "always-masks-paint"],
+    )?;
+    let actual = capture(&mut device, &dev, "development", &[])?;
+    let flattened = capture(
+        &mut device,
+        &dev,
+        "flattened",
+        &["--applier-seed", "flattens-corners"],
+    )?;
+    let rejected = compare(&masked, &flattened, "flattened");
+    let escaped_ring = capture(
+        &mut device,
+        &dev,
+        "unmasked-scaled-ring",
+        &["--applier-seed", "unmasks-scaled-ring"],
+    )?;
+    let overlapping_bands = capture(
+        &mut device,
+        &dev,
+        "overlapping-bands",
+        &["--applier-seed", "overlaps-opposite-border"],
+    )?;
+    let release = build::build_app_from(
+        Options {
+            development: false,
+            ..development
+        },
+        "apple-appearance",
+        &source,
+    )?;
+    device.install(&release)?;
+    let published = capture(&mut device, &release, "release", &[])?;
+    let mut failures = compare(&masked, &actual, "development");
+    failures.extend(compare(&masked, &published, "release"));
+    device.delete()?;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(rejected.len(), 13, "{rejected:?}");
+    let rejected = compare(&masked, &escaped_ring, "unmasked ring");
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert!(rejected[0].starts_with("unmasked ring Scaled uneven ring:"));
+    let rejected = compare(&masked, &overlapping_bands, "overlapping bands");
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert!(rejected[0].starts_with("overlapping bands Overlapping square bands:"));
+    Ok(())
+}

@@ -230,9 +230,11 @@ final class SceneAdmissionObserver {
         if CommandLine.arguments.contains("--inset-colours") {
             row["insetColours"] = ["Role border", "Literal border"].map { name in
                 session.views.first { $0.value.accessibilityLabel == name }.map { id, view in
-                    session.layers[id]?.sublayers?.compactMap { layer in
-                        (layer as? CAShapeLayer)?.fillColor.map { rgba(UIColor(cgColor: $0), on: view) }
+                    guard let paint = session.layers[id] else { return [] }
+                    let inks = paint.borderColor.map { [$0] } ?? paint.sublayers?.compactMap { layer in
+                        (layer as? CAShapeLayer)?.fillColor ?? layer.backgroundColor
                     } ?? []
+                    return inks.map { rgba(UIColor(cgColor: $0), on: view) }
                 } ?? []
             }
         }

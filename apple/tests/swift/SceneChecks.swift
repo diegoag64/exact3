@@ -132,7 +132,8 @@ func paintChecks(_ host:SessionView,_ view:UIView,_ row:[String:Any],_ id:UInt32
     let w=view.bounds.width,h=view.bounds.height
     guard w>1 && h>1 else {return []}
     let format=UIGraphicsImageRendererFormat();format.scale=view.layer.contentsScale;format.opaque=false;format.preferredRange = .standard
-    let image=UIGraphicsImageRenderer(size:view.bounds.size,format:format).image { if let backdrop=host.layers[id] {backdrop.render(in:$0.cgContext)} else {view.layer.render(in:$0.cgContext)} }
+    let backdrop = host.layers[id] ?? view.layer
+    let image=UIGraphicsImageRenderer(size:view.bounds.size,format:format).image { backdrop.render(in: $0.cgContext) }
     guard let cg=image.cgImage,let data=cg.dataProvider?.data else {return ["paint: node \(id) has no readable platform pixels"]}
     let bytes=data as Data, scale=CGFloat(cg.width)/w
     func number(_ key:String)->CGFloat {(row[key] as! NSNumber).doubleValue}
@@ -155,11 +156,38 @@ func paintChecks(_ host:SessionView,_ view:UIView,_ row:[String:Any],_ id:UInt32
     var details:[String]=[]
     var wrong=probes.filter {x,y,wanted in zip(pixel(x,y),wanted).contains {abs($0-$1)>4}}.count
     for (x,y,wanted) in probes where zip(pixel(x,y),wanted).contains(where:{abs($0-$1)>4}) { details.append("\(x),\(y): \(pixel(x,y)) expected \(wanted)") }
-    if background[3]==255 && ["top","right","bottom","left"].allSatisfy({expected($0+(dark ? "_dark":"_light"))[3]==255}) {
-        for corner in ["top_left","top_right","bottom_right","bottom_left"] {
+    let sides = ["top", "right", "bottom", "left"]
+    if background[3]==255 && sides.allSatisfy({expected($0+(dark ? "_dark":"_light"))[3]==255}) {
+        let corners = ["top_left", "top_right", "bottom_right", "bottom_left"]
+        let horizontal = corners.map { max(0, number($0 + "_x")) }
+        let vertical = corners.map { max(0, number($0 + "_y")) }
+        let radius = horizontal.max()!, halfShortest = min(w, h) / 2
+        let fit = min(1, w / max(0.001, horizontal[0] + horizontal[1], horizontal[2] + horizontal[3]),
+                      h / max(0.001, vertical[0] + vertical[3], vertical[1] + vertical[2]))
+        let activeColours = sides.filter { number($0) > 0 }.map {
+            [number($0 + "_light"), number($0 + "_dark")]
+        }
+        let uniformWidth = sides.allSatisfy { number($0) == number("top") }
+        let platformCorners = horizontal == vertical && horizontal.allSatisfy { $0 == 0 || $0 == radius }
+            && radius * fit <= halfShortest.nextUp && Set(activeColours).count <= 1
+            && (fit == 1 || uniformWidth)
+        for (index, corner) in corners.enumerated() {
             let reference=UIGraphicsImageRenderer(size:view.bounds.size,format:format).image {c in
-                c.cgContext.addPath(CGPath(roundedRect:CGRect(origin:.zero,size:view.bounds.size),cornerWidth:number(corner+"_x"),cornerHeight:number(corner+"_y"),transform:nil))
-                c.cgContext.setFillColor(UIColor.white.cgColor);c.cgContext.fillPath()
+                let box = CGRect(origin: .zero, size: view.bounds.size)
+                let rx = horizontal[index] * fit, ry = vertical[index] * fit
+                if platformCorners {
+                    let expected = CALayer()
+                    expected.frame = box; expected.contentsScale = view.window?.screen.scale ?? UIScreen.main.scale
+                    expected.cornerRadius = min(rx, halfShortest); expected.cornerCurve = .circular
+                    expected.backgroundColor = UIColor.white.cgColor
+                    if uniformWidth && number("top") <= halfShortest {
+                        expected.borderWidth = number("top"); expected.borderColor = UIColor.white.cgColor
+                    }
+                    expected.render(in: c.cgContext)
+                } else {
+                    c.cgContext.addPath(CGPath(roundedRect: box, cornerWidth: rx, cornerHeight: ry, transform: nil))
+                    c.cgContext.setFillColor(UIColor.white.cgColor); c.cgContext.fillPath()
+                }
             }.cgImage!
             let mask=reference.dataProvider!.data! as Data
             var mismatch=false

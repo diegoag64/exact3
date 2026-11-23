@@ -319,6 +319,44 @@ fn programs() -> Vec<Value> {
 }
 
 #[test]
+#[ignore = "checks the authored corner reference against the mounted pixels on a simulator"]
+fn authored_corner_reference_refuses_a_forced_mask() -> Result<()> {
+    crate::hourly::catalogue(true)?;
+    let product = crate::notes_product()?;
+    let fixture = schema::named("Paint.background_dark", "set", "authored-rounded-paint");
+    let mut device = Simulator::create()?;
+    products::install_cases(&mut device, &product, &[fixture])?;
+    for (seed, must_refuse) in [("control", false), ("always-masks-paint", true)] {
+        let (record, pid) = device.launch(
+            &product,
+            &format!("authored-corner-{seed}.json"),
+            &[
+                "--notes-suite",
+                "--applier-fixtures",
+                "--applier-seed",
+                seed,
+            ],
+        )?;
+        device.stop(pid)?;
+        let row = &record["fixtures"][0];
+        assert_eq!(row["name"], "authored-rounded-paint", "{record}");
+        let failures = row["failures"].as_array().expect("no corner results");
+        if must_refuse {
+            assert!(
+                failures.iter().any(|failure| failure["diagnostic"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("native-pixel alpha differs"))),
+                "forced mask escaped the authored corner reference: {failures:?}"
+            );
+        } else {
+            assert!(failures.is_empty(), "{failures:?}");
+        }
+        eprintln!("authored corner {seed}: {failures:?}");
+    }
+    device.delete()
+}
+
+#[test]
 #[ignore = "creates and deletes its own simulator"]
 fn applier_fixtures() -> Result<()> {
     crate::hourly::catalogue(true)?;

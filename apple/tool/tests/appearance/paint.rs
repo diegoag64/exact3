@@ -1,0 +1,195 @@
+use exact_apple_tool::{
+    build::{self, Options, Product},
+    root,
+    simulator::Simulator,
+    Result,
+};
+use serde_json::Value;
+use std::{fs, path::PathBuf};
+
+const FIXTURE: &str = include_str!("paint.contract");
+
+const KINDS: &[(&str, [u64; 5])] = &[
+    ("Plain", [1, 0, 0, 0, 0]),
+    ("Circular", [1, 0, 0, 0, 0]),
+    ("Uniform border", [1, 0, 0, 0, 0]),
+    ("Two corners", [1, 0, 0, 0, 0]),
+    ("Separator", [1, 0, 0, 0, 1]),
+    ("Four colours", [1, 5, 9, 4, 4]),
+    ("Unequal radii", [1, 1, 1, 0, 0]),
+    ("Scaled radius", [1, 0, 0, 0, 0]),
+    ("Clipped content", [1, 0, 0, 1, 0]),
+    ("Single-colour ring", [1, 0, 1, 0, 1]),
+    ("Scaled uneven ring", [1, 2, 3, 1, 1]),
+    ("Rounded pill", [1, 0, 0, 0, 0]),
+    ("Bordered rounded pill", [1, 0, 0, 0, 0]),
+    ("Short pill", [1, 0, 0, 0, 0]),
+    ("Bordered short pill", [1, 0, 0, 0, 0]),
+    ("Circle", [1, 0, 0, 0, 0]),
+    ("Bordered circle", [1, 0, 0, 0, 0]),
+    ("Scaled circle", [1, 0, 0, 0, 0]),
+    ("Bordered scaled circle", [1, 0, 0, 0, 0]),
+    ("Overlapping square bands", [1, 0, 0, 0, 2]),
+];
+
+fn source() -> Result<PathBuf> {
+    let source = root().join(format!("target/painted-boxes-{}", std::process::id()));
+    fs::create_dir_all(&source).map_err(|error| error.to_string())?;
+    fs::copy(root().join("apps/hello/app.json"), source.join("app.json"))
+        .map_err(|error| error.to_string())?;
+    let path = source.join("app.contract");
+    fs::write(&path, FIXTURE).map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+fn census(device: &mut Simulator, product: &Product, args: &[&str]) -> Result<Value> {
+    let name = "appearance.json";
+    let path = device.documents(product)?.join(name);
+    if path.exists() {
+        fs::remove_file(path).map_err(|error| error.to_string())?;
+    }
+    let pid = device.start(
+        product,
+        &[&["--appearance-suite", "--paint-census"], args].concat(),
+    )?;
+    let row = device.tree(product, name, pid);
+    device.stop(pid)?;
+    row
+}
+
+fn violations(row: &Value) -> Vec<String> {
+    let mut failures: Vec<_> = KINDS
+        .iter()
+        .filter_map(|(kind, expected)| {
+            let reading = &row["kinds"][kind]["counts"];
+            let keys = ["painted", "masks", "shapes", "bounds", "sublayers"];
+            let counts = keys.map(|key| reading[key].as_u64());
+            (counts != expected.map(Some))
+                .then(|| format!("{kind}: {reading}, expected {expected:?}"))
+        })
+        .collect();
+    for (index, changed) in [1, 8].into_iter().enumerate() {
+        let measured = &row["restyles"][index];
+        if measured["changed"] != changed
+            || measured["allocated"] != serde_json::json!(vec![0; 8])
+            || measured["preserved"] != serde_json::json!(vec![true; 8])
+        {
+            failures.push(format!("{changed} restyles: {measured}"));
+        }
+    }
+    failures
+}
+
+#[test]
+fn painted_box_fixture_is_admitted_with_appearance() -> Result<()> {
+    let plan = contract::compile(FIXTURE).map_err(|error| error.to_string())?;
+    assert!(exact_apple_tool::selection::appearance(&plan));
+    let refusals = exact_apple_tool::selection::style_refusals(&plan);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "counts the mounted UIKit layer tree on an owned simulator"]
+fn painted_boxes_pay_for_their_geometry() -> Result<()> {
+    super::hourly::catalogue(true)?;
+    let product = build::build_app_from(
+        Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        "apple-appearance",
+        &source()?,
+    )?;
+    let mut device =
+        Simulator::named_for_automation(&format!("painted-boxes-{}", std::process::id()))?;
+    device.install(&product)?;
+    let actual = census(&mut device, &product, &[])?;
+    eprintln!("mounted paint: {actual}");
+    assert_eq!(actual["refusal"], "");
+    let failures = violations(&actual);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let roundoff = census(
+        &mut device,
+        &product,
+        &["--applier-seed", "rejects-rounded-pill"],
+    )?;
+    assert_eq!(roundoff["refusal"], "");
+    let failures = violations(&roundoff);
+    eprintln!("pill roundoff: {failures:?}");
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert!(failures[0].starts_with("Rounded pill:"));
+    assert!(failures[1].starts_with("Bordered rounded pill:"));
+
+    let masked = census(
+        &mut device,
+        &product,
+        &["--applier-seed", "always-masks-paint"],
+    )?;
+    let failures = violations(&masked);
+    eprintln!("masked paint: {masked}");
+    assert_eq!(masked["refusal"], "");
+    assert_eq!(failures.len(), 19, "{}", failures.join("\n"));
+    for &(kind, _) in KINDS {
+        assert!(
+            masked["kinds"][kind]["counts"]["masks"].as_u64().unwrap() >= 1,
+            "{kind}: {masked}"
+        );
+    }
+    let mut seeded_failures = Vec::new();
+    for seed in ["replaces-mounted-paint-root", "adds-plain-paint-sublayer"] {
+        let seeded = census(&mut device, &product, &["--applier-seed", seed])?;
+        assert_eq!(seeded["refusal"], "");
+        let failures = violations(&seeded);
+        eprintln!("{seed}: {failures:?}");
+        seeded_failures.push(failures);
+    }
+    assert_eq!(
+        seeded_failures.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert!(seeded_failures[0][0].starts_with("1 restyles:"));
+    assert!(seeded_failures[0][1].starts_with("8 restyles:"));
+    for (failure, kind) in
+        seeded_failures[1]
+            .iter()
+            .zip(["Plain:", "Uniform border:", "Separator:"])
+    {
+        assert!(failure.starts_with(kind), "{failure}");
+    }
+    device.delete()
+}
+
+#[test]
+#[ignore = "restyles the same mounted border and separator under a scoped scheme"]
+fn scoped_scheme_repaints_the_native_border_and_separator() -> Result<()> {
+    super::hourly::catalogue(true)?;
+    let source = source()?;
+    let mut device =
+        Simulator::named_for_automation(&format!("paint-colours-{}", std::process::id()))?;
+    for development in [false, true] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "apple-appearance",
+            &source,
+        )?;
+        device.install(&product)?;
+        let row = census(&mut device, &product, &["--paint-dark"])?;
+        eprintln!("scoped paint (development={development}): {row}");
+        assert_eq!(row["refusal"], "");
+        for kind in ["Uniform border", "Separator"] {
+            assert_eq!(row["light"][kind], serde_json::json!([176, 71, 40, 255]));
+            assert_eq!(row["dark"][kind], serde_json::json!([238, 184, 89, 255]));
+        }
+    }
+    device.delete()
+}
+
+#[path = "paint_pixels.rs"]
+mod pixels;

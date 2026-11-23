@@ -144,3 +144,6 @@ fn styled_labels_keep_their_hover_gate() -> Result<()> {
     result?;
     deleted
 }
+
+#[path = "appearance/paint.rs"]
+mod paint;

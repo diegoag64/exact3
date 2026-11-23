@@ -143,6 +143,7 @@ impl Recipe {
             "BUTTON",
             "FIELD",
             "APPEARANCE",
+            "BOX_PAINT",
             "TEXT_STYLES",
             "TYPOGRAPHY",
             "NATIVE_HINTS",

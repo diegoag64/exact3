@@ -470,12 +470,18 @@ final class ResidentCanvasPixels {
             view.clipsToBounds ? visible.intersection(frame(view)) : visible
         }
         let measured = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
-        let path = (host.layers[row]?.mask as? CAShapeLayer)?.path
-        let corners = path.map { path in
+        let backdrop = host.layers[row]
+        let path = (backdrop?.mask as? CAShapeLayer)?.path
+        let corners: [Bool]
+        if let path {
             let box = path.boundingBoxOfPath.insetBy(dx: 0.5, dy: 0.5)
-            return [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+            corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
                     CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)].map { !path.contains($0) }
-        } ?? []
+        } else if let backdrop {
+            let masks: [CACornerMask] = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner, .layerMinXMaxYCorner]
+            let cutsCorner = backdrop.cornerCurve == .circular && backdrop.cornerRadius * (1 - sqrt(0.5)) > 0.5
+            corners = masks.map { cutsCorner && backdrop.maskedCorners.contains($0) }
+        } else { corners = [] }
         let rgbs = views.map { view -> [Int] in
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
             guard view.tintColor.resolvedColor(with: view.traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return [] }

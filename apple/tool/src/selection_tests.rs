@@ -130,6 +130,31 @@ fn navigation_and_ancestor_paint_are_selected_from_plan_records() {
 }
 
 #[test]
+fn device_box_paint_follows_the_plan_and_refuses_a_general_appearance_selection() {
+    let apps = [
+        ("hello", false),
+        ("notes", false),
+        ("apple-images", false),
+        ("apple-list", false),
+        ("apple-navigation", true),
+    ];
+    let plans: Vec<_> = apps
+        .iter()
+        .map(|(app, _)| {
+            contract::compile_path(&crate::root().join(format!("apps/{app}/app.contract"))).unwrap()
+        })
+        .collect();
+    let mismatches = |selected: fn(&exact_plan::Plan) -> bool| {
+        apps.iter()
+            .zip(&plans)
+            .filter_map(|(&(app, wanted), plan)| (selected(plan) != wanted).then_some(app))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(mismatches(emits_paint), Vec::<&str>::new());
+    assert_eq!(mismatches(appearance), ["notes", "apple-images"]);
+}
+
+#[test]
 fn hello_reaches_no_heading_adapter() {
     let plan = contract::compile_path_mapped(&crate::root().join("apps/hello/app.contract"))
         .unwrap()

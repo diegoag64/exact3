@@ -80,6 +80,9 @@ extension SessionView {
     func clip(_ id: UInt32, _ view: UIView) {
         let r: ExactSceneClipRect? = snapshot?.row(id, .cliprect)
         guard let r = r else { view.layer.mask = nil; return }
+#if BOX_PAINT
+        if view is SceneScroll && view.clipsToBounds && r.x == 0 && r.y == 0 && CGFloat(r.width) == view.bounds.width && CGFloat(r.height) == view.bounds.height && !seeded("moves-scroll-clip") && !seeded("always-masks-paint") { view.layer.mask = nil; return }
+#endif
         let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer(); mask.frame = seeded("moves-scroll-clip") ? CGRect(origin:.zero,size:view.bounds.size) : view.bounds
         mask.path = CGPath(rect: CGRect(x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height)), transform: nil); view.layer.mask = mask
     }
@@ -139,6 +142,35 @@ extension SessionView {
         let w = size.width, h = size.height
         let widths = [p.top, p.right, p.bottom, p.left].map { CGFloat(max(0, $0)) }
         let radii = [(p.top_left_x,p.top_left_y),(p.top_right_x,p.top_right_y),(p.bottom_right_x,p.bottom_right_y),(p.bottom_left_x,p.bottom_left_y)].map { (CGFloat(max(0,$0.0)),CGFloat(max(0,$0.1))) }
+#if BOX_PAINT
+        let t = widths[0], r = widths[1], b = widths[2], l = widths[3]
+        let halfShortest = min(w, h) / 2
+        let scale = { (r: [(CGFloat, CGFloat)], w: CGFloat, h: CGFloat) in min(1, w / max(0.001, r[0].0 + r[1].0, r[3].0 + r[2].0), h / max(0.001, r[0].1 + r[3].1, r[1].1 + r[2].1)) }
+        let colours = [(p.top_light,p.top_dark),(p.right_light,p.right_dark),(p.bottom_light,p.bottom_dark),(p.left_light,p.left_dark)]
+        let sides = widths.indices.filter { widths[$0] > 0 }, first = sides.first ?? 0
+        let radius = radii.map { $0.0 }.max()!, factor = scale(radii, w, h), scaled = radius * factor
+        let native = !seeded("always-masks-paint") && !seeded("flattens-corners") && scaled <= (seeded("rejects-rounded-pill") ? halfShortest : halfShortest.nextUp)
+            && (radius > 0 || ((t+b <= h || l+r == 0) && (l+r <= w || t+b == 0))) && (factor == 1 || widths.allSatisfy { $0 == t } || seeded("unmasks-scaled-ring"))
+            && sides.allSatisfy { colours[$0] == colours[first] } && radii.allSatisfy { $0.0 == $0.1 && ($0.0 == 0 || $0.0 == radius) }
+        let uniform = native && widths.allSatisfy { $0 == t } && t <= halfShortest
+        let ink = sides.isEmpty ? nil : colour(colours[first].0, colours[first].1).cgColor
+        layer.cornerRadius = native ? min(scaled, halfShortest) : 0; if native { layer.cornerCurve = .circular; layer.mask = nil; layer.backgroundColor = colour(p.background_light,p.background_dark).cgColor }
+        layer.borderWidth = uniform ? t : 0; layer.borderColor = uniform ? ink : nil
+        let corners: [CACornerMask] = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner, .layerMinXMaxYCorner]
+        layer.maskedCorners = corners.indices.reduce(into: []) { if radii[$1].0 > 0 { $0.formUnion(corners[$1]) } }
+        let old = layer.sublayers ?? []; func place(_ parts: [CALayer]) { if old != parts { layer.sublayers = parts } }
+        if uniform { place([]); return }
+        if native && radius == 0 {
+            let top = min(t, max(0, h - (seeded("overlaps-opposite-border") ? 0 : b))), bottom = min(b, max(0, h - t))
+            let left = min(l, max(0, w - r)), right = min(r, max(0, w - l))
+            let middle = h - top - bottom, rects = [CGRect(x: 0, y: 0, width: w, height: top), CGRect(x: w - right, y: top, width: right, height: middle),
+                         CGRect(x: 0, y: h - bottom, width: w, height: bottom), CGRect(x: 0, y: top, width: left, height: middle)]
+            place(sides.enumerated().map { index, side in
+                let edge = index < old.count && !(old[index] is CAShapeLayer) ? old[index] : CALayer()
+                edge.frame = rects[side]; edge.backgroundColor = ink; return edge
+            }); return
+        }
+#endif
         func path(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: [(CGFloat,CGFloat)]) -> CGPath {
             if seeded("flattens-corners") { return CGPath(rect:CGRect(x:x,y:y,width:w,height:h),transform:nil) }
             let s = min(1, w / max(0.001,max(r[0].0+r[1].0,r[3].0+r[2].0)), h / max(0.001,max(r[0].1+r[3].1,r[1].1+r[2].1)))
@@ -149,17 +181,38 @@ extension SessionView {
             b.addLine(to: CGPoint(x:x+r[3].0,y:y+h)); b.addCurve(to: CGPoint(x:x,y:y+h-r[3].1), controlPoint1: CGPoint(x:x+r[3].0*(1-k),y:y+h), controlPoint2: CGPoint(x:x,y:y+h-r[3].1*(1-k)))
             b.addLine(to: CGPoint(x:x,y:y+r[0].1)); b.addCurve(to: CGPoint(x:x+r[0].0,y:y), controlPoint1: CGPoint(x:x,y:y+r[0].1*(1-k)), controlPoint2: CGPoint(x:x+r[0].0*(1-k),y:y)); b.close(); return b.cgPath
         }
+#if BOX_PAINT
+        if !native {
+            let outer = path(0,0,w,h,radii), mask = CAShapeLayer(); mask.frame = layer.bounds; mask.contentsScale = layer.contentsScale; mask.path = outer; layer.mask = mask
+            layer.backgroundColor = colour(p.background_light,p.background_dark).cgColor; layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+        }
+#else
         let outer = path(0,0,w,h,radii), mask = CAShapeLayer(); mask.frame = layer.bounds; mask.contentsScale = layer.contentsScale; mask.path = outer; layer.mask = mask
         layer.backgroundColor = colour(p.background_light,p.background_dark).cgColor; layer.sublayers?.forEach { $0.removeFromSuperlayer() }
         let t = widths[0], r = widths[1], b = widths[2], l = widths[3]
+#endif
         let innerRadii = [(max(0,radii[0].0-l),max(0,radii[0].1-t)),(max(0,radii[1].0-r),max(0,radii[1].1-t)),(max(0,radii[2].0-r),max(0,radii[2].1-b)),(max(0,radii[3].0-l),max(0,radii[3].1-b))]
-        let ring = CGMutablePath(); ring.addRect(CGRect(origin:.zero,size:size))
+        let ring = CGMutablePath()
+#if BOX_PAINT
+        if native { ring.addPath(path(0, 0, w, h, radii)) } else { ring.addRect(CGRect(origin:.zero,size:size)) }
+#else
+        ring.addRect(CGRect(origin:.zero,size:size))
+#endif
         if w > l+r && h > t+b { ring.addPath(path(l,t,w-l-r,h-t-b,innerRadii)) }
+#if BOX_PAINT
+        if native {
+            let edge = (old.first?.mask == nil ? old.first as? CAShapeLayer : nil) ?? CAShapeLayer()
+            edge.frame = layer.bounds; edge.contentsScale = layer.contentsScale; edge.path = ring; edge.fillRule = .evenOdd; edge.fillColor = ink
+            place([edge]); return
+        }
+#endif
         let oldQuads = [[CGPoint(x:0,y:0),CGPoint(x:w,y:0),CGPoint(x:w-r,y:t),CGPoint(x:l,y:t)], [CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:w-r,y:h-b),CGPoint(x:w-r,y:t)], [CGPoint(x:w,y:h),CGPoint(x:0,y:h),CGPoint(x:l,y:h-b),CGPoint(x:w-r,y:h-b)], [CGPoint(x:0,y:h),CGPoint(x:0,y:0),CGPoint(x:l,y:t),CGPoint(x:l,y:h-b)]]
         let across = max(0.001,l+r), down = max(0.001,t+b), rectangle = [CGPoint.zero,CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:0,y:h)]
         let wedges = [l+r == 0 ? rectangle : [CGPoint.zero,CGPoint(x:w,y:0),CGPoint(x:l*w/across,y:t*w/across)], t+b == 0 ? rectangle : [CGPoint(x:w,y:0),CGPoint(x:w,y:h),CGPoint(x:w-r*h/down,y:t*h/down)], l+r == 0 ? rectangle : [CGPoint(x:w,y:h),CGPoint(x:0,y:h),CGPoint(x:l*w/across,y:h-b*w/across)], t+b == 0 ? rectangle : [CGPoint(x:0,y:h),CGPoint.zero,CGPoint(x:l*h/down,y:t*h/down)]]
         let quads = seeded("cuts-curved-border") ? oldQuads : wedges
+#if !BOX_PAINT
         let colours = [(p.top_light,p.top_dark),(p.right_light,p.right_dark),(p.bottom_light,p.bottom_dark),(p.left_light,p.left_dark)]
+#endif
         // A wedge reaches past the box's middle when it is wider than tall; each side stops at the opposite band.
         let own = seeded("overlaps-opposite-border") ? Array(repeating: CGRect(origin:.zero,size:size), count: 4) : [CGRect(x:0,y:0,width:w,height:max(0,h-b)), CGRect(x:min(l,w),y:0,width:max(0,w-l),height:h), CGRect(x:0,y:min(t,h),width:w,height:max(0,h-t)), CGRect(x:0,y:0,width:max(0,w-r),height:h)]
         for i in 0..<4 where widths[i] > 0 {
