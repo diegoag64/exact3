@@ -300,6 +300,17 @@ fn an_engine_from_an_app_compiled_once_is_the_engine_from_its_source() {
     same_as_from_source(|| Interim::compiled(&app, 3).unwrap()).unwrap();
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn existing_turn_and_detail_readers_agree_with_fresh_slot_snapshots() {
+    same_as_from_source(|| {
+        let mut engine = routed();
+        engine.seed_uncached_slots();
+        engine
+    })
+    .unwrap();
+}
+
 /// A constructor that drops the development source map loses each write's source and each
 /// turn's detail.
 #[test]

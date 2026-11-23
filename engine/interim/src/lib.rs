@@ -196,6 +196,9 @@ pub struct Interim<S: Answering = Declared> {
     runner: Option<Runner<S>>,
     at: Ledger,
     turns: Vec<Turn<Firing<S>>>,
+    encoded_slots: slots::EncodedSlots,
+    #[cfg(any(debug_assertions, exact_slot_tests))]
+    slot_work: slots::Work,
     scene: host::Host,
     declarations: record::Declarations,
     #[cfg(exact_native)]
@@ -209,6 +212,7 @@ pub struct Interim<S: Answering = Declared> {
     #[cfg(exact_native)]
     input_slots: input_slots::InputSlots<S>,
 }
+
 #[derive(Default)]
 struct Ledger {
     files: Vec<PathBuf>,
@@ -412,6 +416,9 @@ impl<S: Answering> Interim<S> {
             runner: None,
             at: Ledger::default(),
             turns: Vec::new(),
+            encoded_slots: Default::default(),
+            #[cfg(any(debug_assertions, exact_slot_tests))]
+            slot_work: Default::default(),
             scene: host::Host::publishing(session, publish)?,
             declarations: Default::default(),
             #[cfg(exact_native)]
@@ -470,21 +477,29 @@ impl<S: Answering> Interim<S> {
             .iter()
             .filter_map(|s| {
                 let name = self.plan.str(s.name);
-                #[cfg(debug_assertions)]
-                let json = |value| {
-                    self.count_scroll_work(3);
-                    json(value)
-                };
+                #[cfg(any(debug_assertions, exact_slot_tests))]
+                let json = |value| self.counted_slot_value(value);
                 Some((name.into(), json(self.runner.as_ref()?.slot(name)?)))
             })
             .collect()
     }
     #[inline(always)]
     fn turn(&mut self, cause: Cause<Firing<S>>, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
-        let before = self.slots();
+        self.refresh_slots(true);
         let (target, handler) = self.aimed(&cause);
         self.at.refusal = None;
         let verdict = act(self);
+        self.finish_turn(cause, verdict, target, handler)
+    }
+
+    #[inline(never)]
+    fn finish_turn(
+        &mut self,
+        cause: Cause<Firing<S>>,
+        verdict: Verdict,
+        target: Option<String>,
+        handler: Option<String>,
+    ) -> Verdict {
         if let Some(runner) = &self.runner {
             self.scene.retain(runner.kernel());
         }
@@ -494,10 +509,10 @@ impl<S: Answering> Interim<S> {
             .as_mut()
             .map(|r| r.take_assignment_writes())
             .unwrap_or_default();
-        let mut writes = self
-            .slots()
-            .into_iter()
-            .filter(|w| !before.contains(w))
+        let previous = self.refresh_slots(false);
+        let (before, after) = self.encoded_slots.changed(previous.as_deref());
+        let after = after.iter().filter(|w| !before.contains(w)).cloned();
+        let mut writes = after
             .map(|(slot, value)| Write {
                 source: assignments
                     .iter()
@@ -531,6 +546,7 @@ impl<S: Answering> Interim<S> {
                 refusal: self.at.refusal.take(),
             });
         }
+        self.forget_slots_after_write();
         self.record_turn(Turn {
             index: self.turns.len() as u64,
             cause,
@@ -972,3 +988,7 @@ pub use build::never_wakes;
 mod native_tests;
 #[cfg(test)]
 mod wake_tests;
+
+#[cfg(all(test, any(debug_assertions, exact_slot_tests)))]
+mod slot_tests;
+mod slots;

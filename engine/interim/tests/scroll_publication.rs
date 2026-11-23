@@ -27,7 +27,38 @@ fn fixture(rows: usize, nested: bool) -> Imaged {
 }
 
 fn fixture_with_lists(rows: usize, nested: bool, second_list: bool, title: &str) -> Imaged {
+    fixture_with_slots(rows, nested, second_list, title, 0)
+}
+
+fn fixture_with_slots(
+    rows: usize,
+    nested: bool,
+    second_list: bool,
+    title: &str,
+    extra_slots: usize,
+) -> Imaged {
+    image_fixture(&list_source(
+        rows,
+        nested,
+        second_list,
+        title,
+        extra_slots,
+        false,
+    ))
+}
+
+fn list_source(
+    rows: usize,
+    nested: bool,
+    second_list: bool,
+    title: &str,
+    extra_slots: usize,
+    reads_viewport: bool,
+) -> String {
     let mut source = String::new();
+    if reads_viewport {
+        source.push_str("shape Viewport\n  height: number\n");
+    }
     if nested {
         source.push_str("routes nav\n  tab home \"/\"\n  tab detail \"/detail\"\n");
     }
@@ -39,6 +70,12 @@ fn fixture_with_lists(rows: usize, nested: bool, second_list: bool, title: &str)
     source.push_str(
         "  state marked = false\n  action mark\n    marked = not marked\n  action abort\n    marked = not marked\n    count = count / (count - count)\n  state tick = 0\n  action add\n    count = count + 1\n  action edit(v: string)\n    draft = v\n  action beat\n    tick = tick + 1\n  task timer when draft != \"\" key=draft\n    after(10, beat)\n",
     );
+    if reads_viewport {
+        source.push_str("  resource viewport = exactViewport() as shape Viewport\n");
+    }
+    for slot in 0..extra_slots {
+        writeln!(source, "  state padding{slot} = 0").unwrap();
+    }
     source.push_str("  action hover(entered: bool)\n    if entered\n      tick = tick + 1\n");
     if nested {
         source.push_str("  action next\n    nav = select(nav, \"detail\")\n");
@@ -83,26 +120,26 @@ fn fixture_with_lists(rows: usize, nested: bool, second_list: bool, title: &str)
             writeln!(source, "{indent}{line}").unwrap();
         }
     }
-    image_fixture(&source)
+    if reads_viewport {
+        writeln!(source, "{indent}  text `${{viewport.height}}`").unwrap();
+    }
+    source
 }
 
 fn image_fixture(source: &str) -> Imaged {
     let plan = contract::compile(source).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut engine = image_engine(&plan.encode());
+    engine.open("/").unwrap();
+    Imaged::new(engine, SESSION).unwrap()
+}
+
+fn image_engine(bytes: &[u8]) -> Interim {
     let viewport = Viewport {
         width: 320.,
         height: 240.,
         font: 16.,
     };
-    let mut engine = Interim::from_plan(
-        &plan.encode(),
-        SESSION,
-        Box::new(Fixed),
-        viewport,
-        Links::ALL,
-    )
-    .unwrap();
-    engine.open("/").unwrap();
-    Imaged::new(engine, SESSION).unwrap()
+    Interim::from_plan(bytes, SESSION, Box::new(Fixed), viewport, Links::ALL).unwrap()
 }
 
 fn node(engine: &mut Imaged, id: &str) -> Node {
@@ -170,6 +207,61 @@ fn report<const STAMP: bool>(engine: &mut Imaged, node: Node, offset: f64) -> Ve
 #[test]
 fn scroll_reports_count_scene_and_layout_work() {
     counts::<false>(false).unwrap();
+}
+
+#[allow(unexpected_cfgs)]
+mod slot_encodings {
+    #[cfg(any(debug_assertions, exact_slot_tests))]
+    include!("scroll_publication/slot_encodings.rs");
+}
+
+#[test]
+fn mixed_turn_records_match_fresh_slot_snapshots_byte_for_byte() {
+    for nested in [false, true] {
+        for rows in [20, 200] {
+            let app = tempfile::tempdir().unwrap();
+            let source = app.path().join("app.contract");
+            std::fs::write(&source, list_source(rows, nested, false, "Mark", 0, false)).unwrap();
+            let (plan, map) = contract::compile_path_mapped(&source).unwrap();
+            let plan = plan.encode();
+            let table = map.development_table(&plan, app.path()).unwrap();
+            let run = |_uncached: bool| {
+                let mut engine = image_engine(&plan);
+                engine.development_sites(&table).unwrap();
+                #[cfg(any(debug_assertions, exact_slot_tests))]
+                if _uncached {
+                    engine.seed_uncached_slots();
+                }
+                engine.open("/").unwrap();
+                let mut engine = Imaged::new(engine, SESSION).unwrap();
+                let revisions = trace::<true>(&mut engine, nested);
+                let turns = engine.turns(0);
+                let details: Vec<_> = turns
+                    .iter()
+                    .map(|turn| {
+                        let detail = engine
+                            .detail(turn.index)
+                            .expect("a mapped turn has details");
+                        (
+                            &detail.target,
+                            &detail.handler,
+                            &detail.old,
+                            &detail.refusal,
+                        )
+                    })
+                    .collect();
+                assert!(details
+                    .iter()
+                    .any(|detail| detail.2 == &[Some("false".into())]));
+                assert!(details.iter().any(|detail| detail.3.is_some()));
+                serde_json::to_string(&(revisions, turns, details)).unwrap()
+            };
+            let record = run(false);
+            println!("{rows} rows, nested {nested}: {record}");
+            #[cfg(any(debug_assertions, exact_slot_tests))]
+            assert_eq!(record, run(true), "{rows} rows, nested {nested}");
+        }
+    }
 }
 
 #[test]
@@ -583,7 +675,7 @@ fn counts<const STAMP: bool>(quiet: bool) -> Result<(), String> {
                 #[cfg(debug_assertions)]
                 if quiet
                     && case != "step"
-                    && (scene_work != [0; 4] || layout[1] > 3 || layout[2] != 0 || layout[4] != 0)
+                    && (scene_work != [0; 4] || layout[1] > 3 || layout[2..5] != [0; 3])
                 {
                     refusals.push(format!("{nested} {rows} {case}: {scene_work:?} scene work, {layout:?} layout and slot work"));
                 }
@@ -598,8 +690,10 @@ fn counts<const STAMP: bool>(quiet: bool) -> Result<(), String> {
     }
 }
 
-fn trace<const STAMP: bool>(rows: usize, nested: bool) -> Vec<(&'static str, Option<Vec<u8>>)> {
-    let mut engine = fixture(rows, nested);
+fn trace<const STAMP: bool>(
+    engine: &mut Imaged,
+    nested: bool,
+) -> Vec<(&'static str, Option<Vec<u8>>)> {
     let mut trace = Vec::new();
     let mut access = None;
     let collect = |trace: &mut Vec<_>, engine: &mut Imaged, step, access, changes| {
@@ -612,18 +706,15 @@ fn trace<const STAMP: bool>(rows: usize, nested: bool) -> Vec<(&'static str, Opt
             revision.map(|revision| serde_json::to_vec(&revision).unwrap()),
         ));
     };
-    collect(&mut trace, &mut engine, "open", access, Some(true));
+    collect(&mut trace, engine, "open", access, Some(true));
     if nested {
-        let next = node(&mut engine, "next");
-        assert_eq!(
-            send(&mut engine, Event::Press { node: next }),
-            Verdict::Accepted
-        );
-        collect(&mut trace, &mut engine, "navigate", access, Some(true));
+        let next = node(engine, "next");
+        assert_eq!(send(engine, Event::Press { node: next }), Verdict::Accepted);
+        collect(&mut trace, engine, "navigate", access, Some(true));
     }
-    let list = node(&mut engine, "list");
-    assert_eq!(report::<STAMP>(&mut engine, list, 1.), Verdict::Accepted);
-    collect(&mut trace, &mut engine, "warm", access, Some(true));
+    let list = node(engine, "list");
+    assert_eq!(report::<STAMP>(engine, list, 1.), Verdict::Accepted);
+    collect(&mut trace, engine, "warm", access, Some(true));
     for step in [
         "refusal",
         "abort",
@@ -647,26 +738,32 @@ fn trace<const STAMP: bool>(rows: usize, nested: bool) -> Vec<(&'static str, Opt
                     }),
                     Verdict::AppRefused
                 );
-            }
-            "abort" => {
-                let node = node(&mut engine, "abort");
-                assert_eq!(
-                    send(&mut engine, Event::Press { node }),
-                    Verdict::CommitRefused
-                );
-            }
-            "press" | "append" => {
-                let id = node(&mut engine, if step == "press" { "mark" } else { "add" });
-                assert_eq!(
-                    send(&mut engine, Event::Press { node: id }),
-                    Verdict::Accepted
-                );
-            }
-            "field" => {
-                let node = node(&mut engine, "field");
+                let mark = node(engine, "mark");
                 assert_eq!(
                     send(
-                        &mut engine,
+                        engine,
+                        Event::Scroll {
+                            node: mark,
+                            motion: ScrollMotion::Offset(0.),
+                            position: None,
+                        }
+                    ),
+                    Verdict::AppRefused
+                );
+            }
+            "abort" => {
+                let node = node(engine, "abort");
+                assert_eq!(send(engine, Event::Press { node }), Verdict::CommitRefused);
+            }
+            "press" | "append" => {
+                let id = node(engine, if step == "press" { "mark" } else { "add" });
+                assert_eq!(send(engine, Event::Press { node: id }), Verdict::Accepted);
+            }
+            "field" => {
+                let node = node(engine, "field");
+                assert_eq!(
+                    send(
+                        engine,
                         Event::Text {
                             node,
                             text: "Draft".into()
@@ -699,7 +796,7 @@ fn trace<const STAMP: bool>(rows: usize, nested: bool) -> Vec<(&'static str, Opt
                 assert_eq!(engine.image_sizes(&[size]), Verdict::Accepted);
             }
             "timer" => assert_eq!(
-                send(&mut engine, Event::Clock { by_ms: Some(10.) }),
+                send(engine, Event::Clock { by_ms: Some(10.) }),
                 Verdict::Accepted
             ),
             "resize" | "font" => assert_eq!(
@@ -719,8 +816,8 @@ fn trace<const STAMP: bool>(rows: usize, nested: bool) -> Vec<(&'static str, Opt
             "access on" | "access off" | "press" => None,
             _ => Some(true),
         };
-        collect(&mut trace, &mut engine, step, access, changed);
-        let verdict = report::<STAMP>(&mut engine, list, 2.);
+        collect(&mut trace, engine, step, access, changed);
+        let verdict = report::<STAMP>(engine, list, 2.);
         if matches!(step, "access on" | "access off") {
             trace.push((
                 "scroll admission",
@@ -731,7 +828,7 @@ fn trace<const STAMP: bool>(rows: usize, nested: bool) -> Vec<(&'static str, Opt
         }
         collect(
             &mut trace,
-            &mut engine,
+            engine,
             "interleaved scroll",
             access,
             Some(false),
@@ -750,8 +847,8 @@ fn trace<const STAMP: bool>(rows: usize, nested: bool) -> Vec<(&'static str, Opt
 fn mixed_turns_publish_the_same_revision_bytes_with_and_without_a_stamp() {
     for nested in [false, true] {
         for rows in [20, 200] {
-            let fast = trace::<true>(rows, nested);
-            let full = trace::<false>(rows, nested);
+            let fast = trace::<true>(&mut fixture(rows, nested), nested);
+            let full = trace::<false>(&mut fixture(rows, nested), nested);
             assert_eq!(fast.len(), full.len());
             for (a, b) in fast.into_iter().zip(full) {
                 assert_eq!(a, b, "{rows} rows, nested {nested}");
@@ -1330,9 +1427,11 @@ fn quiet_reports_keep_selected_readers_without_a_walk() {
                 assert_eq!(report::<true>(&mut engine, list, 2.), Verdict::Accepted);
                 assert!(publish::<true>(&mut engine, access).is_none());
                 engine.scene.work.take();
+                engine.take_slot_work();
                 assert_eq!(report::<true>(&mut engine, list, 3.), Verdict::Accepted);
                 assert!(publish::<true>(&mut engine, access).is_none());
                 assert_eq!(engine.scene.work.take(), [0; 3]);
+                assert_eq!(engine.take_slot_work(), [0; 2]);
             }
         }
     }
