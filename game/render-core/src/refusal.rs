@@ -120,4 +120,9 @@ refusals! {
     gpu_missing_sample(name: &'static str, texture: &'static str, kind: &'static str) = "E0267": "`{name}` samples `{texture}` as {kind}, and the schedule made no texture of that name and kind: draw a pass into one before the pass that reads it";
     payload_generations() = "E0268": "payload generations exhausted: start a new renderer";
     pose_generations() = "E0269": "pose generations exhausted: start a new renderer";
+    pixel_virtual(w: u32, h: u32) = "E0270": "a virtual pixel view is {w} by {h}: give it two positive dimensions";
+    pixel_twice() = "E0271": "a pixel-art view was registered twice: state its pixel-art rules once";
+    pixel_fit(vw: u32, vh: u32, sw: u32, sh: u32) = "E0272": "the {sw} by {sh} surface cannot fit the {vw} by {vh} virtual view at a whole scale: lower the virtual size or raise the surface size";
+    pixel_perspective() = "E0273": "pixel snapping needs an orthographic camera: use Lens::orthographic or turn snapping off";
+    pixel_missing() = "E0274": "pixel-art options were attached without a registered pixel-art producer: add the producer's pixel-art path first";
 }

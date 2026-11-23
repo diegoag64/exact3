@@ -1,5 +1,4 @@
-//! Unified WGSL shader for sprites, signed-distance shapes, and built-in bitmap digits.
-//! Shapes (`kind >= 2`) evaluate exact Euclidean SDFs with 1-pixel AA and sample no texture.
+//! Unified WGSL for sprites, signed-distance shapes, and built-in bitmap digits.
 
 const WGSL: &str = r#"struct Payload2d {
     a: vec4f,
@@ -62,13 +61,23 @@ pub(crate) struct Parts {
     finish: Option<&'static str>,
     binding: &'static str,
     digit: &'static str,
+    #[cfg(debug_assertions)]
+    fixed_digit_strip: bool,
 }
 
 pub(crate) fn source(parts: Parts) -> String {
+    let digit_atlas = "vec2f(textureDimensions(text_atlas))";
+    #[cfg(debug_assertions)]
+    let digit_atlas = if parts.fixed_digit_strip {
+        "vec2f(475.0, 7.0)"
+    } else {
+        digit_atlas
+    };
     WGSL.replace("DIGIT_BINDING", parts.binding)
         .replace("SHAPE_VERTEX", &parts.vertex)
         .replace("DISTANCE_FUNCTIONS", &parts.distance)
         .replace("DIGIT_FRAGMENT", parts.digit)
+        .replace("DIGIT_ATLAS", digit_atlas)
         .replace("SHAPE_EVALUATION", parts.evaluation)
         .replace(
             "SHAPE_FRAGMENT",
@@ -76,9 +85,65 @@ pub(crate) fn source(parts: Parts) -> String {
         )
 }
 
-pub(crate) fn numbers(parts: &mut Parts) {
-    parts.binding = "@group(1) @binding(3) var digit_atlas: texture_2d<f32>;";
-    parts.digit = DIGIT_FRAGMENT;
+pub(crate) fn patch_text(source: String) -> String {
+    source
+        .replace(
+            "@group(1) @binding(2) var sprite_sampler: sampler;",
+            "@group(1) @binding(2) var sprite_sampler: sampler;\n@group(1) @binding(4) var text_atlas: texture_2d<f32>;",
+        )
+        .replace(
+            "if (kind <= 1u)",
+            "if (kind <= 1u || kind == 9u || kind == 10u)",
+        )
+        .replace(
+            "return select(s, vec4f(s.rgb, 1.0), blend == 0u);\n    }",
+            &format!("return select(s, vec4f(s.rgb, 1.0), blend == 0u);\n    }}\n{TEXT_FRAGMENT}"),
+        )
+}
+
+pub(crate) fn patch_pixel(source: String, snapping: bool) -> String {
+    let snap = if snapping {
+        "if pixel_view_2d.snapping != 0u { let origin = pixel_parallax(pose, vec3f(0.0), factor); let origin_ndc = origin.xy / origin.w; var virtual_position = (origin_ndc * vec2f(0.5, -0.5) + vec2f(0.5)) * exact_globals.viewport; virtual_position = sign(virtual_position) * floor(abs(virtual_position) + vec2f(0.5)); let snapped_ndc = (virtual_position / exact_globals.viewport - vec2f(0.5)) * vec2f(2.0, -2.0); clip = vec4f(clip.xy + (snapped_ndc - origin_ndc) * clip.w, clip.zw); }"
+    } else {
+        ""
+    };
+    let pixel_fn = PIXEL_FUNCTION.replace("PIXEL_SNAP", snap);
+    source
+        .replace(
+            "@group(1) @binding(2) var sprite_sampler: sampler;",
+            "@group(1) @binding(2) var sprite_sampler: sampler;\nstruct PixelView2d { camera: vec3f, snapping: u32 }\n@group(1) @binding(5) var<uniform> pixel_view_2d: PixelView2d;",
+        )
+        .replace("@vertex", &format!("{pixel_fn}\n\n@vertex"))
+        .replace(
+            "    var out: VertexOut;",
+            "    let parallax = bitcast<f32>(p.extra);\n    var out: VertexOut;",
+        )
+        .replace("exact_clip(exact_world(pose, ", "pixel_clip(pose, ")
+        .replace(", 0.0)))", ", 0.0), parallax)")
+}
+
+const PIXEL_FUNCTION: &str = r#"fn pixel_parallax(pose: ExactPose, local: vec3f, factor: f32) -> vec4f {
+    var world = exact_world(pose, local);
+    world += pixel_view_2d.camera * (1.0 - factor);
+    return exact_clip(world);
+}
+fn pixel_clip(pose: ExactPose, local: vec3f, factor: f32) -> vec4f {
+    var clip = pixel_parallax(pose, local, factor);
+    PIXEL_SNAP
+    return clip;
+}"#;
+
+pub(crate) fn numbers(parts: &mut Parts, shared: bool, _fixed_strip: bool) {
+    if shared {
+        parts.digit = DIGIT_FRAGMENT_SHARED;
+        #[cfg(debug_assertions)]
+        {
+            parts.fixed_digit_strip = _fixed_strip;
+        }
+    } else {
+        parts.binding = "@group(1) @binding(3) var digit_atlas: texture_2d<f32>;";
+        parts.digit = DIGIT_FRAGMENT;
+    }
 }
 
 pub(crate) fn shapes(
@@ -176,6 +241,27 @@ const DIGIT_FRAGMENT: &str = r#"    if (kind == 1u) {
         if (textureSampleLevel(digit_atlas, sprite_sampler, in.uv_or_local, 0.0).a < 0.5) { discard; }
         return select(in.colour, vec4f(in.colour.rgb, 1.0), blend == 0u);
     }
+"#;
+
+const DIGIT_FRAGMENT_SHARED: &str = r#"    if (kind == 1u) {
+        let digit = (in.meta_word>>8u)&0xffu;
+        var ascii = digit+16u;
+        if(digit==10u) { ascii=13u; }
+        else if(digit==11u) { ascii=14u; }
+        else if(digit==12u) { ascii=26u; }
+        else if(digit==13u) { ascii=5u; }
+        let local = fract(in.uv_or_local.x*14.0);
+        let uv = vec2f((f32(ascii)+local)*5.0, in.uv_or_local.y*7.0)/DIGIT_ATLAS;
+        if(textureSampleLevel(text_atlas, sprite_sampler, uv, 0.0).a<0.5) { discard; }
+        return select(in.colour, vec4f(in.colour.rgb, 1.0), blend == 0u);
+    }
+"#;
+
+const TEXT_FRAGMENT: &str = r#"    if (kind == 9u) {
+        let s = textureSampleLevel(text_atlas, sprite_sampler, in.uv_or_local, 0.0) * in.colour;
+        return select(s, vec4f(s.rgb, 1.0), blend == 0u);
+    }
+    if (kind == 10u) { discard; }
 "#;
 
 const SHAPE_COLOUR: &str = r#"    let kind = in.meta_word & 0xfu;

@@ -46,6 +46,25 @@ refusals! {
     outline(width: f32) = "E0211": "outline width must be >= 0";
     number(size: f32) = "E0212": "Number size ({size}) must be positive";
     order_y(y: f32) = "E0213": "Order::Y received non-finite y ({y}): keep world positions finite";
+    text_length(actual: usize, limit: usize) = "E0280": "Text is {actual} UTF-8 bytes, past its inline bound of {limit}: use a pinned app node for longer text";
+    text_size(size: f32) = "E0281": "Text size ({size}) must be positive and finite";
+    text_gap(gap: f32) = "E0282": "Text line gap ({gap}) must be finite and at least zero";
+    text_set(id: u16) = "E0283": "Text names glyph set {id}, which was not registered: add that set through Sprites::glyph_set";
+    glyph_image(id: u16, w: u32, h: u32, actual: usize) = "E0284": "glyph set {id}'s {w} by {h} RGBA image has {actual} bytes: pass four bytes per non-empty pixel";
+    glyph_lines(id: u16) = "E0285": "glyph set {id}'s line height must be positive and finite and its baseline finite";
+    glyph_duplicate(id: u16) = "E0286": "a character appears twice in glyph set {id}: keep one table row per character";
+    glyph_cell(id: u16, character: u32) = "E0287": "glyph set {id}'s cell for character code {character} is empty or outside the glyph image: put the cell inside the glyph image";
+    glyph_advance(id: u16, character: u32) = "E0288": "glyph set {id}'s character code {character} advance must be finite and at least zero";
+    glyph_offset(id: u16, character: u32) = "E0289": "glyph set {id}'s character code {character} pen offset must be finite";
+    glyph_kerning(id: u16) = "E0290": "glyph set {id}'s kerning must be finite, sorted by pair and contain each pair once";
+    glyph_replacement(id: u16, character: u32) = "E0291": "glyph set {id}'s replacement character code {character} has no cell: add it to the glyph table";
+    glyph_set_id(id: u16) = "E0292": "glyph set id {id} was registered twice: give each set one id";
+    pixel_art_twice() = "E0293": "pixel-art rules were stated twice: state them once on Sprites";
+    parallax(layer: i32, factor: f32) = "E0294": "layer {layer}'s parallax factor ({factor}) must be finite";
+    parallax_twice(layer: i32) = "E0295": "layer {layer}'s parallax factor was stated twice: state it once";
+    glyph_set_builtin() = "E0296": "glyph set id 0 is the built-in set: give the game's set a nonzero id";
+    glyph_image_limit(id: u16, w: u32, h: u32, limit: u32) = "E0297": "glyph set {id}'s {w} by {h} image exceeds the device's {limit}-pixel texture limit: use a smaller image";
+    glyph_atlas_limit(limit: u32) = "E0298": "the combined glyph atlas exceeds the device's {limit}-pixel texture limit: use smaller glyph images";
 }
 
 #[cfg(all(test, exact_2d_delivery_refusals))]

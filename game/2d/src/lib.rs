@@ -1,41 +1,9 @@
-//! 2D sprites, signed-distance shapes, and numeric counters (LLP 1183 D7;
-//! LLP 1183.000 C1).
+//! 2D sprites, signed-distance shapes, text and numeric counters (LLP 1183 D7;
+//! LLP 1183.000 C1). A game adds `Sprites::new(atlas)` and the capabilities it uses.
 //!
-//! A game registers looks and adds `Sprites::new(atlas)`, optionally followed by
-//! `.shapes()` and `.numbers()`. Owner poses come from the render core.
-//!
-//! # Draw order
-//! Blend class (opaque, alpha, additive), ascending layer, mode (Y before Key),
-//! then the full order value: descending finite world y or ascending i32 key.
-//! The core breaks ties by entity index or instance scope and canonical key,
-//! then part: sprite 0, shape interior 1 and rim 2, glyph columns from the right
-//! starting at 3. Opaque interiors write depth; their rims draw in the alpha
-//! class at the same layer and order, without depth writes.
-//!
-//! # Built-in digit font
-//!
-//! [`Number`] draws from a 5x7 pixel bitmap font covering `0`..=`9`, `-`, `.`,
-//! `:`, and `%`, packed into a 70x7 RGBA atlas (1,960 bytes) generated when the
-//! producer registers. Each glyph is one record; changing a number's value
-//! rewrites only the glyphs that changed.
+//! Draw order is blend class, layer, mode, then world y or key; the core breaks ties.
+//! [`Number`] uses a generated 5x7 bitmap atlas and retains one record per glyph.
 #![forbid(unsafe_code)]
-
-mod font;
-pub mod refusal;
-mod shader;
-mod sort;
-
-pub use font::{glyph_bitmap, FONT_ATLAS_SIZE, GLYPH_SIZE};
-
-use exact_game_core::data::OrderedMap;
-#[cfg(debug_assertions)]
-use exact_game_core::data::OrderedSet;
-use exact_game_core::math::{sqrt, Vec2, Vec3};
-use exact_game_core::{components, Owner};
-use exact_game_render_core::{
-    Batch, Blend as CoreBlend, Changes, Draw, Filter, GeometryId, Pass, PayloadId, Pipeline,
-    PipelineId, Placed, Producer, Records, Registrar, Reported, Role, Seen, VertexFormat, ViewMath,
-};
 
 macro_rules! setters {
     ($ty:ident, $($field:ident : $fty:ty),* $(,)?) => {
@@ -44,6 +12,36 @@ macro_rules! setters {
         }
     };
 }
+
+mod font;
+mod numbers;
+mod pixel;
+pub mod refusal;
+mod report;
+mod shader;
+mod shapes;
+mod sort;
+mod text;
+
+pub use font::{builtin_glyph, builtin_glyph_bitmap, glyph_bitmap, FONT_ATLAS_SIZE, GLYPH_SIZE};
+pub use numbers::Number;
+pub use pixel::PixelArt;
+pub use report::{
+    describe, describe_text, text_layout_digest, DrawnKind, Reported2d, ReportedText,
+};
+#[cfg(test)]
+use shapes::geometry as shape_geometry;
+pub use shapes::{Outline, Shape, ShapeKind};
+pub use text::{Alignment, Glyph, GlyphSet, GlyphSetId, Text, TEXT_BYTES};
+
+#[cfg(debug_assertions)]
+use exact_game_core::data::OrderedSet;
+use exact_game_core::math::{Vec2, Vec3};
+use exact_game_core::{components, Owner};
+use exact_game_render_core::{
+    Batch, Blend as CoreBlend, Changes, Draw, Filter, GeometryId, Pass, PayloadId, Pipeline,
+    PipelineId, Producer, Records, Registrar, Reported, Role, VertexFormat, ViewMath,
+};
 
 /// How two records on the same layer are ordered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,172 +133,7 @@ impl Sprite {
 }
 setters!(Sprite, region: Region, size: Vec2, tint: [u8; 4], layer: i16, order: Order, blend: Blend, pivot: Vec2, flip: [bool; 2]);
 
-/// An optional outer outline on a [`Shape`], extending outward from the fill edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Outline {
-    pub width: f32,
-    pub colour: [u8; 4],
-}
-
-/// The geometry of a [`Shape`] look.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub enum ShapeKind {
-    Circle {
-        radius: f32,
-    },
-    Ring {
-        radius: f32,
-        width: f32,
-    },
-    /// Counter-clockwise arc in radians, wrapping across zero. Equal angles are
-    /// empty; a positive difference of at least one full turn is a ring.
-    Arc {
-        radius: f32,
-        width: f32,
-        from: f32,
-        to: f32,
-    },
-    Box {
-        half: Vec2,
-        corner: f32,
-    },
-    /// Butt-capped segment from the pose to `to`, with full thickness `width`.
-    /// A zero-length segment is a circular dot of that diameter.
-    Line {
-        to: Vec2,
-        width: f32,
-    },
-    /// Round-capped segment from `(0, 0)` to `to` with radius `radius`.
-    Capsule {
-        to: Vec2,
-        radius: f32,
-    },
-}
-
-/// A signed-distance shape drawn without a texture, antialiased over one pixel.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct Shape {
-    pub kind: ShapeKind,
-    pub fill: [u8; 4],
-    pub outline: Option<Outline>,
-    pub layer: i16,
-    pub order: Order,
-    pub blend: Blend,
-}
-
-impl Shape {
-    pub fn new(kind: ShapeKind, fill: [u8; 4]) -> Shape {
-        Shape {
-            kind,
-            fill,
-            outline: None,
-            layer: 0,
-            order: Order::Key(0),
-            blend: Blend::Opaque,
-        }
-    }
-    pub fn circle(radius: f32, fill: [u8; 4]) -> Shape {
-        Shape::new(ShapeKind::Circle { radius }, fill)
-    }
-    pub fn ring(radius: f32, width: f32, fill: [u8; 4]) -> Shape {
-        Shape::new(ShapeKind::Ring { radius, width }, fill)
-    }
-    pub fn arc(radius: f32, width: f32, from: f32, to: f32, fill: [u8; 4]) -> Shape {
-        Shape::new(
-            ShapeKind::Arc {
-                radius,
-                width,
-                from,
-                to,
-            },
-            fill,
-        )
-    }
-    pub fn rounded_box(half: Vec2, corner: f32, fill: [u8; 4]) -> Shape {
-        Shape::new(ShapeKind::Box { half, corner }, fill)
-    }
-    pub fn line(to: Vec2, width: f32, fill: [u8; 4]) -> Shape {
-        Shape::new(ShapeKind::Line { to, width }, fill)
-    }
-    pub fn capsule(to: Vec2, radius: f32, fill: [u8; 4]) -> Shape {
-        Shape::new(ShapeKind::Capsule { to, radius }, fill)
-    }
-    pub fn outline(mut self, width: f32, colour: [u8; 4]) -> Shape {
-        self.outline = Some(Outline { width, colour });
-        self
-    }
-}
-setters!(Shape, kind: ShapeKind, fill: [u8; 4], layer: i16, order: Order, blend: Blend);
-
-/// A counter anchored at its right edge, drawn from the built-in 5x7 font.
-/// Glyphs are stable columns from the right; space padding emits no records.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct Number {
-    pub value: i64,
-    pub digits: u8,
-    pub zero_pad: bool,
-    /// The value is in units of ten to minus this many decimal places.
-    pub decimals: u8,
-    pub percent: bool,
-    /// Displays minutes and seconds; the value is seconds, with `decimals` precision.
-    pub minutes_seconds: bool,
-    pub blend: Blend,
-    pub size: f32,
-    pub colour: [u8; 4],
-    pub layer: i16,
-    pub order: Order,
-}
-
-impl Number {
-    pub fn new(value: i64, size: f32, colour: [u8; 4]) -> Number {
-        Number {
-            value,
-            digits: 0,
-            zero_pad: false,
-            decimals: 0,
-            percent: false,
-            minutes_seconds: false,
-            blend: Blend::Alpha,
-            size,
-            colour,
-            layer: 0,
-            order: Order::Key(0),
-        }
-    }
-}
-setters!(Number, value: i64, size: f32, colour: [u8; 4], digits: u8, zero_pad: bool, decimals: u8, percent: bool, minutes_seconds: bool, blend: Blend, layer: i16, order: Order);
-
-components! { looks: [Sprite, Shape, Number], }
-
-/// What kind of 2D primitive a [`Seen`] record drew.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum DrawnKind {
-    Sprite,
-    Circle,
-    Ring,
-    Arc,
-    Box,
-    Line,
-    Capsule,
-    Glyph(char),
-}
-
-/// Decoded look-report metadata for a record drawn by [`Sprites`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct Reported2d {
-    pub rect: [f32; 4],
-    pub depth: f32,
-    pub layer: i16,
-    pub order: Order,
-    pub blend: Blend,
-    pub kind: DrawnKind,
-    pub colour: [u8; 4],
-}
+components! { looks: [Sprite, Shape, Number, Text], }
 
 const KIND_SPRITE: u32 = 0;
 const KIND_DIGIT: u32 = 1;
@@ -311,42 +144,15 @@ const KIND_BOX: u32 = 5;
 const KIND_LINE: u32 = 6;
 const KIND_CAPSULE: u32 = 7;
 const KIND_CIRCLE_AS_BOX: u32 = 8;
+pub(crate) const KIND_TEXT: u32 = 9;
+pub(crate) const KIND_TEXT_META: u32 = 10;
 const FLAG_ORDER_Y: u32 = 1 << 6;
 const PART_SPRITE: u32 = 0;
 const PART_SHAPE: u32 = 1;
 const PART_RIM: u32 = 2;
 const PART_NUMBER_BASE: u32 = 3;
+pub(crate) const PART_TEXT_META: u32 = 1023;
 const FLAG_RIM: u32 = 1 << 7;
-
-/// Decodes a [`Seen`] entry produced by [`Sprites`] into its 2D kind, layer,
-/// order, blend, screen bounds and colour. Returns `None` for other producers.
-pub fn describe(seen: &Seen) -> Option<Reported2d> {
-    if seen.producer != "sprites" {
-        return None;
-    }
-    let meta = seen.record.words[1];
-    let kind = match meta & 0xF {
-        KIND_SPRITE => DrawnKind::Sprite,
-        KIND_DIGIT => DrawnKind::Glyph(font::glyph_char(((meta >> 8) & 0xFF) as u8)?),
-        KIND_CIRCLE | KIND_CIRCLE_AS_BOX => DrawnKind::Circle,
-        KIND_RING => DrawnKind::Ring,
-        KIND_ARC => DrawnKind::Arc,
-        KIND_BOX => DrawnKind::Box,
-        KIND_LINE => DrawnKind::Line,
-        KIND_CAPSULE => DrawnKind::Capsule,
-        _ => return None,
-    };
-    let blend = [Blend::Opaque, Blend::Alpha, Blend::Add][(((meta >> 4) & 0x3) as usize).min(2)];
-    Some(Reported2d {
-        rect: seen.placed.rect,
-        depth: seen.placed.depth,
-        layer: (meta >> 16) as u16 as i16,
-        order: sort::decode_order(seen.record.sort),
-        blend,
-        kind,
-        colour: seen.placed.tint,
-    })
-}
 
 /// A behaviour broken on purpose, for an acceptance check to refuse.
 #[doc(hidden)]
@@ -372,6 +178,16 @@ pub enum Fault2d {
     AddAlphaChanges,
     SkipRefusals,
     RadialCaps,
+    TextStarts,
+    RewriteAllText,
+    FractionalScale,
+    BilinearPlacement,
+    NoParallax,
+    LeakTextCache,
+    FixedDigitStrip,
+    ParallaxZ,
+    TakeExtras,
+    PayloadIndexedText,
 }
 
 /// A texture a game provides as RGBA bytes, optionally cut into a uniform grid.
@@ -488,17 +304,35 @@ const QUAD: [[f32; 2]; 6] = [
     [-0.5, 0.5],
 ];
 
-fn encode_payload(a: [f32; 4], b: [f32; 4], c: [f32; 2], aux: u32, extra: u32) -> [u8; PAYLOAD] {
+pub(crate) fn encode_payload(
+    a: [f32; 4],
+    b: [f32; 4],
+    c: [f32; 2],
+    aux: u32,
+    extra: u32,
+) -> [u8; PAYLOAD] {
+    let words = [
+        a[0].to_bits(),
+        a[1].to_bits(),
+        a[2].to_bits(),
+        a[3].to_bits(),
+        b[0].to_bits(),
+        b[1].to_bits(),
+        b[2].to_bits(),
+        b[3].to_bits(),
+        c[0].to_bits(),
+        c[1].to_bits(),
+        aux,
+        extra,
+    ];
     let mut out = [0u8; PAYLOAD];
-    for (i, f) in a.into_iter().chain(b).chain(c).enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&f.to_le_bytes());
+    for i in 0..12 {
+        out[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_le_bytes());
     }
-    out[40..44].copy_from_slice(&aux.to_le_bytes());
-    out[44..48].copy_from_slice(&extra.to_le_bytes());
     out
 }
 
-fn pack_word1(kind: u32, blend: Blend, order: Order, glyph: u8, layer: i16) -> u32 {
+pub(crate) fn pack_word1(kind: u32, blend: Blend, order: Order, glyph: u8, layer: i16) -> u32 {
     let blend_bits = blend as u32;
     let y_flag = u32::from(matches!(order, Order::Y)) << 6;
     (kind & 0xF)
@@ -508,7 +342,7 @@ fn pack_word1(kind: u32, blend: Blend, order: Order, glyph: u8, layer: i16) -> u
         | ((layer as u16 as u32) << 16)
 }
 
-fn opaque_alpha(name: &'static str, blend: Blend, alpha: u8) {
+pub(crate) fn opaque_alpha(name: &'static str, blend: Blend, alpha: u8) {
     if blend == Blend::Opaque && alpha != 255 {
         refusal::alpha(name);
     }
@@ -518,98 +352,222 @@ fn pos(v: f32) -> bool {
     v.is_finite() && v > 0.0
 }
 
-fn shape_geometry(kind: ShapeKind) -> (u32, [f32; 4], [f32; 4]) {
-    match kind {
-        ShapeKind::Circle { radius: r } => {
-            if !pos(r) {
-                refusal::circle(r);
-            }
-            (KIND_CIRCLE, [0.0, 0.0, r, r], [r, 0.0, 0.0, 0.0])
-        }
-        ShapeKind::Ring {
-            radius: r,
-            width: w,
-        } => {
-            if !(pos(r) && pos(w)) {
-                refusal::ring(r, w);
-            }
-            let o = r + w * 0.5;
-            (KIND_RING, [0.0, 0.0, o, o], [r, w * 0.5, 0.0, 0.0])
-        }
-        ShapeKind::Arc {
-            radius: r,
-            width: w,
-            from,
-            to,
-        } => {
-            if !(pos(r) && pos(w) && from.is_finite() && to.is_finite()) {
-                refusal::arc(r, w, from, to);
-            }
-            let o = r + w * 0.5;
-            (KIND_ARC, [0.0, 0.0, o, o], [r, w * 0.5, from, to])
-        }
-        ShapeKind::Box { half: h, corner: c } => {
-            if !(pos(h.x) && pos(h.y) && c.is_finite() && c >= 0.0 && c <= h.x.min(h.y)) {
-                refusal::box_corner(h.x, h.y, c);
-            }
-            (KIND_BOX, [0.0, 0.0, h.x, h.y], [h.x, h.y, c, 0.0])
-        }
-        ShapeKind::Line { to, width: w } => {
-            let len_sq = to.x * to.x + to.y * to.y;
-            if !(to.x.is_finite() && to.y.is_finite() && pos(w)) {
-                refusal::line(to.x, to.y, w);
-            }
-            if len_sq == 0.0 {
-                return (
-                    KIND_LINE,
-                    [0.0, 0.0, w * 0.5, w * 0.5],
-                    [0.0, 0.0, w * 0.5, 0.0],
-                );
-            }
-            let (len, hw, cx, cy) = (sqrt(len_sq), w * 0.5, to.x * 0.5, to.y * 0.5);
-            let (px, py) = ((to.y / len).abs() * hw, (to.x / len).abs() * hw);
-            (
-                KIND_LINE,
-                [cx, cy, cx.abs() + px, cy.abs() + py],
-                [to.x, to.y, hw, 0.0],
-            )
-        }
-        ShapeKind::Capsule { to, radius: r } => {
-            if !(to.x.is_finite() && to.y.is_finite() && pos(r)) {
-                refusal::capsule(to.x, to.y, r);
-            }
-            let (cx, cy) = (to.x * 0.5, to.y * 0.5);
-            (
-                KIND_CAPSULE,
-                [cx, cy, cx.abs() + r, cy.abs() + r],
-                [to.x, to.y, r, 0.0],
-            )
-        }
+#[derive(Default)]
+struct DebugState {
+    #[cfg(debug_assertions)]
+    faults: u32,
+    #[cfg(debug_assertions)]
+    y_owners: OrderedSet<Owner>,
+    #[cfg(debug_assertions)]
+    keys: OrderedSet<u64>,
+    #[cfg(debug_assertions)]
+    glyph_cache: Option<std::rc::Rc<std::cell::Cell<usize>>>,
+    #[cfg(debug_assertions)]
+    glyph_metric: u8,
+}
+struct SyncState<'a> {
+    atlas: &'a Atlas,
+    faults: u32,
+    #[allow(dead_code)]
+    debug: &'a mut DebugState,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KindTag {
+    Pixel = 0,
+    Shapes = 1,
+    Text = 2,
+    Numbers = 3,
+}
+
+pub(crate) trait Kind2d: 'static {
+    fn register(
+        &mut self,
+        r: &mut Registrar<'_>,
+        parts: &mut shader::Parts,
+        faults: u32,
+        shared_text_atlas: bool,
+    ) -> bool;
+    fn patch_shader(&self, wgsl: String, _: u32) -> String {
+        wgsl
+    }
+    fn sync(
+        &mut self,
+        sprites: &mut SyncState<'_>,
+        pixel: Option<&dyn Kind2d>,
+        changes: &Changes<'_>,
+        out: &mut Records<'_>,
+    );
+    fn parallax(&self, _: i16, _: u32) -> f32 {
+        0.0
+    }
+    fn report(&self, _: &ViewMath, _: &mut Reported<'_>) -> bool {
+        false
+    }
+    fn activate_text(&mut self) {}
+    fn custom_sets(&mut self) -> Option<&mut Option<Box<dyn text::CustomSets>>> {
+        None
+    }
+    #[cfg(debug_assertions)]
+    fn text_parts(&self, _: PayloadId) -> Option<Vec<u32>> {
+        None
     }
 }
 
-#[cfg(debug_assertions)]
+trait Extras: 'static {
+    fn register(&mut self, r: &mut Registrar<'_>, parts: &mut shader::Parts, faults: u32);
+    fn patch_shader(&self, wgsl: String, faults: u32) -> String;
+    fn sync(&mut self, sprites: &mut SyncState<'_>, changes: &Changes<'_>, out: &mut Records<'_>);
+    fn parallax(&self, layer: i16, faults: u32) -> f32;
+    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) -> bool;
+    fn ensure(&mut self, tag: KindTag, make: fn() -> Box<dyn Kind2d>) -> &mut dyn Kind2d;
+    fn set_pixel(&mut self, kind: Box<dyn Kind2d>) -> bool;
+    #[cfg(debug_assertions)]
+    fn text_parts(&self, meta: PayloadId) -> Option<Vec<u32>>;
+}
+
 #[derive(Default)]
-struct DebugState {
-    faults: u32,
-    y_owners: OrderedSet<Owner>,
-    keys: OrderedSet<u64>,
+struct KindList([Option<Box<dyn Kind2d>>; 4]);
+
+impl Extras for KindList {
+    fn register(&mut self, r: &mut Registrar<'_>, parts: &mut shader::Parts, faults: u32) {
+        let mut shared_atlas = false;
+        for kind in self.0.iter_mut().flatten() {
+            shared_atlas |= kind.register(r, parts, faults, shared_atlas);
+        }
+    }
+
+    fn patch_shader(&self, mut wgsl: String, faults: u32) -> String {
+        for kind in self.0.iter().flatten() {
+            wgsl = kind.patch_shader(wgsl, faults);
+        }
+        wgsl
+    }
+
+    fn sync(&mut self, sprites: &mut SyncState<'_>, changes: &Changes<'_>, out: &mut Records<'_>) {
+        let (first, rest) = self.0.split_at_mut(1);
+        let pixel = first[0].as_deref();
+        for kind in rest.iter_mut().flatten() {
+            kind.sync(sprites, pixel, changes, out);
+        }
+    }
+
+    fn parallax(&self, layer: i16, faults: u32) -> f32 {
+        self.0[KindTag::Pixel as usize]
+            .as_deref()
+            .map_or(0.0, |k| k.parallax(layer, faults))
+    }
+
+    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) -> bool {
+        self.0[KindTag::Pixel as usize]
+            .as_deref()
+            .is_some_and(|k| k.report(view, out))
+    }
+
+    fn ensure(&mut self, tag: KindTag, make: fn() -> Box<dyn Kind2d>) -> &mut dyn Kind2d {
+        self.0[tag as usize].get_or_insert_with(make).as_mut()
+    }
+
+    fn set_pixel(&mut self, kind: Box<dyn Kind2d>) -> bool {
+        let slot = &mut self.0[KindTag::Pixel as usize];
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(kind);
+        true
+    }
+
+    #[cfg(debug_assertions)]
+    fn text_parts(&self, meta: PayloadId) -> Option<Vec<u32>> {
+        self.0[KindTag::Text as usize]
+            .as_deref()
+            .and_then(|k| k.text_parts(meta))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GlyphCache {
+    #[cfg(debug_assertions)]
+    indexed: Vec<u8>,
+    slots: Vec<(PayloadId, [u8; PAYLOAD])>,
+}
+
+impl GlyphCache {
+    pub(crate) fn get(&self, id: PayloadId) -> Option<&[u8; PAYLOAD]> {
+        self.slots
+            .binary_search_by_key(&id, |(held, _)| *held)
+            .ok()
+            .map(|at| &self.slots[at])
+            .map(|(_, bytes)| bytes)
+    }
+
+    pub(crate) fn insert(&mut self, id: PayloadId, bytes: [u8; PAYLOAD], _indexed: bool) {
+        #[cfg(debug_assertions)]
+        if _indexed {
+            self.indexed.resize(id.index() as usize + 1, 0);
+        }
+        match self.slots.binary_search_by_key(&id, |(held, _)| *held) {
+            Ok(at) => self.slots[at] = (id, bytes),
+            Err(at) => self.slots.insert(at, (id, bytes)),
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: PayloadId) {
+        if let Ok(at) = self.slots.binary_search_by_key(&id, |(held, _)| *held) {
+            self.slots.remove(at);
+        }
+        if self.slots.is_empty() {
+            self.slots.shrink_to_fit();
+            #[cfg(debug_assertions)]
+            {
+                self.indexed = Vec::new();
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn allocated(&self) -> usize {
+        self.slots.capacity() + self.indexed.capacity()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn digest(&self) -> u64 {
+        self.slots
+            .iter()
+            .flat_map(|(_, bytes)| bytes)
+            .fold(0, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
-struct Kind {
-    register: fn(&Sprites, &mut Registrar<'_>, &mut shader::Parts),
-    sync: fn(&mut Sprites, &Changes<'_>, &mut Records<'_>),
+pub(crate) struct GlyphStyle {
+    pub blend: Blend,
+    pub order: Order,
+    pub layer: i16,
+    pub sort: u64,
+    pub parallax: u32,
+}
+
+pub(crate) struct GlyphRecord {
+    pub part: u32,
+    pub kind: u32,
+    pub aux: u8,
+    pub word0: [u8; 4],
+    pub size_pivot: [f32; 4],
+    pub uv: [f32; 4],
+    pub offset: [f32; 2],
+}
+
+pub(crate) fn has_fault(faults: u32, fault: Fault2d) -> bool {
+    cfg!(debug_assertions) && (faults & (1 << (fault as u32))) != 0
 }
 
 /// The producer that draws [`Sprite`], [`Shape`] and [`Number`] looks.
 pub struct Sprites {
     atlas: Atlas,
     drawn: Option<([PipelineId; 3], GeometryId)>,
-    kinds: [Option<Kind>; 2],
-    /// Glyph payload handles have arbitrary generations and share the ordered index.
-    glyph_cache: OrderedMap<PayloadId, [u8; PAYLOAD]>,
-    #[cfg(debug_assertions)]
+    extras: Option<Box<dyn Extras>>,
     debug: DebugState,
 }
 
@@ -620,77 +578,162 @@ impl Sprites {
         let producer = Sprites {
             atlas,
             drawn: None,
-            kinds: [None, None],
-            glyph_cache: OrderedMap::new(),
-            #[cfg(debug_assertions)]
+            extras: None,
             debug: DebugState::default(),
         };
+        #[cfg(exact_2d_seed_module)]
+        text::seeded_module_helper();
         #[cfg(exact_2d_seed_shape)]
         return producer.shapes();
-        #[cfg(not(exact_2d_seed_shape))]
+        #[cfg(all(not(exact_2d_seed_shape), exact_2d_seed_text))]
+        return producer.text();
+        #[cfg(all(not(exact_2d_seed_shape), not(exact_2d_seed_text), exact_2d_seed_pixel))]
+        return producer.pixel_art(
+            PixelArt::new([16, 8])
+                .integer_scale([0, 0, 0, 255])
+                .snapping(),
+        );
+        #[cfg(not(any(exact_2d_seed_shape, exact_2d_seed_text, exact_2d_seed_pixel)))]
         producer
+    }
+
+    fn extras_mut(&mut self) -> &mut dyn Extras {
+        self.extras
+            .get_or_insert_with(|| Box::new(KindList::default()))
+            .as_mut()
+    }
+
+    fn ensure_kind(&mut self, tag: KindTag, make: fn() -> Box<dyn Kind2d>) -> &mut dyn Kind2d {
+        self.extras_mut().ensure(tag, make)
     }
 
     /// Adds the shape looks and distance shader to this ordered stream.
     pub fn shapes(mut self) -> Self {
-        self.kinds[0] = Some(Kind {
-            register: Self::register_shapes,
-            sync: Self::sync_shapes,
-        });
+        self.ensure_kind(KindTag::Shapes, || Box::new(shapes::ShapesState));
         self
     }
     /// Adds number looks, their bitmap font, and shader to this ordered stream.
     pub fn numbers(mut self) -> Self {
-        self.kinds[1] = Some(Kind {
-            register: Self::register_numbers,
-            sync: Self::sync_numbers,
+        self.ensure_kind(KindTag::Numbers, || {
+            Box::new(numbers::NumbersState::default())
         });
         self
     }
-
+    /// Adds bounded world-space text and the built-in printable-ASCII set.
+    pub fn text(mut self) -> Self {
+        self.ensure_kind(KindTag::Text, || Box::new(text::TextState::default()))
+            .activate_text();
+        self
+    }
+    /// Adds a baked glyph image and its metrics to the text registration.
+    pub fn glyph_set(mut self, set: GlyphSet) -> Self {
+        if set.id == GlyphSetId::BUILTIN {
+            refusal::glyph_set_builtin();
+        }
+        let slot = self
+            .ensure_kind(KindTag::Text, || Box::new(text::TextState::default()))
+            .custom_sets()
+            .expect("text kind");
+        text::push_custom_set(slot, set);
+        self
+    }
+    /// States this producer's view-wide pixel-art rules once.
+    pub fn pixel_art(mut self, pixel_art: PixelArt) -> Self {
+        if !self
+            .extras_mut()
+            .set_pixel(Box::new(pixel::PixelState::new(pixel_art)))
+        {
+            refusal::pixel_art_twice();
+        }
+        self
+    }
     /// A white atlas for a producer whose selected kinds need no game texture.
     pub fn without_atlas() -> Sprites {
         Sprites::new(Atlas::flat(1, 1, &[[255; 4]]))
     }
-
     /// The shared unit quad once registered.
     pub fn quad(&self) -> Option<GeometryId> {
         self.drawn.map(|(_, quad)| quad)
     }
-
+    /// Publishes the retained cache count after each text synchronization.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn watch_glyph_cache(mut self, count: std::rc::Rc<std::cell::Cell<usize>>) -> Self {
+        self.debug.glyph_cache = Some(count);
+        self
+    }
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn watch_glyph_storage(mut self, count: std::rc::Rc<std::cell::Cell<usize>>) -> Self {
+        self.debug.glyph_metric = 1;
+        self.watch_glyph_cache(count)
+    }
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn watch_glyph_payloads(mut self, digest: std::rc::Rc<std::cell::Cell<usize>>) -> Self {
+        self.debug.glyph_metric = 2;
+        self.watch_glyph_cache(digest)
+    }
     #[doc(hidden)]
     #[cfg(debug_assertions)]
     pub fn inject(&mut self, fault: Fault2d) {
         self.debug.faults |= 1 << (fault as u32);
         if fault == Fault2d::AlwaysKinds {
-            self.kinds[0] = Some(Kind {
-                register: Self::register_shapes,
-                sync: Self::sync_shapes,
+            self.ensure_kind(KindTag::Shapes, || Box::new(shapes::ShapesState));
+            self.ensure_kind(KindTag::Numbers, || {
+                Box::new(numbers::NumbersState::default())
             });
-            self.kinds[1] = Some(Kind {
-                register: Self::register_numbers,
-                sync: Self::sync_numbers,
-            });
+            self.ensure_kind(KindTag::Text, || Box::new(text::TextState::default()))
+                .activate_text();
         }
     }
 
-    fn fault(&self, _fault: Fault2d) -> bool {
+    pub(crate) fn fault(&self, _fault: Fault2d) -> bool {
         #[cfg(debug_assertions)]
         return self.debug.faults & (1 << (_fault as u32)) != 0;
         #[cfg(not(debug_assertions))]
         false
     }
 
-    fn sort_key(&self, blend: Blend, layer: i16, order: Order, y: f32) -> u64 {
+    fn faults(&self) -> u32 {
+        #[cfg(debug_assertions)]
+        return self.debug.faults;
+        #[cfg(not(debug_assertions))]
+        0
+    }
+}
+
+impl SyncState<'_> {
+    fn fault(&self, fault: Fault2d) -> bool {
+        has_fault(self.faults, fault)
+    }
+
+    fn faults(&self) -> u32 {
+        self.faults
+    }
+
+    #[cfg(debug_assertions)]
+    fn report_glyph_cache(&self, live: usize, allocated: usize, digest: u64) {
+        if let Some(count) = &self.debug.glyph_cache {
+            count.set(match self.debug.glyph_metric {
+                1 => allocated,
+                2 => digest as usize,
+                _ => live,
+            });
+        }
+    }
+
+    pub(crate) fn sort_key(&self, blend: Blend, layer: i16, order: Order, y: f32) -> u64 {
+        let faults = self.faults();
         let (eff_layer, eff_order) =
-            if self.fault(Fault2d::BlendedEntityOrder) && blend != Blend::Opaque {
+            if has_fault(faults, Fault2d::BlendedEntityOrder) && blend != Blend::Opaque {
                 (0, Order::Key(0))
-            } else if self.fault(Fault2d::OrderByEntityIndex) && matches!(order, Order::Y) {
+            } else if has_fault(faults, Fault2d::OrderByEntityIndex) && matches!(order, Order::Y) {
                 (layer, Order::Key(0))
             } else {
                 (layer, order)
             };
-        if self.fault(Fault2d::TruncatedOrder) {
+        if has_fault(faults, Fault2d::TruncatedOrder) {
             let order = match eff_order {
                 Order::Key(k) => Order::Key(k.clamp(-16_777_216, 16_777_215)),
                 Order::Y => Order::Y,
@@ -698,6 +741,10 @@ impl Sprites {
             return sort::pack(blend, eff_layer, order, y) & !127;
         }
         sort::pack(blend, eff_layer, eff_order, y)
+    }
+
+    pub(crate) fn parallax_bits(&self, pixel: Option<&dyn Kind2d>, layer: i16) -> u32 {
+        pixel.map_or(0, |p| p.parallax(layer, self.faults()).to_bits())
     }
 
     fn set_part(
@@ -713,6 +760,7 @@ impl Sprites {
         if self.fault(Fault2d::OneDrawPerRecord) {
             self.debug.keys.insert(sort);
         }
+        let faults = self.faults();
         out.set(
             owner,
             part,
@@ -721,13 +769,13 @@ impl Sprites {
                 .words(words)
                 .ordered_by_pose(
                     (words[1] & FLAG_ORDER_Y) != 0
-                        && !self.fault(Fault2d::FullResort)
-                        && !self.fault(Fault2d::OwnerPoseNotifications),
+                        && !has_fault(faults, Fault2d::FullResort)
+                        && !has_fault(faults, Fault2d::OwnerPoseNotifications),
                 ),
         );
     }
 
-    fn note_y(&mut self, order: Order, owner: &Owner) {
+    pub(crate) fn note_y(&mut self, order: Order, owner: &Owner) {
         #[cfg(debug_assertions)]
         if matches!(order, Order::Y) {
             self.debug.y_owners.insert(owner.clone());
@@ -742,12 +790,81 @@ impl Sprites {
         }
     }
 
+    pub(crate) fn glyph_style(
+        &self,
+        blend: Blend,
+        order: Order,
+        layer: i16,
+        pixel: Option<&dyn Kind2d>,
+        y: f32,
+    ) -> GlyphStyle {
+        GlyphStyle {
+            blend,
+            order,
+            layer,
+            sort: self.sort_key(blend, layer, order, y),
+            parallax: self.parallax_bits(pixel, layer),
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) fn put_glyph(
+        &mut self,
+        cache: &mut GlyphCache,
+        out: &mut Records<'_>,
+        owner: &Owner,
+        style: &GlyphStyle,
+        rec: &GlyphRecord,
+    ) -> PayloadId {
+        let bytes = encode_payload(rec.size_pivot, rec.uv, rec.offset, 0, style.parallax);
+        let words = [
+            u32::from_le_bytes(rec.word0),
+            pack_word1(rec.kind, style.blend, style.order, rec.aux, style.layer),
+        ];
+        let existing = out.record(owner, rec.part);
+        let rewrite = self.fault(if rec.kind == KIND_DIGIT {
+            Fault2d::RewriteAllGlyphs
+        } else {
+            Fault2d::RewriteAllText
+        });
+        let same = !rewrite
+            && existing.is_some_and(|r| {
+                r.sort == style.sort
+                    && r.words == words
+                    && r.payload.and_then(|id| cache.get(id)) == Some(&bytes)
+            });
+        if !same {
+            let payload = Self::upsert(out, existing.and_then(|r| r.payload), &bytes);
+            cache.insert(payload, bytes, self.fault(Fault2d::PayloadIndexedText));
+            self.set_part(out, owner, rec.part, style.sort, payload, words);
+            payload
+        } else {
+            existing.and_then(|r| r.payload).expect("glyph payload")
+        }
+    }
+
+    pub(crate) fn remove_glyph_part(
+        &mut self,
+        cache: &mut GlyphCache,
+        out: &mut Records<'_>,
+        owner: &Owner,
+        part: u32,
+    ) {
+        if let Some(id) = out.remove(owner, part).and_then(|r| r.payload) {
+            if !self.fault(Fault2d::LeakTextCache) {
+                cache.remove(id);
+            }
+            out.free_payload(id);
+        }
+    }
+
     fn sync_sprite(
         &mut self,
         out: &mut Records<'_>,
         owner: &Owner,
         sprite: Option<&Sprite>,
         extra: u32,
+        extras: Option<&dyn Extras>,
         y: f32,
     ) {
         let Some(s) = sprite else {
@@ -762,12 +879,19 @@ impl Sprites {
             (s.region, s.pivot, s.flip)
         };
         let (uv, sample) = self.atlas.region_uv_and_colour(region, flip);
+        let extra_word = if extra != 0 {
+            extra
+        } else if let Some(extras) = extras {
+            extras.parallax(s.layer, self.faults()).to_bits()
+        } else {
+            0
+        };
         let bytes = encode_payload(
             [s.size.x, s.size.y, pivot.x, pivot.y],
             uv,
             [0.0, 0.0],
             u32::from_le_bytes(sample),
-            extra,
+            extra_word,
         );
         let held = out.record(owner, PART_SPRITE).and_then(|r| r.payload);
         let payload = Self::upsert(out, held, &bytes);
@@ -778,77 +902,6 @@ impl Sprites {
         ];
         self.set_part(out, owner, PART_SPRITE, sort, payload, words);
         self.note_y(s.order, owner);
-    }
-
-    fn sync_shape(&mut self, out: &mut Records<'_>, owner: &Owner, shape: Option<&Shape>, y: f32) {
-        let Some(s) = shape else {
-            out.remove(owner, PART_RIM);
-            return Self::remove_part(out, owner, PART_SHAPE);
-        };
-        if !self.fault(Fault2d::SkipRefusals) {
-            opaque_alpha("Shape fill", s.blend, s.fill[3]);
-            if let Some(o) = s.outline {
-                opaque_alpha("Shape outline", s.blend, o.colour[3]);
-            }
-        }
-        let mut kind = s.kind;
-        if self.fault(Fault2d::SkipRefusals) {
-            if let ShapeKind::Box { half, corner } = &mut kind {
-                *corner = corner.min(half.x).min(half.y);
-            }
-        }
-        let (mut kind_id, bbox, mut params) = shape_geometry(kind);
-        if self.fault(Fault2d::CircleAsBox) && kind_id == KIND_CIRCLE {
-            kind_id = KIND_CIRCLE_AS_BOX;
-        }
-        if self.fault(Fault2d::CircleAsBox)
-            && kind_id == KIND_LINE
-            && params[0] == 0.0
-            && params[1] == 0.0
-        {
-            kind_id = KIND_CIRCLE_AS_BOX;
-            params[0] = params[2];
-        }
-        let (ow, ocol) = s.outline.map_or((0.0, [0; 4]), |o| {
-            if !(o.width.is_finite() && o.width >= 0.0) {
-                refusal::outline(o.width);
-            }
-            (o.width, o.colour)
-        });
-        if s.blend != Blend::Opaque || self.fault(Fault2d::RimWritesDepth) {
-            out.remove(owner, PART_RIM);
-        }
-        let bytes = encode_payload(bbox, params, [ow, 0.0], u32::from_le_bytes(ocol), 0);
-        let held = out.record(owner, PART_SHAPE).and_then(|r| r.payload);
-        let payload = Self::upsert(out, held, &bytes);
-        let sort = self.sort_key(s.blend, s.layer, s.order, y);
-        let words = [
-            u32::from_le_bytes(s.fill),
-            pack_word1(kind_id, s.blend, s.order, 0, s.layer),
-        ];
-        self.set_part(out, owner, PART_SHAPE, sort, payload, words);
-        if s.blend == Blend::Opaque && !self.fault(Fault2d::RimWritesDepth) {
-            let sort = self.sort_key(Blend::Alpha, s.layer, s.order, y);
-            self.set_part(
-                out,
-                owner,
-                PART_RIM,
-                sort,
-                payload,
-                [words[0], words[1] | FLAG_RIM],
-            );
-        }
-        self.note_y(s.order, owner);
-    }
-
-    fn remove_number_from(&mut self, out: &mut Records<'_>, owner: &Owner, mut idx: u32) {
-        while let Some(old) = out.remove(owner, PART_NUMBER_BASE + idx) {
-            if let Some(id) = old.payload {
-                self.glyph_cache.remove(&id);
-                out.free_payload(id);
-            }
-            idx += 1;
-        }
     }
 
     fn upsert(out: &mut Records<'_>, held: Option<PayloadId>, bytes: &[u8; PAYLOAD]) -> PayloadId {
@@ -862,127 +915,68 @@ impl Sprites {
     }
 
     #[cfg(debug_assertions)]
-    fn rekey_owner_y(&mut self, out: &mut Records<'_>, owner: &Owner, y: f32, force: bool) {
-        let ignore_y = self.fault(Fault2d::OrderByEntityIndex);
-        let mut update = |part: u32| {
-            let Some(rec) = out.record(owner, part) else {
-                return false;
+    fn rekey_part(
+        &mut self,
+        out: &mut Records<'_>,
+        owner: &Owner,
+        part: u32,
+        y: f32,
+        force: bool,
+        ignore_y: bool,
+    ) -> bool {
+        let Some(rec) = out.record(owner, part) else {
+            return false;
+        };
+        if (rec.words[1] & FLAG_ORDER_Y) != 0 {
+            let next = if ignore_y {
+                rec.sort
+            } else {
+                sort::rekey_y(rec.sort, y)
             };
-            if (rec.words[1] & FLAG_ORDER_Y) != 0 {
-                let next = if ignore_y {
-                    rec.sort
-                } else {
-                    sort::rekey_y(rec.sort, y)
-                };
-                if force || next != rec.sort {
-                    self.set_part(
-                        out,
-                        owner,
-                        part,
-                        next,
-                        rec.payload.expect("payload"),
-                        rec.words,
-                    );
+            if force || next != rec.sort {
+                self.set_part(
+                    out,
+                    owner,
+                    part,
+                    next,
+                    rec.payload.expect("payload"),
+                    rec.words,
+                );
+            }
+        }
+        true
+    }
+
+    #[cfg(debug_assertions)]
+    fn rekey_owner_y(
+        &mut self,
+        extras: Option<&dyn Extras>,
+        out: &mut Records<'_>,
+        owner: &Owner,
+        y: f32,
+        force: bool,
+    ) {
+        let ignore = self.fault(Fault2d::OrderByEntityIndex);
+        self.rekey_part(out, owner, PART_SPRITE, y, force, ignore);
+        self.rekey_part(out, owner, PART_SHAPE, y, force, ignore);
+        self.rekey_part(out, owner, PART_RIM, y, force, ignore);
+        let mut idx = 0;
+        while self.rekey_part(out, owner, PART_NUMBER_BASE + idx, y, force, ignore) {
+            idx += 1;
+        }
+        if let Some(meta) = out.record(owner, PART_TEXT_META).and_then(|r| r.payload) {
+            self.rekey_part(out, owner, PART_TEXT_META, y, force, ignore);
+            if let Some(parts) = extras.and_then(|e| e.text_parts(meta)) {
+                for part in parts {
+                    self.rekey_part(out, owner, part, y, force, ignore);
                 }
             }
-            true
-        };
-        update(PART_SPRITE);
-        update(PART_SHAPE);
-        update(PART_RIM);
-        let mut idx = 0u32;
-        while update(PART_NUMBER_BASE + idx) {
-            idx += 1;
         }
     }
 }
 
 impl Sprites {
-    fn register_shapes(&self, r: &mut Registrar<'_>, parts: &mut shader::Parts) {
-        r.look::<Shape>();
-        shader::shapes(
-            parts,
-            self.fault(Fault2d::NarrowEdge),
-            self.fault(Fault2d::UnwrappedArc),
-            self.fault(Fault2d::RimWritesDepth),
-            self.fault(Fault2d::RadialCaps),
-        );
-    }
-    fn register_numbers(&self, r: &mut Registrar<'_>, parts: &mut shader::Parts) {
-        r.look::<Number>();
-        r.texture(3, FONT_ATLAS_SIZE, font::font_atlas_rgba());
-        shader::numbers(parts);
-    }
-    fn sync_shapes(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
-        for (owner, shape) in changes.of::<Shape>() {
-            self.sync_shape(out, owner, shape, changes.pose(owner).translation.y);
-        }
-    }
-    fn sync_numbers(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
-        for (owner, number) in changes.of::<Number>() {
-            let Some(number) = number else {
-                self.remove_number_from(out, owner, 0);
-                continue;
-            };
-            if !pos(number.size) {
-                refusal::number(number.size);
-            }
-            let blend = number.blend;
-            opaque_alpha("Number colour", blend, number.colour[3]);
-            let glyphs = font::format_number(number, self.fault(Fault2d::IgnoreFormats));
-            let (gh, gw) = (
-                number.size,
-                number.size * (GLYPH_SIZE[0] as f32 / GLYPH_SIZE[1] as f32),
-            );
-            let advance = number.size * ((GLYPH_SIZE[0] + 1) as f32 / GLYPH_SIZE[1] as f32);
-            let (aw, cw) = (FONT_ATLAS_SIZE[0] as f32, GLYPH_SIZE[0] as f32);
-            let sort = self.sort_key(
-                blend,
-                number.layer,
-                number.order,
-                changes.pose(owner).translation.y,
-            );
-            let rewrite_all = self.fault(Fault2d::RewriteAllGlyphs);
-            for (i, &(glyph_idx, col)) in glyphs.iter().enumerate() {
-                let part = PART_NUMBER_BASE
-                    + if self.fault(Fault2d::GlyphsFromLeft) {
-                        (glyphs.len() - 1 - i) as u32
-                    } else {
-                        col
-                    };
-                let (u0, u1) = (glyph_idx as f32 * cw / aw, (glyph_idx + 1) as f32 * cw / aw);
-                let bytes = encode_payload(
-                    [gw, gh, 0.0, 0.5],
-                    [u0, 0.0, u1, 1.0],
-                    [-(col as f32 + 1.0) * advance, 0.0],
-                    0,
-                    0,
-                );
-                let words = [
-                    u32::from_le_bytes(number.colour),
-                    pack_word1(KIND_DIGIT, blend, number.order, glyph_idx, number.layer),
-                ];
-                let existing = out.record(owner, part);
-                let same = !rewrite_all
-                    && existing.is_some_and(|r| {
-                        r.sort == sort
-                            && r.words == words
-                            && r.payload.and_then(|id| self.glyph_cache.get(&id)) == Some(&bytes)
-                    });
-                if !same {
-                    let payload = Self::upsert(out, existing.and_then(|r| r.payload), &bytes);
-                    self.glyph_cache.insert(payload, bytes);
-                    self.set_part(out, owner, part, sort, payload, words);
-                }
-            }
-            self.remove_number_from(out, owner, glyphs.len() as u32);
-            self.note_y(number.order, owner);
-        }
-    }
-}
-
-impl Producer for Sprites {
-    fn register(&mut self, r: &mut Registrar<'_>) {
+    fn register_inner(&mut self, r: &mut Registrar<'_>) {
         r.name("sprites");
         r.look::<Sprite>();
         if self.fault(Fault2d::FullResort) || self.fault(Fault2d::OwnerPoseNotifications) {
@@ -993,19 +987,31 @@ impl Producer for Sprites {
             r.pose_order(|sort, pose| sort::rekey_y(sort, pose.translation.y));
         }
         let mut parts = shader::Parts::default();
-        for kind in self.kinds.into_iter().flatten() {
-            (kind.register)(self, r, &mut parts);
+        let faults = self.faults();
+        if let Some(extras) = &mut self.extras {
+            extras.register(r, &mut parts, faults);
         }
-        r.shader(shader::source(parts));
+        let mut wgsl = shader::source(parts);
+        if let Some(extras) = &self.extras {
+            wgsl = extras.patch_shader(wgsl, faults);
+        }
+        r.shader(wgsl);
         r.payload(PAYLOAD);
         r.texture(1, self.atlas.size, self.atlas.rgba.clone());
-        r.sampler(2, Filter::Nearest);
+        r.sampler(
+            2,
+            if self.fault(Fault2d::BilinearPlacement) {
+                Filter::Linear
+            } else {
+                Filter::Nearest
+            },
+        );
         let layout = [VertexFormat::Float32x2];
-        let quad = QUAD
-            .iter()
-            .flatten()
-            .flat_map(|f| f.to_le_bytes())
-            .collect();
+        let mut quad = Vec::with_capacity(QUAD.len() * 8);
+        for [x, y] in QUAD {
+            quad.extend_from_slice(&x.to_le_bytes());
+            quad.extend_from_slice(&y.to_le_bytes());
+        }
         let quad = r.geometry(&layout, quad, None);
         let base = || {
             Pipeline::new(Role::Color, "sprite_vertex", &layout)
@@ -1021,6 +1027,52 @@ impl Producer for Sprites {
             quad,
         ));
     }
+}
+
+fn sync_parts(
+    atlas: &Atlas,
+    debug: &mut DebugState,
+    extras: &mut Option<Box<dyn Extras>>,
+    faults: u32,
+    extra: u32,
+    changes: &Changes<'_>,
+    out: &mut Records<'_>,
+) {
+    let mut state = SyncState {
+        atlas,
+        faults,
+        debug,
+    };
+    for (owner, sprite) in changes.of::<Sprite>() {
+        state.sync_sprite(
+            out,
+            owner,
+            sprite,
+            extra,
+            extras.as_deref(),
+            changes.pose(owner).translation.y,
+        );
+    }
+    if let Some(extras) = extras {
+        extras.sync(&mut state, changes, out);
+    }
+    #[cfg(debug_assertions)]
+    if state.fault(Fault2d::FullResort) && changes.changed_poses().next().is_some() {
+        for owner in state.debug.y_owners.iter().cloned().collect::<Vec<_>>() {
+            state.rekey_owner_y(extras.as_deref(), out, &owner, 0.0, true);
+        }
+        return;
+    }
+    #[cfg(debug_assertions)]
+    for (owner, pose) in changes.changed_poses() {
+        state.rekey_owner_y(extras.as_deref(), out, owner, pose.translation.y, false);
+    }
+}
+
+impl Producer for Sprites {
+    fn register(&mut self, r: &mut Registrar<'_>) {
+        self.register_inner(r);
+    }
 
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
         let extra = if self.fault(Fault2d::AddressInPayload) {
@@ -1028,25 +1080,31 @@ impl Producer for Sprites {
         } else {
             0
         };
-
-        for (owner, sprite) in changes.of::<Sprite>() {
-            self.sync_sprite(out, owner, sprite, extra, changes.pose(owner).translation.y);
-        }
-        for kind in self.kinds.into_iter().flatten() {
-            (kind.sync)(self, changes, out);
-        }
-
+        let faults = self.faults();
         #[cfg(debug_assertions)]
-        if self.fault(Fault2d::FullResort) && changes.changed_poses().next().is_some() {
-            for owner in self.debug.y_owners.iter().cloned().collect::<Vec<_>>() {
-                self.rekey_owner_y(out, &owner, 0.0, true);
-            }
+        if self.fault(Fault2d::TakeExtras) {
+            let mut extras = self.extras.take();
+            sync_parts(
+                &self.atlas,
+                &mut self.debug,
+                &mut extras,
+                faults,
+                extra,
+                changes,
+                out,
+            );
+            self.extras = extras;
             return;
         }
-        #[cfg(debug_assertions)]
-        for (owner, pose) in changes.changed_poses() {
-            self.rekey_owner_y(out, owner, pose.translation.y, false);
-        }
+        sync_parts(
+            &self.atlas,
+            &mut self.debug,
+            &mut self.extras,
+            faults,
+            extra,
+            changes,
+            out,
+        );
     }
 
     fn draw(&self, _: Role, pass: &mut Pass<'_>) {
@@ -1071,47 +1129,14 @@ impl Producer for Sprites {
     }
 
     fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
-        out.each(|posed| {
-            let p = posed.payload;
-            let f = |at: usize| f32::from_le_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]]);
-            let word1 = posed.record.words[1];
-            if word1 & FLAG_RIM != 0 {
-                return None;
-            }
-            let (kind, layer) = (word1 & 0xF, (word1 >> 16) as u16 as i16 as i32);
-            let colour = posed.record.words[0].to_le_bytes();
-            let (x0, y0, x1, y1, tint) = if kind <= KIND_DIGIT {
-                let tint = if kind == KIND_SPRITE {
-                    [0, 1, 2, 3]
-                        .map(|c| ((p[40 + c] as u32 * colour[c] as u32 * 2 + 255) / 510) as u8)
-                } else {
-                    colour
-                };
-                (
-                    -f(8) * f(0) + f(32),
-                    -f(12) * f(4) + f(36),
-                    (1.0 - f(8)) * f(0) + f(32),
-                    (1.0 - f(12)) * f(4) + f(36),
-                    tint,
-                )
-            } else {
-                let (cx, cy, hx, hy) = (f(0), f(4), f(8) + f(32), f(12) + f(32));
-                (cx - hx, cy - hy, cx + hx, cy + hy, colour)
-            };
-            let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-            for [lx, ly] in [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
-                let [x, y, _] = view.project(posed.pose.transform(Vec3::new(lx, ly, 0.0)))?;
-                rect = [
-                    rect[0].min(x),
-                    rect[1].min(y),
-                    rect[2].max(x),
-                    rect[3].max(y),
-                ];
-            }
-            let center = Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0);
-            let depth = view.project(posed.pose.transform(center))?[2];
-            Some(Placed::new(rect, depth).layer(layer).tint(tint))
-        });
+        if self
+            .extras
+            .as_deref()
+            .is_some_and(|extras| extras.report(view, out))
+        {
+            return;
+        }
+        report::place(view, out);
     }
 }
 

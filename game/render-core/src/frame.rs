@@ -150,9 +150,33 @@ pub struct LookReport {
     pub phase: f32,
     /// The view's size in pixels.
     pub pixels: [u32; 2],
+    pixel_grid: Option<([u32; 2], [u32; 4])>,
     /// Each record the view draws, in the order drawn.
     pub seen: Vec<Seen>,
     pub totals: Totals,
+}
+
+impl LookReport {
+    /// Maps a reported surface rectangle to this view's virtual-pixel grid.
+    /// A regular view maps to itself.
+    pub fn virtual_rect(&self, rect: [f32; 4]) -> [f32; 4] {
+        let Some((virtual_size, viewport)) = self.pixel_grid else {
+            return rect;
+        };
+        let (x, y, width, height) = (
+            viewport[0] as f32,
+            viewport[1] as f32,
+            viewport[2] as f32,
+            viewport[3] as f32,
+        );
+        let (virtual_width, virtual_height) = (virtual_size[0] as f32, virtual_size[1] as f32);
+        [
+            (rect[0] - x) * virtual_width / width,
+            (rect[1] - y) * virtual_height / height,
+            (rect[2] - x) * virtual_width / width,
+            (rect[3] - y) * virtual_height / height,
+        ]
+    }
 }
 
 /// The totals of a look report.
@@ -324,6 +348,21 @@ impl Renderer {
         planned
     }
 
+    #[inline(never)]
+    fn view_math(&self, id: ViewId, facts: &Facts, phase: f32) -> ViewMath {
+        match &self.pixel {
+            Some(pixel) => pixel.view_math(
+                id,
+                &facts.camera,
+                facts.before.as_ref(),
+                facts.pixels,
+                phase,
+            ),
+            None => ViewMath::new::<0>(&facts.camera, facts.before.as_ref(), facts.pixels, phase),
+        }
+        .mirrored(self.fault(RenderFault::ViewMirrored))
+    }
+
     /// One view's frame at a phase in `0..=1` between the last two presented
     /// ticks, in the fixed schedule: one colour pass, then present. The frame
     /// carries what syncs marked since the last frame, so frames are submitted in
@@ -359,11 +398,15 @@ impl Renderer {
             crate::refusal::frame_phase(phase);
         }
         let (id, (_, facts)) = (self.id(view), self.seat(sim, view));
-        let math = ViewMath::new::<0>(&facts.camera, facts.before.as_ref(), facts.pixels, phase)
-            .mirrored(self.fault(RenderFault::ViewMirrored));
+        let math = self.view_math(id, &facts, phase);
         let mut w = Writer::default();
         if self.fault(RenderFault::PrepareBeforeCheck) {
-            self.gpu.prepare(&mut w, &mut self.poses, &mut self.slots);
+            self.gpu.prepare(
+                &mut w,
+                &mut self.poses,
+                &mut self.slots,
+                self.pixel.as_deref_mut(),
+            );
         }
         let scopes = self.scopes(id);
         let planned = self.plan(passes, &scopes);
@@ -379,7 +422,15 @@ impl Renderer {
                     .insert(ScopeKey(batch.scope));
             }
         }
-        self.gpu.prepare(&mut w, &mut self.poses, &mut self.slots);
+        self.gpu.prepare(
+            &mut w,
+            &mut self.poses,
+            &mut self.slots,
+            self.pixel.as_deref_mut(),
+        );
+        if let Some(pixel) = &mut self.pixel {
+            pixel.prepare_frame(id, &mut self.gpu, &mut w, &math, passes);
+        }
         let color = self.gpu.target(&mut w, &target, facts.pixels);
         if self.fault(RenderFault::AddressInFrame) {
             w.bytes
@@ -415,8 +466,13 @@ impl Renderer {
             for float in matrix {
                 put_u32(float.to_bits());
             }
-            put_u32((size[0] as f32).to_bits());
-            put_u32((size[1] as f32).to_bits());
+            let globals_size = if matches!(pass.target, PassTarget::View) {
+                math.virtual_size()
+            } else {
+                size
+            };
+            put_u32((globals_size[0] as f32).to_bits());
+            put_u32((globals_size[1] as f32).to_bits());
             put_u32(phase.to_bits());
             put_u32(self.gpu.instance_base());
             let mut reads = Vec::new();
@@ -464,12 +520,16 @@ impl Renderer {
                     }
                 }
             }
+            let mut clear = pass.clear_color;
+            if let Some(pixel) = &self.pixel {
+                pixel.adjust_clear(id, passes, n, &mut clear);
+            }
             let colors = match depth_only {
                 true => Vec::new(),
                 false => vec![ColorAttachment {
                     view: colour,
                     resolve: None,
-                    load: match pass.clear_color {
+                    load: match clear {
                         Some([r, g, b, a]) => ColorLoad::Clear([
                             Scalar::new(r),
                             Scalar::new(g),
@@ -510,6 +570,9 @@ impl Renderer {
                 reads,
                 pass: n as u32,
             }));
+            if let Some(pixel) = &self.pixel {
+                pixel.begin_pass(id, &mut w, &math, pass, n);
+            }
             for plan in &planned[n] {
                 let mut emit = self.gpu.emit(&mut w, plan.producer, now);
                 for batch in &plan.batches {
@@ -588,8 +651,11 @@ impl Renderer {
         passes: &[ScheduledPass],
     ) -> LookReport {
         let (id, (_, facts)) = (self.id(view), self.seat(sim, view));
-        let math = ViewMath::new::<0>(&facts.camera, facts.before.as_ref(), facts.pixels, phase)
-            .mirrored(self.fault(RenderFault::ViewMirrored));
+        let math = self.view_math(id, &facts, phase);
+        let pixel_grid = self
+            .pixel
+            .as_ref()
+            .and_then(|pixel| pixel.report_grid(id, &math));
         let pair = |slot: u32| self.poses.pair(slot);
         let all = self.fault(RenderFault::PassNamesIgnored);
         let (mut seen, mut totals) = (Vec::new(), Totals::default());
@@ -632,6 +698,7 @@ impl Renderer {
             tick: sim.tick(),
             phase,
             pixels: facts.pixels,
+            pixel_grid,
             seen,
             totals,
         }

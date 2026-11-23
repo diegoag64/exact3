@@ -4,6 +4,7 @@
 use crate::frame::Stamp;
 use crate::gpu::Gpu;
 use crate::looks::Place;
+use crate::pixel::PixelHook;
 use crate::poses::{encode_into, Poses, Scope, ScopeKey, ViewKey, POSE_BYTES};
 use crate::producer::{Changes, Producer, Records, Registered, Registrar};
 use crate::records::Store;
@@ -133,6 +134,7 @@ pub enum RenderFault {
     OmitMapWriteLookups,
     ExtraPoseLookup,
     PoseRunRepeatsFirst,
+    PixelOptionsAsleep,
 }
 
 /// One producer, what it registered and its records.
@@ -196,6 +198,7 @@ pub struct Renderer {
     state: PoseMap,
     moved_entities: Vec<u32>,
     faults: u64,
+    pub(crate) pixel: Option<Box<dyn PixelHook>>,
 }
 
 impl Renderer {
@@ -226,6 +229,7 @@ impl Renderer {
             state: PoseMap::default(),
             moved_entities: Vec::new(),
             faults: 0,
+            pixel: None,
         }
     }
 
@@ -234,13 +238,40 @@ impl Renderer {
         self.capabilities
     }
 
+    /// Attaches one virtual pixel grid to one view.
+    #[doc(hidden)]
+    pub fn pixel_view(
+        &mut self,
+        view: ViewId,
+        virtual_size: [u32; 2],
+        integer_scale: bool,
+        bars: [u8; 4],
+        snapping: bool,
+    ) {
+        let asleep = self.fault(RenderFault::PixelOptionsAsleep);
+        let Some(pixel) = &mut self.pixel else {
+            crate::refusal::pixel_missing();
+        };
+        let changed = pixel.attach(view, virtual_size, integer_scale, bars, snapping);
+        if changed && !asleep {
+            if let Some(seat) = self.seats.get_mut(ViewKey(view)) {
+                seat.epoch = seat.epoch.wrapping_add(1);
+            }
+        }
+    }
+
     /// A capability registers once, before the first sync.
     ///
     /// # Panics
     /// After the first sync; when the producer registers no name, no pipeline, or
     /// a payload record that is not a multiple of four bytes; and when a look it
     /// declares is already drawn by another producer.
-    pub fn add<P: Producer>(&mut self, mut producer: P) {
+    pub fn add<P: Producer>(&mut self, producer: P) {
+        self.add_boxed(Box::new(producer));
+    }
+
+    #[inline(never)]
+    fn add_boxed(&mut self, mut producer: Box<dyn Producer>) {
         if self.lifetime.is_some() {
             crate::refusal::producer_after_sync();
         }
@@ -262,6 +293,9 @@ impl Renderer {
         if !registered.payload.is_multiple_of(4) {
             crate::refusal::producer_payload_align(name, registered.payload);
         }
+        if let Some((init, cfg)) = registered.pixel {
+            init(registered.owner as usize, cfg, &mut self.pixel);
+        }
         for (id, look) in &registered.looks {
             if let Some(&taken) = self.producer_of.get(*id) {
                 crate::refusal::duplicate_look(
@@ -276,7 +310,7 @@ impl Renderer {
         store.track_poses = registered.wants_poses;
         store.pose_order = registered.pose_order;
         self.slots.push(Slot {
-            producer: Box::new(producer),
+            producer,
             shader: Shader::assemble(name, &registered.shader),
             store,
             moved: Vec::new(),
@@ -831,6 +865,9 @@ impl Renderer {
     /// Forgets a view: its overlay's records, their payloads and pose slots, and
     /// what was kept under its id. A host calls it when the view is gone.
     pub fn forget(&mut self, view: ViewId) {
+        if let Some(pixel) = &mut self.pixel {
+            pixel.forget(view);
+        }
         let seat = self.seats.remove(ViewKey(view));
         let Some(seat) = seat.filter(|_| !self.fault(RenderFault::ForgetKeeps)) else {
             return;
@@ -857,6 +894,9 @@ impl Renderer {
         }
         self.gpu = Gpu::new(generation);
         self.gpu.faults = self.faults;
+        if let Some(pixel) = &mut self.pixel {
+            pixel.rebuild();
+        }
         self.seats.for_each_mut(|_, seat| seat.stamp = None);
         self.epoch += 1;
     }

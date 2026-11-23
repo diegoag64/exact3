@@ -4,7 +4,7 @@
 use exact_game_2d::{Fault2d, Sprites};
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::*;
-use exact_game_render_core::{Renderer, TARGET_FORMAT};
+use exact_game_render_core::{Producer, Renderer, TARGET_FORMAT};
 use exact_gpu_device::{
     Capabilities, Command, Device, Frame, Handle, PresentTarget, Recorder, ReplyBody, SampleCount,
     Size as Extent, SubmissionId, SurfaceId, TextureDesc, TextureUsage,
@@ -110,7 +110,7 @@ pub fn written(frame: &Frame) -> u64 {
         .sum()
 }
 
-pub fn new_renderer(sprites: Sprites, identity: u64) -> Renderer {
+pub fn new_renderer(sprites: impl Producer, identity: u64) -> Renderer {
     let mut renderer = Renderer::new(Capabilities::default(), 1, identity);
     renderer.add(sprites);
     renderer

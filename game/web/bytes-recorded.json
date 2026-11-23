@@ -1,34 +1,28 @@
 {
   "nightly": {
-    "total": 152741,
-    "grow": [
-      {"bytes": 1720, "for": "Content libraries stay out of saves and tick hashes, and tracks start exactly between ticks."},
-      {"bytes": 868, "for": "Malformed content saves are refused before construction, and durable content loads use sealing arguments."}
-    ]
+    "total": 155329,
+    "grow": []
   },
   "stable": {
-    "total": 173876,
-    "grow": [
-      {"bytes": 1579, "for": "Content libraries stay out of saves and tick hashes, and tracks start exactly between ticks."},
-      {"bytes": 816, "for": "Malformed content saves are refused before construction, and durable content loads use sealing arguments."}
-    ]
+    "total": 176271,
+    "grow": []
   },
   "lantern-field": {
-    "total": 207788,
+    "total": 211230,
     "grow": [
-      {"bytes": 1563, "for": "Content libraries stay out of saves and tick hashes, and tracks start exactly between ticks."},
-      {"bytes": 863, "for": "Malformed content saves are refused before construction, and durable content loads use sealing arguments."},
-      {"bytes": 176, "for": "Tracks keep sample fractions finer than their fixed-point start phase and return exact large endpoints."},
-      {"bytes": 840, "for": "A game keeps its per-tick buffers in scratch the world holds between ticks and does not save."}
+      {
+        "bytes": 3134,
+        "for": "world-space SCORE text label in lantern-field"
+      }
     ]
   },
   "lantern-field-stable": {
-    "total": 243853,
+    "total": 248161,
     "grow": [
-      {"bytes": 849, "for": "A school keeps buffers a caller owns and projects poses once, so warm steering allocates nothing."},
-      {"bytes": 1200, "for": "Content libraries stay out of saves and tick hashes, and tracks start exactly between ticks."},
-      {"bytes": 1043, "for": "Malformed content saves are refused before construction, and durable content loads use sealing arguments."},
-      {"bytes": 1216, "for": "A game keeps its per-tick buffers in scratch the world holds between ticks and does not save."}
+      {
+        "bytes": 3186,
+        "for": "world-space SCORE text label in lantern-field"
+      }
     ]
   },
   "sounding-nightly": {

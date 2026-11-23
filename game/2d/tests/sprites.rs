@@ -7,8 +7,8 @@ mod common;
 
 use common::*;
 use exact_game_2d::{
-    describe, glyph_bitmap, Atlas, Blend, DrawnKind, Fault2d, Number, Order, Shape, Sprite,
-    Sprites, FONT_ATLAS_SIZE, GLYPH_SIZE,
+    describe, glyph_bitmap, Atlas, Blend, DrawnKind, Fault2d, Number, Order, PixelArt, Shape,
+    Sprite, Sprites, Text, FONT_ATLAS_SIZE, GLYPH_SIZE,
 };
 use exact_game_core::math::{Pose, Quat, Vec2, Vec3};
 use exact_game_core::*;
@@ -489,6 +489,11 @@ impl Game for CounterGame {
                     .order(Order::Key(5)),
             );
         });
+        p.global(|out| {
+            out.instance("repeat-label")
+                .look(Text::new("FRAME", 0.75, [255; 4]).layer(-1))
+                .look(Place(at(-2.0, -4.0, 0.0)));
+        });
     }
 
     fn view(_: &Read, v: &mut ViewTick) {
@@ -856,6 +861,11 @@ fn run_repeat_script(renderer: &mut Renderer) -> Result<Vec<Vec<u8>>, String> {
     let mut sim = Sim::new::<RepeatGame>((), 42, Identity::default()).unwrap();
     let mut host = Host::new(&[[256, 256]]);
     let mut v = view(256, 256, 1.0);
+    PixelArt::new([128, 128])
+        .integer_scale([8, 9, 10, 255])
+        .snapping()
+        .parallax(-1, 0.0)
+        .attach(renderer, v.id());
     let mut frames = Vec::new();
     for _ in 0..20 {
         renderer.advance(&mut sim, &mut [&mut v], 1, &Settings::default());
@@ -869,8 +879,20 @@ fn run_repeat_script(renderer: &mut Renderer) -> Result<Vec<Vec<u8>>, String> {
 }
 
 fn check_frames_repeat(fault: Option<Fault2d>) -> Check {
-    let mut s1 = Sprites::new(Atlas::flat(8, 2, &COLOURS)).shapes().numbers();
-    let mut s2 = Sprites::new(Atlas::flat(8, 2, &COLOURS)).shapes().numbers();
+    let make = || {
+        Sprites::new(Atlas::flat(8, 2, &COLOURS))
+            .shapes()
+            .numbers()
+            .text()
+            .pixel_art(
+                PixelArt::new([128, 128])
+                    .integer_scale([8, 9, 10, 255])
+                    .snapping()
+                    .parallax(-1, 0.0),
+            )
+    };
+    let mut s1 = make();
+    let mut s2 = make();
     inject(&mut s1, fault);
     inject(&mut s2, fault);
     let mut r1 = new_renderer(s1, 1);

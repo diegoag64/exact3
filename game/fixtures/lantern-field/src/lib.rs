@@ -5,7 +5,7 @@
 
 #![deny(unsafe_code)]
 
-use exact_game_2d::{Atlas, Number, Order, Shape as DrawShape, Sprite, Sprites};
+use exact_game_2d::{Atlas, Number, Order, Shape as DrawShape, Sprite, Sprites, Text};
 use exact_game_camera::{Bounds, Follow};
 use exact_game_collide::{self as collide, Collider, Shape as ColliderShape};
 use exact_game_core::math::{Pose, Vec2, Vec3};
@@ -170,6 +170,7 @@ pub fn sprites() -> Sprites {
     ))
     .shapes()
     .numbers()
+    .text()
 }
 
 /// Player-zero bindings for keyboard and pointer/touch targets.
@@ -284,6 +285,9 @@ impl Game for LanternField {
                         .order(Order::Key(10)),
                 )
                 .look(Place(at(Vec2::new(7.5, 5.6))));
+            out.instance("score-label")
+                .look(Text::new("SCORE", 0.7, [255; 4]).order(Order::Key(10)))
+                .look(Place(at(Vec2::new(3.7, 5.6))));
             out.instance("clock")
                 .look(
                     Number::new((round.ticks_left / HZ) as i64, 0.7, [255; 4])

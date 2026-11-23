@@ -6,6 +6,7 @@
 //! core wrote, after the core checked them against what the producer registered.
 
 use crate::frame::ScheduledPass;
+use crate::pixel::{install_pixel, PixelConfig, PixelInit, UniformWrite};
 use crate::poses::{mix, Poses, Scope, ScopeKey};
 use crate::records::{Geometry, Record, Store};
 use crate::view::ViewMath;
@@ -15,6 +16,16 @@ use exact_game_core::math::Pose;
 use exact_game_core::{Look, Looks, Owner};
 use exact_gpu_device::{Filter, VertexFormat};
 use std::ops::Range;
+
+/// A producer's one view-wide pixel grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct PixelView {
+    pub virtual_size: [u32; 2],
+    pub integer_scale: bool,
+    pub bars: [u8; 4],
+    pub snapping: bool,
+}
 
 /// Something that draws looks: sprites, meshes, text.
 pub trait Producer: 'static {
@@ -210,6 +221,7 @@ pub(crate) struct Registered {
     pub pipelines: Vec<Pipeline>,
     /// The passes it named; empty when it named none.
     pub passes: Vec<&'static str>,
+    pub pixel: Option<(PixelInit, PixelConfig)>,
 }
 
 impl Registered {
@@ -257,6 +269,28 @@ impl Registrar<'_> {
     /// Only those records observe moves; an unchanged key writes nothing.
     pub fn pose_order(&mut self, order: fn(u64, &Pose) -> u64) {
         self.registered.pose_order = Some(order);
+    }
+
+    /// Enables per-view pixel-art grids for this renderer, with an optional per-view uniform.
+    #[doc(hidden)]
+    pub fn pixel_view(
+        &mut self,
+        virtual_size: [u32; 2],
+        allow_integer_scale: bool,
+        allow_snapping: bool,
+        uniform: Option<(u32, usize, UniformWrite)>,
+    ) {
+        if virtual_size.contains(&0) {
+            crate::refusal::pixel_virtual(virtual_size[0], virtual_size[1]);
+        }
+        self.registered.pixel = Some((
+            install_pixel,
+            PixelConfig {
+                allow_integer_scale,
+                allow_snapping,
+                uniform,
+            },
+        ));
     }
 
     /// The producer's WGSL. It follows the core's text, which declares group 0
@@ -474,6 +508,11 @@ pub struct Records<'a> {
 }
 
 impl Records<'_> {
+    /// The view whose overlay is being synchronized, or `None` for world looks.
+    pub fn view(&self) -> Option<exact_game_core::ViewId> {
+        self.scope
+    }
+
     fn sized(&self, bytes: &[u8]) {
         if bytes.len() != self.payload || self.payload == 0 {
             crate::refusal::payload_size(self.producer, bytes.len(), self.payload);

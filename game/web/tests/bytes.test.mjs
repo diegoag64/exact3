@@ -131,9 +131,9 @@ test('all refusal tables parse every declaration and refuse missing or duplicate
   assert.match(combined.E0400.template, /precedes/);
   assert.match(combined.E0421.template, /use 1 for the normal field/);
   const [, d2Source] = parsed[2], [, renderSource] = parsed[3], [, steerSource] = parsed[6];
-  assert.throws(() => refusalTable(d2Source.replace('E0213', 'E99999'), 14), /expected 14 refusals/);
-  assert.throws(() => refusalTable(d2Source.replace('E0213', 'E0212'), 14), /unique/);
-  assert.throws(() => refusalTable(renderSource.replace('E0221', 'E0220'), 50), /unique/);
+  assert.throws(() => refusalTable(d2Source.replace('E0213', 'E99999'), 33), /expected 33 refusals/);
+  assert.throws(() => refusalTable(d2Source.replace('E0213', 'E0212'), 33), /unique/);
+  assert.throws(() => refusalTable(renderSource.replace('E0221', 'E0220'), 55), /unique/);
   assert.throws(() => refusalTable(steerSource.replace('E0341', 'E0340'), 18), /unique/);
 });
 

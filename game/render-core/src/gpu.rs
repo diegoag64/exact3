@@ -3,6 +3,7 @@
 //! to a frame.
 
 use crate::mirror::{capacity, Mirror};
+use crate::pixel::PixelHook;
 use crate::poses::{Poses, POSE_BYTES};
 use crate::producer::{Blend, Pipeline, Registered, Role, Sampled};
 use crate::records::{bytes_of, RECORD_BYTES};
@@ -42,7 +43,7 @@ impl Writer {
         self.commands.push(command);
     }
 
-    fn arena(&mut self, data: &[u8]) -> ByteRange {
+    pub(crate) fn arena(&mut self, data: &[u8]) -> ByteRange {
         let offset = u32::try_from(self.bytes.len()).expect("a frame's bytes fit 4 GiB");
         self.bytes.extend_from_slice(data);
         let length = data.len() as u32;
@@ -159,7 +160,7 @@ fn storage(binding: u32, visibility: Stages) -> BindingLayout {
     }
 }
 
-fn whole(binding: u32, buffer: Handle<Buffer>, bytes: u64) -> Binding {
+pub(crate) fn whole(binding: u32, buffer: Handle<Buffer>, bytes: u64) -> Binding {
     Binding {
         binding,
         resource: BindingResource::Buffer(buffer, 0, bytes),
@@ -188,14 +189,19 @@ impl Gpu {
         cfg!(debug_assertions) && self.faults & (1 << fault as u32) != 0
     }
 
-    fn handle<K>(&mut self) -> Handle<K> {
+    pub(crate) fn handle<K>(&mut self) -> Handle<K> {
         let handle = Handle::new(self.next, self.generation);
         self.next += 1;
         handle
     }
 
     #[inline(never)]
-    fn buffer(&mut self, w: &mut Writer, size: u64, usage: BufferUsage) -> Handle<Buffer> {
+    pub(crate) fn buffer(
+        &mut self,
+        w: &mut Writer,
+        size: u64,
+        usage: BufferUsage,
+    ) -> Handle<Buffer> {
         let handle = self.handle();
         let usage = usage | BufferUsage::COPY_DST;
         w.push(Command::CreateBuffer(handle, BufferDesc { size, usage }));
@@ -230,7 +236,13 @@ impl Gpu {
     /// Makes what does not exist yet and what a table outgrew, then writes every
     /// run a sync marked.
     #[inline(never)]
-    pub fn prepare(&mut self, w: &mut Writer, poses: &mut Poses, slots: &mut [Slot]) {
+    pub fn prepare(
+        &mut self,
+        w: &mut Writer,
+        poses: &mut Poses,
+        slots: &mut [Slot],
+        mut pixel: Option<&mut dyn PixelHook>,
+    ) {
         if self.base.is_none() {
             let layout = self.handle();
             let entries = vec![
@@ -294,7 +306,14 @@ impl Gpu {
         let pose_bytes = (want.0 + want.1) as u64 * POSE_BYTES as u64;
         for (i, slot) in slots.iter_mut().enumerate() {
             if self.made.len() == i {
-                let made = self.make(w, layout, &mut slot.registered, &slot.shader.text);
+                let made = self.make(
+                    w,
+                    layout,
+                    i,
+                    &mut slot.registered,
+                    &slot.shader.text,
+                    pixel.as_deref_mut(),
+                );
                 self.made.push(made);
             }
             let store = &mut slot.store;
@@ -346,7 +365,7 @@ impl Gpu {
                     w.destroy(Kind::BindGroup, core[1]);
                     w.destroy(Kind::BindGroup, own);
                 }
-                let own = self.group(w, i, b2.0, sizes[2]);
+                let own = self.group(w, i, b2.0, sizes[2], pixel.as_deref());
                 // Group `g` reads generation `g` as the tick now.
                 let mut core = [Handle::new(0, 0); 2];
                 for (now, slot_group) in core.iter_mut().enumerate() {
@@ -390,6 +409,7 @@ impl Gpu {
         i: usize,
         payloads: Handle<Buffer>,
         bytes: u64,
+        pixel: Option<&dyn PixelHook>,
     ) -> Handle<BindGroup> {
         let group = self.handle();
         let made = &self.made[i];
@@ -406,6 +426,9 @@ impl Gpu {
                 resource: BindingResource::Sampler(sampler),
             });
         }
+        if let Some(pixel) = pixel {
+            pixel.bind_uniform(i, &mut entries);
+        }
         w.push(Command::CreateBindGroup(group, made.layout, entries));
         group
     }
@@ -417,8 +440,10 @@ impl Gpu {
         &mut self,
         w: &mut Writer,
         core: Handle<BindGroupLayout>,
+        i: usize,
         registered: &mut Registered,
         text: &str,
+        pixel: Option<&mut dyn PixelHook>,
     ) -> Made {
         let shader = self.handle();
         let source = w.arena(text.as_bytes());
@@ -469,6 +494,9 @@ impl Gpu {
                 kind: BindingKind::Sampler,
             });
             samplers.push((*binding, sampler));
+        }
+        if let Some(pixel) = pixel {
+            pixel.make_uniform(self, w, i, &mut entries);
         }
         let mut geometry = Vec::new();
         for registered in &mut registered.geometry {

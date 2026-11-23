@@ -233,13 +233,24 @@ fn apply_input(world: &mut World, input: &Input, entity: Entity, wobble: u64) {
 // guide:input:end
 
 // guide:seen
-use exact_game_2d::{Atlas, Blend, Number, Order, Shape as DrawShape, Sprite, Sprites};
+use exact_game_2d::{
+    Alignment, Atlas, Blend, Number, Order, PixelArt, Shape as DrawShape, Sprite, Sprites, Text,
+};
 use exact_game_render_core::Place;
 
 pub fn sprites() -> Sprites {
     Sprites::new(Atlas::flat(1, 1, &[[120, 210, 255, 255]]))
         .shapes()
         .numbers()
+        .text()
+        .pixel_art(pixel_art())
+}
+
+pub fn pixel_art() -> PixelArt {
+    PixelArt::new([320, 180])
+        .integer_scale([20, 18, 28, 255])
+        .snapping()
+        .parallax(-10, 0.0)
 }
 
 fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
@@ -266,6 +277,9 @@ fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
         out.instance("counter")
             .look(Number::new(clock.ticks as i64, 0.3, [255; 4]))
             .look(Place(at(-1.0, 1.0)));
+        out.instance("counter-label")
+            .look(Text::new("TICKS", 0.3, [255; 4]).alignment(Alignment::End))
+            .look(Place(at(-1.1, 1.0)));
     });
 }
 // guide:seen:end

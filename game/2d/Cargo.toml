@@ -15,3 +15,10 @@ exact-gpu-device.workspace = true
 exact-gpu-wgpu.workspace = true
 naga.workspace = true
 pollster.workspace = true
+
+[[example]]
+name = "text_layout_hash"
+
+[[example]]
+name = "text_layout_hash_wasm"
+crate-type = ["cdylib"]

@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+target=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+native=$(cargo run --quiet --release -p exact-game-2d --example text_layout_hash)
+cargo build --quiet --release -p exact-game-2d --example text_layout_hash_wasm --target wasm32-unknown-unknown
+wasm=$(bun scripts/layout-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/text_layout_hash_wasm.wasm")
+test "$native" = "$wasm" || { echo "text layout differs: native $native, wasm $wasm" >&2; exit 1; }
+echo "$native"

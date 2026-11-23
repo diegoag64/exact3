@@ -60,6 +60,7 @@ mod gpu;
 mod looks;
 mod mirror;
 mod order;
+mod pixel;
 mod poses;
 mod producer;
 mod records;
@@ -73,9 +74,9 @@ pub use frame::{LookReport, PassCamera, PassTarget, ScheduledPass, Totals, SCHED
 pub use gpu::{HANDLE_BASE, MAX_READS, TARGET_FORMAT};
 pub use looks::{list, Place};
 pub use producer::{
-    Batch, Blend, Changes, Draw, GeometryId, Pass, PayloadId, Pipeline, PipelineId, Placed,
-    PoseRange, Posed, Producer, Records, Registrar, Reported, Role, Sampled, Seen, INPUT_GROUP,
-    PRODUCER_GROUP,
+    Batch, Blend, Changes, Draw, GeometryId, Pass, PayloadId, Pipeline, PipelineId, PixelView,
+    Placed, PoseRange, Posed, Producer, Records, Registrar, Reported, Role, Sampled, Seen,
+    INPUT_GROUP, PRODUCER_GROUP,
 };
 pub use records::Record;
 pub use renderer::{RenderCounters, RenderFault, Renderer};

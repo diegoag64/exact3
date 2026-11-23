@@ -1,12 +1,33 @@
 //! One view's camera at one phase, as the matrix its shaders are given. The look
 //! report projects with the same matrix.
 
+use crate::producer::PixelView;
 use exact_game_core::math::{tan, Lerp, Vec3};
 use exact_game_core::{Camera, Lens};
 
 /// An orthographic lens draws what lies within this many units of the camera's
 /// plane, before it and behind it. `Lens::Orthographic` states no range.
 pub const ORTHOGRAPHIC_DEPTH: f32 = 1000.0;
+
+fn round_ties_away(value: f32) -> f32 {
+    if value < 0.0 {
+        -(value.abs() + 0.5).floor()
+    } else {
+        (value + 0.5).floor()
+    }
+}
+
+fn clip(m: &[f32; 16], p: Vec3, r: usize) -> f32 {
+    m[r] * p.x + m[4 + r] * p.y + m[8 + r] * p.z + m[12 + r]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PixelMath {
+    virtual_size: [u32; 2],
+    viewport: [u32; 4],
+    camera: Vec3,
+    snapping: bool,
+}
 
 /// How one view sees the world at one phase: its size in pixels, and where a point
 /// of the world lands on it.
@@ -19,6 +40,7 @@ pub struct ViewMath {
     matrix: [f32; 16],
     pixels: [u32; 2],
     phase: f32,
+    pixel: Option<PixelMath>,
 }
 
 /// A lens between two, where both are of one kind; otherwise the lens now.
@@ -49,6 +71,27 @@ impl ViewMath {
         pixels: [u32; 2],
         phase: f32,
     ) -> ViewMath {
+        Self::build::<FAULT, false>(now, before, pixels, phase, None)
+    }
+
+    pub(crate) fn new_pixel<const FAULT: u8>(
+        now: &Camera,
+        before: Option<&Camera>,
+        surface: [u32; 2],
+        phase: f32,
+        pixel: Option<PixelView>,
+    ) -> ViewMath {
+        Self::build::<FAULT, true>(now, before, surface, phase, pixel)
+    }
+
+    fn build<const FAULT: u8, const PIXEL: bool>(
+        now: &Camera,
+        before: Option<&Camera>,
+        surface: [u32; 2],
+        phase: f32,
+        pixel: Option<PixelView>,
+    ) -> ViewMath {
+        let pixel = if PIXEL { pixel } else { None };
         let before = before.unwrap_or(now);
         let validate = true;
         #[cfg(all(test, debug_assertions))]
@@ -57,9 +100,39 @@ impl ViewMath {
             now.lens.validate();
             before.lens.validate();
         }
-        let pose = before.pose.lerp(now.pose, phase);
+        let mut pose = before.pose.lerp(now.pose, phase);
+        let current_lens = lens(now.lens, before.lens, phase);
+        if pixel.is_some_and(|p| p.snapping) {
+            let Lens::Orthographic { height, .. } = current_lens else {
+                crate::refusal::pixel_perspective();
+            };
+            let step = height / pixel.unwrap().virtual_size[1] as f32;
+            pose.translation.x = round_ties_away(pose.translation.x / step) * step;
+            pose.translation.y = round_ties_away(pose.translation.y / step) * step;
+        }
         let (t, q) = (pose.translation, pose.rotation);
         let (right, up, back) = (q.rotate(Vec3::X), q.rotate(Vec3::Y), q.rotate(Vec3::Z));
+        let pixels = pixel.map_or(surface, |p| p.virtual_size);
+        let viewport = if let Some(p) = pixel.filter(|p| p.integer_scale) {
+            let scale = (surface[0] / p.virtual_size[0]).min(surface[1] / p.virtual_size[1]);
+            if scale == 0 {
+                crate::refusal::pixel_fit(
+                    p.virtual_size[0],
+                    p.virtual_size[1],
+                    surface[0],
+                    surface[1],
+                );
+            }
+            let size = [p.virtual_size[0] * scale, p.virtual_size[1] * scale];
+            [
+                (surface[0] - size[0]) / 2,
+                (surface[1] - size[1]) / 2,
+                size[0],
+                size[1],
+            ]
+        } else {
+            [0, 0, surface[0], surface[1]]
+        };
         let aspect = pixels[0] as f32 / pixels[1] as f32;
         // Each row of the matrix: the weights of a world point's x, y and z, and
         // the constant.
@@ -71,7 +144,7 @@ impl ViewMath {
                 constant - axis.dot(t) * scale,
             ]
         };
-        let rows = match lens(now.lens, before.lens, phase) {
+        let rows = match current_lens {
             Lens::Orthographic { height, shift, .. } => {
                 let half = height * 0.5;
                 let zero = |v: f32| {
@@ -143,8 +216,14 @@ impl ViewMath {
         }
         ViewMath {
             matrix,
-            pixels,
+            pixels: surface,
             phase,
+            pixel: PIXEL.then_some(PixelMath {
+                virtual_size: pixels,
+                viewport,
+                camera: t,
+                snapping: pixel.is_some_and(|p| p.snapping),
+            }),
         }
     }
 
@@ -172,25 +251,114 @@ impl ViewMath {
         self.pixels
     }
 
+    #[doc(hidden)]
+    pub fn viewport(&self) -> [u32; 4] {
+        self.pixel
+            .map_or([0, 0, self.pixels[0], self.pixels[1]], |p| p.viewport)
+    }
+    pub(crate) fn virtual_size(&self) -> [u32; 2] {
+        self.pixel.map_or(self.pixels, |p| p.virtual_size)
+    }
+
     /// Where a point of the world lands: x and y in pixels from the view's top
     /// left, and its depth, 1 nearest and 0 farthest. `None` when the point is
     /// not in front of a perspective camera. A point outside the view's rectangle
     /// or its depth range is still returned.
+    #[inline(never)]
     pub fn project(&self, world: Vec3) -> Option<[f32; 3]> {
         let m = &self.matrix;
-        let clip = |r: usize| m[r] * world.x + m[4 + r] * world.y + m[8 + r] * world.z + m[12 + r];
-        let w = clip(3);
+        let w = clip(m, world, 3);
         if w <= 0.0 {
             return None;
         }
-        let (x, y, z) = (clip(0) / w, clip(1) / w, clip(2) / w);
-        let [width, height] = self.pixels.map(|pixels| pixels as f32);
-        Some([(x * 0.5 + 0.5) * width, (0.5 - y * 0.5) * height, z])
+        let (x, y, z) = (
+            clip(m, world, 0) / w,
+            clip(m, world, 1) / w,
+            clip(m, world, 2) / w,
+        );
+        let (vx, vy, vw, vh) = match self.pixel {
+            Some(p) => (
+                p.viewport[0] as f32,
+                p.viewport[1] as f32,
+                p.viewport[2] as f32,
+                p.viewport[3] as f32,
+            ),
+            None => (0.0, 0.0, self.pixels[0] as f32, self.pixels[1] as f32),
+        };
+        Some([vx + (x * 0.5 + 0.5) * vw, vy + (0.5 - y * 0.5) * vh, z])
+    }
+
+    /// Projects a 2D point with camera parallax and optional virtual-pixel snapping.
+    pub fn project_2d(
+        &self,
+        world: Vec3,
+        anchor: Vec3,
+        factor: f32,
+        snap: bool,
+        virtual_pixels: bool,
+    ) -> Option<[f32; 3]> {
+        let (surface, virtual_point) = self.project_2d_pair(world, anchor, factor, snap)?;
+        Some(if virtual_pixels {
+            virtual_point
+        } else {
+            surface
+        })
+    }
+
+    /// Projects once and returns the same point in surface and virtual pixels.
+    pub fn project_2d_pair(
+        &self,
+        mut world: Vec3,
+        mut anchor: Vec3,
+        factor: f32,
+        snap: bool,
+    ) -> Option<([f32; 3], [f32; 3])> {
+        let camera = self.camera_translation();
+        world.x += camera.x * (1.0 - factor);
+        world.y += camera.y * (1.0 - factor);
+        anchor.x += camera.x * (1.0 - factor);
+        anchor.y += camera.y * (1.0 - factor);
+        let m = &self.matrix;
+        let w = clip(m, world, 3);
+        if w <= 0.0 {
+            return None;
+        }
+        let (x, y, z) = (
+            clip(m, world, 0) / w,
+            clip(m, world, 1) / w,
+            clip(m, world, 2) / w,
+        );
+        let vs = self.virtual_size();
+        let (width, height) = (vs[0] as f32, vs[1] as f32);
+        let mut point = [(x * 0.5 + 0.5) * width, (0.5 - y * 0.5) * height, z];
+        if snap && self.snapping() {
+            let ax = clip(m, anchor, 0) / w;
+            let ay = clip(m, anchor, 1) / w;
+            let at = [(ax * 0.5 + 0.5) * width, (0.5 - ay * 0.5) * height];
+            point[0] += round_ties_away(at[0]) - at[0];
+            point[1] += round_ties_away(at[1]) - at[1];
+        }
+        let virtual_point = point;
+        let vp = self.viewport();
+        let (vx, vy, vw, vh) = (vp[0] as f32, vp[1] as f32, vp[2] as f32, vp[3] as f32);
+        point[0] = vx + point[0] * vw / width;
+        point[1] = vy + point[1] * vh / height;
+        Some((point, virtual_point))
     }
 
     /// World to clip space, column by column. Depth is reversed: 1 nearest.
     pub fn matrix(&self) -> &[f32; 16] {
         &self.matrix
+    }
+
+    /// The interpolated world-space camera translation.
+    pub fn camera_translation(&self) -> Vec3 {
+        self.pixel.map_or(Vec3::ZERO, |p| p.camera)
+    }
+
+    #[doc(hidden)]
+    pub fn snapping(&self) -> bool {
+        self.pixel.is_some_and(|p| p.snapping)
     }
 }
 

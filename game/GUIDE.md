@@ -280,20 +280,39 @@ What goes wrong: an unknown control is refused as “unknown physical control `N
 
 The one thing to know is that `present` declares the complete appearance from saved causes.
 
-A sprite chooses region, size, tint, layer, order, blend, pivot, and flips. A shape chooses kind, fill, outline, layer, order, and blend. A number chooses value and digit styling. Draw order is blend class, layer, order mode, order value, then a stable owner/part tie-break. Use `Blend::Alpha` for translucent colour.
+A sprite chooses region, size, tint, layer, order, blend, pivot, and flips. A shape chooses kind, fill, outline, layer, order, and blend. A number chooses value and digit styling. `Text` draws short world labels from a baked glyph set. Draw order is blend class, layer, order mode, order value, then a stable owner/part tie-break. Use `Blend::Alpha` for translucent colour.
+
+The built-in text set is monospaced 5x7 printable ASCII. Lines break only at `\n`; start, centre, and end alignment are about the look's anchor. A missing character uses the set's replacement cell and appears in the look report. `Text` holds at most 128 UTF-8 bytes inline. It does no shaping, reordering, or localization. Put longer reading text or another script in an app node pinned to the world.
+
+An edit writes each glyph whose cell or position changed and the summary when its bounds or counts changed: at most the resulting text's character count plus one. Replacing an equal-advance character writes one glyph; inserting at the front, changing a proportional advance, changing a kerned pair, or changing a centred line's length may move the suffix or the whole line. An unchanged text writes nothing.
+
+A game-provided `GlyphSet` is an RGBA image plus one cell, finite advance, and pen offset per character, a line height and baseline, a replacement character, and an optional sorted pair-kerning table. Register it through `Sprites::glyph_set`; converting a font file and rasterizing it happen in a tool, not in the engine.
+
+Pixel-art grids are attached by `ViewId` and are off by default. `PixelArt::new([320, 180]).integer_scale(bars)` chooses the largest whole surface multiple and centres it. `.snapping()` rounds camera and look placement on the virtual grid at draw time. `.parallax(layer, factor)` scales camera translation for that producer's layer, where `1` is the world and `0` is fixed to the view. Register the path with `Sprites::pixel_art(options.clone())`, then call `options.attach(&mut renderer, view.id())` for each pixel-art view. World poses and interpolation stay unchanged, and an ordinary view of the same world keeps ordinary projection.
 
 Write a `Track` once when its cause happens instead of rewriting a look every tick. Today the only built-in look fields that directly take tracks are `audio::Voice.gain` and `audio::Voice.pitch`; `gain_track` and `pitch_track` set them. Built-in `Sprite`, `Shape`, and `Number` have no tracked fields. A custom look may hold tracks, but its producer must evaluate them. Declare its track fields with `tracks: [Flash(alpha, scale), Glow(0)]` instead of `looks:`. The macro generates the development-only `Look::until` as their latest finite deadline; it returns `None` for an empty field list or an end beyond the tick range. Name every field: tracks before a semicolon and ordinary fields after it, for example `tracks: [Flash(alpha, scale; tint)]`. An omitted field fails compilation by name; track types are checked in both profiles. Full type paths match, and a type listed in both sections is emitted once. Ordinary `looks: [Still]` declarations retain their empty implementation and `None` deadline.
 
 `each::<C>` reruns for an owner when its declared component changes. `out.resource` declares a resource dependency. `each_always` and `global` always rerun. Reads made outside a scope are not dependencies. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.
 
 ```rust
-use exact_game_2d::{Atlas, Blend, Number, Order, Shape as DrawShape, Sprite, Sprites};
+use exact_game_2d::{
+    Alignment, Atlas, Blend, Number, Order, PixelArt, Shape as DrawShape, Sprite, Sprites, Text,
+};
 use exact_game_render_core::Place;
 
 pub fn sprites() -> Sprites {
     Sprites::new(Atlas::flat(1, 1, &[[120, 210, 255, 255]]))
         .shapes()
         .numbers()
+        .text()
+        .pixel_art(pixel_art())
+}
+
+pub fn pixel_art() -> PixelArt {
+    PixelArt::new([320, 180])
+        .integer_scale([20, 18, 28, 255])
+        .snapping()
+        .parallax(-10, 0.0)
 }
 
 fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
@@ -320,6 +339,9 @@ fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
         out.instance("counter")
             .look(Number::new(clock.ticks as i64, 0.3, [255; 4]))
             .look(Place(at(-1.0, 1.0)));
+        out.instance("counter-label")
+            .look(Text::new("TICKS", 0.3, [255; 4]).alignment(Alignment::End))
+            .look(Place(at(-1.1, 1.0)));
     });
 }
 ```
