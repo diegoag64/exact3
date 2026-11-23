@@ -9,8 +9,8 @@ swift_lines = 5130 # Counts both Swift compile selections for box painting and c
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.
 [device.hello]
 owed = 3781968
-executable_bytes = 4168040 # 2831c737 resolves CSS logical insets from inherited direction.
-bundle_bytes = 4169794 # The 2831c737 logical-inset page and 1,754 resource bytes.
+executable_bytes = 4168040 # ac7a5953e shares the turn collector and a0cd9ee11 reads retained bounds. The cuts fit inside the existing pages.
+bundle_bytes = 4169794 # The cuts in ac7a5953e and a0cd9ee11 fit inside the existing pages. The bundle adds 1,754 resource bytes.
 
 [device.reference]
 executable_bytes = 91880 # Measured stripped device reference; no growth allowance.

@@ -3,8 +3,8 @@
 # Input-free construction excludes the scroll and clock roots.
 # The shared list-maximum code in 03bfc8d0 fits inside both recorded totals.
 [images]
-executable_bytes = 4629656 # Retained test identifiers add UIKit projection and cursor storage (8f6613e80), with 136 bytes recovered by image reuse (990206d89).
-bundle_bytes = 4634759 # The identifier projection and image reuse change the linked executable inside the bundle.
+executable_bytes = 4613272 # dc7c39ee4 removes a 16 KB executable page. ac7a5953e shares the turn collector and a0cd9ee11 reads retained bounds.
+bundle_bytes = 4618375 # The page released by dc7c39ee4 lowers the bundle by 16 KB.
 [images-control]
-executable_bytes = 4405560 # Retained test identifiers add UIKit projection, a Rust cursor and its allocation routines (8f6613e80).
-bundle_bytes = 4409268 # The retained identifier projection changes the linked executable inside the bundle.
+executable_bytes = 4405560 # ac7a5953e shares the turn collector, and dc7c39ee4 and a0cd9ee11 change scroll publication and bounds.
+bundle_bytes = 4409268 # The cuts in ac7a5953e and a0cd9ee11 fit inside the existing pages. The bundle adds 3,708 resource bytes.
