@@ -66,7 +66,7 @@ pub use behaviours::{
     arrive, avoid, blend_priority, blend_weighted, evade, flee, follow, pursue, seek, wander,
 };
 pub use motion::UNIT_TOLERANCE;
-pub use school::{school_each, SchoolRule};
+pub use school::{school_each, school_each_buffered, SchoolRule, SchoolScratch};
 #[cfg(debug_assertions)]
 pub use school::{school_each_counted, SchoolWork};
 
@@ -140,6 +140,10 @@ pub enum Fault {
     AvoidSlowsClear,
     FollowStuck,
     NarrowDistance,
+    FreshNeighbourLists,
+    CheckAllSchoolPoses,
+    ShrinkNeighbourLists,
+    KeepSchoolProjection,
 }
 
 /// Motion limits, optional steering plane, and fixed tick rate of a mover.

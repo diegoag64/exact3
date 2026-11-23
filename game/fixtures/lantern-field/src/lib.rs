@@ -13,8 +13,8 @@ use exact_game_physics_kinematic::{self as kinematic, touching, Character};
 use exact_game_render_core::Place;
 use exact_game_spatial::{self as spatial, Extent, Filter, Grid, Layers, Within};
 use exact_game_steer::{
-    blend_priority, blend_weighted, flee, school_each, seek, wander, Limits as SteerLimits, Plane,
-    SchoolRule, Steer,
+    blend_priority, blend_weighted, flee, school_each_buffered, seek, wander,
+    Limits as SteerLimits, Plane, SchoolRule, SchoolScratch, Steer,
 };
 use exact_game_web::{Renderer, WebGame};
 
@@ -465,12 +465,13 @@ fn steer_moths(w: &mut World, args: &Args) {
         });
     let mut nearby = vec![Vec::new(); rows.len()];
     let mut school = vec![Steer::ZERO; rows.len()];
+    let mut school_scratch = SchoolScratch::new();
     let limits = SteerLimits::new(2.8, 4.0, HZ).in_plane(Plane::Xy);
     let rule = SchoolRule::new(3.5, 8, limits).with_weights(1.6, 0.35, 0.25);
     {
         let view = spatial::of(w);
         view.within_each(&requests, &mut nearby);
-        school_each(&view, &entities, &rule, &mut school);
+        school_each_buffered(&view, &entities, &rule, &mut school_scratch, &mut school);
     }
     let keeper = find_keeper(w);
     let keeper_point = w.require::<Transform>(keeper).0.translation;

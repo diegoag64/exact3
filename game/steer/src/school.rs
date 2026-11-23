@@ -1,5 +1,4 @@
 //! Batched school steering (separation, alignment, cohesion) over `exact-game-spatial`.
-
 use crate::motion::{
     check_ge0, check_pose, forward_of, motion, w_add, w_len, w_scale, w_sub, w_unit_v, wp,
 };
@@ -10,7 +9,44 @@ use exact_game_core::data::{shared_sort_by_with, SortScratch};
 use exact_game_core::{Entity, WorldPose};
 use exact_game_math::{sin_cos, sqrt, Pose, Vec3};
 use exact_game_spatial::{Filter, Near, Nearest, View};
-
+type SchoolPose = (u32, Pose, Vec3);
+/// Caller-owned school storage retained so steady ticks allocate nothing.
+///
+/// Safe across restores and worlds. Each nonempty call scans the whole `WorldPose` column. Pose
+/// capacity keeps its highest seen index, but clearing stops at the column's current extent.
+#[derive(Default)]
+pub struct SchoolScratch {
+    poses: Vec<Option<SchoolPose>>,
+    requests: Vec<Nearest>,
+    found: Vec<Vec<Near>>,
+    sort: SortScratch,
+}
+impl SchoolScratch {
+    /// Creates empty scratch; call once and keep it between school ticks, restores, and worlds.
+    pub fn new() -> Self {
+        Self::default()
+    }
+    fn pose(&self, entity: Entity) -> Option<SchoolPose> {
+        self.poses
+            .get(entity.index as usize)
+            .and_then(|slot| slot.as_ref())
+            .copied()
+            .filter(|pose| pose.0 == entity.generation)
+    }
+}
+fn order_near(found: &mut [Near], scratch: &mut SortScratch) {
+    if found.len() > 32 {
+        shared_sort_by_with(found, scratch, |a, b| a.entity.index.cmp(&b.entity.index));
+        return;
+    }
+    for i in 1..found.len() {
+        let mut at = i;
+        while at > 0 && found[at].entity.index < found[at - 1].entity.index {
+            found.swap(at, at - 1);
+            at -= 1;
+        }
+    }
+}
 /// Rules for [`school_each`]: neighbourhood search, flocking weights, filter, and limits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -55,7 +91,6 @@ impl SchoolRule {
         self
     }
 }
-
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,7 +100,6 @@ pub struct SchoolWork {
     /// Neighbours accumulated after dropping self and truncating to `max_neighbours`.
     pub visits: u64,
 }
-
 fn coincident_dir(a: Entity, b: Entity, plane: Option<Plane>) -> Vec3 {
     let key = |e: Entity| (e.generation as u64) << 32 | e.index as u64;
     let (lo, hi, sign) = match (a.index, a.generation) < (b.index, b.generation) {
@@ -84,13 +118,20 @@ fn coincident_dir(a: Entity, b: Entity, plane: Option<Plane>) -> Vec3 {
     let (r, (s, c)) = (sqrt((1.0 - z * z).max(0.0)), sin_cos(angle));
     Vec3::new(r * c, z, r * s) * sign
 }
-
-fn steer_one(entity: Entity, from: Pose, nb: &[(Entity, Pose)], rule: &SchoolRule) -> Steer {
+fn steer_one(
+    entity: Entity,
+    from: Pose,
+    ahead: Vec3,
+    nb: impl IntoIterator<Item = (Entity, Pose, Vec3)>,
+    rule: &SchoolRule,
+) -> Steer {
     let (pl, max_s) = (rule.limits.effective_plane(), rule.limits.max_speed());
-    let (ahead, from_p) = (forward_of(from.rotation, pl), wp(from.translation, pl));
+    let from_p = wp(from.translation, pl);
     let sep_r = f64::from(rule.separation_radius);
     let (mut apart, mut heading, mut rel_centre) = ([0.0f64; 3], [0.0f64; 3], [0.0f64; 3]);
-    for &(oe, op) in nb {
+    let mut count = 0usize;
+    for (oe, op, other_ahead) in nb {
+        count += 1;
         let other_p = wp(op.translation, pl);
         let away = w_sub(from_p, other_p);
         let d = w_len(away);
@@ -101,14 +142,14 @@ fn steer_one(entity: Entity, from: Pose, nb: &[(Entity, Pose)], rule: &SchoolRul
             };
             w_add(&mut apart, push, 1.0);
         }
-        w_add(&mut heading, wp(forward_of(op.rotation, pl), pl), 1.0);
+        w_add(&mut heading, wp(other_ahead, pl), 1.0);
         w_add(&mut rel_centre, w_sub(other_p, from_p), 1.0);
     }
     #[cfg(debug_assertions)]
     if is_fault!(rule.limits, NarrowSchoolWeights) {
         let narrow = |w: Wide| Vec3::new(w[0] as f32, w[1] as f32, w[2] as f32);
         let mut w32 = ahead + narrow(apart) * rule.separation;
-        if !nb.is_empty() {
+        if count != 0 {
             w32 += unit_or(narrow(heading), Vec3::ZERO) * rule.alignment;
             w32 += unit_or(narrow(rel_centre), Vec3::ZERO) * rule.cohesion;
         }
@@ -121,7 +162,7 @@ fn steer_one(entity: Entity, from: Pose, nb: &[(Entity, Pose)], rule: &SchoolRul
     );
     let mut want = wp(ahead, pl);
     w_add(&mut want, apart, w_sep);
-    if !nb.is_empty() {
+    if count != 0 {
         let (hl, cl) = (w_len(heading), w_len(rel_centre));
         if hl > 1e-6 {
             w_add(&mut want, heading, w_ali / hl);
@@ -165,8 +206,20 @@ fn scan_all(movers: &[Entity], poses: &[Pose], rule: &SchoolRule, out: &mut [Ste
         shared_sort_by_with(&mut cands, &mut sort, |a, b| a.1.index.cmp(&b.1.index));
         visits += cands.len() as u64;
         chosen.clear();
-        chosen.extend(cands.iter().map(|&(_, oe, op)| (oe, op)));
-        out[i] = steer_one(e, from, &chosen, rule);
+        chosen.extend(cands.iter().map(|&(_, oe, op)| {
+            (
+                oe,
+                op,
+                forward_of(op.rotation, rule.limits.effective_plane()),
+            )
+        }));
+        out[i] = steer_one(
+            e,
+            from,
+            forward_of(from.rotation, rule.limits.effective_plane()),
+            chosen.iter().copied(),
+            rule,
+        );
     }
     (returned, visits)
 }
@@ -175,6 +228,7 @@ fn school_impl(
     view: &View<'_>,
     movers: &[Entity],
     r: &SchoolRule,
+    scratch: &mut SchoolScratch,
     out: &mut [Steer],
 ) -> (u64, u64) {
     let (ml, ol) = (movers.len(), out.len());
@@ -190,44 +244,86 @@ fn school_impl(
         return (0, 0);
     }
     let reader = view.reader();
-    let mut poses = Vec::with_capacity(ml);
+    let plane = r.limits.effective_plane();
+    let keep_projection = is_fault!(r.limits, KeepSchoolProjection);
+    let mut clear_from = 0usize;
+    reader
+        .query::<&WorldPose>()
+        .for_each_entity(|entity, world_pose| {
+            if is_fault!(r.limits, CheckAllSchoolPoses) {
+                check_pose("school WorldPose", world_pose.0);
+            }
+            let at = entity.index as usize;
+            scratch.poses.resize(scratch.poses.len().max(at + 1), None);
+            if !keep_projection {
+                scratch.poses[clear_from..=at].fill(None);
+                clear_from = at + 1;
+            }
+            scratch.poses[at] = Some((
+                entity.generation,
+                world_pose.0,
+                forward_of(world_pose.0.rotation, plane),
+            ));
+        });
+    if !keep_projection {
+        scratch.poses.truncate(clear_from);
+    }
     for (i, &e) in movers.iter().enumerate() {
-        let Some(wp) = reader.get::<WorldPose>(e) else {
+        let Some(pose) = scratch.pose(e) else {
             crate::refusal::school_missing_pose(i, e.index, e.generation);
         };
-        check_pose("mover WorldPose", wp.0);
-        poses.push(wp.0);
+        check_pose("mover WorldPose", pose.1);
     }
     #[cfg(debug_assertions)]
     if is_fault!(r.limits, ScanAllMovers) {
+        let poses: Vec<Pose> = movers
+            .iter()
+            .map(|&entity| scratch.pose(entity).expect("a checked mover pose").1)
+            .collect();
         return scan_all(movers, &poses, r, out);
     }
     let ov = is_fault!(r.limits, OverwriteFilter);
+    let excludes_self = ov || r.filter == Filter::ALL;
     let k = r
         .max_neighbours
-        .saturating_add(usize::from(r.max_neighbours > 0 && !ov));
-    let mut reqs = Vec::with_capacity(ml);
-    for i in 0..ml {
-        let filter = if ov {
-            r.filter.except(movers[i])
+        .saturating_add(usize::from(r.max_neighbours > 0 && !excludes_self));
+    scratch.requests.clear();
+    scratch.requests.reserve(ml);
+    for &mover in movers {
+        let filter = if excludes_self {
+            r.filter.except(mover)
         } else {
             r.filter
         };
-        reqs.push(Nearest {
-            point: poses[i].translation,
+        scratch.requests.push(Nearest {
+            point: scratch.poses[mover.index as usize]
+                .expect("a checked mover pose")
+                .1
+                .translation,
             max: Some(r.radius),
             k,
             filter,
         });
     }
-    let mut batches: Vec<Vec<Near>> = vec![Vec::new(); ml];
-    view.nearest_each(&reqs, &mut batches);
+    scratch
+        .found
+        .resize_with(scratch.found.len().max(ml), Vec::new);
+    if is_fault!(r.limits, ShrinkNeighbourLists) {
+        scratch.found.truncate(ml);
+    }
+    let found_lists = &mut scratch.found[..ml];
+    if is_fault!(r.limits, FreshNeighbourLists) {
+        found_lists.iter_mut().for_each(|list| *list = Vec::new());
+    }
+    view.nearest_each(&scratch.requests, found_lists);
     let idx_order = is_fault!(r.limits, IndexOrder);
-    let mut chosen = Vec::with_capacity(r.max_neighbours);
-    let mut sort = SortScratch::new();
     let (mut returned, mut visits) = (0u64, 0u64);
-    for (i, found) in batches.iter_mut().enumerate() {
-        let (e, from) = (movers[i], poses[i]);
+    for (i, found) in found_lists.iter_mut().enumerate() {
+        let e = movers[i];
+        let from = scratch.poses[e.index as usize]
+            .as_ref()
+            .copied()
+            .expect("a checked mover pose");
         if cfg!(debug_assertions) {
             returned += found.len() as u64;
         }
@@ -240,28 +336,33 @@ fn school_impl(
         }
         found.truncate(keep.min(r.max_neighbours));
         if !idx_order {
-            shared_sort_by_with(found, &mut sort, |a, b| a.entity.index.cmp(&b.entity.index));
+            order_near(found, &mut scratch.sort);
         }
         if cfg!(debug_assertions) {
             visits += found.len() as u64;
         }
-        chosen.clear();
-        for n in found.iter() {
-            if let Some(wp) = reader.get::<WorldPose>(n.entity) {
-                check_pose("neighbour WorldPose", wp.0);
-                chosen.push((n.entity, wp.0));
-            }
-        }
-        out[i] = steer_one(e, from, &chosen, r);
+        let neighbours = found.iter().filter_map(|n| {
+            scratch
+                .poses
+                .get(n.entity.index as usize)
+                .and_then(Option::as_ref)
+                .copied()
+                .filter(|pose| pose.0 == n.entity.generation)
+                .map(|pose| {
+                    check_pose("neighbour WorldPose", pose.1);
+                    (n.entity, pose.1, pose.2)
+                })
+        });
+        out[i] = steer_one(e, from.1, from.2, neighbours, r);
     }
     (returned, visits)
 }
 
 /// Steer every mover in `movers` as a school in one spatial batch against `view`.
 ///
-/// Preserves `rule.filter` (including `Filter::except`): requests one extra candidate per mover,
-/// drops self, truncates to `rule.max_neighbours`, sums in ascending entity-index order, and
-/// accumulates, weights, and normalizes in `f64` before narrowing once at the end.
+/// Excludes self in an `ALL` request; for another filter, requests one extra, preserves the filter,
+/// then drops self. It truncates to `rule.max_neighbours`, sums in ascending entity-index order,
+/// and accumulates, weights, and normalizes in `f64` before narrowing once at the end.
 ///
 /// # Cost
 /// Spread movers scale linearly with `movers.len()`. In a single crowded cell of `M` movers,
@@ -269,9 +370,24 @@ fn school_impl(
 /// bounding a crowded cell to its neighbours requires a spatial nearest query that keeps at most
 /// `k` candidates per request without materializing a cell's occupants for every request.
 ///
-/// Refuses mismatched lengths, negative/non-finite weights or radii, missing `WorldPose`, or invalid poses.
+/// Refuses mismatched lengths, negative/non-finite weights or radii, missing mover `WorldPose`, or
+/// invalid poses on a mover or a neighbour retained after filtering and truncation.
 pub fn school_each(view: &View<'_>, movers: &[Entity], rule: &SchoolRule, out: &mut [Steer]) {
-    let _ = school_impl(view, movers, rule, out);
+    let _ = school_impl(view, movers, rule, &mut SchoolScratch::new(), out);
+}
+
+/// [`school_each`] with storage that allocates nothing after its greatest-size call.
+///
+/// Keep the scratch across restores and worlds. A call scans the whole `WorldPose` column; pose
+/// capacity follows its highest seen index, while clearing is bounded by its current extent.
+pub fn school_each_buffered(
+    view: &View<'_>,
+    movers: &[Entity],
+    rule: &SchoolRule,
+    scratch: &mut SchoolScratch,
+    out: &mut [Steer],
+) {
+    let _ = school_impl(view, movers, rule, scratch, out);
 }
 
 #[cfg(debug_assertions)]
@@ -282,6 +398,6 @@ pub fn school_each_counted(
     r: &SchoolRule,
     out: &mut [Steer],
 ) -> SchoolWork {
-    let (returned, visits) = school_impl(v, m, r, out);
+    let (returned, visits) = school_impl(v, m, r, &mut SchoolScratch::new(), out);
     SchoolWork { returned, visits }
 }

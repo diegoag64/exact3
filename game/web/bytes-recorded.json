@@ -22,7 +22,8 @@
     "total": 211724,
     "grow": [
       {"bytes": 2575, "for": "shared capability refusal sink, restored exact sentences, f64 receipts, and unconditional clamp-bound checks"},
-      {"bytes": 4872, "for": "Read-tracked presentation and its transaction, less the ordered map the spatial index no longer has."}
+      {"bytes": 4872, "for": "Read-tracked presentation and its transaction, less the ordered map the spatial index no longer has."},
+      {"bytes": 563, "for": "Caller-retained school buffers and a dense one-pass pose projection make warm steering allocation-free."}
     ]
   },
   "lantern-field-stable": {

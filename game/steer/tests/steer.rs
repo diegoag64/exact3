@@ -15,8 +15,9 @@ use exact_game_core::{
 };
 use exact_game_spatial::{self as spatial, Extent, Filter, Grid};
 use exact_game_steer::{
-    arrive, avoid, blend_priority, blend_weighted, evade, flee, follow, pursue, school_each, seek,
-    wander, Limits, Plane, SchoolRule, Steer, UNIT_TOLERANCE,
+    arrive, avoid, blend_priority, blend_weighted, evade, flee, follow, pursue, school_each,
+    school_each_buffered, seek, wander, Limits, Plane, SchoolRule, SchoolScratch, Steer,
+    UNIT_TOLERANCE,
 };
 #[cfg(debug_assertions)]
 use exact_game_steer::{school_each_counted, Fault, SchoolWork};
@@ -777,7 +778,7 @@ fn measure_school_work(n: usize, fault: Fault, spatial_scan_all: bool) -> CostRe
     let mut sim = Sim::new::<LatticeSchool>(n as u32, 1, Identity::default()).unwrap();
     let movers = entities(&sim);
     let mut out = vec![Steer::ZERO; n];
-    // Spacing 2.0: disk of radius 3.2 contains 4 orthogonal (2.0) + 4 diagonal (2.828) = 8 neighbours (+ self = 9 returned).
+    // Spacing 2.0: the disk contains 4 orthogonal and 4 diagonal neighbours.
     let rule = SchoolRule::new(
         3.2,
         16,
@@ -816,18 +817,18 @@ fn check_school_cost(
     let mut counts = Vec::new();
     for &n in sizes {
         let r = measure_school_work(n, fault, spatial_scan_all);
-        let (ret_upper, ret_lower) = (9 * n as u64, 8 * n as u64);
+        let (ret_upper, ret_lower) = (8 * n as u64, 7 * n as u64);
         let (vis_upper, vis_lower) = (8 * n as u64, 7 * n as u64);
         let entries_upper = 40 * n as u64;
         if r.school.returned > ret_upper {
             return Err(format!(
-                "N={n}: returned {} exceeded bound {ret_upper} (9*N)",
+                "N={n}: returned {} exceeded bound {ret_upper} (8*N)",
                 r.school.returned
             ));
         }
         if r.school.returned < ret_lower {
             return Err(format!(
-                "N={n}: returned {} below {ret_lower} (expected ~9*N)",
+                "N={n}: returned {} below {ret_lower} (expected 7*N..=8*N)",
                 r.school.returned
             ));
         }
@@ -858,7 +859,7 @@ fn check_5_school_cost_law() {
             "check_5: N={n} returned={} ({:.3}/m, <= {}) visits={} ({:.3}/m, <= {}) spatial_entries={} ({:.3}/m, <= {}) spatial_cells={}",
             r.school.returned,
             r.school.returned as f64 / n as f64,
-            9 * n as u64,
+            8 * n as u64,
             r.school.visits,
             r.school.visits as f64 / n as f64,
             8 * n as u64,
@@ -1451,13 +1452,11 @@ fn check_8_determinism_and_pinned_digest() {
 // Release timing measurement for Report: 16,000 movers, median of 30 runs
 // ---------------------------------------------------------------------------
 
-#[test]
-#[ignore]
-fn measure_school_each_16000() {
-    let n = 16_000usize;
+fn measure_school(n: usize) {
     let mut sim = Sim::new::<LatticeSchool>(n as u32, 1, Identity::default()).unwrap();
     let movers = entities(&sim);
     let mut out = vec![Steer::ZERO; n];
+    let mut scratch = SchoolScratch::new();
     let rule = SchoolRule::new(3.2, 16, Limits::new(5.0, 4.0, 60).in_plane(Plane::Xy))
         .with_separation(1.5, 6.0)
         .with_weights(6.0, 2.0, 1.0)
@@ -1466,10 +1465,10 @@ fn measure_school_each_16000() {
     sim.edit(|w| {
         let view = spatial::of(w);
         // Warm up once.
-        school_each(&view, &movers, &rule, &mut out);
+        school_each_buffered(&view, &movers, &rule, &mut scratch, &mut out);
         for _ in 0..30 {
             let start = std::time::Instant::now();
-            school_each(&view, &movers, &rule, &mut out);
+            school_each_buffered(&view, &movers, &rule, &mut scratch, &mut out);
             times_ms.push(start.elapsed().as_secs_f64() * 1e3);
         }
     });
@@ -1479,4 +1478,16 @@ fn measure_school_each_16000() {
         "school_each N={n}: median={median:.3} ms (min={:.3} ms, max={:.3} ms)",
         times_ms[0], times_ms[29]
     );
+}
+
+#[test]
+#[ignore]
+fn measure_school_each_1000() {
+    measure_school(1_000);
+}
+
+#[test]
+#[ignore]
+fn measure_school_each_16000() {
+    measure_school(16_000);
 }
