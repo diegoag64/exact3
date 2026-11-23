@@ -3,8 +3,85 @@ use super::*;
 use exact_runner::{CollectionFeedback, RowMeasurement, MAX_CLOCK_MS};
 use std::{cell::RefCell, rc::Rc};
 
+#[doc(hidden)]
+pub type ScrollRouterValue = exact_plan::Items;
 type Samples = Rc<RefCell<Option<Vec<f64>>>>;
 impl<S: Answering> Interim<S> {
+    /// Layout entries, root probes, computations, slot JSON writes and native preparations.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn take_scroll_work(&self) -> [usize; 5] {
+        self.at.scroll_work.take()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn count_scroll_work(&self, column: usize) {
+        super::layout::count(&self.at.scroll_work, column);
+    }
+    /// The viewport and turn boundary read by the image report catalogue.
+    #[doc(hidden)]
+    pub fn scroll_publication_inputs(&self) -> (Viewport, usize, bool) {
+        let scroll = self.turns.last().is_some_and(|turn| {
+            turn.verdict == Verdict::Accepted
+                && match &turn.cause {
+                    Cause::Event(Event::Scroll { .. }) => true,
+                    Cause::Event(Event::Observed { record, .. }) => {
+                        record.kind == exact_scene::Observed::Scroll as u32
+                    }
+                    _ => false,
+                }
+        });
+        (self.viewport, self.turns.len(), scroll)
+    }
+
+    /// The immutable router value from which the route facts were projected.
+    #[doc(hidden)]
+    pub fn scroll_router_value(&self) -> Option<&ScrollRouterValue> {
+        let slot = self.plan.router?;
+        match self
+            .runner
+            .as_ref()?
+            .slot(self.plan.str(self.plan.slot(slot).name))?
+        {
+            Value::Record(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// One live hover binding suffices to observe installation of the hover reader.
+    #[cfg(exact_native)]
+    #[doc(hidden)]
+    pub fn scroll_hover_witness(&self) -> Option<Node> {
+        let hover = exact_plan::EventKind::Hover;
+        if !self
+            .plan
+            .handlers
+            .iter()
+            .any(|handler| handler.event == hover)
+        {
+            return None;
+        }
+        self.runner
+            .as_ref()?
+            .handlers()
+            .iter()
+            .find(|(_, events)| events.contains(&hover))
+            .map(|(node, _)| *node)
+    }
+
+    #[cfg(exact_native)]
+    #[doc(hidden)]
+    pub fn scroll_input_policy(&self, hover: Option<Node>) -> (bool, bool) {
+        let field = self.selected_text().is_some();
+        let hover = hover
+            .and_then(|node| self.runner.as_ref()?.kernel().node(node))
+            .is_some_and(|node| {
+                self.native_input_flags()
+                    .is_some_and(|flags| flags(&node, 0) & exact_scene::flag::NATIVEHOVER != 0)
+            });
+        (field, hover)
+    }
+
     /// The lists and scroll views mounted now, in tree order: the nodes a scroll reaches,
     /// read from the kernel, so a walk finds them where the scene cannot be read.
     pub fn scrollable(&self) -> Vec<Node> {
@@ -77,7 +154,8 @@ impl<S: Answering> Interim<S> {
         node: Node,
         motion: ScrollMotion,
     ) -> Result<ScrollPosition, Verdict> {
-        self.layout_input().map_err(|_| Verdict::AppRefused)?;
+        self.scroll_layout_input()
+            .map_err(|_| Verdict::AppRefused)?;
         let r = self.runner.as_ref().ok_or(Verdict::Ended)?;
         let n = r.kernel().node(node).ok_or(Verdict::AppRefused)?;
         if !matches!(
@@ -180,7 +258,7 @@ impl<S: Answering> Interim<S> {
         // A report can mount a new window. Lay it out and report its actual rows
         // before returning; estimates alone cannot re-arm a measured edge.
         for _ in 0..10000 {
-            if self.layout_input().is_err() {
+            if self.scroll_layout_input().is_err() {
                 return Verdict::AppRefused;
             }
             let feedback = match self.geometry(node, offset) {

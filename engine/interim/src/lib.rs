@@ -6,7 +6,7 @@ pub use checked::checked as checked_router;
 mod input;
 #[cfg(test)]
 mod input_identity_tests;
-pub use input::Selected;
+pub use input::{ScrollRouterValue, Selected};
 mod record;
 pub use record::{Declaration, Detail, Place};
 mod why;
@@ -227,6 +227,10 @@ struct Ledger {
     details: Vec<Detail>,
     refusal: Option<String>,
     scrolls: BTreeMap<Node, f64>,
+    #[cfg(debug_assertions)]
+    scroll_work: std::cell::Cell<[usize; 5]>,
+    #[cfg(exact_native)]
+    native_layout: Option<((u64, u64, u64), Viewport)>,
 }
 impl Interim<Declared> {
     /// Read the identity of work issued by the plain interim.
@@ -461,6 +465,11 @@ impl<S: Answering> Interim<S> {
             .iter()
             .filter_map(|s| {
                 let name = self.plan.str(s.name);
+                #[cfg(debug_assertions)]
+                let json = |value| {
+                    self.count_scroll_work(3);
+                    json(value)
+                };
                 Some((name.into(), json(self.runner.as_ref()?.slot(name)?)))
             })
             .collect()

@@ -19,12 +19,11 @@ mod native_navigation;
 mod vector;
 use exact_kernel::generated::StyleId;
 use exact_kernel::{ControlKind, Kernel, NodeRef, PropId, StyleMask, TextAlign};
-
+use scroll_work::text;
 /// The selected reader of a node's accessibility state and progress (R11).
 pub type Access = fn(&exact_kernel::PropList, Kind) -> Refused<(u32, u32)>;
 #[cfg(exact_native)]
 pub type InputFlags<'a> = dyn Fn(&NodeRef<'_>, u32) -> u32 + 'a;
-
 /// What the engine knows beside the kernel.
 #[derive(Clone, Copy, Default)]
 pub struct Facts<'a> {
@@ -46,6 +45,8 @@ pub struct Facts<'a> {
     pub presented: Option<crate::PresentedStack<'a>>,
     #[cfg(exact_native)]
     pub input_flags: Option<&'a InputFlags<'a>>,
+    #[cfg(debug_assertions)]
+    pub work: Option<&'a std::cell::Cell<[usize; 3]>>,
 }
 impl Facts<'_> {
     /// The route `visit` names, or 0 when the engine gave none.
@@ -53,7 +54,6 @@ impl Facts<'_> {
         self.routes.iter().find(|(v, _)| *v == visit).map_or(0, |(_, r)| *r)
     }
 }
-
 impl Role {
     /// The role an authored `role` value names: its first token the table names, compared
     /// ASCII case-insensitively and with ARIA's other spellings (WAI-ARIA 1.2 §7.1, role
@@ -122,14 +122,14 @@ fn text_authors(kernel: &Kernel, n: &NodeRef<'_>) -> (StyleMask, TextAlign) {
     }
     (mask, alignment)
 }
-
-/// One node's record, and its rows in the side tables it has.
 pub(crate) fn record<S: Sink>(
     kernel: &Kernel,
     n: &NodeRef<'_>,
     facts: &Facts,
     sink: &mut S,
 ) -> Refused<Item> {
+    #[cfg(debug_assertions)]
+    facts.count_record();
     let (node, props) = (n.id, &n.props);
     let control = ControlKind::of(n.node_type, props);
     let kind = kind_of(n.node_type, control);
@@ -197,7 +197,7 @@ pub(crate) fn record<S: Sink>(
         };
         let level = u32::try_from(level)
             .map_err(|_| "heading level overflows u32; publish a valid level")?;
-        let style = n.text_style();
+        let style = text!(facts, n.text_style());
         row(
             sink,
             Heading::new(node, level, style.font_size, u32::from(style.font_weight)),
@@ -208,7 +208,7 @@ pub(crate) fn record<S: Sink>(
         row(sink, Label::new(node), || label.to_string())?;
     }
     let text = match kind {
-        Kind::Text => n.text_runs().iter().map(|r| r.text.as_ref()).collect(),
+        Kind::Text => text!(facts, n.text_runs()).iter().map(|r| r.text.as_ref()).collect(),
         Kind::Field => props.str(PropId::Value).unwrap_or_default().to_string(),
         _ => String::new(),
     };
@@ -216,7 +216,7 @@ pub(crate) fn record<S: Sink>(
         && props.heading().is_none()
         && authored.has(StyleId::FontSize)
     {
-        row(sink, Font::new(node, n.text_style().font_size), String::new)?;
+        row(sink, Font::new(node, text!(facts, n.text_style()).font_size), String::new)?;
     }
     let weight = props.heading().is_none() && authored.has(StyleId::FontWeight);
     let directed = authored.has(StyleId::Direction);
@@ -227,34 +227,34 @@ pub(crate) fn record<S: Sink>(
     let geometry = text_kind;
     if weight || aligns || geometry {
         let alignment = if directed || alignment == TextAlign::End {
-            n.paragraph().text_align
+            text!(facts, n.paragraph()).text_align
         } else {
             alignment
         };
         #[cfg(not(exact_typography))]
         let typography = TextStyle::new(
             node,
-            if weight { n.text_style().font_weight.into() } else { 0 },
+            if weight { text!(facts, n.text_style()).font_weight.into() } else { 0 },
             if aligns { alignment as u32 + 1 } else { 0 },
             n.style.mask.has(StyleId::FontWeight).into(),
         );
         #[cfg(exact_typography)]
         let typography = TextStyle::new(
             node,
-            if weight { n.text_style().font_weight.into() } else { 0 },
+            if weight { text!(facts, n.text_style()).font_weight.into() } else { 0 },
             if aligns { alignment as u32 + 1 } else { 0 },
             n.style.mask.has(StyleId::FontWeight).into(),
-            n.text_style().line_height.is_some().into(),
-            n.text_style().line_height.unwrap_or(0.),
+            text!(facts, n.text_style()).line_height.is_some().into(),
+            text!(facts, n.text_style()).line_height.unwrap_or(0.),
             kernel.text_measurement(node).and_then(|m| m.first_baseline).unwrap_or(0.),
-            n.paragraph().line_clamp,
-            n.paragraph().text_overflow as u32,
-            n.paragraph().white_space as u32,
-            n.text_style().letter_spacing,
-            n.text_style().font_style as u32,
-            n.text_style().font_variant_numeric.into(),
+            text!(facts, n.paragraph()).line_clamp,
+            text!(facts, n.paragraph()).text_overflow as u32,
+            text!(facts, n.paragraph()).white_space as u32,
+            text!(facts, n.text_style()).letter_spacing,
+            text!(facts, n.text_style()).font_style as u32,
+            text!(facts, n.text_style()).font_variant_numeric.into(),
             text_decoration(kernel, node),
-            if directed { n.paragraph().direction as u32 + 1 } else { 0 },
+            if directed { text!(facts, n.paragraph()).direction as u32 + 1 } else { 0 },
         );
         row(sink, typography, String::new)?;
     }
@@ -369,7 +369,37 @@ pub(crate) fn record_selected<S: Sink>(
     sink: &mut S,
 ) -> Refused<Item> {
     if n.node_type.is_metadata() {
+        #[cfg(debug_assertions)]
+        facts.count_record();
         return native_navigation::metadata(n, sink);
     }
     record(kernel, n, facts, sink)
+}
+
+mod scroll_work {
+    #[cfg(debug_assertions)]
+    macro_rules! text {
+        ($facts:expr, $read:expr) => {{
+            if let Some(work) = $facts.work {
+                work.update(|[visits, records, text]| [visits, records, text + 1]);
+            }
+            $read
+        }};
+    }
+    #[cfg(not(debug_assertions))]
+    macro_rules! text {
+        ($facts:expr, $read:expr) => {
+            $read
+        };
+    }
+    pub(super) use text;
+}
+
+#[cfg(debug_assertions)]
+impl Facts<'_> {
+    fn count_record(&self) {
+        if let Some(work) = self.work {
+            work.update(|[visits, records, text]| [visits + 1, records + 1, text]);
+        }
+    }
 }

@@ -10,21 +10,68 @@ pub const SEED_DUPLICATE: u8 = 1;
 #[doc(hidden)]
 pub const SEED_KEEP_CLEARED: u8 = 2;
 
-pub struct ImageScene {
-    pub producer: scene::Producer,
-    session: u64,
+/// The report certificate and the in-flight flag belong to this producer.
+pub struct ImageProducer {
+    inner: scene::Producer,
     flight: bool,
-    #[cfg(feature = "reports")]
+    #[cfg(any(feature = "reports", debug_assertions))]
+    proof: std::cell::OnceCell<std::rc::Rc<()>>,
+}
+
+impl From<scene::Producer> for ImageProducer {
+    fn from(inner: scene::Producer) -> Self {
+        Self {
+            inner,
+            flight: false,
+            #[cfg(any(feature = "reports", debug_assertions))]
+            proof: Default::default(),
+        }
+    }
+}
+
+impl ImageProducer {
+    pub fn snapshot(&self) -> &scene::Snapshot {
+        self.inner.snapshot()
+    }
+}
+
+pub struct ImageScene {
+    pub producer: ImageProducer,
+    session: u64,
+    #[cfg(debug_assertions)]
+    pub work: std::cell::Cell<[usize; 3]>,
+    #[cfg(debug_assertions)]
+    pub table_clones: std::cell::Cell<usize>,
+    #[cfg(debug_assertions)]
+    pub receipt_publishes: std::cell::Cell<usize>,
+    #[cfg(debug_assertions)]
+    pub seed_skip_report_advance: bool,
+    #[cfg(debug_assertions)]
+    pub seed_omit: Option<StampMember>,
+    #[cfg(any(feature = "reports", debug_assertions))]
     access: Option<scene::Access>,
+    #[cfg(any(feature = "reports", debug_assertions))]
+    settled: std::cell::RefCell<Option<Settled>>,
 }
 impl ImageScene {
     pub fn new(session: u64) -> Result<Self, String> {
         Ok(Self {
-            producer: scene::Producer::new(session, 1)?,
+            producer: scene::Producer::new(session, 1)?.into(),
             session,
-            flight: false,
-            #[cfg(feature = "reports")]
+            #[cfg(debug_assertions)]
+            work: Default::default(),
+            #[cfg(debug_assertions)]
+            table_clones: Default::default(),
+            #[cfg(debug_assertions)]
+            receipt_publishes: Default::default(),
+            #[cfg(debug_assertions)]
+            seed_skip_report_advance: false,
+            #[cfg(debug_assertions)]
+            seed_omit: None,
+            #[cfg(any(feature = "reports", debug_assertions))]
             access: None,
+            #[cfg(any(feature = "reports", debug_assertions))]
+            settled: Default::default(),
         })
     }
     pub fn take<S: Answering>(
@@ -39,10 +86,40 @@ impl ImageScene {
         engine: &mut Interim<S>,
         access: Option<scene::Access>,
     ) -> Result<Option<scene::Revision>, String> {
-        if self.flight {
+        self.take_checked::<S, true>(engine, access)
+    }
+
+    /// Run the same publisher with the report shortcut disabled.
+    #[doc(hidden)]
+    pub fn take_checked<S: Answering, const STAMP: bool>(
+        &mut self,
+        engine: &mut Interim<S>,
+        access: Option<scene::Access>,
+    ) -> Result<Option<scene::Revision>, String> {
+        if self.producer.flight {
             return Ok(None);
         }
-        let revision = engine.image_scene(|kernel, engine| {
+        #[cfg(any(feature = "reports", debug_assertions))]
+        let report = STAMP && self.settled.get_mut().is_some();
+        #[cfg(not(any(feature = "reports", debug_assertions)))]
+        let report = false;
+        let take = |kernel: &exact_kernel::Kernel, engine: &Interim<S>| {
+            #[cfg(any(feature = "reports", debug_assertions))]
+            if let Some(settled) = self.settled.get_mut() {
+                if STAMP
+                    && settled.matches(
+                        kernel,
+                        engine,
+                        access,
+                        &self.producer,
+                        #[cfg(debug_assertions)]
+                        self.seed_omit,
+                    )
+                {
+                    settled.turn = engine.scroll_publication_inputs().1;
+                    return Ok(None);
+                }
+            }
             let shared = engine.scene_facts();
             #[cfg(exact_native)]
             let pressed = engine.native_pressed();
@@ -51,6 +128,8 @@ impl ImageScene {
             #[cfg(exact_native)]
             let input_flags = engine.native_input_flags();
             let facts = scene::Facts {
+                #[cfg(debug_assertions)]
+                work: Some(&self.work),
                 visits: shared.visits,
                 routes: shared.routes,
                 access,
@@ -70,12 +149,20 @@ impl ImageScene {
                 }),
                 ..scene::Facts::default()
             };
-            self.producer.publish(kernel, &facts)
-        })??;
-        self.flight = revision.is_some();
-        #[cfg(feature = "reports")]
-        if self.flight {
+            #[cfg(debug_assertions)]
+            self.receipt_publishes.update(|n| n + 1);
+            self.producer.inner.publish(kernel, &facts)
+        };
+        let revision = if report {
+            engine.image_report_scene(take)
+        } else {
+            engine.image_scene(take)
+        }??;
+        self.producer.flight = revision.is_some();
+        #[cfg(any(feature = "reports", debug_assertions))]
+        if self.producer.flight || !same_access(self.access, access) {
             self.access = access;
+            *self.settled.get_mut() = None;
         }
         Ok(revision)
     }
@@ -87,22 +174,26 @@ impl ImageScene {
             return Verdict::StaleGeneration;
         }
         let ack = scene::Acknowledgement::new(a.session, a.revision, a.generation);
-        if self.producer.acknowledge(&ack).is_err() {
+        if self.producer.inner.acknowledge(&ack).is_err() {
             return Verdict::OutOfOrder;
         }
-        self.flight = false;
+        self.producer.flight = false;
         Verdict::Accepted
     }
     pub fn refuse(&mut self, a: Acknowledgement) -> Verdict {
-        if !self.flight
+        if !self.producer.flight
             || a.session != self.session
             || a.generation != 1
             || a.revision != self.producer.snapshot().header.revision
         {
             return Verdict::OutOfOrder;
         }
-        self.producer.refused();
-        self.flight = false;
+        self.producer.inner.refused();
+        #[cfg(any(feature = "reports", debug_assertions))]
+        {
+            *self.settled.get_mut() = None;
+        }
+        self.producer.flight = false;
         Verdict::Accepted
     }
     pub fn target<S: Answering>(&self, engine: &Interim<S>, t: exact_scene::Target) -> bool {
@@ -325,10 +416,164 @@ impl<S: Answering> std::ops::DerefMut for Imaged<S> {
     }
 }
 
-#[cfg(feature = "reports")]
+#[cfg(any(feature = "reports", debug_assertions))]
+struct Settled {
+    producer: std::rc::Rc<()>,
+    paragraph: (Node, exact_kernel::text::ParagraphStamp),
+    kernel: (u64, u64, u64),
+    layout: u64,
+    env: exact_kernel::Env,
+    viewport: Viewport,
+    turn: usize,
+    route: Option<exact_engine_interim::ScrollRouterValue>,
+    access: Option<scene::Access>,
+    #[cfg(exact_native)]
+    hover: Option<Node>,
+    #[cfg(exact_native)]
+    input: (bool, bool),
+}
+
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum StampMember {
+    Producer,
+    KernelOwner,
+    Turn,
+    Incarnation,
+    Epoch,
+    LayoutPass,
+    Publication,
+    Environment,
+    Viewport,
+    Font,
+    Router,
+    Access,
+    #[cfg(exact_native)]
+    Field,
+    #[cfg(exact_native)]
+    Hover,
+}
+
+#[cfg(any(feature = "reports", debug_assertions))]
+fn same_access(a: Option<scene::Access>, b: Option<scene::Access>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[cfg(any(feature = "reports", debug_assertions))]
+impl Settled {
+    fn capture<S: Answering>(
+        kernel: &exact_kernel::Kernel,
+        engine: &Interim<S>,
+        access: Option<scene::Access>,
+        producer: &ImageProducer,
+        paragraph: (Node, exact_kernel::text::ParagraphStamp),
+    ) -> Self {
+        let (viewport, turn, _) = engine.scroll_publication_inputs();
+        #[cfg(exact_native)]
+        let hover = engine.scroll_hover_witness();
+        Self {
+            producer: producer.proof.get_or_init(Default::default).clone(),
+            paragraph,
+            kernel: kernel.layout_stamp(),
+            layout: kernel.publication_serial(),
+            env: kernel.env(),
+            viewport,
+            turn,
+            route: engine.scroll_router_value().cloned(),
+            access,
+            #[cfg(exact_native)]
+            hover,
+            #[cfg(exact_native)]
+            input: engine.scroll_input_policy(hover),
+        }
+    }
+
+    fn matches<S: Answering>(
+        &self,
+        kernel: &exact_kernel::Kernel,
+        engine: &Interim<S>,
+        access: Option<scene::Access>,
+        producer: &ImageProducer,
+        #[cfg(debug_assertions)] omit: Option<StampMember>,
+    ) -> bool {
+        #[cfg(debug_assertions)]
+        macro_rules! same {
+            ($member:ident, $equal:expr) => {
+                omit == Some(StampMember::$member) || $equal
+            };
+        }
+        #[cfg(not(debug_assertions))]
+        macro_rules! same {
+            ($member:ident, $equal:expr) => {
+                $equal
+            };
+        }
+        let (viewport, turn, scroll) = engine.scroll_publication_inputs();
+        let (incarnation, epoch, pass) = kernel.layout_stamp();
+        // Press and vector sites follow the view's allocated plan site. Rebinding
+        // can keep it only at the same site. Router facts share one retained value.
+        let routes_match = || match (&self.route, engine.scroll_router_value()) {
+            (Some(a), Some(b)) => exact_engine_interim::ScrollRouterValue::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        #[cfg(exact_native)]
+        let input_matches = || {
+            let (field, hover) = engine.scroll_input_policy(self.hover);
+            (same!(Field, self.input.0 == field)) && (same!(Hover, self.input.1 == hover))
+        };
+        #[cfg(not(exact_native))]
+        let input_matches = || true;
+        (same!(
+            Producer,
+            producer
+                .proof
+                .get()
+                .is_some_and(|proof| std::rc::Rc::ptr_eq(proof, &self.producer))
+        )) && (same!(
+            Turn,
+            turn == self.turn || scroll && turn.checked_sub(1) == Some(self.turn)
+        )) && (same!(Incarnation, self.kernel.0 == incarnation))
+            && (same!(Epoch, self.kernel.1 == epoch))
+            && (same!(LayoutPass, self.kernel.2 == pass))
+            && (same!(Publication, self.layout == kernel.publication_serial()))
+            && (same!(Environment, &self.env == kernel.arena().env()))
+            && (same!(
+                Viewport,
+                self.viewport.width == viewport.width && self.viewport.height == viewport.height
+            ))
+            && (same!(Font, self.viewport.font == viewport.font))
+            && (same!(Router, routes_match()))
+            && (same!(Access, same_access(self.access, access)))
+            && input_matches()
+            && (same!(
+                KernelOwner,
+                kernel
+                    .node(self.paragraph.0)
+                    .and_then(|node| node.paragraph_stamp())
+                    .as_ref()
+                    == Some(&self.paragraph.1)
+            ))
+    }
+}
+
 impl ImageScene {
     /// Resolve a report using the publisher that stamped it.
     pub fn scroll_target<S: Answering, const ALLOW_OLD: bool>(
+        &self,
+        engine: &Interim<S>,
+        target: exact_scene::Target,
+    ) -> Result<bool, String> {
+        self.scroll_target_checked::<S, ALLOW_OLD, true>(engine, target)
+    }
+
+    #[doc(hidden)]
+    pub fn scroll_target_checked<S: Answering, const ALLOW_OLD: bool, const STAMP: bool>(
         &self,
         engine: &Interim<S>,
         target: exact_scene::Target,
@@ -347,15 +592,75 @@ impl ImageScene {
         }
         engine
             .image_read(|kernel, _, _| {
-                let live = with_facts(engine, self.access, |facts| scene::walk(kernel, facts))?;
-                // Earlier input can change the scene before the host takes its next revision.
-                Ok(ALLOW_OLD || live == shown.tables())
+                #[cfg(any(feature = "reports", debug_assertions))]
+                if STAMP && !ALLOW_OLD {
+                    if let Some(settled) = self.settled.borrow_mut().as_mut() {
+                        if settled.matches(
+                            kernel,
+                            engine,
+                            self.access,
+                            &self.producer,
+                            #[cfg(debug_assertions)]
+                            self.seed_omit,
+                        ) {
+                            // Advance over the completed report before admitting the next one.
+                            #[cfg(debug_assertions)]
+                            let advance = !self.seed_skip_report_advance;
+                            #[cfg(not(debug_assertions))]
+                            let advance = true;
+                            if advance {
+                                settled.turn = engine.scroll_publication_inputs().1;
+                            }
+                            return Ok(true);
+                        }
+                    }
+                }
+                #[cfg(any(feature = "reports", debug_assertions))]
+                let access = self.access;
+                #[cfg(not(any(feature = "reports", debug_assertions)))]
+                let access = None;
+                let live = with_facts(engine, access, |facts| {
+                    #[cfg(debug_assertions)]
+                    let facts = &scene::Facts {
+                        work: Some(&self.work),
+                        ..*facts
+                    };
+                    scene::walk(kernel, facts)
+                })?;
+                if ALLOW_OLD {
+                    return Ok(true);
+                }
+                #[cfg(debug_assertions)]
+                self.table_clones.update(|n| n + 1);
+                // A receipt projection may differ from the live scene. Only a report
+                // that reaches the full comparison can establish their equality.
+                let matches = live == shown.tables();
+                #[cfg(any(feature = "reports", debug_assertions))]
+                if STAMP
+                    && matches
+                    && access.is_none_or(|a| same_access(Some(a), Some(scene::access::read)))
+                {
+                    // A paragraph stamp retains the kernel's allocation namespace.
+                    // The scene can compare unconditionally when it has no such witness.
+                    if let Some(paragraph) = live.sides.texts.keys().next().and_then(|&id| {
+                        let id = Node::try_from(id).ok()?;
+                        Some((id, kernel.node(id)?.paragraph_stamp()?))
+                    }) {
+                        self.settled.replace(Some(Settled::capture(
+                            kernel,
+                            engine,
+                            access,
+                            &self.producer,
+                            paragraph,
+                        )));
+                    }
+                }
+                Ok(matches)
             })
             .unwrap_or(Ok(false))
     }
 }
 
-#[cfg(feature = "reports")]
 fn with_facts<S: Answering, R>(
     engine: &Interim<S>,
     access: Option<scene::Access>,
