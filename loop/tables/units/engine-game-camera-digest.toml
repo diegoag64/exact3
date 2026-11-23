@@ -1,0 +1,13 @@
+check = "game/camera/scripts/two-architectures"
+
+builds = "The script builds and runs the camera digest natively and as Wasm under Bun."
+
+exclusive = ["build-directory"]
+
+gate = false
+
+platform = "macos"
+
+paths = ["game/camera", "game/core", "game/math", "game/data"]
+
+reason = "The fixed 600-tick camera script agrees natively and as Wasm hourly."

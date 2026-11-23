@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-camera"
+measured_ms = 402
+budget_ms = 900
+readings_ms = [402, 366, 383, 373, 389]
+
+gate = true
+
+paths = ["game/camera"]
+
+reason = "The deterministic camera laws block changes to the camera crate."

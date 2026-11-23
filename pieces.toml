@@ -1816,3 +1816,90 @@ seeded = "cargo test --manifest-path game/bench/Cargo.toml seeded_"
 interface = "game/bench/src/lib.rs"
 ceiling = 914
 grow = []
+
+# Recorded capsules, replay and rollback input delivery.
+[[piece]]
+path = "game/replay"
+check = "cargo test --manifest-path game/replay/Cargo.toml"
+seeded = "cargo test --manifest-path game/replay/Cargo.toml seeded_"
+interface = "game/replay/src/lib.rs"
+ceiling = 2090
+grow = []
+
+# Deterministic audio commands, voices and mixing.
+[[piece]]
+path = "game/audio"
+check = "cargo test --manifest-path game/audio/Cargo.toml"
+seeded = "cargo test --manifest-path game/audio/Cargo.toml seeded_"
+interface = "game/audio/src/lib.rs"
+ceiling = 1992
+grow = []
+
+# Device input binding, quantization and player hubs.
+[[piece]]
+path = "game/input"
+check = "cargo test --manifest-path game/input/Cargo.toml"
+seeded = "cargo test --manifest-path game/input/Cargo.toml seeded_"
+interface = "game/input/src/lib.rs"
+ceiling = 1037
+grow = []
+
+# Deterministic spatial indexing, refreshes and queries.
+[[piece]]
+path = "game/spatial"
+check = "cargo test --manifest-path game/spatial/Cargo.toml"
+seeded = "cargo test --manifest-path game/spatial/Cargo.toml seeded_"
+interface = "game/spatial/src/lib.rs"
+ceiling = 1945
+grow = []
+
+# View-owned follow, orbit, framing, shake and blend rigs.
+[[piece]]
+path = "game/camera"
+check = "cargo test --manifest-path game/camera/Cargo.toml"
+seeded = "cargo test --manifest-path game/camera/Cargo.toml seeded_"
+interface = "game/camera/src/lib.rs"
+ceiling = 1611
+grow = []
+
+# Tick-owned clips, presentation samples, blends, springs and retargeting.
+[[piece]]
+path = "game/clips"
+check = "cargo test --manifest-path game/clips/Cargo.toml"
+seeded = "cargo test --manifest-path game/clips/Cargo.toml seeded_"
+interface = "game/clips/src/lib.rs"
+ceiling = 1891
+grow = []
+
+# The comparison experiment remains a trial and cannot become the production base.
+[[piece]]
+path = "game/trials/compare"
+exception = "trial"
+reason = "The experiment compares fixed simulations and cost laws before production depends on its result."
+
+# Exact shape tests, collider-derived rows and spatial queries.
+[[piece]]
+path = "game/collide"
+check = "cargo test --manifest-path game/collide/Cargo.toml"
+seeded = "cargo test --manifest-path game/collide/Cargo.toml seeded_"
+interface = "game/collide/src/lib.rs"
+ceiling = 2300
+grow = []
+
+# Saved trigger pairs and deterministic kinematic character movement.
+[[piece]]
+path = "game/kinematic"
+check = "cargo test --manifest-path game/kinematic/Cargo.toml"
+seeded = "cargo test --manifest-path game/kinematic/Cargo.toml seeded_"
+interface = "game/kinematic/src/lib.rs"
+ceiling = 1300
+grow = []
+
+# Hostless scenario drives, observations, pins, saves and reports.
+[[piece]]
+path = "game/scenario"
+check = "cargo test --manifest-path game/scenario/Cargo.toml"
+seeded = "cargo test --manifest-path game/scenario/Cargo.toml seeded_"
+interface = "game/scenario/src/lib.rs"
+ceiling = 1850
+grow = []

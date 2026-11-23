@@ -162,10 +162,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-audio"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+]
+
+[[package]]
 name = "exact-game-bench"
 version = "0.1.0"
 dependencies = [
  "exact-game-core",
+]
+
+[[package]]
+name = "exact-game-camera"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-math",
+ "exact-game-render-core",
+]
+
+[[package]]
+name = "exact-game-clips"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-collide"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+ "exact-game-spatial",
+]
+
+[[package]]
+name = "exact-game-compare"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-mesh",
+ "exact-game-render-core",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
+ "pollster",
 ]
 
 [[package]]
@@ -203,6 +252,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-input"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+]
+
+[[package]]
 name = "exact-game-math"
 version = "0.1.0"
 dependencies = [
@@ -221,6 +278,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-physics-kinematic"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+ "exact-game-spatial",
+]
+
+[[package]]
 name = "exact-game-render-core"
 version = "0.1.0"
 dependencies = [
@@ -233,6 +301,37 @@ dependencies = [
  "exact-gpu-wgpu",
  "naga",
  "pollster",
+]
+
+[[package]]
+name = "exact-game-replay"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-drift",
+]
+
+[[package]]
+name = "exact-game-scenario"
+version = "0.1.0"
+dependencies = [
+ "exact-game-camera",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-derive",
+ "exact-game-input",
+ "exact-game-render-core",
+ "exact-game-replay",
+]
+
+[[package]]
+name = "exact-game-spatial"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
 ]
 
 [[package]]

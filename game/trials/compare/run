@@ -1,0 +1,159 @@
+#!/bin/sh
+# Compares exact3's core with exact2's engine on exact2's own `cubes` and `forest`
+# simulations (LLP 1183 §8, P0), hostless, simulation only.
+#
+#   EXACT2=<an exact2 checkout> CMP_TARGET=<a directory outside every checkout> \
+#     game/trials/compare/run [build|agree|measure|count|report]...
+#
+# With no step named it runs them all, in that order:
+#
+# - build: exact2's harness (exact2/main.rs) against the checkout by path, in
+#   CMP_TARGET, with exact2's toolchain, release profile and flags; and this
+#   crate in release and development builds.
+# - agree: both engines run the fixed 600-tick script at every size; the report
+#   refuses positions that differ by more than the stated tolerance.
+# - measure: every cell three times, interleaved (exact2, then exact3).
+# - count: the counted work, from this crate's development build.
+# - report: the tables, with each margin met or missed.
+#
+# At most four build jobs. Readings land in CMP_TARGET/readings.
+set -eu
+: "${EXACT2:?set EXACT2 to an exact2 checkout}"
+: "${CMP_TARGET:?set CMP_TARGET to a directory outside every checkout}"
+here=$(cd "$(dirname "$0")" && pwd)
+game=$(cd "$here/../.." && pwd)
+harness="$CMP_TARGET/harness"
+readings="$CMP_TARGET/readings"
+exact2_bin="$CMP_TARGET/release/compare-exact2"
+exact3_bin="$game/target/release/exact-game-compare"
+exact3_dev="$game/target/debug/exact-game-compare"
+export CARGO_BUILD_JOBS=4
+
+CUBES="1000 8000 64000 128000"
+TREES="1000 5000 20000 100000"
+CHECKPOINTS="8572 64000"
+
+build() {
+	toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$EXACT2/rust-toolchain.toml")
+	mkdir -p "$harness/.cargo" "$harness/cubes" "$harness/forest"
+	# exact2's game workspace builds with these flags (its .cargo/config.toml).
+	cat >"$harness/.cargo/config.toml" <<-EOF
+		[build]
+		rustflags = ["-C", "llvm-args=-fp-contract=off"]
+		[env]
+		EXACT_GAME_FP_CONTRACT = "off"
+	EOF
+	cat >"$harness/Cargo.toml" <<-EOF
+		[package]
+		name = "compare-exact2"
+		version = "0.1.0"
+		edition = "2021"
+		publish = false
+
+		[[bin]]
+		name = "compare-exact2"
+		path = "$here/exact2/main.rs"
+
+		[dependencies]
+		exact-game = { path = "$EXACT2/game/engine" }
+		cubes_logic = { path = "cubes", package = "compare-cubes-logic" }
+		forest_logic = { path = "forest", package = "compare-forest-logic" }
+
+		# exact2's game workspace's release profile.
+		[profile.release]
+		opt-level = 3
+		lto = "thin"
+		codegen-units = 1
+		strip = true
+		panic = "abort"
+		[profile.release.build-override]
+		strip = false
+
+		[workspace]
+		members = ["cubes", "forest"]
+	EOF
+	cat >"$harness/cubes/Cargo.toml" <<-EOF
+		[package]
+		name = "compare-cubes-logic"
+		version = "0.1.0"
+		edition = "2021"
+		publish = false
+		[lib]
+		name = "cubes_logic"
+		path = "$EXACT2/game/bench/cubes/logic/src/lib.rs"
+		[dependencies]
+		exact-game = { path = "$EXACT2/game/engine" }
+	EOF
+	cat >"$harness/forest/Cargo.toml" <<-EOF
+		[package]
+		name = "compare-forest-logic"
+		version = "0.1.0"
+		edition = "2021"
+		publish = false
+		[lib]
+		name = "forest_logic"
+		path = "$EXACT2/game/games/forest/logic/src/lib.rs"
+		[dependencies]
+		exact-game = { path = "$EXACT2/game/engine" }
+		exact-game-physics = { path = "$EXACT2/game/physics" }
+	EOF
+	# The forest's own lock pins what exact2 resolves.
+	[ -f "$harness/Cargo.lock" ] || cp "$EXACT2/game/games/forest/Cargo.lock" "$harness/Cargo.lock"
+	(cd "$harness" && CARGO_TARGET_DIR="$CMP_TARGET" cargo "+$toolchain" build --release --offline)
+	cargo build --release --manifest-path "$game/Cargo.toml" -p exact-game-compare
+	cargo build --manifest-path "$game/Cargo.toml" -p exact-game-compare
+}
+
+agree() {
+	mkdir -p "$readings"
+	for n in $CUBES; do
+		"$exact2_bin" agree-cubes "$n" >"$readings/agree-exact2-cubes-$n.txt"
+	done
+	for t in $TREES; do
+		"$exact2_bin" agree-forest "$t" >"$readings/agree-exact2-forest-$t.txt"
+	done
+}
+
+# One cell three times, each run of exact2 followed by one of exact3.
+cell() {
+	name=$1
+	shift
+	for run in 1 2 3; do
+		"$exact2_bin" "$@" >"$readings/exact2-$name-run$run.txt"
+		"$exact3_bin" "$@" >"$readings/exact3-$name-run$run.txt"
+	done
+}
+
+measure() {
+	mkdir -p "$readings"
+	for n in $CUBES; do cell "cubes-$n" cubes "$n"; done
+	for t in $TREES; do
+		for k in day night fell; do cell "forest-$t-$k" forest "$t" "$k"; done
+	done
+	for e in $CHECKPOINTS; do cell "checkpoint-$e" checkpoint "$e"; done
+}
+
+count() {
+	mkdir -p "$readings"
+	for n in $CUBES; do "$exact3_dev" count cubes "$n" >"$readings/count-cubes-$n.txt"; done
+	for t in $TREES; do
+		for k in day night fell; do
+			"$exact3_dev" count forest "$t" "$k" >"$readings/count-forest-$t-$k.txt"
+		done
+	done
+}
+
+report() {
+	"$exact3_bin" report "$readings"
+}
+
+steps=${*:-build agree measure count report}
+for step in $steps; do
+	case $step in
+	build | agree | measure | count | report) $step ;;
+	*)
+		echo "no step \`$step\`: build, agree, measure, count or report" >&2
+		exit 2
+		;;
+	esac
+done

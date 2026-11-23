@@ -1,0 +1,36 @@
+#!/bin/sh
+# One camera digest on two architectures: builds the 600-tick script
+# (tests/common/script.rs) for this machine and for wasm32-unknown-unknown
+# (run under Bun), and compares each with PINNED_DIGEST in tests/camera.rs.
+set -u
+cd "$(dirname "$0")/.."
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+pinned=$(sed -n 's/^const PINNED_DIGEST: u64 = \(0x[0-9a-f_]*\);$/\1/p' tests/camera.rs | tr -d _)
+[ -n "$pinned" ] || { echo "no pinned digest in tests/camera.rs"; exit 2; }
+target=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+echo "pinned                    $pinned"
+status=0
+
+leg() {
+    if ! $2 2>/dev/null; then
+        printf '%-25s not run: it does not build here\n' "$1"; status=1
+    elif digest=$($3 2>/dev/null) && [ -n "$digest" ]; then
+        if [ "$digest" = "$pinned" ]; then
+            printf '%-25s %s  agrees\n' "$1" "$digest"
+        else
+            printf '%-25s %s  DIFFERS\n' "$1" "$digest"; status=1
+        fi
+    else
+        printf '%-25s not run: it builds, and this machine cannot execute it\n' "$1"; status=1
+    fi
+}
+
+example="cargo build -q --release -p exact-game-camera --example"
+build_native() { $example camera_digest; }
+run_native() { "$target/release/examples/camera_digest"; }
+build_wasm() { $example camera_digest_wasm --target wasm32-unknown-unknown; }
+run_wasm() { bun scripts/digest-wasm.mjs "$target/wasm32-unknown-unknown/release/examples/camera_digest_wasm.wasm"; }
+
+leg "$(rustc -vV | sed -n 's/^host: //p')" build_native run_native
+leg wasm32-unknown-unknown build_wasm run_wasm
+exit $status

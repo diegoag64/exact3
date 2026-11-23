@@ -1,0 +1,314 @@
+//! The drawn scene on this machine's adapter, through the native executor, with
+//! no window: each frame is `Renderer::advance` by one tick, `Renderer::frame`
+//! and the executor's submission, then a wait for the GPU that no timing
+//! includes. The wait is a one-pixel texture read back after the frame: the
+//! queue runs in order, so its reply means the frame is done.
+
+use super::{cube, Drawn, DrawnArgs};
+use crate::drive::{line, MEASURED, SEED, WARM};
+use exact_game_core::{Identity, Settings, Sim, Size, View, ViewId};
+use exact_game_render_core::{Renderer, TARGET_FORMAT};
+use exact_gpu_device::{
+    Capabilities, Command, Device, Frame, Handle, PresentTarget, ReplyBody, SampleCount,
+    Size as Extent, SubmissionId, SurfaceId, TextureDesc, TextureUsage,
+};
+use exact_gpu_wgpu::WgpuDevice;
+use std::time::{Duration, Instant};
+
+/// The target's pixels.
+pub const SIZE: [u32; 2] = [1280, 720];
+/// The edge of a cube in the scene, as exact2's `Mesh::cube(1.0)`.
+pub const SIDE: f32 = 1.0;
+const TARGET: u32 = 0;
+const FENCE: u32 = 1;
+
+/// What one frame cost and carried.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reading {
+    /// Nanoseconds of `Renderer::advance`, `Renderer::frame`, and the
+    /// executor's submission with the poll that collects its replies.
+    pub advance: u64,
+    pub frame: u64,
+    pub submit: u64,
+    /// Bytes the frame writes into buffers and textures, and its draws.
+    pub bytes: u64,
+    pub draws: u64,
+    /// Pose slots the renderer wrote from the world in the frame.
+    pub poses: u64,
+    /// This thread's CPU time over the three, which time blocked does not
+    /// advance; zero where it is not read.
+    pub cpu: u64,
+}
+
+/// This thread's CPU time in nanoseconds.
+#[cfg(target_os = "macos")]
+pub fn cpu() -> u64 {
+    extern "C" {
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+    }
+    const CLOCK_THREAD_CPUTIME_ID: u32 = 16;
+    // SAFETY: a libSystem function that takes a clock id by value and returns a
+    // count of nanoseconds; it reads and writes no memory of this program's.
+    unsafe { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+}
+
+/// Elsewhere this reading is not taken.
+#[cfg(not(target_os = "macos"))]
+pub fn cpu() -> u64 {
+    0
+}
+
+/// A drawn scene, its renderer and a device.
+pub struct Scene {
+    pub sim: Sim,
+    pub view: View,
+    pub renderer: Renderer,
+    device: WgpuDevice,
+    submitted: u64,
+}
+
+fn texture(width: u32, height: u32) -> TextureDesc {
+    TextureDesc {
+        size: Extent { width, height },
+        format: TARGET_FORMAT,
+        usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
+        samples: SampleCount::One,
+    }
+}
+
+/// The bytes a frame writes into buffers and textures.
+pub fn written(frame: &Frame) -> u64 {
+    let each = frame.commands.iter().map(|command| match command {
+        Command::WriteBuffer { bytes, .. } | Command::WriteTexture(_, _, bytes, _) => {
+            bytes.length as u64
+        }
+        _ => 0,
+    });
+    each.sum()
+}
+
+/// The draws a frame issues.
+pub fn draws(frame: &Frame) -> u64 {
+    let each = frame.commands.iter().filter(|command| {
+        matches!(
+            command,
+            Command::Draw(..)
+                | Command::DrawIndexed(..)
+                | Command::DrawIndirect(..)
+                | Command::DrawIndexedIndirect(..)
+        )
+    });
+    each.count() as u64
+}
+
+/// A poll's replies, or the refusal or fault among them.
+fn replies(replies: Vec<exact_gpu_device::Reply>) -> Result<Vec<ReplyBody>, String> {
+    let mut out = Vec::new();
+    for reply in replies {
+        match reply.body {
+            ReplyBody::Refused(refusal) => {
+                return Err(format!(
+                    "the device refuses command {}: {}",
+                    refusal.command_index, refusal.reason
+                ))
+            }
+            ReplyBody::Fault { reason, .. } => return Err(format!("the device faults: {reason}")),
+            body => out.push(body),
+        }
+    }
+    Ok(out)
+}
+
+impl Scene {
+    /// The scene of `args` with cubes `side` units across, on a view of `size`.
+    pub fn new(args: DrawnArgs, side: f32, [width, height]: [u32; 2]) -> Result<Scene, String> {
+        let mut device = pollster::block_on(WgpuDevice::new(Capabilities::default()))?;
+        eprintln!("adapter: {:?}", device.adapter());
+        let generation = device.generation();
+        let extent = Extent { width, height };
+        device.attach(SurfaceId(TARGET), Handle::new(TARGET, generation), extent)?;
+        let sim = Sim::new::<Drawn>(args, SEED, Identity::default())
+            .map_err(|e| format!("the scene does not register: {e:?}"))?;
+        let mut renderer = Renderer::new(Capabilities::default(), generation, 1);
+        renderer.add(cube(side));
+        let size = Size {
+            width: width as f32,
+            height: height as f32,
+        };
+        let mut scene = Scene {
+            sim,
+            view: View::new(ViewId(0), size, 1.0),
+            renderer,
+            device,
+            submitted: 0,
+        };
+        let targets = Frame {
+            commands: vec![
+                Command::CreateTexture(Handle::new(TARGET, generation), texture(width, height)),
+                Command::CreateTexture(Handle::new(FENCE, generation), texture(1, 1)),
+            ],
+            bytes: Vec::new(),
+        };
+        scene.submit(&targets)?;
+        Ok(scene)
+    }
+
+    fn target(&self) -> PresentTarget {
+        PresentTarget::Surface {
+            surface: SurfaceId(TARGET),
+            texture: Handle::new(TARGET, self.device.generation()),
+        }
+    }
+
+    /// Submits a frame and polls once; a refusal or a fault is an error.
+    fn submit(&mut self, frame: &Frame) -> Result<Vec<ReplyBody>, String> {
+        self.submitted += 1;
+        self.device.submit(SubmissionId(self.submitted), frame);
+        replies(self.device.poll())
+    }
+
+    /// Submits `frame` and waits for its readback `id`: its bytes.
+    fn read(&mut self, frame: &Frame, id: u64) -> Result<Vec<u8>, String> {
+        let mut replies = self.submit(frame)?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            for body in replies {
+                if let ReplyBody::Readback { id: got, bytes, .. } = body {
+                    if got == id {
+                        return Ok(bytes);
+                    }
+                }
+            }
+            if Instant::now() > deadline {
+                return Err("the device did not read back in twenty seconds".into());
+            }
+            std::thread::sleep(Duration::from_micros(50));
+            replies = self::replies(self.device.poll())?;
+        }
+    }
+
+    /// Waits until the GPU has finished every frame submitted.
+    pub fn wait(&mut self) -> Result<(), String> {
+        let fence = Handle::new(FENCE, self.device.generation());
+        let id = self.submitted + 1;
+        let frame = Frame {
+            commands: vec![Command::ReadTexture {
+                texture: fence,
+                into: id,
+            }],
+            bytes: Vec::new(),
+        };
+        self.read(&frame, id).map(drop)
+    }
+
+    /// One frame as a host draws one, at the last tick's poses, timed in parts,
+    /// and the wait after it.
+    pub fn frame(&mut self) -> Result<Reading, String> {
+        let settings = Settings::default();
+        let poses = self.renderer.counters().poses_written;
+        let cpu_before = cpu();
+        let start = Instant::now();
+        self.renderer
+            .advance(&mut self.sim, &mut [&mut self.view], 1, &settings);
+        let advance = start.elapsed().as_nanos() as u64;
+        let start = Instant::now();
+        let frame = self
+            .renderer
+            .frame(&self.sim, &self.view, 1.0, self.target());
+        let framed = start.elapsed().as_nanos() as u64;
+        let (bytes, draws) = (written(&frame), draws(&frame));
+        self.submitted += 1;
+        let start = Instant::now();
+        self.device.submit(SubmissionId(self.submitted), &frame);
+        drop(frame);
+        let replies = self.device.poll();
+        let submit = start.elapsed().as_nanos() as u64;
+        let cpu = cpu() - cpu_before;
+        self::replies(replies)?;
+        self.wait()?;
+        Ok(Reading {
+            advance,
+            frame: framed,
+            submit,
+            bytes,
+            draws,
+            poses: self.renderer.counters().poses_written - poses,
+            cpu,
+        })
+    }
+
+    /// As [`Scene::frame`], with the advance made by hand as `Renderer::advance`
+    /// makes it, so the tick (input, the game's tick, the pose step, `present`)
+    /// and the renderer's reading after it (the view's `view` and `sync`) are
+    /// timed apart: their nanoseconds.
+    pub fn split(&mut self) -> Result<[u64; 2], String> {
+        let settings = Settings::default();
+        let (renderer, view) = (&mut self.renderer, &mut self.view);
+        let mut synced = 0;
+        let start = Instant::now();
+        self.sim.advance_with(1, &settings, &mut |sim: &Sim| {
+            let start = Instant::now();
+            sim.view(view);
+            renderer.sync(sim, &[&*view]);
+            synced += start.elapsed().as_nanos() as u64;
+        });
+        let whole = start.elapsed().as_nanos() as u64;
+        let frame = self
+            .renderer
+            .frame(&self.sim, &self.view, 1.0, self.target());
+        self.submit(&frame)?;
+        self.wait()?;
+        Ok([whole - synced, synced])
+    }
+
+    /// The last frame drawn again and read back: its RGBA bytes, rows top down.
+    pub fn picture(&mut self) -> Result<Vec<u8>, String> {
+        let mut frame = self
+            .renderer
+            .frame(&self.sim, &self.view, 1.0, self.target());
+        let id = self.submitted + 1;
+        let texture = Handle::new(TARGET, self.device.generation());
+        let present = frame.commands.len() - 1;
+        let read = Command::ReadTexture { texture, into: id };
+        frame.commands.insert(present, read);
+        self.read(&frame, id)
+    }
+}
+
+/// One cell's readings: the measured frames after the warm-up, each through
+/// `Renderer::advance`, then as many again with the advance timed in its parts.
+pub fn cell(args: DrawnArgs) -> Result<(), String> {
+    let mut scene = Scene::new(args, SIDE, SIZE)?;
+    for _ in 0..WARM {
+        scene.frame()?;
+    }
+    let readings = (0..MEASURED)
+        .map(|_| scene.frame())
+        .collect::<Result<Vec<_>, _>>()?;
+    let split = (0..MEASURED)
+        .map(|_| scene.split())
+        .collect::<Result<Vec<_>, _>>()?;
+    let each = |f: fn(&Reading) -> u64| readings.iter().map(f).collect::<Vec<_>>();
+    line("advance", each(|r| r.advance));
+    line("frame", each(|r| r.frame));
+    line("submit", each(|r| r.submit));
+    line("whole", each(|r| r.advance + r.frame + r.submit));
+    line("bytes", each(|r| r.bytes));
+    line("draws", each(|r| r.draws));
+    line("poses", each(|r| r.poses));
+    line("cpu", each(|r| r.cpu));
+    line("tick", split.iter().map(|s| s[0]));
+    line("sync", split.iter().map(|s| s[1]));
+    line("entities", [scene.sim.world().len()]);
+    Ok(())
+}
+
+/// The scene after 600 ticks, each drawn, as the picture of its last tick.
+pub fn coverage(args: DrawnArgs, side: f32, size: [u32; 2]) -> Result<Vec<u8>, String> {
+    let mut scene = Scene::new(args, side, size)?;
+    for _ in 0..600 {
+        scene.frame()?;
+    }
+    assert_eq!(scene.sim.tick().0, 600, "600 ticks");
+    scene.picture()
+}

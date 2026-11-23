@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-replay -- --skip confirmed_log_is_bounded_at_two_lengths_and_excess_is_refused"
+measured_ms = 5103
+budget_ms = 10300
+readings_ms = [5103, 4856, 4634, 4269, 4323]
+
+gate = true
+
+paths = ["game/replay"]
+
+reason = "Replay's complete suite except the 36-second retained-log scale law blocks; the whole suite runs through game/scripts/check hourly."

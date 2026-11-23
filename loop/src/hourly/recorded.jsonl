@@ -465,3 +465,14 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-mesh","seconds":0.648,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"game/scripts/miri","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core","seconds":6.521,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"game/audio/scripts/three-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-audio","seconds":0.69,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"game/camera/scripts/two-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-camera","seconds":0.402,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"game/clips/scripts/three-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-clips","seconds":1.585,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-compare","seconds":0.158,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-input","seconds":0.105,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-replay -- --skip confirmed_log_is_bounded_at_two_lengths_and_excess_is_refused","seconds":5.103,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"game/spatial/scripts/three-architectures","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-spatial -- --skip fallback::","seconds":5.765,"build_seconds":0.0,"evidence":"apportioned"}

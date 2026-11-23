@@ -1,7 +1,7 @@
 # The game engine: an optional engine in its own workspace (LLP 1183). Nothing in the
 # root workspace depends on a crate here, and nothing here depends on the root workspace.
 [workspace]
-members = ["data", "derive", "math", "store", "core", "render-core", "2d", "mesh", "fixtures/drift", "bench"]
+members = ["data", "derive", "math", "store", "core", "audio", "camera", "input", "render-core", "2d", "mesh", "fixtures/drift", "replay", "spatial", "clips", "collide", "kinematic", "scenario", "bench", "trials/compare"]
 resolver = "2"
 
 [workspace.package]
@@ -15,10 +15,17 @@ exact-game-derive = { path = "derive" }
 exact-game-math = { path = "math" }
 exact-game-store = { path = "store" }
 exact-game-core = { path = "core" }
+exact-game-input = { path = "input" }
+exact-game-audio = { path = "audio" }
+exact-game-camera = { path = "camera" }
 exact-game-drift = { path = "fixtures/drift" }
 exact-game-render-core = { path = "render-core" }
 exact-game-2d = { path = "2d" }
 exact-game-mesh = { path = "mesh" }
+exact-game-replay = { path = "replay" }
+exact-game-spatial = { path = "spatial" }
+exact-game-collide = { path = "collide" }
+exact-game-physics-kinematic = { path = "kinematic" }
 # The GPU runtime is a workspace of its own (LLP 1183 D0). The engine issues its
 # commands; only a test executes them.
 exact-gpu-device = { path = "../gpu/device" }

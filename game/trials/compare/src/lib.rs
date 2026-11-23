@@ -1,0 +1,95 @@
+//! A trial (LLP 1177.010 §3): exact3's core against exact2's engine on exact2's own
+//! `cubes` and `forest` simulations, hostless and simulation only (LLP 1183 §8, row
+//! P0). It changes no engine code.
+//!
+//! [`cubes`] and [`forest`] are the two simulations ported to the core. `run` builds
+//! `exact2/main.rs` against an exact2 checkout by path, outside every checkout, reads
+//! every cell on both engines three times interleaved, and this crate's binary
+//! prints the tables with each margin met or missed. [`agree`] refuses a reading
+//! whose ports did not do the same work.
+//!
+//! What one tick is, on each engine, is the call a host makes for it:
+//!
+//! - **exact2:** `Sim::advance` on the live clock by one period: input, the game's
+//!   `tick`, the camera's follow, the emitters, orphans reaped, the hierarchy
+//!   propagated, the clock stepped, then `present` (which clears presentation and
+//!   runs the game's, empty in both games).
+//! - **exact3:** `Sim::advance(1, ..)`: input, the game's `tick`, the pose step
+//!   (each `Transform` written since the last step copied to its `WorldPose`, and
+//!   the subtrees under it composed), then `present` (empty in both ports).
+//!
+//! [`frame`] is the second comparison: the cubes drawn, and what a frame costs the
+//! CPU on each engine.
+
+use exact_game_core::data::{DecodeError, Reader, Writer};
+use exact_game_core::{
+    Capability, Cost, Game, Input, Present, Read, Registration, Settings, ViewTick, World,
+};
+use std::any::Any;
+use std::marker::PhantomData;
+use std::time::Instant;
+
+pub mod agree;
+pub mod cubes;
+pub mod drive;
+pub mod forest;
+pub mod frame;
+pub mod geom;
+pub mod report;
+pub mod stats;
+
+/// What the last tick's game logic took, in nanoseconds: the clock is read around
+/// the game's `tick`, never inside it, and nothing simulated reads the value.
+#[derive(Default)]
+pub struct Stopwatch {
+    pub last: u64,
+}
+
+impl Capability for Stopwatch {
+    fn name(&self) -> &'static str {
+        "stopwatch"
+    }
+    fn checkpoint(&self) -> Box<dyn Any> {
+        Box::new(())
+    }
+    fn restore(&mut self, _: &dyn Any) {}
+    fn save(&self, _: &mut Writer) {}
+    fn load(&mut self, _: &mut Reader) -> Result<(), DecodeError> {
+        Ok(())
+    }
+    fn checkpoint_cost(&self) -> Cost {
+        Cost::Bytes(0)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// A game run as `G` is, with its `tick` timed by a [`Stopwatch`]: what separates
+/// the game's logic from the step after it. Only the phase readings run it.
+pub struct Timed<G>(PhantomData<G>);
+
+impl<G: Game> Game for Timed<G> {
+    type Args = G::Args;
+    fn registration() -> Registration {
+        G::registration().capability(None, |_| Box::new(Stopwatch::default()))
+    }
+    fn setup(w: &mut World, args: &Self::Args) {
+        G::setup(w, args)
+    }
+    fn tick(w: &mut World, input: &Input, args: &Self::Args) {
+        let start = Instant::now();
+        G::tick(w, input, args);
+        let ns = start.elapsed().as_nanos() as u64;
+        w.capability_mut::<Stopwatch>().last = ns;
+    }
+    fn present(w: &Read, p: &mut Present, settings: &Settings) {
+        G::present(w, p, settings)
+    }
+    fn view(w: &Read, v: &mut ViewTick) {
+        G::view(w, v)
+    }
+}

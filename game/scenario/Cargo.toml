@@ -1,0 +1,16 @@
+[package]
+name = "exact-game-scenario"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-core.workspace = true
+exact-game-data.workspace = true
+exact-game-input.workspace = true
+exact-game-render-core.workspace = true
+exact-game-replay.workspace = true
+
+[dev-dependencies]
+exact-game-camera.workspace = true
+exact-game-derive.workspace = true

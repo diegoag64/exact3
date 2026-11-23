@@ -1,0 +1,13 @@
+[package]
+autotests = false
+name = "exact-game-replay"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-core.workspace = true
+exact-game-data.workspace = true
+
+[dev-dependencies]
+exact-game-drift.workspace = true

@@ -1,0 +1,18 @@
+//! Host-side input by player (LLP 1183.000 F5): devices, connections, player
+//! assignments, bindings, axis shaping and prompt lookup.
+//!
+//! Nothing here is saved or hashed, and no device, connection or binding identity
+//! reaches `exact_game_core::InputEvent`.
+
+mod bindings;
+mod control;
+mod hub;
+
+pub use bindings::{AxisConfig, BindingError, Bindings, BindingsFault};
+pub use control::{
+    AxisSource, CompositeKeys, ConnectionId, Control, Device, DeviceKind, GamepadAxis,
+    GamepadButton, PointerButton, Prompt, RawEvent,
+};
+pub use hub::{quantize, Hub, HubError, HubFault, AXIS_STEP};
+#[cfg(test)]
+mod validation_tests;
