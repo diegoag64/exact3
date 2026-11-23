@@ -1,7 +1,7 @@
 # Recorded semantic gate
 
-`cargo run -p contract-difftest -- gate` runs the twelve programs selected
-in `difftest/src/gate.rs`, including every scripted variant (sixteen cases).
+`cargo run -p contract-difftest -- gate` runs the programs selected
+in `difftest/src/gate.rs`, including every scripted variant.
 It compares fresh compiler/runner observations with the Lean observations
 in `expectations.json`, using the differential harness's unchanged comparison
 and expectation checks. Every case must agree; unsupported cases also fail.

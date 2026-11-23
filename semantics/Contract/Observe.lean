@@ -90,11 +90,12 @@ structure Ran where
   kind : String
   action : String
   out : Outcome
+  targetLive : Bool := true
 
 /-- `dispatch` with the action attempted, including a refusal of its arguments. -/
 def dispatchTrace (p : Program) (o : Oracle) (c : Config) (target : String) (event : String)
-    (payload : Option Value) : (Config × Outcome) × List Ran :=
-  match findTestId target c.view with
+    (payload : Option Value) (site : Option TabId := none) : (Config × Outcome) × List Ran :=
+  match findTarget target site c.view with
   | .none => ((c, .refused (.refused s!"no element `{target}`")), [])
   | .some n =>
     match n.handlers.find? (·.1 == event) with
@@ -106,13 +107,14 @@ def dispatchTrace (p : Program) (o : Oracle) (c : Config) (target : String) (eve
                          resources := c.settled.resources, rows := rowSlots c.store n.rows,
                          now := c.now, idle := c.settled.idle }
       match evalList fuel env false n.locals args with
-      | .error e => ((c, .refused e), [⟨"handler", a, .refused (.refused ("arguments refused: " ++ why e))⟩])
+      | .error e => ((c, .refused e), [⟨"handler", a, .refused (.refused ("arguments refused: " ++ why e)), true⟩])
       | .ok vs =>
         let result := runAction p o c a (vs ++ payload.toList) n.rows
-        (result, [⟨"handler", a, result.2⟩])
+        (result, [⟨"handler", a, result.2, true⟩])
 
 /-- `advance` with each attempted commit, in scheduling order. -/
-def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64) : (Config × Outcome) × List Ran :=
+def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64)
+    (site : Option TabId := none) : (Config × Outcome) × List Ran :=
   let due (c : Config) : Option (Timer × Nat) :=
     (c.timers.zipIdx).foldl (fun best (tm, i) =>
       if tm.next ≤ t then
@@ -121,15 +123,17 @@ def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64) : (Config × 
         | .some (b, j) => if tm.precedes b then Option.some (tm, i) else Option.some (b, j)
       else best) Option.none
   let pick (c : Config) : Option Clock := clockPick p c t ((due c).map (·.1.next))
-  let finish (c : Config) : (Config × Outcome) × List Ran :=
-    (({ c with now := if t > c.now then t else c.now }, .ok), [])
+  let finish (c : Config) : Config × Outcome :=
+    ({ c with now := if t > c.now then t else c.now }, .ok)
+  let ran (kind action : String) (out : Outcome) (c : Config) : Ran :=
+    ⟨kind, action, out, site.all fun path => (findSite path c.view).isSome⟩
   -- At most `timerFireLimit` fires per advance (the runner's
   -- `TIMER_FIRE_LIMIT`), `then`s and queued sends counted; one more due is
   -- a refusal.
   let rec go : Nat → Config → (Config × Outcome) × List Ran
     | 0, c =>
       match pick c, due c with
-      | .none, .none => finish c
+      | .none, .none => (finish c, [])
       | _, _ => ((c, .refused (.refused "too many timer fires")), [])
     | n + 1, c =>
           match pick c with
@@ -137,29 +141,57 @@ def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64) : (Config × 
         let c := { c with nexts := c.nexts.filter (·.1 != m), now := if c.now < w then w else c.now }
         match nextCommit p o c m with
         | (c, .ok) =>
-          let (result, ran) := go n c
-          (result, ⟨"queue", m, .ok⟩ :: ran)
-        | (c, out) => ((c, out), [⟨"queue", m, out⟩])
+          let result := go n c
+          (result.1, ran "queue" m .ok c :: result.2)
+        | (c, out) => ((c, out), [ran "queue" m out c])
       | .some (.andThen m w a) =>
         let c := { c with armed := c.armed.filter (·.1 != m), now := if c.now < w then w else c.now }
         match runAction p o c a [] [] with
         | (c, .ok) =>
-          let (result, ran) := go n c
-          (result, ⟨"then", a, .ok⟩ :: ran)
-        | (c, out) => ((c.armNexts p, out), [⟨"then", a, out⟩])
+          let result := go n c
+          (result.1, ran "then" a .ok c :: result.2)
+        | (c, out) => ((c.armNexts p, out), [ran "then" a out c])
       | .none =>
       match due c with
-      | .none => finish c
+      | .none => (finish c, [])
       | .some (tm, i) =>
         if tm.change && n + 1 < timerFireLimit then ((c, .ok), []) else
         let timers := c.timers.set i tm.fired
         let c := { c with timers, now := if tm.change && tm.next < c.now then c.now else tm.next }
         match runAction p o c tm.action [] [] with
         | (c, .ok) =>
-          let (result, ran) := if tm.change then ((c, .ok), []) else go n c
-          (result, ⟨"task", tm.action, .ok⟩ :: ran)
-        | (c, out) => ((c, out), [⟨"task", tm.action, out⟩])
+          let result := if tm.change then ((c, .ok), []) else go n c
+          (result.1, ran "task" tm.action .ok c :: result.2)
+        | (c, out) => ((c, out), [ran "task" tm.action out c])
   if t < c.now then ((c, .ok), []) else go timerFireLimit c
+
+private theorem advanceTrace_go_result {p o due pick finish ran} (n : Nat) (c : Config) :
+    (advanceTrace.go p o due pick finish ran n c).1 = advance.go p o due pick finish n c := by
+  induction n generalizing c with
+  | zero =>
+    cases hp : pick c <;> cases hd : due c <;> simp [advanceTrace.go, advance.go, hp, hd]
+  | succ n ih =>
+    cases hp : pick c with
+    | some work =>
+      cases work <;> simp only [advanceTrace.go, advance.go, hp] <;> split <;> simp_all
+    | none =>
+      cases hd : due c with
+      | none => simp [advanceTrace.go, advance.go, hp, hd]
+      | some timer =>
+        obtain ⟨tm, i⟩ := timer
+        simp only [advanceTrace.go, advance.go, hp, hd]
+        split
+        · simp_all
+        · split
+          · by_cases change : tm.change = true <;> simp_all
+          · simp_all
+
+theorem advanceTrace_result (p : Program) (o : Oracle) (c : Config) (t : F64)
+    (site : Option TabId) : (advanceTrace p o c t site).1 = advance p o c t := by
+  unfold advanceTrace advance
+  split
+  · rfl
+  · exact advanceTrace_go_result _ _
 
 /-- Land the armed `then`s and queued sends at the current clock, without timers. -/
 def land (p : Program) (o : Oracle) (c : Config) : (Config × Outcome) × List Ran :=
@@ -183,15 +215,15 @@ def land (p : Program) (o : Oracle) (c : Config) : (Config × Outcome) × List R
         match nextCommit p o c m with
         | (c, .ok) =>
           let (result, ran) := go n c
-          (result, ⟨"queue", m, .ok⟩ :: ran)
-        | (c, out) => ((c, out), [⟨"queue", m, out⟩])
+          (result, ⟨"queue", m, .ok, true⟩ :: ran)
+        | (c, out) => ((c, out), [⟨"queue", m, out, true⟩])
       | .some (.andThen m _ a) =>
         let c := { c with armed := c.armed.filter (·.1 != m) }
         match runAction p o c a [] [] with
         | (c, .ok) =>
           let (result, ran) := go n c
-          (result, ⟨"then", a, .ok⟩ :: ran)
-        | (c, out) => ((c.armNexts p, out), [⟨"then", a, out⟩])
+          (result, ⟨"then", a, .ok, true⟩ :: ran)
+        | (c, out) => ((c.armNexts p, out), [⟨"then", a, out, true⟩])
       | .none =>
         match due c with
         | .none => ((c, .ok), [])
@@ -199,7 +231,7 @@ def land (p : Program) (o : Oracle) (c : Config) : (Config × Outcome) × List R
           if n + 1 < timerFireLimit then ((c, .ok), []) else
           let c := { c with timers := c.timers.set i tm.fired, now := if tm.change && tm.next < c.now then c.now else tm.next }
           let (c, out) := runAction p o c tm.action [] []
-          ((c, out), [⟨"task", tm.action, out⟩])
+          ((c, out), [⟨"task", tm.action, out, true⟩])
   go timerFireLimit c
 
 /-- A commit's outcome uses the same reasons as the step's. -/
@@ -245,25 +277,43 @@ def Event.label : Event → String
   | .clock ms => "clock +" ++ Number.jsToString ms
   | .other t e _ => e ++ " " ++ quote t
 
-/-- An event delivered at the current time, as every host delivers one (the
-runner's `dispatch_at`, the web build's `on()`): the work already due by
-`c.now` (a timer, a mutation's `then`, a queue's next send) fires first, then
-the event, which runs even when that work refused. The outcome is the
-event's when it failed, else the due work's. An event for an element the view lacks, or that it has no handler for,
-advances nothing: a host attaches a listener only where one is declared, so
-it cannot deliver it. A tap carries no time of its own, so the clock does not
-move. -/
-def dispatchAt (p : Program) (o : Oracle) (c : Config) (target event : String)
-    (payload : Option Value) : Config × Outcome :=
-  match findTestId target c.view with
-  | .none => dispatch p o c target event payload
-  | .some n =>
-    if (n.handlers.find? (·.1 == event)).isNone then dispatch p o c target event payload else
-    match advance p o c c.now with
-    | (c₁, o₁) =>
-      match dispatch p o c₁ target event payload with
-      | (c₂, .ok) => (c₂, o₁)
-      | (c₂, o₂) => (c₂, o₂)
+def firstRefusal (first next : Outcome) : Outcome :=
+  match first with
+  | .ok => next
+  | .refused _ => first
+
+def resumeInput (out : Outcome) (due : Unit → Bool) : Bool :=
+  match out with
+  | .ok => due ()
+  | .refused e => e != .refused "too many timer fires"
+
+def Ran.committed (r : Ran) : Bool :=
+  match r.out with
+  | .ok => true
+  | .refused _ => false
+
+/-- Continue at the input's arrival after a yield or recoverable refusal.
+A clock seek alone still stops at the first refusal or change-task boundary. -/
+def advanceInput (advance : α → (α × Outcome) × List Ran) (due : α → Bool) :
+    Nat → Nat → α → Outcome → (α × Outcome) × List Ran
+  | 0, _, c, first =>
+    ((c, firstRefusal first (.refused (.refused "too many timer fires"))), [])
+  | n + 1, committed, c, first =>
+    let ((next, out), ran) := advance c
+    let first := firstRefusal first out
+    -- Count successful due fires at this arrival, including queued sends and continuations.
+    let committed := committed + ran.countP Ran.committed
+    if resumeInput out (fun _ => due next) then
+      if committed >= timerFireLimit then
+        ((next, firstRefusal first (.refused (.refused "too many timer fires"))), ran)
+      else
+        let (result, more) := advanceInput advance due n committed next first
+        (result, ran ++ more)
+    else ((next, first), ran)
+
+def inputDue (cutoff : F64) (timers : List Timer) (armed nexts : List (String × F64)) : Bool :=
+  timers.any (fun tm => tm.next ≤ cutoff) ||
+    armed.any (fun (_, w) => w ≤ cutoff) || nexts.any (fun (_, w) => w ≤ cutoff)
 
 /-- What typing into `target` dispatches: `input` where the element has an
 `input` handler, else `change`, as the hosts and `CompSem.cstep` deliver it. -/
@@ -272,23 +322,38 @@ def typed (c : Config) (target : String) : String :=
     "input"
   else "change"
 
+def dueBeforeInput (p : Program) (o : Oracle) (c : Config) (site : TabId) :
+    (Config × Outcome) × List Ran :=
+  advanceInput (fun s => advanceTrace p o s c.now (some site))
+    (fun s => inputDue c.now s.timers s.armed s.nexts) timerFireLimit 0 c .ok
+
+/-- Host delivery keeps the arrival's live site through the due commits. -/
+def dispatchAtWith (deliver : Config → Option TabId → (Config × Outcome) × List Ran)
+    (p : Program) (o : Oracle) (c : Config) (target event : String) : (Config × Outcome) × List Ran :=
+  match findTestId target c.view with
+  | .none => deliver c none
+  | .some n =>
+    if (n.handlers.find? (·.1 == event)).isNone then deliver c none else
+    let due := dueBeforeInput p o c n.navigation.path
+    if !due.2.all (·.targetLive) then
+      ((due.1.1, .refused (.refused s!"input target `{target}` was removed")), due.2)
+    else
+      let handled := deliver due.1.1 (some n.navigation.path)
+      ((handled.1.1, match handled.1.2 with | .ok => due.1.2 | out => out), due.2 ++ handled.2)
+
+def dispatchAtTrace (p : Program) (o : Oracle) (c : Config) (target event : String)
+    (payload : Option Value) : (Config × Outcome) × List Ran :=
+  dispatchAtWith (fun s site => dispatchTrace p o s target event payload site) p o c target event
+
+def dispatchAt (p : Program) (o : Oracle) (c : Config) (target event : String)
+    (payload : Option Value) : Config × Outcome :=
+  (dispatchAtWith (fun s site => (dispatch p o s target event payload site, [])) p o c target event).1
+
 def step (p : Program) (o : Oracle) (c : Config) : Event → Config × Outcome
   | .tap t => dispatchAt p o c t "press" .none
   | .change t s => dispatchAt p o c t (typed c t) (.some (.str s))
   | .clock ms => advance p o c (c.now + ms)
   | .other t e v => dispatchAt p o c t e v
-
-/-- Host delivery with the due commits before the handler's. -/
-def dispatchAtTrace (p : Program) (o : Oracle) (c : Config) (target event : String)
-    (payload : Option Value) : (Config × Outcome) × List Ran :=
-  match findTestId target c.view with
-  | .none => dispatchTrace p o c target event payload
-  | .some n =>
-    if (n.handlers.find? (·.1 == event)).isNone then dispatchTrace p o c target event payload else
-    match advanceTrace p o c c.now with
-    | ((c₁, o₁), due) =>
-      let ((c₂, o₂), handler) := dispatchTrace p o c₁ target event payload
-      ((c₂, match o₂ with | .ok => o₁ | _ => o₂), due ++ handler)
 
 def stepTrace (p : Program) (o : Oracle) (c : Config) : Event → (Config × Outcome) × List Ran
   | .tap t => dispatchAtTrace p o c t "press" .none

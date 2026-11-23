@@ -90,8 +90,9 @@ fn delivered_slices_agree_step_by_step() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[cfg(debug_assertions)]
 #[test]
-fn delivered_questions_and_link_refusals_match_the_interim() {
+fn delivered_questions_refuse_a_missing_site_table() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let plan = contract::compile_path(&root.join("apps/hello/app.contract"))
         .unwrap()
@@ -113,6 +114,11 @@ fn delivered_questions_and_link_refusals_match_the_interim() {
         }),
         Err(Verdict::AppRefused)
     );
+}
+
+#[test]
+fn delivered_link_refusals_match_the_interim() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let plan = contract::compile_path(&root.join("apps/web-fixture/products/app.contract"))
         .unwrap()
         .encode();
@@ -126,6 +132,7 @@ fn delivered_questions_and_link_refusals_match_the_interim() {
     assert!(shell.contains("router"));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn delivered_development_sites_match_and_refuse_seeded_tables() {
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");

@@ -40,16 +40,20 @@ inductive VNode.In : VNode → List VNode → Prop
   | child : VNode.In n m.children → VNode.In n (m :: rest)
   | tail : VNode.In n rest → VNode.In n (m :: rest)
 
-theorem findTestId_in {id : String} :
-    ∀ {vs : List VNode} {m}, findTestId id vs = .some m → VNode.In m vs
-  | [], _, h => by simp [findTestId] at h
+theorem findView_in {selectNode : VNode → Bool} :
+    ∀ {vs : List VNode} {m}, findView selectNode vs = .some m → VNode.In m vs
+  | [], _, h => by simp [findView] at h
   | { children := cs, .. } :: rest, m, h => by
-    rw [findTestId] at h
+    rw [findView] at h
     split at h
     · cases h; exact .head
     · split at h
-      next m' hc => cases h; exact .child (findTestId_in hc)
-      next => exact .tail (findTestId_in h)
+      next m' hc => cases h; exact .child (findView_in hc)
+      next => exact .tail (findView_in h)
+
+theorem findTarget_in {target site vs n} (h : findTarget target site vs = .some n) :
+    VNode.In n vs := by
+  cases site <;> exact findView_in h
 
 mutual
 /-- The handlers an element of the view declares, at any depth: every
@@ -225,8 +229,8 @@ theorem nextCommit_frame {p o c m c' out}
 /-- A dispatch either refuses with the configuration unchanged, or runs
 the action of a handler on an element the view shows: the handler's
 curried arguments evaluated in the element's scope, then the payload. -/
-theorem dispatch_cases {p o c target event payload c' out}
-    (h : dispatch p o c target event payload = (c', out)) :
+theorem dispatch_cases {p o c target event payload site c' out}
+    (h : dispatch p o c target event payload site = (c', out)) :
     c' = c ∨ ∃ n ev a args env vs, VNode.In n c.view ∧ (ev, a, args) ∈ n.handlers ∧
       ListR env false n.locals args vs ∧ runAction p o c a (vs ++ payload.toList) n.rows = (c', out) := by
   simp only [dispatch] at h
@@ -241,7 +245,7 @@ theorem dispatch_cases {p o c target event payload c' out}
   split at h
   · exact .inl (Prod.mk.inj h).1.symm
   next vs hvs =>
-  exact .inr ⟨n, ev, a, args, _, vs, findTestId_in hn, List.mem_of_find?_eq_some hh,
+  exact .inr ⟨n, ev, a, args, _, vs, findTarget_in hn, List.mem_of_find?_eq_some hh,
     evalList_sound hvs, h⟩
 
 /-- `advance`'s loop, for any choice of the due timer that picks one of
@@ -636,11 +640,11 @@ theorem boot_slots_origin {p o c out} (h : boot p o = (c, out)) :
 
 /-- What a host can do to a configuration. -/
 inductive Event where
-  | dispatch (target event : String) (payload : Option Value)
+  | dispatch (target event : String) (payload : Option Value) (site : Option TabId := none)
   | advance (t : F64)
 
 def Event.step (p : Program) (o : Oracle) (c : Config) : Event → Config × Outcome
-  | .dispatch target event payload => Contract.dispatch p o c target event payload
+  | .dispatch target event payload site => Contract.dispatch p o c target event payload site
   | .advance t => Contract.advance p o c t
 
 /-- The configurations a program reaches: its boot, then any sequence of
@@ -695,9 +699,9 @@ theorem Reachable.invariant_framed {p : Program} (I : Config → Prop)
   | step o ev _ ih =>
     obtain ⟨hI, hF⟩ := ih
     cases ev with
-    | dispatch target event payload =>
+    | dispatch target event payload site =>
       simp only [Event.step]
-      generalize hd : Contract.dispatch p o _ target event payload = r
+      generalize hd : Contract.dispatch p o _ target event payload site = r
       obtain ⟨c', out⟩ := r
       rcases dispatch_cases hd with h | h
       · subst h; exact ⟨hI, hF⟩
@@ -1176,9 +1180,9 @@ theorem Event.step_slotInvariant {p o c x V} (ev : Event)
     (hk : ∀ c name args rows, SlotIn x V c.slots → BodyKeeps p x V c name args rows)
     (hs : SlotInvariant x V c) : SlotInvariant x V (ev.step p o c).1 := by
   cases ev with
-  | dispatch target event payload =>
+  | dispatch target event payload site =>
     simp only [Event.step]
-    generalize hd : Contract.dispatch p o c target event payload = r
+    generalize hd : Contract.dispatch p o c target event payload site = r
     obtain ⟨c', out⟩ := r
     rcases dispatch_cases hd with h | ⟨n, ev, a, args, env, vs, -, -, -, hr⟩
     · subst h; exact hs
@@ -1199,9 +1203,9 @@ theorem Event.step_slotIn {p o c x V} (ev : Event) (hq : isQueue p x = false)
     (hk : ∀ c name args rows, SlotIn x V c.slots → BodyKeeps p x V c name args rows)
     (hs : SlotIn x V c.slots) : SlotIn x V (ev.step p o c).1.slots := by
   cases ev with
-  | dispatch target event payload =>
+  | dispatch target event payload site =>
     simp only [Event.step]
-    generalize hd : Contract.dispatch p o c target event payload = r
+    generalize hd : Contract.dispatch p o c target event payload site = r
     obtain ⟨c', out⟩ := r
     rcases dispatch_cases hd with h | ⟨n, ev, a, args, env, vs, -, -, -, hr⟩
     · subst h; exact hs

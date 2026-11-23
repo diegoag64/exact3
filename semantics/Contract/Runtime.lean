@@ -1211,21 +1211,32 @@ def boot (p : Program) (o : Oracle) : Config × Outcome :=
 
 /-! ## Events -/
 
-/-- The first element, in preorder, whose `testId` is `id`. -/
-def findTestId (id : String) : List VNode → Option VNode
+/-- The first element in preorder that matches a host selector. -/
+def findView (selectNode : VNode → Bool) : List VNode → Option VNode
   | [] => .none
   | n@{ children, .. } :: rest =>
-    if n.testId == Option.some id then .some n
-    else match findTestId id children with
+    if selectNode n then .some n
+    else match findView selectNode children with
       | .some m => .some m
-      | .none => findTestId id rest
+      | .none => findView selectNode rest
+
+def findTestId (id : String) : List VNode → Option VNode :=
+  findView (·.testId == .some id)
+
+def findSite (site : TabId) : List VNode → Option VNode :=
+  findView (·.navigation.path == site)
+
+def findTarget (target : String) (site : Option TabId) : List VNode → Option VNode :=
+  match site with
+  | .none => findTestId target
+  | .some path => findSite path
 
 /-- Deliver `event` (with its payload, if it has one) to the element
 `id`: its handler's curried arguments, then the payload, are the action's
 arguments. -/
 def dispatch (p : Program) (o : Oracle) (c : Config) (target : String) (event : String)
-    (payload : Option Value) : Config × Outcome :=
-  match findTestId target c.view with
+    (payload : Option Value) (site : Option TabId := none) : Config × Outcome :=
+  match findTarget target site c.view with
   | .none => (c, .refused (.refused s!"no element `{target}`"))
   | .some n =>
     match n.handlers.find? (·.1 == event) with

@@ -285,10 +285,7 @@ fn verdict(rust: Vec<String>, text: &str) -> JsVerdict {
         );
     };
     let js: Vec<String> = js.into_iter().filter(|l| !l.starts_with("ran ")).collect();
-    let keep = |v: &[String]| -> Vec<String> {
-        v.iter().filter(|l| !l.starts_with('#')).cloned().collect()
-    };
-    let (r, j) = (keep(&rust), keep(&js));
+    let (r, j) = (normalized(&rust), normalized(&js));
     // A question the runner never asked shows as a `#` note; it counts only
     // where the lines differ (inside a commit both refuse, the order of
     // what each evaluates before refusing is not observable).
@@ -462,7 +459,14 @@ pub fn shrink(compiler: &Path, case: &Case, tag: &str) -> Result<Case, String> {
 
 /// The `js-differences.toml` law that names `case` with this first differing
 /// pair (the runner's line, the JS target's), if any.
-fn declared(case: &str, runner: &str, js: &str) -> Result<Option<String>, String> {
+fn declared(
+    case: &str,
+    at: usize,
+    rust: &[String],
+    js: &[String],
+) -> Result<Option<String>, String> {
+    let runner = line_at(rust, at);
+    let js_line = line_at(js, at);
     let table: toml::Value =
         toml::from_str(include_str!("../js-differences.toml")).map_err(|e| e.to_string())?;
     let laws = table
@@ -472,14 +476,78 @@ fn declared(case: &str, runner: &str, js: &str) -> Result<Option<String>, String
     Ok(laws
         .iter()
         .find(|law| {
-            law.get("runner").and_then(toml::Value::as_str) == Some(runner)
-                && law.get("js").and_then(toml::Value::as_str) == Some(js)
+            law.get("runner").and_then(toml::Value::as_str) == Some(runner.as_str())
+                && law.get("js").and_then(toml::Value::as_str) == Some(js_line.as_str())
+                && follows_schedule(law, rust, js)
                 && law
                     .get("cases")
                     .and_then(toml::Value::as_array)
                     .is_some_and(|c| c.iter().any(|v| v.as_str() == Some(case)))
         })
         .and_then(|law| law.get("name")?.as_str().map(str::to_owned)))
+}
+
+/// A scheduled exception accounts for every changed line and checks the
+/// eventual result. Journal commentary is already outside the comparison.
+fn follows_schedule(law: &toml::Value, runner: &[String], js: &[String]) -> bool {
+    let Some(changes) = law.get("changes") else {
+        return true;
+    };
+    let Some(changes) = changes.as_array() else {
+        return false;
+    };
+    let runner = normalized(runner);
+    let js = normalized(js);
+    if runner.len() != js.len() {
+        return false;
+    }
+    let mut step = "";
+    let mut actual = Vec::new();
+    for (r, j) in runner.iter().zip(&js) {
+        if r.starts_with("== ") {
+            step = r;
+        }
+        if r != j {
+            actual.push([step, r, j]);
+        }
+    }
+    let expected = changes
+        .iter()
+        .map(|row| {
+            let [step, r, j] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            Some([step.as_str()?, r.as_str()?, j.as_str()?])
+        })
+        .collect::<Option<Vec<_>>>();
+    if expected.as_ref() != Some(&actual) {
+        return false;
+    }
+    let Some(settled) = law.get("settled") else {
+        return true;
+    };
+    let Some((label, facts)) = settled.as_array().and_then(|lines| lines.split_first()) else {
+        return false;
+    };
+    let Some(start) = js.iter().position(|line| Some(*line) == label.as_str()) else {
+        return false;
+    };
+    let block: Vec<_> = js[start + 1..]
+        .iter()
+        .take_while(|l| !l.starts_with("== "))
+        .copied()
+        .collect();
+    facts
+        .iter()
+        .all(|fact| fact.as_str().is_some_and(|line| block.contains(&line)))
+}
+
+fn normalized(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !l.starts_with('#'))
+        .collect()
 }
 
 /// The observation's `at`th line, `#` commentary skipped.
@@ -525,7 +593,7 @@ pub fn report(
                 println!("ERROR-JS {}: {e}", case.name);
             }
             JsVerdict::Diverge { at, rust, js } => {
-                if let Some(law) = declared(&case.name, &line_at(rust, *at), &line_at(js, *at))? {
+                if let Some(law) = declared(&case.name, *at, rust, js)? {
                     declarations += 1;
                     println!("DECLARED-JS {}: {law}", case.name);
                     continue;
@@ -614,7 +682,13 @@ mod tests {
     fn a_declared_divergence_is_its_named_case_and_pair_only() {
         let case = "corpus/edge/key-nan.contract: nan keys";
         assert_eq!(
-            declared(case, "outcome refused", "outcome poisoned").unwrap(),
+            declared(
+                case,
+                0,
+                &["outcome refused".into()],
+                &["outcome poisoned".into()]
+            )
+            .unwrap(),
             Some("a-refused-tree-update-stops-the-js-target".into())
         );
         for (case, runner, js) in [
@@ -626,7 +700,51 @@ mod tests {
                 "outcome poisoned",
             ),
         ] {
-            assert_eq!(declared(case, runner, js).unwrap(), None, "{case}: {js}");
+            assert_eq!(
+                declared(case, 0, &[runner.into()], &[js.into()]).unwrap(),
+                None,
+                "{case}: {js}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs Bun and the web JS compiler"]
+    fn the_delayed_send_declaration_refuses_a_lost_send() {
+        let path = crate::leanrun::project().join("corpus/routes/refused-continuation.contract");
+        let cases = crate::corpus(&[path])
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|s| s.case)
+            .collect::<Vec<_>>();
+        assert_eq!(cases.len(), 1);
+        let compiler = build().unwrap();
+        let actual = check(&compiler, &cases, 1, "retained-send").unwrap();
+        assert!(report(&compiler, &cases, &actual, None, false, false).unwrap());
+        let JsVerdict::Diverge { rust, js, at } = actual.into_iter().next().unwrap() else {
+            panic!("expected the declared JS delay");
+        };
+        for (before, after) in [
+            ("queued saved 1", "queued saved 0"),
+            ("slot saved some(true)", "slot saved some(false)"),
+        ] {
+            let mut lost = js.clone();
+            let press = lost
+                .iter()
+                .position(|line| line == "== tap \"open\"")
+                .unwrap();
+            let changed = lost[press + 1..]
+                .iter_mut()
+                .find(|line| line.as_str() == before)
+                .unwrap();
+            *changed = after.into();
+            let seeded = verdict(
+                rust.clone(),
+                &serde_json::json!({ "lines": lost }).to_string(),
+            );
+            assert!(matches!(&seeded, JsVerdict::Diverge { at: changed, .. } if *changed == at));
+            assert!(!report(&compiler, &cases, &[seeded], None, false, false).unwrap());
         }
     }
 

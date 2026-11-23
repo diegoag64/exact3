@@ -312,17 +312,23 @@ impl Driver {
             .iter()
             .filter(|l| l.starts_with("ran ") && l.ends_with(" ok"))
             .count();
-        out.push(
-            if result.is_ok() {
-                "outcome ok"
-            } else {
-                "outcome refused"
+        let interrupted = match result {
+            Ok(()) => {
+                out.push("outcome ok".into());
+                false
             }
-            .into(),
-        );
-        if let Err(e) = result {
-            out.push(format!("# {e:?}"));
-        }
+            Err(DeliveryError::Runner(e)) => {
+                out.extend(["outcome refused".into(), format!("# {e:?}")]);
+                false
+            }
+            Err(DeliveryError::HeldInputLimit) => {
+                out.extend([
+                    "outcome interrupted".into(),
+                    format!("# input still held after {} resumptions; inspect the due tasks and continuations", exact_runner::TIMER_FIRE_LIMIT),
+                ]);
+                true
+            }
+        };
         out.extend(ran);
         trapped(r, journaled, &mut out);
         let mut after = Vec::new();
@@ -336,6 +342,9 @@ impl Driver {
         }
         out.extend(module_moved(r, &self.plan));
         out.extend(after);
+        if interrupted {
+            self.runner = None;
+        }
         out
     }
 
@@ -413,10 +422,18 @@ fn trapped(r: &Runner<Oracle>, from: usize, out: &mut Vec<String>) {
 pub fn site(plan: Plan, oracle: Oracle, events: &[Event], test_id: &str) -> Option<usize> {
     let mut r = boot(plan, oracle).ok()?;
     for e in events {
-        let _ = apply(&mut r, e);
+        if matches!(apply(&mut r, e).0, Err(DeliveryError::HeldInputLimit)) {
+            return None;
+        }
     }
     let view = find(&r, test_id)?;
     r.site_of(view).map(|(node, _)| node.0 as usize)
+}
+
+#[derive(Debug)]
+pub(crate) enum DeliveryError {
+    Runner(exact_runner::RunnerError),
+    HeldInputLimit,
 }
 
 /// One event at the runner's current time, as a host delivers it: a host
@@ -429,7 +446,7 @@ fn deliver<D: DataSource>(
     r: &mut Runner<D>,
     view: ViewId,
     event: HostEvent,
-) -> (Result<(), exact_runner::RunnerError>, usize) {
+) -> (Result<(), DeliveryError>, usize) {
     let kind = match &event {
         HostEvent::Press => Some(exact_plan::EventKind::Press),
         HostEvent::Change(_) => Some(exact_plan::EventKind::Change),
@@ -439,11 +456,41 @@ fn deliver<D: DataSource>(
     if !kind.is_some_and(|k| r.handlers_of(view).contains(&k)) {
         let result = r.dispatch(view, event);
         let receipts = usize::from(result.is_ok());
-        return (result.map(drop), receipts);
+        return (result.map(drop).map_err(DeliveryError::Runner), receipts);
     }
     let now = r.now_ms();
-    let advanced = r.dispatch_at(view, event, now);
-    (advanced.error.map_or(Ok(()), Err), advanced.receipts.len())
+    let handler = std::sync::Arc::new(std::sync::OnceLock::new());
+    let outcome = handler.clone();
+    let mut advanced = r.dispatch_at_with_receipt(view, event, now, move |stood| {
+        let _ = outcome.set(stood);
+    });
+    let mut receipts = 0;
+    let mut refusal = None;
+    for resumes in 0..=exact_runner::TIMER_FIRE_LIMIT {
+        receipts += advanced.receipts.len();
+        if handler.get() == Some(&false) {
+            return (
+                Err(DeliveryError::Runner(
+                    advanced.error.expect("the handler refused"),
+                )),
+                receipts,
+            );
+        }
+        refusal = refusal.or(advanced.error);
+        if !advanced.needs_apply || handler.get().is_some() {
+            return (
+                refusal.map_or(Ok(()), |e| Err(DeliveryError::Runner(e))),
+                receipts,
+            );
+        }
+        if resumes == exact_runner::TIMER_FIRE_LIMIT {
+            break;
+        }
+        // Observe the held input in this step. Stop at its receipt so any
+        // work it arms is observed separately by the script's landing.
+        advanced = r.advance_one_timed(now);
+    }
+    (Err(DeliveryError::HeldInputLimit), receipts)
 }
 
 /// Whether the runner answers resource `res` itself, so that its boot value
@@ -503,7 +550,7 @@ pub const OMITTED_COMMIT: &str = "# a commit the semantics has no branch for";
 pub(crate) fn apply<D: DataSource>(
     r: &mut Runner<D>,
     e: &Event,
-) -> (Result<(), exact_runner::RunnerError>, usize) {
+) -> (Result<(), DeliveryError>, usize) {
     match e {
         Event::Tap(t) | Event::Type(t, _) => match find(r, t) {
             Some(view) => deliver(
@@ -519,15 +566,26 @@ pub(crate) fn apply<D: DataSource>(
                     _ => HostEvent::Press,
                 },
             ),
-            None => (Err(exact_runner::RunnerError::UnknownView(0)), 0),
+            None => (
+                Err(DeliveryError::Runner(
+                    exact_runner::RunnerError::UnknownView(0),
+                )),
+                0,
+            ),
         },
         Event::Clock(ms) | Event::TestClock(ms) => {
             let a = r.advance_timed(r.now_ms() + ms);
-            (a.error.map_or(Ok(()), Err), a.receipts.len())
+            (
+                a.error.map_or(Ok(()), |e| Err(DeliveryError::Runner(e))),
+                a.receipts.len(),
+            )
         }
         Event::Land | Event::InputLand => {
             let a = r.land_then();
-            (a.error.map_or(Ok(()), Err), a.receipts.len())
+            (
+                a.error.map_or(Ok(()), |e| Err(DeliveryError::Runner(e))),
+                a.receipts.len(),
+            )
         }
     }
 }

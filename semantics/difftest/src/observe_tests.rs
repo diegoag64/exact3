@@ -503,3 +503,299 @@ fn a_polled_module_answer_that_moves_is_outside() {
         matches!(crate::compare(rust, lean), crate::Verdict::Unsupported(why) if why.starts_with(observe::MODULE_MOVED))
     );
 }
+
+fn runner_target(runner: &exact_runner::Runner<Oracle>, test_id: &str) -> exact_kernel::ViewId {
+    let kernel = runner.kernel();
+    let key = kernel.find_first_by_test_id(test_id).unwrap();
+    kernel.node_by_key(key).unwrap().id
+}
+
+const REKEYING_TASK: &str = r#"component App
+  state n = 0
+  action bump
+    n = n + 1
+  action go
+    n = 0
+  task spin key=n
+    change(bump)
+  view
+    button "Go" press=go testId="go"
+"#;
+
+#[test]
+#[ignore = "awaits a runner limit that survives change-task receipt yields"]
+fn the_runner_dispatches_a_press_after_the_due_fire_limit() {
+    use exact_runner::{Event, RunnerError, TIMER_FIRE_LIMIT};
+
+    let refused = contract::compile(REKEYING_TASK).unwrap_err();
+    assert!(refused
+        .to_string()
+        .contains("can change its own gate or key"));
+    let mut plan = contract::compile(&REKEYING_TASK.replace(
+        "  task spin key=n\n    change(bump)",
+        "  task spin key=0\n    change(bump)\n  task reader key=n\n    change(noop)\n  action noop\n    let unused = 0",
+    )).unwrap();
+    plan.timers[0].key = plan.timers[1].key;
+    plan.timers.truncate(1);
+    let oracle = Oracle::new(&plan, 0);
+    let mut runner = observe::boot(plan, oracle).unwrap();
+    let view = runner_target(&runner, "go");
+    let mut step = runner.dispatch_at(view, Event::Press, 0.0);
+    let mut commits = step.receipts.len();
+    for _ in 1..TIMER_FIRE_LIMIT {
+        if !step.needs_apply {
+            break;
+        }
+        step = runner.advance_timed(0.0);
+        commits += step.receipts.len();
+    }
+    assert!(
+        !step.needs_apply
+            && matches!(step.error, Some(RunnerError::TimerFireLimit { .. }))
+            && runner.slot("n") == Some(&exact_plan::Value::Number(0.0)),
+        "press still held or limit not reported after {commits} receipts: {:?}, n={:?}",
+        step.error,
+        runner.slot("n")
+    );
+}
+
+const DUE_RECEIPTS: &str = r#"component App
+  state count = 0
+  state ready = false
+  state seen = true
+  action bump
+    count = count + 1
+  action refuse
+    count = count / 0
+  action finish
+    ready = true
+  action go
+    seen = ready
+  task ticks mount
+    every(1, bump)
+  task first mount
+    after(1, refuse)
+  task second mount
+    after(4096, refuse)
+  task final mount
+    after(4097, finish)
+  view
+    button "Go" press=go testId="go"
+"#;
+
+#[test]
+#[ignore = "needs Lean (semantics/README.md)"]
+fn a_held_press_counts_due_receipts_across_refusals() {
+    use exact_plan::Value;
+    use exact_runner::{Event, TIMER_FIRE_LIMIT};
+
+    let plan = contract::compile(DUE_RECEIPTS).unwrap();
+    let oracle = Oracle::new(&plan, 0);
+    let mut runner = observe::boot(plan, oracle).unwrap();
+    let view = runner_target(&runner, "go");
+    let (step, trace) = runner.trace_commits(|r| r.dispatch_at(view, Event::Press, 4097.0));
+    assert!(step.error.is_some() && !step.needs_apply, "{step:?}");
+    assert_eq!(step.receipts.len(), TIMER_FIRE_LIMIT + 1);
+    assert_eq!(runner.slot("count"), Some(&Value::Number(4096.0)));
+    assert_eq!(runner.slot("seen"), Some(&Value::Bool(false)));
+    let trace: Vec<_> = trace
+        .iter()
+        .filter(|line| line.starts_with("ran "))
+        .collect();
+    assert_eq!(trace[0], "ran task bump ok");
+    assert_eq!(trace[1], "ran task refuse refused");
+    assert!(trace[2..=TIMER_FIRE_LIMIT]
+        .iter()
+        .all(|line| *line == "ran task bump ok"));
+    assert_eq!(trace[TIMER_FIRE_LIMIT + 1], "ran task refuse refused");
+    assert_eq!(trace[TIMER_FIRE_LIMIT + 2], "ran handler go ok");
+
+    crate::leanrun::build().unwrap();
+    let program = contract::lean::lean(DUE_RECEIPTS, "app").unwrap();
+    let module = format!(
+        r#"import Contract.Observe
+open Contract
+{program}
+def main : IO Unit := do
+  let (c, _) := boot app {{}}
+  let c := {{ c with now := 4097 }}
+  let (stepped, trace) := Observe.dispatchAtTrace app {{}} c "go" "press" none
+  let plain := Observe.dispatchAt app {{}} c "go" "press" none
+  for line in Observe.lines app "press" stepped.1 stepped.2 0 trace do IO.println line
+  IO.println (Observe.outcome plain.2)
+  IO.println ("plain seen " ++ Observe.value ((lookup "seen" plain.1.slots).getD .unit))
+"#
+    );
+    let lines =
+        crate::leanrun::run_module_uncached(&module, &crate::work_dir(), "held-press-receipts")
+            .unwrap();
+    let lean_trace: Vec<_> = lines
+        .iter()
+        .filter(|line| line.starts_with("ran "))
+        .collect();
+    assert_eq!(lean_trace.len(), trace.len());
+    assert_eq!(lean_trace, trace);
+    assert!(lines.iter().any(|line| line == "slot seen false"));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| *line == "outcome refused")
+            .count(),
+        2
+    );
+    assert_eq!(lines.last().map(String::as_str), Some("plain seen false"));
+}
+
+const REARMING_REPLIES: &str = r#"component App
+  state seen = false
+  mutation first as shape bool then again
+  mutation second as shape bool then back
+  action start
+    send first = reply(true)
+  action again
+    send second = reply(true)
+  action back
+    send first = reply(true)
+  action go
+    seen = true
+  task start key=0
+    change(start)
+  view
+    button "Go" press=go testId="go"
+"#;
+
+#[test]
+fn the_runner_releases_a_press_behind_rearming_replies() {
+    use exact_runner::{Event, RunnerError, TIMER_FIRE_LIMIT};
+
+    let plan = contract::compile(REARMING_REPLIES).unwrap();
+    let oracle = Oracle::new(&plan, 0);
+    let mut runner = observe::boot(plan, oracle).unwrap();
+    let view = runner_target(&runner, "go");
+    let first = runner.dispatch_at(view, Event::Press, 0.0);
+    assert!(first.needs_apply && first.error.is_none(), "{first:?}");
+    let last = runner.advance_timed(0.0);
+    assert!(
+        matches!(last.error, Some(RunnerError::TimerFireLimit { .. })),
+        "{last:?}"
+    );
+    assert_eq!(last.receipts.len(), TIMER_FIRE_LIMIT + 1);
+    assert_eq!(runner.slot("seen"), Some(&exact_plan::Value::Bool(true)));
+}
+
+#[test]
+fn a_resumed_press_leaves_its_new_continuation_for_landing() {
+    let plan = contract::compile(
+        r#"component App
+  state done = false
+  mutation result as shape bool then landed
+  action noop
+    done = done
+  action go
+    send result = save(true)
+  action landed
+    done = true
+  task start key=0
+    change(noop)
+  view
+    button "Go" press=go testId="go"
+"#,
+    )
+    .unwrap();
+    let oracle = Oracle::new(&plan, 0);
+    let (mut driver, _) = observe::Driver::new(plan, oracle);
+    let press = driver.step(&script::Event::Tap("go".into()));
+    assert!(press.iter().any(|line| line == "ran handler go ok"));
+    assert!(
+        press.iter().any(|line| line == "slot done false"),
+        "{press:?}"
+    );
+    let land = driver.step(&script::Event::Land);
+    assert!(land.iter().any(|line| line == "slot done true"), "{land:?}");
+}
+
+#[test]
+fn a_reply_cycle_cannot_hang_the_differential_observer() {
+    use exact_runner::TIMER_FIRE_LIMIT;
+
+    let plan = contract::compile(REARMING_REPLIES).unwrap();
+    let oracle = Oracle::new(&plan, 0);
+    let (mut driver, _) = observe::Driver::new(plan, oracle);
+    let step = driver.step(&script::Event::Tap("go".into()));
+    assert!(step.iter().any(|line| line == "outcome interrupted"));
+    assert_eq!(
+        step.iter()
+            .filter(|line| line.starts_with("ran then "))
+            .count(),
+        TIMER_FIRE_LIMIT,
+    );
+    assert!(step.iter().all(|line| line != "ran handler go ok"));
+    assert!(!driver.live());
+    assert!(driver.step(&script::Event::Land).is_empty());
+}
+
+#[test]
+#[ignore = "needs Lean (semantics/README.md)"]
+fn a_removed_site_stays_dead_even_when_recreated_before_the_press() {
+    let source = r#"component App
+  state shown = true
+  state hits = 0
+  action hide
+    shown = false
+  action show
+    shown = true
+  action press
+    hits = hits + 1
+  task first mount
+    after(1, hide)
+  task second mount
+    after(2, show)
+  view
+    column
+      if shown
+        button "Tap" press=press testId="old"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let oracle = Oracle::new(&plan, 0);
+    let mut runner = observe::boot(plan, oracle).unwrap();
+    let view = runner_target(&runner, "old");
+    let stepped = runner.dispatch_at(view, exact_runner::Event::Press, 2.0);
+    assert!(
+        matches!(stepped.error, Some(exact_runner::RunnerError::UnknownView(id)) if id == view)
+    );
+    assert_ne!(runner_target(&runner, "old"), view);
+    assert_eq!(runner.slot("hits"), Some(&exact_plan::Value::Number(0.0)));
+
+    crate::leanrun::build_targets(&["Contract.CompSem"]).unwrap();
+    let flat = contract::lean::lean(source, "flat").unwrap();
+    let component = contract::lean::lean_components(source, "componentApp").unwrap();
+    let module = format!(
+        r#"import Contract.CompSem
+open Contract
+{flat}
+{component}
+def main : IO Unit := do
+  let (c, _) := boot flat {{}}
+  let (c, out) := Observe.dispatchAt flat {{}} {{ c with now := 2 }} "old" "press" none
+  IO.println (Observe.outcome out)
+  IO.println ("hits " ++ Observe.value ((lookup "hits" c.slots).getD .unit))
+  let (c, _) := CompSem.cboot componentApp {{}}
+  let (c, out) := CompSem.cdispatchAt componentApp {{}} {{ c with now := 2 }} "old" "press" none
+  IO.println (Observe.outcome out)
+  IO.println ("hits " ++ Observe.value ((lookup "hits" c.slots).getD .unit))
+"#
+    );
+    let lines =
+        crate::leanrun::run_module_uncached(&module, &crate::work_dir(), "held-press-remount")
+            .unwrap();
+    let announcements: Vec<_> = lines.iter().filter(|line| !line.starts_with('#')).collect();
+    assert_eq!(
+        announcements,
+        [
+            "outcome refused",
+            "hits n0000000000000000",
+            "outcome refused",
+            "hits n0000000000000000"
+        ]
+    );
+}

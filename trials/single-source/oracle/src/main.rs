@@ -120,6 +120,7 @@ fn range(x: f64) -> V {
     let plan = Plan::default();
     let strings = Strings::new(&plan);
     let env = Env {
+        demand: None,
         plan: &plan,
         strings: &strings,
         router: None,

@@ -11,7 +11,8 @@ agree = 549
 #   corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on
 differ = 12
 declared = 4
-outside = 82
+# The due continuation, held press, and held target regressions require timers.
+outside = 86
 
 [random]
 seed = 7

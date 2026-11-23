@@ -432,8 +432,8 @@ theorem VNode.In.ne_nil {n : VNode} {vs : List VNode} (h : VNode.In n vs) : vs �
   cases h <;> simp
 
 /-- **A dispatch is safe.** -/
-theorem dispatch_sound {p : Program} (hp : WellTyped p) {o c target event payload c' out}
-    (hc : ConfigOK p c) (h : dispatch p o c target event payload = (c', out)) :
+theorem dispatch_sound {p : Program} (hp : WellTyped p) {o c target event payload site c' out}
+    (hc : ConfigOK p c) (h : dispatch p o c target event payload site = (c', out)) :
     ConfigOK p c' ∧ OutcomeOK out := by
   have refusedS : ∀ w, Strict (.refused w) := fun _ => ⟨trivial, by simp⟩
   have keep : ∀ {e}, (c, Outcome.refused e) = (c', out) → Strict e → ConfigOK p c' ∧ OutcomeOK out :=
@@ -443,7 +443,7 @@ theorem dispatch_sound {p : Program} (hp : WellTyped p) {o c target event payloa
   split at h
   · exact keep h (refusedS _)
   next n hn =>
-  have hin := findTestId_in hn
+  have hin := findTarget_in hn
   have hlive := hc.present.resolve_right fun ⟨hv, _, _⟩ => hin.ne_nil hv
   split at h
   · exact keep h (refusedS _)
@@ -805,8 +805,8 @@ theorem reachable_configOK {p : Program} (hp : WellTyped p) {c : Config} (h : Re
   | boot o => exact boot_configOK hp o
   | step o ev _ ih =>
     cases ev with
-    | dispatch target event payload =>
-      exact (dispatch_sound (o := o) (target := target) (event := event) (payload := payload) hp ih rfl).1
+    | dispatch target event payload site =>
+      exact (dispatch_sound (o := o) (target := target) (event := event) (payload := payload) (site := site) hp ih rfl).1
     | advance t => exact (advance_sound (o := o) (t := t) hp ih rfl).1
 
 /-- **Every step is safe.** From a well-typed configuration, an event
@@ -816,7 +816,7 @@ well-typed configuration, and either commits or refuses for a
 theorem step_sound {p : Program} (hp : WellTyped p) {c : Config} (hc : ConfigOK p c) (o : Oracle)
     (ev : Event) : ConfigOK p (ev.step p o c).1 ∧ OutcomeOK (ev.step p o c).2 := by
   cases ev with
-  | dispatch target event payload => exact dispatch_sound hp hc rfl
+  | dispatch target event payload site => exact dispatch_sound hp hc rfl
   | advance t => exact advance_sound hp hc rfl
 
 end Contract

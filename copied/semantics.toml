@@ -193,7 +193,7 @@ exclusive = ["build-directory"]
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 quiet = true
 prepare = "cargo build -p contract-difftest --bin difftest"
-oracle = "Exactly twelve selected programs and all sixteen scripted variants against committed Lean observations and authored expectations, with a digest covering every byte of the recording."
+oracle = "Every selected program and scripted variant against committed Lean observations and authored expectations, with a digest covering every byte of the recording."
 input_sets = ["lean", "rust", "corpus", "gate"]
 tools = ["cargo", "rustc"]
 gate = true
@@ -209,14 +209,14 @@ status = "pass"
 cold_wall_seconds = 38.54
 warm_wall_seconds = 1.14
 without_lean_wall_seconds = 0.14
-programs = 12
-cases = 16
-note = "1.14 s with a built harness. The command invokes no Lean and needs no local module packages for its twelve selected programs. An empty Rust target takes 38.54 s; without Lean on PATH, 0.14 s. Stale inputs or edited recordings still refuse with the refresh command."
+programs = 16
+cases = 20
+note = "The timings measured 12 programs and 16 cases. The command invokes no Lean and needs no local module packages. Stale inputs or edited recordings refuse with the refresh command."
 
 [[check]]
 name = "difftest-gate-record"
 check = "cargo run -p contract-difftest -- gate --record"
-oracle = "Re-derive all sixteen observations with the pinned Lean semantics without the observation cache; require strict runner agreement and byte-for-byte equality with the committed recording and its digest, without rewriting either file."
+oracle = "Re-derive every selected observation with the pinned Lean semantics without the observation cache; require strict runner agreement and byte-for-byte equality with the committed recording and its digest, without rewriting either file."
 refresh = "cargo run -p contract-difftest -- gate --refresh"
 input_sets = ["lean", "rust", "corpus", "gate"]
 tools = ["cargo", "rustc", "lake", "lean"]
@@ -226,7 +226,7 @@ schedule = "hourly"
 status = "pass"
 warm_wall_seconds = 10.33
 cold_wall_seconds = "unmeasured"
-note = "Uncached verification passes all sixteen cases in 10.33 s and leaves the recording and checksum unchanged. Explicit refresh takes 7.45 s with built libraries."
+note = "The timings measured 16 cases with built libraries. Uncached verification took 10.33 s. Explicit refresh took 7.45 s."
 paths = ["semantics", "runner", "contract", "host/web-js"]
 
 [gate_selection]
@@ -235,8 +235,12 @@ programs = [
   "semantics/corpus/counter.contract",
   "semantics/corpus/actions/refused-atomic.contract",
   "semantics/corpus/routes/forged.contract",
+  "semantics/corpus/routes/refused-continuation.contract",
   "semantics/corpus/timers/after-refused.contract",
+  "semantics/corpus/timers/change-before-press.contract",
   "semantics/corpus/timers/gated-after.contract",
+  "semantics/corpus/timers/remove-before-press.contract",
+  "semantics/corpus/timers/rename-before-press.contract",
   "semantics/corpus/timers/wait-idle-order.contract",
   "semantics/corpus/mutations/then-refused.contract",
   "semantics/corpus/mutations/then-timer-race.contract",
@@ -245,8 +249,8 @@ programs = [
   "semantics/corpus/components/hidden-resets-state.contract",
   "semantics/corpus/trace/tasks.contract",
 ]
-coverage = "Baseline commits; atomic refusal of writes, sends and commands; forged route refusal; refused one-shot timer retirement; gated timer cancellation and key restart; deferred idle cancellation; refused continuation retirement; continuation/timer order; queued sends; keyed row and conditional component lifetimes; due-task refusal followed by handler dispatch."
-timing = "1.14 s warm through Cargo; 38.54 s from an empty Rust target and 0.14 s directly with Lean absent from PATH. Single observations, not p95."
+coverage = "Baseline commits; atomic refusal of writes, sends and commands; forged route and invalid parameter refusal; refused one-shot timer retirement; gated timer cancellation and key restart; deferred idle cancellation; refused continuation retirement; continuation/timer order and queued sends due before input; keyed row and conditional component lifetimes; inert taps and presses held across a change-task receipt."
+timing = "For the 12-program selection, 1.14 s warm through Cargo, 38.54 s from an empty Rust target and 0.14 s directly with Lean absent from PATH."
 limits = "These are synchronous-model lifetime cases, not delayed-reply, generation/capability or process-death coverage. Those need the separate protocol model and explorer. The blocking subset uses recorded observations; Lean runs hourly."
 
 [clean_tree]

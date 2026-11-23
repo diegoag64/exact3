@@ -39,8 +39,8 @@ type comparison. The seed comes from the base revision, so reruns on one
 branch use the same programs. Repositories without a shared ancestor with
 `main` must supply `--base <rev>` explicitly.
 
-The named `gate` selection compares twelve programs (sixteen scripted cases)
-with recorded Lean expectations without invoking Lean. The hourly
+The named `gate` selection compares its scripted cases with recorded Lean
+expectations without invoking Lean. The hourly
 `gate --record` command re-derives those observations without cache reuse;
 it fails if the committed recording differs in any byte and never replaces it.
 `gate --refresh` explicitly regenerates the recording and its SHA-256 digest;
@@ -191,8 +191,11 @@ layout or a device's presentation. Specifically:
   the model. Declared HTTP sources are unsupported.
 - Most presentation attributes and virtualized list contents are not
   observed. Tab-selection attributes are evaluated; unopened panels are
-  absent until selected. A target replaced by due work is outside observed
-  dispatch's correspondence with a host listener.
+  absent until selected.
+- A held input keeps the view site selected at arrival. If due work removes
+  that view, the input refuses even when the site is later recreated. The
+  differential adapter interrupts a case after 4,096 resumptions with the
+  input still held and reports the interruption separately from a refusal.
 - Resource gates keep a previous value or the type's zero before any answer.
   A runner placeholder, an in-flight request and its `current` flag are not
   modeled. A queued mutation's waiting sends do not make `pending` true here.

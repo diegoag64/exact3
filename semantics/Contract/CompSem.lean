@@ -729,17 +729,26 @@ def cboot (p : CProgram) (o : Oracle) : CConfig × Outcome :=
         | .ok (view, live) => ({ slots, settled := st, store := live, view, now := 0, timers }, .ok)
         | .error e => (empty, .refused e)
 
-def cfindTestId (id : String) : List CVNode → Option CVNode
+def cfindView (selectNode : CVNode → Bool) : List CVNode → Option CVNode
   | [] => .none
   | n@{ children, .. } :: rest =>
-    if n.testId == Option.some id then .some n
-    else match cfindTestId id children with
+    if selectNode n then .some n
+    else match cfindView selectNode children with
       | .some m => .some m
-      | .none => cfindTestId id rest
+      | .none => cfindView selectNode rest
+
+def cfindTestId (id : String) : List CVNode → Option CVNode :=
+  cfindView (·.testId == .some id)
+
+def cfindSite (site : TabId) : List CVNode → Option CVNode :=
+  cfindView (·.navigation.path == site)
 
 def cdispatch (p : CProgram) (o : Oracle) (c : CConfig) (target : String) (event : String)
-    (payload : Option Value) : CConfig × Outcome :=
-  match cfindTestId target c.view with
+    (payload : Option Value) (site : Option TabId := none) : CConfig × Outcome :=
+  let node := match site with
+    | .none => cfindTestId target c.view
+    | .some path => cfindSite path c.view
+  match node with
   | .none => (c, .refused (.refused s!"no element `{target}`"))
   | .some n =>
     match n.handlers.find? (·.event == event) with
@@ -753,7 +762,8 @@ def cdispatch (p : CProgram) (o : Oracle) (c : CConfig) (target : String) (event
       | .ok vs => crunAction p o c h.frame h.action (vs ++ payload.toList)
 
 /-- `Contract.advance`, with the root's actions run as above. -/
-def cadvance (p : CProgram) (o : Oracle) (c : CConfig) (t : F64) : CConfig × Outcome :=
+def cadvanceTrace (p : CProgram) (o : Oracle) (c : CConfig) (t : F64)
+    (site : Option TabId := none) : (CConfig × Outcome) × List Observe.Ran :=
   let due (c : CConfig) : Option (Timer × Nat) :=
     (c.timers.zipIdx).foldl (fun best (tm, i) =>
       if tm.next ≤ t then
@@ -765,19 +775,24 @@ def cadvance (p : CProgram) (o : Oracle) (c : CConfig) (t : F64) : CConfig × Ou
     match dueThen (rootProgram p) c.armed t, due c with
     | .some (m, w, a), .some (tm, _) => if w ≤ tm.next then Option.some (m, w, a) else Option.none
     | th, _ => th
-  let finish (c : CConfig) : CConfig × Outcome := ({ c with now := if t > c.now then t else c.now }, .ok)
-  let rec go : Nat → CConfig → CConfig × Outcome
+  let finish (c : CConfig) : (CConfig × Outcome) × List Observe.Ran :=
+    (({ c with now := if t > c.now then t else c.now }, .ok), [])
+  let ran (kind action : String) (out : Outcome) (c : CConfig) : Observe.Ran :=
+    ⟨kind, action, out, site.all fun path => (cfindSite path c.view).isSome⟩
+  let rec go : Nat → CConfig → (CConfig × Outcome) × List Observe.Ran
     | 0, c =>
       match pick c, due c with
       | .none, .none => finish c
-      | _, _ => (c, .refused (.refused "too many timer fires"))
+      | _, _ => ((c, .refused (.refused "too many timer fires")), [])
     | n + 1, c =>
       match pick c with
       | .some (m, w, a) =>
         let c := { c with armed := c.armed.filter (·.1 != m), now := if c.now < w then w else c.now }
         match crunAction p o c .root a [] with
-        | (c, .ok) => go n c
-        | (c, out) => (c, out)
+        | (c, .ok) =>
+          let result := go n c
+          (result.1, ran "then" a .ok c :: result.2)
+        | (c, out) => ((c, out), [ran "then" a out c])
       | .none =>
       match due c with
       | .none => finish c
@@ -786,13 +801,18 @@ def cadvance (p : CProgram) (o : Oracle) (c : CConfig) (t : F64) : CConfig × Ou
         -- as `advance` and the runner's `needs_apply` return: one due after
         -- other fires waits for the next step, and one that fires ends
         -- this step at its own time, or at `now` when it is overdue.
-        if tm.change && n + 1 < timerFireLimit then (c, .ok) else
+        if tm.change && n + 1 < timerFireLimit then ((c, .ok), []) else
         let timers := c.timers.set i tm.fired
         let c := { c with timers, now := if tm.change && tm.next < c.now then c.now else tm.next }
         match crunAction p o c .root tm.action [] with
-        | (c, .ok) => if tm.change then (c, .ok) else go n c
-        | (c, out) => (c, out)
-  if t < c.now then (c, .ok) else go timerFireLimit c
+        | (c, .ok) =>
+          let result := if tm.change then ((c, .ok), []) else go n c
+          (result.1, ran "task" tm.action .ok c :: result.2)
+        | (c, out) => ((c, out), [ran "task" tm.action out c])
+  if t < c.now then ((c, .ok), []) else go timerFireLimit c
+
+def cadvance (p : CProgram) (o : Oracle) (c : CConfig) (t : F64) : CConfig × Outcome :=
+  (cadvanceTrace p o c t).1
 
 /-! ## Observation -/
 
@@ -816,11 +836,14 @@ def cdispatchAt (p : CProgram) (o : Oracle) (c : CConfig) (target event : String
   | .none => cdispatch p o c target event payload
   | .some n =>
     if (n.handlers.find? (·.event == event)).isNone then cdispatch p o c target event payload else
-    match cadvance p o c c.now with
-    | (c₁, o₁) =>
-      match cdispatch p o c₁ target event payload with
-      | (c₂, .ok) => (c₂, o₁)
-      | (c₂, o₂) => (c₂, o₂)
+    let site := some n.navigation.path
+    let due := fun s : CConfig => Observe.inputDue c.now s.timers s.armed []
+    let ((c₁, o₁), ran) := Observe.advanceInput
+      (fun s => cadvanceTrace p o s c.now site) due timerFireLimit 0 c .ok
+    if !ran.all (·.targetLive) then (c₁, .refused (.refused s!"input target `{target}` was removed")) else
+    match cdispatch p o c₁ target event payload site with
+    | (c₂, .ok) => (c₂, o₁)
+    | (c₂, o₂) => (c₂, o₂)
 
 def cstep (p : CProgram) (o : Oracle) (c : CConfig) : Observe.Event → CConfig × Outcome
   | .tap t => cdispatchAt p o c t "press" .none
