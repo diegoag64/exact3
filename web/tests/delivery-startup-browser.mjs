@@ -609,7 +609,7 @@ describe('cold shell', () => {
           expect(saved.scroll.nodes.some(([, , y]) => y === 22)).toBe(true);
           await page.evaluate(record => sessionStorage.setItem('startup-record', JSON.stringify(record)), saved);
           await page.goto(new URL('/', page.url()).href);
-          await page.waitForFunction('!!startup.resume');
+          await wait('baked saved entry awaiting adoption', '!!startup.resume');
           const position = () => page.evaluate(`[scrollY,${read('scroller')}.scrollTop]`);
           if (move === 'keyboard') {
             await page.keyboard.press('PageDown');
@@ -620,10 +620,10 @@ describe('cold shell', () => {
               '[data-testid=scroller]{scrollbar-gutter:stable;scrollbar-width:auto}' +
               '[data-testid=scroller]::-webkit-scrollbar{width:16px}' +
               '[data-testid=scroller]::-webkit-scrollbar-thumb{background:#454545}'});
+            await frames();
             const scroller = page.getByTestId('scroller');
             const {x, y, width} = await scroller.boundingBox();
             const gutter = await scroller.evaluate(node => node.offsetWidth - node.clientWidth);
-            if (!seed) console.info(`COLD_SHELL_SCROLL ${engine} ${mode} ${gutter ? 'native track' : 'keyboard on an overlay scroller'}`);
             if (gutter) {
               const track = x + width - gutter / 2;
               await page.mouse.move(track, y + 4);
@@ -635,7 +635,7 @@ describe('cold shell', () => {
               await scroller.evaluate(node => {node.tabIndex = -1; node.focus({preventScroll:true});});
               await page.keyboard.press('PageDown');
             }
-            await page.waitForFunction(`${read('scroller')}.scrollTop > 22`);
+            await wait('trusted input moves the baked scroller past its saved offset', `${read('scroller')}.scrollTop > 22`);
             await scroller.evaluate(stableScroll);
           } else if (move === 'fragment') {
             await page.getByTestId('away').evaluate(node => {node.href = '#target'; node.click();});

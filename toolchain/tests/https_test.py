@@ -2,10 +2,9 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import signal
-import socket
 import threading
 from ssl import SSLEOFError
-from tls_fixture import configure_tls
+from tls_fixture import REFUSED_ORIGIN, configure_tls
 
 from publish_test import *
 
@@ -277,16 +276,14 @@ os.execv({real!r}, [{real!r}, *sys.argv[1:]])
             before = keep()
             last = f"{packs[SECOND]['parts']['javascript']['hash']}.tar.gz"
             with hosted(s) as server, hosted(s) as other:
-                with socket.socket() as port:
-                    port.bind(("127.0.0.1", 0))
-                    location = f"https://127.0.0.1:{port.getsockname()[1]}/stream"
-                    s.env["EXACT_TOOLCHAIN_ORIGIN"] = location
-                    s.env.pop("EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS", None)
-                    refused(s.update(), "toolchain.origin-connection")
-                    refused(bootstrap(s, location, "update"), "toolchain.origin-connection")
-                    refused_after_deadline(s, folder)
-                    assert keep() == before
-                    s.env["EXACT_TOOLCHAIN_ORIGIN"] = server.url
+                location = REFUSED_ORIGIN + "/stream"
+                s.env["EXACT_TOOLCHAIN_ORIGIN"] = location
+                s.env.pop("EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS", None)
+                refused(s.update(), "toolchain.origin-connection")
+                refused(bootstrap(s, location, "update"), "toolchain.origin-connection")
+                refused_after_deadline(s, folder)
+                assert keep() == before
+                s.env["EXACT_TOOLCHAIN_ORIGIN"] = server.url
                 faults = (
                     ("head.json", lambda h, b: normal(h, b.ljust(513)), "toolchain.head-invalid"),
                     ("head.json", lambda h, b: normal(h, b.replace(SECOND.encode(), FIRST.encode())),

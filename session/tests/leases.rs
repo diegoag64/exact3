@@ -130,6 +130,7 @@ fn session_outside_the_app_records_its_explicit_app_and_refuses_the_seed() {
         &app,
     )
     .unwrap();
+    let real_app = app.canonicalize().unwrap().display().to_string();
     let binary = std::env::current_exe()
         .unwrap()
         .parent()
@@ -160,7 +161,6 @@ fn session_outside_the_app_records_its_explicit_app_and_refuses_the_seed() {
         .into_iter()
         .filter(|l| l.holder.pid == child.id())
         .collect();
-    let real_app = app.display().to_string();
     let accepts = |leases: &[exact_session_host::lease::Lease]| {
         !leases.is_empty() && leases.iter().all(|l| l.holder.app == real_app && l.alive)
     };

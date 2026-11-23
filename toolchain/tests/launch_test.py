@@ -4,9 +4,8 @@ Run through `publish_test.py`, whose fixture this file uses:
 
     python3 toolchain/tests/publish_test.py BINS Launch
 """
-import socket
-
 from publish_test import *
+from tls_fixture import REFUSED_ORIGIN
 
 HOLDS = unittest.skipUnless(COUNTS, "the hold is a development hook")
 RECORD = Path(".exact") / "toolchain-checked.json"
@@ -1015,19 +1014,17 @@ class Launch(unittest.TestCase):
             assert passed(first) == "pinned fixture ran\n" and "using cached pin" in first.stderr, (
                 f"the launcher did not read {spelt} as a directory: {first.stderr.strip()}")
             assert json.loads((s.app / RECORD).read_bytes())[0] == str(Path(spelt)), "the record is of another spelling"
-            with socket.socket() as port:
-                port.bind(("127.0.0.1", 0))
-                loopback = f"http://127.0.0.1:{port.getsockname()[1]}"
-                unsupported = "a+b-c.d://127.0.0.1/path"
-                for location in (loopback, unsupported):
-                    result = publisher(location)
-                    assert "use a directory, not a location" in result.stderr, (
-                        f"the publisher read {location} as a path: {result.stderr.strip()}")
-                    refused(result, "toolchain.origin-invalid")
-                https = loopback.replace("http:", "https:", 1)
-                result = command(BINS / "exact-bootstrap", s.app, https, s.cache, "--", "update", "--check", env=s.env)
-                refused(result, "toolchain.origin-connection")
-                refused(updater(unsupported), "toolchain.origin-invalid")
+            loopback = REFUSED_ORIGIN.replace("https:", "http:", 1)
+            unsupported = "a+b-c.d://127.0.0.1/path"
+            for location in (loopback, unsupported):
+                result = publisher(location)
+                assert "use a directory, not a location" in result.stderr, (
+                    f"the publisher read {location} as a path: {result.stderr.strip()}")
+                refused(result, "toolchain.origin-invalid")
+            result = command(BINS / "exact-bootstrap", s.app, REFUSED_ORIGIN,
+                             s.cache, "--", "update", "--check", env=s.env)
+            refused(result, "toolchain.origin-connection")
+            refused(updater(unsupported), "toolchain.origin-invalid")
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("strace"), "requires Linux strace")
     def test_warm_launch_with_a_record_makes_no_call_naming_its_origin(self):

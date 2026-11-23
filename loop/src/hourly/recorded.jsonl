@@ -1,4 +1,5 @@
 {"command":"cargo test --workspace --no-fail-fast","seconds":759.443853042,"build_seconds":0.08717375}
+{"command":"cargo test --workspace --no-fail-fast","build_prepare":"rustup component add llvm-tools","seconds":759.443853042,"build_seconds":0.13717375,"evidence":"apportioned"}
 {"command":"cargo clippy --workspace --all-targets --keep-going -- -D warnings","seconds":0.0,"build_seconds":16.225835125}
 {"command":"cargo fmt --all -- --check","seconds":21.631169875,"build_seconds":0.097474875}
 {"command":"cargo test -p exact-loop","seconds":77.547273917,"build_seconds":2.61210225}
