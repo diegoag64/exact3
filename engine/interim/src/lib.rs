@@ -226,11 +226,11 @@ struct Ledger {
     presented: Option<presented_stack::Selection>,
     details: Vec<Detail>,
     refusal: Option<String>,
-    scrolls: BTreeMap<Node, f64>,
+    // The native input keeps the layout with the offsets it has accepted.
+    scrolls: input::Scrolls,
+
     #[cfg(debug_assertions)]
     scroll_work: std::cell::Cell<[usize; 5]>,
-    #[cfg(exact_native)]
-    native_layout: Option<((u64, u64, u64), Viewport)>,
 }
 impl Interim<Declared> {
     /// Read the identity of work issued by the plain interim.

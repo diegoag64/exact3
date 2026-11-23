@@ -68,6 +68,7 @@ impl Receipts {
         kernel: &Kernel,
         facts: &Facts,
         composing: &BTreeMap<u32, (u32, u32, String)>,
+        reader_changed: bool,
     ) -> Refused<Option<Revision>> {
         if self.flight {
             return Ok(None);
@@ -110,7 +111,7 @@ impl Receipts {
             dirty.extend(kernel.roots());
             gone.extend(self.snapshot.items.keys().copied());
         }
-        if facts.site.is_some() || self.sites {
+        if reader_changed || facts.site.is_some() || self.sites {
             dirty.extend(self.snapshot.items.keys());
         }
         for (&id, value) in composing.iter().chain(&self.composing) {

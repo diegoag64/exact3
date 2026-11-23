@@ -6,6 +6,22 @@ use std::{cell::RefCell, rc::Rc};
 #[doc(hidden)]
 pub type ScrollRouterValue = exact_plan::Items;
 type Samples = Rc<RefCell<Option<Vec<f64>>>>;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ScrollLayout(#[cfg(exact_native)] pub Option<((u64, u64, u64), Viewport)>);
+
+#[cfg(not(exact_native))]
+pub(super) type Scrolls = BTreeMap<Node, f64>;
+#[cfg(exact_native)]
+pub(super) type Scrolls = Option<Box<ScrollReports>>;
+
+#[cfg(exact_native)]
+#[derive(Default)]
+pub(super) struct ScrollReports {
+    offsets: BTreeMap<Node, f64>,
+    layout: ScrollLayout,
+}
+
 impl<S: Answering> Interim<S> {
     /// Layout entries, root probes, computations, slot JSON writes and native preparations.
     #[cfg(debug_assertions)]
@@ -32,6 +48,41 @@ impl<S: Answering> Interim<S> {
                 }
         });
         (self.viewport, self.turns.len(), scroll)
+    }
+
+    pub(super) fn report_layout(&self) -> ScrollLayout {
+        #[cfg(exact_native)]
+        if let Some(state) = &self.at.scrolls {
+            return state.layout;
+        }
+        ScrollLayout::default()
+    }
+
+    #[cfg(exact_native)]
+    pub(super) fn keep_report_layout(&mut self, layout: ScrollLayout) {
+        if let Some(state) = &mut self.at.scrolls {
+            state.layout = layout;
+        }
+    }
+
+    fn scroll_offset(&self, node: Node) -> f64 {
+        #[cfg(exact_native)]
+        let offset = self.at.scrolls.as_ref().and_then(|s| s.offsets.get(&node));
+        #[cfg(not(exact_native))]
+        let offset = self.at.scrolls.get(&node);
+        offset.copied().unwrap_or(0.0)
+    }
+
+    fn accept_scroll(&mut self, node: Node, offset: Option<f64>) {
+        #[cfg(exact_native)]
+        let offsets = &mut self.at.scrolls.get_or_insert_with(Default::default).offsets;
+        #[cfg(not(exact_native))]
+        let offsets = &mut self.at.scrolls;
+        if let Some(offset) = offset {
+            offsets.insert(node, offset);
+        } else {
+            offsets.remove(&node);
+        }
     }
 
     /// The immutable router value from which the route facts were projected.
@@ -112,12 +163,7 @@ impl<S: Answering> Interim<S> {
         match event {
             // A platform's scroll report, resolved inside the observation's turn: the list's
             // window and edges read it there, as they read a posted scroll in its own.
-            Event::Scroll { node, motion, .. } if within => {
-                match self.scroll_position(node, motion) {
-                    Ok(position) => self.scroll(node, motion, position),
-                    Err(v) => v,
-                }
-            }
+            Event::Scroll { node, motion, .. } if within => self.move_scroll(node, motion),
             Event::Clock { by_ms } if CLOCK => self.clock(by_ms, None),
             Event::Clock { .. } => Verdict::AppRefused,
             Event::Scroll { node, motion, .. } => self.scroll_turn(node, motion),
@@ -134,13 +180,18 @@ impl<S: Answering> Interim<S> {
                 motion,
                 position: None,
             }),
-            |me| match me.scroll_position(node, motion) {
-                Ok(position) => me.scroll(node, motion, position),
-                Err(v) => v,
-            },
+            |me| me.move_scroll(node, motion),
         );
         if verdict == Verdict::Accepted {
-            let position = self.scroll_position(node, ScrollMotion::By(0.0)).ok();
+            let mut layout = self.report_layout();
+            let position = self
+                .scroll_position(
+                    node,
+                    ScrollMotion::By(0.0),
+                    self.scroll_offset(node),
+                    &mut layout,
+                )
+                .ok();
             self.turns.last_mut().expect("scroll turn").cause = Cause::Event(Event::Scroll {
                 node,
                 motion,
@@ -149,12 +200,26 @@ impl<S: Answering> Interim<S> {
         }
         verdict
     }
-    pub(super) fn scroll_position(
+    fn move_scroll(&mut self, node: Node, motion: ScrollMotion) -> Verdict {
+        let mut layout = self.report_layout();
+        let result = self
+            .scroll_position(node, motion, self.scroll_offset(node), &mut layout)
+            .and_then(|position| self.scroll(node, motion, position, &mut layout));
+        #[cfg(exact_native)]
+        if result.is_ok() {
+            self.keep_report_layout(layout);
+        }
+        result.map_or_else(|verdict| verdict, |()| Verdict::Accepted)
+    }
+
+    fn scroll_position(
         &mut self,
         node: Node,
         motion: ScrollMotion,
+        previous: f64,
+        layout: &mut ScrollLayout,
     ) -> Result<ScrollPosition, Verdict> {
-        self.scroll_layout_input()
+        self.scroll_layout_input(layout)
             .map_err(|_| Verdict::AppRefused)?;
         let r = self.runner.as_ref().ok_or(Verdict::Ended)?;
         let n = r.kernel().node(node).ok_or(Verdict::AppRefused)?;
@@ -178,11 +243,10 @@ impl<S: Answering> Interim<S> {
             c.total_extent + g.padding.iter().sum::<f64>()
         });
         let maximum = (extent - port).max(0.0);
-        let old = self.at.scrolls.get(&node).copied().unwrap_or(0.0);
         let offset = match motion {
             ScrollMotion::Start => 0.0,
             ScrollMotion::End => maximum,
-            ScrollMotion::By(by) => old + by,
+            ScrollMotion::By(by) => previous + by,
             ScrollMotion::Offset(at) => at,
         };
         if !offset.is_finite() {
@@ -248,66 +312,64 @@ impl<S: Answering> Interim<S> {
             interaction_view: None,
         }))
     }
-    pub(super) fn scroll(
+    fn scroll(
         &mut self,
         node: Node,
         motion: ScrollMotion,
         position: ScrollPosition,
-    ) -> Verdict {
+        layout: &mut ScrollLayout,
+    ) -> Result<(), Verdict> {
         let mut offset = position.offset;
         // A report can mount a new window. Lay it out and report its actual rows
         // before returning; estimates alone cannot re-arm a measured edge.
+        // The position read has already laid out the rows for each report.
         for _ in 0..10000 {
-            if self.scroll_layout_input().is_err() {
-                return Verdict::AppRefused;
-            }
-            let feedback = match self.geometry(node, offset) {
-                Ok(Some(g)) => g,
-                Ok(None) => {
-                    self.at.scrolls.insert(node, offset);
-                    return Verdict::Accepted;
-                }
-                Err(v) => return v,
+            let Some(feedback) = self.geometry(node, offset)? else {
+                self.accept_scroll(node, Some(offset));
+                return Ok(());
             };
             let before = feedback.padding[0];
             let r = self.runner.as_mut().expect("open");
-            let error = match r.collection_feedback(feedback) {
-                Ok(a) => a.error,
-                Err(e) => Some(e),
+            let (committed, error) = match r.collection_feedback(feedback) {
+                Ok(advanced) => {
+                    let error = advanced.error;
+                    let committed = r.collection(node);
+                    if let Some(correction) = committed.as_ref().and_then(|c| c.correction) {
+                        offset = correction.offset + before;
+                    }
+                    // Feedback commits the window before dispatching its edge action.
+                    self.accept_scroll(node, committed.as_ref().map(|_| offset));
+                    (committed, error)
+                }
+                Err(error) => (None, Some(error)),
             };
-            if let Some(e) = error {
-                self.at.refusal = Some(format!("{e:?}"));
-                return Verdict::CommitRefused;
+            if let Some(error) = error {
+                self.at.refusal = Some(format!("{error:?}"));
+                return Err(Verdict::CommitRefused);
             }
-            // The edge action the report ran can remove its own list: the scroll ends there.
-            let Some(c) = r.collection(node) else {
-                self.at.scrolls.remove(&node);
-                return Verdict::Accepted;
+            let Some(c) = committed else {
+                return Ok(());
             };
-            if let Some(correction) = c.correction {
-                offset = correction.offset + before;
-            }
-            self.at.scrolls.insert(node, offset);
             let measured = c.rows.iter().all(|row| row.measured);
-            let settled = match self.scroll_position(
-                node,
-                match motion {
-                    ScrollMotion::End => ScrollMotion::End,
-                    _ => ScrollMotion::By(0.0),
-                },
-            ) {
-                Ok(p) => p.offset,
-                Err(v) => return v,
-            };
+            let settled = self
+                .scroll_position(
+                    node,
+                    match motion {
+                        ScrollMotion::End => ScrollMotion::End,
+                        _ => ScrollMotion::By(0.0),
+                    },
+                    offset,
+                    layout,
+                )?
+                .offset;
             if measured && settled == offset {
-                return Verdict::Accepted;
+                return Ok(());
             }
             offset = settled;
-            self.at.scrolls.insert(node, offset);
         }
         self.at.refusal =
             Some("collection geometry did not settle; reduce the edge action's work".into());
-        Verdict::AppRefused
+        Err(Verdict::AppRefused)
     }
     #[inline(never)]
     /// `refused` names why this clock input cannot move the session clock, if it cannot.
@@ -1091,3 +1153,22 @@ where
         )
     }
 }
+
+#[cfg(all(exact_native, debug_assertions))]
+impl<S: Answering> Interim<S> {
+    /// Measure the position read separately from collection feedback in the report checks.
+    #[doc(hidden)]
+    pub fn probe_scroll_position(&mut self, node: Node) -> Result<ScrollPosition, Verdict> {
+        let mut layout = self.report_layout();
+        self.scroll_position(
+            node,
+            ScrollMotion::By(0.0),
+            self.scroll_offset(node),
+            &mut layout,
+        )
+    }
+}
+
+#[cfg(test)]
+#[path = "scroll_checks.rs"]
+mod scroll_checks;

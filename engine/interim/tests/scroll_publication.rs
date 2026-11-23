@@ -6,6 +6,9 @@ use exact_image_api::{ImageObservations, ImageSize};
 use exact_scene_images as scene;
 use std::{fmt::Write, time::Instant};
 
+#[path = "scroll_publication/fixes.rs"]
+mod fixes;
+
 const SESSION: u64 = 83;
 
 struct Fixed;
@@ -312,27 +315,50 @@ fn quiet_scrolls_do_not_read_the_scene() {
 }
 
 #[test]
-fn an_image_only_list_uses_the_full_comparison_without_a_paragraph() {
+fn a_quiet_image_only_list_does_not_need_a_paragraph() {
     for rows in [20, 200] {
-        let source = format!(
+        paragraph_free_report::<true>(rows);
+        paragraph_free_report::<false>(rows);
+    }
+}
+
+fn paragraph_free_report<const STAMP: bool>(rows: usize) {
+    let source = format!(
             "component App\n  view\n    list virtualized=true height=160 width=\"100%\" estimated-item-height=40 testId=\"list\"\n      for i in range({rows}) key=i\n        image `https://image.example/${{i}}` width=24 height=40\n"
         );
-        let (mut engine, list) = certify(image_fixture(&source));
-        assert!(engine
-            .scene
-            .producer
-            .snapshot()
-            .tables()
-            .sides
-            .texts
-            .is_empty());
-        #[cfg(debug_assertions)]
-        scene_work(&engine);
-        assert_eq!(report::<true>(&mut engine, list, 203.), Verdict::Accepted);
-        assert!(publish::<true>(&mut engine, None).is_none());
-        #[cfg(debug_assertions)]
-        assert_eq!(scene_work(&engine)[3], 1);
+    let (mut engine, list) = certify(image_fixture(&source));
+    assert!(engine
+        .scene
+        .producer
+        .snapshot()
+        .tables()
+        .sides
+        .texts
+        .is_empty());
+    #[cfg(debug_assertions)]
+    scene_work(&engine);
+    let start = Instant::now();
+    assert_eq!(report::<STAMP>(&mut engine, list, 203.), Verdict::Accepted);
+    assert!(publish::<STAMP>(&mut engine, None).is_none());
+    println!(
+        "{rows} image-only report, stamp {STAMP} | {} µs",
+        start.elapsed().as_micros()
+    );
+    #[cfg(debug_assertions)]
+    {
+        let work = scene_work(&engine);
+        println!("{rows} image-only report, stamp {STAMP} | {work:?}");
+        if STAMP {
+            assert_eq!(work, [0; 4]);
+        } else {
+            assert!(work[0] > 0 && work[1] > 0);
+            assert_eq!(work[3], 1);
+        }
     }
+    assert_eq!(
+        engine.scene.producer.snapshot().tables(),
+        cold_tables(&engine, None)
+    );
 }
 
 #[cfg(debug_assertions)]
@@ -557,7 +583,7 @@ fn counts<const STAMP: bool>(quiet: bool) -> Result<(), String> {
                 #[cfg(debug_assertions)]
                 if quiet
                     && case != "step"
-                    && (scene_work != [0; 4] || layout[1] > 4 || layout[2] != 0 || layout[4] != 0)
+                    && (scene_work != [0; 4] || layout[1] > 3 || layout[2] != 0 || layout[4] != 0)
                 {
                     refusals.push(format!("{nested} {rows} {case}: {scene_work:?} scene work, {layout:?} layout and slot work"));
                 }
@@ -711,6 +737,12 @@ fn trace<const STAMP: bool>(rows: usize, nested: bool) -> Vec<(&'static str, Opt
             Some(false),
         );
     }
+    let (position, revision) = fixes::natural_size_scroll::<STAMP, false>();
+    trace.push((
+        "relative scroll after natural size",
+        Some(serde_json::to_vec(&position).unwrap()),
+    ));
+    trace.push(("natural size and scroll revision", Some(revision)));
     trace
 }
 
@@ -1104,7 +1136,6 @@ fn a_replaced_producer_owes_its_first_whole_revision() {
 }
 
 #[test]
-#[ignore = "awaits receipt flight ownership after a duplicate acknowledgement"]
 fn a_duplicate_acknowledgement_does_not_strand_a_refused_revision() {
     let mut engine = fixture(20, false);
     let first = publish::<false>(&mut engine, None).unwrap().header;
@@ -1134,9 +1165,16 @@ fn a_duplicate_acknowledgement_does_not_strand_a_refused_revision() {
 }
 
 #[test]
-#[ignore = "awaits receipt invalidation when the accessibility reader changes"]
 fn accessibility_alone_publishes_an_authored_state_row() {
-    let (mut engine, _) = certified_list();
+    for rows in [20, 200] {
+        changed_reader(rows, false);
+        #[cfg(debug_assertions)]
+        changed_reader(rows, true);
+    }
+}
+
+fn changed_reader(rows: usize, omit: bool) {
+    let (mut engine, _) = certify(fixture(rows, false));
     let mark = node(&mut engine, "mark");
     assert_eq!(
         send(&mut engine, Event::Press { node: mark }),
@@ -1149,32 +1187,108 @@ fn accessibility_alone_publishes_an_authored_state_row() {
         .snapshot()
         .row::<scene::Authored>(mark)
         .is_none());
-    publish::<false>(&mut engine, Some(scene::access::read))
-        .expect("the new reader owes an authored state row");
-    let (state, _) = engine
+    if !omit {
+        let refuse: scene::Access = |_, _| Err("reader refused the authored row".into());
+        let before = engine.scene.producer.snapshot().header;
+        for _ in 0..2 {
+            let error = engine
+                .scene
+                .take_checked::<_, false>(&mut engine.engine, Some(refuse))
+                .unwrap_err();
+            assert_eq!(error, "reader refused the authored row");
+            assert_eq!(engine.scene.producer.snapshot().header, before);
+            assert!(engine
+                .scene
+                .producer
+                .snapshot()
+                .row::<scene::Authored>(mark)
+                .is_none());
+        }
+    }
+    #[cfg(debug_assertions)]
+    let nodes = {
+        if omit {
+            engine.scene.seed_omit = Some(exact_engine_images::StampMember::Access);
+        }
+        scene_work(&engine);
+        engine.scene.receipt_publishes.take();
+        engine.scene.producer.snapshot().tables().items.len()
+    };
+    let start = Instant::now();
+    let revision = publish::<false>(&mut engine, Some(scene::access::read));
+    println!(
+        "{rows} rows, omit reader change {omit} | {} µs",
+        start.elapsed().as_micros()
+    );
+    #[cfg(debug_assertions)]
+    {
+        let work = scene_work(&engine);
+        println!("reader change work | {work:?}");
+        assert_eq!(engine.scene.receipt_publishes.take(), 1);
+        let records = if omit { 0 } else { nodes };
+        assert_eq!((work[0], work[1], work[3]), (records, records, 0));
+        assert!(work[2] <= 32 * nodes);
+    }
+    if omit {
+        assert!(revision.is_none());
+        assert!(engine
+            .scene
+            .producer
+            .snapshot()
+            .row::<scene::Authored>(mark)
+            .is_none());
+        return;
+    }
+    let revision = revision.expect("the new reader owes an authored state row");
+    assert_eq!(revision.header.whole, 0);
+    let shown = engine
         .scene
         .producer
         .snapshot()
-        .row::<scene::Authored>(mark)
-        .unwrap();
+        .row::<scene::Authored>(mark);
+    let (state, _) = shown.unwrap();
     assert_ne!(state.state & scene::state::PRESSED, 0);
+    assert_eq!(
+        engine.scene.producer.snapshot().tables(),
+        cold_tables(&engine, Some(scene::access::read))
+    );
+    assert!(publish::<false>(&mut engine, None).is_some());
+    assert_eq!(
+        engine.scene.producer.snapshot().tables(),
+        cold_tables(&engine, None)
+    );
+}
+
+fn cold_tables(engine: &Imaged, access: Option<scene::Access>) -> scene::Tables {
+    engine
+        .image_read(|kernel, _, _| {
+            scene::walk(
+                kernel,
+                &scene::Facts {
+                    access,
+                    #[cfg(exact_vectors)]
+                    vector_site: Some(&|id| engine.vector_site(id)),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
-#[cfg_attr(
-    not(debug_assertions),
-    ignore = "run with the selected report catalogue"
-)]
 fn a_requested_reader_cannot_certify_an_older_projection() {
     let (mut engine, list) = certified_list();
+    let mark = node(&mut engine, "mark");
+    assert_eq!(
+        send(&mut engine, Event::Press { node: mark }),
+        Verdict::Accepted
+    );
+    assert!(publish::<true>(&mut engine, None).is_none());
     let access = Some(scene::access::read as scene::Access);
-    let revision = publish::<true>(&mut engine, access);
-    if revision.is_none() {
-        assert_eq!(report::<true>(&mut engine, list, 203.), Verdict::Dropped);
-        assert_eq!(report::<true>(&mut engine, list, 204.), Verdict::Dropped);
-    } else {
-        assert_eq!(report::<true>(&mut engine, list, 203.), Verdict::Accepted);
-    }
+    assert!(publish::<true>(&mut engine, access).is_some());
+    assert_eq!(report::<true>(&mut engine, list, 203.), Verdict::Accepted);
+    assert_eq!(report::<true>(&mut engine, list, 204.), Verdict::Accepted);
 }
 
 #[cfg(debug_assertions)]

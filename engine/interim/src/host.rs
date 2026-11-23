@@ -18,23 +18,47 @@ impl<S: Answering> Interim<S> {
         let runner = self.runner.as_mut().expect("layout has a runner");
         #[cfg(exact_native)]
         let runner = {
-            let _ = measure::layout!(self, 4, runner);
+            let _ = runner;
+            #[cfg(debug_assertions)]
+            count(&self.at.scroll_work, 4);
             self.native_blocks()?;
             self.runner.as_mut().expect("native layout has a runner")
         };
-        for root in measure::layout!(self, 0, runner.roots()) {
-            let v = self.viewport;
-            let offer = Offer::definite(v.width, v.height);
-            if measure::layout!(self, 1, runner.kernel())
-                .needs_layout(root, offer)
-                .map_err(|e| e.to_string())?
-            {
-                measure::layout!(self, 2, runner.kernel_mut())
-                    .compute_layout(root, offer)
-                    .map_err(|e| e.to_string())?;
-            }
+        #[cfg(debug_assertions)]
+        count(&self.at.scroll_work, 0);
+        #[cfg(exact_native)]
+        {
+            layout_roots(
+                runner,
+                self.viewport,
+                true,
+                #[cfg(debug_assertions)]
+                &self.at.scroll_work,
+            )
+            .map(drop)
         }
-        Ok(())
+        #[cfg(not(exact_native))]
+        {
+            for root in runner.roots() {
+                let v = self.viewport;
+                let offer = Offer::definite(v.width, v.height);
+                #[cfg(debug_assertions)]
+                count(&self.at.scroll_work, 1);
+                if runner
+                    .kernel()
+                    .needs_layout(root, offer)
+                    .map_err(|e| e.to_string())?
+                {
+                    #[cfg(debug_assertions)]
+                    count(&self.at.scroll_work, 2);
+                    runner
+                        .kernel_mut()
+                        .compute_layout(root, offer)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(())
+        }
     }
     #[inline(always)]
     pub(super) fn publication_layout(&mut self) -> Result<(), String> {
@@ -48,33 +72,34 @@ impl<S: Answering> Interim<S> {
 }
 
 impl<S: Answering> Interim<S> {
-    pub(super) fn scroll_layout_input(&mut self) -> Result<(), String> {
+    pub(super) fn scroll_layout_input(
+        &mut self,
+        cache: &mut input::ScrollLayout,
+    ) -> Result<(), String> {
+        #[cfg(not(exact_native))]
+        let _ = cache;
         #[cfg(exact_native)]
-        if let Some(runner) = &self.runner {
+        if let Some(runner) = &mut self.runner {
             let viewport = self.viewport;
             let stamp = (runner.kernel().layout_stamp(), viewport);
-            if self.at.native_layout == Some(stamp) {
-                let offer = Offer::definite(viewport.width, viewport.height);
-                let mut dirty = false;
-                for root in runner.roots() {
+            if cache.0 == Some(stamp)
+                && layout_roots(
+                    runner,
+                    viewport,
+                    false,
                     #[cfg(debug_assertions)]
-                    count(&self.at.scroll_work, 1);
-                    dirty |= runner
-                        .kernel()
-                        .needs_layout(root, offer)
-                        .map_err(|e| e.to_string())?;
-                }
-                if !dirty {
-                    #[cfg(debug_assertions)]
-                    count(&self.at.scroll_work, 0);
-                    return Ok(());
-                }
+                    &self.at.scroll_work,
+                )?
+            {
+                #[cfg(debug_assertions)]
+                count(&self.at.scroll_work, 0);
+                return Ok(());
             }
         }
         self.layout_input()?;
         #[cfg(exact_native)]
         if let Some(runner) = &self.runner {
-            self.at.native_layout = Some((runner.kernel().layout_stamp(), self.viewport));
+            cache.0 = Some((runner.kernel().layout_stamp(), self.viewport));
         }
         Ok(())
     }
@@ -85,29 +110,48 @@ impl<S: Answering> Interim<S> {
         &mut self,
         read: impl FnOnce(&Kernel, &Self) -> R,
     ) -> Result<R, String> {
-        let result = self.scroll_layout_input();
+        let mut layout = self.report_layout();
+        let result = self.scroll_layout_input(&mut layout);
         self.effects();
         result?;
+        #[cfg(exact_native)]
+        self.keep_report_layout(layout);
         self.image_read(|kernel, _, _| read(kernel, self))
             .ok_or_else(|| "open the image app before taking its scene".into())
     }
 }
 
-mod measure {
-    #[cfg(debug_assertions)]
-    macro_rules! layout {
-        ($owner:expr, $column:expr, $read:expr) => {{
-            count(&$owner.at.scroll_work, $column);
-            $read
-        }};
+#[cfg(exact_native)]
+#[inline(never)]
+fn layout_roots<S: Answering>(
+    runner: &mut Runner<S>,
+    viewport: Viewport,
+    apply: bool,
+    #[cfg(debug_assertions)] work: &std::cell::Cell<[usize; 5]>,
+) -> Result<bool, String> {
+    let offer = Offer::definite(viewport.width, viewport.height);
+    let mut clean = true;
+    for root in runner.roots() {
+        #[cfg(debug_assertions)]
+        count(work, 1);
+        if runner
+            .kernel()
+            .needs_layout(root, offer)
+            .map_err(|e| e.to_string())?
+        {
+            if apply {
+                #[cfg(debug_assertions)]
+                count(work, 2);
+                runner
+                    .kernel_mut()
+                    .compute_layout(root, offer)
+                    .map_err(|e| e.to_string())?;
+            } else {
+                clean = false;
+            }
+        }
     }
-    #[cfg(not(debug_assertions))]
-    macro_rules! layout {
-        ($owner:expr, $column:expr, $read:expr) => {
-            $read
-        };
-    }
-    pub(super) use layout;
+    Ok(clean)
 }
 
 #[cfg(debug_assertions)]

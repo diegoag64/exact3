@@ -52,13 +52,27 @@ impl Producer {
         facts: &Facts,
         composing: &BTreeMap<u32, (u32, u32, String)>,
     ) -> Refused<Option<Revision>> {
+        self.receipt_state()?.publish(kernel, facts, composing, false)
+    }
+
+    /// Publish after the caller changes its reader of retained scene rows.
+    #[doc(hidden)]
+    pub fn publish_reader_change(
+        &mut self,
+        kernel: &Kernel,
+        facts: &Facts,
+    ) -> Refused<Option<Revision>> {
+        self.receipt_state()?.publish(kernel, facts, &BTreeMap::new(), true)
+    }
+
+    #[inline(always)]
+    fn receipt_state(&mut self) -> Refused<&mut crate::receipts::Receipts> {
         if self.revision != 0 {
             return Err("table input is already selected; use a new producer for publish".into());
         }
-        let state = self.receipts.get_or_insert_with(|| {
+        Ok(self.receipts.get_or_insert_with(|| {
             Box::new(crate::receipts::Receipts::new(self.session, self.generation))
-        });
-        state.publish(kernel, facts, composing)
+        }))
     }
 
     /// The immutable snapshot of the latest publication or walked revision, including one in

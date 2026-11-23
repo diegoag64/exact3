@@ -236,6 +236,11 @@ impl NodeArena {
         Self::default()
     }
 
+    /// The retained allocation namespace and the latest paragraph input revision.
+    pub fn allocation_stamp(&self) -> (&std::sync::Arc<()>, u64) {
+        (&self.text_domain.0, self.text_serial)
+    }
+
     /// Live nodes.
     pub fn live_count(&self) -> usize {
         self.live_count

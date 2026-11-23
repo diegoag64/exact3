@@ -48,7 +48,6 @@ pub struct ImageScene {
     pub seed_skip_report_advance: bool,
     #[cfg(debug_assertions)]
     pub seed_omit: Option<StampMember>,
-    #[cfg(any(feature = "reports", debug_assertions))]
     access: Option<scene::Access>,
     #[cfg(any(feature = "reports", debug_assertions))]
     settled: std::cell::RefCell<Option<Settled>>,
@@ -68,7 +67,6 @@ impl ImageScene {
             seed_skip_report_advance: false,
             #[cfg(debug_assertions)]
             seed_omit: None,
-            #[cfg(any(feature = "reports", debug_assertions))]
             access: None,
             #[cfg(any(feature = "reports", debug_assertions))]
             settled: Default::default(),
@@ -101,6 +99,10 @@ impl ImageScene {
         }
         #[cfg(any(feature = "reports", debug_assertions))]
         let report = STAMP && self.settled.get_mut().is_some();
+        let access_changed = !same_access(self.access, access);
+        let reader_changed = access_changed;
+        #[cfg(debug_assertions)]
+        let reader_changed = reader_changed && self.seed_omit != Some(StampMember::Access);
         #[cfg(not(any(feature = "reports", debug_assertions)))]
         let report = false;
         let take = |kernel: &exact_kernel::Kernel, engine: &Interim<S>| {
@@ -151,6 +153,9 @@ impl ImageScene {
             };
             #[cfg(debug_assertions)]
             self.receipt_publishes.update(|n| n + 1);
+            if reader_changed {
+                return self.producer.inner.publish_reader_change(kernel, &facts);
+            }
             self.producer.inner.publish(kernel, &facts)
         };
         let revision = if report {
@@ -159,9 +164,9 @@ impl ImageScene {
             engine.image_scene(take)
         }??;
         self.producer.flight = revision.is_some();
+        self.access = access;
         #[cfg(any(feature = "reports", debug_assertions))]
-        if self.producer.flight || !same_access(self.access, access) {
-            self.access = access;
+        if self.producer.flight || access_changed {
             *self.settled.get_mut() = None;
         }
         Ok(revision)
@@ -177,7 +182,9 @@ impl ImageScene {
         if self.producer.inner.acknowledge(&ack).is_err() {
             return Verdict::OutOfOrder;
         }
-        self.producer.flight = false;
+        if a.revision == self.producer.snapshot().header.revision {
+            self.producer.flight = false;
+        }
         Verdict::Accepted
     }
     pub fn refuse(&mut self, a: Acknowledgement) -> Verdict {
@@ -419,7 +426,8 @@ impl<S: Answering> std::ops::DerefMut for Imaged<S> {
 #[cfg(any(feature = "reports", debug_assertions))]
 struct Settled {
     producer: std::rc::Rc<()>,
-    paragraph: (Node, exact_kernel::text::ParagraphStamp),
+    kernel_owner: std::sync::Arc<()>,
+    text_revision: u64,
     kernel: (u64, u64, u64),
     layout: u64,
     env: exact_kernel::Env,
@@ -455,7 +463,6 @@ pub enum StampMember {
     Hover,
 }
 
-#[cfg(any(feature = "reports", debug_assertions))]
 fn same_access(a: Option<scene::Access>, b: Option<scene::Access>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
@@ -471,14 +478,15 @@ impl Settled {
         engine: &Interim<S>,
         access: Option<scene::Access>,
         producer: &ImageProducer,
-        paragraph: (Node, exact_kernel::text::ParagraphStamp),
     ) -> Self {
         let (viewport, turn, _) = engine.scroll_publication_inputs();
+        let (kernel_owner, text_revision) = kernel.arena().allocation_stamp();
         #[cfg(exact_native)]
         let hover = engine.scroll_hover_witness();
         Self {
             producer: producer.proof.get_or_init(Default::default).clone(),
-            paragraph,
+            kernel_owner: kernel_owner.clone(),
+            text_revision,
             kernel: kernel.layout_stamp(),
             layout: kernel.publication_serial(),
             env: kernel.env(),
@@ -515,6 +523,7 @@ impl Settled {
         }
         let (viewport, turn, scroll) = engine.scroll_publication_inputs();
         let (incarnation, epoch, pass) = kernel.layout_stamp();
+        let (kernel_owner, text_revision) = kernel.arena().allocation_stamp();
         // Press and vector sites follow the view's allocated plan site. Rebinding
         // can keep it only at the same site. Router facts share one retained value.
         let routes_match = || match (&self.route, engine.scroll_router_value()) {
@@ -553,11 +562,8 @@ impl Settled {
             && input_matches()
             && (same!(
                 KernelOwner,
-                kernel
-                    .node(self.paragraph.0)
-                    .and_then(|node| node.paragraph_stamp())
-                    .as_ref()
-                    == Some(&self.paragraph.1)
+                std::sync::Arc::ptr_eq(kernel_owner, &self.kernel_owner)
+                    && text_revision == self.text_revision
             ))
     }
 }
@@ -615,10 +621,7 @@ impl ImageScene {
                         }
                     }
                 }
-                #[cfg(any(feature = "reports", debug_assertions))]
                 let access = self.access;
-                #[cfg(not(any(feature = "reports", debug_assertions)))]
-                let access = None;
                 let live = with_facts(engine, access, |facts| {
                     #[cfg(debug_assertions)]
                     let facts = &scene::Facts {
@@ -640,20 +643,12 @@ impl ImageScene {
                     && matches
                     && access.is_none_or(|a| same_access(Some(a), Some(scene::access::read)))
                 {
-                    // A paragraph stamp retains the kernel's allocation namespace.
-                    // The scene can compare unconditionally when it has no such witness.
-                    if let Some(paragraph) = live.sides.texts.keys().next().and_then(|&id| {
-                        let id = Node::try_from(id).ok()?;
-                        Some((id, kernel.node(id)?.paragraph_stamp()?))
-                    }) {
-                        self.settled.replace(Some(Settled::capture(
-                            kernel,
-                            engine,
-                            access,
-                            &self.producer,
-                            paragraph,
-                        )));
-                    }
+                    self.settled.replace(Some(Settled::capture(
+                        kernel,
+                        engine,
+                        access,
+                        &self.producer,
+                    )));
                 }
                 Ok(matches)
             })
