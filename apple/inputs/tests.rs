@@ -135,3 +135,157 @@ fn the_leeway_is_a_tenth_of_the_wait_or_the_declared_tolerance() {
     );
     assert_eq!(arm(None, 1_000.0), None);
 }
+
+#[cfg(exact_native)]
+fn secure_field_session() -> (SelectedSession, ShownIdentity, exact_scene::Target) {
+    let plan = contract::compile(
+        r#"component App
+  state saved = ""
+  action save(value: string)
+    saved = value
+  view
+    input type="password" key=save input=save testId="field" aria-label="Password"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let links = Interim::required_links(&plan).unwrap();
+    let mut engine = E::from_plan_inputs::<false>(
+        &plan,
+        3,
+        Box::new(Measured),
+        Viewport {
+            width: 390.,
+            height: 700.,
+            font: 17.,
+        },
+        links,
+    )
+    .unwrap();
+    engine.install_field_policy();
+    engine.install_key_receiver();
+    let mut session = Session::prepared::<true>(engine).unwrap();
+    let revision = session.take().unwrap();
+    let mut shown = exact_scene::Snapshot::default();
+    shown.apply(&revision).unwrap();
+    let engine = session.engine().unwrap();
+    let header = revision.header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(
+            header.session,
+            header.revision,
+            header.generation
+        )),
+        Verdict::Accepted
+    );
+    let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+        test_id: "field".into(),
+    }) else {
+        panic!("secure field was not mounted");
+    };
+    let target = exact_scene::Target::new(
+        header.revision,
+        node,
+        shown.item(node).unwrap().node.generation,
+    );
+    let identity = engine.engine.shown_identity();
+    (session, identity, target)
+}
+
+#[cfg(exact_native)]
+fn post_key(
+    session: &mut SelectedSession,
+    identity: &ShownIdentity,
+    target: &exact_scene::Target,
+    key: &str,
+) -> (bool, bool) {
+    let mut queued = false;
+    let accepted = unsafe {
+        captured::both::exact_session_native(
+            (session as *mut SelectedSession).cast(),
+            target,
+            identity,
+            exact_scene::NativeEvent::Key as u32,
+            0,
+            key.as_ptr(),
+            key.len(),
+            &mut queued,
+        )
+    };
+    (accepted, queued)
+}
+
+#[test]
+#[cfg(exact_native)]
+fn oversized_key_is_refused_without_disclosing_it_in_diagnostics() {
+    let (mut session, shown, target) = secure_field_session();
+    let key = "é".repeat(128);
+    let oversized = format!("{key}x");
+    assert_eq!(
+        post_key(&mut session, &shown, &target, &oversized),
+        (false, false)
+    );
+    let diagnostic = std::str::from_utf8(session.error_output()).unwrap();
+    assert!(diagnostic.contains("256"));
+    assert!(!diagnostic.contains(&key));
+    assert_eq!(session.engine().unwrap().run(), Verdict::Idle);
+    assert_eq!(post_key(&mut session, &shown, &target, &key), (true, true));
+    assert!(session.run());
+    assert_eq!(session.engine().unwrap().turns(0).len(), 2);
+}
+
+#[test]
+#[cfg(exact_native)]
+fn secure_key_payload_is_absent_from_session_recorder_json() {
+    let (mut session, shown, target) = secure_field_session();
+    let key = "private-chord";
+    assert_eq!(post_key(&mut session, &shown, &target, key), (true, true));
+    let turn = assert_private_turn(&mut session, key);
+    assert_eq!(turn["cause"]["Event"]["Native"]["kind"], "Key");
+    assert_eq!(turn["cause"]["Event"]["Native"]["value"], "");
+}
+
+#[test]
+#[cfg(exact_native)]
+fn secure_text_payload_is_absent_from_session_recorder_json() {
+    let (mut session, shown, target) = secure_field_session();
+    let text = "private-edit";
+    let mut queued = false;
+    assert!(unsafe {
+        captured::both::text(
+            (&mut session as *mut SelectedSession).cast(),
+            &target,
+            &shown,
+            text.as_ptr(),
+            text.len(),
+            &mut queued,
+        )
+    });
+    assert!(queued);
+    let turn = assert_private_turn(&mut session, text);
+    assert_eq!(
+        turn["cause"]["Event"]["Shown"]["input"]["Text"]["node"],
+        target.node
+    );
+    assert_eq!(turn["cause"]["Event"]["Shown"]["input"]["Text"]["text"], "");
+}
+
+#[cfg(exact_native)]
+fn assert_private_turn(session: &mut SelectedSession, payload: &str) -> serde_json::Value {
+    assert!(session.run());
+    let record = session
+        .drive(&serde_json::json!({ "inspect": true }))
+        .unwrap();
+    let turn = &record["turns"][1];
+    assert_eq!(turn["verdict"], "Accepted");
+    assert_eq!(turn["writes"][0]["slot"], "saved");
+    assert!(
+        !turn["writes"].to_string().contains(payload),
+        "the write exposes secure input"
+    );
+    assert!(
+        !record.to_string().contains(payload),
+        "the recorder exposes secure input"
+    );
+    turn.clone()
+}

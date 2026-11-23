@@ -48,10 +48,16 @@ impl ImageScene {
             let pressed = engine.native_pressed();
             #[cfg(exact_vectors)]
             let vector_site = |id| engine.vector_site(id);
+            #[cfg(exact_native)]
+            let input_flags = engine.native_input_flags();
             let facts = scene::Facts {
                 visits: shared.visits,
                 routes: shared.routes,
                 access,
+                #[cfg(exact_native)]
+                input_flags: input_flags
+                    .as_ref()
+                    .map(|read| read as &scene::InputFlags<'_>),
                 #[cfg(exact_vectors)]
                 vector_site: Some(&vector_site),
                 #[cfg(exact_native)]
@@ -360,7 +366,13 @@ fn with_facts<S: Answering, R>(
     let pressed = engine.native_pressed();
     #[cfg(exact_vectors)]
     let vector_site = |id| engine.vector_site(id);
+    #[cfg(exact_native)]
+    let input_flags = engine.native_input_flags();
     read(&scene::Facts {
+        #[cfg(exact_native)]
+        input_flags: input_flags
+            .as_ref()
+            .map(|read| read as &scene::InputFlags<'_>),
         visits: shared.visits,
         routes: shared.routes,
         access,
@@ -395,9 +407,29 @@ impl ImageScene {
             input,
             Event::Native { kind, .. } if kind != exact_scene::NativeEvent::Activate
         );
+        #[cfg(exact_native)]
+        let reader =
+            matches!(&input, Event::Native { kind, .. } if engine.native_reader_selected(*kind));
         engine.dispatch_published_shown(identity, target, input, |engine, target| {
             #[cfg(exact_native)]
             {
+                if reader {
+                    let shown = self.producer.snapshot();
+                    let companion =
+                        scene::Target::new(target.revision, target.node, target.generation);
+                    let facts = engine.scene_facts();
+                    let presented = facts.presented.map(|p| scene::PresentedStack {
+                        route: p.route,
+                        visits: p.visits,
+                        roots: p.roots,
+                    });
+                    if engine.image_read(|kernel, visits, _| {
+                        shown.reader_visits_match(kernel, visits, presented)
+                    }) == Some(true)
+                    {
+                        return accepts_target(shown, &companion, true);
+                    }
+                }
                 self.target_with(engine, target, control)
             }
             #[cfg(not(exact_native))]

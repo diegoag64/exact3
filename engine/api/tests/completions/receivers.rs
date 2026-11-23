@@ -104,6 +104,7 @@ fn scene_kinds(key: &str, ty: &str) -> BTreeSet<String> {
         .map(|v| {
             let name: String = v
                 .as_str()
+                .or_else(|| v[0].as_str())
                 .unwrap()
                 .split('-')
                 .map(|word| {

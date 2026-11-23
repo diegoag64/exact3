@@ -629,20 +629,30 @@ mod shown_native {
         queued: *mut bool,
     ) -> bool {
         let target = *target;
-        let event = crate::captured_session::native_input(target, kind, request, value, len);
-        post_input(raw, target, *identity, event, &mut *queued)
+        let session = &mut *raw.cast::<Session>();
+        let input = session.engine().and_then(|loaded| {
+            crate::captured_session::native_input(
+                target,
+                kind,
+                request,
+                value,
+                len,
+                loaded.engine.key_payload_bound(),
+            )
+        });
+        post_input(raw, target, *identity, input, &mut *queued)
     }
 
     unsafe fn post_input(
         raw: *mut c_void,
         target: Target,
         identity: ShownIdentity,
-        event: Result<Event, String>,
+        input: Result<Event, String>,
         queued: &mut bool,
     ) -> bool {
         let session = &mut *raw.cast::<Session>();
         *queued = false;
-        let result = event.and_then(|event| {
+        let result = input.and_then(|event| {
             Ok(session.engine()?.engine.post_shown(
                 identity,
                 target.revision,
@@ -688,3 +698,16 @@ mod shown_native {
         }
     }
 }
+
+#[cfg(all(test, exact_canvas_field_events))]
+#[path = "session_inputs_tests.rs"]
+mod session_inputs_tests;
+
+#[cfg(exact_native)]
+crate::native_input_installers!(
+    "exact_canvas_",
+    Session,
+    install_field_policy,
+    install_key_receiver,
+    install_hover_receiver,
+);

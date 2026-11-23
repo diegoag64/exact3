@@ -8,6 +8,7 @@ final class ResidentCanvasPixels {
     private let callColour: Bool
     private let imageCanvas: Bool
     private let fieldFocus: Bool
+    private let fieldInput: Bool
     private let undrawn: Bool
     private let traitScale: Double?
     private let measure: Int?
@@ -26,6 +27,7 @@ final class ResidentCanvasPixels {
 #if CANVAS_FIELD_EVENTS
     private var fieldOrigin: NativeTarget?
     private var fieldBefore: (turns: Int, revision: UInt64)?
+    private var inputTurns: Int?
 
     private func fieldTurns(_ session: UnsafeMutableRawPointer) -> Int? {
         let bytes = Array(#"{"inspect":true}"#.utf8)
@@ -73,6 +75,7 @@ final class ResidentCanvasPixels {
         callColour = options?["callColour"] as? Bool ?? false
         imageCanvas = options?["imageCanvas"] as? Bool ?? false
         fieldFocus = options?["fieldFocus"] as? Bool ?? false
+        fieldInput = options?["fieldInput"] as? Bool ?? false
         undrawn = options?["undrawn"] as? Bool ?? false
         traitScale = options?["traitScale"] as? Double
         measure = options?["measure"] as? Int
@@ -165,6 +168,42 @@ final class ResidentCanvasPixels {
             witness["firstImagePaintedPixels"] = firstImagePaintedPixels
             phase = "done"
             write(witness)
+            return
+        }
+#endif
+#if CANVAS_FIELD_EVENTS && FIELD
+        if fieldInput {
+            guard let session = host.session,
+                  let id = find("field", session), let field = host.views[id] as? UITextField,
+                  let status = find("status", session), let label = host.views[status] as? UILabel,
+                  let drawing = canvas("drawing", host), !drawing.drawing.bounds.isEmpty else { return }
+            guard host.postedRuns == 0, host.acknowledgement == nil else { published(); return }
+            guard let turns = fieldTurns(session) else { return finish("missing Canvas turn record") }
+            switch phase {
+            case "mount":
+                inputTurns = turns
+                guard field.becomeFirstResponder() else { return finish("UIKit refused first responder") }
+                let end = field.endOfDocument
+                field.selectedTextRange = field.textRange(from: end, to: end)
+                phase = "field-edit"
+                field.insertText("B")
+                published()
+            case "field-edit":
+                guard label.text == "AB:0", turns == inputTurns.map({ $0 + 1 }) else {
+                    return finish("Canvas edit did not settle: \(label.text ?? "")")
+                }
+                rows["edit"] = ["text": label.text ?? "", "turns": 1]
+                phase = "field-press"
+                press("tap", host, window)
+                published()
+            case "field-press":
+                guard label.text == "AB:1", turns == inputTurns.map({ $0 + 2 }) else {
+                    return finish("Canvas press did not settle: \(label.text ?? "")")
+                }
+                rows["press"] = ["text": label.text ?? "", "turns": 1]
+                finish(nil)
+            default: break
+            }
             return
         }
 #endif

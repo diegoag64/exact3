@@ -46,7 +46,18 @@
     "editable",
     "focusable",
     "scrolls",
-    "disabled"
+    "disabled",
+    "fieldPolicy",
+    "fieldLiteral",
+    "fieldComputed",
+    "fieldEditable",
+    "fieldReadonly",
+    "fieldInput",
+    "fieldChange",
+    "fieldFocus",
+    "fieldBlur",
+    "fieldKey",
+    "nativeHover"
   ],
   "roles": [
     {
@@ -3119,12 +3130,15 @@
     "content": "https://developer.apple.com/documentation/uikit/uitextcontenttype"
   },
   "native_events": [
-    "activate",
-    "close",
-    "request-close",
-    "navigate"
+    ["activate", 0],
+    ["close", 1],
+    ["request-close", 2],
+    ["navigate", 3],
+    ["key", 6],
+    ["hover-enter", 7],
+    ["hover-leave", 8]
   ],
-  "native_field_events": ["focus", "blur"],
+  "native_field_events": [["focus", 4], ["blur", 5]],
   "native_commands": {
     "show-modal": 1,
     "close": 2,

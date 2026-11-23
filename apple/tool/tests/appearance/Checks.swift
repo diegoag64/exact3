@@ -31,6 +31,17 @@ final class AppearanceChecks {
         guard let host=host else{return}
         if host.snapshot==nil || host.acknowledgement != nil {ticks += 1;if ticks>100{check(false,"did not settle");finish();return};DispatchQueue.main.asyncAfter(deadline:.now()+0.05){self.next()};return}
         ticks=0
+#if HOVER
+        if CommandLine.arguments.contains("--appearance-hover") {
+            for (name, expected) in [("Enabled hover", true), ("Blocked hover", false),
+                                     ("Disabled hover", false), ("Plain label", false)] {
+                let label = host.views.values.compactMap { $0 as? UILabel }.first { $0.text == name }
+                check(label?.isUserInteractionEnabled == expected, name)
+            }
+            finish()
+            return
+        }
+#endif
         let expectedAlpha:CGFloat=[0,0.5,1][stage]
         let fade=UIView();fade.alpha=expectedAlpha
         check(view("Fade")?.alpha==fade.alpha,"alpha")
@@ -56,6 +67,7 @@ final class AppearanceChecks {
                 check(actual.accessibilityTraits.contains(.notEnabled) == !expected.isEnabled, "disabled accessibility")
             }
         }else{check(false,"disabled control missing")}
+#if SNAP
         if let scroll=host.views.values.compactMap({$0 as? UIScrollView}).first {
             check(scroll.delegate === host,"snap delegate attached");check(!scroll.isPagingEnabled,"variable positions use the delegate")
             check(abs(scroll.contentSize.width-900)<0.5,"scroll extent")
@@ -67,6 +79,7 @@ final class AppearanceChecks {
                 check(abs(actual.x-expected.x)<0.000001 && actual.y==expected.y,"snap at \(x): \(actual.x) expected \(expected.x)")
             }
         }else{check(false,"scroll missing")}
+#endif
         if stage<2 {
             button("Toggle disabled")?.sendActions(for:.touchUpInside)
             button("Advance")?.sendActions(for:.touchUpInside)

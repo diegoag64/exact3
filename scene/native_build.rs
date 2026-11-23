@@ -1,20 +1,37 @@
 //! Typed input traits and UIKit mappings declared in the scene table.
 use super::*;
+
+fn numbered_events(rows: &[Value]) -> impl Iterator<Item = (usize, &str)> {
+    rows.iter().map(|row| {
+        let wire = usize::try_from(row[1].as_u64().unwrap()).unwrap();
+        (wire, s(&row[0]))
+    })
+}
+
 pub fn generate(table: &Value, rust: &mut String, swift: &mut String) {
     if list(&table["tables"]).iter().any(|r| r["feature"] == "admission") {
         enumeration(rust, swift, "ScopeScheme", list(&table["scope_schemes"]));
         enumeration(rust, swift, "ScopeAccent", list(&table["scope_accents"]));
     }
     if let Some(events) = table["native_events"].as_array() {
+        let mut events = numbered_events(events).collect::<Vec<_>>();
+        events.sort_unstable_by_key(|row| row.0);
         let mut fields = events.clone();
-        fields.extend_from_slice(list(&table["native_field_events"]));
+        fields.extend(numbered_events(list(&table["native_field_events"])));
+        fields.sort_unstable_by_key(|row| row.0);
         let (mut core_swift, mut field_swift) = (String::new(), String::new());
         if env::var_os("CARGO_CFG_EXACT_CANVAS_FIELD_EVENTS").is_some() {
-            enumeration(rust, &mut field_swift, "NativeEvent", &fields);
-            enumeration(&mut String::new(), &mut core_swift, "NativeEvent", events);
+            enumeration_numbered(rust, &mut field_swift, "NativeEvent", &fields, None);
+            enumeration_numbered(&mut String::new(), &mut core_swift, "NativeEvent", &events, None);
         } else {
-            enumeration(rust, &mut core_swift, "NativeEvent", events);
-            enumeration(&mut String::new(), &mut field_swift, "NativeEvent", &fields);
+            enumeration_numbered(rust, &mut core_swift, "NativeEvent", &events, None);
+            enumeration_numbered(
+                &mut String::new(),
+                &mut field_swift,
+                "NativeEvent",
+                &fields,
+                None,
+            );
         }
         w!(swift, "#if CANVAS_FIELD_EVENTS\n{field_swift}#else\n{core_swift}#endif\n");
     }

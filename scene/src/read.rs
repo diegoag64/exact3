@@ -270,3 +270,32 @@ impl Snapshot {
         self.row::<DocumentTitle>(id).map(|(_, title)| title.as_str())
     }
 }
+
+#[cfg(exact_native)]
+impl Snapshot {
+    /// A posted input can arrive before the scene has published an earlier navigation turn.
+    pub fn reader_visits_match(
+        &self,
+        kernel: &exact_kernel::Kernel,
+        visits: &[(u64, String)],
+        presented: Option<PresentedStack<'_>>,
+    ) -> bool {
+        visits.len() == self.sides.entries.len()
+            && visits.iter().enumerate().all(|(order, (visit, _))| {
+                self.sides.entries.get(visit).is_some_and(|(entry, _)| {
+                    let expected =
+                        Entry::new(*visit, 0, 0, order as u32, 0, 0).with_selection(presented);
+                    (entry.order, entry.presented_stack)
+                        == (expected.order, expected.presented_stack)
+                        && kernel.node(entry.node).is_some()
+                        && crate::receipts::navigation_binding(kernel, entry.node).is_ok_and(
+                            |binding| {
+                                binding.is_some_and(|(id, outlet, _)| {
+                                    (id, outlet) == (*visit, entry.outlet)
+                                })
+                            },
+                        )
+                })
+            })
+    }
+}

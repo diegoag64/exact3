@@ -26,6 +26,8 @@ pub mod text;
 mod walk;
 pub use producer::Producer;
 pub use snapshot::Snapshot;
+#[cfg(exact_native)]
+pub use walk::InputFlags;
 pub use walk::{walk, Access, Facts};
 use walk::{walk_into, Sink};
 

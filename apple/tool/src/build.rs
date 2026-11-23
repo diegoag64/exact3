@@ -403,6 +403,9 @@ fn build_at(
     );
     let mut test_identifiers = false;
     let mut vectors = false;
+    let (mut field_policy, mut field_input, mut field_keys, mut hover) =
+        (false, false, false, false);
+    let mut field_change = false;
     let mut image_reports = false;
     let mut routed_paint = false;
     let mut typography = resident.is_some();
@@ -509,7 +512,20 @@ fn build_at(
         }
         alerts |= crate::selection::alerts(&plan);
         accessibility |= alerts;
-        if alerts || hrefs || canvas_field_events {
+        field = resident.is_some() || crate::selection::native(&plan, "Field");
+        field_policy = resident.is_some() || crate::selection::field_policy(&plan);
+        field_change = crate::selection::field_handles(&plan, exact_plan::EventKind::Change);
+        field_input = resident.is_some()
+            || field_change
+            || crate::selection::field_handles(&plan, exact_plan::EventKind::Input);
+        field_keys = (resident.is_some() && !canvas)
+            || crate::selection::field_handles(&plan, exact_plan::EventKind::Key);
+        hover = (resident.is_some() && !canvas)
+            || plan
+                .handlers
+                .iter()
+                .any(|handler| handler.event == exact_plan::EventKind::Hover);
+        if alerts || hrefs || canvas_field_events || field_keys || hover {
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }
         native_hints |= crate::selection::native_hints(&plan)
@@ -519,7 +535,9 @@ fn build_at(
             || snap
             || nav_chrome
             || hrefs
-            || viewport;
+            || viewport
+            || field_policy
+            || hover;
         if alerts {
             sources.push(root().join("apple/swift/Dialogs.swift"));
         }
@@ -533,7 +551,7 @@ fn build_at(
             crate::selection::swift_registry(&bytes)?
         };
         navigation = router;
-        appearance = canvas || colour_scopes || crate::selection::appearance(&plan);
+        appearance = canvas || colour_scopes || hover || crate::selection::appearance(&plan);
         routed_paint = navigation && (resident.is_some() || crate::selection::emits_paint(&plan));
         text_styles =
             canvas || resident.is_some() || crate::selection::text_styles(&plan) || typography;
@@ -640,7 +658,6 @@ fn build_at(
         }
         heading = navigation || crate::selection::heading(&plan);
         button = resident.is_some() || crate::selection::native(&plan, "Button");
-        field = resident.is_some() || crate::selection::native(&plan, "Field");
         if reports {
             sources.push(root().join("apple/swift/Reports.swift"));
         }
@@ -655,6 +672,35 @@ fn build_at(
         }
         if field {
             sources.push(root().join("apple/swift/Field.swift"));
+        }
+        if field_keys {
+            sources.push(root().join("apple/swift/FieldKeys.swift"));
+        }
+        if hover {
+            sources.push(root().join("apple/swift/Hover.swift"));
+        }
+        if field_policy || field_keys || hover {
+            let prefix = if canvas {
+                "exact_canvas_"
+            } else {
+                "exact_clock_shown_"
+            };
+            let calls = [
+                (field_policy, "install_field_policy"),
+                (field_keys, "install_key_receiver"),
+                (hover, "install_hover_receiver"),
+            ]
+            .into_iter()
+            .filter(|(selected, _)| *selected)
+            .map(|(_, name)| {
+                header += &format!("bool {prefix}{name}(void *);\n");
+                format!("{prefix}{name}(session)")
+            })
+            .collect::<Vec<_>>()
+            .join(" && ");
+            registry += &format!(
+                "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool {{ {calls} }}\n"
+            );
         }
         if development && app == "apple-fields" {
             sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
@@ -938,6 +984,9 @@ fn build_at(
     if scene_admission {
         args.extend(strings(SWIFT_SCENE_ADMISSION));
     }
+    if field_change {
+        args.extend(strings(&["-D", "FIELD_CHANGE"]));
+    }
     if !development {
         args.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
         if !compile_only {
@@ -946,6 +995,13 @@ fn build_at(
     }
     if let Some((_, _, kind)) = resident {
         args.extend(prebuilt::Recipe::new(kind).swift_defines());
+        args.extend(strings(&["-D", "FIELD_POLICY", "-D", "FIELD_INPUT"]));
+        if field_keys {
+            args.extend(strings(&["-D", "FIELD_KEYS"]));
+        }
+        if hover {
+            args.extend(strings(&["-D", "HOVER"]));
+        }
         if canvas_images {
             args.extend(strings(&["-D", "IMAGES", "-D", "IMAGE_CONTROL_HIT"]));
         }
@@ -963,6 +1019,10 @@ fn build_at(
             (heading, "HEADING"),
             (button, "BUTTON"),
             (field, "FIELD"),
+            (field_policy, "FIELD_POLICY"),
+            (field_input, "FIELD_INPUT"),
+            (field_keys, "FIELD_KEYS"),
+            (hover, "HOVER"),
             (appearance, "APPEARANCE"),
             (text_styles, "TEXT_STYLES"),
             (typography, "TYPOGRAPHY"),

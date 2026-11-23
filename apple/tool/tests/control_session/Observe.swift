@@ -40,6 +40,7 @@ final class ControlSession: XCTestCase {
         for (id, seed) in [
             ("own-refused", "field-keeps-rejected"),
             ("ime-cancel-heard", "field-repeats-composition-end"),
+            ("end-unread-text", "field-ignores-policy"),
         ] {
             let index = try XCTUnwrap(cases.firstIndex { $0.id == id })
             let seeded = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.development")
@@ -55,6 +56,71 @@ final class ControlSession: XCTestCase {
             }
             try observe(cases[index], in: seeded, flavor: seed)
             seeded.terminate()
+        }
+    }
+
+    func testNativeReaders() throws {
+        continueAfterFailure = false
+        for flavor in ["release", "development"] {
+            let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.\(flavor)")
+            app.launch()
+            defer { app.terminate() }
+            let page = app.buttons["Native readers"]
+            XCTAssertTrue(page.waitForExistence(timeout: 10), app.debugDescription)
+            page.tap()
+            let field = app.textFields["Keyboard field"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
+            XCTAssertTrue(app.staticTexts["Key 1 ArrowDown|ArrowDown|false"].waitForExistence(timeout: 5))
+            field.typeKey(XCUIKeyboardKey.upArrow, modifierFlags: [])
+            XCTAssertTrue(app.staticTexts["Key 2 ArrowUp|ArrowUp|false"].waitForExistence(timeout: 5))
+            app.buttons["Open prompt"].tap()
+            let alert = app.alerts["Prompt"]
+            let prompt = alert.textFields["Prompt field"]
+            XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+            prompt.tap()
+            prompt.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [])
+            prompt.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
+            alert.buttons["Done"].tap()
+            XCTAssertTrue(app.staticTexts["Key 4 ArrowRight|ArrowRight|false"].waitForExistence(timeout: 5))
+            if XCUIDevice.shared.supportsPointerInteraction {
+                let anchor = app.staticTexts["Pointer anchor"]
+                anchor.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                    .withOffset(CGVector(dx: 60, dy: 0)).hover()
+                XCTAssertTrue(app.staticTexts["Hover 1 true"].waitForExistence(timeout: 5))
+                app.buttons["Below hover"].hover()
+                XCTAssertTrue(app.staticTexts["Hover 2 false"].waitForExistence(timeout: 5))
+                print("CONTROL-READERS \(flavor) keyboard prompt hover")
+            } else {
+                print("CONTROL-READERS \(flavor) keyboard prompt; platform pointer awaited")
+            }
+        }
+    }
+
+    func testUnreadEditorPolicy() {
+        continueAfterFailure = false
+        for flavor in ["release", "development", "field-ignores-policy"] {
+            let seeded = flavor == "field-ignores-policy"
+            let publication = seeded ? "development" : flavor
+            let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.\(publication)")
+            if seeded { app.launchArguments = ["--applier-seed", flavor] }
+            app.launch()
+            defer { app.terminate() }
+            let page = app.buttons["Native readers"]
+            XCTAssertTrue(page.waitForExistence(timeout: 10), app.debugDescription)
+            page.tap()
+            for (label, expected, seedValue) in [
+                ("Unread literal", "Initial", "InitialX"),
+                ("Unread unbound", "", "X"),
+                ("Authored editable", "InitialX", "InitialX"),
+            ] {
+                let field = app.textFields[label]
+                XCTAssertTrue(field.waitForExistence(timeout: 5))
+                field.tap()
+                field.typeText("X")
+                XCTAssertEqual(field.value as? String ?? "", seeded ? seedValue : expected, "\(flavor) \(label)")
+            }
         }
     }
 
@@ -225,9 +291,9 @@ final class ControlSession: XCTestCase {
             let current =
                 board.keys["か"].exists
                 ? "kana"
-                : board.buttons["改行"].exists
+                : board.keys["ー"].exists || board.buttons["改行"].exists
                     ? "romaji"
-                    : board.buttons["return"].exists
+                    : board.keys["q"].exists || board.keys["Q"].exists
                         ? "english"
                         : ""
             if current == mode { return }

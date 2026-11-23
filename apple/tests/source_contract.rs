@@ -80,7 +80,9 @@ fn applier_and_swift_stay_within_their_ceilings() {
             "Href.swift",
             "Chrome.swift",
             "Viewport.swift",
-            "NativeInput.swift"
+            "NativeInput.swift",
+            "FieldKeys.swift",
+            "Hover.swift"
         ]) <= applier
     );
     let files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("swift"))

@@ -1,5 +1,5 @@
 // The UIKit fixture and its expected checkpoints come from the shared control model.
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sequences } from '../../../../web/tests/controls/model/sequences.mjs';
 import { RULE } from '../../../../web/tests/controls/model/session.mjs';
@@ -131,9 +131,13 @@ function fixture(q, number) {
 const census = sequences.map(q => ({ id: q.id, ...classification(q) }));
 const cases = sequences.filter((_, i) => census[i].status === 'driven').map(fixture);
 const root = ['component App', '  state current = 0', '  action advance', '    current = current + 1',
-  '  view', '    column', '      button press=advance width=100 height=32', '        text "Next case"'];
+  '  action readers', `    current = ${cases.length}`,
+  '  view', '    column', '      row', '        button press=advance width=100 height=32', '          text "Next case"',
+  '        button press=readers width=140 height=32', '          text "Native readers"'];
 for (const [number, q] of cases.entries()) root.push(`      if current == ${number}`, `        Case${number}()`);
-writeFileSync(join(out, 'app.contract'), [...root, ...cases.map(q => q.source), ''].join('\n'));
+root.push(`      if current == ${cases.length}`, '        NativeReaders()');
+const readers = readFileSync(new URL('readers.contract', import.meta.url), 'utf8');
+writeFileSync(join(out, 'app.contract'), [...root, ...cases.map(q => q.source), readers].join('\n'));
 writeFileSync(join(out, 'census.json'), JSON.stringify(census, null, 2));
 writeFileSync(join(out, 'cases.swift'),
   'let controlCases = "' + Buffer.from(JSON.stringify(cases.map(({source, ...q}) => q))).toString('base64') + '"\n');

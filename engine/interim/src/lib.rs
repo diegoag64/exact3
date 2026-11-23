@@ -206,6 +206,8 @@ pub struct Interim<S: Answering = Declared> {
     draw_native_visits: std::cell::Cell<[usize; 2]>,
     #[cfg(exact_native)]
     initial_insets: SafeAreaInsets,
+    #[cfg(exact_native)]
+    input_slots: input_slots::InputSlots<S>,
 }
 #[derive(Default)]
 struct Ledger {
@@ -416,6 +418,8 @@ impl<S: Answering> Interim<S> {
             draw_native_visits: Default::default(),
             #[cfg(exact_native)]
             initial_insets: SafeAreaInsets::default(),
+            #[cfg(exact_native)]
+            input_slots: Default::default(),
         })
     }
     pub fn walk(&self) -> Result<Option<Tables>, String> {
@@ -653,6 +657,10 @@ macro_rules! engine {
         if matches!(event, Event::Clock { .. } | Event::Scroll { .. }) {
             return self.input_event(event, false);
         }
+        #[cfg(exact_native)]
+        if matches!(&event, Event::Native { kind, .. } if input_slots::reader(*kind)) {
+            return self.run_reader(event);
+        }
         let (cause, event) = match event {
             Event::Shown { revision, generation, input } => {
                 let Some(runner) = &self.runner else {
@@ -667,6 +675,13 @@ macro_rules! engine {
                 }
             }
             event => (event.clone(), event),
+        };
+        #[cfg(exact_native)]
+        let event = match (event, self.selected_text()) {
+            (Event::Text { node, text }, Some(receive)) => {
+                return receive(self, cause, node, text)
+            }
+            (event, _) => event,
         };
         self.turn(Cause::Event(cause), |me| {
             let event = match event {
@@ -774,6 +789,13 @@ macro_rules! engine {
         };
         #[cfg(all(exact_native, exact_canvas_draw))]
         let facts = Facts { pressed: Some(&pressed), ..presented_stack::facts(&me.at, facts) };
+        #[cfg(exact_native)]
+        let input_flags = me.runner.as_ref().and_then(|runner| me.input_slots.flags(runner));
+        #[cfg(exact_native)]
+        let facts = Facts {
+            input_flags: input_flags.as_ref().map(|read| read as &exact_scene::InputFlags<'_>),
+            ..facts
+        };
         me.runner
             .as_ref()
             .map(|r| me.scene.next(r.kernel(), &facts))
@@ -899,6 +921,11 @@ mod drawing;
 #[cfg(exact_canvas_draw)]
 pub use drawing::{requires_draws, Drawing, DrawingCapability};
 
+#[cfg(exact_native)]
+mod input_slots;
+#[cfg(exact_native)]
+#[doc(hidden)]
+pub use input_slots::KeyBound;
 mod replies;
 mod shown_input;
 pub use input::{CapturedInputs, CapturesShown};

@@ -331,6 +331,29 @@ fn a_non_image_product_refuses_the_live_image_constructor() {
 }
 
 #[test]
+fn ordinary_bound_editors_use_the_existing_text_entry_without_a_policy_slot() {
+    let required = |app| {
+        let path = crate::root().join(format!("apps/{app}/app.contract"));
+        field_policy(&contract::compile_path(&path).unwrap())
+    };
+    for app in [
+        "hello",
+        "apple-images",
+        "apple-navigation",
+        "apple-list",
+        "notes",
+    ] {
+        assert!(!required(app), "{app} installed a field policy");
+    }
+    assert!(required("apple-fields"));
+    let password = contract::compile(
+        "component App\n  state saved = \"\"\n  action save(value: string)\n    saved = value\n  view\n    input type=\"password\" value=saved input=save aria-label=\"Password\"\n",
+    )
+    .unwrap();
+    assert!(field_policy(&password));
+}
+
+#[test]
 fn test_identifier_selection_reads_the_compiled_property() {
     for (attributes, expected) in [("", false), (" testId=\"a\"", true)] {
         let source = format!("component App\n  view\n    text \"testId\"{attributes}\n");

@@ -46,3 +46,67 @@ fn fields_carry_every_trait_and_refuse_tokens_without_a_platform_meaning() {
     assert_eq!((r.content, r.correction_off, r.spelling_off), (0, 0, 0));
     assert!(text.is_empty());
 }
+
+#[test]
+fn publication_calls_field_policy_only_for_editable_nodes() {
+    for rows in [8, 64] {
+        let source = format!(
+            "component App\n  view\n    column\n      input aria-label=\"Field\"\n      for row in range({rows}) key=row\n        text `${{row}}`\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let runner =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+        let calls = std::cell::Cell::new(0);
+        let policy = |_: &exact_kernel::NodeRef<'_>, flags| {
+            if flags & flag::EDITABLE == 0 {
+                return 0;
+            }
+            calls.set(calls.get() + 1);
+            flag::FIELDPOLICY
+        };
+        let facts = Facts { input_flags: Some(&policy), ..Facts::default() };
+        let mut producer = Producer::new(1, 1).unwrap();
+        let started = std::time::Instant::now();
+        producer.publish(runner.kernel(), &facts).unwrap().unwrap();
+        eprintln!("{rows} rows: {} policy reads in {:?}", calls.get(), started.elapsed());
+        assert_eq!(calls.get(), 1, "{rows} rows and one editable field");
+        let shown = producer.snapshot().tables();
+        assert!(shown.items.len() > rows);
+        let count = |flag| shown.items.iter().filter(|item| item.node.flags & flag != 0).count();
+        assert_eq!(count(flag::EDITABLE), 1);
+        assert_eq!(count(flag::FIELDPOLICY), 1);
+    }
+}
+#[test]
+#[cfg(exact_native)]
+fn native_event_wire_values_keep_the_field_reservations() {
+    use exact_scene::NativeEvent;
+    use exact_scene::NativeEvent::*;
+
+    for (wire, event) in [
+        (0, Activate),
+        (1, Close),
+        (2, RequestClose),
+        (3, Navigate),
+        (6, Key),
+        (7, HoverEnter),
+        (8, HoverLeave),
+    ] {
+        assert_eq!(event as u32, wire, "{}", event.name());
+        assert_eq!(NativeEvent::of(wire), Some(event));
+        assert_eq!(NativeEvent::named(event.name()), Some(event));
+    }
+    #[cfg(exact_canvas_field_events)]
+    {
+        assert_eq!(Focus as u32, 4);
+        assert_eq!(Blur as u32, 5);
+        assert_eq!(NativeEvent::of(4), Some(Focus));
+        assert_eq!(NativeEvent::of(5), Some(Blur));
+    }
+    #[cfg(not(exact_canvas_field_events))]
+    {
+        assert_eq!(NativeEvent::of(4), None);
+        assert_eq!(NativeEvent::of(5), None);
+    }
+    assert_eq!(NativeEvent::of(9), None);
+}

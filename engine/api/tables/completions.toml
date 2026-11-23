@@ -465,3 +465,51 @@ shell = "native input refused; no native carrier"
 evidence = "engine/interim/src/shown_input.rs: check_shown, admit_core_shown_native, dispatch_published_shown; engine/interim/src/native.rs: native_event, native_decision; apple/src/captured_native.rs: exact_session_native; apple/images/src/entries.rs: exact_images_native; apple/tool/tests/native_callbacks.rs: native_callbacks_match_their_publication"
 scope = "UIKit Close and RequestClose carry the presented dialog's issuing session and construction, a revision no newer than the publisher's held snapshot, and the live, uncovered node and generation. The image companion also checks its session and live projection. RequestClose dispatches Cancel. A standing commit with preventDefault or an unsupported command records a denial for that request. UIKit dismisses on a matching permission and clears an attempt that received no decision."
 finding = []
+
+[[row]]
+configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "b-field-policy"
+family = "B"
+kind = "input policy"
+protocol = []
+via = ["exact_engine_api::ShownInputs::post_shown"]
+compares = { session = false, generation = true, owner = true }
+in_turn = "unavailable"
+status = "carried"
+interim = "published field policy"
+shell = "no native policy publication"
+evidence = "engine/interim/src/input_slots.rs: field_policy; engine/api/tests/completions/native.rs: field_policy_describes_the_shown_binding"
+scope = "The local read uses the displayed field and generation. Value binding, editability and reader presence travel in that snapshot. The ensuing edit uses the captured shown input row, which checks session and construction as well."
+finding = []
+
+[[row]]
+configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "e-native-key"
+family = "E"
+kind = "input"
+protocol = ["exact_scene::NativeEvent::Key"]
+via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "selected hardware key receiver"
+shell = "native input refused; no native carrier"
+evidence = "engine/interim/src/shown_input.rs: queue_shown, check_shown; engine/interim/src/input_slots.rs: run_reader, live_reader; engine/api/tests/completions/native.rs: native_key_inventory_records_identity_without_the_payload"
+scope = "Posting refuses keyboard records over 256 UTF-8 bytes. The committed turn records the input kind and target with an empty value. The pending key carries session and construction, a nonzero displayed revision at most the publisher's retained revision, and a live text field at that generation with an authored key handler. Disabled, inert and covered owners do not receive a turn."
+finding = []
+
+[[row]]
+configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "e-native-hover"
+family = "E"
+kind = "input"
+protocol = ["exact_scene::NativeEvent::HoverEnter", "exact_scene::NativeEvent::HoverLeave"]
+via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "selected pointer hover receiver"
+shell = "native input refused; no native carrier"
+evidence = "engine/interim/src/shown_input.rs: check_shown; engine/interim/src/input_slots.rs: run_reader, live_reader"
+scope = "The pending hover transition carries session and construction, a nonzero displayed revision at most the publisher's retained revision, and a live node at that generation with an authored hover handler. Disabled, inert and covered owners do not receive a turn."
+finding = []

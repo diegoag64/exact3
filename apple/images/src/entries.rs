@@ -184,9 +184,17 @@ macro_rules! entry {
         ) -> bool {
             let s = &mut *raw.cast::<SelectedSession>();
             *queued = false;
-            match exact_apple_session::captured_session::native_input(
-                *target, kind, request, value, len,
-            ) {
+            let input = s.base.engine().and_then(|loaded| {
+                exact_apple_session::captured_session::native_input(
+                    *target,
+                    kind,
+                    request,
+                    value,
+                    len,
+                    loaded.engine.key_payload_bound(),
+                )
+            });
+            match input {
                 Ok(input) => s.post_native(*shown, *target, input, &mut *queued),
                 Err(error) => s.base.record(Err(error)),
             }

@@ -72,6 +72,38 @@ pub(super) fn declarations(json: &str, app: &Path) -> Declarations {
 }
 
 impl<S: Answering> Interim<S> {
+    #[cfg(exact_native)]
+    pub(super) fn private_turn(
+        &mut self,
+        cause: Cause<Firing<S>>,
+        act: impl FnOnce(&mut Self) -> Verdict,
+    ) -> Verdict {
+        const MASK: &str = "\"•••\"";
+        let verdict = self.turn(cause, act);
+        for write in &mut self
+            .turns
+            .last_mut()
+            .expect("input recorded its turn")
+            .writes
+        {
+            write.value = MASK.into();
+        }
+        if self.map.is_some() {
+            let detail = self
+                .at
+                .details
+                .last_mut()
+                .expect("input recorded its detail");
+            for old in detail.old.iter_mut().flatten() {
+                *old = MASK.into();
+            }
+            if let Some(refusal) = &mut detail.refusal {
+                *refusal = "secure input was refused".into();
+            }
+        }
+        verdict
+    }
+
     #[inline(always)]
     pub(super) fn record_turn(&mut self, turn: Turn<Firing<S>>) {
         self.retire_after_commit(turn.verdict == Verdict::Accepted);
@@ -147,6 +179,10 @@ impl<S: Answering> Interim<S> {
                     exact_scene::NativeEvent::Close => EventKind::Close,
                     exact_scene::NativeEvent::RequestClose => EventKind::Cancel,
                     exact_scene::NativeEvent::Navigate => EventKind::Navigate,
+                    exact_scene::NativeEvent::Key => EventKind::Key,
+                    exact_scene::NativeEvent::HoverEnter | exact_scene::NativeEvent::HoverLeave => {
+                        EventKind::Hover
+                    }
                     #[cfg(exact_canvas_field_events)]
                     exact_scene::NativeEvent::Focus => EventKind::Focus,
                     #[cfg(exact_canvas_field_events)]

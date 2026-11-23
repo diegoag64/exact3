@@ -17,7 +17,11 @@ impl CapturedInputs {
             || plan.handlers.iter().any(|h| {
                 matches!(
                     h.event,
-                    EventKind::Press | EventKind::Input | EventKind::Change
+                    EventKind::Press
+                        | EventKind::Input
+                        | EventKind::Change
+                        | EventKind::Key
+                        | EventKind::Hover
                 )
             });
         (clock || shown || scroll || companion).then_some(Self { clock, shown })

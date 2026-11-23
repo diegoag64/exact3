@@ -55,7 +55,13 @@ final class SessionView: UIView {
 #if FIELD
     var fieldValues: [UInt32: String] = [:]
     var dirtyFields: [UInt32: String?] = [:]
+#if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+    var changeDrafts: [UInt32: ShownTarget] = [:]
+#endif
     var composingFields: [UInt32: String?] = [:]
+#if FIELD_KEYS
+    var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
+#endif
     var postedRuns = 0
 #endif
 #if REPORTS
@@ -146,6 +152,9 @@ final class SessionView: UIView {
             }
 #endif
             guard session != nil else { throw NSError(domain: "session creation refused; inspect the app log", code: 1) }
+#if FIELD_POLICY || FIELD_KEYS || HOVER
+            guard installAppInputs(session!) else { throw NSError(domain: sessionError(), code: 1) }
+#endif
 #if CLOCK && !RESIDENT && !CANVAS
             if !exact_session_live_clock(session!, { hostNow() }) { throw NSError(domain: sessionError(), code: 1) }
             wake.live = true
@@ -163,6 +172,9 @@ final class SessionView: UIView {
         if window != nil, session == nil {
             do {
                 session = try makeMountedCanvasSession()
+#if FIELD_POLICY || FIELD_KEYS || HOVER
+                guard installAppInputs(session!) else { throw NSError(domain: sessionError(), code: 1) }
+#endif
 #if !VIEWPORT
                 take()
 #endif
@@ -222,10 +234,15 @@ final class SessionView: UIView {
 #if ALERTS
     lazy var dialogues = DialogHost(self)
 #if FIELD
+    var adoptedPromptFields: Set<UInt32> = []
     func adoptPromptField(_ id: UInt32,_ field:UITextField) {
         if let replaced = views[id] as? UITextField { retireField(id, replaced) }
         views[id]?.removeFromSuperview();views[id]=field;field.tag=Int(id)
+        adoptedPromptFields.insert(id)
         installField(field); fieldFace(id)
+#if HOVER
+        if let node = snapshot?.node(id) { updateHover(field, node) }
+#endif
 #if TEST_IDENTIFIERS
         updateTestIdentifier(id)
 #endif
@@ -457,7 +474,7 @@ final class SessionView: UIView {
 #endif
 #else
             try apply(revision)
-#if CAPTURED_SHOWN && !ALERTS && !HREFS
+#if CAPTURED_SHOWN && !ALERTS && !HREFS && !FIELD_KEYS && !HOVER
             if let raw = exact_session_shown_identity(session) { snapshot?.authority = ShownAuthority(raw) }
 #endif
 #endif
@@ -624,7 +641,12 @@ final class SessionView: UIView {
 #endif
         for n in revision.nodes {
             let old = snapshot.node(n.node), children = Array(revision.children[Int(n.children_offset)..<Int(n.children_offset) + Int(n.children_count)])
-            let shape = old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation || ((old!.flags ^ n.flags) & (SceneFlag.pressable | SceneFlag.scrolls)) != 0
+#if HOVER
+            let shapeFlags = SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover
+#else
+            let shapeFlags = SceneFlag.pressable | SceneFlag.scrolls
+#endif
+            let shape = old == nil || old!.tier != n.tier || old!.kind != n.kind || old!.generation != n.generation || ((old!.flags ^ n.flags) & shapeFlags) != 0
             if shape || old!.frame != n.frame { geometry.append(n.node) }
             if old == nil || old!.flags != n.flags || old!.kind != n.kind || old!.generation != n.generation { gates.insert(n.node) }
             if shape { replaced.append(n.node) }
@@ -713,7 +735,7 @@ final class SessionView: UIView {
 #if NAVIGATION
         if navChanged { try presentEntries() }
 #endif
-#if (CAPTURED_SHOWN && (HREFS || ALERTS)) || CANVAS_FIELD_EVENTS
+#if (CAPTURED_SHOWN && (HREFS || ALERTS || FIELD_KEYS || HOVER)) || CANVAS_FIELD_EVENTS
         if let session { snapshot.publishNativeInputs(session) }
 #endif
         var touched = Set(revision.nodes.map { $0.node })
@@ -823,9 +845,18 @@ final class SessionView: UIView {
             guard let view = views[id], let n = snapshot.node(id) else { continue }
             worked("gates", id)
             let enabled = !snapshot.inert(id) && n.flags & SceneFlag.disabled == 0
+#if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+            if !enabled { cancelFieldChange(id) }
+#endif
+#if HOVER
+#if !VISUAL_STYLE
+            view.isUserInteractionEnabled = enabled && acceptsPointerInput(view, n)
+#endif
+#else
             view.isUserInteractionEnabled = enabled && (!(view is UILabel) || seeded("touching-labels"))
+#endif
             (view as? UIControl)?.isEnabled = enabled
-#if FIELD
+#if FIELD && !HOVER
             if view is UITextField { view.isUserInteractionEnabled = enabled && n.flags & SceneFlag.editable != 0 }
 #endif
 #if BUTTON
@@ -922,6 +953,9 @@ final class SessionView: UIView {
 #endif
 #if FIELD
         if seeded("field-keeps-destroyed"), let field = views[id] as? UITextField { addSubview(field); field.becomeFirstResponder(); return }
+#if ALERTS
+        adoptedPromptFields.remove(id)
+#endif
         if let field = views[id] as? UITextField { retireField(id, field) }
 #endif
 #if ACCESSIBILITY
@@ -944,7 +978,11 @@ final class SessionView: UIView {
         guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
         worked("updated", id)
 #if APPEARANCE
+#if HOVER
+        let tier = n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
+#else
         let tier = snapshot.tier(n)
+#endif
 #else
         let tier = n.tier // The core packer refuses every table that raises a tier.
 #endif
@@ -1019,6 +1057,9 @@ final class SessionView: UIView {
 #endif
             }
             views[id] = view; view.tag = Int(id)
+#if HOVER
+            updateHover(view, n)
+#endif
             if let label = view as? UILabel {
                 label.font = platformFont(id); label.text = snapshot.text(id); styleText(label, id)
             }
@@ -1075,6 +1116,9 @@ final class SessionView: UIView {
     func mount(_ id: UInt32, ordering: Bool = true, framing: Bool = true) {
         guard let (target, frame) = placement(id) else { return }
         if let object = views[id] {
+#if ALERTS && FIELD
+            if adoptedPromptFields.contains(id) && !seeded("moves-adopted-field") { return }
+#endif
             if (ordering && !seeded("skips-order")) || object.superview !== target { worked("parented", id); target.addSubview(object) }
             if framing { worked("framed", id); object.frame = frame }
 #if SCROLL && VIEWPORT
@@ -1116,7 +1160,8 @@ final class SessionView: UIView {
     func deliverPress(_ shown: ShownTarget) {
         guard let session else { return }
         var target = shown.target, queued = false
-        if !exact_session_press(session, &target, shown.authority.raw, &queued) {
+        let accepted = exact_session_press(session, &target, shown.authority.raw, &queued)
+        if !accepted {
             refuse(sessionError())
         }
         if queued { runPosted(shown: true) }

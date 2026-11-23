@@ -215,3 +215,11 @@ fn only_uikit_with_a_canvas_drawer_admits_a_canvas() {
         "uikit does not present feed (node 4); see scene/tables/scene.json"
     );
 }
+
+#[test]
+fn node_record_keeps_its_wire_layout() {
+    assert_eq!(std::mem::size_of::<Node>(), 40);
+    assert_eq!(std::mem::align_of::<Node>(), 4);
+    assert_eq!(std::mem::offset_of!(Node, flags), 12);
+    assert_eq!(std::mem::offset_of!(Node, children_count), 36);
+}

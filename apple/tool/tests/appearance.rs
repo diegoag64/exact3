@@ -80,3 +80,67 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
     result?;
     deleted
 }
+
+#[test]
+#[ignore = "reads the final interaction gates of a styled UIKit hover product"]
+fn styled_labels_keep_their_hover_gate() -> Result<()> {
+    hourly::catalogue(true)?;
+    let source = root().join("target/lane/styled-hover");
+    fs::create_dir_all(&source).map_err(|error| error.to_string())?;
+    fs::copy(root().join("apps/hello/app.json"), source.join("app.json"))
+        .map_err(|error| error.to_string())?;
+    let path = source.join("app.contract");
+    fs::write(&path, include_str!("appearance/hover.contract"))
+        .map_err(|error| error.to_string())?;
+    let mut products = Vec::new();
+    for development in [false, true] {
+        products.push((
+            development,
+            build::build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "apple-appearance",
+                &path,
+            )?,
+        ));
+    }
+    let mut simulator =
+        Simulator::named_for_automation(&format!("styled-hover-{}", std::process::id()))?;
+    let result = (|| -> Result<()> {
+        for (development, product) in products {
+            let seeds = if development {
+                &["control", "style-drops-hover-label"][..]
+            } else {
+                &["control"][..]
+            };
+            simulator.install(&product)?;
+            for seed in seeds {
+                let arguments = [
+                    "--appearance-suite",
+                    "--appearance-hover",
+                    "--applier-seed",
+                    seed,
+                ];
+                let _ = fs::remove_file(simulator.documents(&product)?.join("appearance.json"));
+                let pid = simulator.start(&product, &arguments)?;
+                let row = simulator.tree(&product, "appearance.json", pid);
+                simulator.stop(pid)?;
+                let row = row?;
+                assert_eq!(row["comparisons"], 4, "{row}");
+                let expected = if *seed == "control" {
+                    serde_json::json!([])
+                } else {
+                    serde_json::json!(["stage 0 Enabled hover"])
+                };
+                assert_eq!(row["failures"], expected, "{development} {seed}");
+            }
+        }
+        Ok(())
+    })();
+    let deleted = simulator.delete();
+    result?;
+    deleted
+}

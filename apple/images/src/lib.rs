@@ -474,3 +474,6 @@ fn reserve_input<S: Answering>(
 ) -> Verdict {
     engine.post(event)
 }
+
+#[cfg(all(test, exact_native, not(feature = "reports")))]
+mod input_order_tests;

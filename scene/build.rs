@@ -61,13 +61,28 @@ fn enumeration_with_default(
     default: Option<&str>,
 ) {
     let values: Vec<(usize, &str)> = values.iter().map(s).enumerate().collect();
-    let cases = lines(&values, |&(i, v)| {
+    enumeration_numbered(rust, swift, name, &values, default);
+}
+
+fn enumeration_numbered(
+    rust: &mut String,
+    swift: &mut String,
+    name: &str,
+    values: &[(usize, &str)],
+    default: Option<&str>,
+) {
+    let cases = lines(values, |&(i, v)| {
         let attribute = if default == Some(v) { "#[default]\n" } else { "" };
         format!("{attribute}{} = {i},", camel(v))
     });
     // One string of every spelling, read by position: smaller than a match over each.
-    let spellings = values.iter().map(|(_, v)| *v).collect::<Vec<_>>().join(" ");
-    let of = lines(&values, |(i, v)| format!("{i} => Some(Self::{}),", camel(v)));
+    let mut spellings = vec![""; values.last().map_or(0, |(wire, _)| wire + 1)];
+    for &(wire, spelling) in values {
+        assert!(spellings[wire].is_empty(), "{name} repeats wire value {wire}");
+        spellings[wire] = spelling;
+    }
+    let spellings = spellings.join(" ");
+    let of = lines(values, |(i, v)| format!("{i} => Some(Self::{}),", camel(v)));
     let derive = "Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize";
     let derive_default = if default.is_some() { ", Default" } else { "" };
     w!(
@@ -78,7 +93,7 @@ fn enumeration_with_default(
          /// This value's spelling in the table.\npub fn name(self) -> &'static str {{ crate::spelling(Self::SPELLINGS, self as u32) }}\n\
          /// The value a record carries.\npub fn of(value: u32) -> Option<Self> {{ match value {{\n{of}_ => None }} }}\n}}\n"
     );
-    let cases = lines(&values, |(i, v)| format!("case {} = {i}", swift_case(v)));
+    let cases = lines(values, |(i, v)| format!("case {} = {i}", swift_case(v)));
     w!(swift, "enum Scene{name}: UInt32 {{\n{cases}}}\n");
 }
 

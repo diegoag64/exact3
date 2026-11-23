@@ -17,6 +17,10 @@ pub unsafe extern "C" fn exact_session_native(
     let result = (|| {
         let kind =
             NativeEvent::of(kind).ok_or("unknown native event; regenerate the scene table")?;
+        let engine = s.engine()?;
+        if let Some(check) = engine.engine.key_payload_bound() {
+            check(kind, len)?;
+        }
         let value = if len == 0 {
             String::new()
         } else {
@@ -24,7 +28,7 @@ pub unsafe extern "C" fn exact_session_native(
                 .map_err(|e| e.to_string())?
                 .into()
         };
-        match s.engine()?.post(Event::Native {
+        match engine.post(Event::Native {
             target: *target,
             kind,
             request,

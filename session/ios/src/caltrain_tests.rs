@@ -248,7 +248,7 @@ fn seed_automatic_insets(host: &mut Ios) {
 }
 
 fn check_remaining_coverage(host: &mut Ios) {
-    let mut remaining = Vec::new();
+    let mut remaining = vec!["station key", "result hover enters", "result hover leaves"];
     let draws = |host: &mut Ios, id: &str| {
         host.send(Record::Texts(id.into()));
         let work = canvas_work(host);
@@ -261,19 +261,6 @@ fn check_remaining_coverage(host: &mut Ios) {
     press(host, "deck-toggle");
     if !draws(host, "deck") {
         remaining.push("stack pixels");
-    }
-    let table: Value =
-        serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();
-    let native_events = table["native_events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(table["native_field_events"].as_array().unwrap());
-    let events = native_events.filter_map(Value::as_str).collect::<Vec<_>>();
-    for (event, missing) in [("key", "station key"), ("hover", "result hover")] {
-        if !events.contains(&event) {
-            remaining.push(missing);
-        }
     }
     let deck = host.send(Record::Open("/web-deck".into()));
     if !matches!(deck.result, Ok(Answered::Opened(Ok(ref url))) if url == "/web-deck")

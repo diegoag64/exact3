@@ -317,7 +317,7 @@ macro_rules! shown_entries {
         }
 
         #[export_name = concat!($prefix, "text")]
-        unsafe extern "C" fn text(raw: *mut c_void, target: *const Target, identity: *const ShownIdentity, bytes: *const u8, len: usize, queued: *mut bool) -> bool {
+        pub(crate) unsafe extern "C" fn text(raw: *mut c_void, target: *const Target, identity: *const ShownIdentity, bytes: *const u8, len: usize, queued: *mut bool) -> bool {
             let session = &mut *raw.cast::<Session<$e>>();
             *queued = false;
             match read(bytes, len) {
@@ -454,6 +454,14 @@ macro_rules! enable {
         shown_entries!($prefix, E);
         #[cfg(exact_native)]
         exact_apple_session::native_entries!($prefix, E);
+        #[cfg(exact_native)]
+        exact_apple_session::native_input_installers!(
+            $prefix,
+            Session<E>,
+            install_field_policy,
+            install_key_receiver,
+            install_hover_receiver,
+        );
     };
     (clock, $prefix:literal, $shown:literal) => {
         clock_entries!($prefix, $shown);

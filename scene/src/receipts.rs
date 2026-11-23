@@ -504,7 +504,7 @@ fn paint_signature(k: &Kernel, id: u32) -> (po::Own, bool, bool, usize) {
         n.children().len(),
     )
 }
-fn navigation_binding(k: &Kernel, id: u32) -> Refused<Option<(u64, u32, Presentation)>> {
+pub(crate) fn navigation_binding(k: &Kernel, id: u32) -> Refused<Option<(u64, u32, Presentation)>> {
     let n = k.node(id).unwrap();
     let Some(visit) = n.props.str(PropId::NavigationKey).and_then(|s| s.parse::<u64>().ok()) else {
         return Ok(None);

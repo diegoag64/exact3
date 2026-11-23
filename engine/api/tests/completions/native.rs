@@ -98,6 +98,7 @@ fn legacy_native_identity_matrix() {
         .map(|id| NativeEvent::of(id).expect("each declared native kind is accepted"))
     {
         let (id, draft) = match kind {
+            NativeEvent::Key | NativeEvent::HoverEnter | NativeEvent::HoverLeave => continue,
             NativeEvent::Activate | NativeEvent::Navigate => ("action", "start"),
             NativeEvent::Close | NativeEvent::RequestClose => ("dialog", "start"),
             #[cfg(exact_canvas_field_events)]
@@ -189,6 +190,18 @@ struct Publication {
 impl Publication {
     fn new(source: &str, companion: bool, session: u64) -> Self {
         let core = Drive::new(captured::<false, true>(source, 7));
+        let companion = companion.then(|| ImageScene::new(session).unwrap());
+        let mut publication = Self { core, companion };
+        publication.present();
+        publication
+    }
+
+    fn selected(source: &str, companion: bool, session: u64) -> Self {
+        let mut engine = captured::<false, true>(source, session);
+        engine.install_field_policy();
+        engine.install_key_receiver();
+        engine.install_hover_receiver();
+        let core = Drive::new(engine);
         let companion = companion.then(|| ImageScene::new(session).unwrap());
         let mut publication = Self { core, companion };
         publication.present();
@@ -943,6 +956,274 @@ fn activated_scene_agrees_with_a_fresh_publication_of_the_settled_state() {
             );
         } else {
             assert_eq!(live.core.shown.tables(), rebuilt.core.shown.tables());
+        }
+    }
+}
+
+pub(super) fn selected_reader_kinds_run_their_authored_handlers() {
+    let source = r#"component App
+  state identity = 1
+  state draft = ""
+  state visible = true
+  state count = 0
+  action keyDown(value: string)
+    count = count + 1
+  action hoverChanged(entered: bool)
+    count = count + 1
+  view
+    column
+      input key=keyDown testId="field" aria-label="field"
+      column hover=hoverChanged testId="box"
+"#;
+    let mut failures = Vec::new();
+    for companion in [false, true] {
+        for (name, id, value) in [
+            ("key", "field", "a\nKeyA\nfalse\nfalse"),
+            ("hover-enter", "box", ""),
+            ("hover-leave", "box", ""),
+        ] {
+            let Some(kind) = NativeEvent::named(name) else {
+                failures.push(format!("{name}: the native carrier has no receiving kind"));
+                continue;
+            };
+            let mut publication = Publication::selected(source, companion, 7);
+            let target = publication.target(id);
+            let shown = publication.core.e.shown_identity();
+            let before = publication.core.e.turns(0).len();
+            let verdict = publication.dispatch(
+                shown,
+                target,
+                Event::Native {
+                    target,
+                    kind,
+                    request: 0,
+                    value: value.into(),
+                },
+            );
+            assert_eq!(verdict, Verdict::Accepted, "{companion} {name}");
+            assert_eq!(publication.core.e.turns(0).len() - before, 1);
+            assert_eq!(publication.core.e.state(&["count".into()]).unwrap(), ["1"]);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+pub(super) fn native_key_inventory_records_identity_without_the_payload() {
+    let source = r#"component App
+  state identity = 1
+  state draft = ""
+  state visible = true
+  state count = 0
+  action readKey(value: string)
+    count = count + 1
+  view
+    input type="password" key=readKey testId="field" aria-label="Password"
+"#;
+    for companion in [false, true] {
+        let mut publication = Publication::selected(source, companion, 7);
+        let target = publication.target("field");
+        let shown = publication.core.e.shown_identity();
+        let kind = NativeEvent::Key;
+        assert_eq!(
+            publication.dispatch(
+                shown,
+                target,
+                Event::Native {
+                    target,
+                    kind,
+                    request: 0,
+                    value: "private-chord".into()
+                },
+            ),
+            Verdict::Accepted
+        );
+        let turns = publication.core.e.turns(0);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(
+            turns[1].cause,
+            Cause::Event(Event::Native {
+                target,
+                kind,
+                request: 0,
+                value: String::new()
+            })
+        );
+    }
+}
+
+pub(super) fn field_policy_describes_the_shown_binding() {
+    use exact_scene::flag;
+    let source = r#"component App
+  state identity = 1
+  state count = 0
+  state draft = ""
+  state visible = true
+  state text = "Bound"
+  state editable = true
+  action edit(value: string)
+    text = value
+  action toggle
+    editable = not editable
+  view
+    column
+      input testId="unbound" aria-label="unbound"
+      input value="Literal" testId="literal" aria-label="literal"
+      input value=text input=edit testId="read" aria-label="read"
+      input value=text readonly=(not editable) testId="editable" aria-label="editable"
+      button press=toggle testId="toggle"
+        text "Toggle"
+"#;
+    let field_flags = |p: &mut Publication, id| {
+        let t = p.target(id);
+        if let Some(images) = &p.companion {
+            images.producer.snapshot().item(t.node).unwrap().node.flags
+        } else {
+            p.core.shown.item(t.node).unwrap().node.flags
+        }
+    };
+    for companion in [false, true] {
+        let mut p = Publication::selected(source, companion, 7);
+        let mask = flag::FIELDPOLICY
+            | flag::FIELDLITERAL
+            | flag::FIELDCOMPUTED
+            | flag::FIELDINPUT
+            | flag::FIELDEDITABLE
+            | flag::FIELDREADONLY;
+        for (id, flags) in [
+            ("unbound", 0),
+            ("literal", flag::FIELDLITERAL),
+            ("read", flag::FIELDCOMPUTED | flag::FIELDINPUT),
+            ("editable", flag::FIELDCOMPUTED | flag::FIELDEDITABLE),
+        ] {
+            assert_eq!(
+                field_flags(&mut p, id) & mask,
+                flag::FIELDPOLICY | flags,
+                "{id}"
+            );
+        }
+        assert_eq!(press(&mut p.core.e, "toggle"), Verdict::Accepted);
+        assert_eq!(p.present(), 1);
+        assert_eq!(
+            field_flags(&mut p, "editable") & mask,
+            flag::FIELDPOLICY | flag::FIELDCOMPUTED | flag::FIELDREADONLY,
+        );
+        let starting_editability = "state editable = true";
+        assert_eq!(source.matches(starting_editability).count(), 1);
+        let cold_source = source.replacen(starting_editability, "state editable = false", 1);
+        let mut cold = Publication::selected(&cold_source, companion, 7);
+        assert_eq!(
+            field_flags(&mut p, "editable") & mask,
+            field_flags(&mut cold, "editable") & mask,
+        );
+    }
+}
+
+#[test]
+fn native_reader_and_policy_rows() {
+    selected_reader_kinds_run_their_authored_handlers();
+    field_policy_describes_the_shown_binding();
+}
+
+#[test]
+fn aborted_key_and_hover_handlers_leave_state_and_publication_as_they_were() {
+    let source = r#"component App
+  state identity = 1
+  state draft = ""
+  state visible = true
+  state count = 0
+  state divisor = 1
+  action badKey(key: string)
+    count = count + 1
+    divisor = 0
+  action badHover(entered: bool)
+    count = count + 1
+    divisor = 0
+  view
+    column
+      input key=badKey hover=badHover testId="field" aria-label="Field"
+      for item in range(1 / divisor) key=item
+        text `${item}`
+"#;
+    for companion in [false, true] {
+        for (kind, value) in [
+            (NativeEvent::Key, "a\nKeyA\nfalse\nfalse"),
+            (NativeEvent::HoverEnter, ""),
+        ] {
+            let mut publication = Publication::selected(source, companion, 7);
+            let target = publication.target("field");
+            let identity = publication.core.e.shown_identity();
+            let before = publication.core.e.turns(0).len();
+            let event = Event::Native {
+                target,
+                kind,
+                request: 0,
+                value: value.into(),
+            };
+            assert_eq!(
+                publication.dispatch(identity, target, event),
+                Verdict::CommitRefused
+            );
+            assert_eq!(
+                publication
+                    .core
+                    .e
+                    .state(&["count".into(), "divisor".into()])
+                    .unwrap(),
+                ["0", "1"]
+            );
+            assert_eq!(publication.core.e.turns(0).len(), before + 1);
+            assert!(publication.no_publication(), "{companion}: {kind:?}");
+        }
+    }
+}
+
+#[test]
+fn navigation_covers_key_and_hover_before_the_next_publication() {
+    let source = r#"routes nav
+  tab home "/"
+    detail "/detail"
+component App
+  state identity = 1
+  state count = 0
+  state draft = ""
+  state visible = true
+  action keyDown(name: string)
+    count = count + 1
+  action pointerMoved(entered: bool)
+    count = count + 1
+  action pushDetail
+    nav = push(nav, path("detail"))
+  view
+    main navigationBack="back" navigationKey=`${top(nav).id}`
+      for t in nav.tabs key=t.name
+        for e in t.stack key=e.id
+          column navigationKey=`${e.id}`
+            if e.name == "home"
+              input key=keyDown hover=pointerMoved testId="field" aria-label="Field"
+              button "Push" press=pushDetail testId="push"
+            else
+              text "Detail"
+"#;
+    for companion in [false, true] {
+        for (kind, value) in [
+            (NativeEvent::Key, "a\nKeyA\nfalse\nfalse"),
+            (NativeEvent::HoverEnter, ""),
+        ] {
+            let mut p = Publication::selected(source, companion, 7);
+            let target = p.target("field");
+            let authority = p.core.e.shown_identity();
+            assert_eq!(press(&mut p.core.e, "push"), Verdict::Accepted);
+            let before = p.core.e.turns(0).len();
+            let native = Event::Native {
+                target,
+                kind,
+                request: 0,
+                value: value.into(),
+            };
+            assert_eq!(p.dispatch(authority, target, native), Verdict::Dropped);
+            assert_eq!(p.core.e.turns(0).len(), before, "{companion}: {kind:?}");
+            assert_eq!(p.core.e.state(&["count".into()]).unwrap(), ["0"]);
         }
     }
 }

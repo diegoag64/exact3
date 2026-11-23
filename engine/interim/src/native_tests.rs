@@ -25,6 +25,17 @@ pub(super) enum Seed {
     #[cfg(exact_canvas_draw)]
     Mount,
     CommitVerdict,
+    ReaderRevision,
+    ReaderGeneration,
+    ReaderLive,
+    ReaderDisabled,
+    ReaderInert,
+    ReaderCovered,
+    ReaderHandler,
+    KeyLength,
+    KeyRecord,
+    #[cfg(debug_assertions)]
+    ReaderWalk,
     #[cfg(debug_assertions)]
     Walk,
 }
@@ -284,3 +295,6 @@ fn seeded_cancel_verdict_disagrees_with_the_standing_commit() {
     assert_eq!(request(Seed::None), (Verdict::Accepted, 1, 0));
     assert_eq!(request(Seed::CommitVerdict), (Verdict::CommitRefused, 0, 0));
 }
+
+#[path = "input_slots_tests.rs"]
+mod input_slots_tests;

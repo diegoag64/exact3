@@ -40,6 +40,19 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
 #endif
         }
     }
+#if HOVER
+    if let hover = view.gestureRecognizers?.first(where: { $0 is SceneHover }) as? SceneHover,
+       let host = hover.host, let node = host.snapshot?.node(UInt32(clamping: view.tag)) {
+        if event?.type == .hover && !host.seeded("hover-box-passes-pointer") {
+#if VISUAL_STYLE
+            return inside && cssCanReceive(view) ? view : nil
+#else
+            return inside ? view : nil
+#endif
+        }
+        if (view is SceneBox || view is UILabel), node.flags & (SceneFlag.pressable | SceneFlag.editable) == 0 { return nil }
+    }
+#endif
     if let box = view as? SceneBox, let host = box.host, let n = host.snapshot?.node(UInt32(box.tag)), n.flags & (SceneFlag.pressable | SceneFlag.editable) == 0 && !host.seeded("box-swallows-press") { return nil }
 #if VISUAL_STYLE
     return inside && cssCanReceive(view) ? view : nil
@@ -48,6 +61,20 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
 #endif
 }
 extension SessionView {
+#if HOVER
+    func acceptsPointerInput(_ view: UIView, _ node: ExactSceneNode) -> Bool {
+        if view is UILabel {
+            if node.flags & SceneFlag.nativeHover != 0 && !seeded("style-drops-hover-label") {
+                return true
+            }
+            return seeded("touching-labels")
+        }
+#if FIELD
+        if view is UITextField { return node.flags & SceneFlag.editable != 0 }
+#endif
+        return true
+    }
+#endif
     func packedColour(_ light: UInt32, _ dark: UInt32) -> UIColor {
         let n = traitCollection.userInterfaceStyle == .dark ? dark : light
         return UIColor(red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255, blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)

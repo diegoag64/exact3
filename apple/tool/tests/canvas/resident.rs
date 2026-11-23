@@ -1067,6 +1067,82 @@ fn canvas_field_delivers_focus_and_blur() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+#[ignore = "types and presses on both standalone Canvas publications"]
+fn canvas_key_product_keeps_its_editor_and_button() -> Result<(), String> {
+    let out = output();
+    let staged = stage(
+        &out,
+        "field-input-app",
+        serde_json::json!({"fieldInput": true}),
+    )?;
+    fs::write(
+        staged.join("app.contract"),
+        r##"component App
+  state value = "A"
+  state taps = 0
+  action edit(text: string)
+    value = text
+  action key(name: string)
+    taps = taps + 10
+  action tap
+    taps = taps + 1
+  view
+    column
+      input value=value input=edit key=key aria-label="Editor" width=180 height=40 testId="field"
+      button "Tap" press=tap width=180 height=44 testId="tap"
+      text `${value}:${taps}` testId="status"
+      canvas surface=rectangle(36,"#d02020") width=160 height=32 testId="drawing"
+"##,
+    )
+    .map_err(|error| error.to_string())?;
+    let mut products = Vec::new();
+    for development in [false, true] {
+        products.push(
+            build_app_from(
+                Options {
+                    simulator: true,
+                    development,
+                    reference: false,
+                },
+                "canvas-field-input",
+                &staged.join("app.contract"),
+            )
+            .map_err(|error| error.to_string())?,
+        );
+    }
+    let mut device =
+        Simulator::named_for_automation(&format!("canvas-field-input-{}", std::process::id()))
+            .map_err(|error| error.to_string())?;
+    let result = (|| -> Result<(), String> {
+        for product in products {
+            device
+                .install(&product)
+                .map_err(|error| error.to_string())?;
+            let pid = device
+                .start(&product, &[])
+                .map_err(|error| error.to_string())?;
+            let read = device.tree(&product, "canvas-resident.json", pid);
+            device.stop(pid).map_err(|error| error.to_string())?;
+            let row = read.map_err(|error| error.to_string())?;
+            assert_eq!(
+                row["edit"],
+                serde_json::json!({"text": "AB:0", "turns": 1}),
+                "{row}"
+            );
+            assert_eq!(
+                row["press"],
+                serde_json::json!({"text": "AB:1", "turns": 1}),
+                "{row}"
+            );
+        }
+        Ok(())
+    })();
+    let deleted = device.delete().map_err(|error| error.to_string());
+    result?;
+    deleted
+}
+
 fn check_canvas_field_entries(symbols: &str) -> Result<(), String> {
     let contains = |symbol| {
         symbols

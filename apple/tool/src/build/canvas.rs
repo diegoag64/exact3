@@ -20,13 +20,11 @@ pub(super) fn prepare(
     plan: &exact_plan::Plan,
 ) -> Result<CanvasProduct> {
     let images = crate::selection::native(plan, "Image");
-    let field_events = plan.nodes.iter().any(|node| {
-        node.node_type == exact_kernel::NodeType::TextInput as u8
-            && node.handlers.iter().any(|handler| {
-                use exact_plan::EventKind::{Blur, Focus};
-                matches!(plan.handler(handler).event, Blur | Focus)
-            })
-    });
+    use exact_plan::EventKind::{Blur, Change, Focus, Hover, Key};
+    let field_events = [Blur, Change, Focus, Key]
+        .iter()
+        .any(|&event| crate::selection::field_handles(plan, event))
+        || plan.handlers.iter().any(|handler| handler.event == Hover);
     let workspace = root();
     let (data, package, source) = exact_engine_carrier::drawing_module(app)?;
     let patches = exact_engine_carrier::patches(

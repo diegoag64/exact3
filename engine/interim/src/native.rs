@@ -198,6 +198,9 @@ impl<S: Answering> Interim<S> {
             }
         };
         let result = match kind {
+            NativeEvent::Key | NativeEvent::HoverEnter | NativeEvent::HoverLeave => {
+                unreachable!("a captured input selects its reader before legacy dispatch")
+            }
             NativeEvent::Activate => dispatch(exact_plan::EventKind::Press, Raw::Press),
             NativeEvent::Close => dispatch(exact_plan::EventKind::Close, Raw::Close),
             #[cfg(exact_canvas_field_events)]

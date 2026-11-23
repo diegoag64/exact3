@@ -335,3 +335,50 @@ fn canvas_resident_simulator_without_app_calls_links_its_clock() -> Result<()> {
     fs::remove_dir_all(&out).map_err(|error| error.to_string())?;
     result
 }
+
+#[test]
+#[ignore = "links a standalone Canvas plan with a clock and a key receiver"]
+fn canvas_standalone_simulator_links_its_clock_and_key_reader() -> Result<()> {
+    use std::fs;
+    let root = exact_apple_tool::root();
+    let out = root
+        .join("target/compile-only/canvas-clock-reader")
+        .join(std::process::id().to_string());
+    let staged = out.join("source");
+    let source = staged.join("app.contract");
+    let fixture = root.join("apple/tool/tests/canvas/resident");
+    fs::create_dir_all(staged.join("data/src")).map_err(|error| error.to_string())?;
+    for file in ["app.json", "data/Cargo.toml", "data/src/lib.rs"] {
+        fs::copy(fixture.join(file), staged.join(file)).map_err(|error| error.to_string())?;
+    }
+    fs::write(
+        &source,
+        r##"component App
+  state presses = 0
+  state ticked = false
+  action readKey(key: string)
+    presses = presses + 1
+  action tick
+    ticked = true
+  task timer when not ticked
+    after(300, tick)
+  view
+    column
+      input key=readKey aria-label="Keyboard" width=160 height=32
+      canvas surface=rectangle(36, "#d02020") width=160 height=32
+"##,
+    )
+    .map_err(|error| error.to_string())?;
+    let result = build::build_app_from(
+        build::Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "canvas-clock-reader",
+        &source,
+    )
+    .map(|product| assert!(product.executable.is_file()));
+    fs::remove_dir_all(&out).map_err(|error| error.to_string())?;
+    result
+}

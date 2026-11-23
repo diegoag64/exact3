@@ -22,6 +22,8 @@ use exact_kernel::{ControlKind, Kernel, NodeRef, PropId, StyleMask, TextAlign};
 
 /// The selected reader of a node's accessibility state and progress (R11).
 pub type Access = fn(&exact_kernel::PropList, Kind) -> Refused<(u32, u32)>;
+#[cfg(exact_native)]
+pub type InputFlags<'a> = dyn Fn(&NodeRef<'_>, u32) -> u32 + 'a;
 
 /// What the engine knows beside the kernel.
 #[derive(Clone, Copy, Default)]
@@ -42,6 +44,8 @@ pub struct Facts<'a> {
     pub pressed: Option<&'a dyn Fn(u32) -> bool>,
     #[cfg(exact_native)]
     pub presented: Option<crate::PresentedStack<'a>>,
+    #[cfg(exact_native)]
+    pub input_flags: Option<&'a InputFlags<'a>>,
 }
 impl Facts<'_> {
     /// The route `visit` names, or 0 when the engine gave none.
@@ -283,6 +287,10 @@ pub(crate) fn record<S: Sink>(
     }
     let (f, parent) = (n.frame, n.parent.and_then(|p| kernel.node(p)));
     let (x, y) = parent.map_or((f.x, f.y), |p| (f.x - p.frame.x, f.y - p.frame.y));
+    #[cfg(exact_native)]
+    if let Some(read) = facts.input_flags {
+        flags |= read(n, flags);
+    }
     let record = Node::new(node, n.key.generation, kind as u32, flags, x, y, f.width, f.height);
     let inline = |c: &u32| kernel.node(*c).is_some_and(|c| c.is_inline_run());
     let children = n.children().into_iter().filter(|c| !inline(c)).collect();

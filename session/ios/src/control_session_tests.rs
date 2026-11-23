@@ -1,5 +1,6 @@
-//! Drives the shared control sequences through real UIKit input on a pooled simulator.
+//! Drives the shared control sequences through real UIKit input.
 use crate::pool::Device;
+use exact_apple_tool::simulator::Simulator;
 use exact_apple_tool::{build, root, run, strings};
 use exact_session_host::lease::Holder;
 use serde_json::{json, Value};
@@ -147,8 +148,9 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
         release.map_err(|e| e.to_string())?,
         development.map_err(|e| e.to_string())?,
     );
-    let holder = Holder::current("native-controls", &source)?;
-    let mut device = Device::lease(holder, &release.identifier, true, |_| Ok(()))?;
+    let mut device =
+        Simulator::named_for_automation(&format!("native-controls-{}", std::process::id()))
+            .map_err(|error| error.to_string())?;
     let report = (|| {
         device.install(&release)?;
         device.install(&development)?;
@@ -162,7 +164,13 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
     })();
     let returned = device.delete();
     let report = report?;
-    returned?;
+    returned.map_err(|error| error.to_string())?;
+    for witness in report
+        .lines()
+        .filter_map(|line| line.strip_prefix("CONTROL-READERS "))
+    {
+        eprintln!("{witness}");
+    }
     let observations = report
         .lines()
         .filter_map(|line| line.strip_prefix("CONTROL-CENSUS "))
@@ -173,7 +181,7 @@ fn observe() -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
 }
 
 #[test]
-#[ignore = "drives both native publications with XCTest on a pooled simulator"]
+#[ignore = "drives both native publications with XCTest on an owned simulator"]
 fn native_control_sequences() {
     let (census, mut observed) = observe().unwrap_or_else(|error| panic!("{error}"));
     let seeds = observed
@@ -185,9 +193,21 @@ fn native_control_sequences() {
         let report = json!({ "classification": census, "observations": observed, "seeds": seeds });
         fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     }
-    let [seed, composition] = seeds.as_slice() else {
-        panic!("the two seeds produced {} observations", seeds.len());
+    let [seed, composition, policy] = seeds.as_slice() else {
+        panic!("the three seeds produced {} observations", seeds.len());
     };
+    assert_eq!(policy["flavor"], "field-ignores-policy");
+    assert_eq!(policy["id"], "end-unread-text");
+    let policy_steps = policy["steps"].as_array().unwrap();
+    assert!(
+        policy_steps.iter().any(|step| {
+            step["kind"] == "type"
+                && step["host"] != step["expectedHost"]
+                && step["app"] == step["expectedApp"]
+        }),
+        "the policy seed leaves an edit in a readonly field: {policy}"
+    );
+    eprintln!("field policy seed refused: the editor accepted readonly input");
     assert_eq!(seed["flavor"], "field-keeps-rejected");
     let seed_steps = seed["steps"].as_array().unwrap();
     let (edit, preceding) = seed_steps.split_last().unwrap();
@@ -232,29 +252,6 @@ fn native_control_sequences() {
     let mut checkpoints = 0;
     for row in driven {
         let id = row["id"].as_str().unwrap();
-        let awaited = match id {
-            "own-unbound-text" => Some("the scene must distinguish a field with no bound value"),
-            "end-unread-editable" | "end-unread-editable-turn" => {
-                Some("the scene must carry authored editability and reader presence")
-            }
-            "own-change-equal"
-            | "own-change-refused"
-            | "turn-wins"
-            | "turn-unrelated-draft"
-            | "turn-unrelated-work"
-            | "turn-equal-draft"
-            | "turn-shared-equal"
-            | "turn-derived-equal"
-            | "turn-derived-draft"
-            | "turn-disables"
-            | "turn-refused"
-            | "ime-cancel-keeps-draft"
-            | "door-removed-draft"
-            | "door-removed-change" => {
-                Some("UIKit needs the field's change reader and a typed change delivery")
-            }
-            _ => None,
-        };
         for flavor in ["release", "development"] {
             expected += 1;
             let hits: Vec<_> = observed
@@ -270,46 +267,43 @@ fn native_control_sequences() {
             let steps = hit["steps"].as_array().unwrap();
             assert!(!steps.is_empty(), "{hit}");
             checkpoints += steps.len();
-            let mismatches: Vec<_> = steps
-                .iter()
-                .enumerate()
-                .filter(|(_, step)| step["agrees"] != true)
-                .collect();
-            match (awaited, mismatches.as_slice()) {
-                (Some(reason), [(_, first), ..])
-                    if first["kind"] == "type" && first["app"] == first["expectedApp"] =>
-                {
-                    eprintln!("{flavor} {id} awaits {reason}");
-                }
-                (Some(reason), [(_, first)])
-                    if matches!(first["kind"].as_str(), Some("commit" | "abandon" | "blur"))
-                        && first["host"] == first["expectedHost"]
-                        && first["app"] != first["expectedApp"] =>
-                {
-                    eprintln!("{flavor} {id} awaits {reason}");
-                }
-                (Some(reason), []) => failures.push(format!(
-                    "{flavor} {id} agrees; remove its awaited entry ({reason})"
-                )),
-                (_, []) => matched += 1,
-                (_, differences) => {
-                    for (index, step) in differences {
-                        failures.push(format!("{flavor} {id} at {index}: {step}"));
-                    }
-                }
+            let before = failures.len();
+            for (index, step) in control_mismatches(steps) {
+                failures.push(format!("{flavor} {id} at {index}: {step}"));
+            }
+            if failures.len() == before {
+                matched += 1;
             }
         }
     }
-    assert!(
-        expected >= 68,
-        "accepted {expected} sequence and publication pairs"
-    );
+    assert_eq!(expected, 68, "sequence and publication pairs");
     assert_eq!(observed.len(), expected, "unexpected sequence observations");
     eprintln!(
         "{matched}/{expected} sequence and publication pairs agree across {checkpoints} checkpoints; {} unexpected mismatches",
         failures.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn control_mismatches(steps: &[Value]) -> impl Iterator<Item = (usize, &Value)> {
+    steps.iter().enumerate().filter(|(_, step)| {
+        step["host"] != step["expectedHost"] || step["app"] != step["expectedApp"]
+    })
+}
+
+#[test]
+fn control_census_reports_every_disagreement_even_after_an_editor_only_difference() {
+    let steps = [
+        json!({"kind":"focus", "host":{"t":"A"}, "expectedHost":{"t":"A"}, "app":"A", "expectedApp":"A"}),
+        json!({"kind":"type", "host":{"t":"A"}, "expectedHost":{"t":"B"}, "app":"A", "expectedApp":"A"}),
+        json!({"kind":"blur", "host":{"t":"B"}, "expectedHost":{"t":"B"}, "app":"regression", "expectedApp":"B"}),
+    ];
+    assert_eq!(
+        control_mismatches(&steps)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
 }
 
 #[test]

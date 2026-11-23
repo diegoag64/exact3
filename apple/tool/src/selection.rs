@@ -196,21 +196,23 @@ fn check_canvas_colour(
                 && binding.id == exact_kernel::PropId::ColorSpace as u16
         })
     {
-        use exact_plan::{Opcode, StrId};
-        let bytes = plan.read_code(plan.code(binding.expr)).0;
-        let colour = match bytes {
-            [op, index @ .., ret]
-                if *op == Opcode::Str as u8 && index.len() == 4 && *ret == Opcode::Return as u8 =>
-            {
-                plan.str(StrId(u32::from_le_bytes(index.try_into().unwrap())))
-            }
-            _ => "computed",
-        };
+        let colour = literal_string(plan, binding.expr).unwrap_or("computed");
         if colour != "srgb" {
             return Err(format!("UIKit cannot present Canvas plan node {site} (surface `{name}`): color-space `{colour}`; use `srgb`").into());
         }
     }
     Ok(())
+}
+
+fn literal_string(plan: &exact_plan::Plan, expr: exact_plan::Code) -> Option<&str> {
+    use exact_plan::{Opcode, StrId};
+    let [op, index @ .., ret] = plan.read_code(plan.code(expr)).0 else {
+        return None;
+    };
+    if *op != Opcode::Str as u8 || *ret != Opcode::Return as u8 {
+        return None;
+    }
+    Some(plan.str(StrId(u32::from_le_bytes(index.try_into().ok()?))))
 }
 
 pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
@@ -361,6 +363,49 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
                         .any(|p| Some(u64::from(p.node_type)) == n["id"].as_u64())
             })
         })
+}
+
+/// A field with a value and only an input handler already uses the ordinary editor.
+pub(crate) fn field_policy(plan: &exact_plan::Plan) -> bool {
+    use exact_kernel::{NodeType, PropId};
+    use exact_plan::{BindingKind, EventKind};
+    plan.nodes
+        .iter()
+        .filter(|node| node.node_type == NodeType::TextInput as u8)
+        .any(|node| {
+            let mut has_value = false;
+            for id in node.bindings.iter() {
+                let binding = plan.binding(id);
+                if binding.kind == BindingKind::Prop {
+                    match PropId::from_wire(binding.id) {
+                        Some(PropId::Value) => has_value = true,
+                        Some(PropId::Editable) => return true,
+                        Some(PropId::Type)
+                            if literal_string(plan, binding.expr)
+                                .is_none_or(|value| value.eq_ignore_ascii_case("password")) =>
+                        {
+                            return true
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut handlers = node.handlers.iter();
+            !has_value
+                || !matches!((handlers.next(), handlers.next()),
+                    (Some(id), None) if plan.handler(id).event == EventKind::Input)
+        })
+}
+
+/// Apple installs readers only for the compiled handlers they can receive.
+pub(crate) fn field_handles(plan: &exact_plan::Plan, event: exact_plan::EventKind) -> bool {
+    plan.nodes.iter().any(|node| {
+        node.node_type == exact_kernel::NodeType::TextInput as u8
+            && node
+                .handlers
+                .iter()
+                .any(|handler| plan.handler(handler).event == event)
+    })
 }
 
 fn scene_table() -> serde_json::Value {

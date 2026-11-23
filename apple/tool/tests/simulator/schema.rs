@@ -686,15 +686,59 @@ fn every_published_field_has_operations_or_a_named_reason() {
             other => panic!("role {}: presented, refused = {other:?}", role["name"]),
         }
     }
-    assert_eq!(
-        schema["flags"].as_array().unwrap().len(),
-        5,
-        "add operations for the new scene flag"
-    );
+    for (position, name) in schema["flags"].as_array().unwrap().iter().enumerate() {
+        let name = name.as_str().unwrap();
+        let field = format!("Node.flags.{name}");
+        let actions: Vec<_> = ops
+            .iter()
+            .filter(|op| op.field == field)
+            .map(|op| op.action)
+            .collect();
+        if actions.is_empty() {
+            check_flag_revisions(name, 1u32.checked_shl(position as u32).unwrap());
+        } else {
+            assert_eq!(actions, ["set", "change", "remove"], "{field}");
+        }
+    }
     eprintln!(
         "field table: {fields} fields, {} operations, {reasons} named reasons",
         ops.len()
     );
+}
+
+fn check_flag_revisions(name: &str, bit: u32) {
+    let mut t = base();
+    let kind = if name.starts_with("field") {
+        Kind::Field
+    } else {
+        Kind::Box
+    };
+    item(&mut t, 1).node.kind = kind as u32;
+    let initial = kind.flags();
+    let reader = super::reader::Reader::new();
+    let mut producer = Producer::new(1, 1).unwrap();
+    for flags in [initial, initial | bit, initial] {
+        item(&mut t, 1).node.flags = flags;
+        let revision = producer
+            .next(t.clone())
+            .unwrap()
+            .expect("each flag transition publishes");
+        let ack = Acknowledgement::new(1, revision.header.revision, 1);
+        unsafe {
+            assert!(
+                exact_apple_session::exact_snapshot_apply(
+                    reader.0,
+                    (&revision as *const Revision).cast()
+                ),
+                "{name}"
+            );
+            let held = exact_apple_session::exact_snapshot_node(reader.0, 1)
+                .as_ref()
+                .unwrap();
+            assert_eq!(held.flags, flags, "{name}");
+        }
+        producer.acknowledge(&ack).unwrap();
+    }
 }
 
 /// Why UIKit refuses a revision of one node of `kind`, with `role` authored, if it does.

@@ -94,6 +94,7 @@ pub fn verify(table: &Inventory) -> Vec<String> {
                 "clock",
                 "host fact",
                 "input",
+                "input policy",
                 "update control",
                 "durable receiver",
                 "executor reply",
@@ -401,7 +402,7 @@ fn seeded_missing_native_receiver_is_refused() {
 
 #[test]
 fn completion_summary_counts_rows_status_and_identity_findings() {
-    assert_eq!(summary(&load()), "findings=4 native=0; rows=28 carried=11 interface=4 refused=0 absent=13; carried compares session=10 generation=10 owner=10; fully compared carried families cover 128/2379 sites");
+    assert_eq!(summary(&load()), "findings=4 native=0; rows=31 carried=14 interface=4 refused=0 absent=13; carried compares session=12 generation=13 owner=13; fully compared carried families cover 128/2379 sites");
 }
 
 #[test]

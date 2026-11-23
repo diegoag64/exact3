@@ -23,6 +23,10 @@ pub trait Platform {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics;
 }
 pub type Node = u32;
+/// Maximum UTF-8 bytes in a posted native keyboard record.
+#[cfg(exact_native)]
+pub const MAX_NATIVE_KEY_BYTES: usize = 256;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
     #[cfg(exact_native)]

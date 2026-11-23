@@ -157,7 +157,11 @@ fn completion_matrix() {
             }
             "clock" => ("clock", [true, true, true]),
             "input" if row.id == "b-shown" => ("shown", [true, true, true]),
+            "input" if matches!(row.id.as_str(), "e-native-key" | "e-native-hover") => {
+                ("readers", [true, true, true])
+            }
             "input" if row.id.starts_with("e-native-") => ("native", [true, true, true]),
+            "input policy" => ("policy", [false, true, true]),
             "host fact" => ("images", [true, true, true]),
             "input" | "browser event"
                 if row
@@ -184,6 +188,13 @@ fn completion_matrix() {
             match group {
                 #[cfg(exact_native)]
                 "native" => native::completion_native_identity_matrix(),
+                #[cfg(exact_native)]
+                "readers" => {
+                    native::selected_reader_kinds_run_their_authored_handlers();
+                    native::native_key_inventory_records_identity_without_the_payload();
+                }
+                #[cfg(exact_native)]
+                "policy" => native::field_policy_describes_the_shown_binding(),
                 #[cfg(exact_canvas_draw)]
                 "draws" => {
                     replies::draws_cannot_answer_http();
@@ -218,7 +229,7 @@ fn completion_matrix() {
     }
     assert_eq!(
         tested.len(),
-        6 + usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
+        6 + 3 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
     );
 }
 

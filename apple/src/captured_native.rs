@@ -2,6 +2,19 @@
 use super::*;
 use exact_scene::NativeEvent;
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! native_input_installers {
+    ($prefix:literal, $session:ty, $($name:ident),+ $(,)?) => {$(
+        #[export_name = concat!($prefix, stringify!($name))]
+        unsafe extern "C" fn $name(raw: *mut std::ffi::c_void) -> bool {
+            let session = &mut *raw.cast::<$session>();
+            let result = session.engine().map(|loaded| loaded.engine.$name());
+            session.record(result)
+        }
+    )+};
+}
+
 /// # Safety
 /// Value contains len readable UTF-8 bytes.
 #[doc(hidden)]
@@ -11,8 +24,12 @@ pub unsafe fn native_input(
     request: u64,
     value: *const u8,
     len: usize,
+    key_bound: Option<exact_engine_interim::KeyBound>,
 ) -> Result<Event, String> {
     let kind = NativeEvent::of(kind).ok_or("unknown native event; regenerate the scene table")?;
+    if let Some(check) = key_bound {
+        check(kind, len)?;
+    }
     let value = if len == 0 {
         String::new()
     } else {
@@ -48,15 +65,19 @@ macro_rules! native_entries {
             let s = &mut *raw.cast::<$crate::captured_session::Session<$engine>>();
             *queued = false;
             let target = *target;
-            let verdict = $crate::captured_session::native_input(target, kind, request, value, len)
-                .and_then(|input| {
-                    Ok(s.engine()?.engine.post_shown(
-                        *identity,
-                        target.revision,
-                        target.generation,
-                        input,
-                    ))
-                });
+            let verdict = s.engine().and_then(|loaded| {
+                let input = $crate::captured_session::native_input(
+                    target,
+                    kind,
+                    request,
+                    value,
+                    len,
+                    loaded.engine.key_payload_bound(),
+                )?;
+                Ok(loaded
+                    .engine
+                    .post_shown(*identity, target.revision, target.generation, input))
+            });
             match verdict {
                 Ok(Verdict::Queued) => {
                     *queued = true;

@@ -33,6 +33,10 @@ impl<S: Answering> Interim<S> {
         {
             return false;
         }
+        #[cfg(exact_native)]
+        if matches!(event, Event::Native { kind, .. } if input_slots::reader(*kind)) {
+            return true;
+        }
         requires_capture(event)
             && self
                 .replies
@@ -72,6 +76,22 @@ impl<S: Answering> Interim<S> {
     ) -> Verdict {
         if let Err(verdict) = self.check_shown(identity) {
             return verdict;
+        }
+        #[cfg(exact_native)]
+        if let Event::Native {
+            kind: exact_scene::NativeEvent::Key,
+            value,
+            ..
+        } = &input
+        {
+            let too_long = self
+                .key_payload_bound()
+                .is_some_and(|bound| bound(exact_scene::NativeEvent::Key, value.len()).is_err());
+            #[cfg(test)]
+            let too_long = too_long && self.native_seed() != crate::native_tests::Seed::KeyLength;
+            if too_long {
+                return Verdict::AppRefused;
+            }
         }
         let index = self.at.queue.len();
         let verdict = self.enqueue(Event::Shown {
@@ -192,6 +212,11 @@ impl<S: CapturesShown> Interim<S> {
         if node != target.node || !resolve(self, target) {
             return Verdict::Dropped;
         }
+        #[cfg(exact_native)]
+        if let (Some(receive), Some(text)) = (self.selected_text(), text) {
+            let text = text.clone();
+            return receive(self, input, node, text);
+        }
         let raw = text.map_or(Raw::Press, |text| {
             Raw::Input(ControlValue::Text(text.clone()))
         });
@@ -220,6 +245,20 @@ impl<S: Answering> Interim<S> {
         else {
             unreachable!("only a callback uses the native resolver");
         };
+        if input_slots::reader(kind) {
+            if !self.native_reader_selected(kind) {
+                return Verdict::AppRefused;
+            }
+            if native != target || !resolve(self, target) {
+                return Verdict::Dropped;
+            }
+            return self.run_reader(Event::Native {
+                target,
+                kind,
+                request,
+                value,
+            });
+        }
         if native != target || !self.native_target(target, kind) || !resolve(self, target) {
             return Verdict::Dropped;
         }
@@ -265,7 +304,11 @@ impl<S: Answering> Interim<S> {
         if revision != target.revision || generation != target.generation {
             return Err(Verdict::Dropped);
         }
-        self.check_core_native_target(target, kind)?;
+        if input_slots::reader(kind) {
+            self.admit_reader(target)?;
+        } else {
+            self.check_core_native_target(target, kind)?;
+        }
         Ok(*input)
     }
 }

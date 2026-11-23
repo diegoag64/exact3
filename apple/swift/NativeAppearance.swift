@@ -37,7 +37,12 @@ extension SessionView {
             var interactive=r?.interactive != 0
             if seeded("css-pointer"){interactive=true}
             if seeded("css-pointer-auto"),r?.interactive == 1{interactive=false}
+#if HOVER
+            view.isUserInteractionEnabled = interactive && !s.inert(id) &&
+                n.flags & SceneFlag.disabled == 0 && acceptsPointerInput(view, n)
+#else
             view.isUserInteractionEnabled=interactive && !s.inert(id) && n.flags & SceneFlag.disabled == 0 && !(view is UILabel)
+#endif
 #if BUTTON
             if let button=view as? SceneButton {
                 let styled=r?.disabled_styled == 1 && !seeded("css-disabled-dims")
