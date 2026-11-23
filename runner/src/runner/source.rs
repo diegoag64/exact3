@@ -365,6 +365,16 @@ macro_rules! data_source {
         /// (LLP 1004 D4). Leaves implement this trait; sources that wrap another
         /// implement [`DataSourceWrapper`] to handle host capabilities explicitly.
         pub trait DataSource {
+            /// This source binds numbered subscription deliveries. Its mapper commits
+            /// report refusals to the carrier and spend frames as they commit.
+            #[inline(always)]
+            fn numbered_subscriptions() -> bool
+            where
+                Self: Sized,
+            {
+                false
+            }
+
             $(
                 $(#[$new_doc])*
                 fn $new(&mut $new_self, $($new_arg: $new_type),*) -> $new_result $new_body
@@ -395,6 +405,15 @@ macro_rules! data_source {
         /// }
         /// ```
         pub trait DataSourceWrapper {
+            /// Whether this source binds numbered subscription deliveries.
+            #[inline(always)]
+            fn numbered_subscriptions() -> bool
+            where
+                Self: Sized,
+            {
+                false
+            }
+
             $(
                 $(#[$new_doc])*
                 fn $new(&mut $new_self, $($new_arg: $new_type),*) -> $new_result $new_body
@@ -411,6 +430,14 @@ macro_rules! data_source {
         }
 
         impl<T: DataSourceWrapper + ?Sized> DataSource for T {
+            #[inline(always)]
+            fn numbered_subscriptions() -> bool
+            where
+                Self: Sized,
+            {
+                <T as DataSourceWrapper>::numbered_subscriptions()
+            }
+
             $(
                 fn $new(&mut $new_self, $($new_arg: $new_type),*) -> $new_result {
                     <T as DataSourceWrapper>::$new($new_self, $($new_arg),*)

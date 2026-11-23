@@ -1,7 +1,17 @@
 use crate::{Carrier, Prepared, RawWork, runtime};
-use exact_model::{Command, Completion, State};
+use exact_model::{Command, Completion, State, Verdict};
 use exact_plan::Value;
 use exact_runner::Runner;
+
+/// The verdict observed at the delivery boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Reported(Verdict),
+    Duplicate,
+    Gap,
+    Settling,
+    Ended,
+}
 
 /// The real engine operations used by the explorer's host and law projections.
 pub trait Subject: Sized {
@@ -14,7 +24,7 @@ pub trait Subject: Sized {
         work: &RawWork,
         completion: Completion,
         refuse: bool,
-    ) -> (bool, bool);
+    ) -> Option<Delivery>;
     fn take_requests(&mut self) -> Vec<(u64, crate::differential::RequestDescription)>;
     fn take_cancelled(&mut self) -> Vec<u64>;
     fn holds(&self, ticket: u64) -> bool;
@@ -59,9 +69,15 @@ impl Subject for Runner<Carrier> {
         work: &RawWork,
         completion: Completion,
         refuse: bool,
-    ) -> (bool, bool) {
+    ) -> Option<Delivery> {
         match *work {
             RawWork::Request(ticket) => runtime::deliver(self, ticket, completion, refuse),
+            RawWork::Subscription { ref deliver, .. } => Some(runtime::deliver_subscription(
+                self,
+                deliver.as_ref(),
+                completion,
+                refuse,
+            )),
             RawWork::Timer { due, .. } => {
                 let live = work.held(self);
                 let mut refused = false;
@@ -85,7 +101,11 @@ impl Subject for Runner<Carrier> {
                         "only the injected timer commit may refuse"
                     );
                 }
-                (live, refused)
+                live.then_some(Delivery::Reported(if refused {
+                    Verdict::CommitRefused
+                } else {
+                    Verdict::Accepted
+                }))
             }
         }
     }

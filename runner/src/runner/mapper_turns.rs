@@ -34,6 +34,13 @@ pub(super) struct MapperTurns {
     pub(super) landing: bool,
 }
 
+#[cfg(test)]
+impl MapperTurns {
+    pub(super) fn records(&self) -> usize {
+        self.by_stream.len()
+    }
+}
+
 #[derive(Default)]
 struct Behind {
     /// The request out for the stream: its ticket, and whether it hands
@@ -154,6 +161,24 @@ impl<D: DataSource> Runner<D> {
             request,
             forced: false,
         });
+    }
+
+    pub(super) fn prune_cancelled_mapper_turns(&mut self) {
+        let pending = &self.pending;
+        let mut cancelled = Vec::new();
+        self.mapper_turns.by_stream.retain(|stream, behind| {
+            let live = pending.iter().any(|p| p.ticket == *stream);
+            if !live {
+                cancelled.extend(behind.out.map(|(ticket, _)| ticket));
+            }
+            live
+        });
+        for ticket in cancelled {
+            if let Some(pos) = self.requests.iter().position(|out| out.ticket == ticket) {
+                let out = self.requests.remove(pos);
+                self.discard_request(&out.request);
+            }
+        }
     }
 
     /// Before `fulfill_now` reads `ticket`'s outcome: a turn request's
@@ -290,5 +315,14 @@ fn size(outcome: &Outcome) -> usize {
         Outcome::Message(m) => m.data.len() + m.binary.as_ref().map_or(0, Vec::len),
         Outcome::Messages(ms) => ms.iter().map(|m| m.data.len()).sum(),
         _ => 0,
+    }
+}
+
+impl<D: DataSource> Runner<D> {
+    pub(super) fn mapper_turn_pending(&self, stream: u64) -> bool {
+        self.mapper_turns
+            .by_stream
+            .get(&stream)
+            .is_some_and(|behind| behind.out.is_some())
     }
 }

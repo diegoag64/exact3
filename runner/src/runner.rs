@@ -21,7 +21,7 @@ pub use console::Console;
 mod control;
 pub use control::control_payload;
 mod errors;
-mod reply;
+pub mod reply;
 #[cfg(test)]
 mod request_set_tests;
 #[cfg(test)]

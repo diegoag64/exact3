@@ -3,7 +3,7 @@
 
 mod adapter;
 mod subject;
-pub use subject::Subject;
+pub use subject::{Delivery, Subject};
 mod catalog;
 mod runtime;
 pub use adapter::*;

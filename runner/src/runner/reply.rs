@@ -243,7 +243,13 @@ impl<D: DataSource> Runner<D> {
             self.log(sockets::refused(&crate::SocketOrigin::Mapper(name), &why));
         }
         if let (Err(e), true) = (&result, self.holds(ticket)) {
-            return self.release_failed_as_asked(ticket, target, crate::failure::Failure::of(e));
+            let released =
+                self.release_failed_as_asked(ticket, target, crate::failure::Failure::of(e));
+            return if D::numbered_subscriptions() {
+                result.map(Some)
+            } else {
+                released
+            };
         }
         result.map(Some)
     }
@@ -355,6 +361,9 @@ impl<D: DataSource> Runner<D> {
                     ),
                 });
             }
+            if D::numbered_subscriptions() && message {
+                self.count_stream_messages(p.ticket, messages);
+            }
             self.continue_answer(&p);
             return self.update();
         };
@@ -369,6 +378,9 @@ impl<D: DataSource> Runner<D> {
                         resource: name,
                         error,
                     });
+                }
+                if D::numbered_subscriptions() && message {
+                    self.count_stream_messages(p.ticket, messages);
                 }
                 self.mapper_turn(p.ticket, request);
                 return self.update();
@@ -446,11 +458,8 @@ impl<D: DataSource> Runner<D> {
                 });
             }
         }
-        if message || turn {
-            let pending = self.pending.iter_mut().find(|q| q.ticket == p.ticket);
-            if let Some(count) = pending.and_then(|p| p.stream.as_mut()) {
-                count.messages += messages;
-            }
+        if message || turn && !D::numbered_subscriptions() {
+            self.count_stream_messages(p.ticket, messages);
             self.sync_pending_flags();
         }
         match p.target {
@@ -507,6 +516,14 @@ impl<D: DataSource> Runner<D> {
             .and_then(|_| self.gate_step())?;
         self.update()
     }
+    #[inline]
+    fn count_stream_messages(&mut self, ticket: u64, messages: u64) {
+        let pending = self.pending.iter_mut().find(|q| q.ticket == ticket);
+        if let Some(count) = pending.and_then(|p| p.stream.as_mut()) {
+            count.messages += messages;
+        }
+    }
+
     /// Messages that waited together, parsed in arrival order (LLP
     /// 1016.000 D4): the last one's answer is the batch's, and the values
     /// before it are the mapper's to fold. One answered otherwise than now
@@ -549,5 +566,109 @@ impl<D: DataSource> Runner<D> {
             next.effects |= next.continuation.is_some() && effects;
             next.replay_unsafe |= previous.replay_unsafe;
         }
+    }
+}
+
+// Timers and overrun replies can replace a ticket in place.
+pub(super) fn subscription_request(
+    pending: &[PendingReq],
+    ticket: u64,
+    mut key: impl FnMut(&PendingReq) -> u64,
+) -> Option<&PendingReq> {
+    pending.iter().find(|request| key(request) == ticket)
+}
+
+/// Why a numbered delivery did not apply.
+#[derive(Debug)]
+pub enum SubscriptionRefusal {
+    /// An earlier sequence was already accepted.
+    Duplicate,
+    /// A predecessor is missing. Deliver it first, then retry this message.
+    Gap {
+        /// The sequence the stream can admit.
+        next: u64,
+        /// The original payload, still owned by the carrier.
+        message: crate::Message,
+    },
+    /// A mapper continuation is in flight. Retry when it settles.
+    Settling(crate::Message),
+    /// This binding belongs to a replaced runner.
+    StaleConstruction,
+    /// The request has ended.
+    Ended,
+    /// A mapper refusal ended this subscription and spent its capability.
+    Consumed,
+    /// The delivery was admitted and its commit was refused.
+    Commit(RunnerError),
+}
+
+impl<D: DataSource> Runner<D> {
+    /// Bind a numbered subscription's ticket to its issuing construction.
+    /// The carrier retains this delivery capability with the issued work.
+    /// Transport control messages and unnumbered streams use `fulfill`.
+    pub fn bind_subscription(
+        &self,
+        ticket: u64,
+    ) -> Option<
+        impl Fn(&mut Self, u64, crate::Message) -> Result<Option<CommitReceipt>, SubscriptionRefusal>
+            + use<D>,
+    > {
+        if !D::numbered_subscriptions() {
+            return None;
+        }
+        subscription_request(&self.pending, ticket, |p| p.ticket)?.stream?;
+        let origin = std::rc::Rc::downgrade(&self.action_binding_origin);
+        let consumed = std::cell::Cell::new(false);
+        Some(move |runner: &mut Self, sequence, message| {
+            if origin.as_ptr() != std::rc::Rc::as_ptr(&runner.action_binding_origin) {
+                return Err(SubscriptionRefusal::StaleConstruction);
+            }
+            if consumed.get() {
+                return Err(SubscriptionRefusal::Consumed);
+            }
+            runner
+                .fulfill_subscription(ticket, sequence, message)
+                .inspect_err(|refusal| {
+                    if matches!(refusal, SubscriptionRefusal::Commit(_)) {
+                        consumed.set(true);
+                    }
+                })
+        })
+    }
+
+    fn fulfill_subscription(
+        &mut self,
+        ticket: u64,
+        sequence: u64,
+        message: crate::Message,
+    ) -> Result<Option<CommitReceipt>, SubscriptionRefusal> {
+        let Some(count) =
+            subscription_request(&self.pending, ticket, |p| p.ticket).and_then(|p| p.stream)
+        else {
+            self.retired_fetches.retain(|r| r.1 != ticket);
+            self.log(super::lines::dropped(ticket, "subscription ended"));
+            return Err(SubscriptionRefusal::Ended);
+        };
+        let next = count.messages;
+        let (reason, refusal) = match sequence.cmp(&next) {
+            std::cmp::Ordering::Less => (
+                format!("duplicate sequence {sequence} dropped; next sequence is {next}"),
+                SubscriptionRefusal::Duplicate,
+            ),
+            std::cmp::Ordering::Greater => (
+                format!("sequence gap at {sequence}; deliver sequence {next} first"),
+                SubscriptionRefusal::Gap { next, message },
+            ),
+            std::cmp::Ordering::Equal if self.mapper_turn_pending(ticket) => {
+                return Err(SubscriptionRefusal::Settling(message));
+            }
+            std::cmp::Ordering::Equal => {
+                return self
+                    .fulfill(ticket, Outcome::Message(message))
+                    .map_err(SubscriptionRefusal::Commit);
+            }
+        };
+        self.log(format!("subscription {ticket} out of order: {reason}"));
+        Err(refusal)
     }
 }

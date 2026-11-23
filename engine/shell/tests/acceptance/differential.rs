@@ -50,14 +50,14 @@ fn fixture_report(report: &mut Report, long: bool) {
             diff::replay::<ShellSubject>(&p, &schedule, report);
         }
     }
-    for row in exact_explore_runner::known_findings().unwrap() {
-        let app = Fixture::from_id(row.schedule.scenario).unwrap();
+    for (_, host, schedule, control) in exact_explore_runner::catalogue_replays().unwrap() {
+        let app = Fixture::from_id(schedule.scenario).unwrap();
         let p = Prepared::compile(app)
             .unwrap()
-            .with_host(row.host)
+            .with_host(host)
             .with_plan(diff::probes(Prepared::source(app)).unwrap());
-        diff::replay::<ShellSubject>(&p, &row.schedule, report);
-        diff::replay::<ShellSubject>(&p, &row.control, report);
+        diff::replay::<ShellSubject>(&p, &schedule, report);
+        diff::replay::<ShellSubject>(&p, &control, report);
     }
 }
 

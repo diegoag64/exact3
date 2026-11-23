@@ -1,5 +1,5 @@
 use crate::runtime::{Carrier, Prepared};
-use crate::subject::Subject;
+use crate::subject::{Delivery, Subject};
 use exact_model::fixtures::Fixture;
 use exact_model::*;
 use exact_runner::Runner;
@@ -12,6 +12,7 @@ pub struct RunnerSubject<S: Subject = Runner<Carrier>> {
     ledger: Model<Fixture>,
     runner: Option<S>,
     bindings: BTreeMap<Ticket, RawWork>,
+    bind_request: fn(&S, u64) -> RawWork,
     waiting: VecDeque<RawWork>,
     pub(crate) actual_releases: Vec<crate::differential::RequestDescription>,
     trace: Vec<Record>,
@@ -23,16 +24,23 @@ pub struct RunnerSubject<S: Subject = Runner<Carrier>> {
     timer_seen: Option<(u64, u64)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum RawWork {
     Request(u64),
-    Timer { due: f64, serial: u64 },
+    Subscription {
+        ticket: u64,
+        deliver: std::rc::Rc<crate::runtime::StreamDelivery>,
+    },
+    Timer {
+        due: f64,
+        serial: u64,
+    },
 }
 
 impl RawWork {
     pub(crate) fn held<S: Subject>(&self, runner: &S) -> bool {
         match self {
-            Self::Request(ticket) => runner.holds(*ticket),
+            Self::Request(ticket) | Self::Subscription { ticket, .. } => runner.holds(*ticket),
             Self::Timer { due, serial } => runner.timer() == Some((*due, *serial)),
         }
     }
@@ -55,27 +63,74 @@ fn descends_from(observation: &Observation, mut owner: OwnerId, ancestor: OwnerI
     }
 }
 
-fn owner_live(observation: &Observation, mut owner: OwnerId) -> bool {
+fn owner_refusal(observation: &Observation, mut owner: OwnerId) -> Option<Verdict> {
     loop {
         let Some(row) = observation.owners.iter().find(|row| row.id == owner) else {
-            return false;
+            return Some(Verdict::OwnerGone);
         };
-        if !matches!(row.life, Life::Active | Life::HiddenKept) {
-            return false;
+        match row.life {
+            Life::Retired => return Some(Verdict::OwnerGone),
+            Life::Inactive => return Some(Verdict::OwnerInactive),
+            Life::HiddenPaused => return Some(Verdict::OwnerPaused),
+            Life::Active | Life::HiddenKept => {}
         }
-        match row.parent {
-            Some(parent) => owner = parent,
-            None => return true,
+        owner = row.parent?;
+    }
+}
+
+fn delivery_verdict(delivery: Delivery, before: &Observation, ticket: Ticket) -> Verdict {
+    match delivery {
+        Delivery::Duplicate | Delivery::Gap | Delivery::Settling => Verdict::OutOfOrder,
+        Delivery::Ended | Delivery::Reported(Verdict::Consumed | Verdict::StaleGeneration) => {
+            let Some(view) = before
+                .capabilities
+                .iter()
+                .find(|view| view.work.identity.ticket == ticket)
+            else {
+                return Verdict::UnknownCapability;
+            };
+            let identity = &view.work.identity;
+            if identity.session != before.session {
+                return Verdict::WrongSession;
+            }
+            let terminal = match delivery {
+                Delivery::Ended => Verdict::Cancelled,
+                Delivery::Reported(Verdict::Consumed) => Verdict::Consumed,
+                _ => return Verdict::StaleGeneration,
+            };
+            owner_refusal(before, identity.owner).unwrap_or(terminal)
         }
+        Delivery::Reported(verdict) => verdict,
     }
 }
 
 impl Prepared {
     pub fn subject(&self, mode: PressMode) -> RunnerSubject {
-        self.subject_with::<Runner<Carrier>>(mode)
+        match self.app {
+            Fixture::Subscription => {
+                self.subject_with_binding(mode, |runner: &Runner<Carrier>, ticket| {
+                    match runner.bind_subscription(ticket) {
+                        Some(deliver) => RawWork::Subscription {
+                            ticket,
+                            deliver: std::rc::Rc::new(deliver),
+                        },
+                        None => RawWork::Request(ticket),
+                    }
+                })
+            }
+            _ => self.subject_with(mode),
+        }
     }
 
     pub fn subject_with<S: Subject>(&self, mode: PressMode) -> RunnerSubject<S> {
+        self.subject_with_binding(mode, |_, ticket| RawWork::Request(ticket))
+    }
+
+    fn subject_with_binding<S: Subject>(
+        &self,
+        mode: PressMode,
+        bind_request: fn(&S, u64) -> RawWork,
+    ) -> RunnerSubject<S> {
         let ledger = Model::new(self.app, 100, mode);
         let observation = ledger.observe();
         RunnerSubject {
@@ -83,6 +138,7 @@ impl Prepared {
             ledger,
             runner: Some(S::boot(self, vec![])),
             bindings: BTreeMap::new(),
+            bind_request,
             waiting: VecDeque::new(),
             actual_releases: vec![],
             trace: vec![],
@@ -160,10 +216,12 @@ impl<S: Subject> RunnerSubject<S> {
             | Command::Life {
                 owner,
                 life: Life::Inactive | Life::Retired,
-            } if !matches!(self.prepared.app, Fixture::Counter | Fixture::Timer)
-                && self
-                    .mounted_owner
-                    .is_some_and(|sender| descends_from(&self.observation, sender, *owner)) =>
+            } if !matches!(
+                self.prepared.app,
+                Fixture::Counter | Fixture::Timer | Fixture::Subscription
+            ) && self
+                .mounted_owner
+                .is_some_and(|sender| descends_from(&self.observation, sender, *owner)) =>
             {
                 Some(
                     "Contract work belongs to the mounted root; child unmount cannot retire its request",
@@ -172,7 +230,7 @@ impl<S: Subject> RunnerSubject<S> {
             Command::Call {
                 owner, action: 0, ..
             } if self.mounted_owner.is_some_and(|sender| sender != *owner)
-                && owner_live(&self.observation, *owner) =>
+                && owner_refusal(&self.observation, *owner).is_none() =>
             {
                 Some("the fixture has one mounted sender bound to its requesting owner")
             }
@@ -272,8 +330,11 @@ impl<S: Subject> RunnerSubject<S> {
         let requests = r.take_requests();
         self.actual_releases
             .extend(requests.iter().map(|(_, d)| d.clone()));
-        self.waiting
-            .extend(requests.into_iter().map(|(t, _)| RawWork::Request(t)));
+        self.waiting.extend(
+            requests
+                .into_iter()
+                .map(|(ticket, _)| (self.bind_request)(r, ticket)),
+        );
         if self.prepared.app == Fixture::Timer {
             let timer = r.timer();
             let identity = timer.map(|(due, serial)| (due.to_bits(), serial));
@@ -394,13 +455,9 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
         match &command {
             Command::Deliver { ticket, completion } => {
                 if let (Some(raw), Some(r)) = (self.bindings.get(ticket), self.runner.as_mut()) {
-                    let (applied, refused) = r.deliver_work(raw, *completion, before.refuse_next);
-                    if applied {
-                        response.verdict = if refused {
-                            Verdict::CommitRefused
-                        } else {
-                            Verdict::Accepted
-                        };
+                    let delivery = r.deliver_work(raw, *completion, before.refuse_next);
+                    if let Some(delivery) = delivery {
+                        response.verdict = delivery_verdict(delivery, &before, *ticket);
                     }
                     // The witness spends a refused completion; a runner that
                     // still holds it left it deliverable, which the law refuses.
@@ -409,7 +466,7 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
                             .iter()
                             .position(|v| v.work.identity.ticket == *ticket)
                     };
-                    if refused
+                    if delivery == Some(Delivery::Reported(Verdict::CommitRefused))
                         && raw.held(r)
                         && let (Some(i), Some(j)) = (find(&response.observation), find(&before))
                     {
@@ -420,7 +477,7 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
             Command::Drop(ticket) if response.verdict == Verdict::Dropped => {
                 if let (Some(raw), Some(r)) = (self.bindings.get(ticket), self.runner.as_mut()) {
                     match raw {
-                        RawWork::Request(ticket) => {
+                        RawWork::Request(ticket) | RawWork::Subscription { ticket, .. } => {
                             if let Some((name, _)) =
                                 r.pending().into_iter().find(|(_, t)| t == ticket)
                             {
@@ -455,8 +512,8 @@ impl<S: Subject> DoorSubject for RunnerSubject<S> {
             }
             Command::Retire(_) | Command::Life { .. } if response.verdict == Verdict::Accepted => {
                 if let Some(owner) = self.mounted_owner {
-                    let was_live = owner_live(&before, owner);
-                    let live = owner_live(&response.observation, owner);
+                    let was_live = owner_refusal(&before, owner).is_none();
+                    let live = owner_refusal(&response.observation, owner).is_none();
                     if was_live != live
                         && let Some(r) = self.runner.as_mut()
                     {

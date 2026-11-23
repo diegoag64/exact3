@@ -1,5 +1,5 @@
 use super::*;
-use exact_explore_runner::{known_findings, replay_checked_on, Prepared, RawWork, Subject};
+use exact_explore_runner::{catalogue_replays, replay_checked_on, Prepared, RawWork, Subject};
 use exact_model::{fixtures::Fixture, Answer, Command, Completion, State as Observed};
 
 pub(super) struct ShellSubject<const SEED: u8 = 0>(
@@ -92,7 +92,7 @@ impl<const SEED: u8> Subject for ShellSubject<SEED> {
         work: &RawWork,
         completion: Completion,
         refuse: bool,
-    ) -> (bool, bool) {
+    ) -> Option<exact_explore_runner::Delivery> {
         let RawWork::Request(ticket) = work else {
             unreachable!()
         };
@@ -113,10 +113,8 @@ impl<const SEED: u8> Subject for ShellSubject<SEED> {
         if verdict == Verdict::Accepted {
             self.0.land();
         }
-        (
-            matches!(verdict, Verdict::Accepted | Verdict::CommitRefused),
-            verdict == Verdict::CommitRefused,
-        )
+        matches!(verdict, Verdict::Accepted | Verdict::CommitRefused)
+            .then_some(exact_explore_runner::Delivery::Reported(verdict))
     }
     fn take_requests(
         &mut self,
@@ -244,16 +242,16 @@ fn seeded_keeping_missing_continuation_and_unbound_source_fail_the_explorer() {
 }
 
 #[test]
-fn all_six_known_rows_are_attempted_on_the_shell() {
-    let rows = known_findings().unwrap();
-    assert_eq!(rows.len(), 6);
+fn catalogue_findings_and_regressions_are_attempted_on_the_shell() {
+    let rows = catalogue_replays().unwrap();
+    let count = rows.len();
     let mut kept = 0;
-    for row in rows {
-        let p = Prepared::compile(Fixture::from_id(row.schedule.scenario).unwrap())
+    for (name, host, schedule, control) in rows {
+        let p = Prepared::compile(Fixture::from_id(schedule.scenario).unwrap())
             .unwrap()
-            .with_host(row.host);
-        let finding = replay_checked_on::<ShellSubject>(&p, &row.schedule);
-        let control = replay_checked_on::<ShellSubject>(&p, &row.control);
+            .with_host(host);
+        let finding = replay_checked_on::<ShellSubject>(&p, &schedule);
+        let control = replay_checked_on::<ShellSubject>(&p, &control);
         let result = |r: &Result<
             Option<exact_explore::Failure>,
             exact_explore_runner::CannotTake,
@@ -264,19 +262,18 @@ fn all_six_known_rows_are_attempted_on_the_shell() {
         };
         println!(
             "{} | {} | control: {}",
-            row.name,
+            name,
             result(&finding),
             result(&control)
         );
-        assert!(!matches!(finding, Ok(Some(_))), "{}: {finding:?}", row.name);
+        assert!(!matches!(finding, Ok(Some(_))), "{name}: {finding:?}");
         assert!(
             !matches!(control, Ok(Some(_))),
-            "{} control: {control:?}",
-            row.name
+            "{name} control: {control:?}"
         );
         kept += usize::from(finding == Ok(None) && control == Ok(None));
     }
     // Every remaining row needs reload, restoration, subscriptions or timers,
     // which the shell does not take yet; none may break the law.
-    println!("{kept} of 6 rows run on the shell and keep the law");
+    println!("{kept} of {count} rows run on the shell and keep the law");
 }

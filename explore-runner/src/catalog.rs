@@ -92,3 +92,7 @@ pub fn recovery_gap(failure: &exact_explore::Failure) -> Option<String> {
             .flatten()
     })
 }
+
+#[path = "../tests/support/catalogue.rs"]
+mod catalogue;
+pub use catalogue::*;

@@ -13,7 +13,7 @@ mod tests {
         let mut runner = prepared.boot(vec![]);
         runner.act("a0", vec![Value::Bool(false)]).unwrap();
         let requests = runner.take_requests();
-        let (applied, refused) = deliver(
+        let delivery = deliver(
             &mut runner,
             requests[1].ticket,
             Completion {
@@ -22,8 +22,7 @@ mod tests {
             },
             true,
         );
-        assert!(applied);
-        assert!(!refused);
+        assert_eq!(delivery, Some(Delivery::Reported(Verdict::Accepted)));
         assert_eq!(state(&runner)[&0], 1);
     }
 }

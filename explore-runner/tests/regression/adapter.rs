@@ -90,3 +90,41 @@ mod retained_timer_regression {
         );
     }
 }
+
+#[test]
+fn subscription_carrier_verdict_distinguishes_terminal_refusal_from_gap() {
+    let prepared = Prepared::compile(Fixture::Subscription).unwrap();
+    let mut runner = <Runner<Carrier> as Subject>::boot(&prepared, vec![]);
+    assert!(runner.action(0, false));
+    let work = RawWork::Subscription {
+        ticket: 1,
+        deliver: std::rc::Rc::new(runner.bind_subscription(1).unwrap()),
+    };
+    let completion = |sequence| Completion {
+        sequence,
+        answer: Answer::Value(7),
+    };
+    for (sequence, refuse, want) in [
+        (1, false, Delivery::Gap),
+        (0, false, Delivery::Reported(Verdict::Accepted)),
+        (0, false, Delivery::Duplicate),
+        (1, true, Delivery::Reported(Verdict::CommitRefused)),
+        (1, false, Delivery::Reported(Verdict::Consumed)),
+    ] {
+        assert_eq!(
+            runner.deliver_work(&work, completion(sequence), refuse),
+            Some(want)
+        );
+    }
+    assert!(runner.action(0, false));
+    let ticket = runner.streams()[0].1;
+    let cancelled = RawWork::Subscription {
+        ticket,
+        deliver: std::rc::Rc::new(runner.bind_subscription(ticket).unwrap()),
+    };
+    runner.act("cancelPrimary", vec![]).unwrap();
+    assert_eq!(
+        runner.deliver_work(&cancelled, completion(0), false),
+        Some(Delivery::Ended)
+    );
+}

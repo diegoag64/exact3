@@ -262,6 +262,9 @@ impl<D: DataSource> Runner<D> {
     /// hears what is really in flight (a re-ask's wait is not, `overrun.rs`).
     pub(super) fn hear_forgotten(&mut self) {
         if std::mem::take(&mut self.forgot) {
+            if D::numbered_subscriptions() {
+                self.prune_cancelled_mapper_turns();
+            }
             let in_flight: Vec<InFlight<'_>> = self
                 .pending
                 .iter()

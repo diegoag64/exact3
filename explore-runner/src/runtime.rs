@@ -1,6 +1,8 @@
+use crate::Delivery;
 use exact_kernel::Kernel;
-use exact_model::{Answer as WireAnswer, Completion, State, fixtures::Fixture};
+use exact_model::{Answer as WireAnswer, Completion, State, Verdict, fixtures::Fixture};
 use exact_plan::{Plan, Value};
+use exact_runner::runner::reply::SubscriptionRefusal;
 use exact_runner::{Answer, DataError, DataSource, Outcome, Request, Runner, Store};
 use std::sync::Arc;
 
@@ -129,6 +131,10 @@ pub struct Carrier {
 }
 
 impl DataSource for Carrier {
+    fn numbered_subscriptions() -> bool {
+        true
+    }
+
     fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
         Err(DataError::UnknownSource(source.into()))
     }
@@ -194,26 +200,35 @@ pub(crate) fn state(runner: &Runner<Carrier>) -> State {
         .collect()
 }
 
+type DeliveryResult = Result<Option<exact_kernel::CommitReceipt>, exact_runner::RunnerError>;
+pub type StreamDelivery =
+    dyn Fn(
+        &mut Runner<Carrier>,
+        u64,
+        exact_runner::Message,
+    ) -> Result<Option<exact_kernel::CommitReceipt>, SubscriptionRefusal>;
+
+fn message() -> exact_runner::Message {
+    exact_runner::Message {
+        event: "message".into(),
+        data: "fixture".into(),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn deliver(
     runner: &mut Runner<Carrier>,
     ticket: u64,
     completion: Completion,
     refuse: bool,
-) -> (bool, bool) {
-    runner.data().completion = Some(completion);
-    runner.data().refuse = refuse;
-    let before = runner.data_ref().parsed;
+) -> Option<Delivery> {
     let is_stream = runner.data_ref().stream
         && runner
             .pending()
             .iter()
             .any(|(name, pending)| name == "primary" && *pending == ticket);
     let outcome = if is_stream {
-        Outcome::Message(exact_runner::Message {
-            event: "message".into(),
-            data: "fixture".into(),
-            ..Default::default()
-        })
+        Outcome::Message(message())
     } else {
         Outcome::Response(exact_runner::Response {
             status: match completion.answer {
@@ -224,29 +239,93 @@ pub(crate) fn deliver(
             body: vec![],
         })
     };
-    let journal_before = runner.journal_start() + runner.journal().count();
-    let result = runner.fulfill(ticket, outcome);
-    let parsed = runner.data_ref().parsed > before;
-    let refused = result.is_err()
-        || runner
-            .journal()
-            .skip(journal_before.saturating_sub(runner.journal_start()))
-            .any(|line| line.contains(" refused: "));
-    assert!(
-        !refused || (parsed && refuse),
-        "only the injected reply may refuse"
-    );
-    if !refused {
-        result.expect("fixture reply settles");
-    }
+    deliver_reply(runner, completion, refuse, |runner| {
+        runner.fulfill(ticket, outcome)
+    })
+}
+
+pub(crate) fn deliver_subscription(
+    runner: &mut Runner<Carrier>,
+    deliver: &StreamDelivery,
+    completion: Completion,
+    refuse: bool,
+) -> Delivery {
+    with_completion(runner, completion, refuse, |runner| {
+        let verdict = match deliver(runner, completion.sequence, message()) {
+            Ok(Some(_)) => Verdict::Accepted,
+            Err(SubscriptionRefusal::Commit(error)) => {
+                assert!(refuse, "only the injected reply may refuse: {error:?}");
+                Verdict::CommitRefused
+            }
+            Err(SubscriptionRefusal::Duplicate) => return Delivery::Duplicate,
+            Err(SubscriptionRefusal::Gap { .. }) => return Delivery::Gap,
+            Err(SubscriptionRefusal::Settling(_)) => return Delivery::Settling,
+            Err(SubscriptionRefusal::Ended) => return Delivery::Ended,
+            Err(SubscriptionRefusal::Consumed) => return Delivery::Reported(Verdict::Consumed),
+            Err(SubscriptionRefusal::StaleConstruction) => {
+                return Delivery::Reported(Verdict::StaleGeneration);
+            }
+            Ok(None) => {
+                panic!("fixture sends mapper messages, so an admitted delivery must settle")
+            }
+        };
+        land_then(runner);
+        Delivery::Reported(verdict)
+    })
+}
+
+fn deliver_reply(
+    runner: &mut Runner<Carrier>,
+    completion: Completion,
+    refuse: bool,
+    fulfill: impl FnOnce(&mut Runner<Carrier>) -> DeliveryResult,
+) -> Option<Delivery> {
+    with_completion(runner, completion, refuse, |runner| {
+        let before = runner.data_ref().parsed;
+        let journal_before = runner.journal_start() + runner.journal().count();
+        let result = fulfill(runner);
+        if matches!(result, Ok(None)) && runner.data_ref().parsed == before {
+            return None;
+        }
+        let refused = result.is_err()
+            || runner
+                .journal()
+                .skip(journal_before.saturating_sub(runner.journal_start()))
+                .any(|line| line.contains(" refused: "));
+        assert!(
+            !refused || (runner.data_ref().parsed > before && refuse),
+            "only the injected reply may refuse"
+        );
+        land_then(runner);
+        Some(Delivery::Reported(if refused {
+            Verdict::CommitRefused
+        } else {
+            Verdict::Accepted
+        }))
+    })
+}
+
+fn with_completion<T>(
+    runner: &mut Runner<Carrier>,
+    completion: Completion,
+    refuse: bool,
+    fulfill: impl FnOnce(&mut Runner<Carrier>) -> T,
+) -> T {
+    runner.data().completion = Some(completion);
+    runner.data().refuse = refuse;
+    let result = fulfill(runner);
+    runner.data().completion = None;
+    runner.data().refuse = false;
+    result
+}
+
+fn land_then(runner: &mut Runner<Carrier>) {
     let landed = runner.land_then();
     assert!(
         landed.error.is_none(),
         "fixture continuation settles: {:?}",
         landed.error
     );
-    runner.data().refuse = false;
-    (parsed, refused)
 }
 
 #[cfg(test)]

@@ -34,62 +34,6 @@ deliver 2 0 value 1
 '''
 
 [[finding]]
-class = "runner"
-host = "discard"
-name = "stream-skips-sequence"
-law = "SubscriptionOrder"
-app = "apps/subscription.contract"
-detail = "The stream mapper applies sequence one before sequence zero."
-evidence = "runner/src/runner/reply.rs:124-125,195-234,492-501"
-schedule = '''
-exact-schedule 2 4 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-deliver 1 1 value 1
-'''
-control = '''
-exact-schedule 2 4 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-deliver 1 0 value 1
-'''
-
-[[finding]]
-class = "runner"
-host = "discard"
-name = "stream-repeats-sequence"
-law = "SubscriptionOrder"
-app = "apps/subscription.contract"
-detail = "The stream mapper applies sequence zero twice."
-evidence = "runner/src/runner/reply.rs:124-125,195-234,492-501"
-schedule = '''
-exact-schedule 2 4 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-deliver 1 0 value 1
-deliver 1 0 value 1
-'''
-control = '''
-exact-schedule 2 4 0
-create 0 Visit 1
-create 1 Component 2
-create 2 Argument 3
-call post 3 0
-drain
-deliver 1 0 value 1
-deliver 1 1 value 1
-'''
-
-[[finding]]
 class = "interface-hazard"
 host = "keep"
 name = "mutation-refetch-generation-ticket-alias"

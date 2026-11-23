@@ -6,25 +6,22 @@
   "warm_command": "target/debug/exact-explore-runner run",
   "warm_runs": [
     {
-      "wall_seconds": 6.826519966125488,
       "exit_status": 1,
-      "wall_ms": 6187.445792,
-      "states": 3870,
-      "transitions": 4448
+      "states": 4682,
+      "transitions": 5258,
+      "wall_ms": 13719.950667
     },
     {
-      "wall_seconds": 6.155941963195801,
       "exit_status": 1,
-      "wall_ms": 6151.797208,
-      "states": 3870,
-      "transitions": 4448
+      "states": 4682,
+      "transitions": 5258,
+      "wall_ms": 13358.866250000001
     },
     {
-      "wall_seconds": 6.14980411529541,
       "exit_status": 1,
-      "wall_ms": 6145.677874999999,
-      "states": 3870,
-      "transitions": 4448
+      "states": 4682,
+      "transitions": 5258,
+      "wall_ms": 12405.243625000001
     }
   ],
   "search": {
@@ -225,24 +222,32 @@
         "app": "Subscription",
         "cannot_take": [
           {
+            "lacks": "the fixture has one mounted sender bound to its requesting owner",
+            "transition": "call post 4 0"
+          },
+          {
+            "lacks": "the fixture has one mounted sender bound to its requesting owner",
+            "transition": "call post 5 0"
+          },
+          {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
             "lacks": "the runner has no owner-pause input",
             "transition": "life 3 HiddenPaused"
           },
           {
-            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
-            "transition": "life 3 Inactive"
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 4 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 5 HiddenPaused"
           },
           {
             "lacks": "the runner has no session-suspension input",
             "transition": "resume"
-          },
-          {
-            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
-            "transition": "retire 1"
-          },
-          {
-            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
-            "transition": "retire 3"
           },
           {
             "lacks": "the runner has no session-suspension input",
@@ -250,28 +255,18 @@
           }
         ],
         "exhaustive": {
-          "bound_reached": 1,
+          "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "The door did not return its required refusal.",
-            "law": "SubscriptionOrder",
-            "schedule": "exact-schedule 2 4 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\ndeliver 1 1 value 1\n",
-            "seed": 0
-          },
-          "states": 19,
-          "transitions": 19
+          "finding": null,
+          "states": 756,
+          "transitions": 755
         },
         "root_findings": [],
         "scenario": 4,
         "seeded": {
-          "finding": {
-            "detail": "The door did not return its required refusal.",
-            "law": "SubscriptionOrder",
-            "schedule": "exact-schedule 2 4 4660\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\ndeliver 1 1 value 1\n",
-            "seed": 4660
-          },
-          "states": 6,
-          "transitions": 6
+          "finding": null,
+          "states": 81,
+          "transitions": 80
         }
       },
       {
@@ -539,11 +534,11 @@
     "host": "discard",
     "scope": "finite-fixture-history-domains-until-first-edge-failure",
     "seed": 4660,
-    "states": 3870,
+    "states": 4682,
     "steps_requested": 80,
-    "transitions": 4448,
+    "transitions": 5258,
     "verdict": "fail",
-    "wall_ms": 6145.677874999999
+    "wall_ms": 14073.646417000002
   },
   "keeping_host_search": {
     "apps": [
@@ -744,24 +739,32 @@
         "app": "Subscription",
         "cannot_take": [
           {
+            "lacks": "the fixture has one mounted sender bound to its requesting owner",
+            "transition": "call post 4 0"
+          },
+          {
+            "lacks": "the fixture has one mounted sender bound to its requesting owner",
+            "transition": "call post 5 0"
+          },
+          {
+            "lacks": "the native task or mutation supersedes its pending instance; the fixture asks for independent work",
+            "transition": "drain"
+          },
+          {
             "lacks": "the runner has no owner-pause input",
             "transition": "life 3 HiddenPaused"
           },
           {
-            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
-            "transition": "life 3 Inactive"
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 4 HiddenPaused"
+          },
+          {
+            "lacks": "the runner has no owner-pause input",
+            "transition": "life 5 HiddenPaused"
           },
           {
             "lacks": "the runner has no session-suspension input",
             "transition": "resume"
-          },
-          {
-            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
-            "transition": "retire 1"
-          },
-          {
-            "lacks": "Contract work belongs to the mounted root; child unmount cannot retire its request",
-            "transition": "retire 3"
           },
           {
             "lacks": "the runner has no session-suspension input",
@@ -769,28 +772,18 @@
           }
         ],
         "exhaustive": {
-          "bound_reached": 1,
+          "bound_reached": 2,
           "empty_reason": null,
-          "finding": {
-            "detail": "The door did not return its required refusal.",
-            "law": "SubscriptionOrder",
-            "schedule": "exact-schedule 2 4 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\ndeliver 1 1 value 1\n",
-            "seed": 0
-          },
-          "states": 19,
-          "transitions": 19
+          "finding": null,
+          "states": 756,
+          "transitions": 755
         },
         "root_findings": [],
         "scenario": 4,
         "seeded": {
-          "finding": {
-            "detail": "The door did not return its required refusal.",
-            "law": "SubscriptionOrder",
-            "schedule": "exact-schedule 2 4 4660\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\ndeliver 1 1 value 1\n",
-            "seed": 4660
-          },
-          "states": 6,
-          "transitions": 6
+          "finding": null,
+          "states": 81,
+          "transitions": 80
         }
       },
       {
@@ -1058,16 +1051,16 @@
     "host": "keep",
     "scope": "finite-fixture-history-domains-until-first-edge-failure",
     "seed": 4660,
-    "states": 3117,
+    "states": 3929,
     "steps_requested": 80,
-    "transitions": 3696,
+    "transitions": 4506,
     "verdict": "fail",
-    "wall_ms": 5184.739542
+    "wall_ms": 11863.189042
   },
   "known": {
     "classes": {
       "interface-hazard": 4,
-      "runner": 2
+      "runner": 0
     },
     "findings": [
       {
@@ -1083,36 +1076,6 @@
         },
         "host": "keep",
         "name": "generation-ticket-alias",
-        "reproduced": true
-      },
-      {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/reply.rs:124-125,195-234,492-501",
-        "finding": {
-          "detail": "The door did not return its required refusal.",
-          "law": "SubscriptionOrder",
-          "schedule": "exact-schedule 2 4 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\ndeliver 1 1 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "stream-skips-sequence",
-        "reproduced": true
-      },
-      {
-        "class": "runner",
-        "control_passes": true,
-        "discarding_host_passes": false,
-        "evidence": "runner/src/runner/reply.rs:124-125,195-234,492-501",
-        "finding": {
-          "detail": "The door did not return its required refusal.",
-          "law": "SubscriptionOrder",
-          "schedule": "exact-schedule 2 4 0\ncreate 0 Visit 1\ncreate 1 Component 2\ncreate 2 Argument 3\ncall post 3 0\ndrain\ndeliver 1 0 value 1\ndeliver 1 0 value 1\n",
-          "seed": 0
-        },
-        "host": "discard",
-        "name": "stream-repeats-sequence",
         "reproduced": true
       },
       {
@@ -1163,12 +1126,17 @@
     ],
     "scope": "classified-runner-findings-and-interface-hazards",
     "verdict": "pass",
-    "wall_ms": 34.029917
+    "wall_ms": 61.954333
   },
   "checks": [
     {
-      "command": "cargo test -p exact-explore-runner",
-      "passed": 35,
+      "command": "cargo test -p exact-runner -p exact-explore-runner -p exact-model -p exact-engine-interim --no-fail-fast",
+      "explore_runner_passed": 44,
+      "explore_runner_failed": 0
+    },
+    {
+      "command": "cargo test --release -p exact-explore-runner --test subscription",
+      "passed": 9,
       "failed": 0
     },
     {
@@ -1176,21 +1144,12 @@
       "exit_status": 0
     },
     {
-      "command": "rustfmt --edition 2024 --check <each tracked explore-runner .rs file>",
-      "exit_status": 0
-    },
-    {
-      "command": "target/debug/exact-explore-runner known",
+      "command": "cargo run -p exact-explore-runner -- known",
       "exit_status": 0,
-      "runner_rows": 2,
+      "runner_rows": 0,
       "interface_hazard_rows": 4,
-      "passing_nearest_controls": 6,
+      "passing_nearest_controls": 4,
       "passing_discarding_host_hazard_controls": 4
-    },
-    {
-      "command": "target/debug/exact-explore-runner run --host keep",
-      "exit_status": 1,
-      "triage": "every finding matches its complete catalogue schedule or named recovery gap"
     }
   ],
   "baseline_regressions": {
@@ -1215,13 +1174,54 @@
     "direct_boot_carrying_callers": "Outside this adapter, direct callers are tests, without asynchronous transport forwarding; no live keeping host is established by them."
   },
   "source_checks": {
-    "public_rule": "reviewed adapter files and diff; no private references or restricted LLP citations",
-    "repository_gate": "cargo run -q -p exact-cli -- gate exits 2: gate is not registered; adapter conformance gate ran",
-    "max_rust_lines": 656,
-    "max_file_lines": 1051,
+    "public_rule": "No private references or restricted LLP citations in the changed files.",
+    "max_rust_lines": 572,
     "diff_check": "pass"
   },
-  "hourly": "not run; outside this pass",
+  "hourly": {
+    "command": "cargo run -p exact-explore-runner -- run --bound 3 --seed 4660 --steps 1000",
+    "exit_status": 1,
+    "host": "discard",
+    "states": 75443,
+    "transitions": 79691,
+    "wall_ms": 550362.164292,
+    "subscription": {
+      "exhaustive": {
+        "states": 20374,
+        "transitions": 20373
+      },
+      "seeded": {
+        "states": 1001,
+        "transitions": 1000
+      }
+    },
+    "findings": [
+      {
+        "app": "Timer",
+        "mode": "exhaustive",
+        "law": "AcceptedEffects",
+        "detail": "Runner admitted work with no corresponding accepted intent."
+      },
+      {
+        "app": "Durable",
+        "mode": "exhaustive",
+        "law": "DurableOnceOrUnknown",
+        "detail": "Input 6: runner has no work for tickets [2]."
+      },
+      {
+        "app": "Durable",
+        "mode": "root",
+        "law": "DurableOnceOrUnknown",
+        "detail": "Input 6: runner has no work for tickets [2]."
+      },
+      {
+        "app": "DurableOrdered",
+        "mode": "exhaustive",
+        "law": "DurableOnceOrUnknown",
+        "detail": "Input 6: runner has no work for tickets [2]."
+      }
+    ]
+  },
   "retired": {
     "rule": "LLP 1172.005 E12: a completion the door admitted whose commit is refused is spent and reported",
     "rows": [
@@ -1234,5 +1234,101 @@
       "durable-refused-reply-consumed"
     ],
     "reason": "each schedule now keeps RefusedCheckpoint: the runner spends and journals the refused completion, as the law asks"
-  }
+  },
+  "cause": "Numbered subscription messages reach the mapper only at the next committed sequence. The walks continue past the former gap and duplicate failures and can cancel the subscription when its owner leaves.",
+  "baseline_search": {
+    "discard": {
+      "states": 3870,
+      "transitions": 4448,
+      "wall_ms": 10152.903667,
+      "subscription": {
+        "exhaustive": {
+          "states": 19,
+          "transitions": 19
+        },
+        "seeded": {
+          "states": 6,
+          "transitions": 6
+        }
+      }
+    },
+    "keep": {
+      "states": 3117,
+      "transitions": 3696,
+      "wall_ms": 9460.62725,
+      "subscription": {
+        "exhaustive": {
+          "states": 19,
+          "transitions": 19
+        },
+        "seeded": {
+          "states": 6,
+          "transitions": 6
+        }
+      }
+    },
+    "hourly": {
+      "states": 54093,
+      "transitions": 58343,
+      "wall_ms": 440920.42987500003,
+      "subscription": {
+        "exhaustive": {
+          "states": 19,
+          "transitions": 19
+        },
+        "seeded": {
+          "states": 6,
+          "transitions": 6
+        }
+      }
+    }
+  },
+  "stream_regressions": [
+    {
+      "name": "stream-skips-sequence",
+      "schedule": {
+        "before": {
+          "discard": "fail",
+          "keep": "fail"
+        },
+        "after": {
+          "discard": "pass",
+          "keep": "pass"
+        }
+      },
+      "control": {
+        "before": {
+          "discard": "pass",
+          "keep": "pass"
+        },
+        "after": {
+          "discard": "pass",
+          "keep": "pass"
+        }
+      }
+    },
+    {
+      "name": "stream-repeats-sequence",
+      "schedule": {
+        "before": {
+          "discard": "fail",
+          "keep": "fail"
+        },
+        "after": {
+          "discard": "pass",
+          "keep": "pass"
+        }
+      },
+      "control": {
+        "before": {
+          "discard": "pass",
+          "keep": "pass"
+        },
+        "after": {
+          "discard": "pass",
+          "keep": "pass"
+        }
+      }
+    }
+  ]
 }

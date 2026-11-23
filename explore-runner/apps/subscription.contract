@@ -44,6 +44,7 @@ component App
   action cancelSecondary
     secondary = none
   action retire
+    primary = none
     visible = false
   action activate
     visible = true

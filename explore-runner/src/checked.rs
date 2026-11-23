@@ -9,25 +9,34 @@ pub fn replay_checked(
     prepared: &Prepared,
     schedule: &Schedule,
 ) -> Result<Option<Failure>, CannotTake> {
-    replay_checked_on::<exact_runner::Runner<crate::Carrier>>(prepared, schedule)
+    replay_runner(prepared, schedule).map(|(failure, _)| failure)
 }
 
 pub fn replay_checked_on<S: crate::Subject>(
     prepared: &Prepared,
     schedule: &Schedule,
 ) -> Result<Option<Failure>, CannotTake> {
-    replay_with_subject::<S>(prepared, schedule).map(|(failure, _)| failure)
+    replay_with_subject(prepared, schedule, |mode| prepared.subject_with::<S>(mode))
+        .map(|(failure, _)| failure)
+}
+
+fn replay_runner(
+    prepared: &Prepared,
+    schedule: &Schedule,
+) -> Result<(Option<Failure>, crate::RunnerSubject), CannotTake> {
+    replay_with_subject(prepared, schedule, |mode| prepared.subject(mode))
 }
 
 fn replay_with_subject<S: crate::Subject>(
     prepared: &Prepared,
     schedule: &Schedule,
+    subject: impl Fn(PressMode) -> crate::RunnerSubject<S>,
 ) -> Result<(Option<Failure>, crate::RunnerSubject<S>), CannotTake> {
-    let mut subject = prepared.subject_with::<S>(PressMode::Posted);
+    let mut posted = subject(PressMode::Posted);
     for (index, command) in schedule.commands.iter().enumerate() {
-        let before = subject.observe();
-        subject.try_step(command.clone())?;
-        if let Some(detail) = subject.mismatches().first() {
+        let before = posted.observe();
+        posted.try_step(command.clone())?;
+        if let Some(detail) = posted.mismatches().first() {
             let failure = Failure {
                 law: if *command == Command::Restore
                     && matches!(
@@ -46,13 +55,10 @@ fn replay_with_subject<S: crate::Subject>(
                     ..schedule.clone()
                 },
             };
-            return Ok((Some(failure), subject));
+            return Ok((Some(failure), posted));
         }
     }
-    Ok((
-        exact_explore::replay(&|mode| prepared.subject_with::<S>(mode), schedule),
-        subject,
-    ))
+    Ok((exact_explore::replay(&subject, schedule), posted))
 }
 
 pub fn shrink_checked(prepared: &Prepared, mut failure: Failure) -> Failure {
@@ -177,7 +183,7 @@ fn enumerate(
                 commands: next.clone(),
             };
             transitions += 1;
-            match replay_with_subject::<exact_runner::Runner<crate::Carrier>>(prepared, &schedule) {
+            match replay_runner(prepared, &schedule) {
                 Err(reason) => {
                     unavailable.insert(reason);
                 }
@@ -239,9 +245,7 @@ fn seeded(
             seed,
             commands: commands.clone(),
         };
-        let (failure, reached) =
-            replay_with_subject::<exact_runner::Runner<crate::Carrier>>(prepared, &schedule)
-                .expect("supported schedule");
+        let (failure, reached) = replay_runner(prepared, &schedule).expect("supported schedule");
         if let Some(failure) = failure {
             return Exploration {
                 states: seen.len(),

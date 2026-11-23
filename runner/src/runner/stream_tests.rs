@@ -1202,3 +1202,6 @@ component App
         "resume asks again while still hidden"
     );
 }
+
+#[path = "numbered_stream_tests.rs"]
+mod numbered;

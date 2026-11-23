@@ -40,7 +40,9 @@ a recorded schedule's meaning.
 | Action 0 | Press the mounted `Sender` button |
 | Other actions | `Runner::act` |
 | Requests | Read `take_requests`; bind actual numeric tickets to issued work |
-| Reply or stream message | `fulfill`, followed by `land_then` |
+| One-shot reply | `fulfill`, followed by `land_then` |
+| Ordered carrier without sequence numbers | Unnumbered `fulfill` for ordered transport. A numbered carrier uses the checked subscription door. |
+| Numbered mapper message | Deliver through the capability issued by `bind_subscription`, then land the accepted continuation |
 | Request drop | Assign the matching mutation slot `none`; verify `holds` is false |
 | Timer drop | Set its task's `armed` gate false; verify its deadline disappears |
 | Timer issuance | Observe a new `(deadline, serial)` from the task's runner state |
@@ -62,7 +64,18 @@ turns execute and commit; each admitted turn occupies its native slot for the
 next check. Any collision refuses the entire input before execution. A refused
 turn occupies nothing. The timer fixture clears its armed gate on owner
 inactivation. The subscription's primary source streams; its secondary source
-is a one-shot and updates the same sequence accumulator as the model.
+is a one-shot and updates the same sequence accumulator as the model. When
+its owner retires or goes inactive, the fixture cancels the subscription and
+removes the sender. A separate one-shot owned by the session can still land.
+
+The runner counts committed mapper messages from zero per ticket. Both a gap
+and an earlier sequence return the model's `OutOfOrder` verdict (LLP 1172.000
+E16 and LLP 1172.005 E11). The gap verdict returns the original message so the carrier can redeliver it
+after its predecessor.
+The runner journals a duplicate and drops that delivery, leaving the stream
+open. A refused mapper commit returns its cause and spends the binding,
+which then reports a consumed delivery (LLP 1172.005 E12). A fresh subscription starts at zero and its capability
+cannot be used on another construction, even when their numeric tickets match.
 
 Both primary and secondary replies participate in the refusal derive. A flag
 in the carrier alone is never evidence of refusal. A one-shot reply can return
@@ -92,7 +105,7 @@ result. The CLI and search use the checked entry points.
 |---|---|
 | `suspend`, `resume` | No runner session-suspension input |
 | `life … HiddenPaused` | No runner input that pauses the owner's requesting work |
-| Request sender retirement or inactivity | Contract rejects child resources, mutations and tasks; the root owning the work remains mounted |
+| Other request sender retirement or inactivity | Contract rejects child resources, mutations and tasks; these fixtures have no root action to cancel their requests when the sender leaves |
 | Concurrent sender identities | One mounted sender cannot represent several independent requesting owners |
 | A second independent task or mutation while its native instance is pending | Native re-arm/send supersedes the old instance; the model fixture asks for independent work |
 | Reload with an armed timer | Boot re-arms the carried root task; no UI-generation cancellation input expresses the fixture's transition |
@@ -128,18 +141,14 @@ complete command schedule and law against the catalogue, ignoring only seed.
 It permits two exact schedules for the named `durable-operation-recovery` gap.
 An unrelated failure with an already catalogued law fails the test.
 
-The catalogue has two runner rows under the discarding host, a skipped and a
-repeated stream sequence. Four interface hazards require the keeping host: two
-reload ticket aliases, a restored request alias and a restored timer-instance
-alias. Each row has a passing nearest control: deliver current work or deliver
-the next stream sequence. Every hazard also passes under the discarding host.
-`fulfill` accepts a bare ticket and has no boot generation; timer delivery here
-matches deadline and serial, which can repeat after a fresh boot. Correctness
-across replacement therefore rests on the host. These hazards do not establish
-runner failure against a careful host. The lane report lists
-every schedule and the runner source lines responsible. Qualification records
-warm gate measurements and the executed checks; the under-five-second reading
-covers this supported domain, not the model's unavailable transitions.
+The original skipped and repeated stream schedules and their controls are
+regressions under both host policies. The catalogue has four interface hazards
+under the keeping host: two reload ticket aliases, a restored request alias,
+and a restored timer-instance alias. Each has a passing nearest control that
+delivers current work, and each passes under the discarding host. The
+unnumbered one-shot path accepts a bare ticket, and timer delivery matches
+deadline and serial, which can repeat after a fresh boot. Qualification
+records the observed counts for each host and the longer discarding-host run.
 
 The copied web host behaves as the discarding host: successful replacement
 increments its incarnation (`host/web/wasm/boot.js:225`), and fulfillment rejects
@@ -152,7 +161,7 @@ The direct `boot_carrying` callers outside this adapter are tests, with no
 asynchronous transport forwarded into their replacement runners; they do not
 establish a second live host policy. No copied live keeping host was found.
 
-The proposed hourly command is:
+The longer search runs with:
 
 ```sh
 cargo run -p exact-explore-runner -- run --bound 3 --seed 4660 --steps 1000
