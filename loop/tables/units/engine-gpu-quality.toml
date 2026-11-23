@@ -1,0 +1,7 @@
+check = "cargo clippy -j 4 --manifest-path gpu/Cargo.toml --all-targets -- -D warnings"
+
+gate = false
+
+paths = ["gpu"]
+
+reason = "The complete GPU workspace lint runs hourly; its development tests block separately."

@@ -1,0 +1,20 @@
+# GPU runtime
+
+`gpu/` is a standalone workspace. It knows nothing of games.
+`device` holds plain commands, the codec, validation and the surface lifecycle.
+`wgpu` executes those commands on wgpu; presentation uses attached browser canvases or native offscreen textures.
+The design is LLP 1183 D0 to D2. LLP 1177.010 governs fresh code.
+
+Use at most four build jobs (`CARGO_BUILD_JOBS=4`).
+Build: `cargo build --manifest-path gpu/Cargo.toml`.
+Test: `cargo test --manifest-path gpu/Cargo.toml`.
+Format: `cargo fmt --manifest-path gpu/Cargo.toml --all -- --check`.
+Lint: `cargo clippy --manifest-path gpu/Cargo.toml --all-targets -- -D warnings`.
+Web: `cargo build --manifest-path gpu/Cargo.toml -p exact-gpu-wgpu --target wasm32-unknown-unknown`.
+
+Non-test source ceilings: device 1,900 lines; wgpu 1,620 lines (120 lines allowed for surface attachment).
+Each source file is at most 1,500 lines.
+Upload work: writing k bytes writes exactly k bytes, regardless of buffer size.
+Keep mutations as seeded tests through the same acceptance checks.
+Validation reads zero entries for an empty frame and one for one buffer write.
+The upload belt allocates no chunk after warmup for completed steady 64 KiB frames.

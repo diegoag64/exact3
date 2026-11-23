@@ -1,0 +1,13 @@
+check = "bun gpu/web/check.mjs"
+
+builds = "The browser check builds native and Wasm GPU artifacts before driving Chromium and Safari."
+
+exclusive = ["build-directory", "browser"]
+
+gate = false
+
+platform = "macos"
+
+paths = ["gpu/device", "gpu/wgpu", "gpu/web"]
+
+reason = "The WebGPU page, worker, device-loss and surface checks require real browser adapters and run hourly."

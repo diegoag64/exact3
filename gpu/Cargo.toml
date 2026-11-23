@@ -1,0 +1,6 @@
+[workspace]
+members = ["device", "wgpu", "web", "web/fixture", "ring/fixture"]
+resolver = "2"
+
+[profile.dev]
+debug = 1

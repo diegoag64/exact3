@@ -1,0 +1,7 @@
+check = "cargo fmt --manifest-path gpu/Cargo.toml --all -- --check"
+
+gate = false
+
+paths = ["gpu"]
+
+reason = "The complete GPU workspace format check runs hourly."

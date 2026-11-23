@@ -1672,3 +1672,54 @@ grow = [
   [-5, "Use Cargo's assigned output directory for the selected crate and resolve the pinned toolchain from the workspace."],
   [-5, "Recount the evaluator's source after the toolchain and web changes meet."],
 ]
+
+# The standalone GPU workspace contains separately listed runtime pieces.
+[[piece]]
+path = "gpu"
+check = "cargo test --manifest-path gpu/device/Cargo.toml"
+seeded = "cargo test --manifest-path gpu/device/Cargo.toml seeded_"
+interface = "gpu/Cargo.toml"
+ceiling = 0
+grow = []
+
+# The backend-neutral GPU command stream and its validation.
+[[piece]]
+path = "gpu/device"
+check = "cargo test --manifest-path gpu/device/Cargo.toml"
+seeded = "cargo test --manifest-path gpu/device/Cargo.toml seeded_"
+interface = "gpu/device/src/lib.rs"
+ceiling = 1998
+grow = []
+
+# The native and browser WebGPU executor for device commands.
+[[piece]]
+path = "gpu/wgpu"
+check = "cargo test --manifest-path gpu/wgpu/Cargo.toml"
+seeded = "cargo test --manifest-path gpu/wgpu/Cargo.toml seeded_"
+interface = "gpu/wgpu/src/lib.rs"
+ceiling = 1815
+grow = []
+
+# The WebGPU worker boundary and its generated reply protocol.
+[[piece]]
+path = "gpu/web"
+check = "cargo test --manifest-path gpu/web/Cargo.toml"
+seeded = "cargo test --manifest-path gpu/web/fixture/Cargo.toml generated_reply_files_are_current_and_stale_seeds_fail"
+interface = "gpu/web/src/lib.rs"
+ceiling = 815
+grow = []
+
+# The shared-memory ring transport over the generated device command reader.
+[[piece]]
+path = "gpu/ring"
+check = "cargo test --manifest-path gpu/device/Cargo.toml every_declared_command_and_descriptor_round_trips"
+seeded = "cargo test --manifest-path gpu/device/Cargo.toml seeded_wire_variant_or_field_is_dropped"
+interface = "gpu/ring/ring.mjs"
+ceiling = 1196
+grow = []
+
+# The public engine guide lands with its design before the fresh engine crates.
+[[piece]]
+path = "game"
+exception = "record"
+reason = "The guide states the engine interface before the fresh workspace and its separately listed pieces arrive."

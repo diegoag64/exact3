@@ -38,6 +38,7 @@ grow = [
   [312, "The store's browser unit, under the command that names the three engines it requires, is apportioned its declared 325 s until a Mac measures it; its former command's reading was 12.44 s. The warm replay reads 9528.856 s."],
   [49, "The measured resident app-call command includes the pooled HTTP and app-call relaunch check."],
   [87, "The measured UIKit native callback walks extend the cold replay on the shared simulator."],
+  [1, "The GPU workspace's hourly rows extend the cold replay beside the rows that landed since they were measured."],
 ]
 
 [shared_writers]
@@ -60,6 +61,7 @@ grow = [
   [1, "The commit-window browser row builds its publisher and drawing fixture."],
   [3, "The list-window rows prepare the static publisher for the three browser engines."],
   [1, "The store owner's explorer is a Bun test, an opaque command, and so a shared writer of the build directory it does not write."],
+  [6, "The GPU workspace's six blocking and hourly rows each build in its own workspace's build directory."],
 ]
 
 [measured_seconds]

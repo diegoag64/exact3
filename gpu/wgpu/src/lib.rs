@@ -1,0 +1,359 @@
+//! One session's wgpu executor, with optional browser canvas presentation.
+#![forbid(unsafe_code)]
+#[cfg(target_arch = "wasm32")]
+mod browser;
+mod convert;
+mod execute;
+mod submit;
+mod surfaces;
+mod upload;
+use exact_gpu_device::*;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, mpsc},
+    task::{Context, Poll, Waker},
+};
+use upload::UploadBelt;
+
+type ErrorFuture = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
+#[derive(Default)]
+struct Resources {
+    buffers: BTreeMap<u32, wgpu::Buffer>,
+    textures: BTreeMap<u32, (wgpu::Texture, TextureDesc)>,
+    views: BTreeMap<u32, wgpu::TextureView>,
+    samplers: BTreeMap<u32, wgpu::Sampler>,
+    shaders: BTreeMap<u32, wgpu::ShaderModule>,
+    layouts: BTreeMap<u32, wgpu::BindGroupLayout>,
+    groups: BTreeMap<u32, wgpu::BindGroup>,
+    pipeline_layouts: BTreeMap<u32, wgpu::PipelineLayout>,
+    pipelines: BTreeMap<u32, wgpu::RenderPipeline>,
+}
+/// Executes validated frames; poll uses PollType::Poll and never waits for GPU completion.
+/// Requests fail if any requested capability is unavailable. Recovery is explicit.
+/// On wasm32, poll drives creation scopes and queued submissions on later browser turns.
+pub struct WgpuDevice {
+    raw: wgpu::Device,
+    queue: wgpu::Queue,
+    adapter: wgpu::AdapterInfo,
+    table: ResourceTable,
+    resources: Resources,
+    replies: Vec<Reply>,
+    tx: mpsc::Sender<Reply>,
+    rx: mpsc::Receiver<Reply>,
+    errors: Vec<(SubmissionId, u32, ErrorFuture)>,
+    staged: Option<submit::Staged>,
+    waiting: VecDeque<(SubmissionId, Frame)>,
+    current: SubmissionId,
+    uploads: UploadBelt,
+    #[cfg(test)]
+    defer_scopes: bool,
+    #[cfg(test)]
+    leak_refused: bool,
+    #[cfg(test)]
+    wrong_identity: bool,
+    #[cfg(test)]
+    reuse_generation: bool,
+    #[cfg(test)]
+    limit_create_by_readback: bool,
+    loss_signal: Arc<std::sync::atomic::AtomicBool>,
+    surfaces: BTreeMap<SurfaceId, (surfaces::Target, Size)>,
+    readbacks: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(debug_assertions)]
+    reverse_queue: bool,
+    #[cfg(debug_assertions)]
+    fail_recovery: bool,
+    lost: bool,
+    simulated: bool,
+    presented: Option<Handle<Texture>>,
+    #[cfg(debug_assertions)]
+    uploaded: u64,
+}
+impl WgpuDevice {
+    /// Requests one headless adapter and exactly the requested capabilities; absence is an error.
+    pub async fn new(requested: Capabilities) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .map_err(|e| format!("no adapter; fix: install a GPU driver: {e}"))?;
+        let features = convert::features(requested, adapter.features())?;
+        let (raw, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("device request refused; fix: lower requirements: {e}"))?;
+        let (tx, rx) = mpsc::channel();
+        let mut out = Self {
+            raw,
+            queue,
+            adapter: adapter.get_info(),
+            table: ResourceTable::new(1, requested),
+            resources: Resources::default(),
+            replies: vec![],
+            tx,
+            rx,
+            errors: vec![],
+            staged: None,
+            waiting: VecDeque::new(),
+            current: SubmissionId(0),
+            uploads: UploadBelt::new(),
+            #[cfg(test)]
+            defer_scopes: false,
+            #[cfg(test)]
+            leak_refused: false,
+            #[cfg(test)]
+            wrong_identity: false,
+            #[cfg(test)]
+            reuse_generation: false,
+            #[cfg(test)]
+            limit_create_by_readback: false,
+            loss_signal: Arc::default(),
+            surfaces: BTreeMap::new(),
+            readbacks: Arc::default(),
+            #[cfg(debug_assertions)]
+            reverse_queue: false,
+            #[cfg(debug_assertions)]
+            fail_recovery: false,
+            lost: false,
+            simulated: false,
+            presented: None,
+            #[cfg(debug_assertions)]
+            uploaded: 0,
+        };
+        let identity = out.adapter_identity();
+        out.table = out.table.with_adapter(identity);
+        out.callbacks();
+        Ok(out)
+    }
+    fn callbacks(&mut self) {
+        let tx = self.tx.clone();
+        let generation = self.table.generation;
+        let signal = self.loss_signal.clone();
+        self.raw.set_device_lost_callback(move |_, _| {
+            signal.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = tx.send(Reply {
+                submission: SubmissionId(0),
+                generation,
+                body: ReplyBody::DeviceLost { generation },
+            });
+        });
+        let tx = self.tx.clone();
+        self.raw.on_uncaptured_error(Arc::new(move |error| {
+            let _ = tx.send(Reply {
+                submission: SubmissionId(0),
+                generation,
+                body: ReplyBody::Fault {
+                    command_index: None,
+                    reason: format!(
+                        "device error: {error}; fix: repair shared validation or recover the device"
+                    ),
+                },
+            });
+        }));
+    }
+    fn reply(&mut self, body: ReplyBody) {
+        let submission = self.current;
+        #[cfg(test)]
+        let submission = if self.wrong_identity {
+            SubmissionId(0)
+        } else {
+            submission
+        };
+        self.replies.push(Reply {
+            submission,
+            generation: self.generation(),
+            body,
+        });
+    }
+    /// Development-only count at the belt's buffer allocation site.
+    #[cfg(debug_assertions)]
+    pub fn staging_allocations(&self) -> u64 {
+        self.uploads.allocations
+    }
+    /// Stable backend tags: Vulkan 1, Metal 2, Direct3D 12 3, browser WebGPU 4.
+    pub fn adapter_identity(&self) -> AdapterIdentity {
+        AdapterIdentity {
+            backend: match self.adapter.backend {
+                wgpu::Backend::Vulkan => 1,
+                wgpu::Backend::Metal => 2,
+                wgpu::Backend::Dx12 => 3,
+                wgpu::Backend::BrowserWebGpu => 4,
+                _ => 0,
+            },
+            vendor: self.adapter.vendor,
+            device: self.adapter.device,
+        }
+    }
+    pub fn adapter(&self) -> &wgpu::AdapterInfo {
+        &self.adapter
+    }
+    /// The last surface target; a browser canvas also receives its contents without readback.
+    pub fn presented(&self) -> Option<Handle<Texture>> {
+        self.presented
+    }
+    /// Development-only count at the actual upload calls; release has no counter.
+    #[cfg(debug_assertions)]
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.uploaded + self.uploads.written
+    }
+    /// True while replies, staged submissions, validation scopes or readbacks need polling.
+    pub fn pending(&self) -> bool {
+        !self.replies.is_empty()
+            || self.staged.is_some()
+            || !self.waiting.is_empty()
+            || !self.errors.is_empty()
+            || self.readbacks.load(std::sync::atomic::Ordering::Relaxed) != 0
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_excess_upload(&mut self, enabled: bool) {
+        self.uploads.excess = enabled;
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_queue_order(&mut self) {
+        self.reverse_queue = true;
+    }
+    #[cfg(debug_assertions)]
+    pub fn fail_recovery_once(&mut self) {
+        self.fail_recovery = true;
+    }
+    /// Ends the generation without destroying the physical device, for host recovery checks.
+    pub fn simulate_loss(&mut self) {
+        if !self.lost {
+            self.lost = true;
+            self.simulated = true;
+            self.resources = Resources::default();
+            self.presented = None;
+            self.errors.clear();
+            self.cancel_pending();
+            self.replies.push(Reply {
+                submission: SubmissionId(0),
+                generation: self.generation(),
+                body: ReplyBody::DeviceLost {
+                    generation: self.generation(),
+                },
+            });
+        }
+    }
+    /// Recovers a simulated loss; a physical loss requires recover_device instead.
+    pub fn recover(&mut self) -> Result<(), String> {
+        if !self.lost || !self.simulated {
+            return Err("illegal recovery; fix: simulate loss first, or use recover_device for physical loss".into());
+        }
+        self.next_generation()?;
+        self.callbacks();
+        Ok(())
+    }
+    /// Replaces a physically lost device and preserves the increasing generation.
+    pub async fn recover_device(&mut self) -> Result<(), String> {
+        if !self.lost {
+            return Err("device is not lost; fix: recover only after DeviceLost".into());
+        }
+        let generation = self
+            .generation()
+            .checked_add(1)
+            .ok_or("generation exhausted; fix: create a session")?;
+        let mut next = Self::new(self.capabilities()).await?;
+        #[cfg(target_arch = "wasm32")]
+        for (target, size) in self.surfaces.values() {
+            next.configure(target, *size).await?;
+        }
+        #[cfg(debug_assertions)]
+        if std::mem::take(&mut self.fail_recovery) {
+            return Err("forced recovery failure; fix: retry recovery on this session".into());
+        }
+        next.surfaces = std::mem::take(&mut self.surfaces);
+        for surface in next.surfaces.keys() {
+            next.table.attach(*surface);
+        }
+        next.table.generation = generation;
+        next.callbacks();
+        *self = next;
+        Ok(())
+    }
+    fn next_generation(&mut self) -> Result<(), String> {
+        let generation = self
+            .generation()
+            .checked_add(1)
+            .ok_or("generation exhausted; fix: create a session")?;
+        #[cfg(test)]
+        let generation = if self.reuse_generation {
+            generation - 1
+        } else {
+            generation
+        };
+        self.table = ResourceTable::new(generation, self.capabilities())
+            .with_adapter(self.adapter_identity());
+        for surface in self.surfaces.keys() {
+            self.table.attach(*surface);
+        }
+        self.resources = Resources::default();
+        self.uploads = UploadBelt::new();
+        self.loss_signal = Arc::default();
+        self.lost = false;
+        self.simulated = false;
+        self.presented = None;
+        Ok(())
+    }
+}
+impl Device for WgpuDevice {
+    fn capabilities(&self) -> Capabilities {
+        self.table.capabilities
+    }
+    fn generation(&self) -> u32 {
+        self.table.generation
+    }
+    fn submit(&mut self, submission: SubmissionId, frame: &Frame) {
+        if cfg!(target_arch = "wasm32")
+            && self.loss_signal.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.current = submission;
+            self.reply(ReplyBody::Refused(Refusal {
+                command_index: 0,
+                reason: "device lost; fix: recover and rebuild resources".into(),
+            }));
+            return;
+        }
+        if self.staged.is_some() {
+            self.waiting.push_back((submission, frame.clone()));
+        } else {
+            self.start(submission, frame);
+        }
+    }
+    fn poll(&mut self) -> Vec<Reply> {
+        if let Err(e) = self.raw.poll(wgpu::PollType::Poll) {
+            self.reply(ReplyBody::Fault {
+                command_index: None,
+                reason: format!("device poll: {e}; fix: recover the device"),
+            });
+        }
+        for reply in self.rx.try_iter().collect::<Vec<_>>() {
+            if reply.generation != self.generation() || self.lost {
+                continue;
+            }
+            if matches!(reply.body, ReplyBody::DeviceLost { .. }) {
+                self.lost = true;
+                self.resources = Resources::default();
+                self.presented = None;
+                self.cancel_pending();
+            }
+            self.replies.push(reply);
+        }
+        self.advance();
+        let generation = self.generation();
+        let mut cx = Context::from_waker(Waker::noop());
+        self.errors.retain_mut(|(submission,index,future)| match future.as_mut().poll(&mut cx) {
+            Poll::Pending=>true,
+            Poll::Ready(error)=>{
+                if let Some(e)=error { self.replies.push(Reply {submission:*submission,generation,body:ReplyBody::Fault {command_index:Some(*index),reason:format!("wgpu execution: {e}; fix: extend shared validation for this command")}}); }
+                false
+            }
+        });
+        std::mem::take(&mut self.replies)
+    }
+}
+#[cfg(test)]
+mod checks;

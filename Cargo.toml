@@ -100,7 +100,7 @@ members = [
     "web",
     "web/tests/routes",
 ]
-exclude = ["vendor"]
+exclude = ["vendor", "gpu", "game"]
 resolver = "2"
 
 [workspace.package]

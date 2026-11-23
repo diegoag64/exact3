@@ -1,0 +1,434 @@
+import { replySchema } from './reply-schema.mjs';
+import { readCommand,frameMagic,frameVersion,textureUsage } from './command-reader.mjs';
+
+const visitCommand=readCommand;
+const fail = why => { throw Error(`${why}; fix: validate a complete frame in the current generation`); };
+const number = value => { const n=Number(value); if(!Number.isSafeInteger(n)) fail('integer exceeds JavaScript range'); return n; };
+const bytesOf = input => ArrayBuffer.isView(input) ? new Uint8Array(input.buffer,input.byteOffset,input.byteLength) : new Uint8Array(input);
+export function hash(bytes) {
+  let lo=0x84222325, hi=0xcbf29ce4;
+  for(const byte of bytes) {
+    lo=(lo^byte)>>>0;
+    const product=lo*435;
+    hi=(Math.imul(hi,435)+Math.imul(lo,256)+Math.floor(product/4294967296))>>>0;
+    lo=product>>>0;
+  }
+  return (BigInt(hi)<<32n)|BigInt(lo);
+}
+export function encodeWire(value,schema,type) {
+  const chunks=[];let length=0;
+  const append=b=>{chunks.push(b);length+=b.length;};
+  const num=(v,t)=>{const b=new Uint8Array(t==='u8'?1:t==='u64'?8:4),d=new DataView(b.buffer);if(t==='u8')d.setUint8(0,v);else if(t==='u64')d.setBigUint64(0,BigInt(v),true);else if(t==='i32')d.setInt32(0,v,true);else d.setUint32(0,v,true);append(b);};
+  const fields=(v,rows)=>{for(const [k,t] of rows)write(v[k],t);};
+  const write=(v,t)=>{
+    if(t==='bool')num(v?1:0,'u8');
+    else if(t==='string')write(new TextEncoder().encode(v),{vec:'u8'});
+    else if(typeof t==='string')num(v,t);
+    else if(t.record)fields(v,t.record);
+    else if(t.variants){const row=t.variants.find(r=>r[1]===v.name);if(!row)fail('reply variant');num(row[0],'u32');fields(v,row[2]);}
+    else if(t.option){num(v==null?0:1,'u8');if(v!=null)write(v,t.option);}
+    else if(t.vec){num(v.length,'u64');if(t.vec==='u8')append(v);else for(const item of v)write(item,t.vec);}
+    else if(t.array)for(const item of v)write(item,t.array[1]);
+    else fail('uncovered encoder primitive');
+  };
+  append(new TextEncoder().encode(schema.magic));num(schema.version,'u32');write(value,type);
+  const out=new Uint8Array(length+8);let at=0;for(const b of chunks){out.set(b,at);at+=b.length;}
+  new DataView(out.buffer).setBigUint64(length,hash(out.subarray(0,length)),true);return out;
+}
+export const encodeReplies=replies=>encodeWire(replies,replySchema,{vec:replySchema.record});
+class FrameReader {
+  constructor(input,encoded=false) {
+    this.bytes=bytesOf(input);this.view=new DataView(this.bytes.buffer,this.bytes.byteOffset,this.bytes.byteLength);this.at=0;this.end=this.bytes.length-8;
+    if(this.bytes.length<32)fail('truncated frame');
+    if(!encoded&&this.view.getBigUint64(this.end,true)!==hash(this.bytes.subarray(0,this.end)))fail('checksum mismatch');
+    if(String.fromCharCode(...this.blob(4))!==frameMagic||this.u32()!==frameVersion)fail('wire version');
+  }
+  fail(why){fail(why);}
+  safe(n){return number(n);}
+  take(n){if(!Number.isSafeInteger(n)||n<0||n>this.end-this.at)fail('wire length');const p=this.at;this.at+=n;return p;}
+  blob(n){const p=this.take(n);return this.bytes.subarray(p,p+n);}
+  u8(){return this.view.getUint8(this.take(1));}
+  u32(){return this.view.getUint32(this.take(4),true);}
+  i32(){return this.view.getInt32(this.take(4),true);}
+  u64(){return this.view.getBigUint64(this.take(8),true);}
+  bool(){const b=this.u8();if(b>1)fail('option or bool tag');return b===1;}
+  length(){const n=number(this.u64());if(n>this.end-this.at)fail('vector length');return n;}
+}
+Object.freeze(FrameReader.prototype);
+Object.freeze(FrameReader);
+const choice=v=>v.name.replace(/([a-z])([A-Z])/g,'$1-$2').toLowerCase();
+const format=v=>v.name.toLowerCase().replace('srgb','-srgb');
+const scalar=v=>{const b=new ArrayBuffer(4),d=new DataView(b);d.setUint32(0,v,true);return d.getFloat32(0,true);};
+const blend=b=>({srcFactor:choice(b.src),dstFactor:choice(b.dst),operation:choice(b.operation)});
+const stencil=f=>({compare:choice(f.compare),failOp:choice(f.fail),depthFailOp:choice(f.depth_fail),passOp:choice(f.pass)});
+const createKind=c=>c?.name.startsWith('Create')?c.name.slice(6):null;
+
+/** Instantiates a compiled encoder and creates its session. Captured exports read
+ * frames in place; draw consumes or owns them before returning to the caller.
+ * A caller's exports or session pointer cannot acquire encoder provenance.
+ */
+export function bindEncoder(raw,module,options={}) {
+  if(!(module instanceof WebAssembly.Module))throw Error('encoder module required; fix: pass a compiled WebAssembly.Module');
+  if(!options||typeof options!=='object'||'pointer' in options||'encoder' in options)throw Error('foreign encoder pointer; fix: let the ring construct its session');
+  let binding;
+  const device=new RingDevice(raw,{...options,encoder:{module,identity:options.identity??1n,bind:value=>{binding=value;}}});
+  return {device,...binding};
+}
+
+/** Executes encoded frames; the caller retains unchanged bytes until a terminal reply.
+ * Development connects the shared Rust validator at the creation barrier.
+ * External bytes are preflighted; opaque local encoder tokens are read once.
+ * A direct fault may follow partial execution; browser-refused creations publish nothing.
+ */
+export class RingDevice {
+  #raw;#epoch;#validator;#request;#objects;#surfaces;#replies;#waiting;#staged;#tasks;#dead;#closed;#loss;#recovery;
+  #encoded=new WeakMap();
+  #module;
+  // Test seam.
+  /** Builds a local fixture token. No bytes or encoder memory are exposed to its caller. */
+  async encode_fixture(g,kind,k) {
+    this.#live();const module=await (this.#module??=WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm',import.meta.url))));
+    this.#live();const wasm=new WebAssembly.Instance(module).exports,p=wasm.session_new(g);
+    wasm.fixture(p,g,kind,k);
+    const token=Object.freeze({}),bytes=new Uint8Array(wasm.memory.buffer,wasm.output(p),wasm.output_len(p));
+    this.#encoded.set(token,{bytes,arenaLength:wasm.output_arena_len(p),staging:!!wasm.output_staged(p)});
+    return token;
+  }
+  /** Refuses bytes and foreign tokens. Faults may report a frame that ran part-way. */
+  submit_encoded(id,token) {
+    this.#live();const encoded=this.#encoded.get(token);
+    if(!encoded){this.#reply(id,{name:'Refused',refusal:{command_index:0,reason:'foreign encoder token; fix: use submit_bytes for external frames'}});return;}
+    this.#enqueue(id,encoded.bytes,encoded);
+  }
+  /** Preflights every external frame before any GPU call. */
+  submit_bytes(id,input){this.#enqueue(id,input,null);}
+  /** Compatibility entry for recordings and transferred bytes; always preflights. */
+  submit(id,input){this.submit_bytes(id,input);}
+
+  constructor(raw,{generation=1,validator=null,request=null,encoder=null}={}) {
+    this.#raw=raw;this.#epoch=generation;this.#validator=validator;this.#request=request;
+    this.#objects=new Map();this.#surfaces=new Map();this.#replies=[];this.#waiting=[];
+    this.#staged=null;this.#tasks=new Set();this.#dead=false;this.#watch(raw);
+    if(encoder) {
+      const {module,identity=1n,bind}=encoder;
+      if(!(module instanceof WebAssembly.Module)||'pointer' in encoder)fail('encoder module required; foreign encoder pointer');
+      const wasm=new WebAssembly.Instance(module).exports;
+      const {memory,session_new,frame,output,output_len,output_arena_len,output_staged}=wasm;
+      if(!(memory instanceof WebAssembly.Memory)||[session_new,frame,output,output_len,output_arena_len,output_staged].some(f=>typeof f!=='function'))fail('encoder exports missing');
+      const pointer=session_new(generation,identity);
+      if(!pointer)fail('encoder session refused; use a fresh instance');
+      bind({wasm,pointer,draw:(id,view,phase)=>{
+        this.#live();if(this.#dead)fail('device lost; recover and rebuild resources');
+        if(frame(pointer,view,phase)!==0)fail('encoder refused frame; read its message');
+        const bytes=new Uint8Array(memory.buffer,output(pointer),output_len(pointer));
+        this.#enqueue(id,bytes,{arenaLength:output_arena_len(pointer),staging:!!output_staged(pointer)});
+      }});
+    }
+  }
+  #watch(raw) {
+    this.#loss=raw.lost.then(()=>{
+      if(this.#raw!==raw||this.#dead||this.#closed)return;
+      this.#dead=true;this.#encoded=new WeakMap();
+      const pending=[...(this.#staged?[this.#staged]:[]),...this.#waiting];
+      this.#staged=null;this.#waiting=[];this.#validator?.finish(false);
+      for(const p of pending)this.#reply(p.id,{name:'Refused',refusal:{command_index:0,reason:'device lost before commit; fix: recover and resubmit'}});
+      this.#objects.clear();this.#reply(0n,{name:'DeviceLost',generation:this.#epoch});
+    });
+  }
+  #live(){if(this.#closed)throw Error('session released; fix: open a new session');}
+  generation(){this.#live();return this.#epoch;}
+  adapter(){this.#live();const a=this.#raw.adapterInfo;return Object.fromEntries(['vendor','architecture','device','description','isFallbackAdapter'].map(k=>[k,a[k]]));}
+  lost(){this.#live();return this.#loss;}
+  pending(){this.#live();return !!(this.#staged||this.#waiting.length||this.#tasks.size||this.#replies.length);}
+  #reply(id,body){this.#replies.push({submission:id,generation:this.#epoch,body});}
+  poll(){this.#live();this.#advance();const replies=this.#replies;this.#replies=[];return encodeReplies(replies);}
+  #enqueue(id,input,encoded){this.#live();
+    if(typeof id!=='bigint'||id<0n||id>0xffffffffffffffffn)fail('submission identity must be u64 bigint');
+    if(this.#dead){this.#reply(id,{name:'Refused',refusal:{command_index:0,reason:'device lost; fix: recover and rebuild resources'}});return;}
+    const work={id,bytes:bytesOf(input),encoded};
+    if(this.#staged){
+      if(encoded){work.bytes=work.bytes.slice();work.owned=true;}
+      this.#waiting.push(work);
+    }else this.#start(work);
+  }
+  #lookup(kind,h,staged) {return this.#reference(kind,h.index,h.generation,staged);}
+  #reference(kind,index,generation,staged) {
+    if(generation!==this.#epoch)fail('stale generation');
+    const entry=staged?.get(kind)?.get(index)??this.#objects.get(kind)?.get(index);
+    if(!entry||entry.generation!==generation||entry.retired)fail(`missing ${kind} handle ${index}`);
+    return entry;
+  }
+  #insert(table,kind,index,entry) {
+    let entries=table.get(kind);if(!entries)table.set(kind,entries=new Map());entries.set(index,entry);
+  }
+  #scan(input) {
+    const r=new FrameReader(input),count=r.length();
+    if(count>(r.end-r.at)/4)fail('command length');
+    const frame={commands:new Array(count),offsets:new Uint32Array(count),reader:r},overlay=new Map();
+    const state={frame,run:false,pass:false,index:0,ref:(kind,index,g)=>this.#reference(kind,index,g,overlay)};
+    state.check=c=>this.#checkCommand(c,state,overlay);
+    for(;state.index<count;state.index++) {
+      frame.offsets[state.index]=r.at;visitCommand(r.u32(),r,state);
+    }
+    if(state.pass)fail('unterminated render pass');
+    frame.bytes=r.blob(r.length());if(r.at!==r.end)fail('trailing bytes');return frame;
+  }
+  #encodedFrame(work) {
+    const r=new FrameReader(work.bytes,true),count=r.length(),end=r.end-work.encoded.arenaLength-8;
+    if(end<r.at||count>(end-r.at)/4)fail('encoder frame bounds');
+    r.at=end;const bytes=r.blob(r.length());if(r.at!==r.end)fail('trailing bytes');
+    r.at=16;r.end=end;
+    return {reader:r,commands:[],count,bytes,direct:true,staging:work.encoded.staging};
+  }
+  #visit(r,s) {visitCommand(r.u32(),r,s);}
+  #checkCommand(c,s,overlay) {
+    const get=(kind,h)=>s.ref(kind,h.index,h.generation),kind=createKind(c);
+    if(kind) {
+      if(s.pass)fail('creation inside render pass');
+      if(c.handle.generation!==this.#epoch)fail('stale generation');
+      if(overlay.get(kind)?.has(c.handle.index)||this.#objects.get(kind)?.has(c.handle.index))fail('occupied handle');
+    }
+    switch(c.name) {
+      case 'CreateTextureView':get('Texture',c.texture);break;
+      case 'CreateBindGroup':get('BindGroupLayout',c.layout);for(const e of c.entries){const r=e.resource;get(r.name==='Texture'?'TextureView':r.name,r.view??r.handle);}break;
+      case 'CreatePipelineLayout':for(const h of c.groups)get('BindGroupLayout',h);break;
+      case 'CreateRenderPipeline':get('PipelineLayout',c.desc.layout);get('ShaderModule',c.desc.shader);break;
+      case 'Destroy':{const entry=get(c.kind.name,c.handle);this.#insert(overlay,c.kind.name,c.handle.index,{...entry,retired:true});break;}
+      case 'WriteBuffer':get('Buffer',c.buffer);number(c.offset);break;
+      case 'WriteTexture':get('Texture',c.texture);break;
+      case 'BeginRenderPass':
+        if(s.pass)fail('nested render pass');
+        for(const a of c.desc.colors){get('TextureView',a.view);if(a.resolve)get('TextureView',a.resolve);}
+        if(c.desc.depth)get('TextureView',c.desc.depth.view);
+        for(const h of c.desc.reads)get('Texture',h);s.pass=true;break;
+      case 'EndRenderPass':if(!s.pass)fail('render pass absent');s.pass=false;break;
+      case 'ReadTexture':get('Texture',c.texture);break;
+      case 'Present':get('Texture',c.target.texture??c.target.image.texture);if(c.target.image&&c.target.image.generation!==this.#epoch)fail('stale generation');break;
+    }
+    if(s.pass&&['Destroy','WriteBuffer','WriteTexture','ReadTexture','Present'].includes(c.name))fail('command inside render pass');
+    if(kind)this.#insert(overlay,kind,c.handle.index,{generation:this.#epoch,desc:c.desc});
+  }
+  #preflight(frame) {
+    const textures=new Map(),limits=this.#raw.limits;
+    const texture=h=>textures.get(h.index)??this.#lookup('Texture',h).desc;
+    for(const c of frame.commands)if(c)this.#preflightCommand(c,frame,textures,limits,texture);
+  }
+  #preflightCommand(c,frame,textures,limits,texture) {
+      if(c.bytes)this.#arena(frame,c.bytes);
+      if(c.source)this.#arena(frame,c.source);
+      if(c.name==='CreateRenderPipeline'){this.#arena(frame,c.desc.vertex_entry);if(c.desc.fragment_entry)this.#arena(frame,c.desc.fragment_entry);}
+      if(c.name==='CreateBuffer'&&number(c.desc.size)>limits.maxBufferSize)fail('buffer exceeds device limit');
+      if(c.name==='CreateTexture') {
+        textureUsage(c.desc.usage,globalThis.GPUTextureUsage);textures.set(c.handle.index,c.desc);
+        if(c.desc.size.width>limits.maxTextureDimension2D||c.desc.size.height>limits.maxTextureDimension2D)fail('texture exceeds device limit');
+      }
+      if(c.name==='ReadTexture') {
+        const d=texture(c.texture),bpp=d.format.name==='R8Unorm'?1:d.format.name==='Rgba16Float'?8:4;
+        if(Math.ceil(d.size.width*bpp/256)*256*d.size.height>limits.maxBufferSize)fail('readback exceeds buffer limit');
+      }
+      if(c.name==='Present'&&c.target.name==='Surface') {
+        const s=this.#surfaces.get(c.target.surface),d=texture(c.target.texture);
+        if(!s)fail(`surface ${c.target.surface} absent; attach it`);
+        if(d.size.width!==s.canvas.width||d.size.height!==s.canvas.height||d.format.name!=='Rgba8Unorm'||!(d.usage&1))fail('canvas copy contract');
+      }
+  }
+  #start(work) {
+    const {id,bytes}=work;let index=0,staged=new Map();
+    try {
+      const refusal=this.#validator?.prepare(bytes,id);
+      if(refusal){this.#reply(id,{name:'Refused',refusal});return;}
+      work.objects=staged;work.ready=false;
+      if(work.encoded){work.frame=this.#encodedFrame(work);this.#finish(work);return;}
+      const frame=this.#scan(bytes);this.#preflight(frame);work.frame=frame;
+      const scopes=[];
+      for(const c of frame.commands) {
+        const kind=createKind(c);
+        if(kind) {
+          this.#stage(c,frame,staged,scopes,index);
+        }
+        index++;
+      }
+      if(scopes.length)this.#waitScopes(work,scopes);else this.#finish(work);
+    } catch(e) {
+      for(const entries of staged.values())for(const entry of entries.values())entry.value?.destroy?.();
+      this.#validator?.finish(false);
+      this.#reply(id,{name:'Refused',refusal:{command_index:index,reason:String(e)}});
+    }
+  }
+  #stage(c,frame,staged,scopes,index) {
+    this.#raw.pushErrorScope('out-of-memory');this.#raw.pushErrorScope('internal');this.#raw.pushErrorScope('validation');
+    try {const value=this.#create(c,frame,staged);this.#insert(staged,createKind(c),c.handle.index,{value,desc:c.desc,generation:this.#epoch});}
+    finally {for(let n=0;n<3;n++)scopes.push(this.#raw.popErrorScope().then(error=>error?{command_index:index,reason:`WebGPU validation: ${error.message}; fix: repair this command's descriptor`}:null));}
+  }
+  #waitScopes(work,scopes) {
+    if(work.encoded&&!work.owned)work.frame.bytes=work.frame.bytes.slice();
+    this.#staged=work;
+    Promise.all(scopes).then(errors=>{work.refusal=errors.filter(Boolean).sort((a,b)=>a.command_index-b.command_index)[0];work.ready=true;},e=>{work.refusal={command_index:0,reason:`${e}; fix: recreate the device`};work.ready=true;});
+  }
+  #advance() {
+    if(this.#dead)return;
+    if(this.#staged) {
+      if(!this.#staged.ready)return;
+      const work=this.#staged;this.#staged=null;this.#finish(work);
+    }
+    while(!this.#staged&&this.#waiting.length)this.#start(this.#waiting.shift());
+  }
+  #finish(work) {
+    if(work.refusal) {
+      for(const entries of work.objects.values())for(const entry of entries.values())entry.value?.destroy?.();
+      this.#validator?.finish(false);this.#reply(work.id,{name:'Refused',refusal:work.refusal});return;
+    }
+    this.#raw.pushErrorScope('validation');
+    try {
+      if(work.encoded&&!work.resume) {
+        const scopes=[];work.resume=this.#execute(work.frame,work.id,work.objects,scopes,work);
+        if(scopes.length){this.#waitScopes(work,scopes);return;}
+      }
+      if(work.resume)work.resume();else this.#execute(work.frame,work.id,work.objects,[],work);
+      for(const [kind,entries] of work.objects)for(const [index,entry] of entries) {
+        this.#insert(this.#objects,kind,index,entry);
+        if(kind==='RenderPipeline')this.#reply(work.id,{name:'PipelineReady',handle:{index,generation:entry.generation}});
+      }
+      this.#validator?.finish(true);work.committed=true;this.#reply(work.id,{name:'Committed'});
+    } catch(e) {
+      for(const entries of work.objects.values())for(const entry of entries.values())entry.value?.destroy?.();
+      this.#validator?.finish(false);this.#reply(work.id,{name:'Fault',command_index:null,reason:`${e}; frame may have run part-way; applied ${work.written??0} write bytes and ${work.submitted??0} command buffers; creations unpublished; fix: repair the frame before resubmitting`});
+    } finally {
+      const raw=this.#raw,epoch=this.#epoch;
+      this.#track(raw.popErrorScope().then(error=>{if(error&&raw===this.#raw&&!this.#dead)this.#reply(work.id,{name:'Fault',command_index:null,reason:`${error.message}; frame may have run part-way; applied ${work.written??0} write bytes and ${work.submitted??0} command buffers; creations ${work.committed?'published':'unpublished'}; fix: repair the validated frame in generation ${epoch}`});}));
+    }
+  }
+  #track(promise) {
+    this.#tasks.add(promise);
+    promise.finally(()=>this.#tasks.delete(promise));
+  }
+  #arena(frame,r) {if(r.offset>frame.bytes.length||r.length>frame.bytes.length-r.offset)fail('arena range');return frame.bytes.subarray(r.offset,r.offset+r.length);}
+  #create(c,frame,staged) {
+    const d=c.desc,get=(kind,h)=>this.#lookup(kind,h,staged).value;
+    const text=r=>new TextDecoder('utf-8',{fatal:true}).decode(this.#arena(frame,r));
+    switch(c.name) {
+      case 'CreateBuffer':return this.#raw.createBuffer({size:number(d.size),usage:((d.usage&3)<<2)|((d.usage&124)<<2)});
+      case 'CreateTexture':return this.#raw.createTexture({size:d.size,format:format(d.format),sampleCount:d.samples.tag,usage:textureUsage(d.usage,globalThis.GPUTextureUsage)});
+      case 'CreateTextureView':return get('Texture',c.texture).createView();
+      case 'CreateSampler':return this.#raw.createSampler({addressModeU:choice(d.address),addressModeV:choice(d.address),addressModeW:choice(d.address),magFilter:choice(d.mag),minFilter:choice(d.min),mipmapFilter:choice(d.mipmap),compare:d.compare?choice(d.compare):undefined});
+      case 'CreateShaderModule':return this.#raw.createShaderModule({code:text(c.source)});
+      case 'CreateBindGroupLayout':return this.#raw.createBindGroupLayout({entries:c.entries.map(e=>{
+        const b={binding:e.binding,visibility:e.visibility.name==='VertexFragment'?3:e.visibility.name==='Vertex'?1:2};
+        switch(e.kind.name){
+          case 'Uniform':b.buffer={type:'uniform'};break;case 'StorageRead':b.buffer={type:'read-only-storage'};break;
+          case 'Texture':b.texture={sampleType:'float'};break;case 'DepthTexture':b.texture={sampleType:'depth'};break;
+          case 'Sampler':b.sampler={type:'filtering'};break;case 'ComparisonSampler':b.sampler={type:'comparison'};break;
+          default:fail('binding kind');
+        }return b;
+      })});
+      case 'CreateBindGroup':return this.#raw.createBindGroup({layout:get('BindGroupLayout',c.layout),entries:c.entries.map(e=>{
+        const r=e.resource;return {binding:e.binding,resource:r.name==='Buffer'?{buffer:get('Buffer',r.handle),offset:number(r.offset),size:number(r.size)}:r.name==='Texture'?get('TextureView',r.view):get('Sampler',r.handle)};
+      })});
+      case 'CreatePipelineLayout':return this.#raw.createPipelineLayout({bindGroupLayouts:c.groups.map(h=>get('BindGroupLayout',h))});
+      case 'CreateRenderPipeline':return this.#raw.createRenderPipeline({
+        layout:get('PipelineLayout',d.layout),
+        vertex:{module:get('ShaderModule',d.shader),entryPoint:text(d.vertex_entry),buffers:d.vertices.map(v=>({arrayStride:number(v.stride),stepMode:choice(v.step),attributes:v.attributes.map(a=>({format:a.format.name.toLowerCase(),offset:number(a.offset),shaderLocation:a.location}))}))},
+        fragment:d.fragment_entry?{module:get('ShaderModule',d.shader),entryPoint:text(d.fragment_entry),targets:d.targets.map(t=>({format:format(t.format),writeMask:t.write_mask,blend:t.blend?{color:blend(t.blend.color),alpha:blend(t.blend.alpha)}:undefined}))}:undefined,
+        depthStencil:d.depth?{format:format(d.depth.format),depthWriteEnabled:d.depth.write,depthCompare:choice(d.depth.compare),stencilFront:stencil(d.depth.stencil.front),stencilBack:stencil(d.depth.stencil.back),stencilReadMask:d.depth.stencil.read_mask,stencilWriteMask:d.depth.stencil.write_mask}:undefined,
+        primitive:{topology:choice(d.topology),stripIndexFormat:d.strip_index?choice(d.strip_index):undefined,cullMode:choice(d.cull),frontFace:choice(d.front)},multisample:{count:d.samples.tag},
+      });
+      default:fail('creation command');
+    }
+  }
+  #execute(frame,id,staged=new Map(),scopes=[],work={}) {
+    const get=(kind,h)=>this.#lookup(kind,h,staged).value;let encoder,passId;
+    const overlay=frame.direct?new Map():staged;
+    const s={frame,index:0,run:true,pass:null,direct:frame.direct,defer:frame.staging?[]:null,ref:(kind,index,g)=>this.#reference(kind,index,g,overlay)};
+    const textures=new Map();
+    const flush=()=>{if(encoder){this.#raw.queue.submit([encoder.finish()]);work.submitted=(work.submitted??0)+1;encoder=undefined;}};
+    const abandon=()=>{if(s.pass&&typeof s.pass.end==='function')try{s.pass.end();}catch{}s.pass=null;encoder=undefined;};
+    const commandEncoder=()=>encoder??=this.#raw.createCommandEncoder();
+    const command=c=>{
+      if(createKind(c))return;
+      switch(c.name) {
+        case 'Destroy':{
+          flush();const entry=this.#lookup(c.kind.name,c.handle,staged);entry.value?.destroy?.();entry.value=null;entry.retired=true;break;
+        }
+        case 'WriteBuffer':flush();this.#raw.queue.writeBuffer(get('Buffer',c.buffer),number(c.offset),this.#arena(frame,c.bytes));work.written=(work.written??0)+c.bytes.length;break;
+        case 'WriteTexture':flush();this.#raw.queue.writeTexture({texture:get('Texture',c.texture),origin:{x:c.region.x,y:c.region.y}},this.#arena(frame,c.bytes),{bytesPerRow:c.bytes_per_row},{width:c.region.width,height:c.region.height});work.written=(work.written??0)+c.bytes.length;break;
+        case 'BeginRenderPass':{
+          const d=c.desc;passId=d.pass;
+          s.pass=commandEncoder().beginRenderPass({colorAttachments:d.colors.map(a=>({view:get('TextureView',a.view),resolveTarget:a.resolve?get('TextureView',a.resolve):undefined,loadOp:choice(a.load),storeOp:choice(a.store),clearValue:a.load.value?.map(scalar)})),depthStencilAttachment:d.depth?{view:get('TextureView',d.depth.view),depthLoadOp:choice(d.depth.load),depthStoreOp:choice(d.depth.store),depthClearValue:d.depth.load.value===undefined?undefined:scalar(d.depth.load.value)}:undefined});
+          break;
+        }
+        case 'EndRenderPass':s.pass.end();s.pass=null;this.#reply(id,{name:'PassTime',pass:passId,nanos:null});break;
+        case 'ReadTexture':flush();this.#readback(c,id,staged);work.submitted=(work.submitted??0)+1;break;
+        case 'Present':{
+          if(c.target.name==='Surface') {
+            const s=this.#surfaces.get(c.target.surface),t=this.#lookup('Texture',c.target.texture,staged);
+            if(!s)fail(`surface ${c.target.surface} absent; attach it`);
+            const {width,height}=t.desc.size;
+            if(width!==s.canvas.width||height!==s.canvas.height||t.desc.format.name!=='Rgba8Unorm')fail('canvas copy contract');
+            commandEncoder().copyTextureToTexture({texture:t.value},{texture:s.context.getCurrentTexture()},{width,height});
+          }break;
+        }
+        default:fail('unimplemented command');
+      }
+    };
+    s.command=c=>{
+      if(!s.direct)return command(c);
+      const pass=s.pass;this.#checkCommand(c,s,overlay);s.pass=pass;
+      this.#preflightCommand(c,frame,textures,this.#raw.limits,h=>textures.get(h.index)??this.#lookup('Texture',h,staged).desc);
+      if(createKind(c)) {
+        if(!s.defer)fail('encoder creation metadata');
+        this.#stage(c,frame,staged,scopes,s.index);this.#insert(overlay,createKind(c),c.handle.index,staged.get(createKind(c)).get(c.handle.index));return;
+      }
+      if(s.defer){s.defer.push(()=>command(c));if(c.name==='BeginRenderPass')s.pass=true;if(c.name==='EndRenderPass')s.pass=null;}
+      else command(c);
+    };
+    const r=frame.reader;
+    try { if(frame.direct) {
+      for(;s.index<frame.count;s.index++)this.#visit(r,s);
+      if(r.at!==r.end)fail('trailing command bytes');
+      if(s.pass)fail('unterminated render pass');
+      return ()=>{try{if(s.defer)for(const action of s.defer)action();flush();}catch(e){abandon();throw e;}};
+    }
+    for(;s.index<frame.offsets.length;s.index++){r.at=frame.offsets[s.index];this.#visit(r,s);}
+    flush();}catch(e){abandon();throw e;}
+  }
+
+  #readback(c,id,staged) {
+    const entry=this.#lookup('Texture',c.texture,staged),d=entry.desc,{width,height}=d.size;
+    const bpp=d.format.name==='R8Unorm'?1:d.format.name==='Rgba16Float'?8:4,row=width*bpp,pitch=Math.ceil(row/256)*256;
+    const raw=this.#raw,epoch=this.#epoch,buffer=raw.createBuffer({size:pitch*height,usage:9});
+    const encoder=raw.createCommandEncoder();encoder.copyTextureToBuffer({texture:entry.value,aspect:d.format.name==='Depth32Float'?'depth-only':'all'},{buffer,bytesPerRow:pitch},{width,height});raw.queue.submit([encoder.finish()]);
+    this.#track(buffer.mapAsync(1).then(()=>{
+      if(raw===this.#raw&&!this.#dead&&epoch===this.#epoch) {
+        const mapped=new Uint8Array(buffer.getMappedRange()),bytes=new Uint8Array(row*height);
+        for(let y=0;y<height;y++)bytes.set(mapped.subarray(y*pitch,y*pitch+row),y*row);
+        this.#reply(id,{name:'Readback',id:c.into,width,height,format:d.format,bytes});
+      }
+    },e=>{if(raw===this.#raw&&!this.#dead)this.#reply(id,{name:'Fault',command_index:null,reason:`${e}; fix: retry readback`});}).finally(()=>{buffer.unmap();buffer.destroy();}));
+  }
+  #configure(raw,canvas,width=canvas.width,height=canvas.height) {
+    if(!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||width>raw.limits.maxTextureDimension2D||height>raw.limits.maxTextureDimension2D)fail('canvas dimensions must be positive integers within device limits');
+    const context=canvas.getContext('webgpu');if(!context)fail('canvas context');
+    canvas.width=width;canvas.height=height;context.configure({device:raw,format:'rgba8unorm',usage:18,alphaMode:'opaque'});return {canvas,context};
+  }
+  #surfaceEdit(){this.#live();if(this.#staged||this.#waiting.length)throw Error('surface busy; fix: poll staged submissions before changing attachments');}
+  async attach(id,canvas) {this.#surfaceEdit();if(this.#dead)fail('device lost');if(this.#surfaces.has(id))fail('surface already attached');const s=this.#configure(this.#raw,canvas);this.#surfaces.set(id,s);this.#validator?.surface(id,true);}
+  async resize(id,width,height) {this.#surfaceEdit();const s=this.#surfaces.get(id);if(!s)fail(`surface ${id} missing; attach it`);this.#configure(this.#raw,s.canvas,width,height);}
+  detach(id) {this.#surfaceEdit();const s=this.#surfaces.get(id);if(!s)fail(`surface ${id} missing; attach it`);s.context.unconfigure();this.#surfaces.delete(id);this.#validator?.surface(id,false);}
+  async recover() {
+    this.#live();
+    if(this.#recovery)throw Error('recovery pending; fix: await the current recovery attempt');
+    if(!this.#dead)throw Error('device not lost; fix: continue using this session');
+    if(this.#epoch===0xffffffff)throw Error('device generation exhausted; fix: open a new session');
+    if(!this.#request)throw Error('recovery unavailable; fix: supply a device factory');
+    const attempt={};this.#recovery=attempt;let raw;
+    try {
+      raw=await this.#request();
+      this.#live();if(this.#recovery!==attempt)throw Error('recovery cancelled; fix: recover the live session');
+      for(const s of this.#surfaces.values())this.#configure(raw,s.canvas);
+      this.#validator?.reset(this.#epoch+1,[...this.#surfaces.keys()]);
+      this.#epoch++;this.#raw=raw;this.#dead=false;this.#objects.clear();this.#watch(raw);
+    }catch(e){raw?.destroy();throw e;}
+    finally{if(this.#recovery===attempt)this.#recovery=null;}
+  }
+  free(){if(this.#closed)return;this.#closed=true;this.#recovery=null;this.#encoded=new WeakMap();this.#raw.destroy();this.#validator?.free();this.#validator=null;this.#objects.clear();this.#waiting=[];this.#staged=null;}
+}

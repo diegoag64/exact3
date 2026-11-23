@@ -1,0 +1,18 @@
+[package]
+name = "exact-gpu-wgpu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+exact-gpu-device = { path = "../device" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["wgsl", "metal", "vulkan", "dx12"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["wgsl", "webgpu"] }
+
+[dev-dependencies]
+exact-gpu-web-fixture = { path = "../web/fixture" }
+pollster = "0.4"

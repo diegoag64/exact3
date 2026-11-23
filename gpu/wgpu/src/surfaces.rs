@@ -1,0 +1,66 @@
+use super::*;
+#[cfg(target_arch = "wasm32")]
+pub(crate) type Target = wgpu::Surface<'static>;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Target = Handle<Texture>;
+impl WgpuDevice {
+    /// Host calls follow Lifecycle actions; a staged submission must finish first.
+    pub(crate) fn surface_edit(&self, id: SurfaceId, attached: bool) -> Result<(), String> {
+        if self.staged.is_some() || !self.waiting.is_empty() {
+            return Err(
+                "surface busy; fix: poll staged submissions before changing attachments".into(),
+            );
+        }
+        if self.surfaces.contains_key(&id) != attached {
+            return Err(format!(
+                "surface {} {}; fix: {}",
+                id.0,
+                if attached {
+                    "is not attached"
+                } else {
+                    "is already attached"
+                },
+                if attached {
+                    "attach it first"
+                } else {
+                    "detach it first"
+                }
+            ));
+        }
+        Ok(())
+    }
+    /// Detaches a host target. A host drives this from Lifecycle; no lifecycle driver is installed.
+    pub fn detach(&mut self, surface: SurfaceId) -> Result<(), String> {
+        self.surface_edit(surface, true)?;
+        self.surfaces.remove(&surface);
+        self.table.detach(surface);
+        Ok(())
+    }
+    /// Attaches an offscreen texture receipt; a host drives this from Lifecycle actions.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn attach(
+        &mut self,
+        surface: SurfaceId,
+        target: Handle<Texture>,
+        size: Size,
+    ) -> Result<(), String> {
+        self.surface_edit(surface, false)?;
+        self.surfaces.insert(surface, (target, size));
+        self.table.attach(surface);
+        Ok(())
+    }
+    /// Changes the offscreen extent from a Lifecycle size action; refuses detached ids.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resize(&mut self, surface: SurfaceId, size: Size) -> Result<(), String> {
+        self.surface_edit(surface, true)?;
+        self.surfaces.get_mut(&surface).expect("attached surface").1 = size;
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn present_surface(&mut self, surface: SurfaceId, texture: Handle<Texture>) {
+        self.surfaces
+            .get_mut(&surface)
+            .expect("validated surface")
+            .0 = texture;
+    }
+}

@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path gpu/Cargo.toml"
+measured_ms = 1146
+budget_ms = 2300
+readings_ms = [1146, 937, 947, 960, 1000]
+
+gate = true
+
+paths = ["gpu/device", "gpu/wgpu", "gpu/web", "gpu/ring"]
+
+reason = "Every GPU crate's development tests block; browser execution remains in the hourly tier."

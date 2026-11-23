@@ -446,4 +446,10 @@
 {"command":"cargo test -p exact-apple-tool --test test_identifiers -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-apple-tool --test nested_paging -- --ignored --nocapture --test-threads=1","seconds":635.44,"build_seconds":1.91,"evidence":"measured"}
 {"command":"cargo test -p exact-session-ios --test nested_paging -- --ignored --nocapture","seconds":106.72,"build_seconds":6.03,"evidence":"measured"}
+{"command":"cargo fmt --manifest-path gpu/Cargo.toml --all -- --check","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo clippy -j 4 --manifest-path gpu/Cargo.toml --all-targets -- -D warnings","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun gpu/ring/check.mjs --functional","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun test gpu/ring/tests/blocks.test.mjs gpu/ring/tests/session.test.mjs gpu/ring/tests/bytes.test.mjs","seconds":0.13,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path gpu/Cargo.toml","seconds":1.146,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun gpu/web/check.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-apple-tool --test native_callbacks -- --ignored --nocapture --test-threads=1","seconds":572.41,"build_seconds":2.39,"evidence":"measured"}
