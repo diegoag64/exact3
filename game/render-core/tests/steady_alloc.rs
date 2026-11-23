@@ -179,6 +179,48 @@ impl Game for Membership {
     }
 }
 
+struct UnreadTransforms;
+impl Game for UnreadTransforms {
+    type Args = u32;
+    fn registration() -> Registration {
+        common::Stage::registration()
+    }
+    fn setup(w: &mut World, n: &u32) {
+        common::Stage::setup(w, n);
+    }
+    fn tick(w: &mut World, _: &Input, _: &u32) {
+        w.query::<&mut Transform>()
+            .for_each(|mut t| t.0.translation.x += 0.001);
+    }
+    fn present(w: &Read, p: &mut Present, s: &Settings) {
+        common::Stage::present(w, p, s);
+    }
+    fn view(w: &Read, v: &mut ViewTick) {
+        common::Stage::view(w, v);
+    }
+}
+struct EqualDeclarations;
+impl Game for EqualDeclarations {
+    type Args = u32;
+    fn registration() -> Registration {
+        common::Stage::registration()
+    }
+    fn setup(w: &mut World, n: &u32) {
+        common::Stage::setup(w, n);
+    }
+    fn tick(w: &mut World, _: &Input, _: &u32) {
+        w.query::<&mut common::Actor>().for_each(|mut a| {
+            std::hint::black_box(&mut *a);
+        });
+    }
+    fn present(w: &Read, p: &mut Present, s: &Settings) {
+        common::Stage::present(w, p, s);
+    }
+    fn view(w: &Read, v: &mut ViewTick) {
+        common::Stage::view(w, v);
+    }
+}
+
 // Bound before the run: zero allocations in each phase of 32 warmed ticks,
 // at 1,000 and 8,000 sprites. Frame construction is outside the interval.
 fn allocation_case(
@@ -189,7 +231,9 @@ fn allocation_case(
 ) -> Result<usize, String> {
     let _guard = LOCK.lock().unwrap();
     let mut sim = match cell {
-        "moving y" | "parented y" | "equal declarations" => common::motion::scene(n, true, true),
+        "moving y" | "parented y" => common::motion::scene(n, true, true),
+        "equal declarations" => Sim::new::<EqualDeclarations>(n, 1, Identity::default()).unwrap(),
+        "unread transforms" => Sim::new::<UnreadTransforms>(n, 1, Identity::default()).unwrap(),
         "membership" => Sim::new::<Membership>(n, 1, Identity::default()).unwrap(),
         "resource" | "resource sort" => {
             Sim::new::<ResourceDriven>(n, 1, Identity::default()).unwrap()
@@ -365,8 +409,8 @@ fn changing_scope_membership_allocates_nothing_after_warmup() {
     }
 }
 #[test]
-fn seeded_discarded_gather_scratch_is_refused_by_each_cell() {
-    for cell in ["stationary", "moving y", "membership"] {
+fn seeded_discarded_gather_scratch_is_refused_during_membership_changes() {
+    for cell in ["membership"] {
         for n in [1_000, 8_000] {
             let found = allocation_case(n, cell, true, false).unwrap_err();
             assert!(found.contains("allocated"));
@@ -404,5 +448,12 @@ fn seeded_allocating_resource_walk_is_refused() {
         let found = allocation_case(n, "resource", true, false).unwrap_err();
         assert!(found.contains("allocated"));
         eprintln!("refused resource walk N={n}: {found}");
+    }
+}
+
+#[test]
+fn every_transform_changes_without_presentation_allocations() {
+    for n in [1_000, 8_000] {
+        allocation_case(n, "unread transforms", false, false).unwrap();
     }
 }

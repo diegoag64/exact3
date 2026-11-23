@@ -226,6 +226,11 @@ fetch!(A 0, B 1, C 2, D 3);
 fetch!(A 0, B 1, C 2, D 3, E 4);
 fetch!(A 0, B 1, C 2, D 3, E 4, F 5);
 
+/// Records the columns a read-only query inspects, including its filters.
+pub trait ReadObserver {
+    fn column(&self, id: u64);
+}
+
 /// A query over a store. It takes its holds when it is first iterated and keeps
 /// them until it is dropped; what it yields borrows from it. It holds each term's
 /// column, and each filter's for reading: a `with` or `without` column is read a
@@ -239,6 +244,7 @@ fetch!(A 0, B 1, C 2, D 3, E 4, F 5);
 pub struct Query<'w, Q: Fetch> {
     pub(crate) store: &'w Store,
     plan: Plan,
+    observer: Option<&'w dyn ReadObserver>,
     at: At,
     /// Each hold taken, with the column it is on ([`Plan::held`]).
     holds: [(usize, u32); TERMS + FILTERS],
@@ -265,11 +271,21 @@ impl<'w, Q: Fetch> Query<'w, Q> {
         Query {
             store,
             plan,
+            observer: None,
             at,
             holds: [(0, 0); TERMS + FILTERS],
             held: 0,
             _terms: PhantomData,
         }
+    }
+
+    /// Observes each iteration, so a query made before a scope records in the scope.
+    pub(crate) fn observe(mut self, observer: &'w dyn ReadObserver) -> Self
+    where
+        Q: Reads,
+    {
+        self.observer = Some(observer);
+        self
     }
 
     /// Keeps only entities that also have `C`.
@@ -340,6 +356,14 @@ impl<'w, Q: Fetch> Query<'w, Q> {
 
     /// Takes the holds and starts a scan before the first page.
     fn cursor(&mut self) -> Cursor<'_> {
+        if let Some(observer) = self.observer {
+            for i in 0..self.plan.len {
+                observer.column(self.plan.column(i).kind().id());
+            }
+            for i in 0..self.plan.filtered {
+                observer.column(self.plan.filter_column(i).kind().id());
+            }
+        }
         self.hold();
         let constraint = |i: usize| self.plan.required >> i & 1 == 1;
         let terms = (0..self.plan.len)

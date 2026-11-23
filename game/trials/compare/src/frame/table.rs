@@ -1,6 +1,6 @@
 //! The frame comparison's readings: that both engines draw the same thing (the
 //! coverage check, first: a reading whose pictures disagree prints no timing),
-//! then each cell as both engines read it, three runs interleaved, with the
+//! then each cell as both engines read it, five runs interleaved, with the
 //! margin fixed before the run, met or missed.
 
 use super::Turning;
@@ -173,7 +173,7 @@ struct Runs(Vec<Lines>);
 impl Runs {
     fn read(dir: &Path, engine: &str, n: u32, cell: Turning) -> Option<Runs> {
         let name = |k: u32| format!("frame-{engine}-{n}-{}-run{k}.txt", cell.name());
-        let runs: Vec<Lines> = (1..=3).filter_map(|k| read(dir, &name(k))).collect();
+        let runs: Vec<Lines> = (1..=5).filter_map(|k| read(dir, &name(k))).collect();
         (!runs.is_empty()).then_some(Runs(runs))
     }
 
@@ -337,6 +337,27 @@ pub fn report(dir: &Path) -> Result<(String, Vec<Verdict>), String> {
                 us(three.median("tick")),
                 us(three.median("sync")),
                 three.median("poses"),
+            )
+            .unwrap();
+        }
+    }
+    writeln!(
+        out,
+        "\nSpin-dependent looks, with every spin changing; no timing bar:\n"
+    )
+    .unwrap();
+    writeln!(out, "| N | exact3 frame µs (quartiles) | run medians µs | tick / sync / frame / submit µs |\n|---|---|---|---|").unwrap();
+    for n in SIZES {
+        if let Some(reads) = Runs::read(dir, "exact3", n, Turning::SpinReads) {
+            writeln!(
+                out,
+                "| {n} | {} | {} | {} / {} / {} / {} |",
+                spread(reads.quartiles("whole")),
+                reads.run_medians("whole"),
+                us(reads.median("tick")),
+                us(reads.median("sync")),
+                us(reads.median("frame")),
+                us(reads.median("submit"))
             )
             .unwrap();
         }

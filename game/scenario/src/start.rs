@@ -82,6 +82,8 @@ impl From<PersonSettings> for Settings {
             reduced_motion: value.reduced_motion,
             increased_contrast: value.increased_contrast,
             dark: value.dark,
+            #[cfg(debug_assertions)]
+            prove_present: true,
         }
     }
 }

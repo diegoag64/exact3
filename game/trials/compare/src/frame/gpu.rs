@@ -35,6 +35,8 @@ pub struct Reading {
     pub draws: u64,
     /// Pose slots the renderer wrote from the world in the frame.
     pub poses: u64,
+    pub changed: u64,
+    pub ranges: u64,
     /// This thread's CPU time over the three, which time blocked does not
     /// advance; zero where it is not read.
     pub cpu: u64,
@@ -65,6 +67,7 @@ pub struct Scene {
     pub renderer: Renderer,
     device: WgpuDevice,
     submitted: u64,
+    changing: Option<u64>,
 }
 
 fn texture(width: u32, height: u32) -> TextureDesc {
@@ -127,8 +130,12 @@ impl Scene {
         let generation = device.generation();
         let extent = Extent { width, height };
         device.attach(SurfaceId(TARGET), Handle::new(TARGET, generation), extent)?;
-        let sim = Sim::new::<Drawn>(args, SEED, Identity::default())
-            .map_err(|e| format!("the scene does not register: {e:?}"))?;
+        let sim = if args.turning == super::Turning::SpinReads {
+            Sim::new::<super::SpinReads>(args, SEED, Identity::default())
+        } else {
+            Sim::new::<Drawn>(args, SEED, Identity::default())
+        }
+        .map_err(|e| format!("the scene does not register: {e:?}"))?;
         let mut renderer = Renderer::new(Capabilities::default(), generation, 1);
         renderer.add(cube(side));
         let size = Size {
@@ -141,6 +148,8 @@ impl Scene {
             renderer,
             device,
             submitted: 0,
+            changing: (args.turning == super::Turning::SpinReads)
+                .then_some(u64::from(args.cubes.n)),
         };
         let targets = Frame {
             commands: vec![
@@ -206,6 +215,7 @@ impl Scene {
     pub fn frame(&mut self) -> Result<Reading, String> {
         let settings = Settings::default();
         let poses = self.renderer.counters().poses_written;
+        let serial = self.sim.looks().serial();
         let cpu_before = cpu();
         let start = Instant::now();
         self.renderer
@@ -217,6 +227,20 @@ impl Scene {
             .frame(&self.sim, &self.view, 1.0, self.target());
         let framed = start.elapsed().as_nanos() as u64;
         let (bytes, draws) = (written(&frame), draws(&frame));
+        let ranges = frame
+            .commands
+            .iter()
+            .filter(|c| matches!(c, Command::WriteBuffer { .. }))
+            .count() as u64;
+        let changed = self
+            .sim
+            .looks()
+            .changes(serial)
+            .filter(|c| c.change == exact_game_core::Change::Changed)
+            .count() as u64;
+        if let Some(n) = self.changing.filter(|_| serial != 0) {
+            assert_eq!(changed, n, "every cube changes its look");
+        }
         self.submitted += 1;
         let start = Instant::now();
         self.device.submit(SubmissionId(self.submitted), &frame);
@@ -232,6 +256,8 @@ impl Scene {
             submit,
             bytes,
             draws,
+            changed,
+            ranges,
             poses: self.renderer.counters().poses_written - poses,
             cpu,
         })
@@ -244,6 +270,7 @@ impl Scene {
     pub fn split(&mut self) -> Result<[u64; 2], String> {
         let settings = Settings::default();
         let (renderer, view) = (&mut self.renderer, &mut self.view);
+        let serial = self.sim.looks().serial();
         let mut synced = 0;
         let start = Instant::now();
         self.sim.advance_with(1, &settings, &mut |sim: &Sim| {
@@ -253,6 +280,16 @@ impl Scene {
             synced += start.elapsed().as_nanos() as u64;
         });
         let whole = start.elapsed().as_nanos() as u64;
+        if let Some(n) = self.changing {
+            assert_eq!(
+                self.sim
+                    .looks()
+                    .changes(serial)
+                    .filter(|c| c.change == exact_game_core::Change::Changed)
+                    .count() as u64,
+                n
+            );
+        }
         let frame = self
             .renderer
             .frame(&self.sim, &self.view, 1.0, self.target());
@@ -296,6 +333,8 @@ pub fn cell(args: DrawnArgs) -> Result<(), String> {
     line("bytes", each(|r| r.bytes));
     line("draws", each(|r| r.draws));
     line("poses", each(|r| r.poses));
+    line("changed", each(|r| r.changed));
+    line("ranges", each(|r| r.ranges));
     line("cpu", each(|r| r.cpu));
     line("tick", split.iter().map(|s| s[0]));
     line("sync", split.iter().map(|s| s[1]));

@@ -66,11 +66,11 @@ pub struct WorldMatrix(pub [[f32; 4]; 4]);
 #[derive(Default)]
 pub(crate) struct Epochs {
     /// By entity index; zero for no break since the epochs started over.
-    at: Vec<u32>,
+    pub(crate) at: Vec<u32>,
     /// The latest serial given out.
     serial: u32,
     /// The revision at which the epochs last started over.
-    started: Revision,
+    pub(crate) started: Revision,
 }
 
 impl Epochs {
@@ -1410,16 +1410,18 @@ impl World {
     }
 }
 
-/// The hierarchy, read: each as the [`World`] method of its name; and the pose
-/// epochs, which only presentation reads.
+/// Hierarchy and pose epochs, recorded by the presentation reader.
 impl<'w> Read<'w> {
     pub fn parent(&self, e: Entity) -> Option<Entity> {
+        self.row::<Links>(e);
         self.world.parent(e)
     }
     pub fn children(&self, e: Entity) -> Children<'w> {
+        self.column::<Links>();
         self.world.children(e)
     }
     pub fn descendants(&self, e: Entity) -> impl Iterator<Item = Entity> + 'w {
+        self.column::<Links>();
         self.world.descendants(e)
     }
 
@@ -1451,6 +1453,8 @@ impl<'w> Read<'w> {
     /// }
     /// ```
     pub fn pose_epoch(&self, e: Entity) -> u32 {
+        self.record(crate::read::Dependency::Epoch(e.index));
+        self.record(crate::read::Dependency::Life(e.index));
         let epoch = self.epochs.at.get(e.index as usize).copied();
         epoch.filter(|_| self.world.alive(e)).unwrap_or(0)
     }
@@ -1458,10 +1462,10 @@ impl<'w> Read<'w> {
     /// Whether a consumer that read up to `since` takes every pose as a break:
     /// the epochs started over after it, at a restore, a load or an open.
     pub fn epochs_start_over(&self, since: Revision) -> bool {
+        self.record(crate::read::Dependency::Reset);
         since < self.epochs.started
     }
 }
-
 /// An entity's children, in the order they were attached; `rev` reads them from
 /// the last.
 pub struct Children<'w> {

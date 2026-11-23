@@ -85,3 +85,8 @@ fn seeded_a_reader_that_collects_what_changed_is_refused() {
     let refused = refused.unwrap_err();
     assert!(refused.contains("allocated"), "{refused}");
 }
+
+/// Allocations on this test's thread, including those in another test module.
+pub fn allocations() -> u64 {
+    ALLOCATIONS.get()
+}

@@ -1,0 +1,480 @@
+//! Preparation refuses faults before any committed state moves.
+use super::*;
+use crate::*;
+use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+const PENDING: &[&str] = &[];
+fn acceptance(name: &str, passes: bool) {
+    assert_eq!(passes, !PENDING.contains(&name), "{name}");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+struct Member;
+#[derive(Clone, Copy, Default, Data)]
+struct Amount(u32);
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen(u32);
+components! { saved: [Member], resources: [Amount], looks: [Seen], }
+struct Scene;
+impl Game for Scene {
+    type Args = ();
+    fn registration() -> Registration {
+        Registration::new().list(list())
+    }
+    fn setup(w: &mut World, _: &()) {
+        w.insert_resource(Amount(0));
+        for _ in 0..3 {
+            w.spawn(Member);
+        }
+    }
+    fn tick(_: &mut World, _: &Input, _: &()) {}
+    fn present(_: &Read, _: &mut Present, _: &Settings) {}
+}
+#[derive(PartialEq)]
+struct Snapshot {
+    outside: Dependencies,
+    epochs: Vec<u32>,
+    since: Revision,
+    groups: Vec<GroupReads>,
+}
+#[derive(PartialEq)]
+struct GroupReads {
+    scopes: Vec<Dependencies>,
+    users: Vec<(Dep, u32)>,
+    columns: Vec<[u32; 3]>,
+    kinds: Vec<u32>,
+}
+fn dependencies(s: &Scopes) -> Snapshot {
+    let groups = s
+        .groups
+        .iter()
+        .map(|g| {
+            let mut reads = Vec::new();
+            for page in &g.scopes.pages {
+                for i in page * 512..page * 512 + 512 {
+                    if let Some(scope) = g.scope(i) {
+                        reads.push(scope.reads.clone());
+                    }
+                }
+            }
+            if let Some(scope) = &g.world {
+                reads.push(scope.reads.clone());
+            }
+            GroupReads {
+                scopes: reads,
+                users: g.users.keys().copied().collect(),
+                columns: g.columns.clone(),
+                kinds: g.kinds.clone(),
+            }
+        })
+        .collect();
+    Snapshot {
+        outside: s.outside.clone(),
+        epochs: s.outside_epochs.clone(),
+        since: s.since,
+        groups,
+    }
+}
+fn observable(a: &Looks, b: &Looks) -> bool {
+    #[cfg(debug_assertions)]
+    if a.until() != b.until()
+        || a.running(Tick(0)).collect::<Vec<_>>() != b.running(Tick(0)).collect::<Vec<_>>()
+    {
+        return false;
+    }
+    a.first_unlike(b).is_none()
+}
+struct Harness {
+    sim: Sim,
+    looks: Looks,
+    scopes: Scopes,
+}
+fn harness() -> Harness {
+    Harness {
+        sim: Sim::new::<Scene>((), 1, Identity::default()).unwrap(),
+        looks: Looks::default(),
+        scopes: Scopes::default(),
+    }
+}
+fn drive(sim: &mut Harness, call: impl FnOnce(&Read, &mut Present, &Settings)) {
+    present(
+        Read {
+            world: &sim.sim.world,
+            epochs: &sim.sim.epochs,
+            recorder: None,
+        },
+        &mut sim.looks,
+        &mut sim.scopes,
+        &Settings::default(),
+        call,
+        None,
+    );
+}
+fn read_scene(w: &Read, p: &mut Present, failure: u8) {
+    let _ = w.resource::<Amount>();
+    p.each_always::<Member>(w, |e, _, out| {
+        let n = w.resource::<Amount>().0;
+        if e.index == 2 && failure == 1 {
+            panic!("scope failure");
+        }
+        out.look(Seen(n));
+    });
+    if failure == 2 {
+        panic!("outside failure");
+    }
+    p.each_always::<Member>(w, |_, _, out| {
+        if failure == 3 {
+            out.look(Seen(4));
+        }
+    });
+}
+fn outside_atomic(failure: u8, seed: bool) -> bool {
+    let mut sim = harness();
+    drive(&mut sim, |w, p, _| read_scene(w, p, 0));
+    #[cfg(debug_assertions)]
+    if seed {
+        sim.scopes.inject(PresentFault::ClearOutsideReads);
+    }
+    let _ = seed;
+    let before = dependencies(&sim.scopes);
+    let looks = sim.looks.clone();
+    sim.sim.edit(|w| {
+        w.resource_mut::<Amount>().0 = 1;
+        w.teleport(Entity {
+            index: 0,
+            generation: 0,
+        });
+    });
+    let pending = sim.sim.world.breaks.borrow().clone();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        drive(&mut sim, |w, p, _| {
+            if failure == 4 {
+                let _ = catch_unwind(AssertUnwindSafe(|| read_scene(w, p, 1)));
+            } else {
+                read_scene(w, p, failure);
+            }
+        })
+    }));
+    assert!(failure == 4 || result.is_err());
+    dependencies(&sim.scopes) == before
+        && observable(&sim.looks, &looks)
+        && *sim.sim.world.breaks.borrow() == pending
+}
+#[test]
+fn every_abort_preserves_committed_dependencies() {
+    for failure in 1..=4 {
+        acceptance("outside", outside_atomic(failure, false));
+    }
+}
+
+#[derive(Default)]
+struct Control {
+    clone: Cell<u32>,
+    until: Cell<u32>,
+    drop_value: Cell<Option<(u32, u32)>>,
+}
+struct Fragile {
+    value: u32,
+    copy: u32,
+    control: Rc<Control>,
+}
+impl Clone for Fragile {
+    fn clone(&self) -> Self {
+        let n = self.control.clone.get();
+        if n > 0 {
+            self.control.clone.set(n - 1);
+            assert!(n != 1, "clone failure");
+        }
+        Self {
+            value: self.value,
+            copy: self.copy + 1,
+            control: self.control.clone(),
+        }
+    }
+}
+impl PartialEq for Fragile {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+impl Drop for Fragile {
+    fn drop(&mut self) {
+        if self.control.drop_value.get() == Some((self.value, self.copy)) {
+            self.control.drop_value.set(None);
+            panic!("drop failure");
+        }
+    }
+}
+impl exact_game_store::Component for Fragile {
+    const ID: u64 = 0x123456;
+    const LIST: exact_game_store::ListId = exact_game_store::ListId(99);
+    const INDEX: u32 = 0;
+    const CLASS: exact_game_store::Class = exact_game_store::Class::Look;
+    const LISTED: exact_game_store::Listed = exact_game_store::Listed::by_the_list_macro();
+}
+impl Look for Fragile {
+    #[cfg(debug_assertions)]
+    fn until(&self) -> Option<Tick> {
+        let n = self.control.until.get();
+        if n > 0 {
+            self.control.until.set(n - 1);
+            assert!(n != 1, "until failure");
+        }
+        Some(Tick(u64::from(self.value)))
+    }
+}
+fn fragile_scene(w: &Read, p: &mut Present, control: &Rc<Control>, value: u32, remove: bool) {
+    let _ = w.resource::<Amount>();
+    let _ = w.alive(Entity {
+        index: 100 + value,
+        generation: 0,
+    });
+    p.each_always::<Member>(w, |e, _, out| {
+        let _ = w.resource::<Amount>();
+        let _ = w.alive(Entity {
+            index: e.index + value,
+            generation: 0,
+        });
+        if !remove || e.index != 1 {
+            out.look(Fragile {
+                value: value + e.index,
+                copy: 0,
+                control: control.clone(),
+            });
+        }
+    });
+}
+fn preparation_atomic(until: bool, seed: bool) -> bool {
+    let mut sim = harness();
+    let control = Rc::new(Control::default());
+    let mut clean = harness();
+    let quiet = Rc::new(Control::default());
+    drive(&mut clean, |w, p, _| fragile_scene(w, p, &quiet, 0, false));
+    clean.sim.edit(|w| {
+        w.resource_mut::<Amount>().0 += 1;
+        w.teleport(Entity {
+            index: 0,
+            generation: 0,
+        })
+    });
+    drive(&mut sim, |w, p, _| fragile_scene(w, p, &control, 0, false));
+    let looks = sim.looks.clone();
+    let deps = dependencies(&sim.scopes);
+    sim.sim.edit(|w| {
+        w.resource_mut::<Amount>().0 += 1;
+        w.teleport(Entity {
+            index: 0,
+            generation: 0,
+        })
+    });
+    let pending = sim.sim.world.breaks.borrow().clone();
+    assert_ne!(deps.since, sim.sim.world.store.revision());
+    #[cfg(debug_assertions)]
+    if seed {
+        sim.scopes.inject(PresentFault::CloneDuringPublish);
+    }
+    let _ = seed;
+    if until {
+        control.until.set(3);
+    } else {
+        control.clone.set(3);
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        drive(&mut sim, |w, p, _| fragile_scene(w, p, &control, 10, false))
+    }));
+    assert!(result.is_err());
+    let ok = observable(&sim.looks, &looks)
+        && dependencies(&sim.scopes) == deps
+        && *sim.sim.world.breaks.borrow() == pending;
+    control.clone.set(0);
+    control.until.set(0);
+    drive(&mut sim, |w, p, _| fragile_scene(w, p, &control, 10, false));
+    drive(&mut clean, |w, p, _| fragile_scene(w, p, &quiet, 10, false));
+    ok && observable(&sim.looks, &clean.looks)
+        && dependencies(&sim.scopes) == dependencies(&clean.scopes)
+        && sim.looks.changes(looks.serial()).count() == 3
+        && sim.looks.breaks() == pending
+}
+#[test]
+fn a_third_clone_cannot_publish_a_prefix() {
+    acceptance("clone", preparation_atomic(false, false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn a_deadline_cannot_consume_a_pending_break() {
+    acceptance("until", preparation_atomic(true, false));
+}
+
+#[cfg(debug_assertions)]
+fn bulk_scene(w: &Read, p: &mut Present, n: u32, swapped: bool) {
+    let stage = |out: &mut GlobalOut, start: u32| {
+        for i in (start..start + n).rev() {
+            let _ = w.alive(Entity {
+                index: i,
+                generation: 0,
+            });
+            out.instance(&i).look(Seen(i));
+        }
+    };
+    p.global(|out| stage(out, if swapped { n } else { 0 }));
+    p.global(|out| stage(out, if swapped { 0 } else { n }));
+}
+#[cfg(debug_assertions)]
+fn handoff_cost(n: u32, seed: bool) -> bool {
+    let mut sim = harness();
+    drive(&mut sim, |w, p, _| bulk_scene(w, p, n, false));
+    sim.scopes.settings = None;
+    sim.scopes.reset();
+    if seed {
+        sim.scopes.inject(PresentFault::ScanHandoff);
+    }
+    drive(&mut sim, |w, p, _| bulk_scene(w, p, n, true));
+    let comparisons = sim.scopes.work().judgments;
+    println!(
+        "handoff N={n} comparisons={comparisons} bound={} seed={seed}",
+        8 * n
+    );
+    sim.looks.len() == 2 * n as usize && comparisons <= u64::from(8 * n)
+}
+#[cfg(debug_assertions)]
+#[test]
+fn bulk_handoff_judgment_is_linear() {
+    for n in [32, 256] {
+        acceptance("handoff", handoff_cost(n, false));
+    }
+}
+
+#[cfg(debug_assertions)]
+fn staged_bytes(s: &Scopes) -> usize {
+    s.staging.retained_bytes()
+        + (s.active.capacity() + s.targets.capacity()) * std::mem::size_of::<usize>()
+        + s.staging
+            .iter()
+            .map(|r| {
+                r.rows.capacity() * std::mem::size_of::<Declaration>()
+                    + r.keys.capacity() * std::mem::size_of::<RowKey>()
+                    + r.rows
+                        .iter()
+                        .map(|(key, v, _)| {
+                            std::mem::size_of_val(&**v)
+                                + match &key.0 {
+                                    Owner::Instance { key, .. } => key.len(),
+                                    _ => 0,
+                                }
+                        })
+                        .sum::<usize>()
+                    + r.reads.other.capacity() * std::mem::size_of::<Dep>()
+                    + r.reads.own.capacity() * 8
+            })
+            .sum::<usize>()
+}
+#[cfg(debug_assertions)]
+fn contraction(n: u32, seed: bool) -> bool {
+    let mut sim = harness();
+    drive(&mut sim, |w, p, _| bulk_scene(w, p, n, false));
+    let before = staged_bytes(&sim.scopes);
+    if seed {
+        sim.scopes.inject(PresentFault::RetainDeclarations);
+    }
+    let mut ok = true;
+    for now in [n / 8, 1] {
+        for _ in 0..1 {
+            sim.scopes.settings = None;
+            drive(&mut sim, |w, p, _| bulk_scene(w, p, now, false));
+        }
+        let bytes = staged_bytes(&sim.scopes);
+        let bound = 2
+            * now as usize
+            * 4
+            * (std::mem::size_of::<Declaration>() + std::mem::size_of::<Dep>() + 48);
+        println!("contraction N={n} live={now} bytes={before}->{bytes} bound={bound} seed={seed}");
+        ok &= bytes <= bound;
+    }
+    ok
+}
+#[cfg(debug_assertions)]
+#[test]
+fn staged_storage_follows_current_declarations() {
+    for n in [64, 512] {
+        acceptance("storage", contraction(n, false));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_cleared_outside_reads_are_refused() {
+    for failure in 1..=4 {
+        assert!(!outside_atomic(failure, true));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_handoff_scan_is_refused() {
+    for n in [32, 256] {
+        assert!(!handoff_cost(n, true));
+    }
+}
+
+fn drop_atomic(remove: bool) -> bool {
+    let mut sim = harness();
+    let mut clean = harness();
+    let control = Rc::new(Control::default());
+    let quiet = Rc::new(Control::default());
+    for (s, c) in [(&mut sim, &control), (&mut clean, &quiet)] {
+        for n in [0, 10] {
+            drive(s, |w, p, _| fragile_scene(w, p, c, n, false));
+        }
+        s.sim.edit(|w| {
+            w.resource_mut::<Amount>().0 += 1;
+            w.teleport(Entity {
+                index: 0,
+                generation: 0,
+            })
+        });
+    }
+    control
+        .drop_value
+        .set(Some(if remove { (11, 0) } else { (0, 2) }));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        drive(&mut sim, |w, p, _| {
+            fragile_scene(w, p, &control, 20, remove)
+        })
+    }));
+    control.drop_value.set(None);
+    drive(&mut clean, |w, p, _| {
+        fragile_scene(w, p, &quiet, 20, remove)
+    });
+    let ok = result.is_err()
+        && observable(&sim.looks, &clean.looks)
+        && dependencies(&sim.scopes) == dependencies(&clean.scopes)
+        && !sim.scopes.unfinished
+        && sim.sim.world.breaks.borrow().is_empty();
+    drive(&mut sim, |w, p, _| {
+        fragile_scene(w, p, &control, 20, remove)
+    });
+    drive(&mut clean, |w, p, _| {
+        fragile_scene(w, p, &quiet, 20, remove)
+    });
+    ok && observable(&sim.looks, &clean.looks)
+}
+#[test]
+fn dropping_replaced_and_removed_values_leaves_a_complete_present() {
+    for remove in [false, true] {
+        assert!(drop_atomic(remove), "remove={remove}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_uncontracted_staging_is_refused() {
+    for n in [64, 512] {
+        assert!(!contraction(n, true));
+    }
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_clone_in_publication_is_refused() {
+    assert!(!preparation_atomic(false, true));
+}

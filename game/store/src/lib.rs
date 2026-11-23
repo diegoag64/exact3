@@ -119,7 +119,7 @@ pub use guard::{Mut, Ref};
 pub use holds::At;
 pub use page::{Kind, Rows, RowsOwned};
 pub use pages::{Page, Pages};
-pub use query::{Fetch, Iter, Query, Reads, Term};
+pub use query::{Fetch, Iter, Query, ReadObserver, Reads, Term};
 pub use reduce::Rounded;
 #[cfg(debug_assertions)]
 pub use watch::{How, Wrote};
@@ -333,7 +333,7 @@ impl Store {
 
     /// Where `C`'s column is. A component of a list that is not registered has no
     /// column, and asking for one is refused.
-    fn slot<C: Component>(&self) -> usize {
+    pub fn slot<C: Component>(&self) -> usize {
         let base = self
             .bases
             .iter()
@@ -595,6 +595,12 @@ impl Store {
         Query::new(self, Location::caller())
     }
 
+    /// Makes a read query with the engine observer fixed for its lifetime.
+    #[track_caller]
+    pub fn observed_query<'w, Q: Reads>(&'w self, observer: &'w dyn ReadObserver) -> Query<'w, Q> {
+        self.query().observe(observer)
+    }
+
     /// The store's revision now. A consumer keeps the one it has read up to.
     #[track_caller]
     pub fn revision(&self) -> Revision {
@@ -617,6 +623,26 @@ impl Store {
     pub fn marked<C: Stored>(&self, since: Revision) -> impl Iterator<Item = u32> + '_ {
         self.shared.whole();
         self.column::<C>().marked(since.0).map(|(index, _)| index)
+    }
+
+    /// Allocator indexes marked since a revision, with the current live identity.
+    /// Deaths and reused indexes remain visible; restores mark replaced pages.
+    pub fn marked_entities(
+        &self,
+        since: Revision,
+    ) -> impl Iterator<Item = (u32, Option<Entity>)> + '_ {
+        self.alive
+            .marked(since.0)
+            .filter(|(_, present)| *present || !self.work().fault(Fault::SkipEntityDeaths))
+            .map(|(index, _)| (index, self.at(index)))
+    }
+
+    /// Tests allocator marks without walking its pages or rows.
+    pub fn life_marked(&self, index: Option<u32>, since: Revision) -> bool {
+        index.map_or_else(
+            || self.alive.any_marked(since),
+            |i| self.alive.row_marked(i, since),
+        )
     }
 
     /// Each page of `C` with a row marked after `since`: the page's number, and
@@ -848,3 +874,19 @@ mod reduction_key_contract {
     //! }
     //! ```
 }
+
+mod sparse;
+#[doc(hidden)]
+pub use sparse::Sparse;
+
+mod indexed;
+pub use indexed::Indexed;
+
+mod present_work;
+pub use present_work::{PresentFault, PresentWork};
+mod staging;
+pub use indexed::Key;
+pub use staging::{contract, Staging};
+
+mod prepared;
+pub use prepared::PreparedMap;

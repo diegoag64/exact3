@@ -8,6 +8,7 @@ pub enum WarningKind {
     Tie,
     ResourceWhole,
     HeldOnly,
+    PresentOutside,
 }
 
 /// One source location, named once and counted on every occurrence.
@@ -112,5 +113,27 @@ pub(crate) fn after_tick(sim: &mut Sim, tick: Tick) {
             tick.0, player.0)
             },
         );
+    }
+}
+
+pub(crate) fn after_present(sim: &mut Sim, report: &crate::PresentReport) {
+    let tick = sim.world.tick();
+    if let Some((name, read)) = report.outside_read {
+        if sim
+            .scopes
+            .outside_tick
+            .is_some_and(|previous| previous.0 + 1 == tick.0)
+        {
+            note(
+                &mut sim.tools.warnings,
+                WarningKind::PresentOutside,
+                std::panic::Location::caller(),
+                name,
+                || {
+                    format!("present reruns every scope on consecutive ticks after reading {name} {read:?}; read it inside the scopes that use it")
+                },
+            );
+        }
+        sim.scopes.outside_tick = Some(tick);
     }
 }

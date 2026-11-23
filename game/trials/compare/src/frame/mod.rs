@@ -35,6 +35,8 @@ pub enum Turning {
     OneInHundred,
     /// None: a still scene redrawn as the camera orbits.
     Still,
+    /// Every spin changes and its look reads it.
+    SpinReads,
 }
 
 impl Turning {
@@ -44,6 +46,7 @@ impl Turning {
             Turning::All => "all",
             Turning::OneInHundred => "one-percent",
             Turning::Still => "still",
+            Turning::SpinReads => "spin-reads",
         }
     }
 
@@ -52,6 +55,7 @@ impl Turning {
             "all" => Turning::All,
             "one-percent" => Turning::OneInHundred,
             "still" => Turning::Still,
+            "spin-reads" => Turning::SpinReads,
             other => panic!("no cell `{other}`: all, one-percent or still"),
         }
     }
@@ -89,7 +93,7 @@ impl Game for Drawn {
 
     fn tick(w: &mut World, input: &Input, args: &DrawnArgs) {
         let moving = match args.turning {
-            Turning::All => return Cubes::tick(w, input, &args.cubes),
+            Turning::All | Turning::SpinReads => return Cubes::tick(w, input, &args.cubes),
             Turning::OneInHundred => args.cubes.n as usize / 100,
             Turning::Still => 0,
         };
@@ -120,6 +124,46 @@ impl Game for Drawn {
     fn view(w: &Read, v: &mut ViewTick) {
         w.query::<(&Orbit, &Transform)>()
             .for_each(|(_, t)| v.camera(Camera::new(t.0, lens())));
+    }
+}
+
+/// The same scene with a look that reads the spin changed by each tick.
+pub struct SpinReads<const QUANTIZED: bool = false>;
+impl<const QUANTIZED: bool> Game for SpinReads<QUANTIZED> {
+    type Args = DrawnArgs;
+    fn registration() -> Registration {
+        Drawn::registration()
+    }
+    fn setup(w: &mut World, args: &DrawnArgs) {
+        Drawn::setup(w, args);
+    }
+    fn tick(w: &mut World, input: &Input, args: &DrawnArgs) {
+        Drawn::tick(w, input, args);
+        w.query::<&mut Spin>().for_each(|mut spin| {
+            if QUANTIZED {
+                spin.step =
+                    exact_game_core::math::Quat::from_axis_angle(Vec3::Y, 0.0001) * spin.step;
+            } else {
+                spin.step.x = -spin.step.x;
+                spin.step.y = -spin.step.y;
+                spin.step.z = -spin.step.z;
+                spin.step.w = -spin.step.w;
+            }
+        });
+    }
+    fn present(w: &Read, p: &mut Present, _: &Settings) {
+        p.each::<Spin>(w, |entity, spin, out| {
+            let mut tint = hue(entity.index);
+            tint[0] = if QUANTIZED {
+                (spin.step.y.abs().min(1.0) * 255.0) as u8
+            } else {
+                u8::from(spin.step.w.is_sign_negative()) * 255
+            };
+            out.look(Mesh { model: CUBE, tint });
+        });
+    }
+    fn view(w: &Read, v: &mut ViewTick) {
+        Drawn::view(w, v);
     }
 }
 

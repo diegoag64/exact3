@@ -64,6 +64,7 @@ No cargo features, no `build.rs`, no other dependency but the device's commands 
 
 - A component is in one crate's `components!` list, in one class: saved, derived or a look. A look is written only in `present`; its cause is saved.
 - `tick` writes through `&mut World`. `present` and `view` are given a `Read`, which cannot write and reaches no capability: a capability publishes what presentation reads as derived components, and a scope reruns when a saved or a derived component of its entity changed. Between ticks a test or a tool writes through `Sim::edit`.
+- A presentation closure is a function of its reads through `Read` and of what `present` read before it. Reads made without a running scope belong to every scope; a changed one reruns the whole present. Guards and iterators record where acquired. Values carried between closures through a cell are not followed; development `Settings::prove_present` catches them by comparing a full presentation after each present.
 - A loop over a query is `for_each` or `for_each_entity`; `iter` yields the same rows.
 - A renderer reads what changed: `Looks::changes`, `Read::changed_pages` and `Read::pages`, `WorldPose`, `View::camera`. One that interpolates between the last two ticks reads after each present, in `Sim::advance_with`, and runs `Sim::view` there. A host calls `Renderer::advance` with its views and then `Renderer::frame` for each; a view is known by the `ViewId` its host gave it.
 - A `Lens` and a `Camera` are made by their constructors and matched with `..`, so each can gain a field.

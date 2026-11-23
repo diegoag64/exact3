@@ -418,9 +418,9 @@ fn a_present_that_panics(fault: Option<Fault>) -> Result<(), String> {
         let look = |entity: &Entity| sim.looks().get::<Shown>(*entity).cloned();
         entities.iter().map(look).collect()
     };
-    match sim.looks().starts_over(read) && looks(&sim) == looks(&twin) {
+    match sim.looks().serial() == read + 1 && looks(&sim) == looks(&twin) {
         true => Ok(()),
-        false => Err("the look store did not start over".into()),
+        false => Err("the whole retry did not publish one complete present".into()),
     }
 }
 

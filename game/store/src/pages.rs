@@ -42,6 +42,12 @@ impl<'w, C: Stored> Pages<'w, C> {
         self.len() == 0
     }
 
+    /// The row at an entity index, or `None` when the column has no row there.
+    pub fn get(&self, index: u32) -> Option<&C> {
+        let index = index as usize;
+        self.page(index / self.rows())?.get(index % self.rows())
+    }
+
     /// The page at a slot, or `None` when the column has no page there.
     pub fn page(&self, page: usize) -> Option<Page<'_, C>> {
         let ptr = self.column().page(page);

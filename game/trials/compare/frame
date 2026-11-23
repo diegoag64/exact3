@@ -12,7 +12,7 @@
 #   path, in CMP_TARGET, with exact2's toolchain, its game workspace's release
 #   profile, flags and lock, and its patched wgpu-hal; and this crate in release.
 # - coverage: one picture from each engine at 8,000 cubes after 600 ticks.
-# - measure: every cell three times, interleaved (exact2, then exact3).
+# - measure: every cell five times, interleaved (exact2, then exact3).
 # - report: the coverage check, the table and the margin met or missed.
 #
 # At most four build jobs. Readings land in CMP_TARGET/readings.
@@ -98,11 +98,11 @@ coverage() {
 	"$exact3_bin" frame-coverage 8000 "$readings/coverage-exact3-8000.rgba"
 }
 
-# One cell three times, each run of exact2 followed by one of exact3.
+# One cell five times, each run of exact2 followed by one of exact3.
 cell() {
 	n=$1
 	c=$2
-	for run in 1 2 3; do
+	for run in 1 2 3 4 5; do
 		"$exact2_bin" frame "$n" "$c" >"$readings/frame-exact2-$n-$c-run$run.txt"
 		"$exact3_bin" frame "$n" "$c" >"$readings/frame-exact3-$n-$c-run$run.txt"
 	done
@@ -112,6 +112,9 @@ measure() {
 	mkdir -p "$readings"
 	for n in $CUBES; do
 		for c in $CELLS; do cell "$n" "$c"; done
+        for run in 1 2 3 4 5; do
+            "$exact3_bin" frame "$n" spin-reads >"$readings/frame-exact3-$n-spin-reads-run$run.txt"
+        done
 	done
 }
 

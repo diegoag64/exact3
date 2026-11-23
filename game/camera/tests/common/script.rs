@@ -319,6 +319,8 @@ fn run_digest_600_inner(
                 reduced_motion: (250..310).contains(&t),
                 increased_contrast: false,
                 dark: false,
+                #[cfg(debug_assertions)]
+                prove_present: false,
             },
         );
         if t == 180 {

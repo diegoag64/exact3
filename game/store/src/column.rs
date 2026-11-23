@@ -483,7 +483,7 @@ impl Column {
     fn replaced(&self, page: usize, revision: u64) {
         let side = &self.sides[page];
         side.floor.set(revision);
-        side.newest.set(revision);
+        self.sides[page].newest.set(revision);
         side.hashed.set(false);
         self.newest.set(revision);
     }
@@ -548,6 +548,27 @@ impl Column {
         (std::mem::replace(&mut self.table, table), changed)
     }
 
+    /// Whether this column has a mark newer than the consumer.
+    pub fn any_marked(&self, since: Revision) -> bool {
+        self.shared.whole();
+        self.close();
+        self.newest.get() > since.0
+    }
+    /// Whether one row, including an absent row, was marked after the consumer.
+    pub fn row_marked(&self, index: u32, since: Revision) -> bool {
+        self.shared.whole();
+        self.close();
+        self.sides
+            .get(index as usize >> self.shift)
+            .is_some_and(|side| {
+                side.floor.get() > since.0
+                    || side
+                        .marks
+                        .get(index as usize & ((1 << self.shift) - 1))
+                        .is_some_and(|mark| mark.get() > since.0)
+            })
+    }
+
     /// The pages that hold a row marked after `since`, in order.
     fn marked_sides(&self, since: u64) -> impl Iterator<Item = (usize, &Side)> {
         self.shared.whole();
@@ -556,8 +577,17 @@ impl Column {
             true => self.sides.len(),
             false => 0,
         };
-        let sides = self.sides[..pages].iter().enumerate();
-        sides.filter(move |(_, side)| side.newest.get() > since)
+        self.sides[..pages]
+            .iter()
+            .enumerate()
+            .filter_map(move |(page, side)| {
+                self.work().add(Count::MarkPagesProbed, 1);
+                if self.work().fault(Fault::ExcessMarkScan) {
+                    std::hint::black_box(side.newest.get());
+                    self.work().add(Count::MarkPagesProbed, 1);
+                }
+                (side.newest.get() > since).then(|| (page, &self.sides[page]))
+            })
     }
 
     /// Each row marked after `since`, in order, with whether it is present. Pages
@@ -566,7 +596,10 @@ impl Column {
         self.marked_sides(since).flat_map(move |(page, side)| {
             let all = side.floor.get() > since;
             let marks = side.marks.iter().enumerate();
-            let rows = marks.filter(move |(_, mark)| all || mark.get() > since);
+            let rows = marks.filter(move |(_, mark)| {
+                self.work().add(Count::RowMarksProbed, 1);
+                all || mark.get() > since
+            });
             rows.map(move |(row, _)| {
                 let index = (page << self.shift | row) as u32;
                 (index, self.has(index))
@@ -581,7 +614,10 @@ impl Column {
             if side.floor.get() > since {
                 return Some((page, 0..side.marks.len()));
             }
-            let after = |mark: &Cell<u64>| mark.get() > since;
+            let after = |mark: &Cell<u64>| {
+                self.work().add(Count::RowMarksProbed, 1);
+                mark.get() > since
+            };
             let first = side.marks.iter().position(after)?;
             let last = side.marks.iter().rposition(after)?;
             Some((page, first..last + 1))
@@ -724,6 +760,15 @@ impl Drop for Column {
 }
 
 impl Store {
+    /// Closes pending page writes before a presentation keeps its watermark.
+    pub fn close_marks(&self) {
+        self.shared.whole();
+        for column in &self.columns {
+            column.close();
+        }
+        self.alive.close();
+    }
+
     /// Sets `D` from `S` on rows of `S` marked after `since`, a page at a time: a
     /// derived column that follows a saved one. `pick` is given the store, a
     /// page's number and a word for each 64 of its rows naming those marked; it
@@ -749,7 +794,11 @@ impl Store {
         let pages = self.columns[s].pages() * (self.columns[s].newest.get() > since.0) as usize;
         for page in 0..pages {
             let from = &self.columns[s];
-            let Some(side) = from.sides.get(page).filter(|x| x.newest.get() > since.0) else {
+            let Some(side) = from
+                .sides
+                .get(page)
+                .filter(|side| side.newest.get() > since.0)
+            else {
                 continue;
             };
             let all = 0u64.wrapping_sub((side.floor.get() > since.0) as u64);

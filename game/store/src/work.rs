@@ -54,6 +54,10 @@ counts! {
     words_inspected = WordsInspected;
     /// Rows a query considered one by one.
     rows_inspected = RowsInspected;
+    /// Page stamps inspected while discovering marked rows.
+    mark_pages_probed = MarkPagesProbed;
+    /// Row stamps inspected in marked pages.
+    row_marks_probed = RowMarksProbed;
     /// Rows of `Transform` copied to `WorldPose` after a tick.
     rows_propagated = RowsPropagated;
     /// Pages copied because a capture shared them.
@@ -101,6 +105,10 @@ impl Counters {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
+    /// Entity marks omit deaths.
+    SkipEntityDeaths,
+    /// Discovery inspects each page stamp twice.
+    ExcessMarkScan,
     /// A mutable query term marks its row when it is yielded.
     MarkOnBorrow,
     /// A capture copies every page.

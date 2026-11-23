@@ -348,7 +348,7 @@ pub struct Sim {
     looks: Looks,
     /// The pose epochs, which presentation reads and a tick does not.
     pub(crate) epochs: Epochs,
-    scopes: Scopes,
+    pub(crate) scopes: Scopes,
     /// Shapes preceding the declared boolean pause field in `Args`, if any.
     pause: Option<Vec<Shape>>,
     paused: bool,
@@ -513,6 +513,7 @@ impl Sim {
         Read {
             world: &self.world,
             epochs: &self.epochs,
+            recorder: None,
         }
     }
 
@@ -1224,20 +1225,21 @@ impl Sim {
     }
 
     /// Runs the game's `present`: the scopes whose inputs changed since the last
-    /// present, and every scope after a load, a restore, or a present that a
-    /// panic unwound out of, which starts the look store over.
+    /// present, and every scope after a load, a restore, or an interrupted present.
+    /// An interruption leaves the published looks unchanged and retries whole.
     pub fn present(&mut self, settings: &Settings) -> PresentReport {
-        self.whole();
-        let keeps = self.world.store.work().fault(Fault::PresentKeepsLooks);
-        if std::mem::replace(&mut self.scopes.unfinished, true) && !keeps {
-            self.looks.clear();
-            self.scopes.stale = true;
+        #[cfg(debug_assertions)]
+        if settings.prove_present {
+            return self.present_all(settings).unwrap_or_else(|e| panic!("{e}"));
         }
-        let breaks = std::mem::take(self.world.breaks.get_mut());
-        self.looks.begin(breaks);
+        self.present_once(settings)
+    }
+    fn present_once(&mut self, settings: &Settings) -> PresentReport {
+        self.whole();
         let read = Read {
             world: &self.world,
             epochs: &self.epochs,
+            recorder: None,
         };
         let report = present::present(
             read,
@@ -1245,22 +1247,36 @@ impl Sim {
             &mut self.scopes,
             settings,
             self.calls.present,
+            None,
         );
-        self.scopes.unfinished = false;
+        #[cfg(debug_assertions)]
+        crate::warn::after_present(self, &report);
         report
     }
 
     /// Presents, then runs every scope into a store of its own and compares. A
     /// difference is a scope that read something it did not declare.
     pub fn present_all(&mut self, settings: &Settings) -> Result<PresentReport, PresentMismatch> {
-        let report = self.present(settings);
-        let (mut looks, mut scopes) = (Looks::default(), Scopes::default());
+        let (mut looks, mut scopes) = (self.looks.clone(), self.scopes.proof());
+        #[cfg(all(test, debug_assertions))]
+        {
+            if self.scopes.faults.get() & (1 << crate::PresentFault::RepackProof as u32) != 0 {
+                looks.repack_proof();
+            }
+            assert!(
+                self.looks.storage_matches(&looks),
+                "proof clone preserves storage"
+            );
+        }
+        let breaks = self.world.breaks.borrow().clone();
+        let report = self.present_once(settings);
         present::present(
             self.read(),
             &mut looks,
             &mut scopes,
             settings,
             self.calls.present,
+            Some(breaks),
         );
         match self.looks.first_unlike(&looks) {
             None => Ok(report),
@@ -1319,3 +1335,11 @@ impl Sim {
 #[cfg(test)]
 #[path = "queued_tests.rs"]
 mod queued_tests;
+
+#[cfg(test)]
+#[path = "tests/present_reset.rs"]
+mod present_reset;
+
+#[cfg(test)]
+#[path = "tests/present_transaction.rs"]
+mod present_transaction;

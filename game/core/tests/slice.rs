@@ -505,21 +505,20 @@ fn presentation_follows_change(fault: Option<Fault>) -> Check {
         let drifters = movers.div_ceil(4);
         let first = sim.present(&settings);
         ensure!(
-            first.scopes_rerun == all + drifters,
+            first.scopes_rerun == all + drifters + 1,
             "the first present ran {first:?}"
         );
-        // After one tick, and after several with no present between, the scopes that
-        // rerun are the movers', once for their `Body` and once for a `Drifter`.
+        // Moving bodies rerun; the unchanged drifter and wind inputs do not.
         for ticks in [1, 3] {
             sim.step(ticks);
             let report = sim.present(&settings);
             ensure!(
-                report.scopes_rerun == movers + drifters,
+                report.scopes_rerun == movers,
                 "N = {n}: {movers} entities changed in {ticks} ticks, and present reran {} scopes",
                 report.scopes_rerun
             );
             ensure!(
-                report.scopes_always == 1,
+                report.scopes_always == 0,
                 "N = {n}: {} always scopes ran",
                 report.scopes_always
             );
@@ -543,7 +542,7 @@ fn presentation_follows_change(fault: Option<Fault>) -> Check {
     };
     let report = sim.present(&dark);
     ensure!(
-        report.scopes_rerun == count + drifters,
+        report.scopes_rerun == count + drifters + 1,
         "a change of settings reran {report:?}"
     );
     ensure!(
@@ -554,7 +553,7 @@ fn presentation_follows_change(fault: Option<Fault>) -> Check {
     sim.edit(|w| w.resource_mut::<Wind>().gusts += 1);
     let report = sim.present(&dark);
     ensure!(
-        report.scopes_rerun == drifters,
+        report.scopes_rerun == drifters + 1,
         "a write to a declared resource reran {report:?}"
     );
 
@@ -634,7 +633,7 @@ fn presentation_follows_change(fault: Option<Fault>) -> Check {
     sim.restore(&checkpoint).map_err(text)?;
     let report = sim.present(&settings);
     ensure!(
-        report.scopes_rerun == count + drifters,
+        report.scopes_rerun == count + drifters + 1,
         "after a restore present ran {report:?}"
     );
     ensure!(
@@ -676,14 +675,25 @@ fn seeded_a_present_that_reruns_every_scope_is_refused() {
 }
 
 #[test]
+fn direct_resource_reads_rerun_their_scopes() {
+    let mut sim = Sim::new::<Leaky>(Args::default(), 3, Identity::default()).unwrap();
+    let settings = Settings::default();
+    sim.present_all(&settings).unwrap();
+    sim.edit(|w| w.resource_mut::<Wind>().gusts += 1);
+    assert!(sim.present_all(&settings).unwrap().scopes_rerun > 0);
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn seeded_a_scope_that_reads_what_it_does_not_declare_is_found() {
     let mut sim = Sim::new::<Leaky>(Args::default(), 3, Identity::default()).unwrap();
+    sim.inject_present(PresentFault::MissResource);
     let settings = Settings::default();
     sim.present_all(&settings).unwrap();
     sim.edit(|w| w.resource_mut::<Wind>().gusts += 1);
     let found = sim.present_all(&settings).unwrap_err();
     assert_eq!(found.look, "Tint");
-    assert!(found.to_string().contains("out.resource"), "{found}");
+    assert!(found.to_string().contains("Read"), "{found}");
 }
 
 // 7. The boundaries do not compile. The compile-fail doc tests are on the crate's

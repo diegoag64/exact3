@@ -238,6 +238,14 @@ impl<'w> Marks<'w> {
         self.world.store.marked::<C>(since)
     }
 
+    /// Allocator marks, including deaths and index reuse, with each current identity.
+    pub fn marked_entities(
+        &self,
+        since: Revision,
+    ) -> impl Iterator<Item = (u32, Option<Entity>)> + 'w {
+        self.world.store.marked_entities(since)
+    }
+
     /// Each page of `C` with a row marked after `since`: its number, and the rows
     /// from its first marked row to its last, so a consumer can copy one run a
     /// page from [`Marks::pages`].

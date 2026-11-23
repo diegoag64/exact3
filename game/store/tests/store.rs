@@ -467,6 +467,9 @@ fn a_changed_page_is_given_with_the_span_of_its_marked_rows() {
         .sum();
     assert_eq!(copied, 398 + 1);
     assert_eq!(column.page(1).unwrap().get(88), Some(&Place(9_600)));
+    assert_eq!(column.get(600), Some(&Place(9_600)));
+    assert_eq!(column.get(1_200), None);
+    assert_eq!(column.get(u32::MAX), None);
     drop(column);
     // A removed row is marked; a page a restore replaced is marked whole.
     let read = s.revision();
