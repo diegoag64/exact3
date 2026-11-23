@@ -24,6 +24,29 @@ fn position(engine: &Imaged) -> ScrollPosition {
 }
 
 #[test]
+fn a_twenty_row_list_scrolls_to_its_exact_end() {
+    let mut engine = fixture(20, false);
+    let list = node(&mut engine, "list");
+    assert!(publish::<true>(&mut engine, None).is_some());
+    assert_eq!(
+        scroll(&mut engine, list, ScrollMotion::End),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        position(&engine),
+        ScrollPosition {
+            offset: 640.,
+            maximum: 640.
+        }
+    );
+    assert!(publish::<true>(&mut engine, None).is_some());
+    assert_eq!(
+        engine.scene.producer.snapshot().tables(),
+        cold_tables(&engine, None)
+    );
+}
+
+#[test]
 fn a_refused_edge_keeps_the_last_committed_scroll_window() {
     let mut engine = image_fixture(
         "component App
@@ -198,7 +221,7 @@ fn quiet_takes_reuse_native_preparation_after_an_ordinary_turn() {
 }
 
 #[test]
-#[ignore = "awaits receipt coverage scoped to the kernel allocation namespace"]
+#[ignore = "a replacement kernel needs a new scene identity"]
 fn a_replaced_kernel_publishes_its_different_rows() {
     let (mut held, list) = certified_list();
     let (replacement, other_list) = certify(fixture_with_lists(20, false, false, "More"));
@@ -206,9 +229,121 @@ fn a_replaced_kernel_publishes_its_different_rows() {
     held.engine = replacement.engine;
     assert_eq!(report::<true>(&mut held, list, 203.), Verdict::Dropped);
     let cold = cold_tables(&held, None);
-    assert_ne!(held.scene.producer.snapshot().tables(), cold);
-    publish::<true>(&mut held, None).expect("equal counters do not cover the replacement rows");
+    let shown = held.scene.producer.snapshot();
+    assert_ne!(shown.tables(), cold);
+    let previous = shown.header.revision;
+    let revision =
+        publish::<true>(&mut held, None).expect("equal counters do not cover the replacement rows");
+    assert_eq!(
+        (revision.header.revision, revision.header.whole),
+        (previous + 1, 1)
+    );
     assert_eq!(held.scene.producer.snapshot().tables(), cold);
+    assert!(publish::<true>(&mut held, None).is_none());
+}
+
+fn press_kernel(label: &str, reuse: bool) -> exact_kernel::Kernel {
+    use exact_kernel::{Kernel, NodeType, Op, PropId};
+    let mut kernel = Kernel::with_monospace();
+    if reuse {
+        kernel
+            .apply(
+                0,
+                1,
+                &[Op::CreateView {
+                    id: 8,
+                    node_type: NodeType::View,
+                }],
+            )
+            .unwrap();
+        kernel.apply(0, 2, &[Op::DestroyView { id: 8 }]).unwrap();
+    }
+    kernel
+        .apply(
+            0,
+            3,
+            &[
+                Op::CreateView {
+                    id: 7,
+                    node_type: NodeType::Control,
+                },
+                Op::SetProp {
+                    id: 7,
+                    prop: PropId::Type,
+                    value: "button".into(),
+                },
+                Op::SetProp {
+                    id: 7,
+                    prop: PropId::AccessibilityLabel,
+                    value: label.into(),
+                },
+                Op::AttachRoot { id: 7 },
+            ],
+        )
+        .unwrap();
+    kernel
+}
+
+fn apply_kernel(
+    producer: &mut exact_scene::Producer,
+    consumer: &mut exact_scene::Snapshot,
+    kernel: &exact_kernel::Kernel,
+) -> Result<(), String> {
+    let revision = producer
+        .publish(kernel, &exact_scene::Facts::default())?
+        .ok_or("the replacement owes a revision")?;
+    assert_eq!(revision.header.whole, 1);
+    consumer.apply(&revision)?;
+    let h = revision.header;
+    producer.acknowledge(&Acknowledgement {
+        session: h.session,
+        generation: h.generation,
+        revision: h.revision,
+    })
+}
+
+#[test]
+#[ignore = "a replacement must establish a new allocation namespace with its consumer"]
+fn a_replaced_kernel_can_publish_a_lower_node_generation() {
+    let first = press_kernel("First", true);
+    let next = press_kernel("Second", false);
+    assert_eq!(first.node(7).unwrap().key.generation, 2);
+    assert_eq!(next.node(7).unwrap().key.generation, 1);
+    let mut producer = exact_scene::Producer::new(SESSION, 1).unwrap();
+    let mut consumer = exact_scene::Snapshot::default();
+    apply_kernel(&mut producer, &mut consumer, &first).unwrap();
+    apply_kernel(&mut producer, &mut consumer, &next)
+        .expect("apply the replacement's whole revision");
+}
+
+#[test]
+#[ignore = "an old target needs to expire when the allocation namespace changes"]
+fn a_replaced_kernel_expires_a_previous_press_target() {
+    let first = press_kernel("First", false);
+    let next = press_kernel("Second", false);
+    let mut producer = exact_scene::Producer::new(SESSION, 1).unwrap();
+    let mut consumer = exact_scene::Snapshot::default();
+    apply_kernel(&mut producer, &mut consumer, &first).unwrap();
+    let target = exact_scene::Target {
+        revision: consumer.header.revision,
+        node: 7,
+        generation: first.node(7).unwrap().key.generation,
+    };
+    assert_eq!(next.node(7).unwrap().key.generation, target.generation);
+    assert_eq!(consumer.resolve(&target), Ok(7));
+    apply_kernel(&mut producer, &mut consumer, &next)
+        .expect("apply the replacement's whole revision");
+    assert!(
+        consumer.resolve(&target).is_err(),
+        "a press retained from the first kernel resolved"
+    );
+    assert_eq!(
+        consumer.resolve(&exact_scene::Target {
+            revision: consumer.header.revision,
+            ..target
+        }),
+        Ok(7)
+    );
 }
 
 fn natural_size_fixture() -> (Imaged, Node, ImageSize) {

@@ -39,20 +39,19 @@ impl<S: Answering> Interim<S> {
         }
         #[cfg(not(exact_native))]
         {
-            for root in runner.roots() {
+            let (roots, kernel) = runner.layout_inputs();
+            for &root in roots {
                 let v = self.viewport;
                 let offer = Offer::definite(v.width, v.height);
                 #[cfg(debug_assertions)]
                 count(&self.at.scroll_work, 1);
-                if runner
-                    .kernel()
+                if kernel
                     .needs_layout(root, offer)
                     .map_err(|e| e.to_string())?
                 {
                     #[cfg(debug_assertions)]
                     count(&self.at.scroll_work, 2);
-                    runner
-                        .kernel_mut()
+                    kernel
                         .compute_layout(root, offer)
                         .map_err(|e| e.to_string())?;
                 }
@@ -131,19 +130,18 @@ fn layout_roots<S: Answering>(
 ) -> Result<bool, String> {
     let offer = Offer::definite(viewport.width, viewport.height);
     let mut clean = true;
-    for root in runner.roots() {
+    let (roots, kernel) = runner.layout_inputs();
+    for &root in roots {
         #[cfg(debug_assertions)]
         count(work, 1);
-        if runner
-            .kernel()
+        if kernel
             .needs_layout(root, offer)
             .map_err(|e| e.to_string())?
         {
             if apply {
                 #[cfg(debug_assertions)]
                 count(work, 2);
-                runner
-                    .kernel_mut()
+                kernel
                     .compute_layout(root, offer)
                     .map_err(|e| e.to_string())?;
             } else {

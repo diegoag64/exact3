@@ -11,15 +11,44 @@ type Samples = Rc<RefCell<Option<Vec<f64>>>>;
 pub(super) struct ScrollLayout(#[cfg(exact_native)] pub Option<((u64, u64, u64), Viewport)>);
 
 #[cfg(not(exact_native))]
-pub(super) type Scrolls = BTreeMap<Node, f64>;
+pub(super) type Scrolls = ScrollReports;
 #[cfg(exact_native)]
 pub(super) type Scrolls = Option<Box<ScrollReports>>;
 
-#[cfg(exact_native)]
 #[derive(Default)]
 pub(super) struct ScrollReports {
-    offsets: BTreeMap<Node, f64>,
+    offsets: exact_kernel::id::IdMap<Node, f64>,
+    #[cfg(exact_native)]
     layout: ScrollLayout,
+    offsets_epoch: u64,
+    #[cfg(test)]
+    retirement_visits: usize,
+    #[cfg(test)]
+    force_retirement: bool,
+}
+
+impl ScrollReports {
+    #[cold]
+    #[inline(never)]
+    fn retire(&mut self, kernel: &Kernel, since: u64) {
+        let destroyed = kernel
+            .receipts_since(since)
+            .is_none_or(|mut receipts| receipts.any(|r| !r.destroyed.is_empty()));
+        #[cfg(test)]
+        let destroyed = destroyed || self.force_retirement;
+        if !destroyed {
+            return;
+        }
+        self.offsets.retain(|id, _| {
+            #[cfg(test)]
+            {
+                self.retirement_visits += 1;
+            }
+            kernel.arena().slot_of(*id).is_some()
+        });
+        // Retirement walks the table's buckets, including those left by removed offsets.
+        self.offsets.shrink_to_fit();
+    }
 }
 
 impl<S: Answering> Interim<S> {
@@ -50,6 +79,11 @@ impl<S: Answering> Interim<S> {
         (self.viewport, self.turns.len(), scroll)
     }
 
+    /// The number of turns in the engine's retained record.
+    pub fn retained_turn_count(&self) -> usize {
+        self.turns.len()
+    }
+
     pub(super) fn report_layout(&self) -> ScrollLayout {
         #[cfg(exact_native)]
         if let Some(state) = &self.at.scrolls {
@@ -69,19 +103,29 @@ impl<S: Answering> Interim<S> {
         #[cfg(exact_native)]
         let offset = self.at.scrolls.as_ref().and_then(|s| s.offsets.get(&node));
         #[cfg(not(exact_native))]
-        let offset = self.at.scrolls.get(&node);
+        let offset = self.at.scrolls.offsets.get(&node);
         offset.copied().unwrap_or(0.0)
     }
 
+    #[inline(never)]
     fn accept_scroll(&mut self, node: Node, offset: Option<f64>) {
+        let kernel = self.runner.as_ref().expect("scroll has a runner").kernel();
         #[cfg(exact_native)]
-        let offsets = &mut self.at.scrolls.get_or_insert_with(Default::default).offsets;
+        let state = self.at.scrolls.get_or_insert_with(Default::default);
         #[cfg(not(exact_native))]
-        let offsets = &mut self.at.scrolls;
+        let state = &mut self.at.scrolls;
         if let Some(offset) = offset {
-            offsets.insert(node, offset);
+            state.offsets.insert(node, offset);
         } else {
-            offsets.remove(&node);
+            state.offsets.remove(&node);
+        }
+        let epoch = kernel.epoch();
+        let since = std::mem::replace(&mut state.offsets_epoch, epoch);
+        let changed = since != epoch;
+        #[cfg(test)]
+        let changed = changed || state.force_retirement;
+        if changed && !state.offsets.is_empty() {
+            state.retire(kernel, since);
         }
     }
 
@@ -202,9 +246,15 @@ impl<S: Answering> Interim<S> {
     }
     fn move_scroll(&mut self, node: Node, motion: ScrollMotion) -> Verdict {
         let mut layout = self.report_layout();
+        let mut committed_offset = None;
         let result = self
             .scroll_position(node, motion, self.scroll_offset(node), &mut layout)
-            .and_then(|position| self.scroll(node, motion, position, &mut layout));
+            .and_then(|position| {
+                self.scroll(node, motion, position, &mut layout, &mut committed_offset)
+            });
+        if let Some(offset) = committed_offset {
+            self.accept_scroll(node, offset);
+        }
         #[cfg(exact_native)]
         if result.is_ok() {
             self.keep_report_layout(layout);
@@ -212,6 +262,7 @@ impl<S: Answering> Interim<S> {
         result.map_or_else(|verdict| verdict, |()| Verdict::Accepted)
     }
 
+    #[inline(never)]
     fn scroll_position(
         &mut self,
         node: Node,
@@ -219,30 +270,8 @@ impl<S: Answering> Interim<S> {
         previous: f64,
         layout: &mut ScrollLayout,
     ) -> Result<ScrollPosition, Verdict> {
-        self.scroll_layout_input(layout)
-            .map_err(|_| Verdict::AppRefused)?;
-        let r = self.runner.as_ref().ok_or(Verdict::Ended)?;
-        let n = r.kernel().node(node).ok_or(Verdict::AppRefused)?;
-        if !matches!(
-            n.node_type,
-            exact_kernel::NodeType::List | exact_kernel::NodeType::ScrollView
-        ) {
-            return Err(Verdict::AppRefused);
-        }
-        let c = r.collection(node);
-        let feedback = self.geometry(node, 0.0)?;
-        let (_, top, _, bottom) = r
-            .kernel()
-            .resolved_border(n.key)
-            .ok_or(Verdict::AppRefused)?;
-        let port = feedback
-            .as_ref()
-            .map_or((n.frame.height - top - bottom) as f64, |g| g.port_main);
-        let extent = c.map_or(n.content.1 as f64, |c| {
-            let g = feedback.as_ref().expect("collection geometry");
-            c.total_extent + g.padding.iter().sum::<f64>()
-        });
-        let maximum = (extent - port).max(0.0);
+        let (extent, port, padding) = self.scroll_bounds(node, layout)?;
+        let maximum = (extent + (padding[0] + padding[1]) - port).max(0.0);
         let offset = match motion {
             ScrollMotion::Start => 0.0,
             ScrollMotion::End => maximum,
@@ -257,60 +286,81 @@ impl<S: Answering> Interim<S> {
             maximum,
         })
     }
-    fn geometry(&self, node: Node, offset: f64) -> Result<Option<CollectionFeedback>, Verdict> {
+
+    fn scroll_bounds(
+        &mut self,
+        node: Node,
+        layout: &mut ScrollLayout,
+    ) -> Result<(f64, f64, [f64; 2]), Verdict> {
+        self.scroll_layout_input(layout)
+            .map_err(|_| Verdict::AppRefused)?;
+        self.geometry(node, None)
+    }
+
+    #[inline(never)]
+    fn geometry(
+        &self,
+        node: Node,
+        report: Option<(f64, &mut Option<CollectionFeedback>)>,
+    ) -> Result<(f64, f64, [f64; 2]), Verdict> {
         let r = self.runner.as_ref().ok_or(Verdict::Ended)?;
-        let Some(c) = r.collection(node) else {
-            return Ok(None);
-        };
         let k = r.kernel();
         let n = k.node(node).ok_or(Verdict::AppRefused)?;
-        let (left, top, right, bottom) = k.layout_padding(n.key).ok_or(Verdict::AppRefused)?;
+        if !matches!(
+            n.node_type,
+            exact_kernel::NodeType::List | exact_kernel::NodeType::ScrollView
+        ) {
+            return Err(Verdict::AppRefused);
+        }
         let (bl, bt, br, bb) = k.resolved_border(n.key).ok_or(Verdict::AppRefused)?;
-        let horizontal = c.axis == exact_runner::ListAxis::Horizontal;
-        let (main, cross, padding, across) = if horizontal {
-            (
-                n.frame.width - bl - br,
-                n.frame.height - bt - bb,
-                [left, right],
-                top + bottom,
-            )
-        } else {
-            (
-                n.frame.height - bt - bb,
-                n.frame.width - bl - br,
-                [top, bottom],
-                left + right,
-            )
+        let height = n.frame.height - bt - bb;
+        let Some((axis, revision, sequence, extent, rows)) =
+            r.collection_feedback_inputs(node, report.is_none())
+        else {
+            return Ok((f64::from(n.content.1), f64::from(height), [0.0; 2]));
         };
-        let measurements = c
-            .rows
-            .iter()
-            .map(|row| {
-                let n = k.node(row.view).ok_or(Verdict::AppRefused)?;
-                Ok(RowMeasurement {
-                    view: row.view,
-                    epoch: row.epoch,
-                    size: if horizontal {
-                        n.frame.width
-                    } else {
-                        n.frame.height
-                    } as f64,
-                })
-            })
-            .collect::<Result<Vec<_>, Verdict>>()?;
-        Ok(Some(CollectionFeedback {
+        let (left, top, right, bottom) = k.layout_padding(n.key).ok_or(Verdict::AppRefused)?;
+        let width = n.frame.width - bl - br;
+        let horizontal = axis == exact_runner::ListAxis::Horizontal;
+        let (main, cross, padding, across) = if horizontal {
+            (width, height, [left, right], top + bottom)
+        } else {
+            (height, width, [top, bottom], left + right)
+        };
+        let main = f64::from(main.max(0.0));
+        let padding = padding.map(f64::from);
+        let Some((offset, feedback)) = report else {
+            return Ok((extent, main, padding));
+        };
+        let arena = k.arena();
+        let mut measurements = Vec::with_capacity(rows.len());
+        for (view, epoch) in rows {
+            let slot = arena.slot_of(view).ok_or(Verdict::AppRefused)?;
+            let frame = arena.frame(slot);
+            measurements.push(RowMeasurement {
+                view,
+                epoch,
+                size: f64::from(if horizontal {
+                    frame.width
+                } else {
+                    frame.height
+                }),
+            });
+        }
+        *feedback = Some(CollectionFeedback {
             view: node,
-            revision: c.revision,
-            scroll_sequence: c.scroll_sequence + 1,
-            offset: offset - padding[0] as f64,
-            port_main: main.max(0.0) as f64,
+            revision,
+            scroll_sequence: sequence + 1,
+            offset: offset - padding[0],
+            port_main: main,
             port_cross: cross.max(0.0) as f64,
             cross: (cross - across).max(0.0) as f64,
-            padding: padding.map(f64::from),
+            padding,
             measurements,
             focus_view: None,
             interaction_view: None,
-        }))
+        });
+        Ok((extent, main, padding))
     }
     fn scroll(
         &mut self,
@@ -318,14 +368,17 @@ impl<S: Answering> Interim<S> {
         motion: ScrollMotion,
         position: ScrollPosition,
         layout: &mut ScrollLayout,
+        committed_offset: &mut Option<Option<f64>>,
     ) -> Result<(), Verdict> {
         let mut offset = position.offset;
         // A report can mount a new window. Lay it out and report its actual rows
         // before returning; estimates alone cannot re-arm a measured edge.
         // The position read has already laid out the rows for each report.
         for _ in 0..10000 {
-            let Some(feedback) = self.geometry(node, offset)? else {
-                self.accept_scroll(node, Some(offset));
+            let mut report = None;
+            self.geometry(node, Some((offset, &mut report)))?;
+            let Some(feedback) = report else {
+                *committed_offset = Some(Some(offset));
                 return Ok(());
             };
             let before = feedback.padding[0];
@@ -333,12 +386,12 @@ impl<S: Answering> Interim<S> {
             let (committed, error) = match r.collection_feedback(feedback) {
                 Ok(advanced) => {
                     let error = advanced.error;
-                    let committed = r.collection(node);
-                    if let Some(correction) = committed.as_ref().and_then(|c| c.correction) {
+                    let committed = r.collection_scroll_settlement(node);
+                    if let Some((Some(correction), _)) = committed {
                         offset = correction.offset + before;
                     }
                     // Feedback commits the window before dispatching its edge action.
-                    self.accept_scroll(node, committed.as_ref().map(|_| offset));
+                    *committed_offset = Some(committed.as_ref().map(|_| offset));
                     (committed, error)
                 }
                 Err(error) => (None, Some(error)),
@@ -347,10 +400,9 @@ impl<S: Answering> Interim<S> {
                 self.at.refusal = Some(format!("{error:?}"));
                 return Err(Verdict::CommitRefused);
             }
-            let Some(c) = committed else {
+            let Some((_, measured)) = committed else {
                 return Ok(());
             };
-            let measured = c.rows.iter().all(|row| row.measured);
             let settled = self
                 .scroll_position(
                     node,
@@ -1154,7 +1206,7 @@ where
     }
 }
 
-#[cfg(all(exact_native, debug_assertions))]
+#[cfg(debug_assertions)]
 impl<S: Answering> Interim<S> {
     /// Measure the position read separately from collection feedback in the report checks.
     #[doc(hidden)]
@@ -1166,6 +1218,18 @@ impl<S: Answering> Interim<S> {
             self.scroll_offset(node),
             &mut layout,
         )
+    }
+
+    #[doc(hidden)]
+    pub fn probe_scroll_bounds(&mut self, node: Node) -> Result<(f64, [f64; 2]), Verdict> {
+        let mut layout = self.report_layout();
+        let (_, port, padding) = self.scroll_bounds(node, &mut layout)?;
+        Ok((port, padding))
+    }
+
+    #[doc(hidden)]
+    pub fn probe_scroll_snapshot(&self, node: Node) -> Option<exact_runner::CollectionSnapshot> {
+        self.runner.as_ref()?.collection(node)
     }
 }
 

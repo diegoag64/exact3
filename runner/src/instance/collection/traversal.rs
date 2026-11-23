@@ -1,6 +1,36 @@
 //! Generic tree consumers visit only mounted authored rows, never private wrappers.
 use super::*;
+use exact_kernel::{arena::NodeArena, PropValue};
 impl Collection {
+    pub(crate) fn total_height(&self) -> f64 {
+        self.index.total_height()
+    }
+
+    pub(crate) fn scroll_feedback_inputs(
+        &self,
+    ) -> (
+        ListAxis,
+        u64,
+        u64,
+        impl ExactSizeIterator<Item = (ViewId, u64)> + '_,
+    ) {
+        (
+            self.axis,
+            self.revision,
+            self.scroll_sequence(),
+            self.mounted.iter().map(|row| (row.wrapper, row.epoch)),
+        )
+    }
+
+    pub(crate) fn scroll_settlement(&self) -> (Option<AnchorCorrection>, bool) {
+        (
+            self.correction,
+            self.mounted
+                .iter()
+                .all(|row| self.index.is_measured_at(row.position)),
+        )
+    }
+
     pub(in crate::instance) fn add_children<'a>(&'a self, stack: &mut Vec<&'a Child>) {
         // Only rows whose plan can hold an inner list: nothing else in a row
         // is a collection (LLP 1070 N6, one level down).
@@ -83,6 +113,28 @@ impl Collection {
     }
 }
 impl Tree {
+    pub(crate) fn layout_roots(&self) -> &[ViewId] {
+        &self.last_roots
+    }
+
+    pub(crate) fn collection_on_path(
+        &self,
+        arena: &NodeArena,
+        view: ViewId,
+    ) -> Option<&Collection> {
+        if !self.has_collections {
+            return None;
+        }
+        find_collection(&self.children, view, Some((arena, arena.slot_of(view)?)))
+    }
+
+    pub(crate) fn mounted_collection(&self, view: ViewId) -> Option<&Collection> {
+        if !self.has_collections {
+            return None;
+        }
+        find_collection(&self.children, view, None)
+    }
+
     /// The event's physical offset, not a pending correction's destination.
     pub(crate) fn collection_scroll_anchor(
         &self,
@@ -96,7 +148,7 @@ impl Tree {
         if !self.has_collections {
             return None;
         }
-        let c = find_collection(&self.children, view)?;
+        let c = self.mounted_collection(view)?;
         let (at, port) = match c.axis {
             ListAxis::Vertical => (top, height),
             ListAxis::Horizontal => (left, width),
@@ -164,10 +216,7 @@ impl Tree {
     }
     /// One list's snapshot ([`Tree::collections`]'s entry for `view`).
     pub fn collection(&self, view: ViewId) -> Option<CollectionSnapshot> {
-        if !self.has_collections {
-            return None;
-        }
-        find_collection(&self.children, view).map(Collection::snapshot)
+        self.mounted_collection(view).map(Collection::snapshot)
     }
     /// `view`'s mounted rows as (wrapper, epoch) into `out` (cleared first):
     /// which rows are mounted and bound to what, without their geometry.
@@ -176,7 +225,7 @@ impl Tree {
         if !self.has_collections {
             return;
         }
-        if let Some(collection) = find_collection(&self.children, view) {
+        if let Some(collection) = find_collection(&self.children, view, None) {
             out.extend(collection.mounted.iter().map(|r| (r.wrapper, r.epoch)));
         }
     }
@@ -377,7 +426,7 @@ impl Tree {
         feedback
             .validate()
             .map_err(|_| invalid("invalid collection feedback"))?;
-        let Some(target) = find_collection(&self.children, feedback.view) else {
+        let Some(target) = find_collection(&self.children, feedback.view, None) else {
             self.last_work = u.work;
             return Ok((false, None));
         };
@@ -407,7 +456,7 @@ impl Tree {
         }
     }
     pub(crate) fn has_collection(&self, view: ViewId) -> bool {
-        find_collection(&self.children, view).is_some()
+        find_collection(&self.children, view, None).is_some()
     }
     /// Publish one fresh set of host measurement identities after a deferred
     /// edge's state change settles. No keys, data or row bodies are evaluated.
@@ -444,6 +493,92 @@ impl Tree {
         collection.disarm_edge(1);
         true
     }
+}
+
+#[inline(never)]
+fn find_collection<'a>(
+    children: &'a [Child],
+    view: ViewId,
+    path: Option<(&NodeArena, u32)>,
+) -> Option<&'a Collection> {
+    for child in children.iter().rev() {
+        match child {
+            Child::Node(node) => {
+                let list = node.collection();
+                if list.is_some_and(|list| list.view == view) {
+                    return list;
+                }
+                let mut branch = None;
+                if let Some((arena, target)) = path {
+                    let mut child = target;
+                    loop {
+                        let Some(parent) = arena.parent(child) else {
+                            break;
+                        };
+                        if arena.local_id(parent) == node.view {
+                            branch = Some((arena, child));
+                            break;
+                        }
+                        child = parent;
+                    }
+                    if branch.is_none() {
+                        continue;
+                    }
+                }
+                if let Some(found) = find_collection(&node.children, view, path) {
+                    return Some(found);
+                }
+                let Some(list) = list else { continue };
+                let Some(inner) = &list.inner else { continue };
+                let mut rows = list.mounted.as_slice();
+                if let Some((arena, wrapper)) = branch {
+                    let Some(PropValue::Int(position)) =
+                        arena.props(wrapper).get(PropId::AccessibilityPosInSet)
+                    else {
+                        continue;
+                    };
+                    if *position <= 0 {
+                        continue;
+                    }
+                    let Ok(row) =
+                        rows.binary_search_by_key(&((*position as usize) - 1), |r| r.position)
+                    else {
+                        continue;
+                    };
+                    if rows[row].wrapper != arena.local_id(wrapper) {
+                        continue;
+                    }
+                    rows = &rows[row..=row];
+                }
+                for row in rows.iter().rev() {
+                    for root in row.row.roots.iter().rev() {
+                        if inner.may_hold(root) {
+                            if let Some(found) =
+                                find_collection(std::slice::from_ref(root), view, path)
+                            {
+                                return Some(found);
+                            }
+                        }
+                    }
+                }
+            }
+            Child::Region(region) => match &region.active {
+                Active::Arm { roots, .. } => {
+                    if let Some(found) = find_collection(roots, view, path) {
+                        return Some(found);
+                    }
+                }
+                Active::Rows { rows } => {
+                    for row in rows.iter().rev() {
+                        if let Some(found) = find_collection(&row.roots, view, path) {
+                            return Some(found);
+                        }
+                    }
+                }
+            },
+        }
+    }
+    None
 }
 fn feedback_walk(
     children: &mut [Child],
@@ -505,32 +640,6 @@ fn feedback_walk(
         }
     }
     Ok(None)
-}
-
-fn find_collection(children: &[Child], view: ViewId) -> Option<&Collection> {
-    let mut stack: Vec<_> = children.iter().collect();
-    while let Some(child) = stack.pop() {
-        match child {
-            Child::Node(node) => {
-                if let Some(collection) = node.collection() {
-                    if collection.view == view {
-                        return Some(collection);
-                    }
-                    collection.add_children(&mut stack);
-                }
-                stack.extend(node.children.iter());
-            }
-            Child::Region(region) => match &region.active {
-                Active::Arm { roots, .. } => stack.extend(roots.iter()),
-                Active::Rows { rows } => {
-                    for row in rows {
-                        stack.extend(row.roots.iter());
-                    }
-                }
-            },
-        }
-    }
-    None
 }
 
 fn find_collection_mut(children: &mut [Child], view: ViewId) -> Option<&mut Collection> {
@@ -760,7 +869,7 @@ pub(in crate::instance) fn invalidate_typography(
 
 impl Tree {
     pub(crate) fn reorder_collection(&self, view: ViewId) -> Option<&Collection> {
-        find_collection(&self.children, view)
+        find_collection(&self.children, view, None)
     }
     pub(crate) fn edit_reorder<T>(
         &mut self,
@@ -854,6 +963,18 @@ fn first_root_bounded<'a>(
 /// The mounted collections as a batch's JSON, through [`super::super::LISTS`].
 pub(in crate::instance) fn collections_json(tree: &Tree) -> String {
     super::snapshots_json(&tree.collections())
+}
+
+#[cfg(test)]
+impl Tree {
+    pub(super) fn collection_extent(
+        &self,
+        arena: &NodeArena,
+        view: ViewId,
+    ) -> Option<(ListAxis, f64)> {
+        let collection = self.collection_on_path(arena, view)?;
+        Some((collection.axis, collection.total_height()))
+    }
 }
 
 #[cfg(test)]

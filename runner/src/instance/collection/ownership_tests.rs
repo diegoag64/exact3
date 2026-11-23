@@ -307,7 +307,14 @@ fn handbuilt_constant_nesting_one_level_down_is_accepted() {
     for (count, conditional, lists) in [(1, false, 2), (0, false, 1), (1, true, 1)] {
         let h = from_plan(nested_plan(count, true, true, conditional))
             .unwrap_or_else(|e| panic!("count={count}, conditional={conditional}: {e:?}"));
-        assert_eq!(h.tree.collections().len(), lists);
+        let snapshots = h.tree.collections();
+        assert_eq!(snapshots.len(), lists);
+        for list in snapshots {
+            assert_eq!(
+                h.tree.collection_extent(h.kernel.arena(), list.view),
+                Some((list.axis, list.total_extent))
+            );
+        }
     }
 }
 

@@ -489,6 +489,10 @@ impl CollectionSnapshot {
 }
 
 impl super::Collection {
+    pub(super) fn scroll_sequence(&self) -> u64 {
+        self.geometry.as_ref().map_or(0, |g| g.scroll_sequence)
+    }
+
     pub(super) fn snapshot(&self) -> CollectionSnapshot {
         self.snapshot_rows(usize::MAX)
     }
@@ -503,7 +507,7 @@ impl super::Collection {
             waiting: self.request_waits(),
             request: self.request,
             revision: self.revision,
-            scroll_sequence: self.geometry.as_ref().map_or(0, |g| g.scroll_sequence),
+            scroll_sequence: self.scroll_sequence(),
             count: self.index.len(),
             total_extent: self.index.total_height(),
             rows: self

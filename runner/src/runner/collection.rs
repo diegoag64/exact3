@@ -1,7 +1,9 @@
 //! Portable viewport feedback and runner-owned geometric edge events.
 use super::*;
 use crate::compare::{equivalent, equivalent_all};
-use crate::instance::collection::{CollectionFeedback, CollectionFill, CollectionSnapshot};
+use crate::instance::collection::{
+    AnchorCorrection, CollectionFeedback, CollectionFill, CollectionSnapshot, ListAxis,
+};
 
 impl<D: DataSource> Runner<D> {
     /// Mounted collection metadata for a host's post-commit layout/measurement.
@@ -21,6 +23,47 @@ impl<D: DataSource> Runner<D> {
     /// One list's entry of [`Runner::collections`].
     pub fn collection(&self, view: ViewId) -> Option<CollectionSnapshot> {
         self.tree.as_ref().and_then(|tree| tree.collection(view))
+    }
+    /// Metadata and the wrappers for a collection report.
+    pub fn collection_feedback_inputs(
+        &self,
+        view: ViewId,
+        bounds: bool,
+    ) -> Option<(
+        ListAxis,
+        u64,
+        u64,
+        f64,
+        impl ExactSizeIterator<Item = (ViewId, u64)> + '_,
+    )> {
+        let tree = self.tree.as_ref()?;
+        let collection = if bounds {
+            tree.collection_on_path(self.kernel.arena(), view)?
+        } else {
+            tree.mounted_collection(view)?
+        };
+        let (axis, revision, sequence, rows) = collection.scroll_feedback_inputs();
+        let extent = if bounds {
+            collection.total_height()
+        } else {
+            0.0
+        };
+        Some((axis, revision, sequence, extent, rows))
+    }
+    /// The committed correction and whether every mounted row is measured.
+    pub fn collection_scroll_settlement(
+        &self,
+        view: ViewId,
+    ) -> Option<(Option<AnchorCorrection>, bool)> {
+        let collection = self.tree.as_ref()?.mounted_collection(view)?;
+        Some(collection.scroll_settlement())
+    }
+    /// The committed roots in layout order.
+    pub fn layout_inputs(&mut self) -> (&[ViewId], &mut Kernel) {
+        (
+            self.tree.as_ref().map_or(&[], Tree::layout_roots),
+            &mut self.kernel,
+        )
     }
     /// [`Tree::collection_mounted`].
     pub fn collection_mounted(&self, view: ViewId, out: &mut Vec<(ViewId, u64)>) {
