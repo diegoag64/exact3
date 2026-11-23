@@ -7,8 +7,15 @@ use exact_apple_tool::{
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
-fn fixture(rows: usize, images: bool) -> Result<PathBuf> {
-    let dir = root().join(format!("target/native-callbacks/{rows}-{images}"));
+fn invocation(suite: &str) -> String {
+    let stamp = std::time::SystemTime::UNIX_EPOCH
+        .elapsed()
+        .expect("read the fixture creation time");
+    format!("{suite}-{}-{}", std::process::id(), stamp.as_nanos())
+}
+
+fn fixture(run: &str, rows: usize, images: bool) -> Result<PathBuf> {
+    let dir = root().join(format!("target/native-callbacks/{run}/{rows}-{images}"));
     let mut source = include_str!("navigation/native_callbacks.contract").to_owned();
     if images {
         source += "      image \"symbol:star\" width=16 height=16\n";
@@ -63,6 +70,14 @@ fn read(device: &mut Simulator, product: &Product, case: &str, seed: &str) -> Re
         "alert-abort" => vec![
             json!({"show-dialog": "Aborting alert"}),
             json!({"alert-action": "Abort alert action"}),
+        ],
+        "alert-queue" => vec![
+            json!({"show-dialog": "Queue alert"}),
+            json!({"alert-action": "Dismiss queue alert", "alert-queue-fill": "15"}),
+        ],
+        "alert-stale-action" => vec![
+            json!({"show-dialog": "Queue alert"}),
+            json!({"alert-action": "Dismiss queue alert", "alert-replace-action": "yes"}),
         ],
         "retained-controls" => vec![
             json!({"press": "Show detail"}),
@@ -182,16 +197,94 @@ fn alert_close_findings(record: &Value) -> Vec<String> {
     failures
 }
 
+fn alert_queue_findings(record: &Value, seeded: bool) -> Vec<String> {
+    let action = &record["walk"][1];
+    let settled = &record["walk"][2];
+    let turns = action["nativeTurns"].as_array().unwrap();
+    let kinds: Vec<_> = turns
+        .iter()
+        .filter_map(|turn| turn["cause"]["Event"]["Native"]["kind"].as_str())
+        .collect();
+    let expected = if seeded {
+        &["Activate"][..]
+    } else {
+        &["Activate", "Close"][..]
+    };
+    let expected_label = if seeded {
+        "Callbacks: 1, publications: 0"
+    } else {
+        "Callbacks: 2, publications: 0"
+    };
+    eprintln!(
+        "one free slot, seeded={seeded}: filled {}, kinds {kinds:?}, post {:?}, modal {}, {expected_label}",
+        action["alertQueueFill"], action["alertPostError"], settled["modal"],
+    );
+    if action["alert"] != true
+        || action["alertQueueFill"] != 15
+        || action["alertActivateQueued"] != true
+        || turns.len() != 15 + expected.len()
+        || kinds != expected
+        || settled["modal"] != false
+        || !label(settled, expected_label)
+        || seeded
+            != action["alertPostError"]
+                .as_str()
+                .is_some_and(|message| message.contains("QueueFull"))
+    {
+        vec![format!("one free slot, seeded={seeded}: {record}")]
+    } else {
+        vec![]
+    }
+}
+
+fn stale_alert_findings(record: &Value) -> Vec<String> {
+    let action = &record["walk"][1];
+    let settled = &record["walk"][2];
+    let witness = &action["alertReplacement"];
+    let turns = action["nativeTurns"].as_array().unwrap();
+    let close = &action["nativeTurns"][1]["cause"]["Event"]["Native"];
+    let first = &action["nativeTurns"][0]["cause"]["Event"];
+    eprintln!("stale alert action: {witness}; turns {turns:?}");
+    if action["alert"] != true
+        || witness["activateQueued"] != true
+        || witness["actionReplaced"] != true
+        || witness["dialogRetained"] != true
+        || !witness["replacementRevision"]
+            .as_u64()
+            .zip(witness["captureRevision"].as_u64())
+            .is_some_and(|(replacement, captured)| replacement > captured)
+        || turns.len() != 2
+        || !(first["Press"].is_object() || first["Shown"]["input"]["Press"].is_object())
+        || turns[0]["verdict"] != "Accepted"
+        || turns[1]["verdict"] != "Accepted"
+        || close["kind"] != "Close"
+        || close["target"]["node"] != witness["dialog"]
+        || close["target"]["generation"] != witness["dialogGeneration"]
+        || settled["modal"] != false
+        || !label(settled, "Callbacks: 1, publications: 0")
+        || !settled["dialogCoverage"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row["node"] != witness["dialog"]))
+    {
+        vec![format!(
+            "the stale alert action must drop while its dialog closes: {witness}, {turns:?}"
+        )]
+    } else {
+        vec![]
+    }
+}
+
 #[test]
 #[ignore = "pops and repeats a native activation across UIKit publications"]
 fn native_controls_remain_live_across_publications() -> Result<()> {
     build::prebuild(true)?;
+    let run = invocation("retained-controls");
     let source = write_fixture(
-        root().join("target/native-callbacks/retained-controls"),
+        root().join(format!("target/native-callbacks/{run}/routes")),
         include_str!("navigation/retained_controls.contract"),
     )?;
-    let dialogs = fixture(8, false)?;
-    let mut device = Simulator::named(&format!("native-controls-{}", std::process::id()))?;
+    let dialogs = fixture(&run, 8, false)?;
+    let mut device = Simulator::named(&run)?;
     let result = (|| -> Result<()> {
         let mut failures = Vec::new();
         for development in [true, false] {
@@ -201,7 +294,7 @@ fn native_controls_remain_live_across_publications() -> Result<()> {
                     development,
                     reference: false,
                 },
-                "phase-urls",
+                &format!("phase-urls-{run}"),
                 &source,
             )?;
             let record = read(&mut device, &product, "retained-controls", "control")?;
@@ -225,7 +318,7 @@ fn native_controls_remain_live_across_publications() -> Result<()> {
                     development,
                     reference: false,
                 },
-                "native-callbacks",
+                &format!("native-callbacks-{run}"),
                 &dialogs,
             )?;
             let repeated = read(&mut device, &product, "repeat-activate", "control")?;
@@ -277,12 +370,13 @@ fn native_controls_remain_live_across_publications() -> Result<()> {
 #[ignore = "exercises UIKit dialog close on development and release simulator products"]
 fn native_dialogs_close_after_dismissal_and_publication() -> Result<()> {
     build::prebuild(true)?;
-    let mut device = Simulator::named(&format!("native-dialogs-{}", std::process::id()))?;
+    let run = invocation("native-dialogs");
+    let mut device = Simulator::named(&run)?;
     let result = (|| -> Result<()> {
         let mut failures = Vec::new();
         for rows in [8, 64] {
             for images in [false, true] {
-                let source = fixture(rows, images)?;
+                let source = fixture(&run, rows, images)?;
                 for development in [true, false] {
                     let product = build::build_app_from(
                         Options {
@@ -290,12 +384,25 @@ fn native_dialogs_close_after_dismissal_and_publication() -> Result<()> {
                             development,
                             reference: false,
                         },
-                        "native-callbacks",
+                        &format!("native-callbacks-{run}"),
                         &source,
                     )?;
                     let context =
                         format!("{rows} retained, images={images}, development={development}");
                     let started = std::time::Instant::now();
+                    let record = read(&mut device, &product, "alert-queue", "control")?;
+                    failures.extend(alert_queue_findings(&record, false));
+                    if development && rows == 8 && !images {
+                        let record = read(
+                            &mut device,
+                            &product,
+                            "alert-queue",
+                            "alert-drops-full-close",
+                        )?;
+                        failures.extend(alert_queue_findings(&record, true));
+                    }
+                    let record = read(&mut device, &product, "alert-stale-action", "control")?;
+                    failures.extend(stale_alert_findings(&record));
                     let record = read(&mut device, &product, "alert-abort", "control")?;
                     eprintln!(
                         "{context}: alert turns {}, walk {:?}",
@@ -470,12 +577,13 @@ fn findings(case: &str, record: &Value) -> Vec<String> {
 #[ignore = "runs captured native callbacks through development and release UIKit products"]
 fn native_callbacks_match_their_publication() -> Result<()> {
     build::prebuild(true)?;
-    let mut device = Simulator::named(&format!("native-callbacks-{}", std::process::id()))?;
+    let run = invocation("native-callbacks");
+    let mut device = Simulator::named(&run)?;
     let result = (|| -> Result<()> {
         let mut failures = Vec::new();
         for rows in [8, 64] {
             for images in [false, true] {
-                let source = fixture(rows, images)?;
+                let source = fixture(&run, rows, images)?;
                 for development in [true, false] {
                     eprintln!("{rows} retained, images={images}, development={development}");
                     let product = build::build_app_from(
@@ -484,7 +592,7 @@ fn native_callbacks_match_their_publication() -> Result<()> {
                             development,
                             reference: false,
                         },
-                        "native-callbacks",
+                        &format!("native-callbacks-{run}"),
                         &source,
                     )?;
                     for case in ["tab", "back", "activate", "close", "request"] {
@@ -552,4 +660,16 @@ fn native_callbacks_match_their_publication() -> Result<()> {
     let deleted = device.delete();
     result?;
     deleted
+}
+
+#[path = "../../../session/ios/tests/support/shard_list.rs"]
+mod shard_list;
+
+#[test]
+fn every_ignored_native_callback_is_scheduled() {
+    shard_list::assert_ignored_shards(
+        &root(),
+        "cargo test -p exact-apple-tool --test native_callbacks",
+        &[],
+    );
 }

@@ -39,22 +39,23 @@
 # Hello asks for no reply. Its linked text grows 32 bytes: 20 for optional reply-book
 # teardown and 12 from outlining shifts. Its constants grow 128 bytes of zero fill.
 # The engine plan query changes linked Rust outlining and data layout.
-# Hello selects the plain session and matches the current main device executable.
+# The identifier entry changes outlining in the plain session before the linker strips it.
+# Text grows 40 bytes and unwind information grows 8 bytes within the same executable size.
 "build-source-paths" = 78
-"headers-alignment-and-linkedit" = 65712
-"linker-synthesized" = 28499 # Compact unwind follows the routines selected by the clock and shown-input receivers.
+"headers-alignment-and-linkedit" = 65664
+"linker-synthesized" = 28507 # Compact unwind follows the routines selected by the clock and shown-input receivers.
 "resource:Info.plist" = 1312
 "resource:hello.plan" = 442
-"rust-unnamed-data" = 514709
+"rust-unnamed-data" = 515133
 "rust:___rust" = 464
 "rust:addr2line" = 10620
-"rust:alloc" = 279008 # Allocator specializations are outlined after clock and shown input select independently.
+"rust:alloc" = 278796 # Allocator specializations are outlined after clock and shown input select independently.
 "rust:arcstr" = 196
 "rust:compiler_builtins" = 1324
-"rust:core" = 499053 # Iterator and drop specializations are outlined after clock and shown input select independently.
+"rust:core" = 498985 # Iterator and drop specializations are outlined after clock and shown input select independently.
 "rust:cssparser" = 25892
 "rust:dtoa" = 112
-"rust:exact_apple_session" = 1392
+"rust:exact_apple_session" = 1396
 "rust:exact_color" = 10184
 "rust:exact_engine_api" = 244 # Clock and shown-input receivers select independently.
 "rust:exact_engine_host" = 8876 # The input selection changes outlining at the engine host boundary.
@@ -66,10 +67,10 @@
 "rust:exact_model" = 56
 "rust:exact_motion" = 22584 # Independent captured-input selection changes motion outlining.
 "rust:exact_num" = 12244
-"rust:exact_plan" = 53216 # Independent captured-input selection changes plan decoder and accessor instantiations.
-"rust:exact_route" = 2000
-"rust:exact_runner" = 852712 # The scheduler deadline is inline and the captured clock and shown-input receivers select separately.
-"rust:exact_scene" = 36152 # Independent captured-input selection changes scene projection outlining.
+"rust:exact_plan" = 53204 # Independent captured-input selection changes plan decoder and accessor instantiations.
+"rust:exact_route" = 1996
+"rust:exact_runner" = 852720 # The scheduler deadline is inline and the captured clock and shown-input receivers select separately.
+"rust:exact_scene" = 36160 # Independent captured-input selection changes scene projection outlining.
 "rust:exact_textflow" = 7092 # Independent clock and shown-input selection changes linked specializations.
 "rust:gimli" = 28088
 "rust:hashbrown" = 69508
@@ -85,7 +86,7 @@
 "rust:serde_core" = 24
 "rust:serde_json" = 36900 # Independent clock and shown-input selection changes linked specializations.
 "rust:slotmap" = 3176
-"rust:smallvec" = 5728
+"rust:smallvec" = 5732
 "rust:smol_str" = 1224
 "rust:std" = 61632 # Independent clock and shown-input selection changes linked specializations.
 "rust:taffy" = 458256
@@ -94,7 +95,7 @@
 "rust:utf8_iter" = 792
 "rust:zerovec" = 188
 "rust:zmij" = 1460
-"swift:ExactHello" = 52155
+"swift:ExactHello" = 52043
 "system-imports" = 4280
 [reference]
 "headers-alignment-and-linkedit" = 66126
@@ -375,3 +376,68 @@
 "rust:zmij" = 1460
 "swift:ExactHello" = 131860
 "system-imports" = 5240
+
+# The input-slot table (6ed55dfd1) adds 1,236 linked text bytes with no
+# field-policy, key, or hover receiver selected.
+[navigation]
+"build-source-paths" = 132
+"headers-alignment-and-linkedit" = 99482
+"linker-synthesized" = 45085
+"resource:Info.plist" = 1410
+"resource:hello.plan" = 6120
+"rust-unnamed-data" = 575086
+"rust:___rust" = 472
+"rust:addr2line" = 10620
+"rust:alloc" = 329736
+"rust:arcstr" = 196
+"rust:compiler_builtins" = 1324
+"rust:core" = 592193
+"rust:cssparser" = 25928
+"rust:dtoa" = 112
+"rust:exact_apple_images_shown" = 5316
+"rust:exact_apple_session" = 2688
+"rust:exact_apple_shown" = 640
+"rust:exact_color" = 10152
+"rust:exact_engine_api" = 1144
+"rust:exact_engine_host" = 5960
+"rust:exact_engine_images" = 4824
+"rust:exact_engine_interim" = 56688
+"rust:exact_grants" = 14076
+"rust:exact_js_value" = 4756
+"rust:exact_kernel" = 939544
+"rust:exact_loader" = 332
+"rust:exact_location" = 15076
+"rust:exact_model" = 56
+"rust:exact_motion" = 22560
+"rust:exact_num" = 12212
+"rust:exact_plan" = 48388
+"rust:exact_route" = 17320
+"rust:exact_runner" = 969908
+"rust:exact_scene" = 74920
+"rust:exact_scene_images" = 76800
+"rust:exact_textflow" = 8708
+"rust:gimli" = 28088
+"rust:hashbrown" = 71808
+"rust:icu_collections" = 2052
+"rust:icu_normalizer" = 2902
+"rust:icu_properties" = 64
+"rust:idna" = 6872
+"rust:itoa" = 496
+"rust:libm" = 5616
+"rust:object" = 2388
+"rust:percent_encoding" = 336
+"rust:rustc_demangle" = 17068
+"rust:serde_core" = 28
+"rust:serde_json" = 38452
+"rust:slotmap" = 3176
+"rust:smallvec" = 5736
+"rust:smol_str" = 1224
+"rust:std" = 62112
+"rust:taffy" = 458256
+"rust:triomphe" = 724
+"rust:url" = 17276
+"rust:utf8_iter" = 792
+"rust:zerovec" = 184
+"rust:zmij" = 1772
+"swift:ExactHello" = 220100
+"system-imports" = 6908

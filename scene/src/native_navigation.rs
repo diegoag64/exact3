@@ -66,7 +66,28 @@ pub(crate) fn record<S: Sink>(
     }
     let mut scroll = 0;
     if let Some(name) = n.props.str(PropId::NavigationScroll) {
-        if let Some(child) = scroll_match(kernel, n.id, name, || {})? {
+        #[cfg(test)]
+        let mut visits = 0;
+        let visit = || {
+            #[cfg(test)]
+            {
+                visits += 1;
+            }
+        };
+        #[cfg(not(test))]
+        let child = scroll_match(kernel, n.key, name, visit);
+        #[cfg(test)]
+        let child = if std::env::var("EXACT_TEST_NAVIGATION_SCROLL").as_deref() == Ok("all-routes")
+        {
+            global_scroll_match(kernel, n.id, name, visit)
+        } else {
+            scroll_match(kernel, n.key, name, visit)
+        };
+        #[cfg(test)]
+        if std::env::var_os("EXACT_TEST_NAVIGATION_SCROLL").is_some() {
+            eprintln!("navigation-scroll-match {visits}");
+        }
+        if let Some(child) = child? {
             if kind_of(
                 child.node_type,
                 exact_kernel::ControlKind::of(child.node_type, &child.props),
@@ -88,6 +109,28 @@ pub(crate) fn record<S: Sink>(
 
 fn scroll_match<'a>(
     kernel: &'a Kernel,
+    route: exact_kernel::NodeKey,
+    name: &str,
+    mut visit: impl FnMut(),
+) -> Refused<Option<NodeRef<'a>>> {
+    let arena = kernel.arena();
+    let mut pending = vec![route.index];
+    let mut found = None;
+    let mut count = 0;
+    while let Some(slot) = pending.pop() {
+        visit();
+        if arena.props(slot).str(PropId::Id) == Some(name) {
+            count += 1;
+            found = Some(slot);
+        }
+        pending.extend_from_slice(arena.children(slot));
+    }
+    check_scroll_count(name, count, found.and_then(|slot| kernel.node_by_key(arena.key(slot))))
+}
+
+#[cfg(test)]
+fn global_scroll_match<'a>(
+    kernel: &'a Kernel,
     route: u32,
     name: &str,
     mut visit: impl FnMut(),
@@ -108,6 +151,14 @@ fn scroll_match<'a>(
             at = kernel.node(id).and_then(|parent| parent.parent);
         }
     }
+    check_scroll_count(name, count, found)
+}
+
+fn check_scroll_count<'a>(
+    name: &str,
+    count: usize,
+    found: Option<NodeRef<'a>>,
+) -> Refused<Option<NodeRef<'a>>> {
     if count > 1 {
         return Err(format!("navigationScroll `{name}` names {count} nodes in its route; give exactly one scroll node that id"));
     }
@@ -132,46 +183,177 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn navigation_scroll_work_excludes_unrelated_routes_and_nodes() {
-        // A changed leaf reads at most H ancestors. A selected route reads at most
-        // M * (H + 1) nodes for M indexed matches. This path has H = 2 and M = 1.
-        let within_bound = |ancestors, matches| ancestors <= 2 && matches <= 3;
-        for retained in [8, 64] {
+    fn scroll_matching_uses_authored_ids_once_even_when_the_test_index_collides() {
+        let mut kernel = Kernel::with_monospace();
+        kernel
+            .apply(
+                0,
+                1,
+                &[
+                    Op::CreateView { id: 1, node_type: NodeType::View },
+                    Op::CreateView { id: 2, node_type: NodeType::ScrollView },
+                    Op::AttachRoot { id: 1 },
+                    Op::SetChildren { id: 1, children: vec![2] },
+                    Op::SetProp { id: 1, prop: PropId::NavigationScroll, value: "body".into() },
+                    Op::SetProp { id: 2, prop: PropId::TestId, value: "\u{1}body".into() },
+                ],
+            )
+            .unwrap();
+        let mut producer = Producer::new(1, 1).unwrap();
+        let facts = Facts::default();
+        let first = producer.publish(&kernel, &facts).unwrap().unwrap();
+        assert_eq!(first.chrome[0].scroll, 0);
+        assert_eq!(global_scroll_match(&kernel, 1, "body", || {}).unwrap().unwrap().id, 2);
+        producer.acknowledge(&Acknowledgement::new(1, first.header.revision, 1)).unwrap();
+
+        kernel
+            .apply(0, 2, &[Op::SetProp { id: 2, prop: PropId::Id, value: "body".into() }])
+            .unwrap();
+        let update = producer.publish(&kernel, &facts).unwrap().unwrap();
+        assert_eq!(update.chrome[0].scroll, 2);
+        assert!(global_scroll_match(&kernel, 1, "body", || {})
+            .unwrap_err()
+            .contains("names 2 nodes"));
+    }
+
+    #[test]
+    fn text_updates_without_navigation_scroll_visit_no_scroll_ancestors() {
+        for depth in [8, 64] {
             let mut kernel = Kernel::with_monospace();
-            let mut ops = Vec::new();
-            for id in 1..=retained {
+            let mut ops = vec![];
+            for id in 1..=depth {
                 ops.push(Op::CreateView { id, node_type: NodeType::View });
             }
-            ops.extend([
-                Op::AttachRoot { id: 1 },
-                Op::SetChildren { id: 1, children: (3..=retained).collect() },
-                Op::SetChildren { id: 3, children: vec![2] },
-            ]);
-            for (id, prop, value) in
-                [(2, PropId::Id, "body"), (3, PropId::NavigationScroll, "body")]
-            {
-                ops.push(Op::SetProp { id, prop, value: value.into() });
-            }
-            for id in 4..=retained {
-                ops.push(Op::SetProp { id, prop: PropId::NavigationScroll, value: "idle".into() });
+            ops.push(Op::CreateView { id: depth + 1, node_type: NodeType::Text });
+            ops.push(Op::SetProp { id: depth + 1, prop: PropId::Text, value: "Before".into() });
+            ops.push(Op::AttachRoot { id: 1 });
+            for id in 1..=depth {
+                ops.push(Op::SetChildren { id, children: vec![id + 1] });
             }
             kernel.apply(0, 1, &ops).unwrap();
+            let receipt = kernel
+                .apply(
+                    0,
+                    2,
+                    &[Op::SetProp { id: depth + 1, prop: PropId::Text, value: "After".into() }],
+                )
+                .unwrap();
             let start = Instant::now();
             let mut dirty = Ids::new();
-            let mut ancestors = 0;
-            dirty_scroll_routes(&kernel, Some(3), &mut dirty, || ancestors += 1);
-            assert_eq!(dirty, [3].into_iter().collect());
-            let mut matches = 0;
-            let found = scroll_match(&kernel, 3, "body", || matches += 1).unwrap().unwrap();
-            assert_eq!(found.id, 2);
-            eprintln!("retained={retained}: ancestor visits={ancestors}, match path visits={matches}, {:?}", start.elapsed());
-            assert!(within_bound(ancestors, matches));
-            for id in 4..=retained {
-                dirty_scroll_routes(&kernel, Some(id), &mut dirty, || ancestors += 1);
-                assert!(scroll_match(&kernel, id, "body", || matches += 1).unwrap().is_none());
+            let (mut visits, mut seed_visits) = (0, 0);
+            for key in receipt.touched {
+                let parent = kernel.node_by_key(key).unwrap().parent;
+                dirty_scroll_routes::<true>(&kernel, parent, &mut dirty, || visits += 1);
+                dirty_scroll_routes::<false>(&kernel, parent, &mut dirty, || seed_visits += 1);
             }
-            assert!(!within_bound(ancestors, matches), "the all-routes seed must exceed the bound");
-            eprintln!("all-routes seed: ancestor visits={ancestors}, match path visits={matches}");
+            eprintln!(
+                "depth {depth}: {visits} visits, seed {seed_visits} in {:?}",
+                start.elapsed()
+            );
+            assert_eq!(visits, 0);
+            assert_eq!(seed_visits, depth);
         }
+    }
+
+    fn publish_repeated_ids(routes: u32) {
+        let mut kernel = Kernel::with_monospace();
+        let mut ops =
+            vec![Op::CreateView { id: 1, node_type: NodeType::View }, Op::AttachRoot { id: 1 }];
+        for route in 2..2 + routes {
+            let body = route + routes;
+            ops.extend([
+                Op::CreateView { id: route, node_type: NodeType::View },
+                Op::CreateView { id: body, node_type: NodeType::ScrollView },
+                Op::SetChildren { id: route, children: vec![body] },
+                Op::SetProp { id: route, prop: PropId::NavigationScroll, value: "body".into() },
+                Op::SetProp { id: body, prop: PropId::Id, value: "body".into() },
+            ]);
+        }
+        ops.push(Op::SetChildren { id: 1, children: (2..2 + routes).collect() });
+        kernel.apply(0, 1, &ops).unwrap();
+        let mut producer = Producer::new(1, 1).unwrap();
+        let facts = Facts::default();
+        eprintln!("navigation-scroll-phase launch");
+        let start = Instant::now();
+        let first = producer.publish(&kernel, &facts).unwrap().unwrap();
+        eprintln!("navigation-scroll-time {:?}", start.elapsed());
+        assert_eq!(first.chrome.len(), routes as usize);
+        assert!(first.chrome.iter().all(|row| row.scroll == row.node + routes));
+        producer.acknowledge(&Acknowledgement::new(1, first.header.revision, 1)).unwrap();
+        kernel
+            .apply(
+                0,
+                2,
+                &[Op::SetProp { id: 2 + routes, prop: PropId::Id, value: "elsewhere".into() }],
+            )
+            .unwrap();
+        eprintln!("navigation-scroll-phase update");
+        let start = Instant::now();
+        let update = producer.publish(&kernel, &facts).unwrap().unwrap();
+        eprintln!("navigation-scroll-time {:?}", start.elapsed());
+        assert_eq!(update.chrome.len(), 1);
+        assert_eq!((update.chrome[0].node, update.chrome[0].scroll), (2, 0));
+    }
+
+    #[test]
+    fn publication_can_find_the_same_scroll_name_in_each_route() {
+        const ENV: &str = "EXACT_TEST_NAVIGATION_SCROLL";
+        if std::env::var_os(ENV).is_some() {
+            publish_repeated_ids(
+                std::env::var("EXACT_TEST_NAVIGATION_ROUTES").unwrap().parse().unwrap(),
+            );
+            return;
+        }
+        let path = module_path!().split_once("::").unwrap().1;
+        let name = format!("{path}::publication_can_find_the_same_scroll_name_in_each_route");
+        let mut failures = vec![];
+        for size in [8, 64] {
+            // A cold publication reads at most the sum of its route sizes. A leaf
+            // receipt reads at most its parent depth, then only its own route.
+            let within_bound = |launch: (usize, usize), update: (usize, usize)| {
+                launch == (size * 2, 0) && update == (2, 2)
+            };
+            for mode in ["production", "all-routes"] {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &name, "--nocapture"])
+                    .env(ENV, mode)
+                    .env("EXACT_TEST_NAVIGATION_ROUTES", size.to_string())
+                    .output()
+                    .unwrap();
+                let log = String::from_utf8(child.stderr).unwrap();
+                assert!(child.status.success(), "{log}");
+                let (launch, update) = log
+                    .split_once("navigation-scroll-phase launch\n")
+                    .unwrap()
+                    .1
+                    .split_once("navigation-scroll-phase update\n")
+                    .unwrap();
+                let count = |phase: &str| -> (usize, usize) {
+                    let sum = |kind: &str| {
+                        phase
+                            .lines()
+                            .filter_map(|line| line.strip_prefix(kind))
+                            .map(|n| n.parse::<usize>().unwrap())
+                            .sum()
+                    };
+                    (sum("navigation-scroll-match "), sum("navigation-scroll-ancestor "))
+                };
+                let totals = (count(launch), count(update));
+                let timing: Vec<_> = log
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("navigation-scroll-time "))
+                    .collect();
+                assert_eq!(timing.len(), 2, "{log}");
+                let report = format!(
+                    "{size} routes, {mode}: cold {:?} in {}, update {:?} in {}",
+                    totals.0, timing[0], totals.1, timing[1]
+                );
+                eprintln!("{report}");
+                if within_bound(totals.0, totals.1) != (mode == "production") {
+                    failures.push(report);
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

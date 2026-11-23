@@ -13,6 +13,7 @@ timer_free_vector_and_image_list_link_clockless_runners = "Timer-free vector pro
 
 [navigation_scroll]
 finite_ids_reject_an_impossible_scroll_name = 'Reject navigationScroll="missing" when its sole scroller has id=(flag ? "body" : "results").'
+route_local_navigation_fits_the_control_unwind = "Link the device Navigation product with route-local scroll matching and covered-header receipt comparison. Require __TEXT,__unwind_info to fit the 28,376 bytes the current-main control uses. Measured 28,384 bytes while linked text shrinks by 1,088 bytes."
 
 [native_readers]
 change_only_blur_seed_fails_at_delivery = "Replay turn-unrelated-draft on a fresh UIKit development publication with field-drops-change. Require A at activation, B in the editor with A in the app after typing and the unrelated turn, and B still in the editor with zero change deliveries after blur. The unseeded blur must deliver B once. The seeded editor replacement currently appends to its starting value before blur."

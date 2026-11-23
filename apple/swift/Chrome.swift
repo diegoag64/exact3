@@ -29,7 +29,14 @@ extension SessionView {
                 let r=chrome(entry.node)
                 c.title=chromeTitle(entry.node)
                 c.navigationItem.largeTitleDisplayMode = r?.large == 1 && !seeded("chrome-large") ? .always : .never
-                let scroll=r.flatMap {views[$0.scroll] as? UIScrollView}
+#if NAVIGATION_ACCEPTANCE && DEVELOPMENT
+                let zeroIsView = seeded("chrome-zero-scroll")
+#else
+                let zeroIsView = false
+#endif
+                let scroll = r.flatMap {
+                    $0.scroll != 0 || zeroIsView ? views[$0.scroll] as? UIScrollView : nil
+                }
                 c.setContentScrollView(seeded("chrome-scroll") ? nil : scroll,for:.top)
                 if r?.mode == 2 {
                     let clear=UINavigationBarAppearance();clear.configureWithTransparentBackground()

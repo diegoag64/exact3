@@ -558,8 +558,26 @@ extension FrameObserver {
                 throw NSError(domain: "walk alert action absent: \(name)", code: 1)
             }
             walk[walk.count - 1]["nativeTurnsBefore"] = try turns(h).count
-            let deliver: AlertDelivery? = h.seeded("alert-skips-close")
-                ? { target, _ in h.nativeInput(target, .activate) } : nil
+            let checkpoint = walk.count - 1
+            let deliver: AlertDelivery?
+            if let count = step["alert-queue-fill"].flatMap(Int.init) {
+                deliver = { target, close in
+                    self.walk[checkpoint]["alertQueueFill"] = self.fillAlertQueue(h, count: count)
+                    let queued = h.dialogues.deliverAlert(target, then: close)
+                    self.walk[checkpoint]["alertActivateQueued"] = queued
+                    self.walk[checkpoint]["alertPostError"] = h.failure?.text ?? ""
+                    return queued
+                }
+            } else if step["alert-replace-action"] != nil {
+                deliver = { target, close in
+                    let step = self.replaceAlertAction(h, target: target, close: close)
+                    self.walk[checkpoint]["alertReplacement"] = step
+                    return step["activateQueued"] as? Bool == true
+                }
+            } else {
+                deliver = h.seeded("alert-skips-close")
+                    ? { target, _ in h.nativeInput(target, .activate) } : nil
+            }
             guard try h.dialogues.press(id, deliver: deliver) else {
                 throw NSError(domain: "walk alert action was not presented: \(name)", code: 1)
             }

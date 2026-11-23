@@ -96,6 +96,21 @@ fn navigation_scroll_without_a_mounted_match_has_no_target() {
 }
 
 #[test]
+fn a_live_node_zero_does_not_supply_an_absent_navigation_scroll() {
+    let mut kernel = scroll_fixture(0, 0);
+    kernel
+        .apply(
+            0,
+            2,
+            &[Op::CreateView { id: 0, node_type: NodeType::ScrollView }, children(1, &[2, 0])],
+        )
+        .unwrap();
+    let tables = walk(&kernel, &Facts::default()).unwrap();
+    assert!(tables.items.iter().any(|item| item.node.node == 0));
+    assert_eq!(tables.sides.chrome[&2].0.scroll, 0);
+}
+
+#[test]
 fn navigation_scroll_still_refuses_duplicates_and_non_scrollers() {
     for (children, refusal) in [
         (
@@ -171,6 +186,46 @@ fn acknowledge(producer: &mut Producer, held: &mut Snapshot, revision: &Revision
     held.apply(revision).unwrap();
     let h = revision.header;
     producer.acknowledge(&Acknowledgement::new(h.session, h.revision, h.generation)).unwrap();
+}
+
+#[test]
+fn changing_an_unmatched_id_publishes_no_rows_under_a_projected_header() {
+    let facts = Facts::default();
+    let mut kernel = scroll_fixture(1, 0);
+    kernel
+        .apply(
+            0,
+            2,
+            &[
+                Op::CreateView { id: 8, node_type: NodeType::View },
+                Op::CreateView { id: 9, node_type: NodeType::Text },
+                children(2, &[8, 3]),
+                children(8, &[9]),
+                prop(8, PropId::SemanticTag, "header"),
+                prop(9, PropId::AccessibilityRole, "heading"),
+                prop(9, PropId::Text, "Title"),
+            ],
+        )
+        .unwrap();
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut held = Snapshot::default();
+    let first = producer.publish(&kernel, &facts).unwrap().unwrap();
+    acknowledge(&mut producer, &mut held, &first);
+    assert!(held.row::<Covered>(8).is_some());
+
+    kernel.apply(0, 3, &[prop(4, PropId::Id, "still-unmatched")]).unwrap();
+    let publication = producer.publish(&kernel, &facts).unwrap();
+    let covered = publication.as_ref().map_or(0, |revision| revision.covered.len());
+    assert_eq!((usize::from(publication.is_some()), covered), (0, 0));
+    assert_eq!(producer.snapshot().tables(), walk(&kernel, &facts).unwrap());
+
+    for (stamp, mode, covered) in [(4, "none", false), (5, "auto", true)] {
+        kernel.apply(0, stamp, &[prop(2, PropId::NavigationBar, mode)]).unwrap();
+        let revision = producer.publish(&kernel, &facts).unwrap().unwrap();
+        acknowledge(&mut producer, &mut held, &revision);
+        assert_eq!(held.row::<Covered>(8).is_some(), covered);
+        assert_eq!(held.tables(), walk(&kernel, &facts).unwrap());
+    }
 }
 
 #[test]

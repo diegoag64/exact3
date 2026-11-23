@@ -2,10 +2,10 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 4168040,
-    "sha256": "3d2d9c2a15b6c2a689826f76d75a4a62106f191ab7089a37907468d76bec1d0f",
-    "content_sha256": "6b9704c467cc4c3be3843ffa532243c467b44b290856e2c70b40f2e51bbd05a8",
-    "control_content_sha256": "7ad5a30e8b6fbcf42caf02d61d10e76f886d3d7e1833e950fceabb00bcf9463f",
-    "why": "Whole-program optimization reorders Hello's payload around the identifier entry point that the linker strips, leaving the executable at 4,168,040 bytes.",
+    "sha256": "f87e53684c2e17bee617eb17c3a7e439be23f3a85b4c50f16b67b53038e70863",
+    "content_sha256": "2b704aea54be3542fa5163709637a8df20cd0a664d0c5f5cae4434655005eef6",
+    "control_content_sha256": "2b704aea54be3542fa5163709637a8df20cd0a664d0c5f5cae4434655005eef6",
+    "why": "Whole-program optimization reorders the plain session around the stripped identifier entry, adding 40 bytes of text and 8 bytes of unwind information within the same executable size.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9312,
@@ -38,8 +38,8 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3615484,
-      "__TEXT,__unwind_info": 22800
+      "__TEXT,__text": 3615524,
+      "__TEXT,__unwind_info": 22808
     }
   },
   "notes": {
@@ -179,10 +179,10 @@
   },
   "navigation": {
     "executable_bytes": 4926864,
-    "sha256": "2386bee251821151672d521ed5ab521edb49bb2e7081f4f8c1d6334d5eb8a45c",
-    "content_sha256": "27086edd17feaf2482d08869f816d249fe3636c32d553c73d240ef3e248c49a2",
-    "control_content_sha256": "8b438fcaa7090f2dd2468b715820809170c2cb0631b340da96f1a650019bb2c1",
-    "why": "Authored identifiers link the retained reader and UIKit projection beside native navigation, adding 8,520 linked text bytes and crossing one 16 KB text page plus 544 link-edit bytes.",
+    "sha256": "b807ebb46f6699e1252be4e0d8d425fa15267d9265c04ac4465857caa088920e",
+    "content_sha256": "f08acd65f8fea7684e6c7b4de63827e2e55e5cf1d7c8edc097a9446e73064eef",
+    "control_content_sha256": "27086edd17feaf2482d08869f816d249fe3636c32d553c73d240ef3e248c49a2",
+    "why": "The input-slot table adds 1,236 bytes of linked text to Navigation with no field-policy, key, or hover receiver selected.",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 11800,
@@ -194,12 +194,12 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 128672,
+      "__DATA_CONST,__const": 128744,
       "__DATA_CONST,__got": 3232,
       "__DATA_CONST,__objc_classlist": 152,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 40,
-      "__TEXT,__const": 267012,
+      "__TEXT,__const": 267332,
       "__TEXT,__constg_swiftt": 1540,
       "__TEXT,__cstring": 38137,
       "__TEXT,__eh_frame": 32588,
@@ -215,11 +215,13 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2057,
       "__TEXT,__swift5_types": 136,
-      "__TEXT,__text": 4267512,
-      "__TEXT,__unwind_info": 28360
+      "__TEXT,__text": 4268748,
+      "__TEXT,__unwind_info": 28384
     },
-    "control_linked_text_bytes": 4258992,
-    "linked_text_bytes": 4267512
+    "control_linked_text_bytes": 4267512,
+    "linked_text_bytes": 4268748,
+    "current_main_unwind_info_bytes": 28376,
+    "unwind_why": "Route-local scroll matching and covered-header receipt comparison add eight bytes of compact unwind information in the native scene publisher."
   },
   "text-line-height": {
     "executable_bytes": 4391176,

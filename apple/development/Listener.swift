@@ -248,7 +248,7 @@ final class HostListener {
                         guard exact_host_alert_action(state, session, &address, identity) else { return false }
                         host.hostWitness.delivered()
                         host.take()
-                        close()
+                        close(.immediate)
                         return true
                     }, finished: finish) {
                         platform = true

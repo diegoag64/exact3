@@ -1319,3 +1319,17 @@ final class SceneContent: UIView {
 #endif
 }
 #endif
+#if NAVIGATION_ACCEPTANCE
+extension SessionView {
+    func withZeroScrollView(in controller: UIViewController, check: () -> Void) {
+        let scroll = UIScrollView()
+        let previous = views.updateValue(scroll, forKey: 0)
+        controller.view.addSubview(scroll)
+        defer {
+            views[0] = previous
+            scroll.removeFromSuperview()
+        }
+        check()
+    }
+}
+#endif

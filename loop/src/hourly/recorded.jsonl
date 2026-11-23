@@ -446,3 +446,4 @@
 {"command":"cargo test -p exact-apple-tool --test test_identifiers -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-apple-tool --test nested_paging -- --ignored --nocapture --test-threads=1","seconds":635.44,"build_seconds":1.91,"evidence":"measured"}
 {"command":"cargo test -p exact-session-ios --test nested_paging -- --ignored --nocapture","seconds":106.72,"build_seconds":6.03,"evidence":"measured"}
+{"command":"cargo test -p exact-apple-tool --test native_callbacks -- --ignored --nocapture --test-threads=1","seconds":572.41,"build_seconds":2.39,"evidence":"measured"}

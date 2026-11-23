@@ -9,6 +9,7 @@ extension NavigationChecks {
     }
 
     func captureFirstLateScrollFrame() {
+        captureRetainedScrollFrame()
         guard firstLateScrollFrame == nil, argument("--late-navigation-scroll") != nil,
               let host, let snapshot = host.snapshot else { return }
         host.window?.layoutIfNeeded()
@@ -24,16 +25,46 @@ extension NavigationChecks {
             parent.insertSubview(cover, aboveSubview: label)
             DispatchQueue.main.async { cover.removeFromSuperview() }
         }
-        if let view = controller?.viewIfLoaded, host.seeded("late-scroll-empty-first-frame") {
-            let content = view.subviews
-            for child in content { child.removeFromSuperview() }
-            DispatchQueue.main.async {
-                for child in content { view.addSubview(child) }
-            }
-        }
 #endif
         let label = controller.flatMap { routeLabel(loading, in: $0, on: host) }
-        firstLateScrollFrame = (snapshot.header.revision, label != nil, label.flatMap { visibleCentre($0) } != nil)
+        let children = controller.map { snapshot.children(UInt32($0.view.tag)).count }
+        firstLateScrollFrame = (snapshot.header.revision, label != nil,
+                                label.flatMap { visibleCentre($0) } != nil, children)
+    }
+
+    private func checkFirstLateScrollFrame() {
+        check(firstLateScrollFrame?.revision == 1 && firstLateScrollFrame?.loadingVisible == true,
+              "first presented revision shows the loading label in its route")
+    }
+
+    func emptyFirstScroll(_ host: SessionView) {
+        if stage == 0 {
+            checkFirstLateScrollFrame()
+            check(firstLateScrollFrame?.routeChildren == 0, "the first published route has no children")
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            do {
+                try Data().write(to: documents.appendingPathComponent("empty-route-presented"), options: .atomic)
+            } catch {
+                check(false, "record the empty route frame: \(error)")
+                finish()
+                return
+            }
+            stage = 1
+            replyDeadline = CACurrentMediaTime() + 6
+        } else if let controller = host.navigation.values.first?.topViewController,
+                  visible("Loading document", in: controller, on: host),
+                  let revision = host.snapshot?.header.revision {
+            geometry.append(["populatedRevision": revision])
+            check(revision > (firstLateScrollFrame?.revision ?? revision),
+                  "the loading label is visible in a later publication")
+            finish()
+            return
+        } else if CACurrentMediaTime() >= replyDeadline {
+            check(false, "the reply did not publish the loading label")
+            finish()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
     }
 
     private func visible(_ text: String, in controller: UIViewController, on host: SessionView) -> Bool {
@@ -66,6 +97,8 @@ extension NavigationChecks {
 #endif
         geometry.append(["url": url(), "stack": nav.viewControllers.count,
                          "controllers": host.controllers.count,
+                         "inactiveEntries": host.snapshot?.entries.filter { $0.presented_stack == 0 }
+                            .map { ["visit": $0.visit, "node": UInt64($0.node)] } ?? [],
                          "height": height, "follows": followed != nil,
                          "revision": host.snapshot?.header.revision ?? 0,
                          "milliseconds": (CACurrentMediaTime() - start) * 1_000])
@@ -76,8 +109,13 @@ extension NavigationChecks {
             check(visible("Loading document", in: controller, on: host), "loading text is visible in its route")
             check(target == 0 && followed == nil, "loading controller follows no scroll view")
             if stage == 0 {
-                check(firstLateScrollFrame?.revision == 1 && firstLateScrollFrame?.loadingVisible == true,
-                      "first presented revision shows the loading label in its route")
+                checkFirstLateScrollFrame()
+                host.withZeroScrollView(in: controller) {
+                    host.applyNavigationChrome(changed: true, coverage: [])
+                    check(controller.contentScrollView(for: .top) == nil,
+                          "an absent scroll target ignores a view at node zero")
+                }
+                host.applyNavigationChrome(changed: true, coverage: [])
                 originalEntry = controller
                 check(host.navigation.count == 1, "unvisited tab has no navigation stack")
                 check(host.controllers.count == 1 && host.controllers.values.first === controller,
@@ -137,5 +175,65 @@ extension NavigationChecks {
         }
         stage += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.next() }
+    }
+}
+
+extension NavigationChecks {
+    func captureRetainedScrollFrame() {
+        guard let expected = reselectScroll, let host, let controller = originalEntry,
+              host.navigation.values.contains(where: { $0.topViewController === controller }) else {
+            return
+        }
+        reselectScroll = nil
+        let target = host.chrome(UInt32(controller.view.tag))?.scroll ?? 0
+        let followed = controller.contentScrollView(for: .top)
+        let current = target != 0 && host.views[target] === followed && followed != nil
+        geometry.append(["phase": "first frame", "target": target, "follows": followed != nil])
+        check(expected ? current : target == 0 && followed == nil,
+              "reselected tab's first frame follows the current scroller")
+    }
+
+    func retainedScroll(_ host: SessionView) {
+        func retainedBinding() -> (UInt32, Bool)? {
+            guard let controller = originalEntry, host.controllers.values.contains(where: { $0 === controller }),
+                  let target = host.chrome(UInt32(controller.view.tag))?.scroll else { return nil }
+            return (target, controller.contentScrollView(for: .top) != nil)
+        }
+        switch stage {
+        case 0:
+            press("Other")
+        case 1:
+            originalEntry = host.navigation.values.first?.topViewController
+            let binding = retainedBinding()
+            check(url() == "/other" && binding?.0 != 0 && binding?.1 == true,
+                  "first selection attaches the mounted scroller")
+            press("Home")
+        case 2, 5:
+            check(url() == "/", "the other tab is off screen")
+            press("Toggle body")
+        case 3, 6:
+            let mounted = stage == 6
+            guard let (target, follows) = retainedBinding() else {
+                check(false, "the unselected tab keeps its page controller")
+                finish()
+                return
+            }
+            geometry.append(["phase": "off screen", "target": target, "follows": follows])
+            check((target != 0) == mounted, "off-screen scene holds the current scroll target")
+#if DEVELOPMENT
+            if mounted && host.seeded("retained-scroll-reselection") { host.seedOverride = "chrome-scroll" }
+#endif
+            reselectScroll = mounted
+            press("Other")
+        case 4, 7:
+            check(url() == "/other" && reselectScroll == nil, "the reselection first frame was observed")
+            if stage == 7 { finish(); return }
+            press("Home")
+        default:
+            finish()
+            return
+        }
+        stage += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.next() }
     }
 }

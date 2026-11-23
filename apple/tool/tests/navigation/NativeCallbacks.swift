@@ -37,6 +37,48 @@ extension FrameObserver {
         }
     }
 
+    func fillAlertQueue(_ host: SessionView, count: Int) -> Int {
+        guard let session = host.session else { return 0 }
+        for index in 0..<count {
+            do {
+                try queueRequestSetup(host, session, "Fill queue")
+                host.runPosted(shown: true)
+            } catch {
+                return index
+            }
+        }
+        return count
+    }
+
+    func replaceAlertAction(
+        _ host: SessionView, target: NativeTarget, close: @escaping (AlertClose) -> Void
+    ) -> [String: Any] {
+        guard let session = host.session, let snapshot = host.snapshot,
+              let part: ExactSceneDialogPart = snapshot.row(target.target.node, .dialogpart),
+              let dialog = snapshot.node(part.owner) else { return [:] }
+        do {
+            try queueRequestSetup(host, session, "Replace alert action")
+            let queued = host.dialogues.deliverAlert(target, then: close)
+            // Dispatch the earlier input before UIKit runs the queued Activate.
+            var published = false
+            guard exact_session_run_shown(session, &published), published else { return [:] }
+            host.take()
+            let replacement = try NativeCallbackFixture(kind: .activate, name: "Dismiss queue alert", destination: "").target(host)
+            return [
+                "activateQueued": queued,
+                "actionReplaced": replacement.target.node != target.target.node
+                    || replacement.target.generation != target.target.generation,
+                "dialogRetained": host.snapshot?.node(part.owner)?.generation == dialog.generation,
+                "dialog": dialog.node,
+                "dialogGeneration": dialog.generation,
+                "replacementRevision": replacement.target.revision,
+                "captureRevision": target.target.revision,
+            ]
+        } catch {
+            return ["error": String(describing: error)]
+        }
+    }
+
     func prepareNativeRequest(_ h: SessionView, _ step: String) throws {
         if step != "publish" {
             guard let session = h.session else { throw NSError(domain: "RequestClose setup needs a session", code: 1) }

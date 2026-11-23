@@ -288,7 +288,6 @@ fn compare_recorded_product(
     use std::{fs, path::Path};
     let bytes = fs::read(&product.executable).map_err(|error| error.to_string())?;
     let digest = identity::digest(&bytes)?;
-    let reordered = accepted_hello_reordering(app, recorded, &digest, bytes.len() as u64);
     let mut control_ledger = None;
     if let Some(baseline) = control.and_then(|products| products.get(app)) {
         let recorded_bytes = baseline["executable_bytes"]
@@ -362,61 +361,8 @@ fn compare_recorded_product(
             eprintln!("{app}: matches the recorded control and product digests (LC_UUID excluded)");
         }
     }
-    if reordered {
-        // The exact approved payload has the same executable size. The recorded section
-        // and component ceilings still apply to every other payload.
-        eprintln!(
-            "hello: the recorded compiler reordering holds at {} bytes",
-            bytes.len()
-        );
-        return Ok(Some(product.ledger.clone()));
-    }
     identity::check_stored(app, &bytes, recorded)?;
     Ok(control_ledger)
-}
-
-fn accepted_hello_reordering(
-    app: &str,
-    recorded: &serde_json::Value,
-    digest: &str,
-    bytes: u64,
-) -> bool {
-    app == "hello"
-        && recorded["executable_bytes"].as_u64() == Some(bytes)
-        && recorded["content_sha256"] == digest
-        && recorded["control_content_sha256"]
-            .as_str()
-            .is_some_and(|control| control != digest)
-}
-
-#[test]
-fn a_recorded_hello_reordering_requires_the_exact_payload_and_size() {
-    let recorded = serde_json::json!({
-        "control_content_sha256": "control",
-        "content_sha256": "reordered",
-        "executable_bytes": 8192,
-    });
-    assert!(accepted_hello_reordering(
-        "hello",
-        &recorded,
-        "reordered",
-        8192
-    ));
-    assert!(!accepted_hello_reordering(
-        "hello", &recorded, "mutated", 8192
-    ));
-    assert!(!accepted_hello_reordering(
-        "hello",
-        &recorded,
-        "reordered",
-        8193
-    ));
-    assert!(!accepted_hello_reordering(
-        "notes",
-        &recorded,
-        "reordered",
-        8192
-    ));
 }
 
 fn recorded_payload_matches(recorded: &serde_json::Value, control: &str, product: &str) -> bool {

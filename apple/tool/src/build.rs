@@ -187,7 +187,8 @@ pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Prod
         None,
     )
 }
-fn product_directory(name: &str) -> PathBuf {
+#[doc(hidden)]
+pub fn product_directory(name: &str) -> PathBuf {
     let shared = format!("target/skelios/{name}");
     let declared = std::env::var("EXACT_HOURLY_SHARED_PRODUCTS")
         .is_ok_and(|names| names.split_whitespace().any(|path| path == shared));
@@ -1115,10 +1116,10 @@ fn build_at(
         if navigation && resident.is_none() {
             sources.push(root().join("apple/tool/tests/navigation/Walk.swift"));
         }
-        if app == "phase-urls" {
+        if app == "phase-urls" || app.starts_with("phase-urls-") {
             args.extend(strings(&["-D", "NAV_POP_ACCEPTANCE"]));
         }
-        if app == "native-callbacks" {
+        if app == "native-callbacks" || app.starts_with("native-callbacks-") {
             sources.push(root().join("apple/tool/tests/navigation/NativeCallbacks.swift"));
             args.extend(strings(&["-D", "NATIVE_CALLBACK_ACCEPTANCE"]));
         }

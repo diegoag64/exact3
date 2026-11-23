@@ -528,6 +528,15 @@ struct Subset<'a> {
 }
 impl Visit for Subset<'_> {
     fn side<R: Side>(&mut self) {
+        #[cfg(exact_native)]
+        if R::TABLE == Table::Covered {
+            for header in projected_headers(&self.held.chrome, self.ids) {
+                if let Some(row) = self.held.covered.get(&header) {
+                    self.into.covered.insert(header, row.clone());
+                }
+            }
+            return;
+        }
         if R::BY_NODE {
             for id in if R::TABLE == Table::PaintOrder { self.paint } else { self.ids } {
                 if let Some(row) = R::of(self.held).get(&u64::from(*id)) {
@@ -547,6 +556,15 @@ struct Install<'a> {
 }
 impl Visit for Install<'_> {
     fn side<R: Side>(&mut self) {
+        #[cfg(exact_native)]
+        if R::TABLE == Table::Covered {
+            return;
+        } else if R::TABLE == Table::Chrome {
+            for header in projected_headers(&self.held.chrome, self.ids) {
+                self.held.covered.remove(&header);
+            }
+            self.held.covered.extend(self.rows.covered.iter().map(|(k, v)| (*k, v.clone())));
+        }
         if R::BY_NODE {
             for id in if R::TABLE == Table::PaintOrder { self.paint } else { self.ids } {
                 R::of_mut(self.held).remove(&u64::from(*id));
@@ -558,21 +576,46 @@ impl Visit for Install<'_> {
     }
 }
 
+// A route writes the Covered row of the header it projects.
+#[cfg(exact_native)]
+fn projected_headers<'a>(chrome: &'a Rows<Chrome>, ids: &'a Ids) -> impl Iterator<Item = u64> + 'a {
+    ids.iter()
+        .filter_map(|&id| chrome.get(&u64::from(id)))
+        .filter(|(row, _)| row.header != 0 && row.bar != 2)
+        .map(|(row, _)| u64::from(row.header))
+}
+
 #[inline(always)]
 fn dirty_commit(_kernel: &Kernel, node: &exact_kernel::NodeRef<'_>, dirty: &mut Ids) {
     dirty.insert(node.id);
     // Structural receipts name the source and destination parents, including on destroy.
     #[cfg(exact_native)]
-    dirty_scroll_routes(_kernel, node.parent, dirty, || {});
+    {
+        #[cfg(test)]
+        let mut visits = 0;
+        dirty_scroll_routes::<true>(_kernel, node.parent, dirty, || {
+            #[cfg(test)]
+            {
+                visits += 1;
+            }
+        });
+        #[cfg(test)]
+        if std::env::var_os("EXACT_TEST_NAVIGATION_SCROLL").is_some() {
+            eprintln!("navigation-scroll-ancestor {visits}");
+        }
+    }
 }
 
 #[cfg(exact_native)]
-pub(crate) fn dirty_scroll_routes(
+pub(crate) fn dirty_scroll_routes<const SKIP_ABSENT: bool>(
     kernel: &Kernel,
     mut at: Option<u32>,
     dirty: &mut Ids,
     mut visit: impl FnMut(),
 ) {
+    if SKIP_ABSENT && !kernel.has_prop(PropId::NavigationScroll) {
+        return;
+    }
     while let Some(parent) = at.and_then(|id| kernel.node(id)) {
         visit();
         if parent.props.str(PropId::NavigationScroll).is_some() {

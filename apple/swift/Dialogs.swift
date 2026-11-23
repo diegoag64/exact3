@@ -1,6 +1,7 @@
 import UIKit
 // UIKit owns the live presentation. The scene owns its words, actions and invoker targets.
-typealias AlertDelivery = (NativeTarget, @escaping () -> Void) -> Bool
+enum AlertClose { case immediate, afterPostedTurn }
+typealias AlertDelivery = (NativeTarget, @escaping (AlertClose) -> Void) -> Bool
 
 final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     weak var host: SessionView?
@@ -87,11 +88,11 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 #if DEVELOPMENT || ALERTS_ACCEPTANCE
                     self.handlerPresentations.append(alert?.presentingViewController != nil)
 #endif
-                    let close = { [weak self, weak alert] in
+                    let close = { [weak self, weak alert] (timing: AlertClose) in
                         guard let self, let alert, self.controllers[part.owner] === alert else { return }
-                        self.close(part.owner)
+                        self.close(part.owner, timing: timing)
                     }
-                    if host.seeded("alert-loses-action") { close() }
+                    if host.seeded("alert-loses-action") { close(.immediate) }
                     else { _ = deliver(captured, close) }
                 }
                 handlers[part.node] = handler
@@ -132,12 +133,13 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         controller.preferredContentSize=s.node(id).map {CGSize(width:CGFloat($0.width),height:CGFloat($0.height))} ?? .zero
         return controller
     }
-    func deliverAlert(_ target: NativeTarget, then close: @escaping () -> Void) -> Bool {
-        guard let host, host.nativeInput(target, .activate) else { return false }
+    func deliverAlert(_ target: NativeTarget, then close: @escaping (AlertClose) -> Void) -> Bool {
+        guard let host else { return false }
+        let queued = host.nativeInput(target, .activate)
         // UIKit dismisses before it invokes the alert action. Report that dismissal
         // after the activation in the input queue, including when its commit aborts.
-        close()
-        return true
+        close(.afterPostedTurn)
+        return queued
     }
     func refresh(replaced: Set<UInt32>) {
         guard let host=host,let s=host.snapshot else {return}
@@ -256,7 +258,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
             }
         } else { dismisser.dismiss(animated: false) }
     }
-    func close(_ id: UInt32) {
+    func close(_ id: UInt32, timing: AlertClose = .immediate) {
         guard let host=host,let controller=controllers[id] else {return}
         if host.seeded("alert-keeps-open") {return}
         let target = presented.removeValue(forKey: id)?.target
@@ -264,7 +266,15 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         if let target {
             let captured = host.seeded("dialog-reuses-current-generation")
                 ? host.snapshot?.nativeTarget(id) ?? target : target
-            host.nativeInput(captured, .close)
+            if timing == .afterPostedTurn && !host.seeded("alert-drops-full-close") {
+                // The scheduled input run frees a slot before Close posts, even if
+                // Activate took the last slot. Keep the dismissed dialog's target.
+                DispatchQueue.main.async { [weak host] in
+                    host?.nativeInput(captured, .close)
+                }
+            } else {
+                host.nativeInput(captured, .close)
+            }
         }
     }
     @discardableResult func activate(_ id: UInt32) -> Bool {

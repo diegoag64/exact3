@@ -8,8 +8,9 @@ final class NavigationChecks {
     weak var retiredScroll: UIScrollView?
     var expandedBarHeight: CGFloat = 0
     var replyDeadline: CFTimeInterval = 0
-    var firstLateScrollFrame: (revision: UInt64, containsLoadingLabel: Bool, loadingVisible: Bool)?
+    var firstLateScrollFrame: (revision: UInt64, containsLoadingLabel: Bool, loadingVisible: Bool, routeChildren: Int?)?
     var visitsBeforeSelectingOther: Set<UInt64>?
+    var reselectScroll: Bool?
     let start = CACurrentMediaTime()
     init(_ host:SessionView){self.host=host;DispatchQueue.main.async{self.next()}}
     func check(_ ok:Bool,_ name:String){comparisons += 1;if !ok{failures.append("stage \(stage) \(name)")}}
@@ -96,8 +97,16 @@ final class NavigationChecks {
             insetLimit(h)
             return
         }
+        if argument("--empty-navigation-scroll") != nil {
+            emptyFirstScroll(h)
+            return
+        }
         if argument("--late-navigation-scroll") != nil {
             lateScroll(h)
+            return
+        }
+        if argument("--retained-navigation-scroll") != nil {
+            retainedScroll(h)
             return
         }
         if stage <= 4 || stage == 6 { readScrollGeometry() }
@@ -214,6 +223,7 @@ final class NavigationChecks {
                 "revision": frame.revision,
                 "containsLoadingLabel": frame.containsLoadingLabel,
                 "loadingVisible": frame.loadingVisible,
+                "routeChildren": frame.routeChildren as Any,
             ]
         }
         try! JSONSerialization.data(withJSONObject: report).write(to: path, options: .atomic)
