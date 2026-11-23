@@ -4,7 +4,8 @@ measured_ms = 6318
 budget_ms = 12700
 readings_ms = [6169, 5911, 6058, 6089, 6318]
 
-exclusive = ["browser", "bun-install"]
+builds = "Bun prepares the pinned browser dependencies, and Cargo supplies the cold-entry test executable."
+exclusive = ["browser", "build-directory", "bun-install"]
 
 gate = true
 

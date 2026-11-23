@@ -7,6 +7,7 @@ paths = ["web/tests/controls/model/platform.mjs", "web/tests/controls/model/plat
 
 requires = ["command -v bun"]
 
-exclusive = ["browser", "bun-install"]
+builds = "Bun prepares the pinned browser dependencies, and the launcher resolves the installed Chromium executable."
+exclusive = ["browser", "build-directory", "bun-install"]
 
 reason = "Trusted Chromium inputs must reproduce the recorded native control observations."

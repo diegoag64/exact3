@@ -1,8 +1,8 @@
-prepare = "cargo build -p exact-engine-interim && env RUSTFLAGS='--cfg exact_canvas_draw' cargo test -p exact-engine-interim --test drawing --no-run"
-check = "env RUSTFLAGS='--cfg exact_canvas_draw' cargo test -p exact-engine-interim --test drawing -- --exact whole_scene_recovery_repaints_both_canvases_from_fresh_recorders reopening_refuses_an_old_reply_even_when_node_and_version_repeat a_retired_reply_never_visits_other_draw_records draw_registry_and_native_preprocessing_have_measured_visit_bounds"
-measured_ms = 207
-budget_ms = 500
-readings_ms = [202, 204, 204, 202, 207]
+prepare = """cargo build -p exact-engine-interim && cargo test -p exact-engine-interim --test drawing --config 'build.rustflags=["--cfg","exact_canvas_draw"]' --no-run"""
+check = """cargo test -p exact-engine-interim --test drawing --config 'build.rustflags=["--cfg","exact_canvas_draw"]'"""
+measured_ms = 351
+budget_ms = 800
+readings_ms = [323, 338, 351, 337, 333]
 builds = "The selected test compiles a separate Canvas 2D configuration."
 exclusive = ["build-directory"]
 gate = true
@@ -11,4 +11,4 @@ package = "exact-engine-interim"
 
 paths = ["engine/api", "engine/carrier", "engine/interim", "logic/abi", "runner/src/runner/canvas2d.rs", "runner/src/runner/canvas2d"]
 
-reason = "A selected drawer checks whole-scene repaint, retired replies and the cost of steady turns through the same carrier and completion door."
+reason = "The drawing harness checks repaint, retired replies and the cost of steady turns through the carrier and completion door. The retained-scan seed must break the same cost law at two and sixteen canvases."
