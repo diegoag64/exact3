@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs the store's tests, and the core's `miri` and `poison` test files, under Miri
+# with strict provenance. A poisoned store leaks what it holds, so the two `poison`
+# files run with the leak check off; every other file runs with it on. It needs a
+# nightly toolchain with the `miri` component: the one named here, or the one
+# `MIRI_TOOLCHAIN` names.
+set -eu
+cd "$(dirname "$0")/.."
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+strict="${MIRIFLAGS:--Zmiri-strict-provenance}"
+toolchain="${MIRI_TOOLCHAIN:-nightly-2026-08-21}"
+checked=""
+for file in store/tests/*.rs; do
+    name="$(basename "$file" .rs)"
+    [ "$name" = poison ] || checked="$checked --test $name"
+done
+# shellcheck disable=SC2086
+MIRIFLAGS="$strict" cargo "+$toolchain" miri test -p exact-game-store --lib $checked
+MIRIFLAGS="$strict" cargo "+$toolchain" miri test -p exact-game-store --doc
+MIRIFLAGS="$strict" cargo "+$toolchain" miri test -p exact-game-core --test miri
+MIRIFLAGS="$strict -Zmiri-ignore-leaks" cargo "+$toolchain" miri test -p exact-game-store --test poison
+MIRIFLAGS="$strict -Zmiri-ignore-leaks" cargo "+$toolchain" miri test -p exact-game-core --test poison

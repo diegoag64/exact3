@@ -1,7 +1,7 @@
 # The game engine: an optional engine in its own workspace (LLP 1183). Nothing in the
 # root workspace depends on a crate here, and nothing here depends on the root workspace.
 [workspace]
-members = ["data", "derive", "math", "store"]
+members = ["data", "derive", "math", "store", "core", "render-core", "2d", "mesh", "fixtures/drift", "bench"]
 resolver = "2"
 
 [workspace.package]
@@ -14,6 +14,17 @@ exact-game-data = { path = "data" }
 exact-game-derive = { path = "derive" }
 exact-game-math = { path = "math" }
 exact-game-store = { path = "store" }
+exact-game-core = { path = "core" }
+exact-game-drift = { path = "fixtures/drift" }
+exact-game-render-core = { path = "render-core" }
+exact-game-2d = { path = "2d" }
+exact-game-mesh = { path = "mesh" }
+# The GPU runtime is a workspace of its own (LLP 1183 D0). The engine issues its
+# commands; only a test executes them.
+exact-gpu-device = { path = "../gpu/device" }
+exact-gpu-wgpu = { path = "../gpu/wgpu" }
+naga = { version = "30", default-features = false, features = ["wgsl-in"] }
+pollster = "0.4"
 libm = "0.2"
 proc-macro2 = "1"
 quote = "1"

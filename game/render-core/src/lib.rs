@@ -1,0 +1,83 @@
+//! The render core (LLP 1183 D4, D6, D7): a world's changed poses and looks in,
+//! frames of device commands out.
+//!
+//! A [`Renderer`] reads one `Sim` through the core's public interface. After each
+//! present it reads what changed ([`Renderer::sync`]): poses by their marks, looks
+//! by the look store's changes. It keeps what the GPU holds on the CPU as well, so
+//! a look report ([`Renderer::report`]) is computed from the bytes the shaders read,
+//! with no device. [`Renderer::frame`] turns one view into a `Frame` of plain
+//! commands. The renderer never calls a GPU library.
+//!
+//! What draws is a capability crate, which registers a [`Producer`]. The core owns
+//! pose slots, draw records, their order, the pass schedule and every device
+//! resource; a producer turns its looks into records and says how they are drawn.
+//!
+//! # What a producer cannot reach
+//!
+//! Each refusal below has a twin that differs only by the fix and compiles.
+//!
+//! A producer issues no device command. A pass gives it one thing to do, which is
+//! to draw batches of its own records, each checked against what it registered:
+//!
+//! ```compile_fail,E0599
+//! use exact_game_render_core::*;
+//!
+//! fn draw(pass: &mut Pass<'_>) {
+//!     pass.push(exact_gpu_device::Command::EndRenderPass);
+//! }
+//! ```
+//!
+//! ```
+//! use exact_game_render_core::*;
+//!
+//! fn draw(pass: &mut Pass<'_>, pipeline: PipelineId, quad: GeometryId) {
+//!     pass.draw(Batch::new(pipeline, quad));
+//! }
+//! ```
+//!
+//! A producer does not read the world. What it is given holds looks, and yields
+//! the ones it declared:
+//!
+//! ```compile_fail,E0599
+//! use exact_game_render_core::*;
+//!
+//! fn sync(changes: &Changes<'_>) {
+//!     let _entities = changes.world().len();
+//! }
+//! ```
+//!
+//! ```
+//! use exact_game_render_core::*;
+//!
+//! fn sync(changes: &Changes<'_>) {
+//!     let _places = changes.of::<Place>().count();
+//! }
+//! ```
+#![forbid(unsafe_code)]
+
+mod frame;
+mod gpu;
+mod looks;
+mod mirror;
+mod order;
+mod poses;
+mod producer;
+mod records;
+pub mod refusal;
+mod renderer;
+mod shader;
+mod view;
+
+pub use exact_gpu_device::{Filter, VertexFormat};
+pub use frame::{LookReport, PassCamera, PassTarget, ScheduledPass, Totals, SCHEDULE};
+pub use gpu::{HANDLE_BASE, MAX_READS, TARGET_FORMAT};
+pub use looks::{list, Place};
+pub use producer::{
+    Batch, Blend, Changes, Draw, GeometryId, Pass, PayloadId, Pipeline, PipelineId, Placed,
+    PoseRange, Posed, Producer, Records, Registrar, Reported, Role, Sampled, Seen, INPUT_GROUP,
+    PRODUCER_GROUP,
+};
+pub use records::Record;
+pub use renderer::{RenderCounters, RenderFault, Renderer};
+pub use shader::Shader;
+pub use view::{ViewMath, ORTHOGRAPHIC_DEPTH};

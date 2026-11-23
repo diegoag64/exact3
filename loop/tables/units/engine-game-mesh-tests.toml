@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-mesh"
+measured_ms = 648
+budget_ms = 1300
+readings_ms = [638, 639, 648, 646, 620]
+
+gate = true
+
+paths = ["game/mesh"]
+
+reason = "The mesh validation laws block changes to the mesh crate."

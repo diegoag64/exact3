@@ -10,14 +10,24 @@ An optional engine, written fresh (LLP 1183), in a workspace of its own: nothing
 | `exact-game-derive` | `derive` | `#[derive(Data)]` and `components!`. |
 | `exact-game-math` | `math` | Vectors, a quaternion, a pose, and the transcendental functions simulation code may call. `libm` is allowed here and nowhere else. |
 | `exact-game-store` | `store` | Entities, pages shared by reference, columns, holds, queries, marks, work counters. All of the engine's `unsafe`, each block with its invariant; the crate's documentation states what makes it sound. |
+| `exact-game-core` | `core` | `World` and `Read`, resources, chance, messages and cues, `Present` and looks, views and their cameras, input, `Game`, `Sim`, checkpoints, forks, saves, the first difference, and the core's own list (`Transform`, `WorldPose`). |
+| `exact-game-render-core` | `render-core` | A `Renderer` that reads a `Sim` and its views after each present and writes frames of device commands: pose slots in two generations turned by the tick, draw records and their order in chunks, each view's overlay under its id, a schedule of passes with their cameras and targets, the look report, and the `Producer` interface a capability draws through (registered geometry and pipelines, batches the core checks, payloads many records share, pose runs of its own). It issues `exact-gpu-device` commands and never calls a GPU library. |
+| `exact-game-2d` | `2d` | Sprites: the `Sprite` look, an `Atlas` a game provides as bytes, and the `Sprites` producer that draws them as one batch of one quad. |
+| `exact-game-mesh` | `mesh` | Unlit meshes of several parts: a `Model` a game registers as data, the `Mesh` and `PartTint` looks, and the `Meshes` producer, whose parts' materials every owner of a model shares. |
+| `exact-game-drift` | `fixtures/drift` | The game the acceptance check runs. |
+| `exact-game-bench` | `bench` | The two measurements of LLP 1183 §8. |
 
 No cargo features, no `build.rs`, no other dependency but the device's commands (`../gpu/device`), and in the render core's tests the executor that draws them (`../gpu/wgpu`). A capability is its own crate.
 
 ## Commands (from the repository's root; at most four build jobs)
 
-- `game/scripts/check`: the format, development and release lint, and development and release test checks every change runs before it is reported.
+- `game/scripts/check`: the format, development and release lint, and development and release test checks every change runs before it is reported; `--miri` adds `game/scripts/miri`.
+- `cargo test --manifest-path game/Cargo.toml`: every check. The acceptance check is `game/core/tests/slice.rs`; each `seeded_` test is a failure it must refuse.
+- `cargo test --manifest-path game/Cargo.toml -p exact-game-render-core -p exact-game-2d -p exact-game-mesh`: the renderer's acceptance check. `tests/hostless.rs`, `tests/defects.rs` and `tests/refusals.rs` need no GPU; `tests/gpu.rs`, `tests/passes.rs` and `tests/mesh.rs` draw on this machine's adapter with no window, and report themselves not run where there is none.
 - `cargo fmt --manifest-path game/Cargo.toml --all -- --check` and `cargo clippy --manifest-path game/Cargo.toml --all-targets -- -D warnings`.
-- `cargo test --manifest-path game/Cargo.toml`: every base-layer check.
+- `game/scripts/three-architectures`: the fixture's hash on this machine, x86-64 and wasm32 under Bun.
+- `game/scripts/miri`: the store's tests and the core's `miri.rs` and `poison.rs` under Miri, with strict provenance; the two `poison.rs` files with the leak check off. Run it after a change to `store`.
+- `cargo run --release --manifest-path game/Cargo.toml -p exact-game-bench`, and `game/scripts/bench-wasm`: the measurements.
 
 ## Determinism (LLP 1183 §1)
 

@@ -1,0 +1,13 @@
+check = "game/scripts/three-architectures"
+
+builds = "The script builds and runs the fixture digest natively, for x86-64 macOS and as Wasm under Bun."
+
+exclusive = ["build-directory"]
+
+gate = false
+
+platform = "macos"
+
+paths = ["game/data", "game/derive", "game/math", "game/store", "game/core", "game/fixtures/drift"]
+
+reason = "The fixed 600-tick simulation hash agrees on all three delivery architectures hourly."

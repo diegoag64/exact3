@@ -1,0 +1,101 @@
+//! The core's shader text. Every producer's shader is this text followed by its own.
+
+/// Group 0, and the functions a producer's vertex stage draws with.
+pub(crate) const PRELUDE: &str = r#"struct ExactGlobals {
+    // The pass's camera: world to clip space.
+    view_proj: mat4x4f,
+    // The size of the pass's target, in pixels.
+    viewport: vec2f,
+    phase: f32,
+    instance_base: u32,
+    // The matrix each texture the pass reads was drawn through, in the order the
+    // pass names them.
+    reads: array<mat4x4f, EXACT_MAX_READS>,
+}
+struct ExactRecord {
+    pose: u32,
+    payload: u32,
+    word0: u32,
+    word1: u32,
+    clip: u32,
+}
+struct ExactPose {
+    translation: vec3f,
+    rotation: vec4f,
+    scale: vec3f,
+}
+@group(0) @binding(0) var<uniform> exact_globals: ExactGlobals;
+@group(0) @binding(1) var<storage, read> exact_pose_before: array<f32>;
+@group(0) @binding(2) var<storage, read> exact_pose_now: array<f32>;
+@group(0) @binding(3) var<storage, read> exact_records: array<ExactRecord>;
+@group(0) @binding(4) var<storage, read> exact_order: array<u32>;
+
+// The record an instance draws: instances are in draw order.
+fn exact_record(instance: u32) -> ExactRecord {
+    return exact_records[exact_order[instance]];
+}
+
+// A slot's pose at the frame's phase between the last two ticks: translation and
+// scale along the line, rotation along the shorter arc.
+fn exact_pose(slot: u32) -> ExactPose {
+    var index = slot;
+    if (slot >= 0x80000000u) {
+        index = exact_globals.instance_base + (slot & 0x7fffffffu);
+    }
+    let i = index * 10u;
+    let phase = exact_globals.phase;
+    let t0 = vec3f(exact_pose_before[i], exact_pose_before[i + 1u], exact_pose_before[i + 2u]);
+    let t1 = vec3f(exact_pose_now[i], exact_pose_now[i + 1u], exact_pose_now[i + 2u]);
+    let r0 = vec4f(exact_pose_before[i + 3u], exact_pose_before[i + 4u],
+        exact_pose_before[i + 5u], exact_pose_before[i + 6u]);
+    var r1 = vec4f(exact_pose_now[i + 3u], exact_pose_now[i + 4u],
+        exact_pose_now[i + 5u], exact_pose_now[i + 6u]);
+    if (dot(r0, r1) < 0.0) {
+        r1 = -r1;
+    }
+    let s0 = vec3f(exact_pose_before[i + 7u], exact_pose_before[i + 8u], exact_pose_before[i + 9u]);
+    let s1 = vec3f(exact_pose_now[i + 7u], exact_pose_now[i + 8u], exact_pose_now[i + 9u]);
+    var pose: ExactPose;
+    pose.translation = t0 + (t1 - t0) * phase;
+    pose.rotation = normalize(r0 + (r1 - r0) * phase);
+    pose.scale = s0 + (s1 - s0) * phase;
+    return pose;
+}
+
+// A point of a pose's space, in the world.
+fn exact_world(pose: ExactPose, local: vec3f) -> vec3f {
+    let v = local * pose.scale;
+    let u = pose.rotation.xyz;
+    return v + 2.0 * cross(u, cross(u, v) + pose.rotation.w * v) + pose.translation;
+}
+
+// A point of the world, in clip space. Depth is reversed: 1 nearest.
+fn exact_clip(world: vec3f) -> vec4f {
+    return exact_globals.view_proj * vec4f(world, 1.0);
+}
+"#;
+
+/// A shader the renderer assembles: a producer's name, and the whole text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shader {
+    pub name: &'static str,
+    pub text: String,
+}
+
+impl Shader {
+    pub(crate) fn assemble(name: &'static str, text: &str) -> Shader {
+        Shader {
+            name,
+            text: format!(
+                "{}\n{text}",
+                PRELUDE.replace("EXACT_MAX_READS", &crate::MAX_READS.to_string())
+            ),
+        }
+    }
+
+    /// The line of a producer's own text that a line of the whole text is, from
+    /// one; zero for a line of the core's. A diagnostic names the producer's line.
+    pub fn line(&self, whole: usize) -> usize {
+        whole.saturating_sub(PRELUDE.lines().count() + 1)
+    }
+}

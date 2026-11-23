@@ -1,0 +1,899 @@
+//! The renderer: what it keeps of one simulation and its views, and how it reads
+//! them after each present. `frame.rs` turns what is kept into frames.
+
+use crate::frame::Stamp;
+use crate::gpu::Gpu;
+use crate::looks::Place;
+use crate::poses::{Poses, Scope};
+use crate::producer::{Changes, Producer, Records, Registered, Registrar};
+use crate::records::Store;
+use crate::shader::Shader;
+use exact_game_core::data::{OrderedSet, SortedMap, SortedSet};
+use exact_game_core::math::Pose;
+use exact_game_core::{
+    Camera, Change, Component, Lifetime, Looks, Owner, PresentReport, Revision, Settings, Sim,
+    Tick, View, ViewId, WorldPose,
+};
+use exact_gpu_device::Capabilities;
+
+/// Work the renderer has done since it was made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RenderCounters {
+    /// Bytes syncs marked for upload: poses, records, payloads, the draw order and
+    /// rewritten vertices.
+    pub bytes_uploaded: u64,
+    /// Pose slots syncs wrote from the world.
+    pub poses_written: u64,
+    /// Marked pose rows inspected, including removals, in development builds.
+    pub pose_rows_visited: u64,
+    /// Relevant owner poses visited for producer sync, in development builds.
+    pub producer_pose_visits: u64,
+    /// Ownership probes for pose notifications, in development builds.
+    pub producer_pose_probes: u64,
+    /// Comparisons in the record key index, in development builds.
+    pub record_key_comparisons: u64,
+    /// Sparse pose-set visits during pose updates and finishes, in development builds.
+    pub pose_set_visits: u64,
+    /// Free-run index steps during pose-run releases, in development builds.
+    pub free_run_steps: u64,
+    /// Records producers set, the world's and every view's overlay's.
+    pub records_written: u64,
+    /// Records producers removed.
+    pub records_removed: u64,
+    /// Payload records producers allocated or rewrote.
+    pub payloads_written: u64,
+    /// Bytes frames wrote to buffers and textures: what syncs marked, what a frame
+    /// that makes or grows a buffer writes whole, and each pass's uniforms.
+    pub frame_bytes: u64,
+    pub draws: u64,
+    pub passes: u64,
+}
+
+/// A behaviour broken on purpose, for a check to refuse (LLP 1177.010 W1). A fault
+/// can be injected in a development build only.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderFault {
+    /// A sync writes every pose, changed or not.
+    UploadWhole,
+    /// A slot that did not change keeps the pose it had two syncs ago.
+    StalePose,
+    /// A look instance is given an entity's pose slot.
+    InstanceTakesEntitySlot,
+    /// A frame draws every view's overlay.
+    OverlayOfEveryView,
+    /// A frame holds the renderer's address.
+    AddressInFrame,
+    /// Records are drawn in the order they were made.
+    Unsorted,
+    /// A rebuild keeps the handles of the generation that ended.
+    RebuildKeepsHandles,
+    /// A pose that is removed stays in its slot.
+    KeepsRemovedPose,
+    /// The generations turn at every present, whatever its tick.
+    CountsPresents,
+    /// An advance does not read a simulation that started over before it steps.
+    AdvanceUnread,
+    /// Every view is taken for view zero.
+    AllViewsOne,
+    /// A retired target keeps what was made for it.
+    RetireKeeps,
+    /// A change to the draw order rewrites it from the changed place to its end.
+    OrderToItsEnd,
+    /// A view's overlay is read whole at every sync.
+    OverlayReadWhole,
+    /// Every pass is drawn from the view's camera.
+    PassFromViewCamera,
+    /// A depth-only pipeline writes no depth.
+    DepthOnlyDry,
+    /// Nothing is tested against depth: what is drawn later covers.
+    DepthUntested,
+    /// Break membership scans the sorted list instead of searching it.
+    LinearBreakSearch,
+    /// An alpha-blended pipeline replaces what is there.
+    BlendIgnored,
+    /// A producer's own pose is written into both generations.
+    OwnPosesSnap,
+    /// An advance runs each view once, after its last present.
+    ViewsRunOnce,
+    /// A forgotten view keeps its records.
+    ForgetKeeps,
+    /// A view is drawn and reported upside down.
+    ViewMirrored,
+    SharedDepth,
+    ReadsTwoMatrices,
+    PassNamesIgnored,
+    ReportFixedSchedule,
+    UncheckedAllocation,
+    SharedAsleep,
+    RemovedSpans,
+    PayloadNotUploaded,
+    FrameWhole,
+    PrepareBeforeCheck,
+    TargetAliases,
+    OverlayWakesAll,
+    TieBySlot,
+    PoseScan,
+    AddAlphaChanges,
+    PhysicalPoseComparison,
+    SharedPoseList,
+    ProbeEveryMover,
+    AllocatingPoseSets,
+    EvaluatePoseBeforeLook,
+    DensePoseSets,
+    ScanFreeRuns,
+    AllocateSort,
+}
+
+/// One producer, what it registered and its records.
+pub(crate) struct Slot {
+    pub producer: Box<dyn Producer>,
+    pub registered: Registered,
+    pub shader: Shader,
+    pub store: Store,
+    moved: Vec<(Scope, Owner)>,
+}
+
+/// What the renderer keeps of one view, under its id.
+#[derive(Default)]
+pub(crate) struct Seat {
+    /// The serial of the view's overlay the renderer has read up to.
+    pub serial: Option<u64>,
+    /// The rows of the overlay that a producer was given.
+    known: OrderedSet<(Owner, u64)>,
+    /// The tick the view was last read at.
+    pub tick: Option<Tick>,
+    pub pixels: [u32; 2],
+    /// The view's camera at the tick it was read at, and at the tick before.
+    pub camera: Option<Camera>,
+    pub before: Option<Camera>,
+    /// Advances when a read changed what the view alone shows.
+    pub epoch: u64,
+    /// The last frame drawn for the view.
+    pub stamp: Option<Stamp>,
+}
+
+/// Turns one world's changed poses and looks into frames of device commands. It is
+/// not generic over a game: it reads a `Sim` through the core's public interface.
+pub struct Renderer {
+    pub(crate) identity: u64,
+    pub(crate) capabilities: Capabilities,
+    pub(crate) slots: Vec<Slot>,
+    /// The producer that draws each look, by the look's id.
+    /// Bounded by the look kinds registered by the renderer's capability crates.
+    producer_of: SortedMap<u64, usize>,
+    pub(crate) poses: Poses,
+    /// What the renderer has read of the simulation: its history, its revision,
+    /// its tick and its look store's serial.
+    pub(crate) lifetime: Option<Lifetime>,
+    revision: Revision,
+    tick: Tick,
+    pub(crate) serial: u64,
+    /// The rows of the simulation's looks that a producer was given.
+    known: OrderedSet<(Owner, u64)>,
+    /// Bounded by the views currently attached to this renderer.
+    pub(crate) seats: SortedMap<ViewId, Seat>,
+    pub(crate) gpu: Gpu,
+    pub(crate) counters: RenderCounters,
+    pub(crate) last_sync: u64,
+    /// Reused by synchronization and frame sorts after their largest call.
+    pub(crate) sort: exact_game_core::data::SortScratch,
+    pose_rows: Vec<(u32, bool)>,
+    breaks: Vec<u32>,
+    look_rows: Vec<(Owner, u64)>,
+    /// Advances at each sync that changed what every view shows, and at a rebuild.
+    pub(crate) epoch: u64,
+    current: [Vec<PoseState>; 2],
+    moved_entities: Vec<u32>,
+    faults: u64,
+}
+
+impl Renderer {
+    /// A renderer for a device in `generation`. It holds no handle until its
+    /// first frame. The host assigns `identity` once per renderer lifetime, never
+    /// reusing it while any token from that lifetime can remain. It is independent
+    /// of the device generation and is never encoded in a frame.
+    pub fn new(capabilities: Capabilities, generation: u32, identity: u64) -> Renderer {
+        Renderer {
+            identity,
+            capabilities,
+            slots: Vec::new(),
+            producer_of: SortedMap::new(),
+            poses: Poses::new(),
+            lifetime: None,
+            revision: Revision(0),
+            tick: Tick(0),
+            serial: 0,
+            known: OrderedSet::new(),
+            seats: SortedMap::new(),
+            gpu: Gpu::new(generation),
+            counters: RenderCounters::default(),
+            last_sync: 0,
+            sort: exact_game_core::data::SortScratch::new(),
+            pose_rows: Vec::new(),
+            breaks: Vec::new(),
+            look_rows: Vec::new(),
+            epoch: 0,
+            current: [Vec::new(), Vec::new()],
+            moved_entities: Vec::new(),
+            faults: 0,
+        }
+    }
+
+    /// The device capabilities the renderer was made for.
+    pub fn capabilities(&self) -> Capabilities {
+        self.capabilities
+    }
+
+    /// A capability registers once, before the first sync.
+    ///
+    /// # Panics
+    /// After the first sync; when the producer registers no name, no pipeline, or
+    /// a payload record that is not a multiple of four bytes; and when a look it
+    /// declares is already drawn by another producer.
+    pub fn add<P: Producer>(&mut self, mut producer: P) {
+        if self.lifetime.is_some() {
+            crate::refusal::producer_after_sync();
+        }
+        let mut registered = Registered {
+            renderer: self.identity,
+            owner: self.slots.len() as u32,
+            ..Registered::default()
+        };
+        producer.register(&mut Registrar {
+            registered: &mut registered,
+        });
+        let name = registered.name;
+        if name.is_empty() {
+            crate::refusal::producer_unnamed();
+        }
+        if registered.pipelines.is_empty() {
+            crate::refusal::producer_no_pipeline(name);
+        }
+        if !registered.payload.is_multiple_of(4) {
+            crate::refusal::producer_payload_align(name, registered.payload);
+        }
+        for (id, look) in &registered.looks {
+            if let Some(taken) = self.producer_of.insert(*id, self.slots.len()) {
+                crate::refusal::duplicate_look(name, look, self.slots[taken].registered.name);
+            }
+        }
+        let mut store = Store::new(registered.payload);
+        store.track_poses = registered.wants_poses;
+        store.pose_order = registered.pose_order;
+        self.slots.push(Slot {
+            producer: Box::new(producer),
+            shader: Shader::assemble(name, &registered.shader),
+            store,
+            moved: Vec::new(),
+            registered,
+        });
+    }
+
+    /// Every shader the renderer can assemble: the core's text, then a producer's.
+    pub fn shaders(&self) -> Vec<Shader> {
+        self.slots.iter().map(|slot| slot.shader.clone()).collect()
+    }
+
+    /// Whether a fault was injected. A release build has none.
+    pub(crate) fn fault(&self, fault: RenderFault) -> bool {
+        cfg!(debug_assertions) && self.faults & (1 << fault as u32) != 0
+    }
+
+    /// Breaks a behaviour on purpose, for a check to refuse.
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn inject(&mut self, fault: RenderFault) {
+        self.faults |= 1 << fault as u32;
+        self.gpu.faults = self.faults;
+        self.poses.reallocate = self.fault(RenderFault::AllocatingPoseSets);
+        self.poses.collide = self.fault(RenderFault::InstanceTakesEntitySlot);
+        self.poses.dense_sets = self.fault(RenderFault::DensePoseSets);
+        self.poses
+            .set_scan_runs(self.fault(RenderFault::ScanFreeRuns));
+        self.sort
+            .set_fault(if self.fault(RenderFault::AllocateSort) {
+                exact_game_core::data::SortFault::Allocate
+            } else {
+                exact_game_core::data::SortFault::None
+            });
+    }
+
+    /// The seat a view is kept under.
+    pub(crate) fn id(&self, view: &View) -> ViewId {
+        match self.fault(RenderFault::AllViewsOne) {
+            true => ViewId(0),
+            false => view.id(),
+        }
+    }
+
+    /// Whether the simulation is another, or its look store started over (a
+    /// restore, a load), since the renderer last read it.
+    fn starts_over(&self, sim: &Sim) -> bool {
+        self.lifetime.as_ref() != Some(sim.lifetime()) || sim.looks().starts_over(self.serial)
+    }
+
+    /// After each present, and after each run of a view: reads what changed since
+    /// the last sync (poses by marks, looks by their stores' changes, breaks) and
+    /// marks the uploads, which the next frame carries. Its work is in proportion
+    /// to what changed. A sync with nothing presented and no view run since the
+    /// last does nothing.
+    ///
+    /// A new tick turns the upload buffers; a same-tick present replaces only
+    /// the current buffer. Breaks write both. Logical poses remain independent
+    /// of that rotation, so comparisons and producer reads see the latest value.
+    /// Changed owners are routed to their record subscriptions and retained per
+    /// producer and scope until consumed. Each supplied view has run `Sim::view`.
+    ///
+    /// # Panics
+    /// When the simulation presented twice since the last sync, so the pose
+    /// before would be an older tick's; nothing is read then.
+    pub fn sync(&mut self, sim: &Sim, views: &[&View]) {
+        self.read(sim, &mut views.iter().copied());
+    }
+
+    fn read(&mut self, sim: &Sim, views: &mut dyn Iterator<Item = &View>) {
+        let looks = sim.looks();
+        let same = self.lifetime.as_ref() == Some(sim.lifetime());
+        // An emptied store is read from its start; any other second present was missed.
+        let restored = looks.starts_over(looks.serial().saturating_sub(2));
+        if same && looks.serial() > self.serial + 1 && !restored {
+            crate::refusal::missed_present(looks.serial() - self.serial);
+        }
+        let before = self.counters;
+        self.moved_entities.clear();
+        if self.fault(RenderFault::SharedPoseList) {
+            for slot in &mut self.slots {
+                slot.moved.clear();
+                slot.store.clear_pending();
+            }
+        }
+        if !same || looks.serial() != self.serial {
+            self.read_world(sim, same);
+        }
+        let world = self.counters;
+        for view in views {
+            self.read_view(sim, view);
+        }
+        let views = self.counters;
+        self.counters.bytes_uploaded += self.poses.finish(self.fault(RenderFault::StalePose));
+        self.last_sync = self.counters.bytes_uploaded - before.bytes_uploaded;
+        // A record removed marks no byte of its own and still changes the picture.
+        if world != before || self.counters != views {
+            self.epoch += 1;
+        }
+    }
+
+    fn observed(&self, slot: u32) -> Pose {
+        if self.fault(RenderFault::PhysicalPoseComparison) {
+            self.poses.pair(slot).1
+        } else {
+            logical(&self.current, slot)
+        }
+    }
+
+    fn write_pose(&mut self, slot: u32, pose: Pose, breaks: bool) {
+        state(&mut self.current, slot).0 = pose;
+        self.counters.bytes_uploaded += self.poses.write(slot, &pose, breaks);
+    }
+
+    fn moved(&mut self, index: u32, pose: &Pose) {
+        if self.fault(RenderFault::ProbeEveryMover) {
+            self.moved_entities.push(index);
+        }
+        let scan = self.fault(RenderFault::PoseScan);
+        let eager = self.fault(RenderFault::EvaluatePoseBeforeLook);
+        for (producer, scope, owner, record, _) in &state(&mut self.current, index).1 {
+            if cfg!(debug_assertions) {
+                self.counters.producer_pose_probes += 1;
+            }
+            if let Some(record) = record {
+                if cfg!(debug_assertions) {
+                    self.counters.producer_pose_visits += 1;
+                    if scan {
+                        self.counters.producer_pose_visits +=
+                            self.slots[*producer].store.drawn(*scope).count() as u64;
+                    }
+                }
+                self.slots[*producer]
+                    .store
+                    .moved(*scope, *record, pose, eager);
+                continue;
+            }
+            let pending = &mut self.slots[*producer].moved;
+            let key = (*scope, owner.clone());
+            if let Err(at) = pending.binary_search(&key) {
+                pending.insert(at, key);
+            }
+        }
+    }
+
+    /// Reads the simulation's poses and looks.
+    fn read_world(&mut self, sim: &Sim, same: bool) {
+        let looks = sim.looks();
+        // A restore rereads every look and breaks every replaced pose.
+        let over = !same || looks.starts_over(self.serial);
+        if over || sim.tick() != self.tick || self.fault(RenderFault::CountsPresents) {
+            self.poses.turn();
+        }
+        if !same {
+            self.lifetime = Some(sim.lifetime().clone());
+            self.revision = Revision(0);
+            self.poses.forget_entities();
+            for (pose, _) in &mut self.current[0] {
+                *pose = Pose::IDENTITY;
+            }
+        }
+        let world = sim.world();
+        let mut rows = std::mem::take(&mut self.pose_rows);
+        rows.clear();
+        if self.fault(RenderFault::UploadWhole) {
+            world
+                .query::<&WorldPose>()
+                .for_each_entity(|e, _| rows.push((e.index, true)));
+        } else {
+            rows.extend(world.marked::<WorldPose>(self.revision));
+        }
+        let wants_poses = self
+            .slots
+            .iter()
+            .any(|s| s.registered.wants_poses || s.registered.pose_order.is_some());
+        let mut breaks = std::mem::take(&mut self.breaks);
+        breaks.clear();
+        breaks.extend(looks.breaks().iter().map(|entity| entity.index));
+        exact_game_core::data::shared_sort_by_with(&mut breaks, &mut self.sort, Ord::cmp);
+        breaks.dedup();
+        let pages = world.pages::<WorldPose>();
+        let per = pages.rows();
+        if self.fault(RenderFault::RemovedSpans) {
+            for (page, span) in world.changed_pages::<WorldPose>(self.revision) {
+                for row in span {
+                    std::hint::black_box(pages.page(page).and_then(|p| p.get(row)));
+                    self.counters.pose_rows_visited += 1;
+                }
+            }
+        }
+        for (index, present) in rows.drain(..) {
+            if cfg!(debug_assertions) {
+                self.counters.pose_rows_visited += 1;
+            }
+            if present {
+                let pose = pages
+                    .page(index as usize / per)
+                    .and_then(|p| p.get(index as usize % per))
+                    .expect("a present marked pose");
+                let broken =
+                    break_search(&breaks, index, self.fault(RenderFault::LinearBreakSearch)).0;
+                if wants_poses && self.observed(index) != pose.0 {
+                    self.moved(index, &pose.0);
+                }
+                self.write_pose(index, pose.0, over || broken);
+                self.counters.poses_written += 1;
+            } else if !self.fault(RenderFault::KeepsRemovedPose) && self.poses.holds(index) {
+                if wants_poses {
+                    self.moved(index, &Pose::IDENTITY);
+                }
+                self.write_pose(index, Pose::IDENTITY, true);
+            }
+        }
+        self.pose_rows = rows;
+        self.breaks = breaks;
+        drop(pages);
+        self.revision = world.revision();
+        let since = same.then_some(self.serial);
+        let mut known = std::mem::take(&mut self.known);
+        self.read_looks(None, looks, since, &mut known, over);
+        self.known = known;
+        (self.serial, self.tick) = (looks.serial(), sim.tick());
+    }
+
+    /// Reads one view's changed overlay, size and camera.
+    fn read_view(&mut self, sim: &Sim, view: &View) {
+        let id = self.id(view);
+        let mut seat = self.seats.remove(&id).unwrap_or_default();
+        let before = self.counters;
+        let (looks, whole) = (view.looks(), self.fault(RenderFault::OverlayReadWhole));
+        if seat.serial != Some(looks.serial())
+            || whole
+            || self
+                .slots
+                .iter()
+                .any(|s| s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok())
+        {
+            let since = seat.serial.filter(|_| !whole);
+            self.read_looks(Some(id), looks, since, &mut seat.known, false);
+            seat.serial = Some(looks.serial());
+        }
+        let was = (seat.pixels, seat.camera, seat.before);
+        // The camera has two generations as a pose has, turned by the tick.
+        if seat.tick != Some(sim.tick()) {
+            (seat.before, seat.tick) = (seat.camera, Some(sim.tick()));
+        }
+        seat.pixels = view.size_pixels();
+        seat.camera = view.camera().map(|(camera, _)| *camera);
+        if self.counters != before || was != (seat.pixels, seat.camera, seat.before) {
+            seat.epoch += 1;
+        }
+        self.seats.insert(id, seat);
+    }
+
+    /// Reads the rows of one look store that changed since `since`, or every row
+    /// when the store started over, and has each row's producer draw it. `known`
+    /// is the rows a producer was given: when the store started over, each is
+    /// given again, with its value now or as gone.
+    fn read_looks(
+        &mut self,
+        scope: Scope,
+        looks: &Looks,
+        since: Option<u64>,
+        known: &mut OrderedSet<(Owner, u64)>,
+        breaks: bool,
+    ) {
+        let over = since.is_none_or(|since| looks.starts_over(since));
+        let mut rows = std::mem::take(&mut self.look_rows);
+        rows.clear();
+        if over {
+            rows.extend(std::mem::take(known).iter().cloned());
+        }
+        for change in looks.changes(since.unwrap_or(0)) {
+            if change.look != Place::ID && !self.producer_of.contains_key(&change.look) {
+                continue;
+            }
+            let key = (change.owner.clone(), change.look);
+            match change.change {
+                Change::Added => drop(known.insert(key.clone())),
+                Change::Removed => drop(known.remove(&key)),
+                Change::Changed => {}
+            }
+            rows.push(key);
+        }
+        if over {
+            exact_game_core::data::shared_sort_by_with(&mut rows, &mut self.sort, Ord::cmp);
+            rows.dedup();
+        }
+        // With no changed look, a producer is still synced when one of its owners moved.
+        if rows.is_empty()
+            && self.slots.iter().all(|slot| slot.moved.is_empty())
+            && !self.fault(RenderFault::ProbeEveryMover)
+        {
+            self.look_rows = rows;
+            self.reorder_scope(scope);
+            return;
+        }
+        self.look_rows = self.draw_looks(scope, looks, rows, breaks, false);
+        self.reorder_scope(scope);
+    }
+
+    fn reorder_scope(&mut self, scope: Scope) {
+        let to_end = self.fault(RenderFault::OrderToItsEnd);
+        let current = &self.current;
+        for slot in &mut self.slots {
+            let (bytes, writes) = slot
+                .store
+                .reorder(scope, |pose| logical(current, pose), to_end);
+            self.counters.bytes_uploaded += bytes;
+            self.counters.records_written += writes;
+        }
+    }
+
+    /// Has each row's producer turn it into records, then places the instances.
+    fn draw_looks(
+        &mut self,
+        scope: Scope,
+        looks: &Looks,
+        rows: Vec<(Owner, u64)>,
+        breaks: bool,
+        gone: bool,
+    ) -> Vec<(Owner, u64)> {
+        let mut by = vec![Vec::new(); self.slots.len()];
+        let mut placed = Vec::new();
+        let mut rows = rows;
+        for (owner, look) in rows.drain(..) {
+            match self.producer_of.get(&look) {
+                Some(producer) => by[*producer].push((owner, look)),
+                None => placed.push(owner),
+            }
+        }
+        for owner in &placed {
+            if let Some(slot) = self.poses.slot(&(scope, owner.clone())) {
+                let now = looks
+                    .row::<Place>(owner)
+                    .filter(|_| !gone)
+                    .map_or(Pose::IDENTITY, |(place, _)| place.0);
+                if self.observed(slot) != now {
+                    self.moved(slot, &now);
+                }
+            }
+        }
+        let faults = [
+            RenderFault::Unsorted,
+            RenderFault::OrderToItsEnd,
+            RenderFault::OwnPosesSnap,
+            RenderFault::UncheckedAllocation,
+        ];
+        let faults = faults.map(|fault| self.fault(fault));
+        let tie_by_slot = self.fault(RenderFault::TieBySlot);
+        let scan = self.fault(RenderFault::PoseScan);
+        let physical = self.fault(RenderFault::PhysicalPoseComparison);
+        let probe_all = self.fault(RenderFault::ProbeEveryMover);
+        // Bounded by the world's scope plus the renderer's attached views.
+        let mut shared = SortedSet::new();
+        for (producer, (slot, rows)) in self.slots.iter_mut().zip(&by).enumerate() {
+            let stale: Vec<_> = rows
+                .iter()
+                .filter(|_| physical)
+                .filter_map(|(owner, _)| match owner {
+                    Owner::Entity(e) => Some((e.index, self.poses.pair(e.index).1)),
+                    _ => None,
+                })
+                .collect();
+            let pose = |owner: &Owner| match owner {
+                Owner::Entity(e) => stale
+                    .iter()
+                    .find(|s| s.0 == e.index)
+                    .map_or_else(|| logical(&self.current, e.index), |s| s.1),
+                Owner::Instance { .. } => looks
+                    .row::<Place>(owner)
+                    .filter(|_| !gone)
+                    .map_or(Pose::IDENTITY, |(place, _)| place.0),
+            };
+            let mut moved = Vec::new();
+            if slot.registered.wants_poses || slot.registered.pose_order.is_some() {
+                if probe_all {
+                    for index in &self.moved_entities {
+                        std::hint::black_box(slot.store.get(&(
+                            scope,
+                            Owner::Entity(exact_game_core::Entity {
+                                index: *index,
+                                generation: 0,
+                            }),
+                            0,
+                        )));
+                        self.counters.producer_pose_probes += 1;
+                    }
+                }
+                let start = slot.moved.partition_point(|m| m.0 < scope);
+                let end = slot.moved.partition_point(|m| m.0 <= scope);
+                moved.extend(
+                    slot.moved
+                        .drain(start..end)
+                        .map(|(_, owner)| (owner.clone(), pose(&owner))),
+                );
+                if cfg!(debug_assertions) {
+                    self.counters.producer_pose_visits += moved.len() as u64;
+                    if scan && !moved.is_empty() {
+                        for _ in slot.store.drawn(scope) {
+                            self.counters.producer_pose_visits += 1;
+                        }
+                    }
+                }
+            }
+            if rows.is_empty() && moved.is_empty() {
+                continue;
+            }
+            slot.store.tie_by_slot = tie_by_slot;
+            let changes = Changes {
+                looks,
+                rows,
+                gone,
+                moved: &moved,
+                pose: (slot.registered.wants_poses || slot.registered.pose_order.is_some())
+                    .then_some(&pose as &dyn Fn(&Owner) -> Pose),
+            };
+            let mut records = Records {
+                store: &mut slot.store,
+                scope,
+                poses: &mut self.poses,
+                geometry: &mut slot.registered.geometry,
+                counters: &mut self.counters,
+                producer: slot.registered.name,
+                owner: slot.registered.owner,
+                renderer: self.identity,
+                payload: slot.registered.payload,
+                faults,
+                shared: &mut shared,
+            };
+            slot.producer.sync(&changes, &mut records);
+            update_users(&mut self.current, producer, &mut slot.store);
+        }
+        if !self.fault(RenderFault::SharedAsleep) {
+            if !shared.is_empty() && self.fault(RenderFault::OverlayWakesAll) {
+                shared.insert(None);
+            }
+            for scope in shared.iter().copied() {
+                match scope {
+                    None => self.epoch = self.epoch.wrapping_add(1),
+                    Some(id) => {
+                        if let Some(seat) = self.seats.get_mut(&id) {
+                            seat.epoch += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // An instance's slot holds its `Place`: written when the place changes,
+        // and when a record first takes the slot. One that has no place, or lost
+        // it, holds the identity.
+        placed.extend(self.poses.taken().into_iter().map(|(_, owner)| owner));
+        exact_game_core::data::shared_sort_by_with(&mut placed, &mut self.sort, Ord::cmp);
+        placed.dedup();
+        for owner in placed {
+            let Some(slot) = self.poses.slot(&(scope, owner.clone())) else {
+                continue;
+            };
+            match looks.row::<Place>(&owner).filter(|_| !gone) {
+                Some((place, _)) => self.write_pose(slot, place.0, breaks),
+                None if self.fault(RenderFault::KeepsRemovedPose) => {}
+                None => self.write_pose(slot, Pose::IDENTITY, true),
+            }
+        }
+        rows
+    }
+
+    /// What a host calls: steps the simulation `n` ticks, and after each of the
+    /// two presents runs each view's `view` (`Sim::view`) and syncs, so both
+    /// generations of every pose and camera are the last two ticks'. A host then
+    /// calls [`Renderer::frame`] for each view; nothing else is needed to draw.
+    /// With `n` zero it presents the simulation as it is, which changes nothing
+    /// when nothing was edited.
+    ///
+    /// When the simulation started over (a restore, a load, another simulation),
+    /// it is read before it steps, so the first tick after is drawn between the
+    /// restored poses and the next.
+    pub fn advance(
+        &mut self,
+        sim: &mut Sim,
+        views: &mut [&mut View],
+        n: u64,
+        settings: &Settings,
+    ) -> PresentReport {
+        let over = self.starts_over(sim) && !self.fault(RenderFault::AdvanceUnread);
+        let last = sim.tick().0 + n;
+        let mut read = |sim: &Sim| {
+            let skipped = sim.tick().0 != last && self.fault(RenderFault::ViewsRunOnce);
+            for view in views.iter_mut().filter(|_| !skipped) {
+                sim.view(view);
+            }
+            self.read(sim, &mut views.iter().map(|view| &**view));
+        };
+        if over {
+            read(sim);
+        }
+        sim.advance_with(n, settings, &mut read)
+    }
+
+    /// Forgets a view: its overlay's records, their payloads and pose slots, and
+    /// what was kept under its id. A host calls it when the view is gone.
+    pub fn forget(&mut self, view: ViewId) {
+        let seat = self.seats.remove(&view);
+        let Some(seat) = seat.filter(|_| !self.fault(RenderFault::ForgetKeeps)) else {
+            return;
+        };
+        let rows = seat.known.iter().cloned().collect();
+        drop(self.draw_looks(Some(view), &Looks::default(), rows, false, true));
+        // What a producer left of the view goes too.
+        for (producer, slot) in self.slots.iter_mut().enumerate() {
+            for key in slot.store.keys(Some(view)) {
+                slot.store.remove(&key, &mut self.poses, false);
+            }
+            update_users(&mut self.current, producer, &mut slot.store);
+            slot.store.pending.remove(&Some(view));
+        }
+        self.counters.bytes_uploaded += self.poses.finish(false);
+    }
+
+    /// After a lost device: forgets every handle and rebuilds in the new
+    /// generation. The next frame makes everything again and writes every buffer
+    /// whole.
+    pub fn rebuild(&mut self, generation: u32) {
+        if self.fault(RenderFault::RebuildKeepsHandles) {
+            return;
+        }
+        self.gpu = Gpu::new(generation);
+        self.gpu.faults = self.faults;
+        for seat in self.seats.values_mut() {
+            seat.stamp = None;
+        }
+        self.epoch += 1;
+    }
+
+    /// Work done since the renderer was made.
+    pub fn counters(&self) -> RenderCounters {
+        #[allow(unused_mut)]
+        let mut counters = self.counters;
+        #[cfg(debug_assertions)]
+        {
+            counters.record_key_comparisons =
+                self.slots.iter().map(|s| s.store.key_comparisons()).sum();
+            counters.pose_set_visits = self.poses.set_visits();
+            counters.free_run_steps = self.poses.free_run_steps();
+        }
+        counters
+    }
+}
+
+fn break_search(breaks: &[u32], index: u32, linear: bool) -> (bool, u64) {
+    if linear {
+        let mut comparisons = 0;
+        let found = breaks.iter().any(|value| {
+            comparisons += 1;
+            *value == index
+        });
+        return (found, comparisons);
+    }
+    let (mut low, mut high, mut comparisons) = (0, breaks.len(), 0);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        comparisons += 1;
+        match breaks[mid].cmp(&index) {
+            std::cmp::Ordering::Less => low = mid + 1,
+            std::cmp::Ordering::Greater => high = mid,
+            std::cmp::Ordering::Equal => return (true, comparisons),
+        }
+    }
+    (false, comparisons)
+}
+
+#[cfg(all(test, debug_assertions))]
+mod counted_membership {
+    use super::break_search;
+
+    fn law(linear: bool) -> Result<Vec<(usize, u64, u64)>, String> {
+        [1_000usize, 64_000]
+            .into_iter()
+            .map(|n| {
+                let breaks = (0..n as u32).collect::<Vec<_>>();
+                let comparisons = (0..n as u32)
+                    .map(|index| break_search(&breaks, index, linear).1)
+                    .sum();
+                let bound = n as u64 * (usize::BITS - n.leading_zeros()) as u64;
+                if comparisons > bound {
+                    return Err(format!("N = {n}: {comparisons} comparisons exceed {bound}"));
+                }
+                Ok((n, comparisons, bound))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn break_membership_is_logarithmic_at_both_sizes() {
+        let readings = law(false).unwrap();
+        eprintln!("break membership: {readings:?}");
+    }
+    #[test]
+    fn seeded_linear_break_membership_is_refused() {
+        assert!(law(true).unwrap_err().contains("comparisons exceed"));
+    }
+}
+
+/// Logical values and their record subscriptions do not turn with upload buffers.
+type PoseState = (Pose, Vec<(usize, Scope, Owner, Option<u32>, u32)>);
+fn state(current: &mut [Vec<PoseState>; 2], slot: u32) -> &mut PoseState {
+    let (range, index) = (
+        &mut current[(slot >> 31) as usize],
+        (slot & 0x7fff_ffff) as usize,
+    );
+    range.resize_with(range.len().max(index + 1), || (Pose::IDENTITY, Vec::new()));
+    &mut range[index]
+}
+fn logical(current: &[Vec<PoseState>; 2], slot: u32) -> Pose {
+    current[(slot >> 31) as usize]
+        .get((slot & 0x7fff_ffff) as usize)
+        .map_or(Pose::IDENTITY, |s| s.0)
+}
+fn update_users(current: &mut [Vec<PoseState>; 2], producer: usize, store: &mut Store) {
+    for (scope, owner, pose, record, added) in store.owner_changes.drain(..) {
+        let users = &mut state(current, pose).1;
+        if let Some(user) = users
+            .iter_mut()
+            .find(|u| u.0 == producer && u.1 == scope && u.2 == owner && u.3 == record)
+        {
+            user.4 = if added { user.4 + 1 } else { user.4 - 1 };
+        } else {
+            assert!(added, "add a pose user before removing it");
+            users.push((producer, scope, owner, record, 1));
+        }
+        users.retain(|u| u.4 != 0);
+    }
+}

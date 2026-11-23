@@ -1,0 +1,15 @@
+[package]
+name = "exact-game-core"
+description = "The world a tick sees, presentation, views, input, the clock, and a simulation that is saved, restored and forked."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-data.workspace = true
+exact-game-derive.workspace = true
+exact-game-math.workspace = true
+exact-game-store.workspace = true
+
+[dev-dependencies]
+exact-game-drift.workspace = true

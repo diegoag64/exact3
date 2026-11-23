@@ -1,0 +1,332 @@
+//! The engine's core (LLP 1183; LLP 1183.000 F1 to F7): the world a tick sees, what
+//! leaves a tick, presentation, views, input by player, and a simulation that is
+//! hashed, saved, restored, rolled back and forked with no host.
+//!
+//! A game is four functions over a [`World`] ([`Game`]), called in the order
+//! written; nothing else runs. A [`Sim`] drives one, counting [`Tick`]s:
+//!
+//! - **`tick`** changes saved state through `&mut World`: entities, components in
+//!   three classes ([`Saved`], [`Derived`], [`Look`]), resources, chance by address
+//!   ([`World::roll`]), messages and cues ([`World::emit`], [`World::cue`]).
+//! - **`present`** derives looks from saved state in scopes that rerun when what
+//!   they read changed ([`Present`]). A look is never saved, hashed or seen by a tick.
+//!   It is given the world as a [`Read`], which cannot write it.
+//! - **`view`** reads what only the host knows, once a view ([`ViewTick`]).
+//! - **A `Sim`** steps, hashes, saves and loads, takes checkpoints that share pages,
+//!   forks, and hands what left confirmed ticks to whoever hosts it ([`Delivery`]).
+
+//!
+//! # What does not compile
+//!
+//! The boundaries are types (LLP 1183.001 A9). Each refusal below has a twin that
+//! differs only by the fix and compiles.
+//!
+//! A look is written in `present`, and its cause is saved. Inserting one through
+//! the world is refused, and the message says so:
+//!
+//! ```compile_fail,E0277
+//! use exact_game_core::*;
+//! use exact_game_drift::Tint;
+//!
+//! fn tick(w: &mut World, entity: Entity) {
+//!     w.insert(entity, Tint([1.0, 0.0, 0.0]));
+//! }
+//! ```
+//!
+//! ```
+//! use exact_game_core::*;
+//! use exact_game_drift::{Body, Tint};
+//!
+//! fn present(w: &Read, p: &mut Present, _: &Settings) {
+//!     p.each::<Body>(w, |_, _, out| {
+//!         out.look(Tint([1.0, 0.0, 0.0]));
+//!     });
+//! }
+//! ```
+//!
+//! `present` and `view` are given the world as a [`Read`], which has no way to
+//! write. A query with a `&mut` term is refused there, and the message says where
+//! the write belongs:
+//!
+//! ```compile_fail,E0277
+//! use exact_game_core::*;
+//! use exact_game_drift::Body;
+//!
+//! fn present(w: &Read, _: &mut Present, _: &Settings) {
+//!     for (_, mut body) in w.query::<&mut Body>().iter() {
+//!         body.position.x = 0.0;
+//!     }
+//! }
+//! ```
+//!
+//! ```
+//! use exact_game_core::*;
+//! use exact_game_drift::Body;
+//!
+//! fn tick(w: &mut World, _: &Input, _: &()) {
+//!     for (_, mut body) in w.query::<&mut Body>().iter() {
+//!         body.position.x = 0.0;
+//!     }
+//! }
+//! ```
+//!
+//! A capability's state is reached through the world a tick is given, and never
+//! through a [`Read`]. A capability may keep what it saves behind a `Cell`, which
+//! a shared reference can change, so a `present` that reached it could change the
+//! hash. What presentation needs of a capability, the capability publishes as
+//! derived components, which a `Read` reads:
+//!
+//! ```compile_fail,E0599
+//! use exact_game_core::*;
+//!
+//! fn present<C: Capability>(w: &Read, _: &mut Present, _: &Settings) {
+//!     let _state = w.capability::<C>();
+//! }
+//! ```
+//!
+//! ```
+//! use exact_game_core::*;
+//!
+//! fn tick<C: Capability>(w: &mut World, _: &Input, _: &()) {
+//!     let _state = w.capability::<C>();
+//! }
+//! ```
+//!
+//! What a view reads of its host (a size, a safe area, an anchor) has no encoding,
+//! so a saved component cannot hold it. The message names `view` and a typed
+//! argument:
+//!
+//! ```compile_fail,E0277
+//! use exact_game_core::*;
+//!
+//! #[derive(Clone, Copy, Data)]
+//! struct Framing {
+//!     safe: Insets,
+//! }
+//! ```
+//!
+//! ```
+//! use exact_game_core::*;
+//!
+//! #[derive(Clone, Copy, Data)]
+//! struct Framing {
+//!     columns: u32,
+//! }
+//! ```
+//!
+//! A growing container in saved state is copied with every page that holds it, so
+//! it is refused unless the field accepts that cost. The message names the field,
+//! the fixed-capacity form and the mark:
+//!
+//! ```compile_fail
+//! use exact_game_core::*;
+//!
+//! #[derive(Clone, Data)]
+//! struct Trail {
+//!     points: Vec<[f32; 2]>,
+//! }
+//! ```
+//!
+//! ```
+//! use exact_game_core::data::Seq;
+//! use exact_game_core::*;
+//!
+//! #[derive(Clone, Data)]
+//! struct Trail {
+//!     #[data(owned)]
+//!     points: Vec<[f32; 2]>,
+//! }
+//!
+//! #[derive(Clone, Copy, Data)]
+//! struct ShortTrail {
+//!     points: Seq<[f32; 2], 8>,
+//! }
+//! ```
+
+// The derive and the list macro name this crate by its path.
+extern crate self as exact_game_core;
+
+mod chance;
+mod diff;
+pub mod engine;
+mod hier;
+#[cfg(test)]
+#[path = "tests/hier.rs"]
+mod hier_tests;
+mod input;
+mod looks;
+#[cfg(debug_assertions)]
+mod order;
+mod outbox;
+mod pose;
+mod present;
+mod read;
+mod registry;
+mod resources;
+mod save;
+mod sim;
+mod view;
+#[cfg(debug_assertions)]
+mod warn;
+mod watch;
+#[cfg(debug_assertions)]
+mod why;
+mod world;
+
+pub use exact_game_data as data;
+pub use exact_game_math as math;
+
+pub use chance::{RollKey, CHANCE_ID};
+pub use diff::{first_difference, first_difference_shallow, Difference, Section};
+pub use exact_game_data::Data;
+pub use exact_game_derive::{components, Data};
+pub use exact_game_store::{
+    Bundle, Class, Component, Counters, Entity, Fault, Fetch, Iter, Kind, ListId, Listed, Mut,
+    Page, Pages, Query, Reads, Ref, Revision, Rows, RowsOwned, Stored, Term,
+};
+pub use hier::{Children, HierFault, HierWork, LinkRule, ParentRefused, WorldMatrix};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use input::InputFault;
+pub use input::{Inbound, Input, InputEvent, InputKind, PlayerInput, Pointer, PointerPhase, Ray};
+pub use looks::{Change, Curve, LookChange, Looks, Owner, Track};
+pub use outbox::{Cue, CueKey, CueKind, Delivery, Message, Outbound, Policy};
+pub use pose::{list, Transform, WorldPose};
+pub use present::{
+    GlobalOut, Instance, Key, Out, Present, PresentFault, PresentMismatch, PresentReport,
+    PresentWork, Settings,
+};
+pub use read::Read;
+pub use registry::{
+    ByEngine, ByGame, Capability, Cleared, ColumnEntry, Cost, Derived, GameBundle, GameQuery, List,
+    Look, LookEntry, Rebuild, Registration, Resource, ResourceEntry, Saved, SimError, Writable,
+    WrittenBy,
+};
+pub use resources::{AnyResource, Res, ResMut};
+pub use save::{LoadError, SaveHeader};
+pub use sim::{
+    Checkpoint, Description, ForkBudget, ForkRefused, Game, Identity, InputRecording, Lifetime,
+    Refused, Sim,
+};
+pub use view::{Camera, Insets, Lens, Rect, Size, View, ViewId, ViewReport, ViewTick};
+pub use world::World;
+
+#[cfg(all(debug_assertions, not(doctest)))]
+pub use exact_game_store::How;
+pub use exact_game_store::Rounded;
+#[cfg(debug_assertions)]
+pub use order::{first_order_dependence, OrderDependence, Script};
+#[cfg(debug_assertions)]
+pub use warn::{Warning, WarningKind};
+#[cfg(all(debug_assertions, not(doctest)))]
+pub use watch::{RowChange, WatchId};
+#[cfg(debug_assertions)]
+pub use why::{Awake, Marked, Running, Waiting};
+
+use data::{DecodeError, Reader, Shape, Writer};
+
+macro_rules! number {
+    ($(#[$doc:meta])* $name:ident($of:ident)) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(pub $of);
+
+        impl data::Data for $name {
+            fn encode(&self, w: &mut Writer) {
+                self.0.encode(w);
+            }
+            fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
+                $of::decode(r).map(Self)
+            }
+            fn shape() -> Shape {
+                $of::shape()
+            }
+        }
+
+        impl data::SavedField for $name {
+            const INLINE: bool = true;
+        }
+    };
+}
+
+number! {
+    /// A count of fixed steps. Every simulation interface counts ticks; time in
+    /// milliseconds exists only on hosts.
+    Tick(u64)
+}
+
+number! {
+    /// One of the people playing. Input belongs to a player (LLP 1183.000 F5).
+    Player(u8)
+}
+
+/// The workspace's README, whose example runs as a doc test.
+#[cfg(doctest)]
+#[doc = include_str!("../../README.md")]
+struct Readme;
+
+#[cfg(all(test, not(debug_assertions)))]
+mod release_tool_contract {
+    #[test]
+    fn development_items_have_no_release_exports() {
+        use std::{fs, process::Command};
+        let deps = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let library = fs::read_dir(&deps)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("libexact_game_core-")
+            })
+            .filter(|p| p.extension().is_some_and(|e| e == "rlib"))
+            .max_by_key(|p| p.metadata().unwrap().modified().unwrap())
+            .unwrap();
+        let source = deps.join("release_tools_check.rs");
+        for item in [
+            "Sim",
+            "How",
+            "Warning",
+            "WarningKind",
+            "WatchId",
+            "RowChange",
+            "Awake",
+            "Marked",
+            "Running",
+            "Waiting",
+            "Script",
+            "OrderDependence",
+            "first_order_dependence",
+        ] {
+            fs::write(&source, format!("use exact_game_core::{item};")).unwrap();
+            let output = Command::new("rustc")
+                .args(["--crate-type=lib", "--edition=2021", "--emit=metadata"])
+                .arg(&source)
+                .arg("--out-dir")
+                .arg(&deps)
+                .arg("-L")
+                .arg(format!("dependency={}", deps.display()))
+                .arg("--extern")
+                .arg(format!("exact_game_core={}", library.display()))
+                .output()
+                .unwrap();
+            if item == "Sim" {
+                assert!(output.status.success());
+            } else {
+                let error = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    !output.status.success()
+                        && error.contains("unresolved import")
+                        && error.contains(item),
+                    "{item}: {error}"
+                );
+            }
+        }
+        fs::remove_file(source).unwrap();
+    }
+}

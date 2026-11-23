@@ -1721,8 +1721,8 @@ grow = []
 # The standalone game workspace contains separately listed engine pieces.
 [[piece]]
 path = "game"
-check = "cargo test --manifest-path game/store/Cargo.toml"
-seeded = "cargo test --manifest-path game/store/Cargo.toml seeded_"
+check = "cargo test --manifest-path game/core/Cargo.toml"
+seeded = "cargo test --manifest-path game/core/Cargo.toml seeded_"
 interface = "game/Cargo.toml"
 ceiling = 40
 grow = []
@@ -1749,7 +1749,7 @@ grow = []
 [[piece]]
 path = "game/math"
 check = "cargo test --manifest-path game/math/Cargo.toml transcendental_functions_have_pinned_bits"
-seeded = "cargo test --manifest-path game/store/Cargo.toml seeded_a_row_hash_that_folds_each_word_with_one_multiply_is_refused"
+seeded = "cargo test --manifest-path game/core/Cargo.toml seeded_a_shear_kept_as_a_pose_is_refused"
 interface = "game/math/src/lib.rs"
 ceiling = 485
 grow = []
@@ -1761,4 +1761,58 @@ check = "cargo test --manifest-path game/store/Cargo.toml"
 seeded = "cargo test --manifest-path game/store/Cargo.toml seeded_"
 interface = "game/store/src/lib.rs"
 ceiling = 2852
+grow = []
+
+# The deterministic world, simulation, saves, input and presentation model.
+[[piece]]
+path = "game/core"
+check = "cargo test --manifest-path game/core/Cargo.toml"
+seeded = "cargo test --manifest-path game/core/Cargo.toml seeded_"
+interface = "game/core/src/lib.rs"
+ceiling = 6247
+grow = []
+
+# Change-driven render records, passes, poses and producer boundaries.
+[[piece]]
+path = "game/render-core"
+check = "cargo test --manifest-path game/render-core/Cargo.toml"
+seeded = "cargo test --manifest-path game/render-core/Cargo.toml seeded_"
+interface = "game/render-core/src/lib.rs"
+ceiling = 3609
+grow = []
+
+# Sprite, text and shape production through one quad pipeline.
+[[piece]]
+path = "game/2d"
+check = "cargo test --manifest-path game/2d/Cargo.toml"
+seeded = "cargo test --manifest-path game/2d/Cargo.toml seeded_"
+interface = "game/2d/src/lib.rs"
+ceiling = 1354
+grow = []
+
+# Registered unlit mesh models, parts and shared materials.
+[[piece]]
+path = "game/mesh"
+check = "cargo test --manifest-path game/mesh/Cargo.toml"
+seeded = "cargo test --manifest-path game/mesh/Cargo.toml seeded_"
+interface = "game/mesh/src/lib.rs"
+ceiling = 358
+grow = []
+
+# The drift game exercised by the engine's end-to-end acceptance slice.
+[[piece]]
+path = "game/fixtures/drift"
+check = "cargo test --manifest-path game/core/Cargo.toml the_hash_after_600_ticks_is_pinned"
+seeded = "cargo test --manifest-path game/core/Cargo.toml seeded_iterating_in_hash_map_order_moves_the_hash"
+interface = "game/fixtures/drift/src/lib.rs"
+ceiling = 395
+grow = []
+
+# Hostless hierarchy, join and copy measurements with counted work laws.
+[[piece]]
+path = "game/bench"
+check = "cargo test --manifest-path game/bench/Cargo.toml"
+seeded = "cargo test --manifest-path game/bench/Cargo.toml seeded_"
+interface = "game/bench/src/lib.rs"
+ceiling = 914
 grow = []

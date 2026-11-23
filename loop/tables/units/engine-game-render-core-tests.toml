@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core"
+measured_ms = 6521
+budget_ms = 13100
+readings_ms = [6521, 6033, 5904, 5570, 5418]
+
+gate = true
+
+paths = ["game/render-core"]
+
+reason = "The render extraction and synchronization laws block changes to render core."

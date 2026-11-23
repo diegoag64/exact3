@@ -1,0 +1,266 @@
+//! The draw order of one list of records, kept in chunks of bounded size, so one
+//! record added, removed or moved rewrites a chunk and not the list.
+//!
+//! A chunk owns [`CHUNK`] consecutive entries of its producer's order buffer, and
+//! holds its records' indexes from the first of them. A list is its chunks in
+//! order; it is drawn one draw a chunk, whose instances are the chunk's entries.
+
+use crate::mirror::Mirror;
+use exact_game_core::data::OrderedSet;
+use exact_game_core::Owner;
+use std::ops::Range;
+
+/// The entries of one chunk.
+pub(crate) const CHUNK: u32 = 512;
+
+/// A semantic order key and its record address. Addresses never break ties.
+#[derive(Clone, Debug)]
+pub(crate) struct Entry(pub (u64, Owner, u16), pub u32);
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl Eq for Entry {}
+impl PartialOrd for Entry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Entry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+struct Chunk {
+    /// Which run of the order buffer it owns.
+    id: u32,
+    entries: Vec<Entry>,
+}
+
+/// The chunks of one order buffer: the lowest free one is taken first.
+#[derive(Default)]
+pub(crate) struct Chunks {
+    free: OrderedSet<u32>,
+    high: u32,
+}
+
+impl Chunks {
+    fn take(&mut self, order: &mut Mirror) -> u32 {
+        let id = self.free.pop_first().unwrap_or(self.high);
+        self.high = self.high.max(id + 1);
+        order.reserve(self.high * CHUNK);
+        id
+    }
+
+    fn give(&mut self, id: u32) {
+        self.free.insert(id);
+        while self.high > 0 && self.free.remove(&(self.high - 1)) {
+            self.high -= 1;
+        }
+    }
+
+    /// One more than the highest chunk in use.
+    pub fn high(&self) -> u32 {
+        self.high
+    }
+}
+
+/// The records of one scope, in the order drawn.
+#[derive(Default)]
+pub(crate) struct List {
+    chunks: Vec<Chunk>,
+    len: u32,
+    #[cfg(debug_assertions)]
+    span_searches: std::cell::Cell<u64>,
+    #[cfg(test)]
+    search_full_chunks: bool,
+}
+
+/// Writes a chunk's entries from `from` to its end. Returns the bytes marked.
+fn write(chunk: &Chunk, from: usize, order: &mut Mirror) -> u64 {
+    let mut marked = 0;
+    for (at, entry) in chunk.entries.iter().enumerate().skip(from) {
+        marked += order.set(chunk.id * CHUNK + at as u32, &entry.1.to_le_bytes());
+    }
+    marked
+}
+
+impl List {
+    pub fn len(&self) -> u32 {
+        self.len
+    }
+
+    /// The index of each record, in the order drawn.
+    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        let chunks = self.chunks.iter();
+        chunks.flat_map(|chunk| chunk.entries.iter().map(|entry| entry.1))
+    }
+
+    /// The chunk an entry is in, or belongs in.
+    fn chunk_of(&self, entry: &Entry) -> usize {
+        let before = |chunk: &Chunk| chunk.entries.first().is_some_and(|first| first <= entry);
+        self.chunks.partition_point(before).saturating_sub(1)
+    }
+
+    /// Writes every chunk from `from` on, whole (a seeded fault).
+    fn rewrite(&self, from: usize, order: &mut Mirror) -> u64 {
+        let rest = self.chunks.iter().skip(from);
+        rest.map(|chunk| write(chunk, 0, order)).sum()
+    }
+
+    /// Adds an entry. Returns the bytes marked: its chunk from its place to the
+    /// chunk's end, and half a chunk more when the chunk was full and is split.
+    /// `to_end` rewrites every chunk after it as well (a seeded fault).
+    pub fn insert(
+        &mut self,
+        entry: Entry,
+        chunks: &mut Chunks,
+        order: &mut Mirror,
+        to_end: bool,
+    ) -> u64 {
+        self.len += 1;
+        if self.chunks.is_empty() {
+            let (id, entries) = (chunks.take(order), Vec::new());
+            self.chunks.push(Chunk { id, entries });
+        }
+        let mut at = self.chunk_of(&entry);
+        let found = self.chunks[at].entries.binary_search(&entry);
+        let (mut place, mut marked) = (found.expect_err("a row ordered twice"), 0);
+        let mut from = place;
+        if self.chunks[at].entries.len() == CHUNK as usize {
+            // An entry past a full chunk's end starts the next chunk; any other
+            // splits the chunk in half.
+            let cut = match place == CHUNK as usize {
+                true => place,
+                false => CHUNK as usize / 2,
+            };
+            let entries = self.chunks[at].entries.split_off(cut);
+            let id = chunks.take(order);
+            self.chunks.insert(at + 1, Chunk { id, entries });
+            if place >= cut {
+                (at, place, from) = (at + 1, place - cut, 0);
+            } else {
+                marked += write(&self.chunks[at + 1], 0, order);
+            }
+        }
+        self.chunks[at].entries.insert(place, entry);
+        marked += write(&self.chunks[at], from, order);
+        if to_end {
+            marked += self.rewrite(at + 1, order);
+        }
+        marked
+    }
+
+    /// Keeps the address in place when the new key still lies between its neighbours.
+    pub fn rekey(
+        &mut self,
+        before: Entry,
+        after: Entry,
+        chunks: &mut Chunks,
+        order: &mut Mirror,
+        to_end: bool,
+    ) -> u64 {
+        let at = self.chunk_of(&before);
+        let place = self.chunks[at]
+            .entries
+            .binary_search(&before)
+            .expect("an ordered row");
+        let previous = if place > 0 {
+            self.chunks[at].entries.get(place - 1)
+        } else {
+            at.checked_sub(1)
+                .and_then(|i| self.chunks[i].entries.last())
+        };
+        let next = self.chunks[at]
+            .entries
+            .get(place + 1)
+            .or_else(|| self.chunks.get(at + 1).and_then(|c| c.entries.first()));
+        if !to_end && previous.is_none_or(|p| p < &after) && next.is_none_or(|n| &after < n) {
+            self.chunks[at].entries[place] = after;
+            return 0;
+        }
+        self.remove(before, chunks, order, to_end) + self.insert(after, chunks, order, to_end)
+    }
+
+    /// Removes an entry. Returns the bytes marked: its chunk from its place to
+    /// the chunk's end, and the next chunk's entries when the two are joined.
+    pub fn remove(
+        &mut self,
+        entry: Entry,
+        chunks: &mut Chunks,
+        order: &mut Mirror,
+        to_end: bool,
+    ) -> u64 {
+        let at = self.chunk_of(&entry);
+        let found = self.chunks[at].entries.binary_search(&entry);
+        let place = found.expect("an ordered row");
+        self.chunks[at].entries.remove(place);
+        self.len -= 1;
+        let mut marked = write(&self.chunks[at], place, order);
+        let left = self.chunks[at].entries.len();
+        let next = self.chunks.get(at + 1).map(|next| next.entries.len());
+        if left == 0 {
+            chunks.give(self.chunks.remove(at).id);
+        } else if next.is_some_and(|next| left + next <= CHUNK as usize / 2) {
+            // Two sparse neighbours become one, so a list that shrinks is not
+            // left as a draw for each record.
+            let next = self.chunks.remove(at + 1);
+            self.chunks[at].entries.extend(next.entries);
+            chunks.give(next.id);
+            marked += write(&self.chunks[at], left, order);
+        }
+        if to_end {
+            marked += self.rewrite(at + (left > 0) as usize, order);
+        }
+        marked
+    }
+
+    /// The instances that draw the records whose keys are in `keys`: one span a
+    /// chunk, in order.
+    pub fn spans(&self, keys: &Range<u64>) -> Vec<(u32, u32)> {
+        let below = |chunk: &Chunk| {
+            chunk
+                .entries
+                .last()
+                .is_some_and(|last| last.0 .0 < keys.start)
+        };
+        let first = self.chunks.partition_point(below);
+        let mut spans = Vec::new();
+        for chunk in &self.chunks[first..] {
+            if chunk.entries[0].0 .0 >= keys.end {
+                break;
+            }
+            let bounds = |key| {
+                chunk.entries.partition_point(|entry| {
+                    #[cfg(debug_assertions)]
+                    self.span_searches.set(self.span_searches.get() + 1);
+                    entry.0 .0 < key
+                }) as u32
+            };
+            #[cfg(test)]
+            let search = self.search_full_chunks;
+            #[cfg(not(test))]
+            let search = false;
+            let start = if !search && chunk.entries[0].0 .0 >= keys.start {
+                0
+            } else {
+                bounds(keys.start)
+            };
+            let end = if !search && chunk.entries.last().unwrap().0 .0 < keys.end {
+                chunk.entries.len() as u32
+            } else {
+                bounds(keys.end)
+            };
+            if start < end {
+                spans.push((chunk.id * CHUNK + start, chunk.id * CHUNK + end));
+            }
+        }
+        spans
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/span_bounds.rs"]
+mod tests;

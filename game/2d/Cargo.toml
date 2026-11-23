@@ -1,0 +1,17 @@
+[package]
+name = "exact-game-2d"
+description = "Sprites: a look drawn as an instanced quad from an atlas the crate owns."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-core.workspace = true
+exact-game-math.workspace = true
+exact-game-render-core.workspace = true
+
+[dev-dependencies]
+exact-gpu-device.workspace = true
+exact-gpu-wgpu.workspace = true
+naga.workspace = true
+pollster.workspace = true

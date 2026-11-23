@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-core"
+measured_ms = 9682
+budget_ms = 19400
+readings_ms = [9539, 9682, 9405, 9463, 9540]
+
+gate = true
+
+paths = ["game/core", "game/fixtures/drift"]
+
+reason = "The core and fixture acceptance tests block changes to the simulation core and its drift fixture."

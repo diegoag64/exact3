@@ -1,0 +1,19 @@
+[package]
+name = "exact-game-render-core"
+description = "Pose slots, draw records, the pass schedule and the interface a capability draws through."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-core.workspace = true
+exact-game-math.workspace = true
+exact-gpu-device.workspace = true
+
+[dev-dependencies]
+exact-game-2d.workspace = true
+exact-game-drift.workspace = true
+exact-game-mesh.workspace = true
+exact-gpu-wgpu.workspace = true
+naga.workspace = true
+pollster.workspace = true

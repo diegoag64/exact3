@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-2d"
+measured_ms = 1345
+budget_ms = 2700
+readings_ms = [1290, 1299, 1300, 1289, 1345]
+
+gate = true
+
+paths = ["game/2d"]
+
+reason = "The two-dimensional render preparation laws block changes to the 2D crate."

@@ -1,0 +1,959 @@
+//! The capability interface (LLP 1183 D7): what a crate that draws something
+//! registers with the render core, and what the core hands it back.
+//!
+//! The core is not generic over a game or a capability. A producer is called
+//! through this trait, and everything it emits reaches the device as commands the
+//! core wrote, after the core checked them against what the producer registered.
+
+use crate::frame::ScheduledPass;
+use crate::poses::{mix, Poses, Scope};
+use crate::records::{Geometry, Record, Store};
+use crate::view::ViewMath;
+use crate::RenderCounters;
+use exact_game_core::data::SortedSet;
+use exact_game_core::math::Pose;
+use exact_game_core::{Look, Looks, Owner};
+use exact_gpu_device::{Filter, VertexFormat};
+use std::ops::Range;
+
+/// Something that draws looks: sprites, meshes, text.
+pub trait Producer: 'static {
+    /// Called once, when the producer is added. Declares the looks it draws, its
+    /// shader text, what its bind group holds, the size of its payload record, its
+    /// geometry, and its pipelines, each for one pass role.
+    fn register(&mut self, r: &mut Registrar<'_>);
+    /// Turns changed looks into draw records, payloads and poses of its own. It
+    /// is called for the world's looks and for each view's overlay, each into
+    /// records of its own. Payloads and pose runs are tracked by the scopes whose
+    /// records name them: writes wake those views, or every view for world records.
+    /// Geometry is tracked by the scopes whose validated batches draw it.
+    fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>);
+    /// Draws its batches for one pass in one role. It is called for a pass it
+    /// takes part in ([`Registrar::passes`]): once for the world's records, and
+    /// once for the view's overlay when that has any.
+    fn draw(&self, role: Role, pass: &mut Pass<'_>);
+    /// For the look report: where each of its records lands on the view.
+    fn report(&self, view: &ViewMath, out: &mut Reported<'_>);
+}
+
+/// What a pass is for. A producer takes part in the roles it has a pipeline for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Role {
+    /// Draws colour, testing depth.
+    Color,
+    /// Writes depth and no colour.
+    DepthOnly,
+}
+
+/// How a pipeline's colour joins what its target holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Blend {
+    /// It replaces what is there.
+    Opaque,
+    /// It covers what is there by its alpha. Records are drawn in their order,
+    /// and nothing sorts them by depth.
+    Alpha,
+    /// Adds source colour times source alpha, preserving destination alpha.
+    Add,
+}
+
+/// What a pipeline's shader samples of an earlier pass's texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sampled {
+    /// A colour texture, as `texture_2d<f32>`.
+    Color,
+    /// A depth texture, as `texture_depth_2d`.
+    Depth,
+}
+
+/// The bind group a producer's shaders read their own data through. Group 0 is
+/// the core's: the pass, the poses, and the producer's records in draw order.
+pub const PRODUCER_GROUP: u32 = 1;
+
+/// The bind group a pipeline reads earlier passes' textures through, at the
+/// bindings it declared ([`Pipeline::samples`]).
+pub const INPUT_GROUP: u32 = 2;
+
+/// A producer's pipeline for one role. It is made by [`Pipeline::new`] and its
+/// methods, so it can gain a field without breaking a producer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Pipeline {
+    pub role: Role,
+    /// The vertex stage's entry point in the producer's shader text.
+    pub vertex: &'static str,
+    /// The fragment stage's. `None` draws depth alone.
+    pub fragment: Option<&'static str>,
+    /// The attributes of the vertices it reads, at locations from zero. A batch
+    /// draws it with geometry of this layout.
+    pub layout: Vec<VertexFormat>,
+    pub blend: Blend,
+    /// Whether what it draws is written to depth as well as tested against it.
+    pub depth_write: bool,
+    /// Each texture of an earlier pass it samples: its binding in
+    /// [`INPUT_GROUP`], the name the schedule gave the texture, and its kind.
+    pub samples: Vec<(u32, &'static str, Sampled)>,
+}
+
+impl Pipeline {
+    /// An opaque pipeline that writes depth and no colour, from vertices of
+    /// `layout`, and samples no pass.
+    pub fn new(role: Role, vertex: &'static str, layout: &[VertexFormat]) -> Pipeline {
+        Pipeline {
+            role,
+            vertex,
+            fragment: None,
+            layout: layout.to_vec(),
+            blend: Blend::Opaque,
+            depth_write: true,
+            samples: Vec::new(),
+        }
+    }
+
+    /// Draws colour through a fragment stage.
+    pub fn fragment(mut self, entry: &'static str) -> Pipeline {
+        self.fragment = Some(entry);
+        self
+    }
+
+    pub fn blend(mut self, blend: Blend) -> Pipeline {
+        self.blend = blend;
+        self
+    }
+
+    pub fn depth_write(mut self, write: bool) -> Pipeline {
+        self.depth_write = write;
+        self
+    }
+
+    /// Samples the texture a schedule names `texture`, at `binding` of
+    /// [`INPUT_GROUP`]. A pass it is drawn in declares that it reads the texture.
+    pub fn samples(mut self, binding: u32, texture: &'static str, kind: Sampled) -> Pipeline {
+        self.samples.push((binding, texture, kind));
+        self
+    }
+}
+
+/// Geometry a producer registered, belonging to its renderer lifetime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GeometryId(pub(crate) u32, pub(crate) u32, pub(crate) u64);
+
+/// A pipeline a producer registered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PipelineId(pub(crate) u32);
+
+/// A payload record a producer holds. It names one allocation: once the payload
+/// is freed it names nothing, whatever is allocated in its place. Every use
+/// checks the renderer lifetime as well as the producer and allocation generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PayloadId {
+    pub(crate) index: u32,
+    pub(crate) owner: u32,
+    pub(crate) renderer: u64,
+    pub(crate) generation: u32,
+}
+
+impl PayloadId {
+    /// Its index in the producer's payload buffer, at binding 0 of
+    /// [`PRODUCER_GROUP`].
+    pub fn index(self) -> u32 {
+        self.index
+    }
+}
+
+/// A run of pose slots a producer holds: bones, parts that move. Each slot has
+/// two generations, as an entity's pose has, and is mixed by the frame's phase.
+/// It names one allocation, as a [`PayloadId`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoseRange {
+    pub(crate) first: u32,
+    pub(crate) owner: u32,
+    pub(crate) renderer: u64,
+    pub(crate) len: u32,
+    pub(crate) generation: u32,
+}
+
+impl PoseRange {
+    /// The number of its first slot, which a record carries in a word: a shader
+    /// reads slot `i` of the run with `exact_pose(slot + i)`.
+    pub fn slot(self) -> u32 {
+        self.first
+    }
+
+    pub fn len(self) -> u32 {
+        self.len
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+/// What a producer registered.
+#[derive(Default)]
+pub(crate) struct Registered {
+    pub renderer: u64,
+    pub owner: u32,
+    pub name: &'static str,
+    pub looks: Vec<(u64, &'static str)>,
+    pub shader: String,
+    pub payload: usize,
+    pub wants_poses: bool,
+    pub pose_order: Option<fn(u64, &Pose) -> u64>,
+    /// Each texture: its binding, its size, and its pixels as RGBA bytes.
+    pub textures: Vec<(u32, [u32; 2], Vec<u8>)>,
+    pub samplers: Vec<(u32, Filter)>,
+    pub geometry: Vec<Geometry>,
+    pub pipelines: Vec<Pipeline>,
+    /// The passes it named; empty when it named none.
+    pub passes: Vec<&'static str>,
+}
+
+impl Registered {
+    /// Whether the producer takes part in a pass: it has a pipeline of the pass's
+    /// role, and it named the pass or named none. `all` is a seeded fault: the
+    /// names count for nothing.
+    pub fn draws(&self, pass: &ScheduledPass, all: bool) -> bool {
+        let named = all || self.passes.is_empty() || self.passes.contains(&pass.name);
+        named
+            && self
+                .pipelines
+                .iter()
+                .any(|pipeline| pipeline.role == pass.role)
+    }
+}
+
+/// What a producer declares, once.
+///
+/// It declares and makes nothing: the core creates every resource, assembles every
+/// shader and builds every pipeline from what is declared here, so a producer
+/// holds no device handle and names no format the core did not choose. Binding 0
+/// of its group is its payload buffer; it names the bindings after that.
+pub struct Registrar<'a> {
+    pub(crate) registered: &'a mut Registered,
+}
+
+impl Registrar<'_> {
+    /// The producer's name, in reports and in a shader's diagnostics.
+    pub fn name(&mut self, name: &'static str) {
+        self.registered.name = name;
+    }
+
+    /// Declares a look this producer draws. Its changes reach `sync`.
+    pub fn look<L: Look>(&mut self) {
+        let name = std::any::type_name::<L>();
+        self.registered.looks.push((L::ID, name));
+    }
+
+    /// Requests changed owner poses as well as look changes at each sync.
+    pub fn poses(&mut self) {
+        self.registered.wants_poses = true;
+    }
+
+    /// Gives the order rule for records that opt in with `Draw::ordered_by_pose`.
+    /// Only those records observe moves; an unchanged key writes nothing.
+    pub fn pose_order(&mut self, order: fn(u64, &Pose) -> u64) {
+        self.registered.pose_order = Some(order);
+    }
+
+    /// The producer's WGSL. It follows the core's text, which declares group 0
+    /// and `exact_record`, `exact_pose`, `exact_world` and `exact_clip`.
+    pub fn shader(&mut self, wgsl: impl Into<String>) {
+        self.registered.shader = wgsl.into();
+    }
+
+    /// The size in bytes of one payload record: a positive multiple of four. A
+    /// producer that allocates none declares none.
+    pub fn payload(&mut self, bytes: usize) {
+        self.registered.payload = bytes;
+    }
+
+    /// A texture the producer samples, at a binding of its group: `rgba` is its
+    /// pixels, four bytes each, row by row from the top.
+    pub fn texture(&mut self, binding: u32, size: [u32; 2], rgba: Vec<u8>) {
+        self.registered.textures.push((binding, size, rgba));
+    }
+
+    /// A sampler at a binding of the producer's group.
+    pub fn sampler(&mut self, binding: u32, filter: Filter) {
+        self.registered.samplers.push((binding, filter));
+    }
+
+    /// Vertices of a layout, and the indices that draw them, or `None` to draw
+    /// them in order. Its size is fixed; [`Records::vertices`] rewrites a range.
+    /// Geometry lives with its producer: there is no free or replacement that
+    /// could make an existing id name different geometry.
+    ///
+    /// # Panics
+    /// When the bytes are not whole vertices of the layout, there is no vertex
+    /// or no index, or an index is past the vertices.
+    pub fn geometry(
+        &mut self,
+        layout: &[VertexFormat],
+        vertices: Vec<u8>,
+        indices: Option<Vec<u32>>,
+    ) -> GeometryId {
+        let geometry = Geometry::new(self.registered.name, layout, vertices, indices);
+        self.registered.geometry.push(geometry);
+        GeometryId(
+            self.registered.geometry.len() as u32 - 1,
+            self.registered.owner,
+            self.registered.renderer,
+        )
+    }
+
+    /// A pipeline. A producer may register several for one role and choose among
+    /// them by batch; a role with none is one it takes no part in.
+    ///
+    /// # Panics
+    /// When a colour pipeline has no fragment stage, or a depth-only one has one.
+    pub fn pipeline(&mut self, pipeline: Pipeline) -> PipelineId {
+        if (pipeline.role == Role::Color) != pipeline.fragment.is_some() {
+            crate::refusal::pipeline_stage(
+                self.registered.name,
+                crate::refusal::role_name(pipeline.role),
+                if pipeline.fragment.is_some() {
+                    ""
+                } else {
+                    "out"
+                },
+            );
+        }
+        self.registered.pipelines.push(pipeline);
+        PipelineId(self.registered.pipelines.len() as u32 - 1)
+    }
+
+    /// The passes the producer is drawn in, by the names a schedule gives them
+    /// ([`ScheduledPass::named`]). A producer that names none is drawn in every
+    /// pass of a role it has a pipeline for.
+    pub fn passes(&mut self, names: &[&'static str]) {
+        self.registered.passes.extend(names);
+    }
+}
+
+/// The looks of one producer that changed since it last read them.
+///
+/// It holds no world and yields only declared looks. An opted-in producer also
+/// receives its record owners' logical poses, retained per scope until consumed.
+/// Buffer rotation never changes the value returned by `pose`.
+pub struct Changes<'a> {
+    pub(crate) looks: &'a Looks,
+    pub(crate) rows: &'a [(Owner, u64)],
+    /// Every row is gone: the view they were declared in is.
+    pub(crate) gone: bool,
+    pub(crate) moved: &'a [(Owner, Pose)],
+    pub(crate) pose: Option<&'a dyn Fn(&Owner) -> Pose>,
+}
+
+impl<'a> Changes<'a> {
+    /// Owners with records of this producer whose pose changed, once per owner.
+    pub fn changed_poses(&self) -> impl Iterator<Item = (&Owner, &Pose)> {
+        self.moved.iter().map(|(owner, pose)| (owner, pose))
+    }
+    /// The current scoped pose; refuses use without opting in at registration.
+    pub fn pose(&self, owner: &Owner) -> Pose {
+        match self.pose {
+            Some(pose) => pose(owner),
+            None => crate::refusal::pose_access(),
+        }
+    }
+
+    /// Each changed row of the look `L`: its owner, and its value now, or `None`
+    /// when the row is gone. A row may be yielded more than once, and after a
+    /// restore every row the producer was given is yielded again.
+    pub fn of<L: Look>(&self) -> impl Iterator<Item = (&'a Owner, Option<&'a L>)> + '_ {
+        let rows = self.rows.iter().filter(|(_, look)| *look == L::ID);
+        let value = |owner| self.looks.row::<L>(owner).filter(|_| !self.gone);
+        rows.map(move |(owner, _)| (owner, value(owner).map(|row| row.0)))
+    }
+}
+
+/// What a producer says of a record. It is made by [`Draw::new`] and its methods;
+/// the core adds the record's pose slot from its owner.
+///
+/// It is not made field by field, so it can gain a field without breaking a
+/// producer:
+///
+/// ```compile_fail,E0639
+/// use exact_game_render_core::*;
+///
+/// let draw = Draw { sort: 0, payload: None, words: [7, 0], poses: None, clip: 0 };
+/// ```
+///
+/// ```
+/// use exact_game_render_core::*;
+///
+/// let draw = Draw::new(0).words([7, 0]);
+/// assert_eq!((draw.words, draw.payload), ([7, 0], None));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Draw {
+    /// As [`Record::sort`]. `u64::MAX` is not a key.
+    pub sort: u64,
+    /// As [`Record::payload`].
+    pub payload: Option<PayloadId>,
+    /// As [`Record::words`].
+    pub words: [u32; 2],
+    /// As [`Record::poses`].
+    pub poses: Option<PoseRange>,
+    /// As [`Record::clip`].
+    pub clip: u32,
+    /// Whether this record uses the registered pose order rule.
+    pub ordered_by_pose: bool,
+}
+
+impl Draw {
+    /// A record drawn in the order of `sort`, with no payload, zero words, no
+    /// poses of its own and no clip.
+    pub fn new(sort: u64) -> Draw {
+        Draw {
+            sort,
+            payload: None,
+            words: [0; 2],
+            poses: None,
+            clip: 0,
+            ordered_by_pose: false,
+        }
+    }
+
+    /// Subscribes this record alone to the registered pose order rule.
+    /// `Records::set` refuses it unless a pose order rule was registered.
+    pub fn ordered_by_pose(mut self, ordered: bool) -> Draw {
+        self.ordered_by_pose = ordered;
+        self
+    }
+
+    pub fn payload(mut self, payload: PayloadId) -> Draw {
+        self.payload = Some(payload);
+        self
+    }
+
+    pub fn words(mut self, words: [u32; 2]) -> Draw {
+        self.words = words;
+        self
+    }
+
+    pub fn poses(mut self, poses: PoseRange) -> Draw {
+        self.poses = Some(poses);
+        self
+    }
+
+    pub fn clip(mut self, clip: u32) -> Draw {
+        self.clip = clip;
+        self
+    }
+}
+
+/// Where a producer writes its records, its payloads and its poses.
+///
+/// A producer names an owner and a part of it, never a record's index or an
+/// owner's pose slot: the core gives a record its slot from its owner, so a
+/// producer cannot draw at another owner's pose, and it reaches no record, payload
+/// or geometry but its own.
+pub struct Records<'a> {
+    pub(crate) store: &'a mut Store,
+    pub(crate) scope: Scope,
+    pub(crate) poses: &'a mut Poses,
+    pub(crate) geometry: &'a mut [Geometry],
+    pub(crate) counters: &'a mut RenderCounters,
+    pub(crate) producer: &'static str,
+    pub(crate) owner: u32,
+    pub(crate) renderer: u64,
+    /// The size of a payload record, as registered.
+    pub(crate) payload: usize,
+    /// Scopes whose referenced allocations changed.
+    /// Bounded by the world's scope plus the renderer's attached views.
+    pub(crate) shared: &'a mut SortedSet<Scope>,
+    /// Seeded faults: records drawn in the order made; an order rewritten to its
+    /// end; a producer's poses written as breaks; a free taken unchecked.
+    pub(crate) faults: [bool; 4],
+}
+
+impl Records<'_> {
+    fn sized(&self, bytes: &[u8]) {
+        if bytes.len() != self.payload || self.payload == 0 {
+            crate::refusal::payload_size(self.producer, bytes.len(), self.payload);
+        }
+    }
+
+    /// Refuses a token from any other renderer lifetime.
+    fn renderer(&self, identity: u64) {
+        if !self.faults[3] && identity != self.renderer {
+            crate::refusal::foreign_renderer();
+        }
+    }
+
+    /// Counts references to a live payload; refuses a freed allocation.
+    fn held(&mut self, payload: PayloadId) -> u32 {
+        self.renderer(payload.renderer);
+        if self.faults[3] {
+            return 0;
+        }
+        if payload.owner != self.owner {
+            crate::refusal::foreign_payload();
+        }
+        let named = self
+            .store
+            .payloads
+            .named(payload)
+            .map(|named| named.values().sum());
+        match named {
+            Some(named) => named,
+            None => crate::refusal::unheld_payload(self.producer, payload.index),
+        }
+    }
+
+    /// As [`Records::held`], of a run of poses.
+    fn run(&mut self, range: PoseRange) -> u32 {
+        self.renderer(range.renderer);
+        if self.faults[3] {
+            return 0;
+        }
+        if range.owner != self.owner {
+            crate::refusal::foreign_poses();
+        }
+        let named = self.poses.named(range).map(|named| named.values().sum());
+        match named {
+            Some(named) => named,
+            None => crate::refusal::unheld_poses(self.producer, range.first),
+        }
+    }
+
+    /// Allocates a payload record, the lowest free, and writes it. The producer
+    /// holds it until it frees it; any number of its records may name it.
+    ///
+    /// # Panics
+    /// When `bytes` is not the size the producer registered.
+    pub fn payload(&mut self, bytes: &[u8]) -> PayloadId {
+        self.sized(bytes);
+        let (payload, marked) = self.store.payloads.take(bytes, self.owner, self.renderer);
+        self.counters.bytes_uploaded += marked;
+        self.counters.payloads_written += 1;
+        payload
+    }
+
+    /// Rewrites a payload record: every record that names it is drawn with it,
+    /// in every view.
+    ///
+    /// # Panics
+    /// When the payload was freed.
+    pub fn update_payload(&mut self, payload: PayloadId, bytes: &[u8]) {
+        self.sized(bytes);
+        self.held(payload);
+        self.counters.bytes_uploaded += self.store.payloads.mirror.set(payload.index, bytes);
+        self.counters.payloads_written += 1;
+        if let Some(users) = self.store.payloads.named(payload) {
+            self.shared.extend(users.keys().copied());
+        }
+    }
+
+    /// Frees a payload record, once the records that named it are removed or
+    /// name another.
+    ///
+    /// # Panics
+    /// When a record still names it, or it was freed already; nothing changes.
+    pub fn free_payload(&mut self, payload: PayloadId) {
+        if !self.faults[3] {
+            let named = self.held(payload);
+            if named != 0 {
+                crate::refusal::live_payload(self.producer, payload.index, named);
+            }
+        }
+        self.store.payloads.give(payload);
+    }
+
+    /// The record of `part` of `owner`, if it has one.
+    pub fn record(&self, owner: &Owner, part: u32) -> Option<Record> {
+        self.store.get(&(self.scope, owner.clone(), part))
+    }
+
+    /// Makes the record of `part` of `owner` what `draw` says, adding it when the
+    /// owner has none.
+    ///
+    /// # Panics
+    /// When `draw` names a payload or a run of poses the producer does not hold,
+    /// a clip, or the sort key `u64::MAX`.
+    pub fn set(&mut self, owner: &Owner, part: u32, mut draw: Draw) {
+        if u16::try_from(part).is_err() {
+            crate::refusal::part_limit();
+        }
+        if let Some(payload) = draw.payload {
+            self.held(payload);
+        }
+        if let Some(run) = draw.poses {
+            self.run(run);
+        }
+        if draw.clip != 0 {
+            crate::refusal::clip_unsupported(self.producer);
+        }
+        if draw.sort == u64::MAX {
+            crate::refusal::sort_max(self.producer);
+        }
+        if self.faults[0] {
+            draw.sort = 0;
+        }
+        if draw.ordered_by_pose && self.store.pose_order.is_none() {
+            crate::refusal::pose_rule();
+        }
+        let key = (self.scope, owner.clone(), part);
+        let marked = self.store.set(key, &draw, self.poses, self.faults[1]);
+        self.counters.bytes_uploaded += marked;
+        self.counters.records_written += 1;
+    }
+
+    /// Removes the record of `part` of `owner`, and returns it, so its producer
+    /// can free what it named.
+    pub fn remove(&mut self, owner: &Owner, part: u32) -> Option<Record> {
+        let key = (self.scope, owner.clone(), part);
+        let (record, marked) = self.store.remove(&key, self.poses, self.faults[1])?;
+        self.counters.bytes_uploaded += marked;
+        self.counters.records_removed += 1;
+        Some(record)
+    }
+
+    /// Allocates a run of `len` pose slots, the lowest that fits. Each holds the
+    /// identity until it is written.
+    pub fn poses(&mut self, len: u32) -> PoseRange {
+        if len == 0 {
+            crate::refusal::empty_poses(self.producer);
+        }
+        self.poses.take_run(len, self.owner, self.renderer)
+    }
+
+    /// Writes slot `at` of a run at the tick now. The slot's pose at the tick
+    /// before stays, so a frame mixes the two; its first pose is in both.
+    ///
+    /// # Panics
+    /// When `at` is past the run, or the run was freed.
+    pub fn pose(&mut self, range: PoseRange, at: u32, pose: &Pose) {
+        self.run(range);
+        if at >= range.len {
+            crate::refusal::pose_slot(self.producer, at, range.len);
+        }
+        let marked = self.poses.write(range.first + at, pose, self.faults[2]);
+        self.counters.bytes_uploaded += marked;
+        if let Some(users) = self.poses.named(range) {
+            self.shared.extend(users.keys().copied());
+        }
+    }
+
+    /// Frees a run, once the records that named it ([`Draw::poses`]) are removed
+    /// or name another.
+    ///
+    /// # Panics
+    /// When a record still names it, or it was freed already; nothing changes.
+    pub fn free_poses(&mut self, range: PoseRange) {
+        if !self.faults[3] {
+            let named = self.run(range);
+            if named != 0 {
+                crate::refusal::live_poses(self.producer, range.first, named);
+            }
+        }
+        self.poses.give_run(range);
+    }
+
+    /// Rewrites vertices of a geometry, from vertex `first`.
+    ///
+    /// # Panics
+    /// When `bytes` is not whole vertices, or runs past the geometry's end.
+    pub fn vertices(&mut self, geometry: GeometryId, first: u32, bytes: &[u8]) {
+        self.renderer(geometry.2);
+        if !self.faults[3] && geometry.1 != self.owner {
+            crate::refusal::foreign_geometry();
+        }
+        let vertices = &mut self.geometry[geometry.0 as usize].vertices;
+        let stride = vertices.stride();
+        let count = (bytes.len() / stride) as u32;
+        if !bytes.len().is_multiple_of(stride) || first + count > vertices.len() {
+            crate::refusal::vertices_range(self.producer, bytes.len(), first, vertices.len());
+        }
+        for (at, vertex) in bytes.chunks_exact(stride).enumerate() {
+            self.counters.bytes_uploaded += vertices.set(first + at as u32, vertex);
+        }
+        self.shared.extend(
+            self.geometry[geometry.0 as usize]
+                .scopes
+                .iter()
+                .filter(|scope| self.store.len(**scope) > 0)
+                .copied(),
+        );
+    }
+}
+
+/// One draw of a pass: a range of a geometry, drawn once for each record of a
+/// span, through a pipeline. It is made by [`Batch::new`] and its methods.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Batch {
+    pub pipeline: PipelineId,
+    pub geometry: GeometryId,
+    /// The first index and how many, or vertices of a geometry with no indices.
+    /// `None`: all of them.
+    pub range: Option<(u32, u32)>,
+    /// Added to each index, or the first vertex of a geometry with no indices.
+    pub base_vertex: i32,
+    /// The records drawn: those whose sort keys are in this range, which are
+    /// together in the draw order.
+    pub keys: Range<u64>,
+}
+
+impl Batch {
+    /// The whole of a geometry, once for every record.
+    pub fn new(pipeline: PipelineId, geometry: GeometryId) -> Batch {
+        Batch {
+            pipeline,
+            geometry,
+            range: None,
+            base_vertex: 0,
+            keys: 0..u64::MAX,
+        }
+    }
+
+    pub fn range(mut self, first: u32, count: u32) -> Batch {
+        self.range = Some((first, count));
+        self
+    }
+
+    pub fn base_vertex(mut self, base: i32) -> Batch {
+        self.base_vertex = base;
+        self
+    }
+
+    pub fn keys(mut self, keys: Range<u64>) -> Batch {
+        self.keys = keys;
+        self
+    }
+}
+
+pub(crate) struct CheckedBatch {
+    pub pipeline: u32,
+    pub geometry: u32,
+    pub indexed: bool,
+    pub range: (u32, u32, i32),
+    pub spans: Vec<(u32, u32)>,
+    pub scope: Scope,
+}
+
+/// One pass, as one producer draws into it.
+///
+/// It draws batches of the producer's own records and issues nothing else: no
+/// device command is reachable through it, and the core checks each batch against
+/// what the producer registered before it writes a command.
+pub struct Pass<'a> {
+    pub(crate) collected: Option<&'a mut Vec<CheckedBatch>>,
+    pub(crate) store: &'a Store,
+    pub(crate) scope: Scope,
+    pub(crate) registered: &'a Registered,
+    /// The pass of the schedule this is.
+    pub(crate) pass: &'a ScheduledPass,
+    pub(crate) validate_reads: bool,
+    pub(crate) unchecked: bool,
+    pub(crate) draws: &'a mut u64,
+}
+
+impl Pass<'_> {
+    /// The name the schedule gave the pass: a producer that is drawn in several
+    /// tells them apart by it.
+    pub fn name(&self) -> &'static str {
+        self.pass.name
+    }
+
+    /// How many of the producer's records this call draws: the world's, or the
+    /// view's overlay.
+    pub fn records(&self) -> u32 {
+        self.store.len(self.scope)
+    }
+
+    /// Draws a batch: one device draw for each chunk of the order its records
+    /// are in. The shader finds an instance's record with `exact_record`.
+    ///
+    /// # Panics
+    /// When the pipeline is not of the pass's role, the geometry is not of the
+    /// pipeline's layout, the range or the base vertex reaches past the geometry,
+    /// or the pipeline samples a texture the pass does not declare it reads.
+    /// Reporting counts draws without validating texture bindings.
+    pub fn draw(&mut self, batch: Batch) {
+        let (name, pass) = (self.registered.name, self.pass.name);
+        if !self.unchecked && batch.geometry.2 != self.registered.renderer {
+            crate::refusal::batch_renderer(name, pass);
+        }
+        let pipeline = self.registered.pipelines.get(batch.pipeline.0 as usize);
+        let geometry = self
+            .registered
+            .geometry
+            .get(batch.geometry.0 as usize)
+            .filter(|_| batch.geometry.1 == self.registered.owner);
+        let (Some(pipeline), Some(geometry)) = (pipeline, geometry) else {
+            crate::refusal::batch_unregistered(name, pass);
+        };
+        if pipeline.role != self.pass.role {
+            crate::refusal::batch_role(
+                name,
+                pass,
+                crate::refusal::role_name(pipeline.role),
+                crate::refusal::role_name(self.pass.role),
+            );
+        }
+        if pipeline.layout != geometry.layout {
+            crate::refusal::batch_layout(
+                name,
+                pass,
+                crate::refusal::VertexFormats(&geometry.layout),
+                crate::refusal::VertexFormats(&pipeline.layout),
+            );
+        }
+        let (first, count) = batch.range.unwrap_or((0, geometry.len()));
+        let indexed = geometry.indices.is_some();
+        let end = first.checked_add(count);
+        let inside = end.is_some_and(|end| end <= geometry.len());
+        let (lowest, highest) = match inside && count > 0 {
+            true => geometry.reach(first, count),
+            false => (0, 0),
+        };
+        let vertices = geometry.vertices.len() as i64;
+        let base = batch.base_vertex as i64;
+        if !(inside && lowest as i64 + base >= 0 && (highest as i64 + base) < vertices) {
+            crate::refusal::batch_range(name, pass, count, first, base, geometry.len(), vertices);
+        }
+        for (_, texture, _) in &pipeline.samples {
+            if self.validate_reads && !self.pass.reads.contains(texture) {
+                crate::refusal::batch_sample(name, pass, texture);
+            }
+        }
+        let spans = self.store.spans(self.scope, &batch.keys);
+        *self.draws += spans.len() as u64;
+        if let Some(collected) = &mut self.collected {
+            collected.push(CheckedBatch {
+                pipeline: batch.pipeline.0,
+                geometry: batch.geometry.0,
+                indexed,
+                range: (first, count, batch.base_vertex),
+                spans,
+                scope: self.scope,
+            });
+        }
+    }
+}
+
+/// One of a producer's records, with its pose at the frame's phase.
+pub struct Posed<'a> {
+    pub owner: &'a Owner,
+    pub record: Record,
+    /// The payload record it names; empty when it names none.
+    pub payload: &'a [u8],
+    /// Its owner's pose.
+    pub pose: Pose,
+    pub(crate) pair: &'a dyn Fn(u32) -> (Pose, Pose),
+    pub(crate) phase: f32,
+}
+
+impl Posed<'_> {
+    /// Slot `at` of the run of poses the record is drawn with, at the frame's
+    /// phase.
+    ///
+    /// # Panics
+    /// When the record has no run, or `at` is past it.
+    pub fn bone(&self, at: u32) -> Pose {
+        let Some(range) = self.record.poses.filter(|range| at < range.len) else {
+            crate::refusal::bone_missing();
+        };
+        let (before, now) = (self.pair)(range.first + at);
+        mix(before, now, self.phase)
+    }
+}
+
+/// Where a record lands on a view. It is made by [`Placed::new`] and its methods.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Placed {
+    /// Its rectangle in pixels from the view's top left: left, top, right, bottom.
+    pub rect: [f32; 4],
+    /// Its depth, 1 nearest and 0 farthest.
+    pub depth: f32,
+    pub layer: i32,
+    pub tint: [u8; 4],
+}
+
+impl Placed {
+    /// A record that covers `rect` at `depth`, on layer zero, white.
+    pub fn new(rect: [f32; 4], depth: f32) -> Placed {
+        Placed {
+            rect,
+            depth,
+            layer: 0,
+            tint: [255; 4],
+        }
+    }
+
+    pub fn layer(mut self, layer: i32) -> Placed {
+        self.layer = layer;
+        self
+    }
+
+    pub fn tint(mut self, tint: [u8; 4]) -> Placed {
+        self.tint = tint;
+        self
+    }
+}
+
+/// One record a view draws, in a look report.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Seen {
+    /// The entity or the instance it is drawn for.
+    pub owner: Owner,
+    /// The name its producer registered.
+    pub producer: &'static str,
+    /// Whether it is of the view's overlay, and so in no other view.
+    pub overlay: bool,
+    /// The record itself: its pose slot, its payload, its words.
+    pub record: Record,
+    pub placed: Placed,
+}
+
+/// Where a producer reports its records.
+///
+/// It yields the producer's own records and their poses, and takes back where each
+/// lands; it reaches no other producer's records and no world.
+pub struct Reported<'a> {
+    pub(crate) store: &'a Store,
+    pub(crate) scope: Scope,
+    pub(crate) pair: &'a dyn Fn(u32) -> (Pose, Pose),
+    pub(crate) phase: f32,
+    pub(crate) producer: &'static str,
+    pub(crate) seen: &'a mut Vec<Seen>,
+}
+
+impl Reported<'_> {
+    /// Calls `place` with each record in draw order, and reports it where `place`
+    /// says it lands. `None` reports nothing: the view does not show the record.
+    pub fn each(&mut self, mut place: impl FnMut(&Posed<'_>) -> Option<Placed>) {
+        for (owner, record) in self.store.drawn(self.scope) {
+            let (before, now) = (self.pair)(record.pose);
+            let payload = record
+                .payload
+                .map(|payload| self.store.payloads.mirror.get(payload.index));
+            let posed = Posed {
+                owner,
+                record: *record,
+                payload: payload.unwrap_or(&[]),
+                pose: mix(before, now, self.phase),
+                pair: self.pair,
+                phase: self.phase,
+            };
+            if let Some(placed) = place(&posed) {
+                self.seen.push(Seen {
+                    owner: owner.clone(),
+                    producer: self.producer,
+                    overlay: self.scope.is_some(),
+                    record: *record,
+                    placed,
+                });
+            }
+        }
+    }
+}
