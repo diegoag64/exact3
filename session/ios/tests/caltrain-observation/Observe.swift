@@ -23,19 +23,28 @@ final class Observe: XCTestCase {
         let glassReading = observe {
             try comparison(in: edge, relativeTo: app.frame) {
                 try tap(ink, "Ink button")
+                try waitForMaterial(app, "Ink", suffix: "composed by the surface")
             }
         }
 
         let deckReading = observe {
             try tap(glass, "Glass button")
+            try waitForMaterial(app, "Glass", suffix: "refracted by the aurora")
             try tap(app.buttons["deck-toggle"], "Deck toggle")
             let deck = app.descendants(matching: .any)["deck"].firstMatch
             let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "card-")).firstMatch
             for _ in 0..<3 where !card.isHittable && scroll.exists { scroll.swipeUp() }
             guard deck.exists else { throw ObservationFailure("the deck did not appear") }
-            return try comparison(in: deck.frame.intersection(app.frame), relativeTo: app.frame) {
-                try tap(card, "departure card")
+            guard card.isHittable else { throw ObservationFailure("departure card is not hittable") }
+            let id = card.identifier
+            let witness = URL(fileURLWithPath: focusWitnessPath, isDirectory: true)
+            let pixels = try comparison(in: deck.frame.intersection(app.frame), relativeTo: app.frame) {
+                try id.write(to: witness.appendingPathComponent("request"), atomically: true, encoding: .utf8)
+                try waitForFile(witness.appendingPathComponent("ready"), "the turn witness was not ready for \(id)")
+                try tap(app.buttons[id], "departure card \(id)")
+                try waitForFile(witness.appendingPathComponent("committed"), "the tap did not commit focus for \(id)")
             }
+            return ["card": id, "pixels": pixels] as [String: Any]
         }
         let stationReading = observe {
             let picker = app.buttons["change-station"]
@@ -52,6 +61,7 @@ final class Observe: XCTestCase {
             let observed = XCTNSPredicateExpectation(predicate: expected, object: hint)
             return XCTWaiter.wait(for: [observed], timeout: 5) == .completed
         }
+        // The caller brackets these readings with the app's committed turn record.
         let census = try JSONSerialization.data(withJSONObject: [
             "station": stationReading, "glass": glassReading, "stack": deckReading,
         ])
@@ -66,6 +76,21 @@ final class Observe: XCTestCase {
     private func tap(_ element: XCUIElement, _ name: String) throws {
         guard element.isHittable else { throw ObservationFailure("\(name) is not hittable") }
         element.tap()
+    }
+
+    private func waitForMaterial(_ app: XCUIApplication, _ name: String, suffix: String) throws {
+        let label = app.staticTexts.containing(NSPredicate(format: "label ENDSWITH %@", suffix)).firstMatch
+        guard label.waitForExistence(timeout: 5) else {
+            throw ObservationFailure("the \(name) tap did not present the expected material text")
+        }
+    }
+
+    private func waitForFile(_ file: URL, _ failure: String) throws {
+        let exists = NSPredicate { _, _ in FileManager.default.fileExists(atPath: file.path) }
+        let observed = XCTNSPredicateExpectation(predicate: exists, object: nil)
+        guard XCTWaiter.wait(for: [observed], timeout: 5) == .completed else {
+            throw ObservationFailure(failure)
+        }
     }
 
     private func comparison(in region: CGRect, relativeTo window: CGRect, change: () throws -> Void) throws -> Int {

@@ -1,6 +1,6 @@
 use super::*;
 use exact_apple_tool::calls_wire::AppCallRequest;
-use exact_engine_api::{Cause, Verdict};
+use exact_engine_api::{Cause, Turn, Verdict};
 
 pub(super) struct Scratch(pub(super) PathBuf, pub(super) exact_session::CarrierStarts);
 
@@ -251,13 +251,18 @@ fn seed_automatic_insets(host: &mut Ios) {
 fn caltrain_census_requires_changed_pixels_and_the_observed_key() {
     use serde_json::json;
 
-    let findings = |row| census_findings(serde_json::from_value(row).unwrap());
+    let turns = [surface_turn(Verdict::Accepted)];
+    let findings = |row| census_findings(serde_json::from_value(row).unwrap(), &turns);
     assert_eq!(
-        findings(json!({"station":true, "glass":0, "stack":25})),
+        findings(
+            json!({"station":true, "glass":0, "stack":{"card":"card-departure", "pixels":25}})
+        ),
         (vec!["glass pixels", "result hover"], Vec::<String>::new()),
     );
     assert_eq!(
-        findings(json!({"station":false, "glass":25, "stack":0})),
+        findings(
+            json!({"station":false, "glass":25, "stack":{"card":"card-departure", "pixels":0}})
+        ),
         (
             vec!["station key", "stack pixels", "result hover"],
             Vec::<String>::new(),
@@ -291,6 +296,65 @@ fn caltrain_census_requires_changed_pixels_and_the_observed_key() {
     );
 }
 
+#[test]
+fn caltrain_census_reports_uncommitted_surface_taps() {
+    for (pixels, turns) in [
+        (0, vec![]),
+        (25, vec![surface_turn(Verdict::CommitRefused)]),
+    ] {
+        let census = serde_json::from_value(serde_json::json!({
+            "station": true, "glass": pixels, "stack": {"card": "card-departure", "pixels": pixels},
+        }))
+        .unwrap();
+        assert_eq!(
+            census_findings(census, &turns),
+            (
+                vec!["result hover"],
+                vec![
+                    "glass pixels: the Ink tap did not commit a material change".into(),
+                    "stack pixels: the departure card tap did not commit a focus change".into(),
+                ],
+            ),
+        );
+    }
+}
+
+#[test]
+fn caltrain_census_refuses_a_different_departures_focus_write() {
+    let census = serde_json::from_value(serde_json::json!({
+        "station": true, "glass": 25, "stack": {"card": "card-other", "pixels": 0},
+    }))
+    .unwrap();
+    assert_eq!(
+        census_findings(census, &[surface_turn(Verdict::Accepted)]),
+        (
+            vec!["result hover"],
+            vec!["stack pixels: the departure card tap did not commit a focus change".into()],
+        ),
+    );
+}
+
+fn surface_turn(verdict: Verdict) -> Turn {
+    use exact_engine_api::{Event, Write};
+    Turn {
+        index: 0,
+        cause: Cause::Event(Event::Press { node: 1 }),
+        reads: vec![],
+        writes: [("material", r#""ink""#), ("focus", r#""departure""#)]
+            .into_iter()
+            .map(|(slot, value)| Write {
+                slot: slot.into(),
+                value: value.into(),
+                source: None,
+            })
+            .collect(),
+        verdict,
+        released: vec![],
+        cancelled: vec![],
+        url: "/".into(),
+    }
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(untagged)]
 enum Observation<T> {
@@ -302,21 +366,66 @@ enum Observation<T> {
 struct Census {
     station: Observation<bool>,
     glass: Observation<u64>,
-    stack: Observation<u64>,
+    stack: Observation<StackReading>,
 }
 
-fn census_findings(census: Census) -> (Vec<&'static str>, Vec<String>) {
+#[derive(Debug, serde::Deserialize)]
+struct StackReading {
+    card: String,
+    pixels: u64,
+}
+
+fn committed_focus(turns: &[Turn], card: &str) -> bool {
+    let Some(departure) = card.strip_prefix("card-").filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    turns
+        .iter()
+        .rev()
+        .filter(|turn| turn.verdict == Verdict::Accepted)
+        .flat_map(|turn| turn.writes.iter().rev())
+        .find(|write| write.slot == "focus")
+        .is_some_and(|write| {
+            serde_json::from_str::<String>(&write.value).is_ok_and(|value| value == departure)
+        })
+}
+
+fn census_findings(census: Census, turns: &[Turn]) -> (Vec<&'static str>, Vec<String>) {
     let (mut remaining, mut failures) = (Vec::new(), Vec::new());
     match census.station {
         Observation::Observed(true) => {}
         Observation::Observed(false) => remaining.push("station key"),
         Observation::Failed { error } => failures.push(format!("station key: {error}")),
     }
-    for (name, observation) in [
-        ("glass pixels", census.glass),
-        ("stack pixels", census.stack),
+    let committed_writes = || {
+        turns
+            .iter()
+            .filter(|turn| turn.verdict == Verdict::Accepted)
+            .flat_map(|turn| &turn.writes)
+    };
+    let (stack, focused) = match census.stack {
+        Observation::Observed(reading) => (
+            Observation::Observed(reading.pixels),
+            committed_focus(turns, &reading.card),
+        ),
+        Observation::Failed { error } => (Observation::Failed { error }, false),
+    };
+    for (name, observation, witnessed, missing) in [
+        (
+            "glass pixels",
+            census.glass,
+            committed_writes().any(|write| write.slot == "material" && write.value == r#""ink""#),
+            "the Ink tap did not commit a material change",
+        ),
+        (
+            "stack pixels",
+            stack,
+            focused,
+            "the departure card tap did not commit a focus change",
+        ),
     ] {
         match observation {
+            Observation::Observed(_) if !witnessed => failures.push(format!("{name}: {missing}")),
             Observation::Observed(0) => remaining.push(name),
             Observation::Observed(_) => {}
             Observation::Failed { error } => failures.push(format!("{name}: {error}")),
@@ -335,9 +444,10 @@ fn check_remaining_coverage(host: &mut Ios) {
     }
     let home = host.send(Record::Open("/".into()));
     assert!(matches!(home.result, Ok(Answered::Opened(Ok(ref url))) if url == "/"));
-    let observation = observe_caltrain(host).expect("read Caltrain pixels and key through XCTest");
+    let (observation, turns) =
+        observe_caltrain(host).expect("read Caltrain pixels, key and committed turns");
     eprintln!("Caltrain UIKit census: {observation:?}");
-    let (mut remaining, failures) = census_findings(observation);
+    let (mut remaining, failures) = census_findings(observation, &turns);
     assert!(
         failures.is_empty(),
         "UIKit census observation failed:\n{}",
@@ -378,7 +488,7 @@ fn caltrain_census_observers_own_distinct_projects() {
     );
 }
 
-fn observe_caltrain(host: &Ios) -> Result<Census, String> {
+fn observe_caltrain(host: &mut Ios) -> Result<(Census, Vec<Turn>), String> {
     use crate::control_session_tests::{xcode, xcode_command};
     use exact_apple_tool::{root, run, strings};
 
@@ -396,9 +506,14 @@ fn observe_caltrain(host: &Ios) -> Result<Census, String> {
     }
     let source = include_str!("../tests/caltrain-observation/Observe.swift");
     let bundle = checked(serde_json::to_string(&host.product.identifier))?;
+    let witness = dir.0.join("focus-witness");
+    checked(fs::create_dir(&witness))?;
+    let witness_path = checked(serde_json::to_string(&witness))?;
     checked(fs::write(
         dir.0.join("Observe.swift"),
-        format!("{source}\nprivate let bundleIdentifier = {bundle}\n"),
+        format!(
+            "{source}\nprivate let bundleIdentifier = {bundle}\nprivate let focusWitnessPath = {witness_path}\n"
+        ),
     ))?;
     let derived = dir.0.join("build");
     xcode(xcode_command(
@@ -412,13 +527,28 @@ fn observe_caltrain(host: &Ios) -> Result<Census, String> {
         "id={}",
         host.device_id().ok_or("Caltrain has no simulator")?
     );
-    let log = xcode(xcode_command(
+    let read_turns = |host: &mut Ios| -> Result<Vec<Turn>, String> {
+        let response = host
+            .call_exchange(AppCallRequest::Inspect)
+            .map_err(|error| error.message)?;
+        Ok(response
+            .inspection
+            .ok_or("Caltrain returned no turn record")?
+            .turns)
+    };
+    let before = read_turns(host)?;
+    let command = xcode_command(
         &developer,
         &project,
         &derived,
         &destination,
         "test-without-building",
-    )?)?;
+    )?;
+    let log = std::thread::scope(|scope| {
+        let run = scope.spawn(move || xcode(command));
+        witness_focus_tap(&witness, || run.is_finished(), || read_turns(host))?;
+        run.join().map_err(|_| "the Caltrain observer panicked")?
+    })?;
     let mut records = log
         .lines()
         .filter_map(|line| line.trim().strip_prefix("CALTRAIN-CENSUS "));
@@ -426,7 +556,41 @@ fn observe_caltrain(host: &Ios) -> Result<Census, String> {
     if records.next().is_some() {
         return Err("XCTest wrote more than one Caltrain census".into());
     }
-    checked(serde_json::from_str(record))
+    let after = read_turns(host)?;
+    let turns = after
+        .strip_prefix(before.as_slice())
+        .ok_or("Caltrain's turn history changed during the observation")?;
+    Ok((checked(serde_json::from_str(record))?, turns.to_vec()))
+}
+
+fn witness_focus_tap(
+    witness: &Path,
+    finished: impl Fn() -> bool,
+    mut read_turns: impl FnMut() -> Result<Vec<Turn>, String>,
+) -> Result<(), String> {
+    let request = witness.join("request");
+    let pause = Duration::from_millis(50);
+    while !finished() && !request.is_file() {
+        std::thread::sleep(pause);
+    }
+    if finished() {
+        return Ok(());
+    }
+    let card = checked(fs::read_to_string(request))?;
+    let before = read_turns()?;
+    checked(fs::write(witness.join("ready"), []))?;
+    let end = Instant::now() + Duration::from_secs(6);
+    while !finished() && Instant::now() < end {
+        let turns = read_turns()?;
+        let since_tap = turns
+            .strip_prefix(before.as_slice())
+            .ok_or("Caltrain's turn history changed during the card tap")?;
+        if committed_focus(since_tap, &card) {
+            return checked(fs::write(witness.join("committed"), []));
+        }
+        std::thread::sleep(pause);
+    }
+    Ok(())
 }
 
 fn texts(host: &mut Ios, id: &str) -> Vec<String> {

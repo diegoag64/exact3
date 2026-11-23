@@ -3,7 +3,7 @@
 # in 03bfc8d0 changes attribution within these totals.
 # Includes the image paths and the settled navigation, clipping and border projections.
 applier_lines = 3608 # Adds 15 lines for pending UIKit field edits and echo settlement.
-swift_lines = 5145 # Counts the same 15 added field lines across Swift selections.
+swift_lines = 5157 # Adds 15 lines for field settlement and 12 for the Canvas wake arm.
 
 # While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
 # the ceiling returns to the M0 figure or below when the shell replaces the interim.

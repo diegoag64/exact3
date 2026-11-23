@@ -212,7 +212,6 @@ const SWIFT_VECTORS: &[&str] = &["-Xcc", "-DVECTORS"];
 const SWIFT_NATIVE_HINTS: &[&str] = &["-Xcc", "-DNATIVE_HINTS"];
 const SWIFT_SCENE_ADMISSION: &[&str] = &["-Xcc", "-DSCENE_ADMISSION"];
 const SWIFT_OBSERVATION: &[&str] = &["-D", "OBSERVATION"];
-
 enum BuildAction<'a> {
     Compile,
     Link,
@@ -405,7 +404,7 @@ fn build_at(
     ) = (
         false, false, false, false, false, false, false, false, false, false, false,
     );
-    let (mut test_identifiers, mut accessibility_hidden) = (false, false);
+    let (mut test_identifiers, mut accessibility_hidden, mut prompt_fields) = (false, false, false);
     let mut vectors = false;
     let (mut field_policy, mut field_input, mut field_keys, mut hover) =
         (false, false, false, false);
@@ -473,7 +472,6 @@ fn build_at(
             images && (resident.is_some() || crate::selection::image_control_hit(&plan));
         accessibility = resident.is_some() || crate::selection::accessibility(&plan);
         test_identifiers = resident.is_some() || crate::selection::test_identifiers(&plan);
-
         visual_effects |= crate::selection::visual_effects(&plan);
         snap |= crate::selection::snap(&plan);
         if visual_effects {
@@ -519,10 +517,12 @@ fn build_at(
         field = resident.is_some() || crate::selection::native(&plan, "Field");
         field_policy = resident.is_some() || crate::selection::field_policy(&plan);
         if let Some(canvas) = canvas_product {
+            prompt_fields = canvas.prompt_fields;
             field_change = canvas.field_change;
             field_keys = canvas.field_keys;
             hover = canvas.hover;
         } else {
+            prompt_fields = alerts && field && crate::selection::prompt_fields(&plan);
             field_change = resident.is_some()
                 || crate::selection::field_handles(&plan, exact_plan::EventKind::Change);
             field_keys = resident.is_some()
@@ -1018,15 +1018,16 @@ fn build_at(
     }
     if let Some((_, _, kind)) = resident.filter(|(_, _, kind)| kind.draws()) {
         args.extend(prebuilt::Recipe::new(kind).swift_defines());
-        if accessibility_hidden {
-            args.extend(strings(&["-D", "ACCESSIBILITY_HIDDEN"]));
-        }
         args.extend(strings(&["-D", "FIELD_POLICY", "-D", "FIELD_INPUT"]));
-        if field_keys {
-            args.extend(strings(&["-D", "FIELD_KEYS"]));
-        }
-        if hover {
-            args.extend(strings(&["-D", "HOVER"]));
+        for (needed, flag) in [
+            (accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
+            (prompt_fields, "PROMPT_FIELDS"),
+            (field_keys, "FIELD_KEYS"),
+            (hover, "HOVER"),
+        ] {
+            if needed {
+                args.extend(strings(&["-D", flag]));
+            }
         }
         if canvas_images {
             args.extend(strings(&["-D", "IMAGES", "-D", "IMAGE_CONTROL_HIT"]));
@@ -1056,6 +1057,7 @@ fn build_at(
             (typography, "TYPOGRAPHY"),
             (native_hints, "NATIVE_HINTS"),
             (alerts, "ALERTS"),
+            (prompt_fields, "PROMPT_FIELDS"),
             (visual_effects, "VISUAL_STYLE"),
             (snap, "SNAP"),
             (nav_chrome, "NAV_CHROME"),

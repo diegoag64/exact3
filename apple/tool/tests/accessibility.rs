@@ -155,8 +155,22 @@ fn the_product_screen_links_the_reader_of_state_and_hello_does_not() -> Result<(
 }
 
 fn socket_path(fixture: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("aimg-access-{fixture}-{}.sock", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "accessibility-{fixture}-{}.sock",
+        std::process::id()
+    ))
 }
+
+#[test]
+fn the_resident_accessibility_socket_names_its_fixture() {
+    let expected = format!("accessibility-products-{}.sock", std::process::id());
+    let path = socket_path("products");
+    assert_eq!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(expected.as_str())
+    );
+}
+
 fn open_resident(_pid: i32, fixture: &str) -> Result<std::os::unix::net::UnixStream> {
     use std::{
         io::{BufRead, BufReader, Write},
@@ -339,6 +353,7 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
     for (name, contract) in [
         ("hidden-region-access", "hidden-region.contract"),
         ("hidden-prompt-access", "hidden-prompt.contract"),
+        ("self-hidden-prompt-access", "self-hidden-prompt.contract"),
     ] {
         for development in [true, false] {
             device.install(&build::build_app_from(
@@ -432,7 +447,7 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
         eprintln!("{line}");
     }
     assert!(
-        report.contains("Executed 9 tests, with 0 failures"),
+        report.contains("Executed 12 tests, with 0 failures"),
         "{report}"
     );
     device.delete()

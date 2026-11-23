@@ -236,7 +236,7 @@ final class SessionView: UIView {
 #if FIELD
     var adoptedPromptFields: Set<UInt32> = []
     func adoptPromptField(_ id: UInt32, _ field: UITextField) {
-#if ACCESSIBILITY_HIDDEN
+#if ACCESSIBILITY_HIDDEN || PROMPT_FIELDS
         field.accessibilityElementsHidden = !seeded("prompt-loses-hidden") && views[id]?.accessibilityElementsHidden == true
 #endif
         if let replaced = views[id] as? UITextField { retireField(id, replaced) }
@@ -818,7 +818,7 @@ final class SessionView: UIView {
 #endif
             mount(id, ordering: orderSet.contains(id), framing: frameSet.contains(id))
 #if ACCESSIBILITY_HIDDEN
-            projectHidden(id)
+            worked("hidden-visit", id); projectHidden(id)
 #endif
             #if SCROLL || NOTES
             if let scroll = placement(id)?.0 as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
@@ -1282,7 +1282,7 @@ final class SessionView: UIView {
         exact_identifier_cursor_free(testIdentifiers.cursor); testIdentifiers = TestIdentifiers()
 #endif
 #if CLOCK
-        wake.cancel()
+        wake.dispose()
 #endif
 #if REPORTS
         reports.cancel()

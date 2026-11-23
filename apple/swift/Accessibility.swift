@@ -171,17 +171,17 @@ extension SessionView {
         }
         func project(_ id: UInt32) -> Bool {
             guard projected.insert(id).inserted else { return false }
-            worked("hidden-visit", id)
             guard let view = views[id] else { return true }
             let hidden = scene.inert(id) || (!seeded("hidden-reachable") && concealed(Int64(id)))
             if view.accessibilityElementsHidden != hidden { view.accessibilityElementsHidden = hidden }
             return true
         }
         return ({ _ = project($0) }, {
-            if self.seeded("hidden-rewalks-mounted") { projected.removeAll() }
+            let revisit = self.seeded("hidden-rewalks-mounted")
             var pending = self.seeded("hidden-visits-retained") ? scene.all : changed
             while let id = pending.popLast() {
-                if project(id) { pending.append(contentsOf: scene.children(id)) }
+                self.worked("hidden-visit", id)
+                if project(id) || revisit { pending.append(contentsOf: scene.children(id)) }
             }
         })
     }

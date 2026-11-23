@@ -716,6 +716,37 @@ pub fn alerts(plan: &exact_plan::Plan) -> bool {
     })
 }
 
+pub(crate) fn prompt_fields(plan: &exact_plan::Plan) -> bool {
+    use exact_kernel::{NodeType, PropId};
+    use exact_plan::{BindingKind, NodesId};
+
+    let alert_role = ["alertdialog".into()];
+    plan.nodes.iter().enumerate().any(|(index, field)| {
+        if field.node_type != NodeType::TextInput as u8 {
+            return false;
+        }
+        let (mut parent, mut arm) = (Some(NodesId(index as u32)), None);
+        loop {
+            if let Some(id) = parent {
+                let node = plan.node(id);
+                if node.bindings.iter().map(|id| plan.binding(id)).any(|row| {
+                    row.kind == BindingKind::Prop
+                        && row.id == PropId::AccessibilityRole as u16
+                        && names_role(plan, row.expr, &alert_role)
+                }) {
+                    return true;
+                }
+                (parent, arm) = (node.parent, node.arm);
+            } else if let Some(id) = arm {
+                let region = plan.region(plan.arm(id).region);
+                (parent, arm) = (region.parent, region.arm);
+            } else {
+                return false;
+            }
+        }
+    })
+}
+
 fn native_style_group(plan: &exact_plan::Plan, group: &str) -> bool {
     let scene: serde_json::Value =
         serde_json::from_str(include_str!("../../../scene/tables/scene.json")).unwrap();

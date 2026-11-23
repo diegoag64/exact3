@@ -13,6 +13,7 @@ pub(super) struct CanvasProduct {
     pub field_keys: bool,
     pub hover: bool,
     pub accessibility_hidden: bool,
+    pub prompt_fields: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -23,6 +24,7 @@ struct Configuration {
     field_keys: bool,
     hover: bool,
     accessibility_hidden: bool,
+    prompt_fields: bool,
     seek_clock: bool,
 }
 
@@ -42,6 +44,7 @@ impl Configuration {
             field_keys,
             hover,
             accessibility_hidden: crate::selection::accessibility_hidden(plan),
+            prompt_fields: crate::selection::prompt_fields(plan),
             seek_clock: field_events && crate::selection::clock(plan),
         }
     }
@@ -125,6 +128,7 @@ pub(super) fn prepare(
         field_keys: configuration.field_keys,
         hover: configuration.hover,
         accessibility_hidden: configuration.accessibility_hidden,
+        prompt_fields: configuration.prompt_fields,
         fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
     })
 }

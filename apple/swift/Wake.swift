@@ -1,9 +1,6 @@
 import UIKit
-// The session clock's one wake (LLP 1172.005 E1). After each turn the engine says its next
-// deadline; one DispatchSourceTimer is armed for it, or none when nothing is due. A wake posts
-// the clock's reading through the session's queue. No polling and no display link: an idle
-// app holds no timer. The leeway is the timers' declared tolerance or a tenth of the wait,
-// the tolerance Apple's energy guidance asks of a timer, so the system can coalesce wakes.
+// One timer posts the clock reading for the engine's deadline (LLP 1172.005 E1).
+// The leeway is the declared tolerance or a tenth of the wait.
 func hostNow() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000 }
 #if CAPTURED_CLOCK
 final class WakeArm {
@@ -12,7 +9,6 @@ final class WakeArm {
     init(_ raw: OpaquePointer, _ due: Double) { self.raw = raw; self.due = due }
     deinit { exact_armed_deadline_release(raw) }
 }
-
 final class Wake {
     private(set) var timer: DispatchSourceTimer?
     private(set) var arm: WakeArm?
@@ -22,7 +18,6 @@ final class Wake {
     var armedAt: Double? { arm?.due }
     private(set) var wakes = 0
     var live = false
-
     func rearm(_ host: SessionView) {
         guard live, let session = host.session else { return cancel() }
         var at = 0.0, leeway = 0.0, raw: OpaquePointer?
@@ -56,7 +51,6 @@ final class Wake {
                         repeating: .never, leeway: .microseconds(Int(leeway * 1000)))
         source.resume()
     }
-
     func fire(_ host: SessionView, _ token: WakeArm, now: Double) {
         let current = arm === token
 #if CAPTURED_INPUT_ACCEPTANCE
@@ -77,13 +71,13 @@ final class Wake {
             rearm(host)
         }
     }
-
     func cancel() {
         timer?.cancel(); timer = nil; arm = nil
 #if CAPTURED_INPUT_ACCEPTANCE
         installedHandler = nil
 #endif
     }
+    func dispose() { cancel() }
 }
 #else
 final class Wake {
@@ -102,21 +96,39 @@ final class Wake {
             return cancel()
         }
         guard at != armedAt else { return }
-        let source = timer ?? DispatchSource.makeTimerSource(queue: .main)
-        if timer == nil {
-            source.setEventHandler { [weak self, weak host] in if let host = host { self?.fire(host) } }
-            source.resume(); timer = source
+        cancel()
+        let source = DispatchSource.makeTimerSource(queue: .main)
+        let handler = { [weak self, weak host, weak source] in
+            guard let self, let host else { return }
+#if CANVAS_ACCEPTANCE
+            if CommandLine.arguments.contains("--unscoped-canvas-wake") { self.fire(host); return }
+#endif
+            guard let source, self.timer === source, host.session == session else { return }
+            self.fire(host)
         }
+        source.setEventHandler(handler: handler)
+#if CANVAS_ACCEPTANCE
+        host.canvasPixels.captureWake(handler)
+#endif
+        timer = source
         armedAt = at
         source.schedule(deadline: DispatchTime(uptimeNanoseconds: UInt64(max(0, at) * 1_000_000)), repeating: .never,
                         leeway: .microseconds(Int(leeway * 1000)))
+        source.resume()
     }
-    func fire(_ host: SessionView) {
-        wakes += 1; armedAt = nil
+    private func fire(_ host: SessionView) {
         guard let session = host.session else { return }
+        cancel()
+        wakes += 1
         if !exact_session_wake(session, hostNow()) { host.refuse(host.sessionError()) }
         host.take()
     }
     func cancel() { timer?.cancel(); timer = nil; armedAt = nil }
+    func dispose() {
+#if CANVAS_ACCEPTANCE
+        if CommandLine.arguments.contains("--keep-canvas-clock-ownership") { return cancel() }
+#endif
+        cancel(); live = false
+    }
 }
 #endif

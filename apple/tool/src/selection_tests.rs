@@ -447,14 +447,79 @@ fn accessibility_hidden_follows_the_hidden_state_binding() {
 }
 
 #[test]
-fn accessibility_hidden_follows_region_parents() {
+fn accessibility_hidden_follows_each_region_parent() {
+    for (form, region) in [
+        ("if", "if present"),
+        ("for", "for index in range(2) key=index"),
+    ] {
+        let source = format!(
+            "component App\n  state concealed = true\n  state present = true\n  view\n    row aria-hidden=concealed\n      {region}\n        text \"Leaf\"\n"
+        );
+        let mut plan = contract::compile(&source).expect("compile one region form");
+        assert_eq!(plan.regions.len(), 1, "{form}");
+        assert!(
+            accessibility_hidden(&plan),
+            "{form} needs hidden projection"
+        );
+
+        // Drop the region's parent edge without changing either authored node.
+        assert!(plan.regions[0].parent.take().is_some(), "{form}");
+        assert!(
+            !accessibility_hidden(&plan),
+            "{form} accepted the missing parent seed"
+        );
+    }
+}
+
+#[test]
+fn a_self_hidden_prompt_field_needs_no_descendant_projection() {
     let plan = contract::compile(include_str!(
-        "../tests/accessibility/hidden-region.contract"
+        "../tests/accessibility/self-hidden-prompt.contract"
     ))
-    .expect("compile both region forms");
-    assert_eq!(plan.regions.len(), 2);
-    assert!(
-        accessibility_hidden(&plan),
-        "rows with only region children need projection"
+    .expect("compile the self-hidden prompt");
+    assert!(alerts(&plan));
+    assert!(native(&plan, "Field"));
+    assert!(!accessibility_hidden(&plan));
+}
+
+#[test]
+fn prompt_adoption_is_selected_only_for_fields_inside_alerts() {
+    check_prompt_fields(prompt_fields);
+}
+
+#[test]
+#[should_panic(expected = "prompt adoption selection")]
+fn a_field_beside_an_alert_cannot_select_prompt_adoption() {
+    check_prompt_fields(|plan| alerts(plan) && native(plan, "Field"));
+}
+
+fn check_prompt_fields(select: impl Fn(&exact_plan::Plan) -> bool) {
+    let check = |source, selected| {
+        let plan = contract::compile(source).unwrap();
+        assert!(alerts(&plan) && native(&plan, "Field"));
+        assert_eq!(select(&plan), selected, "prompt adoption selection");
+    };
+    check(
+        include_str!("../tests/accessibility/self-hidden-prompt.contract"),
+        true,
+    );
+    check(
+        include_str!("../tests/accessibility/field-beside-alert.contract"),
+        false,
+    );
+    check(
+        r#"component App
+  state shown = true
+  action save
+    shown = false
+  view
+    dialog id="notice" role="alertdialog"
+      text "Enter a value."
+      if shown
+        input aria-label="Prompt"
+      button "Save" press=save command="close" commandfor="notice"
+      button "Cancel" command="close" commandfor="notice"
+"#,
+        true,
     );
 }

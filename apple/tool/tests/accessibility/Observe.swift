@@ -66,8 +66,8 @@ final class Observe: XCTestCase {
     func testReleaseHiddenRegions() { hiddenRegions("release") }
     func testHiddenRegionsSeed() { hiddenRegions("development", seed: true) }
 
-    func hiddenPrompt(_ flavor: String, seed: Bool = false) {
-        let subject = XCUIApplication(bundleIdentifier: "org.exact.skeleton.hidden-prompt-access.\(flavor)")
+    func hiddenPrompt(_ flavor: String, fixture: String = "hidden-prompt-access", seed: Bool = false) {
+        let subject = XCUIApplication(bundleIdentifier: "org.exact.skeleton.\(fixture).\(flavor)")
         if seed { subject.launchArguments = ["--applier-seed", "prompt-loses-hidden"] }
         subject.launch()
         defer { subject.terminate() }
@@ -78,17 +78,21 @@ final class Observe: XCTestCase {
         guard open.waitForExistence(timeout: 5) else { return XCTFail("the prompt invoker is missing") }
         open.tap()
         guard cancel.waitForExistence(timeout: 5) else { return XCTFail("the hidden prompt did not open") }
-        XCTAssertEqual(alert.textFields.count, seed ? 1 : 0, "adopted field under a hidden row")
+        XCTAssertEqual(alert.textFields.count, seed ? 1 : 0, "adopted field retains its hidden state")
         cancel.tap()
         let reveal = subject.buttons["Reveal prompt field"]
         guard reveal.waitForExistence(timeout: 5) else { return XCTFail("the prompt did not close") }
         reveal.tap()
         open.tap()
         guard cancel.waitForExistence(timeout: 5) else { return XCTFail("the visible prompt did not open") }
-        XCTAssertTrue(field.exists, "adopted field under a visible row")
+        XCTAssertTrue(field.exists, "adopted field becomes accessible once revealed")
     }
 
     func testDevelopmentHiddenPrompt() { hiddenPrompt("development") }
     func testReleaseHiddenPrompt() { hiddenPrompt("release") }
     func testHiddenPromptSeed() { hiddenPrompt("development", seed: true) }
+
+    func testDevelopmentSelfHiddenPrompt() { hiddenPrompt("development", fixture: "self-hidden-prompt-access") }
+    func testReleaseSelfHiddenPrompt() { hiddenPrompt("release", fixture: "self-hidden-prompt-access") }
+    func testSelfHiddenPromptSeed() { hiddenPrompt("development", fixture: "self-hidden-prompt-access", seed: true) }
 }

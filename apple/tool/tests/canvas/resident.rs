@@ -7,6 +7,8 @@ use exact_apple_tool::{
 use exact_session_host::{Answered, Host, Record};
 use exact_session_ios::Ios;
 use serde_json::Value;
+
+mod wake;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -242,7 +244,9 @@ fn wait_for_witness(path: &Path, ready: impl Fn(&Value) -> bool) -> Result<Value
 #[ignore = "builds and launches the release Canvas 2D product on a simulator"]
 fn release_canvas_presents_only_accepted_drawings() -> Result<(), String> {
     let staged = stage(&output(), "release-app", serde_json::json!({}))?;
-    check_pixels(&release(&staged, "canvas-witness")?)
+    check_pixels(&release(&staged, "canvas-witness")?)?;
+    wake::a_retired_canvas_wake_cannot_fire_the_replacement_timer()?;
+    canvas_hidden_projection_is_recorded_for_the_plan_that_uses_it()
 }
 
 fn release(staged: &Path, name: &str) -> Result<Value, String> {
@@ -979,6 +983,50 @@ fn check_image_revision(row: &Value) -> Result<(), String> {
         return Err(format!(
             "the revision did not present the decoded image with natural size: {row}"
         ));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "records app-specific Canvas Swift invocations"]
+fn canvas_hidden_projection_is_recorded_for_the_plan_that_uses_it() -> Result<(), String> {
+    use exact_apple_tool::build::resident::Resident;
+
+    let out = output();
+    let drawing = "      canvas surface=rectangle(20,\"#14954a\") width=40 height=32\n";
+    for (app, source, hidden, prompt) in [
+        ("canvas-visible-row", format!("component App\n  view\n    row\n{drawing}"), false, false),
+        ("canvas-hidden-row", format!("component App\n  state concealed = true\n  view\n    row aria-hidden=concealed\n{drawing}"), true, false),
+        ("canvas-prompt-field", format!("{}{drawing}", include_str!("../accessibility/self-hidden-prompt.contract")), false, true),
+    ] {
+        let staged = stage(&out, app, serde_json::json!({}))?;
+        fs::write(staged.join("app.contract"), source).map_err(|error| error.to_string())?;
+        let product = Resident::launch(app, &out.join("publications").join(app), &staged)
+            .map_err(|error| error.to_string())?;
+        let swift =
+            &product.build().publication.as_ref().unwrap().selection["swift flag selection"];
+        eprintln!("{app}: {} executable bytes, {} Swift bytes; {swift}",
+            product.executable_bytes, product.ledger["swift:ExactHello"]);
+        for (flag, expected) in [("ACCESSIBILITY_HIDDEN", hidden), ("PROMPT_FIELDS", prompt)] {
+            let check = |invocation: &str| {
+                let args: Vec<_> = invocation.split_whitespace().collect();
+                let copies = args.windows(2).filter(|pair| *pair == ["-D", flag]).count();
+                if copies == usize::from(expected) {
+                    Ok(())
+                } else {
+                    Err(format!("{app}: expected {flag} {expected}, recorded {copies} definitions"))
+                }
+            };
+            check(swift)?;
+            let pair = format!("-D {flag}");
+            let seed = if expected {
+                assert_eq!(swift.matches(&pair).count(), 1, "{swift}");
+                swift.replacen(&pair, "", 1)
+            } else {
+                format!("{swift} {pair}")
+            };
+            eprintln!("Canvas build record seed refused: {}", check(&seed).unwrap_err());
+        }
     }
     Ok(())
 }
