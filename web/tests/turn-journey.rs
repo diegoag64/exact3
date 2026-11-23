@@ -150,10 +150,10 @@ fn delivery_startup_publications() {
                     "      link href=\"/other\" testId=\"away\"\n",
                     "        text \"Other\""
                 ),
-                &format!(concat!(
-                    "      text `${{first}}|${{second}}` testId=\"query\"\n",
+                concat!(
+                    "      text `${first}|${second}` testId=\"query\"\n",
                     "      text top(nav).url testId=\"route-url\"\n",
-                    "      text `${{restores}}` testId=\"restores\"\n",
+                    "      text `${restores}` testId=\"restores\"\n",
                     "      for label in [\"draft\"] key=label\n",
                     "        input value=draft input=restore testId=label aria-label=\"Draft\"\n",
                     "        input input=restore testId=\"kept-input\" aria-label=\"Kept input\"\n",
@@ -168,7 +168,7 @@ fn delivery_startup_publications() {
                     "      box height=900 flex-shrink=0\n",
                     "      text \"Fragment target\" id=\"target\"\n",
                     "      box height=900 flex-shrink=0",
-                )),
+                ),
             ),
             (
                 "            if visit.name == \"other\"\n",

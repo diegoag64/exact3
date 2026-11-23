@@ -1105,17 +1105,15 @@ fn lower_checked(
                 Opcode::Call => {
                     let mut forwards = false;
                     if let Some(nav) = navigation.as_mut() {
-                        match Stdlib::from_wire(id as u8) {
-                            Some(
-                                f @ (Stdlib::Go | Stdlib::Push | Stdlib::Replace | Stdlib::Open),
-                            ) => {
-                                if let Some(address) = stack.last() {
-                                    hint_values(address, nav.hints);
-                                    forwards =
-                                        address.carried && matches!(f, Stdlib::Go | Stdlib::Push);
-                                }
+                        if let Some(
+                            f @ (Stdlib::Go | Stdlib::Push | Stdlib::Replace | Stdlib::Open),
+                        ) = Stdlib::from_wire(id as u8)
+                        {
+                            if let Some(address) = stack.last() {
+                                hint_values(address, nav.hints);
+                                forwards =
+                                    address.carried && matches!(f, Stdlib::Go | Stdlib::Push);
                             }
-                            _ => {}
                         }
                     }
                     Some(Entry {

@@ -751,9 +751,8 @@ pub(crate) fn script(
         view = crate::routes::instances(
             plan,
             authored,
-            &mut head,
+            (&mut head, &mut js),
             view,
-            &mut js,
             census,
             startup,
             &instance_slots,

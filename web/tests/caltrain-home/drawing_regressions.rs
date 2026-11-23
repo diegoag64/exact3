@@ -417,7 +417,7 @@ fn loop_drawer_uses_the_element_type_at_each_checked_list_maximum() {
         for (expected, actual, _) in &layouts {
             assert_eq!(
                 actual.as_slice(),
-                [expected.clone()],
+                std::slice::from_ref(expected),
                 "development={development}"
             );
         }

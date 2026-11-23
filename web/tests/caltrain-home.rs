@@ -401,7 +401,11 @@ panic = "abort"
                 .arg(destination)
                 .arg(&wasm)
                 .status()
-                .unwrap()
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "Cannot run the pinned llvm-strip: {error}. Run rustup component add llvm-tools"
+                    )
+                })
                 .success(),
             "strip the drawer; install the pinned toolchain's llvm-tools component"
         );

@@ -436,15 +436,17 @@ fn trial(app: &Path, out: &Path, kind: Kind, candidate: &Paint) -> Result<Value,
         release.route_cases, ended.route_cases,
         "release route table"
     );
-    for file in ["routes.json"] {
-        let read = |dir: &str| fs::read(out.join(dir).join(file)).ok();
-        assert_eq!(read("live"), read("fresh"), "development route table");
-        assert_eq!(
-            read("release-before"),
-            read("release"),
-            "release route table bytes"
-        );
-    }
+    let read_routes = |dir: &str| fs::read(out.join(dir).join("routes.json")).ok();
+    assert_eq!(
+        read_routes("live"),
+        read_routes("fresh"),
+        "development route table"
+    );
+    assert_eq!(
+        read_routes("release-before"),
+        read_routes("release"),
+        "release route table bytes"
+    );
     let record = json!({
         "styles":table["styles"],"sites":table["sites"],
         "fullStyles":full_table["styles"],"fullSites":full_table["sites"],
@@ -878,7 +880,7 @@ fn a_kept_edit_reuses_the_installed_fingerprint_of_a_twenty_megabyte_asset() {
         );
         assert_eq!(retained.asset_work, (0, 0));
         let permissions = fs::metadata(&asset).unwrap().permissions();
-        fs::set_permissions(&asset, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&asset, fs::Permissions::from_mode(0o0)).unwrap();
         let reused = design.prepare_source_edit(after.clone());
         let fork = design.launch_copy().publish(&app.path().join("fork"));
         fs::set_permissions(&asset, permissions).unwrap();

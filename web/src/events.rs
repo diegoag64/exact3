@@ -237,20 +237,19 @@ pub(crate) fn hover(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Hover)
 }
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
+    runtime_for_plan(plan, multiple(plan), input)
+}
+fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
     runtime_for(
         &kinds(plan),
-        multiple(plan),
+        multi,
         input,
         false,
-        None,
-        hover(plan),
         false,
-        false,
-        false,
-        true,
-        (false, false),
-        false,
-        (false, None),
+        &crate::control_emission::RowHooks {
+            retired_events: hover(plan),
+            ..Default::default()
+        },
     )
 }
 const INPUT_RUNTIME: &str = "if(row.event[0]==='input'){n.onbeforeinput=()=>{n._eventEnding=false};n.addEventListener('compositionstart',()=>{n._eventEnding=false;n._eventComposing=true});n.addEventListener('compositionend',e=>{n._eventComposing=false;run(e);n._eventEnding=true});n.addEventListener('input',e=>{if(e.isComposing||n._eventComposing)return;if(n._eventEnding){n._eventEnding=false;return}run(e)});return;}";
@@ -259,16 +258,20 @@ fn runtime_for(
     multi: bool,
     input: bool,
     owned: bool,
-    controls: Option<bool>,
-    retire: bool,
     routed: bool,
-    retain_events: bool,
-    window_rows: bool,
-    contained_reach: bool,
-    measured_reach: (bool, bool),
-    window_scroll: bool,
-    window_margin: (bool, Option<reach::EdgeMargin>),
+    hooks: &crate::control_emission::RowHooks,
 ) -> String {
+    let crate::control_emission::RowHooks {
+        control_dispatch: controls,
+        retired_events: retire,
+        retain_events,
+        window_reach,
+        contained_reach,
+        window_measured_reach,
+        window_scroll,
+        window_margin,
+        ..
+    } = *hooks;
     let rows: Vec<_> = kinds
         .iter()
         .copied()
@@ -335,10 +338,10 @@ fn runtime_for(
     }
     if rows.iter().any(|row| row.attachment == Attachment::Edge) {
         let edge = reach::runtime(
-            window_rows,
+            window_reach,
             contained_reach,
             retire,
-            measured_reach,
+            window_measured_reach,
             kinds.contains(&EventKind::Reachstart),
             window_margin.0,
             window_margin.1,
@@ -424,21 +427,7 @@ pub(crate) fn retirement_turn(
 /// Keep press/input output byte-identical when a plan reaches no new mechanism.
 pub(crate) fn wire(plan: &Plan, runtime: &str, anchor: &str) -> Result<String, String> {
     let multi = multiple(plan);
-    let helper = runtime_for(
-        &kinds(plan),
-        multi,
-        true,
-        false,
-        None,
-        hover(plan),
-        false,
-        false,
-        false,
-        true,
-        (false, false),
-        false,
-        (false, None),
-    );
+    let helper = runtime_for_plan(plan, multi, true);
     if helper.is_empty() {
         return Ok(runtime.into());
     }
@@ -467,21 +456,7 @@ pub(crate) fn row_wire(
     inert: &str,
     routed: bool,
 ) -> Result<(String, String), String> {
-    let helper = runtime_for(
-        kinds,
-        multi,
-        false,
-        cold,
-        rows.control_dispatch,
-        rows.retired_events,
-        routed,
-        rows.retain_events,
-        rows.window_reach,
-        rows.contained_reach,
-        rows.window_measured_reach,
-        rows.window_scroll,
-        rows.window_margin,
-    );
+    let helper = runtime_for(kinds, multi, false, cold, routed, rows);
     let press = "node.onclick=row.press?node._door:null;";
     let click = if rows.retain_events {
         format!(

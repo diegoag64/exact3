@@ -99,8 +99,7 @@ fn seeded_unbound_theme_misses_a_published_shadow_reader() {
         let prepare = |seed| {
             accepted.delta(
                 &WebPlan::new(&next.0),
-                &full.edit_environment,
-                &full.pointer.css,
+                (&full.edit_environment, &full.pointer.css),
                 true,
                 None,
                 Shift::literal(&before, &after, true).unwrap(),

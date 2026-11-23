@@ -11,9 +11,23 @@
 use crate::tags::AttrTarget;
 use exact_kernel::StyleId;
 
-/// `(name, provenance, what it lowers to)`.
+macro_rules! styles {
+    ($(($name:literal, $source:literal, $target:expr),)*) => {
+        /// `(name, provenance, what it lowers to)`.
+        pub const STYLE_NAMES: &[(&str, &str, AttrTarget)] = &[$(($name, $source, $target),)*];
+
+        /// The target of a style attribute, if `name` is one.
+        pub fn lookup(name: &str) -> Option<AttrTarget> {
+            match name {
+                $($name => Some($target),)*
+                _ => None,
+            }
+        }
+    };
+}
+
 #[rustfmt::skip]
-pub const STYLE_NAMES: &[(&str, &str, AttrTarget)] = &[
+styles! {
     ("-exact-control-size", "exact LLP 1069.011.001 D8", AttrTarget::Styles(&[StyleId::ControlSize])),
     ("-exact-corner-style", "exact LLP 1069.011.001 D9", AttrTarget::Styles(&[StyleId::ControlCornerStyle])),
     ("filter", "css CSS Filter Effects 1", AttrTarget::Styles(&[StyleId::Filter])),
@@ -359,7 +373,7 @@ pub const STYLE_NAMES: &[(&str, &str, AttrTarget)] = &[
     ("text-box", "css CSS Inline Layout 3", AttrTarget::Shorthand),
     ("scroll-timeline", "css CSS Scroll Animations 1", AttrTarget::Shorthand),
     ("view-timeline", "css CSS Scroll Animations 1", AttrTarget::Shorthand),
-];
+}
 
 /// Why a literal `n` written as `name` is no value of the press family's
 /// numeric rows, if it is not.
@@ -375,14 +389,6 @@ pub(crate) fn press_refusal(rows: &[StyleId], n: f64, name: &str) -> Option<Stri
     (rows.contains(&StyleId::PressOpacity) && !(0.0..=1.0).contains(&n)).then(|| {
         format!("`{name}` takes a share of the node's own opacity, from 0 to 1 (0.65 is iOS's dim, 1 is none)")
     })
-}
-
-/// The target of a style attribute, if `name` is one.
-pub fn lookup(name: &str) -> Option<AttrTarget> {
-    STYLE_NAMES
-        .iter()
-        .find(|(n, ..)| *n == name)
-        .map(|(.., t)| t.clone())
 }
 
 /// The old spellings an author may still write inside a value, each with

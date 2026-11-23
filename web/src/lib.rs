@@ -595,7 +595,7 @@ fn prepare_inner(
     plan.facts.drawings = drawing::Drawings::read(
         manifest.get("web_drawers"),
         &plan,
-        &map,
+        map,
         &app,
         &mut external_inputs,
         &mut assets,
@@ -687,8 +687,7 @@ fn prepare_inner(
             }
             current.delta(
                 &plan,
-                &environment,
-                &census.pointer.css,
+                (&environment, &census.pointer.css),
                 paint.token,
                 paint.author_color.as_deref(),
                 shift,

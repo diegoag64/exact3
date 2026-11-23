@@ -487,3 +487,4 @@
 {"command":"bun game/fixtures/lantern-field/web/build.mjs","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scenario","seconds":0.131,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-steer","seconds":3.321,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"prepare: rustup component add llvm-tools && bun install --frozen-lockfile\ncheck: cargo test -p exact-static-web -- --test-threads=1","seconds":36.097,"build_seconds":0.0,"evidence":"apportioned"}

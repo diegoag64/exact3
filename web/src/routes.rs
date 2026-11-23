@@ -1162,9 +1162,8 @@ pub(crate) fn entry_frame(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn instances(
     plan: &Plan,
     authored: &Plan,
-    head: &mut String,
+    (head, tail): (&mut String, &mut String),
     mut view: String,
-    tail: &mut String,
     census: &Census,
     startup: bool,
     slots: &InstanceSlots<'_>,

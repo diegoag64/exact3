@@ -1,4 +1,4 @@
-prepare = "bun install --frozen-lockfile && cargo build --locked -p exact-web-bake"
+prepare = "rustup component add llvm-tools && bun install --frozen-lockfile && cargo build --locked -p exact-web-bake"
 check = '''
 export EXACT_CALTRAIN_SITE="${EXACT_HOURLY_PRODUCTS:?the hourly supplies the publication directory}"
 export EXACT_WEB_BAKE="${CARGO_TARGET_DIR:-$PWD/target}/debug/exact-web-bake"

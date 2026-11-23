@@ -179,8 +179,7 @@ impl Publication {
     pub fn delta(
         &self,
         plan: &WebPlan,
-        environment: &str,
-        pointer: &str,
+        (environment, pointer): (&str, &str),
         token: bool,
         author_color: Option<&str>,
         shift: Shift,

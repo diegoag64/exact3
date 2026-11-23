@@ -1,4 +1,4 @@
-prepare = "bun install --frozen-lockfile"
+prepare = "rustup component add llvm-tools && bun install --frozen-lockfile"
 check = "cargo test -p exact-static-web -- --test-threads=1"
 measured_ms = 36097
 budget_ms = 72200
