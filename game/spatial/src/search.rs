@@ -7,7 +7,6 @@ use crate::members::Members;
 use crate::query::View;
 use crate::shape::{clip, magnitude, Wide};
 use crate::Seed;
-use std::collections::btree_map::Range;
 
 /// A cell a request of a batch reaches, and the request's place in the batch.
 pub(crate) type Job = (Key, u32);
@@ -79,23 +78,6 @@ impl<'a> View<'a> {
         self.index.cells.get(key)
     }
 
-    /// Looks a cell up from a cursor that only moves forward, as the keys asked
-    /// for ascend: a few steps from the last cell found, else afresh.
-    fn seek(&self, cursor: &mut Range<'a, Key, Members>, key: &Key) -> Option<&'a Members> {
-        self.index.count(|c| c.cells += 1);
-        for _ in 0..4 {
-            let mut ahead = cursor.clone();
-            match ahead.next() {
-                Some((k, cell)) if k == key => return Some(cell),
-                Some((k, _)) if k < key => *cursor = ahead,
-                _ => return None,
-            }
-        }
-        *cursor = self.index.cells.range::<Key, _>(key..);
-        let found = cursor.clone().next().filter(|(k, _)| *k == key);
-        found.map(|(_, cell)| cell)
-    }
-
     /// Generates, as jobs of request `r`, the keys of a range within the cells
     /// that hold boxes and outside `skip`, when it has no more of them than
     /// `budget` allows, which it then lowers; otherwise generates none, and says
@@ -131,14 +113,18 @@ impl<'a> View<'a> {
     }
 
     /// Walks held cells once for all fallback requests in the round, handing
-    /// `each` the cell, the request and each entry.
-    pub(crate) fn fallback(&self, requests: &[Fallback], mut each: impl FnMut(&Key, u32, u32)) {
+    /// `each` the cell's key, the request and the cell.
+    pub(crate) fn fallback(
+        &self,
+        requests: &[Fallback],
+        mut each: impl FnMut(&Key, u32, &'a Members),
+    ) {
         if requests.is_empty() {
             return;
         }
         let separate = self.index.seeded(Seed::FallbackPerRequest);
         for group in requests.chunks(if separate { 1 } else { requests.len() }) {
-            for (key, cell) in &self.index.cells {
+            for (key, cell) in self.index.cells.iter() {
                 self.index.count(|c| {
                     c.cells += 1;
                     c.fallback_cells += 1;
@@ -146,8 +132,7 @@ impl<'a> View<'a> {
                 for &(r, range, skip) in group {
                     if range.is_none_or(|s| inside(key, s)) && !skip.is_some_and(|s| inside(key, s))
                     {
-                        self.index.count(|c| c.entries += cell.len() as u64);
-                        cell.each(|i| each(key, r, i));
+                        each(key, r, cell);
                     }
                 }
             }
@@ -172,36 +157,31 @@ impl<'a> View<'a> {
         }
     }
 
-    /// Hands every entry of the coarse list to `each`.
-    pub(crate) fn coarse(&self, mut each: impl FnMut(u32)) {
-        if self.index.seeded(Seed::NoCoarse) {
-            return;
-        }
-        let coarse = &self.index.coarse;
-        self.index.count(|c| c.entries += coarse.len() as u64);
-        coarse.each(&mut each);
+    /// The coarse list, which every request walks; under its seed, none.
+    pub(crate) fn coarse(&self) -> Option<&'a Members> {
+        (!self.index.seeded(Seed::NoCoarse)).then_some(&self.index.coarse)
     }
 
     /// One round: looks each cell of the jobs up once (under its seed, once for
-    /// each request), and hands `each` the cell, the request and each entry of
-    /// it. Jobs more than the cells from the least held to the greatest are put
+    /// each request), and hands `each` the cell's key, the request and the
+    /// cell, once for each request that reaches it. Jobs more than the cells from the least held to the greatest are put
     /// in order by counting, and the held cells walked once; fewer are sorted,
     /// and each cell found from the last.
-    pub(crate) fn round(&self, jobs: &mut Jobs, mut each: impl FnMut(&Key, u32, u32)) {
+    pub(crate) fn round(&self, jobs: &mut Jobs, mut each: impl FnMut(&Key, u32, &'a Members)) {
         let (apart, first) = (
             self.index.seeded(Seed::BatchPerRequest),
             self.index.seeded(Seed::BatchFirstOwner),
         );
         let mut keys = 0u64;
-        let mut hand = |key: &Key, cell: &Members, group: &mut [Job]| {
-            group.sort_unstable_by_key(|j| j.1);
+        // A cell's jobs are in request order: they were made so, and both
+        // orderings below keep it.
+        let mut hand = |key: &Key, cell: &'a Members, group: &[Job]| {
             for (j, &(_, r)) in group.iter().enumerate() {
                 if j > 0 && group[j - 1].1 == r {
                     continue;
                 }
                 let r = if first { group[0].1 } else { r };
-                self.index.count(|c| c.entries += cell.len() as u64);
-                cell.each(|i| each(key, r, i));
+                each(key, r, cell);
             }
         };
         let Jobs {
@@ -231,28 +211,33 @@ impl<'a> View<'a> {
                 *to += 1;
             }
             // Each cell's jobs now end where the next cell's begin.
-            for (key, cell) in &self.index.cells {
+            for (key, cell) in self.index.cells.iter() {
                 self.index.count(|c| c.cells += 1);
                 let c = at(key);
                 let start = if c == 0 { 0 } else { buckets[c - 1] as usize };
-                let group = &mut sorted[start..buckets[c] as usize];
+                let group = &sorted[start..buckets[c] as usize];
                 if !group.is_empty() {
                     hand(key, cell, group);
                 }
             }
         } else {
-            list.sort_unstable();
-            let mut cursor = self.index.cells.range::<Key, _>(..);
-            for group in list.chunk_by_mut(|a, b| a.0 == b.0) {
+            // One request's keys are each once; a batch's are put together.
+            if list
+                .first()
+                .is_some_and(|f| list.iter().any(|j| j.1 != f.1))
+            {
+                list.sort_unstable();
+            }
+            for group in list.chunk_by(|a, b| a.0 == b.0) {
                 let key = group[0].0;
                 keys += 1;
                 if !apart {
-                    if let Some(cell) = self.seek(&mut cursor, &key) {
+                    if let Some(cell) = self.lookup(&key) {
                         hand(&key, cell, group);
                     }
                     continue;
                 }
-                for one in group.chunk_by_mut(|a, b| a.1 == b.1) {
+                for one in group.chunk_by(|a, b| a.1 == b.1) {
                     if let Some(cell) = self.lookup(&key) {
                         hand(&key, cell, one);
                     }

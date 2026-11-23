@@ -1,11 +1,13 @@
-//! The entities of a cell, and of the coarse list: a set of indexes kept in
-//! ascending order, in which adding or taking one costs at most one step for
-//! each bit of an index. Storage is amortized constant per edit: vectors double,
-//! so an individual insert or removal can relocate retained nodes or free slots.
-//! Growth bytes count that possible relocation separately from logical shifts.
+//! The entities of a cell, and of the coarse list: their boxes laid out to be
+//! walked, in one run for each layer mask they hold. The index keeps where in
+//! its run each entry is, so adding, taking or reshaping one finds its run by
+//! its mask and touches no other entry but the last of its run, which a taking
+//! moves into the gap. Storage is amortized constant per edit: vectors double,
+//! so an individual insert can relocate a run. Growth bytes count that possible
+//! relocation separately from logical shifts.
 
-/// What an edit of a set cost: the nodes it compared the index with, and the
-/// indexes it moved to make room or close a gap.
+/// What an edit of a set cost: the run masks it compared the entry's with, the
+/// entries it moved to close a gap, and the bytes growth may have relocated.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Cost {
     pub compared: u64,
@@ -13,32 +15,42 @@ pub(crate) struct Cost {
     pub growth: u64,
 }
 
-/// A crit-bit tree of indexes in one arena: a branch splits its indexes by one
-/// bit, a higher bit nearer the root, so a walk from the root reads an index's
-/// bits from the highest down and the tree is never deeper than 32 branches.
-/// Under its seed it is a sorted list instead, which shifts what follows an
-/// edit.
+/// One entry as a cell keeps it: its box, its index, and whether its box
+/// reaches more than one cell. Thirty-two bytes, so a walk reads two to a
+/// cache line and fetches nothing else to reject one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Item {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+    pub index: u32,
+    pub spread: bool,
+}
+
+impl Item {
+    /// The box's six coordinates as bits.
+    pub fn bits(&self) -> [u32; 6] {
+        let (a, b) = (self.min, self.max);
+        [a[0], a[1], a[2], b[0], b[1], b[2]].map(f32::to_bits)
+    }
+}
+
+/// The entries of one layer mask, in no order.
+#[derive(Clone, Debug)]
+pub(crate) struct Run {
+    pub mask: u32,
+    pub items: Vec<Item>,
+}
+
+/// A cell's entries, in runs by mask. Under its seed, taking one shifts every
+/// entry after it in its run.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Members {
-    nodes: Vec<Node>,
-    growth: Growth,
-    free: Vec<u32>,
-    root: Option<u32>,
+    pub runs: Vec<Run>,
     len: u32,
-    sorted: Option<Vec<u32>>,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Node {
-    Leaf(u32),
-    Branch { bit: u32, child: [u32; 2] },
-}
-
-/// Where a node is linked from: a branch and its side, or the root.
-type Link = Option<(u32, usize)>;
-
-fn side(index: u32, bit: u32) -> usize {
-    (index >> bit & 1) as usize
+    /// How many of its entries reach other cells too.
+    pub spread: u32,
+    shifting: bool,
+    growth: Growth,
 }
 
 /// Counts initialized bytes that growth may relocate, even if an allocator can
@@ -62,185 +74,92 @@ impl Growth {
 }
 
 impl Members {
-    /// An empty set; a sorted list that shifts, when `shifting`.
+    /// An empty set; one that shifts, when `shifting`.
     pub fn new(shifting: bool) -> Members {
         Members {
-            sorted: shifting.then(Vec::new),
+            shifting,
             ..Members::default()
         }
     }
 
     pub fn len(&self) -> usize {
-        match &self.sorted {
-            Some(list) => list.len(),
-            None => self.len as usize,
-        }
+        self.len as usize
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    /// The run of a mask, if the cell holds one; and the masks compared.
+    fn run(&self, mask: u32, cost: &mut Cost) -> Result<usize, usize> {
+        cost.compared += u64::from(usize::BITS - self.runs.len().leading_zeros());
+        self.runs.binary_search_by_key(&mask, |r| r.mask)
     }
 
-    /// Hands every index to `each`, ascending.
-    pub fn each(&self, mut each: impl FnMut(u32)) {
-        if let Some(list) = &self.sorted {
-            return list.iter().for_each(|i| each(*i));
-        }
-        let Some(root) = self.root else { return };
-        let (mut stack, mut top) = ([0u32; 34], 1);
-        stack[0] = root;
-        while top > 0 {
-            top -= 1;
-            match self.nodes[stack[top] as usize] {
-                Node::Leaf(index) => each(index),
-                Node::Branch { child, .. } => {
-                    stack[top] = child[1];
-                    stack[top + 1] = child[0];
-                    top += 2;
-                }
-            }
-        }
-    }
-
-    /// Adds an index, or takes it out; nothing when it is already in, or out.
-    pub fn edit(&mut self, index: u32, add: bool) -> Cost {
-        if let Some(list) = &mut self.sorted {
-            let at = list.binary_search(&index);
-            let compared = u64::from(usize::BITS - list.len().leading_zeros());
-            let moved = match (at, add) {
-                (Err(at), true) => list.len() - at,
-                (Ok(at), false) => list.len() - at - 1,
-                _ => 0,
-            } as u64;
-            match (at, add) {
-                (Err(at), true) => list.insert(at, index),
-                (Ok(at), false) => drop(list.remove(at)),
-                _ => {}
-            }
-            return Cost {
-                compared,
-                moved,
-                growth: 0,
-            };
-        }
-        match add {
-            true => self.insert(index),
-            false => self.remove(index),
-        }
-    }
-
-    fn node(&mut self, node: Node, cost: &mut Cost) -> u32 {
-        match self.free.pop() {
-            Some(at) => {
-                self.nodes[at as usize] = node;
-                at
-            }
-            None => {
-                self.growth.push(&mut self.nodes, node, cost);
-                (self.nodes.len() - 1) as u32
-            }
-        }
-    }
-
-    fn link(&mut self, link: Link, to: u32) {
-        match link {
-            None => self.root = Some(to),
-            Some((at, s)) => {
-                if let Node::Branch { child, .. } = &mut self.nodes[at as usize] {
-                    child[s] = to;
-                }
-            }
-        }
-    }
-
-    fn insert(&mut self, index: u32) -> Cost {
+    /// Adds an entry on the layers of `mask`, and says where in its run it is.
+    pub fn add(&mut self, item: Item, mask: u32) -> (u32, Cost) {
         let mut cost = Cost::default();
-        let Some(root) = self.root else {
-            self.root = Some(self.node(Node::Leaf(index), &mut cost));
-            self.len = 1;
-            return cost;
-        };
-        let (mut path, mut depth) = ([(0u32, None); 33], 0);
-        let (mut at, mut link): (u32, Link) = (root, None);
-        let near = loop {
-            cost.compared += 1;
-            path[depth] = (at, link);
-            depth += 1;
-            match self.nodes[at as usize] {
-                Node::Leaf(near) => break near,
-                Node::Branch { bit, child } => {
-                    link = Some((at, side(index, bit)));
-                    at = child[side(index, bit)];
-                }
+        let r = match self.run(mask, &mut cost) {
+            Ok(r) => r,
+            Err(r) => {
+                let items = Vec::new();
+                self.runs.insert(r, Run { mask, items });
+                r
             }
         };
-        if near == index {
-            return cost;
-        }
-        // The new branch goes above the first node of the path that splits on a
-        // lower bit than the highest at which the index and its neighbour differ.
-        let crit = 31 - (near ^ index).leading_zeros();
-        let below = |n: &(u32, Link)| match self.nodes[n.0 as usize] {
-            Node::Branch { bit, .. } => bit < crit,
-            Node::Leaf(_) => true,
-        };
-        let (at, link) = *path[..depth]
-            .iter()
-            .find(|n| below(n))
-            .expect("the path ends at a leaf");
-        let leaf = self.node(Node::Leaf(index), &mut cost);
-        let child = match side(index, crit) {
-            1 => [at, leaf],
-            _ => [leaf, at],
-        };
-        let branch = self.node(Node::Branch { bit: crit, child }, &mut cost);
-        self.link(link, branch);
+        let items = &mut self.runs[r].items;
+        let at = items.len() as u32;
+        self.growth.push(items, item, &mut cost);
         self.len += 1;
-        cost
+        self.spread += u32::from(item.spread);
+        (at, cost)
     }
 
-    fn remove(&mut self, index: u32) -> Cost {
+    /// Takes the entry at `at` of the run of `mask`, and hands `moved` each
+    /// entry that moved to close the gap, with where it now is.
+    pub fn take(&mut self, at: u32, mask: u32, mut moved: impl FnMut(&Item, u32)) -> Cost {
         let mut cost = Cost::default();
-        let Some(mut at) = self.root else {
-            return cost;
-        };
-        let (mut above, mut parent): (Link, Link) = (None, None);
-        let leaf = loop {
-            cost.compared += 1;
-            match self.nodes[at as usize] {
-                Node::Leaf(leaf) => break leaf,
-                Node::Branch { bit, child } => {
-                    above = parent;
-                    parent = Some((at, side(index, bit)));
-                    at = child[side(index, bit)];
-                }
-            }
-        };
-        if leaf != index {
-            return cost;
+        let r = self
+            .run(mask, &mut cost)
+            .expect("an entry is in the run of its mask");
+        let (at, items) = (at as usize, &mut self.runs[r].items);
+        self.spread -= u32::from(items[at].spread);
+        match self.shifting {
+            true => drop(items.remove(at)),
+            false => drop(items.swap_remove(at)),
         }
-        self.growth.push(&mut self.free, at, &mut cost);
-        match parent {
-            None => self.root = None,
-            Some((branch, s)) => {
-                let Node::Branch { child, .. } = self.nodes[branch as usize] else {
-                    unreachable!("a parent is a branch")
-                };
-                self.growth.push(&mut self.free, branch, &mut cost);
-                self.link(above, child[1 - s]);
-            }
+        let after = match self.shifting {
+            true => at..items.len(),
+            false => at..items.len().min(at + 1),
+        };
+        for place in after {
+            cost.moved += 1;
+            moved(&items[place], place as u32);
+        }
+        if items.is_empty() {
+            self.runs.remove(r);
         }
         self.len -= 1;
-        if self.len == 0 {
-            (self.nodes, self.free) = (Vec::new(), Vec::new());
-        }
         cost
     }
 
-    /// The indexes, ascending, for a comparison of two indexes.
-    pub fn listed(&self) -> Vec<u32> {
+    /// Writes a new box over the entry at `at` of the run of `mask`.
+    pub fn reshape(&mut self, at: u32, mask: u32, min: [f32; 3], max: [f32; 3]) -> Cost {
+        let mut cost = Cost::default();
+        let r = self
+            .run(mask, &mut cost)
+            .expect("an entry is in the run of its mask");
+        let item = &mut self.runs[r].items[at as usize];
+        (item.min, item.max) = (min, max);
+        cost
+    }
+
+    /// Every entry as its index, mask, box and spread, by index, for a
+    /// comparison of two indexes; with where each is kept.
+    pub fn listed(&self) -> Vec<(u32, u32, [u32; 6], bool, u32)> {
         let mut all = Vec::with_capacity(self.len());
-        self.each(|i| all.push(i));
+        for run in &self.runs {
+            for (at, item) in run.items.iter().enumerate() {
+                all.push((item.index, run.mask, item.bits(), item.spread, at as u32));
+            }
+        }
+        all.sort_unstable_by_key(|e| e.0);
         all
     }
 }

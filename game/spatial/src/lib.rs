@@ -117,6 +117,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod cells;
 mod index;
 mod members;
 mod near;
@@ -187,8 +188,9 @@ mod offset {
 ///
 /// # A cell's size
 ///
-/// A query reads every entry of each cell it reaches, so what it costs is the
-/// occupants of those cells, not the entities it finds. A cell about the size of
+/// A query walks, in each cell it reaches, every entry on a layer its filter
+/// names, so what it costs is those occupants of those cells, not the entities
+/// it finds; what its filter excludes costs a look at a mask. A cell about the size of
 /// the boxes most queries ask about (a `within` radius, a character's reach)
 /// holds a few entities at the game's density; a cell much larger than that
 /// makes every query read a crowd, and one much smaller makes a box reach many
@@ -324,11 +326,18 @@ pub struct Work {
     pub cells: u64,
     /// Held cells walked by fallback, once per round.
     pub fallback_cells: u64,
-    /// Entries a query tested.
+    /// Entries a query walked: each of every run of a cell whose mask its
+    /// filter names.
     pub entries: u64,
+    /// Runs of one layer mask a query looked at in the cells it walked, walked
+    /// or passed over by their mask.
+    pub runs: u64,
     /// Most entries a `nearest` request's selection held at once, read as each
     /// entry is put in.
     pub selected: u64,
+    /// Cells a `nearest` request reached and did not walk, every box in them
+    /// being farther than its `k`th.
+    pub pruned: u64,
     /// Most entries one cell holds, as of the last refresh.
     pub crowded: u64,
     /// That cell, the least of those that hold as many; none when no cell
@@ -416,6 +425,15 @@ pub enum Seed {
     FallbackPerRequest,
     /// Every query works in scratch made fresh for it.
     FreshScratch,
+    /// A walk visits every entry of a cell and filters each by its mask.
+    FilterAfterVisit,
+    /// A `within` request's box, outside which nothing is tested, has no
+    /// margin and is rounded inward.
+    TightBall,
+    /// A `nearest` request walks every cell it reaches, however far.
+    Unpruned,
+    /// Taking an entry out does not keep where the entry moved into its gap is.
+    Unmoved,
     /// A `nearest` request collects every box within its bound, and cuts to its
     /// `k` best before the search returns.
     CollectThenCut,
@@ -428,6 +446,12 @@ pub enum Seed {
     /// A box's corners are padded by 2^-40 of their magnitudes and then
     /// stepped outward, exact or not.
     PaddedBoxes,
+    /// The table that finds the cells loses the slot of the first cell built.
+    SlotDropped,
+    /// An entry in several cells is kept in each as if it were in one.
+    SpreadCleared,
+    /// A cell counts none of its entries that reach other cells.
+    SpreadUncounted,
 }
 
 #[doc(hidden)]

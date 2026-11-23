@@ -75,7 +75,10 @@ pub(crate) fn finite(v: Vec3) -> bool {
 
 /// The square root of a finite `x` of at least zero, correctly rounded as IEEE
 /// rounds it: the root of `x`'s significand, scaled to 106 bits, in integers,
-/// rounded to the nearest, and scaled back by half `x`'s exponent.
+/// rounded to the nearest, and scaled back by half `x`'s exponent. The integer
+/// root starts from the host's estimate and is made exact by comparing squares
+/// in integers, so the estimate's bits never reach the answer: a host whose
+/// estimate is off by a unit or two costs a step more, and gives the same root.
 pub(crate) fn root(x: f64) -> f64 {
     if x == 0.0 {
         return 0.0;
@@ -87,7 +90,14 @@ pub(crate) fn root(x: f64) -> f64 {
     );
     let shift = 52 + (exponent & 1);
     let n = u128::from(significand) << shift;
-    let mut r = n.isqrt();
+    let m = significand as f64 * f64::from_bits((shift as u64 + 1023) << 52);
+    let mut r = m.sqrt() as u128;
+    while r * r > n {
+        r -= 1;
+    }
+    while (r + 1) * (r + 1) <= n {
+        r += 1;
+    }
     if n - r * r > r {
         r += 1;
     }
@@ -137,6 +147,67 @@ pub(crate) fn clip(
         }
     }
     Some((enter, exit, face))
+}
+
+/// The squares of the distances from a point to the nearest point of the box
+/// from `lo` to `hi` (zero inside it) and to its farthest point. In `f32` under
+/// its seed, which overflows and underflows.
+#[inline]
+pub(crate) fn reach(lo: &[f32; 3], hi: &[f32; 3], p: Wide, narrow: bool) -> (f64, f64) {
+    let (mut near, mut far) = (0.0f64, 0.0f64);
+    for i in 0..3 {
+        if narrow {
+            let (q, lo, hi) = (p[i] as f32, lo[i], hi[i]);
+            let gap = if q < lo { lo - q } else { (q - hi).max(0.0) };
+            let span = (q - lo).abs().max((hi - q).abs());
+            near = (near as f32 + gap * gap) as f64;
+            far = (far as f32 + span * span) as f64;
+            continue;
+        }
+        let (lo, hi) = (f64::from(lo[i]), f64::from(hi[i]));
+        let gap = (lo - p[i]).max(p[i] - hi).max(0.0);
+        let span = (p[i] - lo).abs().max((hi - p[i]).abs());
+        near += gap * gap;
+        far += span * span;
+    }
+    (near, far)
+}
+
+/// The square of the distance from a point to the nearest point of the box
+/// from `lo` to `hi`, as [`reach`] gives it.
+#[inline]
+pub(crate) fn gap(lo: &[f32; 3], hi: &[f32; 3], p: Wide, narrow: bool) -> f64 {
+    if narrow {
+        return reach(lo, hi, p, true).0;
+    }
+    let along = |i: usize| {
+        (f64::from(lo[i]) - p[i])
+            .max(p[i] - f64::from(hi[i]))
+            .max(0.0)
+    };
+    let (x, y, z) = (along(0), along(1), along(2));
+    x * x + y * y + z * z
+}
+
+/// The least box of `f32` corners outside which no box meets the ball of
+/// `radius` about `c` by the test of [`gap`]: that test keeps a box only where
+/// each axis's gap, rounded, is at most the radius, so each of its sides is
+/// within the radius of the centre, give or take `f64` rounding, which the
+/// box's margin of 2^-40 of the magnitudes covers many times over. A box this
+/// box does not meet is refused without the test. Under its seed (`tight`),
+/// the box has no margin and is rounded inward.
+pub(crate) fn ball(c: Wide, radius: f64, tight: bool) -> ([f32; 3], [f32; 3]) {
+    let margin = (magnitude(c) + radius) * SLACK * f64::from(u8::from(!tight));
+    let lo = c.map(|x| toward(x - radius - margin, Some(tight)));
+    let hi = c.map(|x| toward(x + radius + margin, Some(!tight)));
+    (lo, hi)
+}
+
+/// Whether two boxes, by their corners, share a point; touching faces share
+/// one.
+#[inline]
+pub(crate) fn meet(lo: &[f32; 3], hi: &[f32; 3], (blo, bhi): (&[f32; 3], &[f32; 3])) -> bool {
+    (0..3).all(|i| lo[i] <= bhi[i] && blo[i] <= hi[i])
 }
 
 /// How a box's corners are made `f32`: outward where the `f64` corner is not
@@ -226,30 +297,6 @@ impl Aabb {
         })
     }
 
-    /// The squares of the distances from a point to the nearest point of the box
-    /// (zero inside it) and to its farthest point. In `f32` under its seed, which
-    /// overflows and underflows.
-    pub(crate) fn reach(&self, p: Wide, narrow: bool) -> (f64, f64) {
-        let (mut near, mut far) = (0.0f64, 0.0f64);
-        for (i, &p) in p.iter().enumerate() {
-            let (lo, hi) = (axis(self.min, i), axis(self.max, i));
-            if narrow {
-                let q = p as f32;
-                let gap = if q < lo { lo - q } else { (q - hi).max(0.0) };
-                let span = (q - lo).abs().max((hi - q).abs());
-                near = (near as f32 + gap * gap) as f64;
-                far = (far as f32 + span * span) as f64;
-                continue;
-            }
-            let (lo, hi) = (f64::from(lo), f64::from(hi));
-            let gap = if p < lo { lo - p } else { (p - hi).max(0.0) };
-            let span = (p - lo).abs().max((hi - p).abs());
-            near += gap * gap;
-            far += span * span;
-        }
-        (near, far)
-    }
-
     /// The box's corners in `f64`.
     pub(crate) fn wide(&self) -> (Wide, Wide) {
         (wide(self.min), wide(self.max))
@@ -264,5 +311,37 @@ impl Aabb {
     pub(crate) fn bits(&self) -> [u32; 6] {
         let (a, b) = (self.min, self.max);
         [a.x, a.y, a.z, b.x, b.y, b.z].map(f32::to_bits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The root by the integer square root of the scaled significand alone.
+    fn slow(x: f64) -> f64 {
+        let bits = x.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as i32 - 1075;
+        let shift = 52 + (exponent & 1);
+        let n = u128::from(bits & ((1 << 52) - 1) | 1 << 52) << shift;
+        let mut r = n.isqrt();
+        if n - r * r > r {
+            r += 1;
+        }
+        r as f64 * f64::from_bits((((exponent - shift) / 2 + 1023) as u64) << 52)
+    }
+
+    #[test]
+    fn the_root_is_the_integer_root() {
+        let mut z = 1u64;
+        for i in 0..200_000u64 {
+            z = z
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let exponent = (z >> 52) % 1600 + 200;
+            let x = f64::from_bits(exponent << 52 | z >> 12 ^ i);
+            let edge = [1.0, 2.0, 4.0 - f64::EPSILON, f64::MAX, f64::MIN_POSITIVE];
+            for x in [x, edge[(i % 5) as usize]] {
+                assert_eq!(super::root(x).to_bits(), slow(x).to_bits(), "{x:e}");
+            }
+        }
     }
 }

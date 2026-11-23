@@ -22,11 +22,13 @@ mod edges;
 mod exact;
 mod extremes;
 mod fallback;
+mod filtered;
 mod history;
 mod layers;
 mod meter;
 mod reach;
 mod saves;
+mod walks;
 mod work;
 
 use exact_game_core::math::{round, Pose, Quat, Vec3};

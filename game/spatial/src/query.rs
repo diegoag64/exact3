@@ -1,9 +1,10 @@
 //! What a tick asks the index, one request at a time or in batches.
 
 use crate::index::{Entry, Index, Key};
+use crate::members::{Item, Members};
 use crate::near::Front;
 use crate::search::{Fallback, Jobs, Walk, SLACK};
-use crate::shape::{clip, finite, magnitude, root, unit, wide, Aabb, Wide};
+use crate::shape::{ball, clip, finite, gap, magnitude, meet, root, unit, wide, Aabb, Wide};
 use crate::{Filter, Seed};
 use exact_game_core::math::Vec3;
 use exact_game_core::{Entity, World};
@@ -27,7 +28,9 @@ use std::cell::RefMut;
 /// exact, and addition, multiplication, division, comparison and the square
 /// root give the same bits on arm64, x86-64 and wasm32. So distances that differ
 /// by less than `f64` rounding compare equal, and are ordered by entity index;
-/// every other comparison is the exact one. A distance or a point is returned
+/// every other comparison is the exact one. A `within` request first refuses a
+/// box outside the `f32` box that holds its ball with a margin, a test that never
+/// refuses one the `f64` test would keep. A distance or a point is returned
 /// as `f32` only where it is one: a nearest entity or a hit farther than an
 /// `f32` holds, which only a request with no greatest distance can find, is
 /// refused by name.
@@ -39,7 +42,10 @@ use std::cell::RefMut;
 /// while they number no more than the cells the grid holds; past that it walks
 /// the cells the grid holds instead. So no request generates more keys than the
 /// smaller of its own volume in cells and the cells the grid holds, or reaches
-/// more than twice that many cells.
+/// more than twice that many cells. In each cell it walks only the entries on
+/// a layer its filter names, kept together by mask; and a `nearest` request
+/// does not walk a cell every box of which is farther than its `k`th so far.
+///
 /// What a view lends cannot write a component:
 /// ```compile_fail
 /// use exact_game_core::*;
@@ -138,6 +144,9 @@ mod sealed {
 /// A request whose candidates a view finds ([`View::candidates`]): the entities
 /// whose boxes it touches.
 pub trait Ask: sealed::Sealed + Sized {
+    /// Which entities the request finds.
+    #[doc(hidden)]
+    fn filter(&self) -> Filter;
     /// Each request's candidates into the scratch's `found`, as its place and
     /// an entity's index, sorted, each once.
     #[doc(hidden)]
@@ -152,12 +161,73 @@ pub trait Ask: sealed::Sealed + Sized {
 pub struct Scratch {
     pub(crate) jobs: Jobs,
     pub(crate) fallback: Vec<Fallback>,
-    /// Each request's place and the index of an entry it found.
-    pub(crate) found: Vec<(u32, u32)>,
+    /// Each request's place and the index of an entry it found ([`pair`]).
+    pub(crate) found: Vec<u64>,
+    order: Order,
     pub(crate) fronts: Vec<Front>,
+    /// Each `within` or `in_box` request's box, outside which nothing meets it.
+    reach: Vec<([f32; 3], [f32; 3])>,
     rays: Vec<First>,
     casts: Vec<(Wide, Wide, f64)>,
     hits: Vec<(f64, u32, Option<usize>)>,
+}
+
+/// What puts the entries a batch found in order: each request's together, by
+/// counting, and then each request's alone by index; which costs a pass over
+/// them and a sort of each request's few, not a sort of the batch's many.
+#[derive(Clone, Default)]
+struct Order {
+    spare: Vec<u64>,
+    ends: Vec<usize>,
+}
+
+/// Turns each request's count of pairs into where its pairs start, summing
+/// them by `add`.
+fn starts(ends: &mut [usize], add: impl Fn(usize, usize) -> usize) {
+    let mut start = 0;
+    for end in ends {
+        (start, *end) = (add(start, *end), start);
+    }
+}
+
+/// A request's place and an entry's index as one number, which orders as the
+/// pair does.
+pub(crate) fn pair(r: u32, i: u32) -> u64 {
+    u64::from(r) << 32 | u64::from(i)
+}
+
+/// The request's place and the entry's index of a [`pair`].
+pub(crate) fn split(pair: u64) -> (u32, u32) {
+    ((pair >> 32) as u32, pair as u32)
+}
+
+impl Order {
+    /// Sorts the pairs of request and index, and drops repeats.
+    fn sort(&mut self, found: &mut Vec<u64>, requests: usize) {
+        if requests == 1 {
+            found.sort_unstable();
+            return found.dedup();
+        }
+        let ends = &mut self.ends;
+        ends.clear();
+        ends.resize(requests, 0);
+        found.iter().for_each(|&p| ends[split(p).0 as usize] += 1);
+        starts(ends, |a, b| a + b);
+        self.spare.clear();
+        self.spare.resize(found.len(), 0);
+        for &pair in found.iter() {
+            let at = &mut ends[split(pair).0 as usize];
+            self.spare[*at] = pair;
+            *at += 1;
+        }
+        std::mem::swap(found, &mut self.spare);
+        let mut start = 0;
+        for &end in ends.iter() {
+            found[start..end].sort_unstable();
+            start = end;
+        }
+        found.dedup();
+    }
 }
 
 /// Refuses a batch with a result for other than each request.
@@ -237,7 +307,8 @@ impl<'a> View<'a> {
     fn found<Q: Ask>(&self, requests: &[Q], mut each: impl FnMut(usize, Entity)) {
         let mut s = self.scratch();
         Q::touched(self, requests, &mut s);
-        for &(r, i) in &s.found {
+        for &found in &s.found {
+            let (r, i) = split(found);
             each(r as usize, self.entity(i));
         }
     }
@@ -375,11 +446,12 @@ impl<'a> View<'a> {
         let Scratch {
             found, casts, hits, ..
         } = &mut *s;
-        for group in found.chunk_by(|a, b| a.0 == b.0) {
-            let r = group[0].0 as usize;
+        for group in found.chunk_by(|a, b| split(*a).0 == split(*b).0) {
+            let r = split(group[0]).0 as usize;
             let (o, d, max) = casts[r];
             hits.clear();
-            hits.extend(group.iter().filter_map(|&(_, i)| {
+            hits.extend(group.iter().filter_map(|&found| {
+                let i = split(found).1;
                 let (lo, hi) = self.index.entry(i).expect("an entry").aabb.wide();
                 clip(lo, hi, o, d, max).map(|(t, _, face)| (t, i, face))
             }));
@@ -435,12 +507,8 @@ impl<'a> View<'a> {
                 budget: self.occupied(),
             }
         }));
-        let consider = |ray: &mut First, q: &RayRequest, i: u32| {
-            let entry = self.index.entry(i).expect("an entry");
-            if !self.passes(entry, &q.filter) {
-                return;
-            }
-            let (lo, hi) = entry.aabb.wide();
+        let consider = |ray: &mut First, item: &Item| {
+            let (lo, hi, i) = (item.min.map(f64::from), item.max.map(f64::from), item.index);
             if let Some((t, _, face)) = clip(lo, hi, ray.o, ray.d, ray.max) {
                 let better = ray
                     .best
@@ -450,8 +518,16 @@ impl<'a> View<'a> {
                 }
             }
         };
-        for (ray, q) in rays.iter_mut().zip(requests) {
-            self.coarse(|i| consider(ray, q, i));
+        let each = |ray: &mut First, cell: &Members, filter: &Filter| {
+            self.walk(cell, filter, |items| {
+                let kept = items.iter().filter(|item| self.kept(item, filter));
+                kept.for_each(|item| consider(ray, item));
+            });
+        };
+        if let Some(coarse) = self.coarse() {
+            for (ray, q) in rays.iter_mut().zip(requests) {
+                each(ray, coarse, &q.filter);
+            }
         }
         while rays.iter().any(|ray| ray.walk.is_some()) {
             for (r, ray) in rays.iter_mut().enumerate() {
@@ -461,8 +537,8 @@ impl<'a> View<'a> {
                     ray.walk = None;
                 }
             }
-            let mut visit = |_: &Key, r: u32, i: u32| {
-                consider(&mut rays[r as usize], &requests[r as usize], i);
+            let mut visit = |_: &Key, r: u32, cell: &Members| {
+                each(&mut rays[r as usize], cell, &requests[r as usize].filter);
             };
             self.fallback(fallback, &mut visit);
             fallback.clear();
@@ -479,13 +555,42 @@ impl<'a> View<'a> {
         self.index.entry(i).expect("an index the grid holds").entity
     }
 
-    /// Whether an entry is on a layer the filter names (any, for a filter of
-    /// every entity), and is not the one it leaves out.
-    pub(crate) fn passes(&self, entry: &Entry, filter: &Filter) -> bool {
+    /// Hands `each` the entries of each run of a cell whose mask the filter
+    /// names (any, for a filter of every entity): so what the filter excludes
+    /// costs a look at its run's mask and nothing for each of its entries. The
+    /// caller tests each entry it is handed, and asks [`View::kept`] of those
+    /// that pass. Under its seed, every run is handed, and `kept` refuses by
+    /// layer what the filter does not name.
+    #[inline]
+    pub(crate) fn walk<'c>(
+        &self,
+        cell: &'c Members,
+        filter: &Filter,
+        mut each: impl FnMut(&'c [Item]),
+    ) {
         let every = filter.every && !self.index.seeded(Seed::AllByMask);
-        let layered =
-            every || entry.layers & filter.layers != 0 || self.index.seeded(Seed::FilterIgnored);
-        layered && Some(entry.entity) != filter.except
+        let all = every
+            || self.index.seeded(Seed::FilterIgnored)
+            || self.index.seeded(Seed::FilterAfterVisit);
+        for run in &cell.runs {
+            self.index.count(|c| c.runs += 1);
+            if all || run.mask & filter.layers != 0 {
+                self.index.count(|c| c.entries += run.items.len() as u64);
+                each(&run.items);
+            }
+        }
+    }
+
+    /// Whether an entry of a run the filter names is not the one it leaves out;
+    /// and, under its seed, is on a layer the filter names.
+    #[inline]
+    pub(crate) fn kept(&self, item: &Item, filter: &Filter) -> bool {
+        let named = |e: &Entry| filter.every || e.layers & filter.layers != 0;
+        (!self.index.seeded(Seed::FilterAfterVisit)
+            || self.index.entry(item.index).is_some_and(named))
+            && filter
+                .except
+                .is_none_or(|e| e.index != item.index || self.entity(e.index) != e)
     }
 
     /// Whether distances are squared in `f32`, under its seed.
@@ -563,34 +668,51 @@ impl<'a> View<'a> {
     }
 
     /// The entries of the fallback's cells, of the coarse list and of the cells
-    /// the jobs reach, that `test` takes for each request, into `found`, sorted,
-    /// each once.
-    fn gather(
+    /// the jobs reach that are on a layer each request's filter names and that
+    /// `test` takes for it, into `found`, sorted, each once.
+    fn gather<Q: Ask>(
         &self,
-        (jobs, fallback, found): (&mut Jobs, &mut Vec<Fallback>, &mut Vec<(u32, u32)>),
-        requests: usize,
-        test: impl Fn(usize, &Entry) -> bool,
+        (jobs, fallback, found, order): Parts,
+        requests: &[Q],
+        test: impl Fn(usize, &Item) -> bool,
     ) {
         found.clear();
-        let mut keep = |_: &Key, r: u32, i: u32| {
-            let entry = self.index.entry(i).expect("an index the grid holds");
-            if test(r as usize, entry) {
-                found.push((r, i));
-            }
+        let mut keep = |_: &Key, r: u32, cell: &Members| {
+            let filter = requests[r as usize].filter();
+            self.walk(cell, &filter, |items| {
+                for item in items {
+                    if test(r as usize, item) && self.kept(item, &filter) {
+                        found.push(pair(r, item.index));
+                    }
+                }
+            });
         };
         self.fallback(fallback, &mut keep);
         fallback.clear();
-        for r in 0..requests as u32 {
-            self.coarse(|i| keep(&[0; 3], r, i));
+        if let Some(coarse) = self.coarse() {
+            for r in 0..requests.len() as u32 {
+                keep(&[0; 3], r, coarse);
+            }
         }
         self.round(jobs, &mut keep);
-        found.sort_unstable();
-        found.dedup();
+        order.sort(found, requests.len());
     }
 }
 
+/// The scratch a gather works in.
+type Parts<'s> = (
+    &'s mut Jobs,
+    &'s mut Vec<Fallback>,
+    &'s mut Vec<u64>,
+    &'s mut Order,
+);
+
 impl Ask for Within {
+    fn filter(&self) -> Filter {
+        self.filter
+    }
     fn touched(view: &View<'_>, requests: &[Within], s: &mut Scratch) {
+        s.reach.clear();
         for (r, q) in requests.iter().enumerate() {
             view.point("a within query's center", q.center);
             view.distance("a within query's radius", q.radius);
@@ -600,25 +722,30 @@ impl Ask for Within {
             let hi = c.map(|x| x + radius + slack);
             let cells = view.index.cells_of(lo, hi);
             view.range(r as u32, cells, &mut s.jobs, &mut s.fallback);
+            s.reach
+                .push(ball(c, radius, view.index.seeded(Seed::TightBall)));
         }
         let narrow = view.narrow();
-        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found);
-        view.gather(parts, requests.len(), |r, entry| {
-            let q = &requests[r];
-            let r2 = f64::from(q.radius) * f64::from(q.radius);
-            let bound = if narrow {
-                f64::from(q.radius * q.radius)
-            } else {
-                r2
+        let reach = &s.reach;
+        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found, &mut s.order);
+        view.gather(parts, requests, |r, item| {
+            let (q, (lo, hi)) = (&requests[r], &reach[r]);
+            let bound = match narrow {
+                true => f64::from(q.radius * q.radius),
+                false => f64::from(q.radius) * f64::from(q.radius),
             };
-            let met = entry.aabb.reach(wide(q.center), narrow).0 <= bound;
-            met && view.passes(entry, &q.filter)
+            meet(&item.min, &item.max, (lo, hi))
+                && gap(&item.min, &item.max, wide(q.center), narrow) <= bound
         });
     }
 }
 
 impl Ask for InBox {
+    fn filter(&self) -> Filter {
+        self.filter
+    }
     fn touched(view: &View<'_>, requests: &[InBox], s: &mut Scratch) {
+        s.reach.clear();
         for (r, q) in requests.iter().enumerate() {
             view.point("an in_box query's min", q.min);
             view.point("an in_box query's max", q.max);
@@ -632,20 +759,21 @@ impl Ask for InBox {
             );
             let cells = view.index.cells_of(wide(q.min), wide(q.max));
             view.range(r as u32, cells, &mut s.jobs, &mut s.fallback);
+            let corner = |v: Vec3| [v.x, v.y, v.z];
+            s.reach.push((corner(q.min), corner(q.max)));
         }
-        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found);
-        view.gather(parts, requests.len(), |r, entry| {
-            let q = &requests[r];
-            let met = entry.aabb.intersects(&Aabb {
-                min: q.min,
-                max: q.max,
-            });
-            met && view.passes(entry, &q.filter)
+        let reach = &s.reach;
+        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found, &mut s.order);
+        view.gather(parts, requests, |r, item| {
+            meet(&item.min, &item.max, (&reach[r].0, &reach[r].1))
         });
     }
 }
 
 impl Ask for RayRequest {
+    fn filter(&self) -> Filter {
+        self.filter
+    }
     fn touched(view: &View<'_>, requests: &[RayRequest], s: &mut Scratch) {
         s.casts.clear();
         s.casts.extend(requests.iter().map(|q| view.cast(q)));
@@ -658,26 +786,28 @@ impl Ask for RayRequest {
             }
         }
         let casts = &s.casts;
-        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found);
-        view.gather(parts, requests.len(), |r, entry| {
+        let parts = (&mut s.jobs, &mut s.fallback, &mut s.found, &mut s.order);
+        view.gather(parts, requests, |r, item| {
             let (o, d, max) = casts[r];
-            let (lo, hi) = entry.aabb.wide();
-            clip(lo, hi, o, d, max).is_some() && view.passes(entry, &requests[r].filter)
+            clip(item.min.map(f64::from), item.max.map(f64::from), o, d, max).is_some()
         });
     }
 }
 
 impl Ask for Nearest {
+    fn filter(&self) -> Filter {
+        self.filter
+    }
     fn touched(view: &View<'_>, requests: &[Nearest], s: &mut Scratch) {
         view.search(requests, s, false);
         s.found.clear();
-        for (q, front) in s.fronts.iter().take(requests.len()).enumerate() {
-            if front.k() == 0 && !view.index.seeded(Seed::EmptyBound) {
+        for (q, (front, request)) in s.fronts.iter().zip(requests).enumerate() {
+            if request.k == 0 && !view.index.seeded(Seed::EmptyBound) {
                 continue;
             }
-            front.candidates(|i| s.found.push((q as u32, i)));
+            front.candidates(|i| s.found.push(pair(q as u32, i)));
         }
-        s.found.sort_unstable();
+        s.order.sort(&mut s.found, requests.len());
     }
 }
 
@@ -691,4 +821,34 @@ struct First {
     walk: Option<Walk>,
     best: Option<(f64, u32, Option<usize>)>,
     budget: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    /// Where each request's pairs start, for counts that sum past `u32::MAX`
+    /// and that each fit: 2^32 pairs in all, none of them made.
+    fn starts(add: fn(usize, usize) -> usize) -> Result<(), String> {
+        let mut ends = [u64::from(u32::MAX), 1, 0, 2].map(|n| n as usize);
+        let done = std::panic::catch_unwind(move || {
+            super::starts(&mut ends, add);
+            ends
+        });
+        let found = done.map_err(|_| "the sum of the counts overflowed".to_string())?;
+        let want = [0, u32::MAX as usize, 1 << 32, 1 << 32];
+        match found == want {
+            true => Ok(()),
+            false => Err(format!("the starts are {found:?}, not {want:?}")),
+        }
+    }
+
+    #[test]
+    fn a_batch_orders_past_u32_pairs() {
+        starts(|a, b| a + b).unwrap();
+    }
+
+    #[test]
+    fn seeded_a_u32_sum_is_refused() {
+        let refused = starts(|a, b| (a as u32 + b as u32) as usize);
+        assert_eq!(refused.unwrap_err(), "the sum of the counts overflowed");
+    }
 }

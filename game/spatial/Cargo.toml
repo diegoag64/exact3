@@ -22,3 +22,8 @@ crate-type = ["cdylib"]
 # The timings beside the checks: `cargo run --release --example bench`.
 [[example]]
 name = "bench"
+
+# What an entry visited costs, by kind, size and spread: `cargo run --release
+# --example spatial_entries` for times, a development build for the counts.
+[[example]]
+name = "spatial_entries"
