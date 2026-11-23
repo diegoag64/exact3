@@ -1,0 +1,626 @@
+# Write a game
+
+This is the start-to-finish authoring path for the exact3 game engine. It assumes Rust and game-development experience, but no engine source knowledge.
+
+Every Rust block below is the exact text between a named marker in `game/guide/src/lib.rs`. Read the blocks in order as one small game. The guide crate compiles them together, runs their scenario and direct checks, and rejects any block that differs from its source marker while naming its section.
+
+## 1. The shape of a game
+
+The one thing to know is that a game has one saved simulation and any number of read-only presentations of it.
+
+`Args` is host- or scenario-supplied data. `registration` fixes the schema, tick rate, capabilities, and pause field before a world exists. `setup` writes the initial world once. `tick` receives `World`, `Input`, and `Args`; its authority is saved state plus deterministic caches rebuilt from saved state. It may write saved components and resources. `present` receives only `Read` and declares looks; it cannot change the simulation. `view` also receives `Read`, but configures one attached viewer's camera and overlay. What a person sees must be declared in `present`; it is never inferred from a component.
+
+```rust
+use exact_game_core::*;
+
+pub struct GuideGame;
+
+impl Game for GuideGame {
+    type Args = GuideArgs;
+
+    fn registration() -> Registration {
+        guide_registration()
+    }
+
+    fn setup(world: &mut World, args: &GuideArgs) {
+        guide_setup(world, args);
+    }
+
+    fn tick(world: &mut World, input: &Input, args: &GuideArgs) {
+        guide_tick(world, input, args);
+    }
+
+    fn present(read: &Read, present: &mut Present, settings: &Settings) {
+        guide_present(read, present, settings);
+    }
+
+    fn view(read: &Read, view: &mut ViewTick) {
+        guide_view(read, view);
+    }
+}
+```
+
+What goes wrong: register each list once. A duplicate is refused as “the list `NAME` is registered twice”.
+
+## 2. State
+
+The one thing to know is that `components!` declares both storage and authority.
+
+A saved component belongs to an entity; a resource is one saved value for the world; a look is presentation only; a cue is output. Register the generated `list()`. Spawn bundles with `spawn`, add and remove one component with `insert` and `remove`, and remove an entity with `despawn`. Queries run in entity order.
+
+A borrow or query guard remains live until it is dropped. End a write guard before any read that can touch its column. When a loop writes a column it also needs to read, collect entity ids or plain values first, let that query end, then make the writes in a second pass. The example contains both working patterns.
+
+```rust
+use exact_game_audio::{self as audio, SoundId, Voice};
+use exact_game_clips::{self as clips, Clip, Key, Kind, Library, Mode, Playing};
+use exact_game_collide::{self as collide, Collider, Shape as ColliderShape};
+use exact_game_core::math::{Pose, Vec2, Vec3};
+use exact_game_physics_kinematic::{self as kinematic, touching, Character};
+use exact_game_spatial::{self as spatial, Extent, Filter, Grid, Layers, Within};
+
+const ACTOR_LAYER: u32 = 1;
+const DOT_LAYER: u32 = 2;
+const CHIME: CueKind = CueKind::named("guide.chime");
+const HUM: SoundId = SoundId::named("guide.hum");
+
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+pub struct GuideArgs {
+    pub paused: bool,
+    pub dots: u16,
+    pub wasteful_query: bool,
+}
+
+impl Default for GuideArgs {
+    fn default() -> Self {
+        Self {
+            paused: false,
+            dots: 8,
+            wasteful_query: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+pub struct Actor {
+    velocity: Vec2,
+    voice_started: Tick,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+pub struct Dot;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
+pub struct GuideClock {
+    ticks: u64,
+    candidates: u64,
+}
+
+components! {
+    saved: [Actor, Dot],
+    resources: [GuideClock],
+    cues: [CHIME],
+}
+
+struct GuideGrid;
+impl Grid for GuideGrid {
+    const CELL: f32 = 2.0;
+    const COARSE: u32 = 32;
+}
+
+struct GuideLimits;
+impl kinematic::Limits for GuideLimits {
+    const PAIRS: usize = 32;
+}
+
+fn guide_registration() -> Registration {
+    let registration = Registration::new()
+        .hz(60)
+        .pause("paused")
+        .list(list())
+        .list(exact_game_2d::list())
+        .list(exact_game_audio::list())
+        .list(exact_game_clips::list())
+        .list(exact_game_render_core::list());
+    kinematic::register::<GuideLimits>(collide::register::<GuideGrid>(registration))
+}
+
+fn at(x: f32, y: f32) -> Pose {
+    Pose {
+        translation: Vec3::new(x, y, 0.0),
+        ..Pose::IDENTITY
+    }
+}
+
+fn actor(world: &World) -> Entity {
+    world.query::<&Actor>().iter().next().unwrap().0
+}
+
+fn guide_setup(world: &mut World, args: &GuideArgs) {
+    assert!(
+        args.dots > 0,
+        "dots must be positive; fix: request at least one dot"
+    );
+    let library = animation_library();
+    let bob = library.id("bob").unwrap();
+    world.insert_resource(GuideClock::default());
+    world.insert_resource(library);
+    touching::begin(world);
+    world.spawn((
+        Actor {
+            velocity: Vec2::ZERO,
+            voice_started: Tick(0),
+        },
+        Transform(at(0.0, 0.0)),
+        Collider::new(ColliderShape::Capsule {
+            radius: 0.3,
+            half_height: 0.0,
+        })
+        .on(ACTOR_LAYER),
+        Character::new(0.3, 0.6).in_plane(Vec3::Z),
+        Playing::new(bob, Mode::Loop),
+    ));
+    for index in 0..args.dots {
+        let x = f32::from(index % 8) * 0.2 - 0.7;
+        let y = f32::from(index / 8) * 0.2 + 0.5;
+        world.spawn((
+            Dot,
+            Transform(at(x, y)),
+            Extent {
+                half: Vec3::splat(0.05),
+            },
+            Layers(DOT_LAYER),
+            Collider::sensor(ColliderShape::Sphere { radius: 0.05 })
+                .on(DOT_LAYER)
+                .touches(ACTOR_LAYER),
+        ));
+    }
+}
+
+pub fn two_pass_update(world: &mut World) {
+    let entities: Vec<_> = world
+        .query::<&Actor>()
+        .iter()
+        .map(|(entity, _)| entity)
+        .collect();
+    for entity in entities {
+        let x = world.require::<Transform>(entity).0.translation.x;
+        world.require_mut::<Actor>(entity).velocity.x = x;
+    }
+}
+
+pub fn end_a_guard_before_another_read(world: &mut World, entity: Entity) -> Vec3 {
+    let mut actor = world.require_mut::<Actor>(entity);
+    actor.velocity = Vec2::ZERO;
+    drop(actor);
+    world.require::<Transform>(entity).0.translation
+}
+
+pub fn remove_dot(world: &mut World, entity: Entity) {
+    if world.has::<Dot>(entity) {
+        assert!(world.despawn(entity));
+    }
+}
+```
+
+What goes wrong: a conflict names both sites, for example: “`Actor` of entity 0v0 is written by the borrow at game.rs:10, so it cannot be read at game.rs:11”. Two queries that may overlap say: “end the first, or add `.without::<…>()` so the two cannot overlap”.
+
+## 3. Chance, time, and determinism
+
+The one thing to know is that a tick gets chance and time from its world, never from its host.
+
+Use `world.tick()`, `world.hz()`, and keyed `roll` or `roll_n`. A roll key is a stable description of the decision, and the entity plus ordinal distinguishes uses. The simulation hash covers tick, rate, seed, chance mix, arguments, entity allocation, saved components and resources, pending input, emitted-output digest, and saved capability state. Looks, cameras, settings, derived caches, wall time, addresses, threads, and host math do not belong in it. State wrapping deliberately must use an operation such as `wrapping_add`; release builds check accidental overflow too.
+
+A tick must not read a clock, random source, filesystem, network, thread schedule, address, `TypeId`, or padding. There is no fallback API for those inputs: make them stamped input, arguments, or saved state.
+
+```rust
+fn guide_tick(world: &mut World, input: &Input, args: &GuideArgs) {
+    let entity = actor(world);
+    let tick = world.tick();
+    let wobble = world.roll_n(entity, "guide.actor.wobble", tick.0 as u32);
+    world.resource_mut::<GuideClock>().ticks = tick.0.wrapping_add(1);
+    steer_actor(world, entity);
+    apply_input(world, input, entity, wobble);
+    count_nearby(world, args, entity);
+    move_and_contact(world, entity);
+    let _crossed = clips::advance(world);
+    send_outputs(world, input, entity);
+}
+```
+
+What goes wrong: every profile checks accidental integer overflow and reports “attempt to add with overflow”. The tick interface supplies no host clock or random generator; make such a value stamped input, arguments, or saved state instead.
+
+## 4. Input
+
+The one thing to know is that a game reads named player actions and axes; a host turns physical controls into those names.
+
+Build one `Bindings` table per control scheme. `pressed` and `released` are edges, `held` is a level, and `axis` returns two components. Use `pressed` for fast taps. `Player(0)` is merely the first player; bind every participating player.
+
+Accepted keyboard names are `KeyA`–`KeyZ`, `Digit0`–`Digit9`, `Numpad0`–`Numpad9`, `F1`–`F24`, and: `AltLeft AltRight ArrowDown ArrowLeft ArrowRight ArrowUp Backquote Backslash Backspace BracketLeft BracketRight CapsLock Comma ControlLeft ControlRight Delete End Enter Equal Escape Home Insert IntlBackslash MetaLeft MetaRight Minus NumpadAdd NumpadDecimal NumpadDivide NumpadEnter NumpadEqual NumpadMultiply NumpadSubtract PageDown PageUp Period Quote Semicolon ShiftLeft ShiftRight Slash Space Tab`.
+
+Pointer buttons are `MouseLeft MouseRight MouseMiddle MouseBack MouseForward`. Pad buttons are `GamepadSouth GamepadEast GamepadWest GamepadNorth GamepadL1 GamepadR1 GamepadL2 GamepadR2 GamepadSelect GamepadStart GamepadL3 GamepadR3 GamepadUp GamepadDown GamepadLeft GamepadRight GamepadHome`. Pad axes are `GamepadLeftStick GamepadRightStick GamepadTriggers GamepadLeftX GamepadLeftY GamepadRightX GamepadRightY GamepadLeftTrigger GamepadRightTrigger`. These names come from `game/input/src/control.rs`; keyboard names are W3C `KeyboardEvent.code` values.
+
+`.pause("paused")` names a boolean field of `Args`. While true, ticks do not run; held releases still land, output waits, and no tick backlog accumulates.
+
+```rust
+use exact_game_input::{AxisConfig, Bindings};
+
+pub fn bindings() -> Bindings {
+    let mut bindings = Bindings::new();
+    let axis = AxisConfig::new(0.0, 1.0).unwrap();
+    bindings
+        .bind_composite(Player(0), "move", ["KeyA", "KeyD", "KeyS", "KeyW"], axis)
+        .unwrap();
+    bindings.bind_action(Player(0), "chime", "Space").unwrap();
+    bindings
+        .bind_action(Player(0), "chime", "MouseLeft")
+        .unwrap();
+    bindings.validate().unwrap();
+    bindings
+}
+
+fn apply_input(world: &mut World, input: &Input, entity: Entity, wobble: u64) {
+    let [x, y] = input.player(Player(0)).axis("move");
+    let jitter = if wobble & 1 == 0 { -0.01 } else { 0.01 };
+    world.require_mut::<Actor>(entity).velocity = Vec2::new(x + jitter, y);
+}
+```
+
+What goes wrong: an unknown control is refused as “unknown physical control `NAME`; use a standard control name”.
+
+## 5. What is seen
+
+The one thing to know is that `present` declares the complete appearance from saved causes.
+
+A sprite chooses region, size, tint, layer, order, blend, pivot, and flips. A shape chooses kind, fill, outline, layer, order, and blend. A number chooses value and digit styling. Draw order is blend class, layer, order mode, order value, then a stable owner/part tie-break. Use `Blend::Alpha` for translucent colour.
+
+Write a `Track` once when its cause happens instead of rewriting a look every tick. Today the only built-in look fields that directly take tracks are `audio::Voice.gain` and `audio::Voice.pitch`; `gain_track` and `pitch_track` set them. Built-in `Sprite`, `Shape`, and `Number` have no tracked fields. A custom look may hold tracks, but its producer must evaluate them.
+
+`each::<C>` reruns for an owner when its declared component changes. `out.resource` declares a resource dependency. `each_always` and `global` always rerun. Reads made outside a scope are not dependencies. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.
+
+```rust
+use exact_game_2d::{Atlas, Blend, Number, Order, Shape as DrawShape, Sprite, Sprites};
+use exact_game_render_core::Place;
+
+pub fn sprites() -> Sprites {
+    Sprites::new(Atlas::flat(1, 1, &[[120, 210, 255, 255]]))
+        .shapes()
+        .numbers()
+}
+
+fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
+    present.each::<Actor>(read, |_, actor, out| {
+        out.look(Sprite::cell(0, Vec2::splat(0.6)).layer(2));
+        out.look(Voice::new(HUM).gain_track(Track {
+            value: 0.2,
+            target: 0.5,
+            start: actor.voice_started,
+            ticks: 30,
+            curve: Curve::EaseOut,
+        }));
+    });
+    present.each::<Dot>(read, |_, _, out| {
+        out.look(
+            DrawShape::circle(0.05, [255, 210, 90, 180])
+                .blend(Blend::Alpha)
+                .order(Order::Y),
+        );
+    });
+    present.global(|out| {
+        let clock = out.resource::<GuideClock>(read);
+        out.instance("counter")
+            .look(Number::new(clock.ticks as i64, 0.3, [255; 4]))
+            .look(Place(at(-1.0, 1.0)));
+    });
+}
+```
+
+What goes wrong: opaque translucent colour says “Shape fill has alpha below 255 with Blend::Opaque: choose Blend::Alpha”. An undeclared scope read says “the look `NAME` of OWNER differs when every scope runs: its scope reads something it does not declare; read a resource through `out.resource`, or use `each_always`”.
+
+## 6. Cameras
+
+The one thing to know is that camera motion belongs to a view, not to saved game state.
+
+Call `view.camera` for a hand-set camera for this run. Install a stateful rig with `view.rig`; a `Follow` rig can add offset, dead zone, smoothing, look-ahead, and bounds. `cut_camera` marks the current change as a cut so interpolation does not sweep through it. Each viewer owns its rig and camera history independently.
+
+```rust
+use exact_game_camera::Follow;
+
+fn guide_view(read: &Read, view: &mut ViewTick) {
+    let target = read
+        .query::<&Actor>()
+        .iter()
+        .next()
+        .map(|(entity, _)| entity);
+    if let Some(target) = target {
+        view.rig(|| {
+            Follow::new(target, Lens::orthographic(6.0))
+                .offset(Vec3::new(0.0, 0.0, 10.0))
+                .dead_zone(Vec2::splat(0.15))
+                .half_life(4.0)
+        });
+    } else {
+        view.camera(Camera::new(at(0.0, 0.0), Lens::orthographic(6.0)));
+    }
+    if read.tick() == Tick(1) {
+        view.cut_camera();
+    }
+}
+```
+
+What goes wrong: invalid rig geometry fails at construction. A dead zone outside the unit rectangle says “dead zone fractions must be in 0.0..=1.0”.
+
+## 7. Where things are
+
+The one thing to know is that a spatial query costs the occupants of every cell it reaches, not only its answers.
+
+Choose `Grid::CELL` near the common query radius and collider size at the game's actual density. A much larger cell scans crowds; a much smaller cell makes one request reach many keys. `COARSE` moves very broad boxes to a shared coarse list. `Layers` are bits; `Filter::layers(mask)` keeps shared bits and `.except(entity)` removes an owner.
+
+Use the batched forms—`within_each`, `in_box_each`, `nearest_each`, `ray_each`, and `ray_first_each`—as the ordinary path. Supply one result vector per request. Single-request `*_into` forms also reuse a vector; convenience forms such as `within` allocate. The index keeps its own scratch, but the public `Game` interface currently has no unsaved game-owned scratch slot across ticks. Keep result buffers in a host/tool or capability; store them as a resource only when their contents really are saved state. The example allocates because it is deliberately tiny.
+
+A game may count returned candidates, as this one does. It cannot read spatial's internal `Work` because that requires the capability's private engine key.
+
+```rust
+fn count_nearby(world: &mut World, args: &GuideArgs, entity: Entity) {
+    world.propagate();
+    collide::refresh(world);
+    let center = world.require::<WorldPose>(entity).0.translation;
+    let request = Within {
+        center,
+        radius: 4.0,
+        filter: Filter::layers(DOT_LAYER).except(entity),
+    };
+    let batches = if args.wasteful_query {
+        usize::from(args.dots)
+    } else {
+        1
+    };
+    let requests = vec![request; batches];
+    let mut found = vec![Vec::new(); batches];
+    spatial::of(world).within_each(&requests, &mut found);
+    world.resource_mut::<GuideClock>().candidates =
+        found.iter().map(|batch| batch.len() as u64).sum();
+}
+```
+
+What goes wrong: a nonpositive or nonfinite cell fails with “a grid's cell is a positive, finite number of world units”.
+
+## 8. Movement and contact
+
+The one thing to know is that colliders describe space, while the kinematic tier moves characters and remembers trigger pairs.
+
+Give an entity `Transform` and `Collider`. A sensor does not block; its `on` and `touches` masks decide trigger eligibility. `walk` continuously moves a root `Character` by this tick's motion and returns grounding, hit, and penetration facts. Call `touching::begin` once in setup and `touching::update` once per tick. The saved `Touching` list means “overlapped at the last update”; returned contacts say `Began` or `Ended`.
+
+For direct tests use batched `raycast_each`, `overlap_each`, `overlapping_each`, and `sweep_each`; filters choose layers, exclusions, and sensor treatment.
+
+```rust
+fn move_and_contact(world: &mut World, entity: Entity) {
+    let velocity = world.require::<Actor>(entity).velocity;
+    let motion = Vec3::new(velocity.x, velocity.y, 0.0) / world.hz() as f32;
+    let _walked = kinematic::walk(world, entity, motion);
+    let changes = touching::update(world);
+    for contact in changes.iter() {
+        if contact.phase == collide::Phase::Began {
+            world.require_mut::<Actor>(entity).voice_started = world.tick();
+        }
+    }
+    let _still_touching = world.resource::<touching::Touching>().pairs();
+}
+```
+
+What goes wrong: bad character data names the entity and asks for “a radius above zero, a height of at least twice its radius, a slope from zero to below a right angle, a step and a snap of at least zero, a skin above zero and below its radius, and a plane, if any, of a finite normal that is not zero”.
+
+## 9. Steering
+
+The one thing to know is that steering computes a desired velocity and facing; the game decides how to apply them.
+
+Construct `Limits` with speed, turn rate, and tick rate, then optionally choose the XY or XZ plane. Behaviours include seek, arrive, flee, pursue, evade, wander, follow, and avoid. Use a weighted blend when all suggestions contribute; use a priority blend when the first meaningful suggestion wins. A school reads all member poses before the caller applies any output, so pass the full entity slice and an equally sized output slice.
+
+```rust
+use exact_game_steer::{
+    arrive, blend_priority, school_each, wander, Limits as SteerLimits, Plane, SchoolRule, Steer,
+};
+
+fn steer_actor(world: &mut World, entity: Entity) {
+    world.propagate();
+    let pose = world.require::<WorldPose>(entity).0;
+    let limits = SteerLimits::new(2.0, 4.0, world.hz()).in_plane(Plane::Xy);
+    let goal = arrive(pose, Vec3::new(1.0, 0.0, 0.0), 0.8, 0.1, limits);
+    let roam = wander(
+        pose,
+        |n| world.roll_n(entity, "guide.actor.wander", n),
+        limits,
+    );
+    let chosen = blend_priority(pose, &[goal, roam], 0.01, limits);
+    world.require_mut::<Actor>(entity).velocity = Vec2::new(chosen.velocity.x, chosen.velocity.y);
+}
+
+pub fn steer_school(world: &mut World, movers: &[Entity], output: &mut [Steer]) {
+    let limits = SteerLimits::new(2.0, 4.0, world.hz()).in_plane(Plane::Xy);
+    let rule = SchoolRule::new(2.0, 8, limits)
+        .with_weights(1.5, 0.5, 0.25)
+        .with_filter(Filter::layers(ACTOR_LAYER));
+    school_each(&spatial::of(world), movers, &rule, output);
+}
+```
+
+What goes wrong: an invalid arrival radius says “arrive: `slow_radius` (…) must be 0 or greater than `reached` (…); set `slow_radius` above `reached` or to 0.0”.
+
+## 10. Clips and tracks
+
+The one thing to know is to put animation in saved time only when a tick needs its result.
+
+A tick-known clip lives in saved `Library`, is identified by name hash, and advances through saved `Playing`; its library digest belongs in the build's content identity. Channels hold keys, markers report crossed moments, and an optional root channel moves the entity. A presentation-only clip is art: keep it outside `Library` and sample it with `sample` or `Cursor`. `Track`, `Spring`, and `Retarget` evaluate in closed form without per-tick integration.
+
+```rust
+fn animation_library() -> Library {
+    let bob = Clip::build("bob", 30)
+        .channel(
+            "height",
+            Kind::Number,
+            vec![Key::linear(0, 0.0f32), Key::linear(30, 1.0f32)],
+        )
+        .marker(15, "top")
+        .finish()
+        .unwrap();
+    Library::new(vec![bob], vec![]).unwrap()
+}
+
+pub fn presentation_track(start: Tick) -> Track<f32> {
+    Track {
+        value: 0.0,
+        target: 1.0,
+        start,
+        ticks: 12,
+        curve: Curve::EaseInOut,
+    }
+}
+```
+
+What goes wrong: a zero-length clip is refused with “clip `NAME`: a length of 0 ticks; make it 1 to 65535”.
+
+## 11. What leaves a tick
+
+The one thing to know is that output leaves only after confirmation and is delivered once per history.
+
+`emit(topic, value)` makes a durable typed message. `cue(kind, source, value)` describes an ephemeral event. Speculative ticks retain both; `confirm` makes them eligible, and one `Delivery` cursor consumes each once under its policy. Continuing effects belong in looks, not repeated cues.
+
+Sound follows that split. `audio::play` emits the `exact.audio.play` cue for a one-shot. A continuing sound is a `Voice` look; a `Listener` look places the listener.
+
+```rust
+fn send_outputs(world: &mut World, input: &Input, entity: Entity) {
+    if input.player(Player(0)).pressed("chime") {
+        world.emit("score", world.tick().0);
+        world.cue(CHIME, Some(entity), ());
+        audio::play(world, HUM).at(entity);
+    }
+}
+```
+
+What goes wrong: a recorder refuses speculative observation as “observe requires confirmation; use the rollback recorder”.
+
+## 12. Saves, checkpoints, and replays
+
+The one thing to know is that these preserve different boundaries.
+
+A save is canonical durable bytes and may be loaded by a compatible build. A checkpoint shares pages with one live history and is for cheap rollback; it is not a save. `restore` stays in the same history, while `checkpoint.open()` starts a new one. A replay capsule starts from a save or arguments and records confirmed input plus periodic hashes; `Replay` validates identity, schema, input shapes, chance mix, and tick rate before playback.
+
+Hold confirmation before speculative work.
+
+```rust
+pub fn exercise_state_boundaries() {
+    let mut sim = Sim::new::<GuideGame>(GuideArgs::default(), 7, Identity::default()).unwrap();
+    sim.hold_confirmation();
+    sim.step(2);
+    let checkpoint = sim.checkpoint();
+    let save = sim.save();
+    let mut loaded = Sim::load::<GuideGame>(&save).unwrap();
+    sim.step(3);
+    loaded.step(3);
+    assert_eq!(sim.hash(), loaded.hash());
+    sim.restore(&checkpoint).unwrap();
+    assert_eq!(sim.tick(), checkpoint.tick());
+
+    let mut recorded = checkpoint.open();
+    let mut recorder = exact_game_replay::Recorder::start(&recorded, 1);
+    recorded.step(1);
+    recorder.observe(&recorded).unwrap();
+    let capsule = recorder.finish();
+    let mut replay =
+        exact_game_replay::Replay::open::<GuideGame>(&capsule, Identity::default()).unwrap();
+    replay.step_to(recorded.tick()).unwrap();
+    assert_eq!(replay.sim().hash(), recorded.hash());
+}
+```
+
+What goes wrong: restoring past output that already left is refused as “a checkpoint at tick … is at or before the confirmed tick …: what left the world then cannot be taken back; open the checkpoint as a new history”. A mismatched capsule says “capsule schema differs; use the recorded schema”.
+
+## 13. Testing a game
+
+The one thing to know is that a scenario is data: a frozen start, ordered drives, and read-only observations.
+
+Start from arguments, a save, or a capsule. Drives press, release, hold, point, message, advance, wait, or checkpoint-and-restore. Expectations inspect world conditions, cues, messages, looks, budgets, or pinned world/output digests. A wait is bounded and reports the last observed value. Retain seeded failures and show the scenario or direct check rejects each. State cost laws as counted ceilings and test at sizes at least eightfold apart.
+
+A scenario cannot currently perform a durable save/load operation, record a capsule, or run two architectures. Use direct `Sim::save/load`, `Recorder/Replay`, and the target runners for those.
+
+```rust
+use exact_game_scenario::{
+    Budget, BudgetKind, Condition, ConditionValue, Expect, PlayerStart, Scenario, Start, Step,
+};
+
+fn ticked(read: &Read) -> ConditionValue {
+    let ticks = read.resource::<GuideClock>().ticks;
+    ConditionValue::new(ticks == 2, ticks.to_string())
+}
+
+pub fn scenario() -> Scenario {
+    let start = Start::new(&GuideArgs::default(), 7, Identity::default())
+        .player(PlayerStart::new(Player(0), &["move", "chime"]));
+    Scenario::new("the guide game ticks", start)
+        .step(Step::advance(2))
+        .expect(Expect::world(Condition::new("two ticks", ticked)))
+        .expect(Expect::budget(Budget {
+            kind: BudgetKind::RowsWritten,
+            at_most: 32,
+        }))
+}
+```
+
+What goes wrong: constructing with `Scenario::named` but no start is refused as “scenario has no start; construct it with `Scenario::new`”.
+
+## 14. A page
+
+The one thing to know is that `export!` supplies the wasm ABI, while the JavaScript shell owns the browser clock, device, surface, and raw event mapping.
+
+Implement `WebGame::producers`, then invoke `exact_game_web::export!(Game)` once. The current shell does not read `Bindings`. Its keyboard table is `ArrowRight/KeyD → right`, `ArrowLeft/KeyA → left`, and `Space → gust`; pointer events are forwarded as raw `Pointer` input. Keep that table synchronized manually with the actions your tick reads.
+
+A page opened with a live clock advances from `performance.now()`. Switch to `game.clock("held")` before deterministic `advance(n)`. Build delivery with `bun game/web/build.mjs --check`. It uses `nightly-2026-08-21`, rebuilds `std` for size, and uses immediate-abort panics. The nightly Brotli record is 154,255 bytes and the hard ceiling is 163,840; the build prints the measured raw, gzip, and Brotli bytes and refuses a moved record.
+
+```rust
+use exact_game_web::{Renderer, WebGame};
+
+impl WebGame for GuideGame {
+    fn producers(renderer: &mut Renderer) {
+        renderer.add(sprites());
+    }
+}
+
+exact_game_web::export!(GuideGame);
+```
+
+What goes wrong: explicit advance under the live clock says “clock live; fix: hold it before explicit advance”.
+
+## 15. When it is slow or large
+
+The one thing to know is to measure the stage that owns the work before changing architecture.
+
+First inspect scenario budgets and core counters for rows written, rows propagated, and pages copied; renderer measurement separates `sync` from `frame`; the delivery build reports code, data, and compressed bytes. Then check the common expensive mistakes:
+
+1. A cell far from the common query radius scans crowds or many keys. Match the cell to radius and density, then batch.
+2. A look rewritten every tick makes presentation and uploads dirty. Save its cause once and use a track or a scope dependency.
+3. Allocation every tick obscures and enlarges work. Reuse caller result vectors where an owner exists; today, report the missing game-owned unsaved scratch instead of hiding buffers in process-wide state.
+
+The executable law below checks one spatial batch at 8 and 64 dots. Its retained seed repeats the batch once per dot.
+
+```rust
+pub fn assert_candidate_cost(args: GuideArgs) {
+    let mut sim = Sim::new::<GuideGame>(args, 7, Identity::default()).unwrap();
+    sim.step(1);
+    let count = sim.world().resource::<GuideClock>().candidates;
+    assert!(
+        count <= u64::from(args.dots),
+        "candidate visits {count} exceed the one-batch bound {}",
+        args.dots
+    );
+}
+
+pub fn check_candidate_cost_at_two_sizes() {
+    for dots in [8, 64] {
+        assert_candidate_cost(GuideArgs {
+            dots,
+            ..GuideArgs::default()
+        });
+    }
+}
+```
+
+What goes wrong: the repeated-batch seed is refused with “candidate visits 64 exceed the one-batch bound 8”.

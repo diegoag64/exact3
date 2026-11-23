@@ -85,6 +85,8 @@ named_enum! {
     }
 }
 /// One physical digital control: a key code, a gamepad button, or a pointer button.
+/// Keyboard controls use W3C `KeyboardEvent.code` values such as `KeyW` and `Space`;
+/// pointer buttons use `MouseLeft`, `MouseMiddle`, `MouseRight`, `MouseBack`, or `MouseForward`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Control {
     Key(String),

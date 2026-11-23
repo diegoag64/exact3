@@ -255,11 +255,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-guide"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-audio",
+ "exact-game-camera",
+ "exact-game-clips",
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-input",
+ "exact-game-physics-kinematic",
+ "exact-game-render-core",
+ "exact-game-replay",
+ "exact-game-scenario",
+ "exact-game-spatial",
+ "exact-game-steer",
+ "exact-game-web",
+]
+
+[[package]]
 name = "exact-game-input"
 version = "0.1.0"
 dependencies = [
  "exact-game-core",
  "exact-game-data",
+]
+
+[[package]]
+name = "exact-game-lantern-field"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-camera",
+ "exact-game-clips",
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-input",
+ "exact-game-physics-kinematic",
+ "exact-game-render-core",
+ "exact-game-replay",
+ "exact-game-scenario",
+ "exact-game-spatial",
+ "exact-game-steer",
+ "exact-game-web",
 ]
 
 [[package]]

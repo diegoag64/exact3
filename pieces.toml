@@ -1913,6 +1913,24 @@ interface = "game/steer/src/lib.rs"
 ceiling = 1260
 grow = []
 
+# The first whole game: a keeper, lanterns and moth swarms, with its scenarios and page.
+[[piece]]
+path = "game/fixtures/lantern-field"
+check = "cargo test --manifest-path game/fixtures/lantern-field/Cargo.toml"
+seeded = "cargo test --manifest-path game/fixtures/lantern-field/Cargo.toml seed"
+interface = "game/fixtures/lantern-field/src/lib.rs"
+ceiling = 800
+grow = []
+
+# The author's guide's examples, compiled and run.
+[[piece]]
+path = "game/guide"
+check = "cargo test --manifest-path game/guide/Cargo.toml"
+seeded = "cargo test --manifest-path game/guide/Cargo.toml seeded_"
+interface = "game/guide/src/lib.rs"
+ceiling = 700
+grow = []
+
 # The Wasm host boundary and bounded refusal reports.
 [[piece]]
 path = "game/web"

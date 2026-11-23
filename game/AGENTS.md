@@ -2,6 +2,8 @@
 
 An optional engine, written fresh (LLP 1183), in a workspace of its own: nothing in the root workspace depends on a crate here, and nothing here depends on the root workspace. Read LLP 1177.010 before writing a piece.
 
+Start with [`GUIDE.md`](GUIDE.md) when writing a game. It takes an author from the `Game` interface through state, input, presentation, capabilities, testing and the web page; the `exact-game-guide` crate compiles and runs every Rust example.
+
 ## Crates
 
 | Crate | Directory | Owns |
@@ -25,6 +27,7 @@ An optional engine, written fresh (LLP 1183), in a workspace of its own: nothing
 | `exact-game-physics-kinematic` | `kinematic` | The tier with no solver: triggers (`touching::update`), whose state is one saved list of pairs, and a character (`walk`), whose state is its component and transform. |
 | `exact-game-scenario` | `scenario` | Data starts, hostless Rust-value scenario drives and observations, pins, stopping saves and actionable reports. |
 | `exact-game-drift` | `fixtures/drift` | The game the acceptance check runs. |
+| `exact-game-lantern-field` | `fixtures/lantern-field` | The first whole acceptance game: keeper, lanterns, moths, scenarios and page. |
 | `exact-game-bench` | `bench` | The two measurements of LLP 1183 §8. |
 | `exact-game-compare` | `trials/compare` | A comparison trial over fixed simulations and cost laws. |
 | `exact-game-web` | `web` | The Wasm host boundary, bounded refusal reports and browser fixture. |
