@@ -6,16 +6,17 @@ import { lifecycle } from './tests/lifecycle.mjs';
 import { fix2Checks } from './tests/fix2.mjs';
 import { roundChecks } from './tests/round.mjs';
 import { acceptance, builtAborts, seeds, tableFaults } from './tests/browser.mjs';
-import { assertDeliveryReportComplete } from './tests/messages.mjs';
+import { assertDeliveryReportComplete, assertMessagesRun } from './tests/messages.mjs';
 import { Steps, limits, deadlineSeeds } from './tests/steps.mjs';
 import { serve } from './build.mjs';
+import { heardChecks } from './tests/heard.mjs';
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
 assert(!seed || [...seeds, ...deadlineSeeds].includes(seed), 'unknown seeded failure');
 const steps = new Steps(seed), started = performance.now();
 let server, directory, report, child;
-const run = args => steps.step(args.join(' '), 'command to exit successfully', limits.build, async () => {
-  child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...process.env, GAME_WEB_DIST: directory, CARGO_BUILD_JOBS: '4' } });
+const run = (args, dist = directory) => steps.step(args.join(' '), 'command to exit successfully', limits.build, async () => {
+  child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...process.env, GAME_WEB_DIST: dist, CARGO_BUILD_JOBS: '4' } });
   assert.equal(await child.exited, 0, args.join(' ')); child = undefined;
 });
 try {
@@ -67,12 +68,22 @@ try {
     assert.deepEqual(result.messages, development.messages, `development and ${label} delivery message replies match`);
     const bytes = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')), version = browser.version();
     await steps.close(label);
-    return { result, fixes, round, visibility, bytes, version, elapsedMs: Math.round(performance.now() - begin) };
+    // The sounding page, on the same toolchain: what a game with sound is heard to do.
+    await run([...buildArgs, '--game', 'sounding'], `${directory}/sounding`);
+    browser = await steps.launch(selected.executable, `${label}.sound`);
+    const sound = await steps.group(`${label}.sound`, () => heardChecks(browser, origin, served));
+    console.log(JSON.stringify({ delivery: label, sound: sound.results }));
+    assert(sound.results.every(r => r.status === 'PASS'), JSON.stringify(sound.results.filter(r => r.status !== 'PASS')));
+    await steps.close(`${label}.sound`);
+    assertMessagesRun(JSON.parse(await readFile('game/web/messages.json', 'utf8')), { '': Object.keys(result.messages), sound: Object.keys(sound.record.messages ?? {}) });
+    const heard = JSON.parse(await readFile(`${directory}/sounding/bytes.json`, 'utf8'));
+    const soundBytes = { files: heard.files, total: heard.total, adds: { raw: heard.total.raw - bytes.total.raw, gzip: heard.total.gzip - bytes.total.gzip, brotli: heard.total.brotli - bytes.total.brotli }, mixer: heard.mixer };
+    return { result, fixes, round, visibility, bytes, version, sound: { ...sound.record, bytes: soundBytes }, elapsedMs: Math.round(performance.now() - begin) };
   };
   const nightly = await runDelivery('release', ['bun', 'game/web/build.mjs', '--check', ...(seed ? ['--seed', seed] : [])]);
   const stableRun = await runDelivery('stable', ['bun', 'game/web/build.mjs', '--toolchain', 'stable', '--check', ...(seed ? ['--seed', seed] : [])]);
-  const stable = { ...stableRun.result, fixes: stableRun.fixes, round: stableRun.round, visibility: stableRun.visibility, bytes: stableRun.bytes, elapsedMs: stableRun.elapsedMs };
-  report = { status: (nightly.result.failures.length || stableRun.result.failures.length) ? 'FAIL' : 'PASS', seed, browser: nightly.version, development: { checks: development.checks, failures: development.failures }, ...nightly.result, fixes: nightly.fixes, round: nightly.round, visibility: nightly.visibility, bytes: nightly.bytes, nightlyMs: nightly.elapsedMs, stable };
+  const stable = { ...stableRun.result, fixes: stableRun.fixes, round: stableRun.round, visibility: stableRun.visibility, bytes: stableRun.bytes, sound: stableRun.sound, elapsedMs: stableRun.elapsedMs };
+  report = { status: (nightly.result.failures.length || stableRun.result.failures.length) ? 'FAIL' : 'PASS', seed, browser: nightly.version, development: { checks: development.checks, failures: development.failures }, ...nightly.result, fixes: nightly.fixes, round: nightly.round, visibility: nightly.visibility, bytes: nightly.bytes, sound: nightly.sound, nightlyMs: nightly.elapsedMs, stable };
   assertDeliveryReportComplete(report);
   if (process.argv.includes('--record')) await writeFile('game/web/measurements.json', JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report));

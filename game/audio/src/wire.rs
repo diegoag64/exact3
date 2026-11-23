@@ -30,16 +30,25 @@ pub fn encode(batch: &Batch) -> Vec<u8> {
 
 /// A batch from exactly these bytes, refusing any that are not one.
 pub fn decode(bytes: &[u8]) -> Result<Batch, DecodeError> {
-    read(bytes, None)
+    let mut batch = Batch::default();
+    decode_into(bytes, &mut batch).map(|_| batch)
+}
+
+/// As [`decode`], into a batch whose commands' room is kept: decoding allocates only
+/// when a batch holds more commands than any before it. A refused batch is cleared.
+pub fn decode_into(bytes: &[u8], batch: &mut Batch) -> Result<(), DecodeError> {
+    read(bytes, batch, None).inspect_err(|_| batch.commands.clear())
 }
 
 #[doc(hidden)]
 #[cfg(debug_assertions)]
 pub fn decode_seeded(bytes: &[u8], seed: Fault) -> Result<Batch, DecodeError> {
-    read(bytes, Some(seed))
+    let mut batch = Batch::default();
+    read(bytes, &mut batch, Some(seed)).map(|_| batch)
 }
 
-fn read(bytes: &[u8], seed: Option<Fault>) -> Result<Batch, DecodeError> {
+fn read(bytes: &[u8], batch: &mut Batch, seed: Option<Fault>) -> Result<(), DecodeError> {
+    batch.commands.clear();
     let mut r = Reader::new(bytes);
     if r.u32()? != VERSION {
         let what = "an audio stream of version 1";
@@ -52,7 +61,7 @@ fn read(bytes: &[u8], seed: Option<Fault>) -> Result<Batch, DecodeError> {
         return Err(DecodeError::Invalid { at, what });
     }
     let n = r.count()?;
-    let mut commands = Vec::new();
+    let commands = &mut batch.commands;
     for _ in 0..n {
         let (at, position) = (Tick::decode(&mut r)?, r.position());
         let offset = r.u32()?;
@@ -66,13 +75,8 @@ fn read(bytes: &[u8], seed: Option<Fault>) -> Result<Batch, DecodeError> {
     if seed != Some(Fault::AcceptTrailing) {
         r.finish()?;
     }
-    Ok(Batch {
-        history,
-        rate,
-        hz,
-        first,
-        commands,
-    })
+    (batch.history, batch.rate, batch.hz, batch.first) = (history, rate, hz, first);
+    Ok(())
 }
 
 fn kind(kind: &AudioKind, w: &mut Writer) {

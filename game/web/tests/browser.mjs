@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { messageCases, splitBundleCase } from './messages.mjs';
-
-export const seeds = ['encoder-token', 'queued-borrow', 'rest-wake', 'held-recovery', 'picture', 'clock-picture', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save', 'encoder-module', 'encoder-pointer', 'arena-borrow', 'arena-copy', 'rate', 'suspended-advance', 'contact-capture', 'contact-blur', 'contact-suspend', 'atomic-resize', 'panic-message', 'one-session', 'rest-callback', 'wake', 'typed-refusal', 'eager-table', 'table-per-refusal', 'table-failure', 'table-fault', 'receipt-twice', 'raise-unwritten', 'cap-unwritten', 'hook-drops-payload', 'drop-barrier-case', 'rename-advance-field'];
+import { soundSeeds } from './heard.mjs';
+export const seeds = [...soundSeeds, 'encoder-token', 'queued-borrow', 'rest-wake', 'held-recovery', 'picture', 'clock-picture', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save', 'encoder-module', 'encoder-pointer', 'arena-borrow', 'arena-copy', 'rate', 'suspended-advance', 'contact-capture', 'contact-blur', 'contact-suspend', 'atomic-resize', 'panic-message', 'one-session', 'rest-callback', 'wake', 'typed-refusal', 'eager-table', 'table-per-refusal', 'table-failure', 'table-fault', 'receipt-twice', 'raise-unwritten', 'cap-unwritten', 'hook-drops-payload', 'delivery-linked', 'drop-barrier-case', 'rename-advance-field'];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const cleanRefusal = value => String(value)

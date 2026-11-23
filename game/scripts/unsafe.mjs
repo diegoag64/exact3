@@ -27,13 +27,16 @@ export const rules = {
     'exact-game-drift': [
       'fixtures/drift/src/lib.rs: #[cfg(target_arch = "wasm32")] #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn drift_hash(ticks: u32) -> u64',
     ],
+    'exact-game-audio-web': [
+      'audio/web/src/exports.rs: #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn $name($($arg: $ty),*) -> $out',
+    ],
     'exact-game-lantern-field': [
       'fixtures/lantern-field/src/lib.rs: #[cfg(target_arch = "wasm32")] #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn lantern_field_hash() -> u64',
     ],
   },
   // Macros whose expansion may hold `unsafe` or an unsafe attribute: the web exports,
-  // which every game page expands.
-  macros: ['web/src/exports.rs: calls', 'web/src/exports.rs: export'],
+  // which every game page expands, and the sound's, which a page that sounds expands.
+  macros: ['web/src/exports.rs: calls', 'web/src/exports.rs: export', 'web/sound/src/lib.rs: sound_calls'],
 };
 
 const SHIPPED = new Set(['lib', 'rlib', 'dylib', 'cdylib', 'staticlib', 'proc-macro', 'bin', 'custom-build']);

@@ -642,9 +642,16 @@ fn a_command_for_a_sound_not_registered_is_refused_when_pushed() {
     }
     let mut mixer = Mixer::new(stream::RATE, &stream::sounds());
     let refused = mixer.push(&batch).unwrap_err();
-    assert!(refused
-        .0
-        .contains("is not registered: add it with `Audio::sound`"));
+    // The command is named, by its sequence and its tick, and so is the sound.
+    let said = refused.to_string();
+    assert!(
+        said.starts_with("the command at sequence 2, for tick "),
+        "{said}"
+    );
+    assert!(
+        said.contains("is not registered: add it with `Audio::sound`"),
+        "{said}"
+    );
     let mut out = Rendered::default();
     let nothing = mixer.render(Tick(0)..Tick(1), stream::HZ, &mut out);
     assert!(nothing.is_err(), "a refused batch began its history");

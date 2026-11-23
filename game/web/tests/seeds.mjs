@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-const expectations = {
+import { seeds } from './browser.mjs';
+
+/**
+ * Each declared seed and the failure its check must report. A pattern is matched against the reason the
+ * check reports; `{ build }` is a refusal the page build prints, the check failing at that build; `check`
+ * names a check other than game/web/check.mjs.
+ */
+const LANTERN = 'game/fixtures/lantern-field/web/check.mjs';
+export const expectations = {
   'encoder-token': /binding surface consumes encoder frames without tokens/,
   'queued-borrow': /queued frame commits after memory growth|queued frame owns commands and arena once/,
   'rest-wake': /first wake callback runs zero ticks/,
@@ -35,18 +43,52 @@ const expectations = {
   'table-fault': /a failed fetch shows the code and says so|withoutCode: the page shows the refusal once/,
   'raise-unwritten': /2D refusal keeps its sentence|draw beyond geometry keeps its sentence/,
   'receipt-twice': /failsThenSucceeds: (the page shows the refusal once|every reply says what the page shows)/,
+  'sound-drop': /held: .*the buffer the worklet wrote \(\w+\), both channels of every frame, is what Mixer::render renders/,
+  'sound-wait': /live: .*a gap: the quantum/,
+  'sound-simulation': /once: .*(the keys the worklet started and dropped are the delivery ledger's|no cue is repeated)/,
+  'sound-fast': /stall: .*(the output does not stop|the late counter rises)/,
+  'sound-hidden': /lifecycle: .*no sample is rendered while hidden/,
+  'sound-eager': { build: /drift's host\.mjs is not what it bundles to with its sound glue deleted/ },
+  'sound-refusal': /refusal: .*timed out/,
+  'sound-reopen': /lifecycle: .*timed out/,
+  'sound-swap': /held: .*the buffer the worklet wrote \(\w+\)/,
+  'sound-offset': /held: .*the buffer the worklet wrote \(\w+\)/,
+  'sound-suspend': /owner: .*a suspended session's output renders nothing/,
+  'sound-close': /owner: .*(closing the game closes its context|timed out)/,
+  'sound-hidden-open': /owner: .*an opening while hidden begins its history/,
+  'sound-unhooked': { build: /registers sound \(exact_game_audio::list\(\)\) and its wasm exports no sound hook/ },
+  'sound-rollback': { build: /a delivery holds what a check build alone may: sound_hold/ },
+  'delivery-linked': { build: /drift makes no reader and its wasm links the delivery queue/ },
+  'cap-unwritten': { check: LANTERN, reason: /nightly steer\.hz_zero/ },
+  'hook-drops-payload': { check: LANTERN, reason: /stable lantern\.moths_range/ },
   'drop-barrier-case': /unknown message/,
   'rename-advance-field': /invalid tick count/,
-
 };
-const results = [];
-for (const [seed, expected] of Object.entries(expectations)) {
-  const child = Bun.spawn(['bun', 'game/web/check.mjs', '--seed', seed], { stdout: 'pipe', stderr: 'pipe' });
-  const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  const failure = (out + '\n' + err).split('\n').filter(s => s.startsWith('{"status":"FAIL"')).map(s => JSON.parse(s)).at(-1);
-  assert.equal(code, 1, `${seed} must fail`);
-  assert(failure?.reason && expected.test(failure.reason), `${seed} failed outside its acceptance: ${out}\n${err}`);
-  results.push({ seed, status: 'REFUSED', reason: failure.reason.split('\n')[0] });
-  console.log(JSON.stringify(results.at(-1)));
+/** Refuses a declared seed with no expectation, and an expectation that names no declared seed. */
+export function assertSeedsExpected(declared = seeds, expected = expectations) {
+  const missing = declared.filter(seed => !(seed in expected)), unknown = Object.keys(expected).filter(seed => !declared.includes(seed));
+  assert.deepEqual({ missing, unknown }, { missing: [], unknown: [] }, 'every declared seed has one expectation, and every expectation a declared seed; fix: register it in game/web/tests/seeds.mjs');
 }
-await writeFile('game/web/seeds.json', JSON.stringify(results, null, 2) + '\n');
+
+/** Whether a seeded run failed as expected: its last reported failure, and everything it printed. */
+export function refusedAsExpected(expected, reason, printed) {
+  if (expected instanceof RegExp) return expected.test(reason);
+  if (expected.build) return /build\.mjs/.test(reason) && expected.build.test(printed);
+  return expected.reason.test(reason);
+}
+
+if (import.meta.main) {
+  assertSeedsExpected();
+  // Seeds named on the command line run alone; with none, every one runs.
+  const only = process.argv.slice(2), results = [];
+  for (const [seed, expected] of Object.entries(expectations).filter(([seed]) => !only.length || only.includes(seed))) {
+    const child = Bun.spawn(['bun', expected.check ?? 'game/web/check.mjs', '--seed', seed], { stdout: 'pipe', stderr: 'pipe' });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    const failure = (out + '\n' + err).split('\n').filter(s => s.startsWith('{"status":"FAIL"')).map(s => JSON.parse(s)).at(-1);
+    assert.equal(code, 1, `${seed} must fail`);
+    assert(failure?.reason && refusedAsExpected(expected, failure.reason, out + '\n' + err), `${seed} failed outside its acceptance: ${failure?.reason}`);
+    results.push({ seed, status: 'REFUSED', reason: failure.reason.split('\n')[0] });
+    console.log(JSON.stringify(results.at(-1)));
+  }
+  if (!only.length) await writeFile('game/web/seeds.json', JSON.stringify(results, null, 2) + '\n');
+}

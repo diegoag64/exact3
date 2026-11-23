@@ -1,6 +1,8 @@
 //! The sounds and buses a game registers.
 
-use crate::{BusId, SoundId};
+use crate::refusal::{self, raise};
+use crate::{BusId, Refused, SoundId};
+use exact_game_core::data::{DecodeError, Reader, Writer};
 use std::sync::Arc;
 
 /// A game's buses and sounds, by name. The master bus is registered by `new`.
@@ -39,8 +41,8 @@ impl Audio {
     /// When the name, or its id, is registered already.
     pub fn bus(mut self, name: &str) -> Audio {
         let id = BusId::named(name);
-        if let Some((_, other)) = self.buses.iter().find(|(known, _)| *known == id) {
-            panic!("the bus `{name}` has the id of the bus `{other}`: give it another name");
+        if self.buses.iter().any(|(known, _)| *known == id) {
+            raise(refusal::bus_same_id(id.0));
         }
         self.buses.push((id, name.into()));
         self
@@ -53,11 +55,11 @@ impl Audio {
     /// ([`Source::refusal`]).
     pub fn sound(mut self, name: &str, source: Source) -> Audio {
         if let Some(why) = source.refusal() {
-            panic!("the sound `{name}` is refused: {why}");
+            raise(refusal::sound_refused(SoundId::named(name).0, why));
         }
         let id = SoundId::named(name);
-        if let Some((_, other, _)) = self.sounds.iter().find(|(known, ..)| *known == id) {
-            panic!("the sound `{name}` has the id of the sound `{other}`: give it another name");
+        if self.sounds.iter().any(|(known, ..)| *known == id) {
+            raise(refusal::sound_same_id(id.0));
         }
         self.sounds.push((id, name.into(), source));
         self
@@ -68,11 +70,123 @@ impl Audio {
         self.buses.iter().map(|(id, name)| (*id, name.as_str()))
     }
 
+    /// The buses and sounds as bytes, for a mixer in another module or thread.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.len(self.buses.len() - 1);
+        self.buses[1..].iter().for_each(|(_, name)| w.str(name));
+        w.len(self.sounds.len());
+        for (_, name, source) in &self.sounds {
+            w.str(name);
+            let envelope = |w: &mut Writer, s: f32, e: &Envelope| {
+                [s, e.attack, e.decay, e.sustain, e.release]
+                    .iter()
+                    .for_each(|x| w.f32(*x));
+            };
+            match source {
+                Source::Samples(s) => {
+                    w.u8(0);
+                    w.bool(s.stereo);
+                    w.u32(s.rate);
+                    w.len(s.data.len() * 2);
+                    s.data.iter().for_each(|x| w.i16(*x));
+                }
+                Source::Oscillator(o) => {
+                    w.u8(1 + o.wave as u8);
+                    w.f32(o.hz);
+                    envelope(&mut w, o.seconds, &o.envelope);
+                }
+                Source::Noise(n) => (w.u8(5), envelope(&mut w, n.seconds, &n.envelope)).1,
+            }
+        }
+        w.into_bytes()
+    }
+
+    /// The buses and sounds [`Audio::encode`] wrote, refusing what `bus` and `sound`
+    /// refuse rather than panicking.
+    pub fn decode(bytes: &[u8]) -> Result<Audio, Refused> {
+        let mut r = Reader::new(bytes);
+        let mut audio = Audio::new();
+        let text = |e: DecodeError| refusal::sounds_bytes(refusal::at(&e));
+        for _ in 0..r.count().map_err(text)? {
+            let name = r.str().map_err(text)?;
+            if audio.buses.iter().any(|(id, _)| *id == BusId::named(name)) {
+                return Err(refusal::bus_twice(BusId::named(name).0));
+            }
+            audio = audio.bus(name);
+        }
+        for _ in 0..r.count().map_err(text)? {
+            let (name, kind) = (r.str().map_err(text)?, r.u8().map_err(text)?);
+            let source = read_source(&mut r, kind).map_err(text)?;
+            let id = SoundId::named(name);
+            match source.refusal() {
+                _ if audio.sound_name(id).is_some() => return Err(refusal::sound_twice(id.0)),
+                Some(why) => return Err(refusal::sound_refused(id.0, why)),
+                None => audio = audio.sound(name, source),
+            }
+        }
+        r.finish().map_err(text)?;
+        Ok(audio)
+    }
+
+    /// The sounds, in the order they were registered.
+    pub fn sounds(&self) -> impl Iterator<Item = (SoundId, &str)> {
+        self.sounds.iter().map(|(id, name, _)| (*id, name.as_str()))
+    }
+
     /// A sound's name, if it is registered.
     pub fn sound_name(&self, id: SoundId) -> Option<&str> {
         let found = self.sounds.iter().find(|(known, ..)| *known == id);
         found.map(|(_, name, _)| name.as_str())
     }
+}
+
+fn read_source(r: &mut Reader, kind: u8) -> Result<Source, DecodeError> {
+    let (at, what) = (r.position(), "a kind of sound");
+    let envelope = |r: &mut Reader| -> Result<(f32, Envelope), DecodeError> {
+        let [seconds, attack, decay, sustain, release] = [(); 5].map(|_| r.f32());
+        let envelope = Envelope {
+            attack: attack?,
+            decay: decay?,
+            sustain: sustain?,
+            release: release?,
+        };
+        Ok((seconds?, envelope))
+    };
+    const WAVES: [Wave; 4] = [Wave::Sine, Wave::Square, Wave::Saw, Wave::Triangle];
+    Ok(match kind {
+        0 => {
+            let (stereo, rate, at) = (r.bool()?, r.u32()?, r.position());
+            let raw = r.bytes()?;
+            if raw.len() % 2 == 1 {
+                return Err(DecodeError::Invalid {
+                    at,
+                    what: "whole samples",
+                });
+            }
+            let data = raw.chunks(2).map(|x| i16::from_le_bytes([x[0], x[1]]));
+            Source::Samples(Samples {
+                stereo,
+                rate,
+                data: data.collect(),
+            })
+        }
+        1..=4 => {
+            let (wave, hz) = (WAVES[kind as usize - 1], r.f32()?);
+            let (seconds, envelope) = envelope(r)?;
+            Source::Oscillator(Oscillator {
+                wave,
+                hz,
+                seconds,
+                envelope,
+            })
+        }
+        5 => {
+            let (seconds, envelope) = envelope(r)?;
+            Source::Noise(Noise { seconds, envelope })
+        }
+        _ => return Err(DecodeError::Invalid { at, what }),
+    })
 }
 
 /// What a sound plays.
@@ -174,7 +288,7 @@ pub(crate) const LONGEST: f32 = 300.0;
 
 impl Source {
     /// Why the source cannot be played, if it cannot.
-    pub fn refusal(&self) -> Option<String> {
+    pub fn refusal(&self) -> Option<&'static str> {
         let seconds = |s: f32| s.is_finite() && s > 0.0 && s <= LONGEST;
         // A range holds no NaN and no infinity.
         let time = |t: &f32| (0.0..=LONGEST).contains(t);
@@ -182,29 +296,28 @@ impl Source {
             [e.attack, e.decay, e.release].iter().all(time) && (0.0..=1.0).contains(&e.sustain)
         };
         match self {
-            Source::Samples(s) if s.rate == 0 => Some("samples have a rate above zero".into()),
-            Source::Samples(s) if s.frames() == 0 => Some("samples hold one frame or more".into()),
+            Source::Samples(s) if s.rate == 0 => Some("samples have a rate above zero"),
+            Source::Samples(s) if s.frames() == 0 => Some("samples hold one frame or more"),
             Source::Samples(s) if s.stereo && s.data.len() % 2 == 1 => {
-                Some("stereo samples hold a left and a right for each frame".into())
+                Some("stereo samples hold a left and a right for each frame")
             }
             Source::Samples(s) if s.frames() >= 1 << 31 => {
-                Some("samples hold fewer than 2^31 frames".into())
+                Some("samples hold fewer than 2^31 frames")
             }
             Source::Oscillator(o) if !(o.hz.is_finite() && o.hz > 0.0) => {
-                Some(format!("an oscillator's frequency is above zero, not {}", o.hz))
+                Some("an oscillator's frequency is finite and above zero")
             }
-            Source::Oscillator(Oscillator { seconds: s, .. }) | Source::Noise(Noise { seconds: s, .. })
+            Source::Oscillator(Oscillator { seconds: s, .. })
+            | Source::Noise(Noise { seconds: s, .. })
                 if !seconds(*s) =>
             {
-                Some(format!("a sound lasts more than zero seconds and at most {LONGEST}"))
+                Some("a sound lasts more than zero seconds and at most 300")
             }
             Source::Oscillator(Oscillator { envelope: e, .. })
             | Source::Noise(Noise { envelope: e, .. })
                 if !envelope(e) =>
             {
-                Some(format!(
-                    "an envelope's times are from 0 to {LONGEST} seconds and its sustain from 0 to 1"
-                ))
+                Some("an envelope's times are from 0 to 300 seconds and its sustain from 0 to 1")
             }
             _ => None,
         }

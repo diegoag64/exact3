@@ -206,6 +206,19 @@ export const messageDrivers = {
       return { stopped: true };
     },
   },
+  // Owned by sound (messages.json): run on the sounding page, by its checks (heard.mjs).
+  sound: {
+    fields: ['id', 'value'],
+    async run(ctx) {
+      const before = ctx.served.length, fetched = () => ctx.served.slice(before).includes('/sounding/worklet.mjs');
+      await ctx.page.goto(`${ctx.origin}/sounding/index.html?held`);
+      await ctx.page.evaluate(() => window.game);
+      // The page asks the worker for the sounds (`value.sounds`), and adds the worklet with what it replies.
+      for (let i = 0; i < 300 && !fetched(); i++) await new Promise(r => setTimeout(r, 10));
+      assert(fetched(), 'sound reads value, and its reply holds the sounds');
+      return { worklet: true };
+    },
+  },
   failure: {
     fields: ['error'],
     async run(ctx) {
@@ -238,7 +251,7 @@ export function assertMessagesCovered(messages, drivers = messageDrivers) {
     Object.keys(messages).sort(),
     'every message in messages.json must have a round-trip check; fix: add a driver in game/web/tests/messages.mjs',
   );
-  for (const [name, schema] of Object.entries(messages)) {
+  for (const [name, { '@capability': _, ...schema }] of Object.entries(messages)) {
     assert.deepEqual(
       [...drivers[name].fields].sort(),
       Object.keys(schema).sort(),
@@ -247,19 +260,29 @@ export function assertMessagesCovered(messages, drivers = messageDrivers) {
   }
 }
 
-/** Runs every message in messages.json through the emitted /index.html, /host.mjs and /worker.mjs bundles. */
+/** Runs the messages `capability` owns (none: those no capability owns) on the page that has it; their replies by name. */
+export async function ownedCases(ctx, table, capability, order = []) {
+  const owned = Object.keys(table).filter(name => (table[name]['@capability'] ?? null) === capability);
+  const replies = {};
+  for (const name of [...order.filter(n => owned.includes(n)), ...owned.filter(n => !order.includes(n))]) replies[name] = await messageDrivers[name].run(ctx);
+  return replies;
+}
+
+/** Refuses a message of messages.json that no page ran: each runs on the page of the capability that owns it. */
+export function assertMessagesRun(table, ran) {
+  const missed = Object.keys(table).filter(name => !(ran[table[name]['@capability'] ?? ''] ?? []).includes(name));
+  assert.deepEqual(missed, [], `messages no page ran: ${missed.join(', ')}; fix: run each on the page of its @capability (game/web/tests/messages.mjs, heard.mjs)`);
+}
+
+/** Runs every message in messages.json no capability owns through the emitted /index.html, /host.mjs and /worker.mjs bundles. */
 export async function messageCases(browser, origin, messages, profile, aborts) {
   assertMessagesCovered(messages, messageDrivers);
   const page = await browser.newPage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 });
   const ctx = { browser, origin, page, profile, aborts };
-  const replies = {};
   try {
     // Run in deterministic lifecycle order while still iterating every key from messages.json.
     const order = ['start', 'state', 'advance', 'draw', 'input', 'resize', 'suspend', 'save', 'load', 'barrier', 'reply', 'clock', 'stop', 'failure'];
-    const remaining = Object.keys(messages).filter(k => !order.includes(k));
-    for (const name of [...order, ...remaining]) {
-      replies[name] = await messageDrivers[name].run(ctx);
-    }
+    const replies = await ownedCases(ctx, messages, null, order);
     return { replies, failureStatus: ctx.failureStatus };
   } finally {
     if (!page.isClosed()) await page.close();

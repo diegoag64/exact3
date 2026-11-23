@@ -74,6 +74,7 @@ refusals! {
     invalid_report_phase() = "E0113": "invalid phase; fix: use 0 through 1";
     load_failed(error: WebRefusal) = "E0114": "{error}; fix: load a compatible save";
     stale_generation() = "E0115": "stale generation; fix: recover the device first";
+    reader_foreign() = "E0117": "the reader was made by another session; fix: take with a reader this session's `reader` made";
     decode_end(at: usize) = "E0120": "the bytes end at offset {at}, inside a value";
     decode_invalid(at: usize, what: &'static str) = "E0121": "offset {at} does not hold {what}";
     decode_unknown_field(ty: u64, tag: u32) = "E0122": "type {ty:#018x} was saved with field tag {tag}, which it no longer declares; keep the field or register a migration";

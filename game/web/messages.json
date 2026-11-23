@@ -10,6 +10,7 @@
   "save": { "id": "integer" },
   "load": { "id": "integer", "bytes": "bytes" },
   "barrier": { "id": "integer" },
+  "sound": { "id": "integer", "value": "any", "@capability": "sound" },
   "stop": { "id": "integer" },
   "reply": { "id": "integer", "result": "any", "error": "string" },
   "failure": { "error": "string" }

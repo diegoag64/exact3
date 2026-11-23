@@ -9,7 +9,7 @@ const cap = 4, step = 1000 / tickRate;
 export function serve() {
 let wasm, pointer, device, submitFrame, raw, refusals, names, held = true, suspended = false, failed = false;
 let resting = false;
-let callback, last = 0, remainder = 0, inputPending = false, submission = 0n;
+let callback, last = 0, remainder = 0, inputPending = false, submission = 0n, heard;
 let chain = Promise.resolve();
 const output = () => new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wasm.output_len(pointer));
 // The refusal table is fetched at the first refusal that needs it, once while it is
@@ -69,7 +69,7 @@ const drain = async () => {
   }
   return true;
 };
-const advance = n => { invoke('advance', BigInt(n)); };
+const advance = n => { invoke('advance', BigInt(n)); SOUND && heard?.take(); };
 async function draw(phase, inspect = true) {
   submitFrame(++submission, 0, phase);
   const digest = inspect ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', output()))].map(b => b.toString(16).padStart(2, '0')).join('') : null;
@@ -121,9 +121,11 @@ async function dispatch(data) {
       const args = encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);
       const bytes = new Uint8Array(args.length + 8); bytes.set(args); new DataView(bytes.buffer).setBigUint64(args.length, seed, true);
       put(bytes); invoke('make');
+      // Only a game that registers sound fetches it (`SOUND` is the build's).
+      if (SOUND) heard = (await import('./sound-worker.mjs')).worker(wasm, pointer, tickRate);
       canvas.width = facts.width; canvas.height = facts.height;
       await device.attach(0, canvas); invoke('attach', 0, facts.width, facts.height, facts.ratio);
-      held = options.held ?? false; last = performance.now(); await draw(1, false); watchLoss(); wake(); return state();
+      held = options.held ?? false; last = performance.now(); await draw(1, false); watchLoss(); wake(); return SOUND ? { ...state(), sound: true } : state();
     }
     case 'input':
       put(encode({ at: wasm.next_tick(pointer), player: 0, kind: data.kind }, input)); invoke('input'); inputPending = true; wake(); return;
@@ -145,11 +147,11 @@ async function dispatch(data) {
     case 'suspend': stopCallback(); suspended = data.value; last = performance.now(); remainder = 0; resting = false; if (!suspended) wake(); return state();
     case 'state': return state();
     case 'save': invoke('save'); return [...output()];
-    case 'load': put(Uint8Array.from(data.bytes)); invoke('load'); inputPending = false; wake(); return state();
+    case 'load': put(Uint8Array.from(data.bytes)); invoke('load'); inputPending = false; SOUND && heard?.take(); wake(); return state();
     case 'barrier': return;
     case 'stop': stopCallback(); device.free(); wasm.session_free(pointer); return;
     // Test message seam.
-    default: throw Error('unknown message; fix: use the host control surface');
+    default: if (SOUND && data.type === 'sound') return heard.message(data.value); throw Error('unknown message; fix: use the host control surface');
   }
 }
 onmessage = ({ data }) => enqueue(async () => {

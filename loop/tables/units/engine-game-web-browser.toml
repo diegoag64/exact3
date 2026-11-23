@@ -10,6 +10,6 @@ platform = "macos"
 
 requires = ["rustup run nightly-2026-08-21 rustc --print sysroot"]
 
-paths = ["game/web", "game/core", "game/render-core", "game/2d", "game/mesh", "game/fixtures/drift"]
+paths = ["game/web", "game/audio", "game/core", "game/render-core", "game/2d", "game/mesh", "game/fixtures/drift"]
 
-reason = "The game Web host's wire, lifecycle, rendering and seeded browser acceptance runs hourly."
+reason = "The game Web host's wire, lifecycle, rendering, sound and seeded browser acceptance runs hourly."

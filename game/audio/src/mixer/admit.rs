@@ -3,6 +3,7 @@
 
 use super::{Clock, Mixer};
 use crate::command::tick_length;
+use crate::refusal;
 use crate::voice::{step, Prepared};
 use crate::{AudioCommand, AudioKind, Batch, BusId, Fault, Play, Refused, VoiceState, LIMIT};
 use exact_game_core::math::{Quat, Vec3};
@@ -54,7 +55,8 @@ impl Mixer {
         }
         let end = batch.first + batch.commands.len() as u64;
         self.clock.expected = self.clock.expected.max(end);
-        self.pending.sort_by_key(|(_, c)| (c.at, c.offset));
+        // Sequences rise in the order pushed, so this is the order a stable sort gives.
+        super::by_key(&mut self.pending, |(n, c)| (c.at, c.offset, *n));
         Ok(())
     }
 
@@ -64,23 +66,32 @@ impl Mixer {
         let (ticks, taken) = (self.clock.hz, self.clock.expected);
         let head = batch.commands.first();
         let opens = first == 0 && head.is_some_and(|c| c.kind == AudioKind::History);
-        let why = if rate != mine {
-            format!("the batch is at {rate} Hz, the mixer at {mine}: make the stream at its rate")
+        let older = now.filter(|now| begins && history < *now);
+        Err(if rate != mine {
+            refusal::batch_rate(rate, mine)
         } else if hz == 0 || hz > rate {
-            format!("a tick rate is from 1 to the sample rate, not {hz}")
+            refusal::batch_tick_rate(hz)
         } else if begins && !opens {
-            format!("history {history} is not {now:?}: a history's first batch begins `History`")
-        } else if begins && now.is_some_and(|now| history < now) {
-            format!("history {history} is older than {now:?}: a new history's number is greater")
+            refusal::batch_not_begun(history)
+        } else if let Some(now) = older {
+            refusal::batch_older(history, now)
         } else if !begins && hz != ticks {
-            format!("history {history} ticks at {ticks}, not {hz}: a new rate is a new history")
+            refusal::batch_rate_changed(history, ticks, hz)
         } else if !begins && first > taken {
-            format!("the batch begins at sequence {first}, past {taken}: a batch is missing")
+            refusal::batch_missing(first, taken)
         } else {
             let mut commands = batch.commands.iter().enumerate().skip(skip);
-            return commands.try_for_each(|(i, c)| self.check(c, rate, hz, begins && i == 0));
-        };
-        Err(Refused(why))
+            // A command refused is named by its sequence and its tick.
+            let named = |i: usize, c: &AudioCommand| {
+                let checked = self.check(c, rate, hz, begins && i == 0);
+                let unnamed = self.fault(Fault::CommandUnnamed);
+                checked.map_err(|why| match unnamed {
+                    true => why,
+                    false => refusal::command(first + i as u64, c.at.0, why),
+                })
+            };
+            return commands.try_for_each(|(i, c)| named(i, c));
+        })
     }
 
     fn check(&self, c: &AudioCommand, rate: u32, hz: u32, opens: bool) -> Result<(), Refused> {
@@ -88,13 +99,9 @@ impl Mixer {
         let past = offset as u128 >= length && !self.fault(Fault::AcceptAnyOffset);
         let unbounded = self.fault(Fault::Unbounded);
         let r = |rotation: &Quat| [rotation.x, rotation.y, rotation.z, rotation.w];
-        let why = match &c.kind {
-            _ if past => format!(
-                "an offset is under its tick's {length} samples, not {offset}: stamp a later tick"
-            ),
-            AudioKind::History if !opens => {
-                "a `History` is the first command of its history's first batch".into()
-            }
+        Err(match &c.kind {
+            _ if past => refusal::offset_past(length as u64, offset),
+            AudioKind::History if !opens => refusal::history_not_first(),
             AudioKind::Play { play, .. } => return self.shot(play),
             AudioKind::Start { voice, .. } | AudioKind::Change { voice, .. } => {
                 return self.voice(voice, unbounded)
@@ -104,22 +111,19 @@ impl Mixer {
                 if !finite(*position)
                     || !(unbounded || r(rotation).iter().all(|x| x.is_finite())) =>
             {
-                format!("a listener is finite, not at {position:?} turned {rotation:?}")
+                refusal::listener_not_finite()
             }
             _ => return Ok(()),
-        };
-        Err(Refused(why))
+        })
     }
 
     fn shot(&self, play: &Play) -> Result<(), Refused> {
         let (sound, _) = self.route(play.sound, play.bus)?;
-        let (_, name, source) = &self.sounds[sound];
-        let pitch = play.pitch.to_f32();
+        let (_, _, source) = &self.sounds[sound];
+        let (pitch, fixed) = (play.pitch.to_f32(), play.pitch.0);
         let stuck = matches!(source, Prepared::Samples { ratio, .. } if step(pitch, *ratio) == 0);
         if stuck && !self.fault(Fault::AcceptStuckShot) {
-            let why =
-                format!("the one-shot `{name}` at pitch {pitch} never moves: raise its pitch");
-            return Err(Refused(why));
+            return Err(refusal::shot_stuck(play.sound.0, fixed));
         }
         placed(play.place)
     }
@@ -129,8 +133,7 @@ impl Mixer {
         let (g, p) = (voice.gain, voice.pitch);
         let ends = [g.value, g.target, p.value, p.target];
         if !(unbounded || ends.iter().all(|x| (0.0..LIMIT).contains(x))) {
-            let why = format!("a voice's gain and pitch are from 0 up to 256: {voice:?}");
-            return Err(Refused(why));
+            return Err(refusal::voice_unbounded(voice.sound.0));
         }
         placed(voice.place)
     }
@@ -148,6 +151,7 @@ impl Mixer {
             sample: self.cursor,
             next: origin,
             expected: 1,
+            shift: 0,
         };
         if self.fault(Fault::RampTakesNewTick) {
             let length = self.ramp();
@@ -157,11 +161,9 @@ impl Mixer {
 
     pub(super) fn bus(&self, bus: BusId) -> Result<usize, Refused> {
         let found = self.buses.iter().position(|b| b.id == bus);
-        found.ok_or_else(|| Refused(format!("the bus {:#018x} {UNKNOWN}bus`", bus.0)))
+        found.ok_or_else(|| refusal::unknown_bus(bus.0))
     }
 }
-
-pub(super) const UNKNOWN: &str = "is not registered: add it with `Audio::";
 
 fn finite(v: Vec3) -> bool {
     [v.x, v.y, v.z].iter().all(|x| x.is_finite())
@@ -169,7 +171,7 @@ fn finite(v: Vec3) -> bool {
 
 fn placed(place: Option<Vec3>) -> Result<(), Refused> {
     match place {
-        Some(v) if !finite(v) => Err(Refused(format!("a place is finite, not {v:?}"))),
+        Some(v) if !finite(v) => Err(refusal::place_not_finite()),
         _ => Ok(()),
     }
 }

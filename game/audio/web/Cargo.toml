@@ -1,0 +1,16 @@
+[package]
+name = "exact-game-audio-web"
+description = "The mixer as a WebAssembly module of its own, for a browser's audio thread."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+exact-game-audio.workspace = true
+exact-game-core.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_sound_seed, values("drop-batch", "wait", "fast"))'] }

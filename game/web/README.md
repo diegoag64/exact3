@@ -110,3 +110,86 @@ concurrent development and delivery builds cannot replace a page's files.
 seeded deadline; the close seed withholds completion after the child has exited.
 The parent gives each invocation 15 seconds and verifies its
 nonzero exit, named refusal, dead browser PID, closed port and removed directory.
+
+## Sound
+
+A game that makes sound invokes `exact_game_web_sound::export!` beside `export!`.
+The build is one path for every game (`--game drift`, `lantern-field`, `sounding`),
+and checks each where its wasm is packaged: a game whose sidecar names the audio
+list (`exact_game_audio::list()`) and whose wasm exports no `sound_new` is refused,
+naming the line to add. The page's and the worker's sound glue is written under
+`SOUND`, which the build sets for a game that sounds; a silent game's bundles must
+equal those of its sources with each gate deleted and the sound files absent
+(`withoutSound`), and its wasm must link no delivery queue, so its rows in
+`bytes-recorded.json` do not move. A message a capability owns says so in
+`messages.json` (`"@capability": "sound"`): a page carries it only with that
+capability, and the check runs it on that capability's page. A game that
+sounds fetches, beside its page, `sound.mjs` (the page's part), `sound-worker.mjs`
+(the worker's), `worklet.mjs` (the audio thread's, a bundle of its own) and
+`mixer.wasm` (the mixer module, `game/audio/web`, built with the delivery's
+toolchain and flags); they count in its first delivery, under its own rows
+(`sounding-nightly`, `sounding-stable`). A test's rollback (`sound_hold`,
+`sound_rewind`, `sound_confirm`, and the `rollback` message) is a check build's
+alone (`sounding/examples/rollback.rs`); the build refuses a delivery that holds it.
+
+The session is the host and delivers after each advance, load and confirmation,
+to the readers made of it (`Session::reader`), a plain function that making a
+reader installs, so a session no reader is made for delivers nothing and links none
+of it. A reader is its session's: another session's `take` refuses it (`E0117`).
+Each delivery is kept until every reader has read it (`Session::take`), at most
+`KEPT` (64) behind; a reader past that reads, in one read, how many deliveries it
+lost and everything kept. A reader reads entries in order, each tagged with its
+history (the world made is history 0, each load begins the next), and one
+`Replaced` entry for every load, a load that delivers nothing included. Sound is
+one reader: it takes its plays by key, drops and counts the plays of a replaced
+history, and begins its stream again at a new history or a loss.
+Its ledger and the player's (`exact_game_audio::Ledger`) hold the least 4,096 cue
+keys of one history and count the rest, so two of one history agree whatever order
+they saw it in; each cue once is claimed for the keys they hold. The worker posts
+each batch (`wire::encode`, a tick's commands) to the worklet through a
+`MessagePort`, transferred, in order, each once. The page's `sound.mjs` is the one
+owner of the `AudioContext`: it runs only after the first `pointerdown` or
+`keydown`, while the page shows and the session is not suspended, and is closed
+with the game; a context the browser closes is opened again with the same sounds,
+and once gestured each opening begins the stream's history whether or not the page
+shows. Each opening's `baseLatency` and `outputLatency` are kept in `openings`.
+Before the gesture a cue is delivered and dropped, and counted. A world's pause
+silences the output and resumes each sound from where it was. A refusal on the
+audio thread is the audio crate's (`game/audio/src/refusal.rs`): its arguments are
+of fixed size (a sound or a bus is its id), and the player writes its code and
+arguments through the shared encoder into a receipt reserved at start, which the
+worklet copies into a buffer it reserved and transfers. The page reads the
+sentence from the sidecar, once a page session, and names each id from the
+sounding game's `refusals.json` (`sounding/examples/sounds.rs`).
+
+The audio thread's clock is the player's (`game/audio/web/src/lib.rs`): two ticks
+behind the newest tick it holds, measured as the smallest delay that covers the
+worker's jitter (one tick of lead) wherever in the worker's period the audio
+thread decides. A tick stretches or shrinks by a millisecond while the lead is
+within four ticks of the delay; past that it holds a whole tick, or renders the
+excess unheard at most eight ticks a render quantum, keeping its progress, fading
+the last millisecond heard and the first after. It never waits for a tick: one
+rendered before it arrives is starved, and its batch is late. The held clock
+renders only the ticks a test or an agent advances. Starts past the mixer's 256
+voices are counted as dropped, by key.
+
+`bun game/web/check.mjs` builds the sounding page on each delivery toolchain and
+runs `tests/heard.mjs` on it: under the held clock (an `OfflineAudioContext`, the
+same processor and module as the live path) the buffer the worklet wrote, every
+frame of both channels with its padding of silence, hashes to the digest pinned in
+`sounding/tests/heard.txt`, which the native test derives from `Mixer::render`
+(`pin.txt`); live output captured through a `MediaStreamAudioDestinationNode` has
+no gap or step over 0.25 through a worker stall; each cue starts once by key
+through a rollback and a load; a 200 ms stall, on an offline context rendered a
+frame at a time while the worker's clock is stepped as the live one would be, makes
+late batches and resynchronizes within 32 frames; nothing renders before a
+gesture, while hidden or paused; the session's suspension and closing reach the
+context, and an opening while hidden plays when the page shows; a silent game
+fetches no sound; the sound message survives the delivery's bundles; a refusal of
+bytes, of a render and of a command reaches the page once, named, while the game
+ticks and draws. The audio thread allocates nothing in a steady ten seconds, nor
+on the live clock through shifts, a skip and a refusal of bytes, of a render and
+of a command: `sounding/tests/alloc.rs` counts it natively, with a counting
+allocator, since the mixer module holds no unsafe code. Each `sound-*` seed in
+`tests/heard.mjs` is a failure one of them, or the build, refuses; `tests/seeds.mjs`
+holds every declared seed with the failure it must produce.

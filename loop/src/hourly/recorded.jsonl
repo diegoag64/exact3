@@ -493,3 +493,4 @@
 {"command":"cargo test -p exact-canvas-fixture","seconds":1.066640292,"build_seconds":0.0,"evidence":"measured"}
 {"command":"prepare: bun install --frozen-lockfile\ncheck: bun test web/tests/reach-browser.test.mjs","seconds":14.35445625,"build_seconds":0.161328708}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-native","seconds":5.023,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-web -p exact-game-web-sound -p exact-game-web-sounding -p exact-game-audio-web","seconds":0.266,"build_seconds":0.0,"evidence":"apportioned"}

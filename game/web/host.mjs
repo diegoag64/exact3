@@ -55,7 +55,9 @@ export async function open(canvas, options = {}) {
   const resize = value => request('resize', { facts: pixels(value) });
   facts = size(); const offscreen = canvas.transferControlToOffscreen();
   const { onError: _, ...workerOptions } = options;
-  await request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);
+  const started = await request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);
+  // `SOUND` is the build's: true for a game that registers sound, so a silent game bundles none of this.
+  const sound = SOUND && started.sound ? import('./sound.mjs').then(m => m.page(request, listen, !!options.held)) : null;
   const resized = () => {
     const next = size(); if (JSON.stringify(next) === JSON.stringify(facts) || !next.width || !next.height) return;
     request('resize', { facts: next }).then(() => { facts = next; }).catch(failure);
@@ -69,10 +71,11 @@ export async function open(canvas, options = {}) {
   return {
     firstFrame: performance.now(),
     advance: n => request('advance', { n }), draw: phase => request('draw', { phase }),
-    clock: value => request('clock', { value }), suspend: value => { if (value) release(); return request('suspend', { value }); },
+    clock: value => { SOUND && sound?.then(s => s.clock(value === 'held')); return request('clock', { value }); },
+    suspend: value => { if (value) release(); SOUND && sound?.then(s => s.suspend(value)); return request('suspend', { value }); },
     state: () => request('state'), save: () => request('save'), load: bytes => request('load', { bytes }),
     barrier: () => request('barrier'),
     // Test control seam.
-    close: async () => { release(); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged); await request('stop'); worker.terminate(); },
+    close: async () => { release(); SOUND && await sound?.then(s => s.close()); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged); await request('stop'); worker.terminate(); },
   };
 }

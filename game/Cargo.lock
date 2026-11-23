@@ -410,6 +410,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-audio-web"
+version = "0.1.0"
+dependencies = [
+ "exact-game-audio",
+ "exact-game-core",
+]
+
+[[package]]
 name = "exact-game-bench"
 version = "0.1.0"
 dependencies = [
@@ -527,6 +535,7 @@ name = "exact-game-lantern-field"
 version = "0.1.0"
 dependencies = [
  "exact-game-2d",
+ "exact-game-audio",
  "exact-game-camera",
  "exact-game-clips",
  "exact-game-collide",
@@ -666,6 +675,29 @@ dependencies = [
  "exact-game-render-core",
  "exact-game-web",
  "exact-gpu-device",
+]
+
+[[package]]
+name = "exact-game-web-sound"
+version = "0.1.0"
+dependencies = [
+ "exact-game-audio",
+ "exact-game-core",
+ "exact-game-web",
+]
+
+[[package]]
+name = "exact-game-web-sounding"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-audio",
+ "exact-game-audio-web",
+ "exact-game-core",
+ "exact-game-drift",
+ "exact-game-render-core",
+ "exact-game-web",
+ "exact-game-web-sound",
 ]
 
 [[package]]

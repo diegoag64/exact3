@@ -8,6 +8,7 @@
 //! that reaches the mixer after its tick was rendered starts at the mixer's cursor
 //! and is reported late, with its lateness in samples ([`crate::Late`]).
 
+use crate::refusal::{self, raise};
 use crate::{BusId, Fault, Gain, Listener, Play, SoundId, Voice, PLAY};
 use exact_game_core::data::Hasher;
 use exact_game_core::math::{Pose, Vec3};
@@ -94,7 +95,7 @@ impl AudioCommand {
 /// A run of one history's stream: what is encoded, sent and pushed. Its commands'
 /// sequences are `first`, `first + 1`, and so on, and their ticks are of `hz` ticks
 /// a second at `rate` frames a second.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Batch {
     /// The history, by a number its producer gives it: greater than every history's
     /// before it on the same mixer.
@@ -241,15 +242,17 @@ impl Commands {
     ///
     /// # Panics
     /// When a [`PLAY`] cue does not hold a [`Play`].
-    pub fn from_delivery(delivered: &[Outbound]) -> Vec<AudioCommand> {
-        let cues = delivered.iter().filter_map(|out| match out {
+    pub fn from_delivery<'a>(
+        delivered: impl IntoIterator<Item = &'a Outbound>,
+    ) -> Vec<AudioCommand> {
+        let cues = delivered.into_iter().filter_map(|out| match out {
             Outbound::Cue(cue) | Outbound::Replayed(cue) => Some(cue),
             Outbound::Message(_) => None,
         });
         let plays = cues.filter(|cue| cue.key.kind == PLAY.id).map(|cue| {
             let play = cue
                 .value::<Play>()
-                .unwrap_or_else(|e| panic!("a `{}` cue holds a `Play`: {e}", PLAY.name));
+                .unwrap_or_else(|e| raise(refusal::cue_not_play(PLAY.name, refusal::at(&e))));
             let kind = AudioKind::Play { key: cue.key, play };
             AudioCommand::at(cue.key.tick, kind)
         });
@@ -365,23 +368,25 @@ fn hears(listener: Option<Entity>, read: &Read) -> AudioKind {
 /// Every row there is was added by a present after serial zero, so the changes
 /// since then name every row; those removed since are passed over.
 fn the_listener(looks: &Looks, seed: Option<Fault>, inspected: &mut u64) -> Option<Entity> {
-    let mut found = None;
+    let mut found: Option<Entity> = None;
     for change in looks.changes(0) {
         *inspected += 1;
         if change.look != Listener::ID || looks.row::<Listener>(change.owner).is_none() {
             continue;
         }
         let Owner::Entity(entity) = change.owner else {
-            panic!(
-                "a `Listener` is declared on an instance, which has no pose: declare it on \
-                 the entity that hears"
-            );
+            raise(refusal::listener_on_instance());
         };
         match found {
-            Some(other) if other != *entity && seed != Some(Fault::SecondListener) => panic!(
-                "two entities declare a `Listener` ({other:?} and {entity:?}): a world has \
-                 one listener, so declare it on one entity"
-            ),
+            Some(other) if other != *entity && seed != Some(Fault::SecondListener) => {
+                let (a, b) = (other.index, other.generation);
+                raise(refusal::two_listeners(
+                    a,
+                    b,
+                    entity.index,
+                    entity.generation,
+                ))
+            }
             _ => found = found.or(Some(*entity)),
         }
     }

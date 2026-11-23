@@ -30,5 +30,19 @@
       {"bytes": 1043, "for": "Malformed content saves are refused before construction, and durable content loads use sealing arguments."},
       {"bytes": 1216, "for": "A game keeps its per-tick buffers in scratch the world holds between ticks and does not save."}
     ]
+  },
+  "sounding-nightly": {
+    "total": 197850,
+    "grow": [
+      {"bytes": 732, "for": "The audio thread's refusals are of fixed size, written through the shared encoder into storage reserved at start; the session's deliveries carry each reader's session, each entry's history and each load's mark; a page session keeps its own refusal table."},
+      {"bytes": 2899, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."}
+    ]
+  },
+  "sounding-stable": {
+    "total": 229607,
+    "grow": [
+      {"bytes": 786, "for": "The audio thread's refusals are of fixed size, written through the shared encoder into storage reserved at start; the session's deliveries carry each reader's session, each entry's history and each load's mark; a page session keeps its own refusal table."},
+      {"bytes": 2988, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."}
+    ]
   }
 }

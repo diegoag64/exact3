@@ -1,14 +1,15 @@
 // Mutations replace release operations in the check copy, never production hooks.
 export function instrument(host, worker, seed, html = '') {
-  host = host.replace('// Test control seam.', "armResume: () => request('armResume'), firstResumed: async () => { for (;;) { const s = await request('stats'); if (s.firstResumed) return s.firstResumed; await new Promise(r => setTimeout(r, 5)); } }, stats: () => request('stats'), lose: () => request('lose'), measure: () => request('measure'), rate: () => request('rate'), wakeTick: () => request('wakeTick'), growNext: () => request('growNext'), resizeTest: (width, height, ratio) => resize({ width, height, ratio }), rawInput: bytes => request('rawInput', { bytes }),");
+  host = host.replace('// Test control seam.', "sound: () => sound, rollback: value => request('rollback', { value }), stall: n => request('stall', { n }), ran: () => request('ran'), input: kind => request('input', { kind }), armResume: () => request('armResume'), firstResumed: async () => { for (;;) { const s = await request('stats'); if (s.firstResumed) return s.firstResumed; await new Promise(r => setTimeout(r, 5)); } }, stats: () => request('stats'), lose: () => request('lose'), measure: () => request('measure'), rate: () => request('rate'), wakeTick: () => request('wakeTick'), growNext: () => request('growNext'), resizeTest: (width, height, ratio) => resize({ width, height, ratio }), rawInput: bytes => request('rawInput', { bytes }),");
   if (html) html = html.replace('allowFallback: query.has(\'allow-fallback\'),', 'wasm: query.get(\'wasm\') ?? \'\', table: query.get(\'table\') ?? \'\', rawArgs: query.get(\'raw-args\') ?? \'\', allowFallback: query.has(\'allow-fallback\'),');
   worker = worker.replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'");
-  worker = worker.replace('const args = encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);',
-    'const args = options.rawArgs ? Uint8Array.from(options.rawArgs.split(\',\'), Number) : encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);');
+  const args = /const args = (encode\(\{ bodies:.*?\}, argumentsShape\));/;
+  if (!args.test(worker)) throw Error('the worker\'s arguments seam is missing');
+  worker = worker.replace(args, "const args = options.rawArgs ? Uint8Array.from(options.rawArgs.split(','), Number) : $1;");
   worker = worker.replace("fetch(new URL('./refusals.json', import.meta.url))", "fetch(new URL(testTable || './refusals.json', import.meta.url))")
     .replace('const { canvas, facts, options } = data;', "const { canvas, facts, options } = data; testTable = options.table ?? '';");
   worker = worker.replace('// Test worker seam.', `let testTable = '';
-const counts = { submits: 0, polls: 0, ticks: 0, callbacks: 0, grows: 0, copies: 0, copied: 0, arena: 0, events: [] };
+const counts = { ran: [], submits: 0, polls: 0, ticks: 0, callbacks: 0, grows: 0, copies: 0, copied: 0, arena: 0, events: [] };
 let testingClock = false, fakeTime = 0, growAfterSubmit = false, captureResume = false;
 const clockNow = () => testingClock ? fakeTime : performance.now();
 const requestFrame = cb => testingClock ? 0 : requestAnimationFrame(cb);
@@ -65,6 +66,15 @@ const nativeAdvance = advance;
       return { ticks, callbacks: callbacksRun, stallTicks, cap };
     }
     case 'lose': raw.destroy(); await device.lost(); return;
+    case 'stall': { const end = Date.now() + data.n; while (Date.now() < end); return; }
+    case 'rollback': {
+      const call = name => { if (wasm[name](pointer) !== 0) throw Error(name + ' refused; fix: hold a checkpoint of this history first'); };
+      if (data.value.checkpoint) call('sound_hold');
+      if (data.value.restore) { call('sound_rewind'); advance(0); }
+      if (data.value.confirm) { call('sound_confirm'); heard.take(); }
+      return heard.message({});
+    }
+    case 'ran': return counts.ran;
     case 'measure': {
       const blocks = [];
       for (let block = 0; block < 12; block++) {
@@ -106,7 +116,36 @@ const nativeAdvance = advance;
   if (seed === 'loss') replace("invoke('rebuild', device.generation());", '/* missing rebuild */');
   if (seed === 'panic') replace('if (wasm?.panicked(pointer)) fail(error);', '/* missing fatal panic notification */');
   if (seed === 'save') replace("invoke('load'); inputPending", '/* ignored load */ inputPending');
+  // When each tick ran, on the clock every page and worker shares.
+  replace('heard?.take(); };', 'heard?.take(); counts.ran.push([Number(wasm.next_tick(pointer)), performance.timeOrigin + performance.now()]); if (counts.ran.length > 3000) counts.ran.shift(); };');
+  // The page's sound glue stands behind the build's `SOUND`, here set: a seed removes the whole statement.
+  const hostSwap = (from, to) => { if (!from.test(host)) throw Error(`seed source missing: ${seed}`); host = host.replace(from, to); };
+  if (seed === 'sound-suspend') hostSwap(/\w+ && sound\?\.then\(s => s\.suspend\(value\)\); /, '');
+  if (seed === 'sound-close') hostSwap(/\w+ && await sound\?\.then\(s => s\.close\(\)\); /, '');
   return { host, worker, html };
+}
+
+/** The check page's sound chunks: emitted beside it, they fetch the page's worklet and mixer, and a test may post raw bytes. */
+export function soundCheck(sources) {
+  const worker = sources['./sound-worker.mjs'], seam = '// Test sound seam.';
+  if (!worker.includes(seam)) throw Error('the sound worker\'s seam is missing');
+  return {
+    'sound.mjs': sources['./sound.mjs'].replaceAll("new URL('./", "new URL('../"),
+    'sound-worker.mjs': worker.replace(seam, 'if (value.raw) port.postMessage({ end: Number(wasm.next_tick(session)), paused, bytes: Uint8Array.from(value.raw) });'),
+  };
+}
+
+/** The sounding page's seeded files: what a seed breaks in the worklet or the page's part. */
+export function soundSeed(name, source, seed) {
+  const swap = (from, to) => { if (!source.includes(from)) throw Error(`seed source missing: ${seed}`); return source.replace(from, to); };
+  if (seed === 'sound-hidden' && name === 'sound.mjs') return swap("listen(document, 'visibilitychange', apply);", '');
+  if (seed === 'sound-hidden' && name === 'worklet.mjs') return swap("if ('hidden' in data) this.pause(2, data.hidden);", '');
+  if (seed === 'sound-refusal' && name === 'worklet.mjs') return swap('if (code === 0 || this.told) return;', 'return;');
+  if (seed === 'sound-swap' && name === 'worklet.mjs') return swap('left[i] = f[i]; right[i] = f[n + i];', 'left[i] = f[n + i]; right[i] = f[i];');
+  if (seed === 'sound-offset' && name === 'worklet.mjs') return swap('left[i] = f[i]; right[i] = f[n + i];', 'const j = i ? i - 1 : 0; left[i] = f[j]; right[i] = f[n + j];');
+  if (seed === 'sound-hidden-open' && name === 'sound.mjs') return swap('if (gestured) await send({ open: opened.sampleRate });', 'if (gestured && !document.hidden) await send({ open: opened.sampleRate });');
+  if (seed === 'sound-reopen' && name === 'sound.mjs') return swap("if (opened.state === 'closed' && !closed) open();", '');
+  return source;
 }
 
 export function ringSeed(source, seed) {

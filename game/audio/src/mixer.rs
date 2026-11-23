@@ -15,9 +15,9 @@
 
 mod admit;
 
+use crate::refusal;
 use crate::voice::{self, spatial, Prepared, Ramp, Segment, Slot};
 use crate::{Audio, AudioCommand, AudioKind, BusId, Fault, Refused, SoundId, VoiceKey, VoiceState};
-use admit::UNKNOWN;
 use exact_game_core::data::Hasher;
 use exact_game_core::math::{sqrt, Quat, Vec3};
 use exact_game_core::{CueKey, Tick, Track};
@@ -183,19 +183,23 @@ struct Clock {
     next: u64,
     /// The sequence of the next command to take.
     expected: u64,
+    /// Samples every tick not yet rendered moves by ([`Mixer::shift`]).
+    shift: i64,
 }
 
 impl Clock {
     /// The sample a tick of the history starts at.
     fn start(&self, rate: u32, tick: u64) -> u64 {
-        let at = |t: u64| crate::command::first_sample(t as u128, rate, self.hz);
-        let sample = (self.sample as u128 + at(tick)).saturating_sub(at(self.origin));
-        sample.min(u64::MAX as u128) as u64
+        let at = |t: u64| crate::command::first_sample(t as u128, rate, self.hz) as i128;
+        let sample = self.sample as i128 + at(tick) - at(self.origin) + self.shift as i128;
+        sample.clamp(0, u64::MAX as i128) as u64
     }
 
-    fn instant(&self, rate: u32, command: &AudioCommand) -> u64 {
-        let start = self.start(rate, command.at.0);
-        start.saturating_add(command.offset as u64)
+    /// Frames from a command's instant to the end of the ticks rendered, at the
+    /// history's tick lengths whatever shifts moved: how late one for a rendered tick is.
+    fn behind(&self, rate: u32, command: &AudioCommand) -> u64 {
+        let at = |t: u64| crate::command::first_sample(t as u128, rate, self.hz) as u64;
+        (at(self.next) - at(command.at.0)).saturating_sub(command.offset as u64)
     }
 }
 
@@ -254,7 +258,9 @@ impl Mixer {
     }
 
     fn with(rate: u32, audio: &Audio, seed: Option<Fault>) -> Mixer {
-        assert!(rate > 0, "a mixer renders above zero frames a second");
+        if rate == 0 {
+            refusal::raise(refusal::no_rate());
+        }
         let fade = match seed {
             Some(Fault::NoFade) => 1,
             _ => voice::fade(rate),
@@ -263,7 +269,7 @@ impl Mixer {
             (*id, name.clone(), Prepared::new(source, rate, fade))
         };
         let mut sounds: Vec<_> = audio.sounds.iter().map(prepare).collect();
-        sounds.sort_by_key(|(id, ..)| *id);
+        by_key(&mut sounds, |(id, ..)| *id);
         let bus = |(id, _): &(BusId, String)| Bus {
             id: *id,
             target: 1.0,
@@ -316,11 +322,11 @@ impl Mixer {
         let (c, (from, to)) = (self.clock, (ticks.start.0, ticks.end.0));
         let (now, next) = (c.hz, c.next);
         let why = if c.history.is_none() {
-            "the mixer plays no history: push a batch that begins with `History`".to_string()
+            refusal::no_history()
         } else if hz != c.hz && !self.fault(Fault::AnyRate) {
-            format!("the history ticks at {now}, not {hz}: a new tick rate begins a new history")
+            refusal::render_rate(now, hz)
         } else if from != next || to < from {
-            format!("a render continues from tick {next}, not {from}..{to}")
+            refusal::render_from(next, from, to)
         } else if let Err(why) = self.reserve(&ticks) {
             if self.fault(Fault::RefusalMovesClock) {
                 self.clock.next = to;
@@ -331,27 +337,24 @@ impl Mixer {
             std::mem::swap(out, &mut self.out);
             return Ok(());
         };
-        Err(Refused(why))
+        Err(why)
     }
 
     /// Makes the mixer's buffer ready for a range, or refuses it, changing nothing,
     /// when a buffer would pass [`BYTES`] or cannot be allocated.
-    fn reserve(&mut self, ticks: &Range<Tick>) -> Result<(), String> {
-        let frames = self.clock.start(self.rate, ticks.end.0) - self.cursor;
+    fn reserve(&mut self, ticks: &Range<Tick>) -> Result<(), Refused> {
+        let frames = self.until(ticks.end.0) - self.cursor;
         let n = ticks.end.0 - ticks.start.0;
         let levels = n.saturating_mul(size_of::<Level>() as u64);
         let bytes = frames.saturating_mul(8).max(levels);
         if bytes > BYTES && !self.fault(Fault::AnySize) {
-            return Err(format!(
-                "a render of {frames} frames needs {bytes} bytes in one buffer, past the {BYTES} \
-                 one holds on every architecture: render fewer ticks at a time"
-            ));
+            return Err(refusal::render_size(frames, bytes, BYTES));
         }
         let size = |x: u64| usize::try_from(x).unwrap_or(usize::MAX);
         let panics = self.fault(Fault::PanicOnAlloc);
         let fail = |e| {
             assert!(!panics, "a render's buffers are reserved: {e}");
-            format!("a render of {frames} frames cannot be allocated: render fewer ticks at a time")
+            refusal::render_alloc(frames)
         };
         // Each command opens a span, a late entry or a drop at most.
         let room = SLOTS + self.pending.len() - self.taken;
@@ -377,7 +380,7 @@ impl Mixer {
 
     fn run(&mut self, ticks: Range<Tick>) {
         let (rate, first) = (self.rate, self.cursor);
-        let end = self.clock.start(rate, ticks.end.0);
+        let end = self.until(ticks.end.0);
         self.out.repeated = std::mem::take(&mut self.repeated);
         if self.fault(Fault::AllocatePerRender) {
             std::hint::black_box(vec![0u8; 64]);
@@ -387,17 +390,12 @@ impl Mixer {
             slot.span = self.out.sounds.len();
             self.out.sounds.push(span(slot, &self.sounds, &self.buses));
         }
+        // Frames a shift held before the first tick, even of an empty range.
         let mut at = first;
+        let held = self.clock.start(rate, ticks.start.0).min(end);
+        self.segments(&mut at, held, ticks.start.0);
         for tick in ticks.start.0..ticks.end.0 {
-            let end = self.clock.start(rate, tick + 1);
-            while at < end {
-                self.apply(at);
-                let next = self.pending.get(self.taken);
-                let next = next.map(|(_, c)| self.clock.instant(rate, c));
-                let stop = end.min(next.unwrap_or(u64::MAX)).min(at + BLOCK as u64);
-                self.mix(at, stop, tick);
-                at = stop;
-            }
+            self.segments(&mut at, self.clock.start(rate, tick + 1), tick);
             for (meter, (_, levels)) in self.meters.iter_mut().zip(&mut self.out.levels) {
                 levels.push(meter.take());
             }
@@ -405,10 +403,62 @@ impl Mixer {
         (self.cursor, self.clock.next) = (end, ticks.end.0);
     }
 
+    /// Mixes from `at` up to `end` in one tick, a segment at each command's instant.
+    fn segments(&mut self, at: &mut u64, end: u64, tick: u64) {
+        while *at < end {
+            self.apply(*at);
+            let next = self.pending.get(self.taken);
+            let next = next.map(|(_, c)| self.instant(c));
+            let stop = end.min(next.unwrap_or(u64::MAX)).min(*at + BLOCK as u64);
+            self.mix(*at, stop, tick);
+            *at = stop;
+        }
+    }
+
     /// Voice frames mixed since the mixer was made: each slot's frames, counted as a
     /// segment visits it. A release build counts nothing.
     pub fn frames_mixed(&self) -> u64 {
         self.mixed
+    }
+
+    /// Moves the start of every tick not yet rendered by `frames` samples: later, so
+    /// the next render begins with frames that continue what plays and start nothing;
+    /// or earlier, so the next tick is that much shorter. A host's clock stretches
+    /// and shrinks ticks by it to follow another clock. Its commands' instants move
+    /// with it, and none is late for it.
+    ///
+    /// Refused, changing nothing, before the first history, and when the next tick
+    /// would end at or before where the last render ended.
+    pub fn shift(&mut self, frames: i64) -> Result<(), Refused> {
+        let mut moved = self.clock;
+        moved.shift = moved.shift.saturating_add(frames);
+        let checked = moved.history.is_some() || self.fault(Fault::ShiftUnchecked);
+        let end = |m: Clock| m.start(self.rate, m.next.saturating_add(1)) as i128;
+        if !checked || end(moved) - (self.cursor as i128) < 1 {
+            return Err(refusal::shift_short());
+        }
+        self.clock = moved;
+        Ok(())
+    }
+
+    /// Where a render up to a tick ends: never before the cursor, so an empty render
+    /// after a shrink moves nothing back.
+    fn until(&self, tick: u64) -> u64 {
+        let end = self.clock.start(self.rate, tick);
+        if self.fault(Fault::ShiftUnchecked) {
+            return end;
+        }
+        end.max(self.cursor)
+    }
+
+    /// A command's instant: its tick's start plus its offset; for a tick already
+    /// rendered, the next render's first frame, however a shift moves the ticks.
+    fn instant(&self, command: &AudioCommand) -> u64 {
+        if command.at.0 < self.clock.next && !self.fault(Fault::LateFollowsShift) {
+            return self.cursor;
+        }
+        let start = self.clock.start(self.rate, command.at.0);
+        start.saturating_add(command.offset as u64)
     }
 
     fn ramp(&self) -> u32 {
@@ -419,16 +469,24 @@ impl Mixer {
     /// voices a rebuild among them did not restate.
     fn apply(&mut self, at: u64) {
         while let Some(&(sequence, command)) = self.pending.get(self.taken) {
-            let instant = self.clock.instant(self.rate, &command);
+            let instant = self.instant(&command);
             if instant > at {
                 break;
             }
             self.taken += 1;
-            if instant < at {
+            // Only a tick rendered before is late: a tick a shift began early is not.
+            let rendered = command.at.0 < self.clock.next;
+            let early = instant < at && self.fault(Fault::LateByInstant);
+            let shifted = self.fault(Fault::LateFollowsShift);
+            if rendered && (instant < at || !shifted) || early {
                 if self.fault(Fault::DropLate) {
                     continue;
                 }
-                let by = at - instant;
+                let by = if rendered && !shifted {
+                    self.clock.behind(self.rate, &command) + (at - instant)
+                } else {
+                    at - instant
+                };
                 self.out.late.push(Late { sequence, by });
             }
             self.execute(command, at);
@@ -524,7 +582,7 @@ impl Mixer {
     /// Where a registered sound and bus are among the mixer's.
     fn route(&self, sound: SoundId, bus: BusId) -> Result<(usize, usize), Refused> {
         let found = self.sounds.binary_search_by_key(&sound, |(s, ..)| *s);
-        let why = |_| Refused(format!("the sound {:#018x} {UNKNOWN}sound`", sound.0));
+        let why = |_| refusal::unknown_sound(sound.0);
         Ok((found.map_err(why)?, self.bus(bus)?))
     }
 
@@ -566,8 +624,9 @@ impl Mixer {
             }
         }
         let slots = &self.slots;
-        let order = |i: &u16| (slots[*i as usize].key, slots[*i as usize].tag);
-        self.active.sort_unstable_by_key(order);
+        by_key(&mut self.active, |i| {
+            (slots[*i as usize].key, slots[*i as usize].tag)
+        });
     }
 
     /// Starts, continues or changes a voice.
@@ -664,7 +723,7 @@ impl Mixer {
             first: a,
             tick,
             tick_start,
-            tick_length: self.clock.start(self.rate, tick + 1) - tick_start,
+            tick_length: (self.clock.start(self.rate, tick + 1) - tick_start).max(1),
             rate: self.rate,
             gain_per_tick: self.fault(Fault::GainPerTick),
             ramp_enveloped: self.fault(Fault::RampEnveloped),
@@ -726,6 +785,18 @@ impl Mixer {
                 meters[0].add(x);
                 self.out.samples.push(x.clamp(-1.0, 1.0));
             }
+        }
+    }
+}
+
+/// Sorts by a key no two items share, in place: the mixer's lists are short, mostly
+/// in order already, and one small sort serves them all.
+pub(crate) fn by_key<T, K: Ord>(items: &mut [T], key: impl Fn(&T) -> K) {
+    for i in 1..items.len() {
+        let mut j = i;
+        while j > 0 && key(&items[j - 1]) > key(&items[j]) {
+            items.swap(j - 1, j);
+            j -= 1;
         }
     }
 }

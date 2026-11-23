@@ -21,17 +21,24 @@
 //! (`Registration::new().list(exact_game_audio::list())`).
 
 #![forbid(unsafe_code)]
+// A refusal holds its arguments in place, so making one on the audio thread allocates
+// nothing; it is large, and moved only on the path that refuses.
+#![allow(clippy::result_large_err)]
 
 mod command;
+mod ledger;
 mod mixer;
+mod refusal;
 mod sound;
 mod voice;
 mod wire;
 
 pub use command::{AudioCommand, AudioKind, Batch, Commands, Stream, VoiceKey, VoiceState};
+pub use ledger::{Ledger, LEDGER};
 pub use mixer::{Late, Level, Mixer, Rendered, SoundKey, Span};
+pub use refusal::{Receipt, Refused, RECEIPT};
 pub use sound::{Audio, Envelope, Noise, Oscillator, Samples, Source, Wave};
-pub use wire::{decode, encode};
+pub use wire::{decode, decode_into, encode};
 
 #[cfg(debug_assertions)]
 pub use wire::decode_seeded;
@@ -63,18 +70,6 @@ impl BusId {
     }
 }
 
-/// What the mixer refused, and how to fix it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refused(pub String);
-
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Refused {}
-
 /// One in fixed point: 65,536.
 const ONE: f32 = 65_536.0;
 
@@ -83,12 +78,16 @@ const ONE: f32 = 65_536.0;
 pub(crate) const LIMIT: f32 = 256.0;
 
 /// The fixed-point form of a ratio from zero to 256, refusing any other.
-fn fixed(x: f32, what: &str) -> u32 {
-    assert!(
-        (0.0..LIMIT).contains(&x),
-        "a {what} is a finite ratio from 0 up to 256, not {x}"
-    );
+fn fixed(x: f32, what: &'static str) -> u32 {
+    if !(0.0..LIMIT).contains(&x) {
+        refusal::raise(refusal::ratio(what, x));
+    }
     round(x * ONE) as u32
+}
+
+/// What a batch's bytes are refused for, by the offset the decode stopped at.
+pub fn batch_refused(error: &exact_game_core::data::DecodeError) -> Refused {
+    refusal::batch_bytes(refusal::at(error))
 }
 
 /// An amplitude in fixed point, 65,536 to one. A cue saves it as an integer, so two
@@ -295,6 +294,8 @@ pub enum Fault {
     ReverseOrder,
     /// Each render allocates.
     AllocatePerRender,
+    /// A player's refusal is made as the shared type, its arguments on the heap.
+    RefusalAllocates,
     /// Each segment visits every slot, playing or not.
     MixIdleSlots,
     /// A stream with bytes after its last command decodes.
@@ -343,4 +344,25 @@ pub enum Fault {
     RetryKeepsNumbers,
     /// `Stream::retry` keeps the places the refused batch made.
     RetryKeepsPlaces,
+    /// A command a shift began before the cursor is late, though its tick was not rendered.
+    LateByInstant,
+    /// A shift computes the next tick's end before it checks for a history, and an
+    /// empty render's end is not held at the cursor.
+    ShiftUnchecked,
+    /// A command for a tick already rendered applies at its tick's instant as shifts
+    /// moved it, and is late only by that.
+    LateFollowsShift,
+    /// A player sets its clock back to the history's origin at its first batch,
+    /// pushed again or not.
+    FirstBatchRestarts,
+    /// A player's key ledger is kept across histories.
+    LedgerKeepsHistory,
+    /// A refused command's refusal does not name it.
+    CommandUnnamed,
+    /// A ledger takes a cue of the first entity spawned for one with no source.
+    LedgerAliasesSource,
+    /// A player's skip fades nothing out.
+    SkipCuts,
+    /// A player skips the whole gap in one render.
+    SkipWhole,
 }

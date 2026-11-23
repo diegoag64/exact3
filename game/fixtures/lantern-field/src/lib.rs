@@ -203,6 +203,9 @@ impl Game for LanternField {
             .list(list())
             .list(exact_game_2d::list())
             .list(exact_game_render_core::list());
+        // The seed: sound registered, and no sound hook exported; the page build refuses it.
+        #[cfg(exact_sound_seed = "unhooked")]
+        let registration = registration.list(exact_game_audio::list());
         kinematic::register::<PhysicsLimits>(collide::register::<FieldGrid>(registration))
     }
 

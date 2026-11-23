@@ -1,10 +1,10 @@
-check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-web"
-measured_ms = 77
-budget_ms = 200
-readings_ms = [77, 68, 69, 77, 72]
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-web -p exact-game-web-sound -p exact-game-web-sounding -p exact-game-audio-web"
+measured_ms = 266
+budget_ms = 600
+readings_ms = [266, 257, 253, 256, 257]
 
 gate = true
 
-paths = ["game/web"]
+paths = ["game/web", "game/audio/web"]
 
-reason = "The native web bridge and fixture laws block changes to the game web crate."
+reason = "The native web bridge, the fixture laws, the sounding script's pin and the audio thread's player block changes to the game web crates and the mixer module."

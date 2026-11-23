@@ -42,6 +42,11 @@ import {
   assertUnbundledDev,
   assertDeliveryPreserved,
   sourceAttribution,
+  soundGate,
+  protocolOf,
+  AUDIO_LIST,
+  assertNoCheckOnly,
+  assertHeard,
 } from '../build.mjs';
 
 describe('delivery byte table', () => {
@@ -288,7 +293,7 @@ describe('the delivery toolchain', () => {
   test('a seed that names no seeded failure is refused, naming the known ones', async () => {
     const { seeds } = await import('./browser.mjs');
     assertSeed('panic', seeds);
-    assert.throws(() => assertSeed('typo', seeds), /--seed "typo" names no seeded failure; fix: name one of encoder-token/);
+    assert.throws(() => assertSeed('typo', seeds), /--seed "typo" names no seeded failure; fix: name one of .*encoder-token/);
     assert.throws(() => assertSeed(undefined, seeds), /--seed "" names no seeded failure/);
   });
 
@@ -350,7 +355,7 @@ describe('game selection, spatial allowance and lantern-field checks', () => {
       /over its record/,
       'a seeded stable lantern-field build over its row is refused',
     );
-    assert.throws(() => selectGame(['--game', 'other']), /unknown game "other"; fix: pass --game drift or --game lantern-field/);
+    assert.throws(() => selectGame(['--game', 'other']), /unknown game "other"; fix: pass --game drift, --game lantern-field, --game sounding/);
   });
 
   test('allows only spatial ordered maps on lantern-field and refuses grown spatial or non-spatial rows', () => {
@@ -515,7 +520,9 @@ describe('delivery JavaScript bundling and minification', () => {
   }, 120_000);
 
   test('preserves message names, fields, named exports, dynamic import() chunks and refuses seeded omissions', async () => {
-    const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
+    const all = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
+    // Drift does not sound: its bundles carry no sound message.
+    const messages = protocolOf(all);
     const hostCode = await readFile('game/web/dist/host.mjs', 'utf8');
     const workerCode = await readFile('game/web/dist/worker.mjs', 'utf8');
     const workerExports = ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed'];
@@ -529,7 +536,7 @@ describe('delivery JavaScript bundling and minification', () => {
       /worker\.mjs lost message names or fields.*barrier/,
     );
     // Item 3 (check-first): seeds built through rolldown with the protocol table left intact.
-    const rawWorker = await readFile('game/web/worker.mjs', 'utf8');
+    const rawWorker = soundGate(await readFile('game/web/worker.mjs', 'utf8'), false);
     const rawSources = {
       './schema.mjs': 'export const input = {}; export const argumentsShape = {}; export const tickRate = 60; export const seed = 1n;\n',
       './protocol.mjs': `export const messages = ${JSON.stringify(messages)};\n`,
@@ -560,13 +567,13 @@ describe('delivery JavaScript bundling and minification', () => {
       /\bn\b/,
       'a bundled worker reading data.n under another name (table intact) must be refused',
     );
-    assertMessagesCovered(messages);
+    assertMessagesCovered(all);
     assert.throws(
-      () => assertMessagesCovered({ ...messages, extra: { id: 'integer' } }),
+      () => assertMessagesCovered({ ...all, extra: { id: 'integer' } }),
       /every message in messages\.json/,
     );
     assert.throws(
-      () => assertMessagesCovered({ ...messages, advance: { ...messages.advance, extra: 'integer' } }),
+      () => assertMessagesCovered({ ...all, advance: { ...all.advance, extra: 'integer' } }),
       /message advance must check every declared field/,
     );
   });
@@ -613,7 +620,7 @@ describe('delivery JavaScript bundling and minification', () => {
     assertWorkerWasmUrl(lfCheckWorkerCode, true);
     // Seed: bundle worker with unstripped gpu/ring/ring.mjs (both production and check variants) -> refused.
     const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
-    const rawWorker = await readFile('game/web/worker.mjs', 'utf8');
+    const rawWorker = soundGate(await readFile('game/web/worker.mjs', 'utf8'), false);
     const unstrippedSources = {
       './schema.mjs': 'export const input = {}; export const argumentsShape = {}; export const tickRate = 60; export const seed = 1n;\n',
       './protocol.mjs': `export const messages = ${JSON.stringify(messages)};\n`,
@@ -677,13 +684,13 @@ describe('delivery JavaScript bundling and minification', () => {
     const bundleInDir = async (cwd, seedCwd = false) => {
       const script = `
         import { readFile } from 'node:fs/promises';
-        import { bundleJs } from './game/web/build.mjs';
+        import { bundleJs, soundGate } from './game/web/build.mjs';
         const messages = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
         const sources = {
           './schema.mjs': 'export const input = {}; export const argumentsShape = {}; export const tickRate = 60; export const seed = 1n;\\n',
           './protocol.mjs': 'export const messages = ' + JSON.stringify(messages) + ';\\n',
-          './host.mjs': await readFile('game/web/host.mjs', 'utf8'),
-          './worker.mjs': await readFile('game/web/worker.mjs', 'utf8'),
+          './host.mjs': soundGate(await readFile('game/web/host.mjs', 'utf8'), false),
+          './worker.mjs': soundGate(await readFile('game/web/worker.mjs', 'utf8'), false),
           './refusal.mjs': await readFile('game/web/refusal.mjs', 'utf8'),
           './wire.mjs': await readFile('game/web/wire.mjs', 'utf8'),
           './record.mjs': await readFile('game/web/record.mjs', 'utf8'),
@@ -786,10 +793,31 @@ describe('delivery JavaScript bundling and minification', () => {
       const table = JSON.parse(await readFile(join(dev.dir, 'bytes.json'), 'utf8'));
       assert(table.files.some(f => f.file === 'ring/ring.mjs'), 'development ships ring/ring.mjs');
       assert(table.files.some(f => f.file === 'wire.mjs'), 'development ships wire.mjs');
-      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), await readFile('game/web/host.mjs', 'utf8'));
+      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), soundGate(await readFile('game/web/host.mjs', 'utf8'), false));
       assert.equal(await readFile(join(dev.dir, 'ring/ring.mjs'), 'utf8'), await readFile('gpu/ring/ring.mjs', 'utf8'));
     } finally {
       await rm(dev.dir, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+test('a game that registers sound and exports no sound hook is refused, naming the line to add', () => {
+  assert.equal(assertHeard('silent', { '0x1': 'Drifter' }, ['make']), false);
+  assert.equal(assertHeard('heard', { '0x1': AUDIO_LIST }, ['make', 'sound_new']), true);
+  // The seed: a game that registers sound and whose `exact_game_web_sound::export!` is missing.
+  assert.throws(() => assertHeard('unhooked', { '0x1': AUDIO_LIST }, ['make']), /unhooked registers sound .* fix: add exact_game_web_sound::export!/);
+});
+
+test('a delivery mixer carries no audio refusal sentence: its page reads the sidecar', async () => {
+  const mixer = await readFile('game/web/dist/sounding/mixer.wasm');
+  assertNoRefusalSentences(mixer);
+  // The seed: a mixer that kept its sentences.
+  assert.throws(() => assertNoRefusalSentences(Buffer.concat([mixer, Buffer.from('past 7: a batch is missing')])), /audio batch refusal/);
+});
+
+test('a delivery holds no check-only export or message: a test\'s rollback is a check build\'s', () => {
+  assertNoCheckOnly(['make', 'sound_new'], 'case"sound":');
+  assert.throws(() => assertNoCheckOnly(['make', 'sound_hold'], ''), /holds what a check build alone may: sound_hold/);
+  assert.throws(() => assertNoCheckOnly(['make'], `{sound:{id:"integer"},rollback:{id:"integer"}}`), /rollback/);
+  assert.throws(() => assertNoCheckOnly(['make'], `e.sound_confirm(t)`), /sound_confirm/);
 });

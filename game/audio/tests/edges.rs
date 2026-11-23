@@ -84,7 +84,8 @@ fn stuck_shot(seed: Option<AudioFault>) -> Check {
         let mut stream = Stream::begin(1, Tick(0), rate, HZ);
         mixer.push(&stream.batch([])).map_err(text)?;
         let pushed = mixer.push(&stream.batch([at(0, 0, play(0, thud, pitch))]));
-        let named = |e: &Refused| e.0.contains("`thud`") && e.0.contains("at pitch");
+        let id = format!("of sound {:#018x} at pitch", thud.0);
+        let named = |e: &Refused| e.to_string().contains(&id);
         ensure!(
             pushed.as_ref().is_err_and(named),
             "a one-shot at pitch {} was queued at {rate} frames a second: {pushed:?}",
@@ -95,7 +96,7 @@ fn stuck_shot(seed: Option<AudioFault>) -> Check {
 }
 
 #[test]
-fn a_one_shot_that_never_advances_is_refused_by_name() {
+fn a_one_shot_that_never_advances_is_refused_by_its_id() {
     stuck_shot(None).unwrap();
 }
 

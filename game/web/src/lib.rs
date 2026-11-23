@@ -1,5 +1,6 @@
 //! A session-owned plain wasm boundary (LLP 1183 D10, D11).
 #![deny(unsafe_code)]
+mod deliver;
 mod exports;
 #[cfg(any(target_arch = "wasm32", test))]
 #[doc(hidden)]
@@ -7,7 +8,10 @@ pub mod panic;
 mod refusal;
 mod report;
 
-use core::{data, Game, Identity, InputEvent, Settings, Sim, Size, View, ViewId};
+use core::{data, Game, Identity, InputEvent, Settings, Sim, Size, Tick, View, ViewId};
+#[cfg(debug_assertions)]
+pub use deliver::Seed as DeliverySeed;
+pub use deliver::{Entry, Reader, Unread, KEPT};
 pub use exact_game_core as core;
 pub use exact_game_render_core::Renderer;
 use exact_gpu_device::{
@@ -33,6 +37,8 @@ pub struct Session {
     sim: Option<Sim>, renderer: Option<Renderer>, views: Vec<View>, pending: Vec<Command>,
     generation: u32, target_index: u32, identity: u64, poisoned: bool, arena: u32, staged: bool,
     inspect: fn(&Sim) -> String, sort: core::data::SortScratch,
+    // Installed by making a reader, so a session nothing reads links no delivery.
+    deliver: Option<fn(&mut Session)>, queue: Option<Box<dyn std::any::Any>>,
 }
 
 #[rustfmt::skip]
@@ -44,6 +50,7 @@ impl Session {
             sim: None, renderer: None, views: vec![], pending: vec![],
             generation, target_index: 0, identity, poisoned: false, arena: 0,
             staged: false, inspect: |_| "{}".into(), sort: core::data::SortScratch::new(),
+            deliver: deliver::NEW, queue: None,
         }
     }
 
@@ -172,9 +179,41 @@ impl Session {
             s.sim.as_mut().unwrap().input(event).map_err(refusal::refused_error)
         })
     }
-    /// Advances logical time only; no clock or GPU is read.
+    /// Advances logical time only, then delivers; no clock or GPU is read.
     pub fn advance(&mut self, n: u64) -> u32 {
-        self.call_driver(&mut |s| { s.ready()?; s.sync(n); Ok(()) })
+        self.call_driver(&mut |s| { s.ready()?; s.sync(n); s.deliver(); Ok(()) })
+    }
+    /// Hands what left the ticks confirmed since the last delivery to the readers, if
+    /// the session has any: the session is the host, and owns delivery.
+    fn deliver(&mut self) { if let Some(deliver) = self.deliver { deliver(self) } }
+    /// Makes a reader of the session's deliveries (LLP 1183.000 F2): from the next on,
+    /// each is kept until every reader has read it, or [`KEPT`] more have followed.
+    pub fn reader(&mut self) -> Reader { deliver::queue(self).reader() }
+    /// Hands `reader` the world and what it has not read, once, in order: after
+    /// leaving more than [`KEPT`] deliveries unread, how many it lost and all that is
+    /// kept. Refuses a reader another session made.
+    pub fn take(&mut self, reader: &Reader, f: &mut dyn FnMut(&Sim, Unread<'_>)) -> u32 {
+        self.call_driver(&mut |s| { s.ready()?; deliver::take(s, reader, f).ok_or_else(refusal::reader_foreign) })
+    }
+    #[doc(hidden)]
+    #[cfg(debug_assertions)]
+    pub fn seed_delivery(&mut self, seed: deliver::Seed) { deliver::queue(self).seed = Some(seed); }
+    /// A test's rollback: holds confirmation and keeps a checkpoint to go back to. Only
+    /// a check build exports this and the two after it.
+    pub fn hold(&mut self) -> u32 {
+        let Some(sim) = self.sim.as_mut().filter(|_| !self.poisoned) else { return 1 };
+        sim.hold_confirmation(); let held = sim.checkpoint(); deliver::queue(self).checkpoint = Some(held); 0
+    }
+    /// Goes back to the held checkpoint; the host presents it before ticking again.
+    pub fn rewind(&mut self) -> u32 {
+        if self.poisoned || self.sim.is_none() { return 1 }
+        deliver::rewind(self)
+    }
+    /// Confirms every tick run, and delivers what that confirmed.
+    pub fn confirm(&mut self) -> u32 {
+        let Some(sim) = self.sim.as_mut().filter(|_| !self.poisoned) else { return 1 };
+        if sim.confirm(Tick(sim.tick().0.saturating_sub(1))).is_err() { return 1 }
+        self.call_driver(&mut |s| { s.deliver(); Ok(()) })
     }
     fn encode(&mut self, frame: Frame) {
         use Command::*;
@@ -218,7 +257,7 @@ impl Session {
         self.call_driver(&mut |s| {
             s.ready()?;
             let sim = Sim::load::<G>(&s.bytes).map_err(|e| refusal::load_failed(refusal::load_error(e)))?;
-            s.sim = Some(sim); s.sync(0); Ok(())
+            s.sim = Some(sim); s.sync(0); s.deliver(); Ok(())
         })
     }
     /// Rebuilds all device resources after the ring recovers a lost generation.
@@ -244,6 +283,8 @@ impl Session {
         self.renderer.as_ref().unwrap().wants_frame(self.sim.as_ref().unwrap(), &self.views[at]) as u32
     }
     pub fn panicked(&self) -> bool { self.poisoned }
+    /// The world, to read, for a reader's part of the shell; none before `make` or once poisoned.
+    pub fn world(&self) -> Option<&Sim> { self.sim.as_ref().filter(|_| !self.poisoned) }
     /// The tick the next advance admits. Refused sessions return the u64 sentinel.
     pub fn next_tick(&self) -> u64 { self.sim.as_ref().filter(|_| !self.poisoned).map_or(u64::MAX, |sim| sim.tick().0) }
     pub fn arena_len(&self) -> u32 { self.arena }

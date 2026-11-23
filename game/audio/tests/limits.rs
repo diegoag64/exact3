@@ -7,6 +7,7 @@
 //! This binary's allocator refuses every allocation past 64 MiB, as a memory that
 //! is used up does, so a render within the size is seen to be refused by its
 //! allocation without taking two gigabytes.
+#![allow(clippy::result_large_err)] // a refusal holds its arguments in place
 
 #[macro_use]
 mod common;
@@ -95,7 +96,7 @@ fn too_large(seed: Option<AudioFault>) -> Check {
         let text = match render {
             Err(_) => return Err(format!("{what} panicked")),
             Ok(Ok(())) => return Err(format!("{what} was rendered")),
-            Ok(Err(Refused(text))) => text,
+            Ok(Err(refused)) => refused.to_string(),
         };
         ensure!(
             text.contains(why) && text.contains("render fewer ticks"),

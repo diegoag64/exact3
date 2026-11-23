@@ -402,7 +402,8 @@ pub(crate) fn render(
     let tick = Tick(at.tick);
     for (f, frame) in out.chunks_exact_mut(2).enumerate() {
         let s = at.first + f as u64;
-        let phase = (s - at.tick_start) as f32 / at.tick_length as f32;
+        // A frame a shift held before its tick is at the tick's start.
+        let phase = s.saturating_sub(at.tick_start) as f32 / at.tick_length as f32;
         let Some(envelope) = slot.envelope(s - slot.onset, sound.shape()) else {
             return Some(f);
         };
