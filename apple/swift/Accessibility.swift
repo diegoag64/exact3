@@ -1,5 +1,4 @@
 import UIKit
-// The scene's roles are projected on demand. An element keeps its identity across state changes.
 extension SessionView {
     func authored(_ id: UInt32) -> ExactSceneAuthored? { snapshot?.row(id, .authored) }
     func accessState(_ id: UInt32) -> UInt32 { authored(id)?.state ?? 0 }
@@ -39,10 +38,10 @@ extension SessionView {
             view.accessibilityContainerType = access.container
             view.accessibilityViewIsModal = access.modal && !seeded("dialog-behind-reachable")
         }
+#if !ACCESSIBILITY_HIDDEN
         view.accessibilityElementsHidden = snapshot.inert(id) || (state & SceneState.hidden != 0 && !seeded("hidden-reachable"))
+#endif
     }
-
-    /// The scene's reading order under this root, with each control's content grouped under its name.
     func accessibleTree(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
         guard let snapshot = snapshot else { return [] }
         let content = accessContent(root.map { [$0] } ?? snapshot.all.filter { snapshot.parent($0) < 0 }, within: root, forAutomation: forAutomation)
@@ -135,7 +134,6 @@ extension SessionView {
 #endif
         return element
     }
-    /// Announce each change in which modal owns focus.
     func announceModal() {
         guard let snapshot = snapshot else { return }
         let open = snapshot.order.last { snapshot.role($0).access?.modal == true && !nativeDialogOwnsAccessibility($0) && !snapshot.inert($0) && accessState($0) & SceneState.hidden == 0 }
@@ -154,26 +152,28 @@ extension SessionView {
         announcements.append(["notification": "screenChanged", "label": (announced as? NSObject)?.accessibilityLabel ?? ""])
 #endif
     }
-}
-
-#if SCROLL_AUTOMATION
-// UIKit independently enumerates an identified scroller's mounted subviews.
-class AccessibleScroll: UIScrollView {
-    weak var host: SessionView?
-    @available(iOS 17.0, *)
-    override var automationElements: [Any]? {
-        get { host?.scrollAutomationContent(self) ?? super.automationElements }
-        set { super.automationElements = newValue }
+#if ACCESSIBILITY_HIDDEN
+    func hiddenProjection(_ scene: Snapshot, _ revision: Revision) -> ([UInt32], (UInt32) -> Void) {
+        func ownHidden(_ id: UInt32) -> Bool { accessState(id) & SceneState.hidden != 0 }
+        let changed = revision.roles.filter { ($0.state & SceneState.hidden != 0) != ownHidden($0.node) }.map(\.node)
+            + revision.removals.compactMap {
+                guard $0.table == SceneTable.authored.rawValue, let id = UInt32(exactly: $0.key) else { return nil }
+                return ownHidden(id) ? id : nil
+            }
+        var resolved: [Int64: Bool] = [-1: false]
+        var projected = Set<UInt32>()
+        func concealed(_ id: Int64) -> Bool {
+            if let known = resolved[id] { return known }
+            worked("hidden-read", UInt32(id))
+            let hidden = ownHidden(UInt32(id)) || concealed(scene.parent(id))
+            resolved[id] = hidden
+            return hidden
+        }
+        return (seeded("hidden-visits-retained") ? scene.all : changed, { id in
+            guard let view = self.views[id], projected.insert(id).inserted else { return }
+            let hidden = scene.inert(id) || (!self.seeded("hidden-reachable") && concealed(Int64(id)))
+            if view.accessibilityElementsHidden != hidden { view.accessibilityElementsHidden = hidden }
+        })
     }
-}
-extension SessionView {
-    func scrollAutomationContent(_ scroll: UIScrollView) -> [Any]? {
-        let id = UInt32(scroll.tag)
-        guard let snapshot, snapshot.role(id) == SceneRole.none, testIdentifier(id) != nil else { return nil }
-        let ancestors = sequence(first: id, next: { UInt32(exactly: snapshot.parent($0)) })
-        guard !snapshot.inert(id),
-              seeded("hidden-reachable") || !ancestors.contains(where: { accessState($0) & SceneState.hidden != 0 }) else { return [] }
-        return accessibleTree(id, forAutomation: true).filter { ($0 as? UIView) !== scroll }
-    }
-}
 #endif
+}

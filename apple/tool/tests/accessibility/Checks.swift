@@ -9,6 +9,8 @@ final class AccessibilityChecks {
     var reference: ReferenceScreen?
     var failures: [String] = [], records: [[String: Any]] = []
     var step = 0, attempts = 0, waitingFor: UInt64 = 0
+    private let visibilityWork = CommandLine.arguments.contains("--visibility-work")
+    private var visibilityStarted = 0.0
     /// Each press, by the name of the control pressed: tab, check, press, busy off and on, a
     /// progress value, hide and show, open and dismiss the dialog.
     let presses = ["Reviews", "Open", "Sort by price", "Reload", "Reload", "Upload more", "Hide promo", "Hide promo", "Delete item", "Cancel"]
@@ -32,6 +34,7 @@ final class AccessibilityChecks {
         attempts += 1
         if attempts > 400 { failures.append("timeout at step \(step): \(host.failure?.text ?? "")"); return finish() }
         guard snapshot.header.revision > waitingFor, host.acknowledgement == nil, host.failure == nil else { return poll() }
+        if visibilityWork { return measureVisibility(host, snapshot) }
         if reference == nil, let parent = host.superview {
             let screen = ReferenceScreen(frame: host.frame); parent.insertSubview(screen, belowSubview: host); reference = screen
         }
@@ -54,6 +57,35 @@ final class AccessibilityChecks {
         control.sendActions(for: .touchUpInside); reference.press(press)
         poll()
     }
+    private func measureVisibility(_ host: SessionView, _ snapshot: Snapshot) {
+        if step == 1 || step == 4 {
+            let count = step == 1 ? 8 : 64
+            let expected = Set((0..<count).map { "Retained \($0)" })
+            let retained = Set(host.views.values.compactMap { ($0 as? UILabel)?.text }).intersection(expected)
+            let reads = host.revisionWork["hidden-read"]?.count ?? 0
+            let publications = snapshot.header.revision - waitingFor
+            // The affected controls and their ancestor paths fit under 42 reads.
+            if retained.count != count || !(1...42).contains(reads) || publications != 1 {
+                failures.append("hidden work with \(count) retained: \(reads) reads, \(publications) publications, \(retained.count) retained")
+            }
+            records.append([
+                "retained": retained.count, "reads": reads, "publications": publications,
+                "milliseconds": (CACurrentMediaTime() - visibilityStarted) * 1000,
+            ])
+        }
+        if step == 4 { return finish() }
+        let name = ["Hide rows", "Show rows", "Retain more", "Hide rows"][step]
+        guard let control = host.views.first(where: { snapshot.name($0.key) == name && $0.value is UIControl })?.value as? UIControl else {
+            failures.append("visibility work needs the control \(name)")
+            return finish()
+        }
+        step += 1
+        waitingFor = snapshot.header.revision
+        visibilityStarted = CACurrentMediaTime()
+        control.sendActions(for: .touchUpInside)
+        poll()
+    }
+
     /// Each node's element: its view, or the element answering for it.
     func identities(_ host: SessionView) -> [UInt32: ObjectIdentifier] {
         var out: [UInt32: ObjectIdentifier] = [:]

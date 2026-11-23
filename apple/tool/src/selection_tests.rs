@@ -363,20 +363,23 @@ fn test_identifier_selection_reads_the_compiled_property() {
 }
 
 #[test]
-fn scroll_automation_follows_the_hidden_state_binding() {
-    let fixture = crate::root().join("apple/tool/tests/accessibility/hidden-row.contract");
-    let (hidden, _) = contract::compile_path_mapped(&fixture).unwrap();
-    assert!(scroll_automation(&hidden, true, false));
-    assert!(!scroll_automation(&hidden, false, false));
-    for name in [
-        "hello",
-        "notes",
-        "apple-images",
-        "apple-list",
-        "apple-navigation",
+fn accessibility_hidden_follows_the_hidden_state_binding() {
+    for (body, selected) in [
+        ("    text \"Hidden\" aria-hidden=true\n", false),
+        ("    text \"aria-hidden\" testId=\"hidden\"\n", false),
+        ("    scroll height=100 testId=\"scroll\"\n      text \"Visible\"\n", false),
+        ("    row aria-hidden=concealed\n      text \"Leaf\"\n", true),
+        (
+            "    scroll height=100\n      row aria-hidden=concealed\n        text \"Leaf\"\n",
+            true,
+        ),
+        (
+            "    scroll height=100 role=\"group\" testId=\"group\"\n      row aria-hidden=concealed\n        text \"Leaf\" aria-hidden=false\n",
+            true,
+        ),
     ] {
-        let source = crate::root().join(format!("apps/{name}/app.contract"));
-        let plan = contract::compile_path(&source).unwrap();
-        assert!(!scroll_automation(&plan, true, false), "{name}");
+        let source = format!("component App\n  state concealed = true\n  view\n{body}");
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(accessibility_hidden(&plan), selected, "{body}");
     }
 }

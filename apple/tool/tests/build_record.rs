@@ -90,6 +90,58 @@ fn cargo_archive_status(report: &Path) -> BuildStatus {
     }
 }
 
+fn assert_field_defines(build: &BuildRecord) {
+    let publication = build.publication.as_ref().unwrap();
+    let swift = &publication.selection["swift flag selection"];
+    let args: Vec<_> = swift.split_whitespace().collect();
+    for flag in [
+        "RESIDENT",
+        "FIELD",
+        "FIELD_CHANGE",
+        "FIELD_POLICY",
+        "FIELD_INPUT",
+        "FIELD_KEYS",
+        "HOVER",
+    ] {
+        assert!(
+            args.windows(2).any(|pair| pair == ["-D", flag]),
+            "{} omitted {flag}: {swift}",
+            publication.selection["catalogue"],
+        );
+    }
+}
+
+fn calls_record(dir: &Path) {
+    let app = dir.join("calls");
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "shape Label\n  title: string\n\ncomponent App\n  resource first = greet(\"Hello\") as shape Label\n  view\n    text first.title\n",
+    )
+    .unwrap();
+    let cold = Resident::launch("build-why-calls", &dir.join("calls-cold"), &app).unwrap();
+    let record = cold.build();
+    let publication = record.publication.as_ref().unwrap();
+    assert_eq!(record.steps[2].status, BuildStatus::Rebuilt);
+    let cache = Scratch(
+        PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/exact3/ios-development")
+            .join(&publication.cache_key),
+    );
+    assert!(cache.0.is_dir());
+    assert_eq!(publication.selection["catalogue"], "rust-app-calls");
+    assert!(publication.selection["swift flag selection"]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| pair == ["-D", "APP_CALLS"]));
+    assert_field_defines(record);
+    let warm = Resident::launch("build-why-calls", &dir.join("calls-warm"), &app).unwrap();
+    assert_eq!(warm.build().steps[2].status, BuildStatus::Reused);
+    assert_eq!(warm.build().publication.as_ref(), Some(publication));
+    assert_field_defines(warm.build());
+}
+
 fn walk(dir: &Path) {
     use BuildStatus::{Rebuilt, Reused};
     let expected = |archive, link| {
@@ -172,7 +224,7 @@ fn walk(dir: &Path) {
     assert_eq!(publication.selection["mode"], "development");
     assert_eq!(publication.selection["catalogue"], "rust-vectors-native");
     assert!(publication.selection["sdk"].starts_with("iPhoneSimulator"));
-    assert!(publication.selection["swift flag selection"].contains("-D RESIDENT"));
+    assert_field_defines(initial);
     assert_eq!(publication.selection["rust features"], "default");
     let cold_archive = cargo_archive_status(&report);
     fs::remove_file(&report).unwrap();
@@ -268,6 +320,7 @@ fn walk(dir: &Path) {
         "archive comparator rejected the changed record: {}",
         accepts(&hard_coded).unwrap_err()
     );
+    calls_record(dir);
     competing_resident_stamp_is_refused();
 }
 

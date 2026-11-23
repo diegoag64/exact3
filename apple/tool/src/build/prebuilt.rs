@@ -135,7 +135,7 @@ impl Recipe {
         [
             "RESIDENT",
             "SCROLL",
-            "SCROLL_AUTOMATION",
+            "ACCESSIBILITY_HIDDEN",
             "REPORTS",
             "IMAGE_REPORTS",
             "CLOCK",
@@ -189,28 +189,42 @@ impl Recipe {
         .flat_map(|flag| strings(&["-D", flag]))
     }
 
-    fn selection(&self, sdk: String) -> BTreeMap<String, String> {
-        let swift = strings(&[SWIFT_OPTIMIZATION])
+    pub(super) fn ordinary_swift_flags(&self) -> impl Iterator<Item = String> + '_ {
+        strings(SWIFT_IMAGES)
             .into_iter()
-            .chain(
-                (!self.kind.draws())
-                    .then_some(SWIFT_IMAGES)
-                    .into_iter()
-                    .flat_map(strings),
-            )
-            .chain(
-                (!self.kind.draws())
-                    .then_some(SWIFT_VECTORS)
-                    .into_iter()
-                    .flat_map(strings),
-            )
+            .chain(strings(SWIFT_VECTORS))
             .chain(strings(SWIFT_NATIVE_HINTS))
             .chain(strings(SWIFT_SCENE_ADMISSION))
+            .chain(strings(&["-D", "FIELD_CHANGE"]))
             .chain(self.swift_defines())
+            .chain(strings(&[
+                "-D",
+                "FIELD_POLICY",
+                "-D",
+                "FIELD_INPUT",
+                "-D",
+                "FIELD_KEYS",
+                "-D",
+                "HOVER",
+                "-D",
+                "CAPTURED_SESSION",
+                "-D",
+                "CAPTURED_CLOCK",
+                "-D",
+                "CAPTURED_SHOWN",
+            ]))
+    }
+
+    fn ordinary_swift_selection(&self) -> String {
+        let flags: Vec<_> = self
+            .ordinary_swift_flags()
             .chain(strings(SWIFT_OBSERVATION))
             .chain(strings(SWIFT_FRAMEWORKS))
-            .collect::<Vec<_>>()
-            .join(" ");
+            .collect();
+        swift_flag_selection(&flags)
+    }
+
+    fn selection(&self, sdk: String, swift: String) -> BTreeMap<String, String> {
         BTreeMap::from([
             ("catalogue".into(), self.archive().into()),
             ("deployment target".into(), TRIPLE.into()),
@@ -631,6 +645,7 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
     let recipe = Recipe::new(kind);
     let identity = || recipe.key(|file| fs::read(file));
     let Identity { key, sdk } = identity()?;
+    let selection = recipe.selection(sdk, recipe.ordinary_swift_selection());
     let cache = cache()?;
     fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let host = cache.join(&key);
@@ -656,7 +671,7 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
         return Ok(Prepared {
             host,
             key,
-            selection: recipe.selection(sdk),
+            selection,
             steps,
         });
     };
@@ -690,6 +705,7 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
             "Cargo reported the selected archive out of date or absent",
         )
     };
+    let mut swift = String::new();
     let product = app_product_at(
         Options {
             simulator: true,
@@ -701,9 +717,16 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
         false,
         Some(("host", &work, kind)),
         &root().join("apple/development/app.contract"),
-        BuildAction::Link,
+        BuildAction::RecordSwift(&mut swift),
         None,
     )?;
+    if selection["swift flag selection"] != swift {
+        return Err(format!(
+            "resident Swift arguments differ from its build record: compiled {swift:?}, recorded {:?}",
+            selection["swift flag selection"]
+        )
+        .into());
+    }
     let link = step(
         LINK,
         BuildStatus::Rebuilt,
@@ -728,7 +751,7 @@ fn prepare_for(kind: ResidentKind, mut stage: impl FnMut(&str) -> Result<()>) ->
     Ok(Prepared {
         host,
         key,
-        selection: recipe.selection(sdk),
+        selection,
         steps: [archive, link],
     })
 }
@@ -817,11 +840,10 @@ pub(super) fn stamp_with<'a>(
         let identity = recipe.key(|path| fs::read(path))?;
         let key =
             digest(&fs::read(host.join("Hello.app/Hello")).map_err(|error| error.to_string())?);
-        let mut selection = recipe.selection(identity.sdk);
+        let mut selection = recipe.selection(identity.sdk, swift_selection);
         selection.extend([
             ("rust flag selection".into(), canvas.rust_flags),
             ("rust features".into(), canvas.rust_features),
-            ("swift flag selection".into(), swift_selection),
         ]);
         Prepared {
             host,

@@ -38,9 +38,7 @@ final class SessionView: UIView {
     lazy var canvasPixels = ResidentCanvasPixels(self)
 #endif
 #if CANVAS_DEVELOPMENT
-    var canvasVisits = 0
-    var canvasRootVisits = 0
-    var canvasViewUpdates = 0
+    var canvasVisits = 0, canvasRootVisits = 0, canvasViewUpdates = 0
     var canvasWork = CanvasView.Work()
 #endif
 #if NAVIGATION
@@ -79,8 +77,7 @@ final class SessionView: UIView {
     var viewport = CGSize.zero
     var font = Float(UIFont.preferredFont(forTextStyle: .body).pointSize)
 #if VIEWPORT
-    var viewportInsets = UIEdgeInsets.zero
-    var viewportUpdatePending = false
+    var viewportInsets = UIEdgeInsets.zero, viewportUpdatePending = false
 #endif
 #if SCROLL && VIEWPORT
     var scrollInsets = ViewportScrollInsets()
@@ -630,6 +627,9 @@ final class SessionView: UIView {
         guard revision.entries.isEmpty else { throw NSError(domain:"entry rows need the router adapter; select navigation at build",code:1) }
 #endif
         let whole = revision.header.whole != 0
+#if ACCESSIBILITY_HIDDEN
+        let (hiddenRoots, projectHidden) = hiddenProjection(snapshot, revision)
+#endif
         guard revision.nodes.allSatisfy({ SceneKind(rawValue: $0.kind) != nil && Int($0.children_offset) + Int($0.children_count) <= revision.children.count }) else { throw NSError(domain: "invalid node or child range; republish valid scene records", code: 1) }
         var geometry: [UInt32] = [], replaced: [UInt32] = [], generations: [UInt32] = [], reordered: [UInt32] = []; var gates = Set<UInt32>()
 #if COLOUR_SCOPES
@@ -814,6 +814,9 @@ final class SessionView: UIView {
             }
 #endif
             mount(id, ordering: orderSet.contains(id), framing: frameSet.contains(id))
+#if ACCESSIBILITY_HIDDEN
+            projectHidden(id)
+#endif
             #if SCROLL || NOTES
             if let scroll = placement(id)?.0 as? UIScrollView { scrolls.insert(UInt32(scroll.tag)) }
             #endif
@@ -821,10 +824,18 @@ final class SessionView: UIView {
         #if SCROLL || NOTES
         for id in scrolls { if let scroll = views[id] as? UIScrollView { refresh(scroll) } }
         #endif
+#if ACCESSIBILITY_HIDDEN
+        if !whole { snapshot.subtree(hiddenRoots).forEach(projectHidden) }
+#if NAVIGATION
+        if navChanged { gates.formUnion(snapshot.subtree(entryNodes.filter { snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0) })) }
+#endif
+        gates.formUnion(snapshot.subtree(reordered))
+#else
 #if NAVIGATION
         if navChanged { gates.formUnion(snapshot.subtree(entryNodes.filter { snapshot.node($0) != nil && coveredEntries.contains($0) != snapshot.inert($0) }).filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) }) }
 #endif
         gates.formUnion(snapshot.subtree(reordered).filter { views[$0]?.accessibilityElementsHidden != snapshot.inert($0) })
+#endif
         if whole || seeded("remounts-all") { gates = Set(snapshot.all) }
 #if NAVIGATION
         if seeded("misses-entry-gates") && navChanged && !whole { gates = [] }
@@ -851,11 +862,9 @@ final class SessionView: UIView {
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
             if !enabled { cancelFieldChange(id) }
 #endif
-#if HOVER
-#if !VISUAL_STYLE
+#if HOVER && !VISUAL_STYLE
             view.isUserInteractionEnabled = enabled && acceptsPointerInput(view, n)
-#endif
-#else
+#elseif !HOVER
             view.isUserInteractionEnabled = enabled && (!(view is UILabel) || seeded("touching-labels"))
 #endif
             (view as? UIControl)?.isEnabled = enabled
@@ -865,7 +874,12 @@ final class SessionView: UIView {
 #if BUTTON
             if seeded("button-keeps-enabled-face"), view is UIButton { (view as? UIControl)?.isEnabled = true }
 #endif
+#if ACCESSIBILITY_HIDDEN
+            projectHidden(id)
+            view.accessibilityLabel = snapshot.name(id)
+#else
             view.accessibilityElementsHidden = snapshot.inert(id); view.accessibilityLabel = snapshot.name(id)
+#endif
             view.accessibilityTraits = snapshot.role(id).traits.union(n.flags & SceneFlag.disabled != 0 && !seeded("drops-disabled-trait") ? .notEnabled : [])
 #if ACCESSIBILITY
             presentAccess(view, id)
@@ -980,12 +994,10 @@ final class SessionView: UIView {
     func update(_ id: UInt32) {
         guard let snapshot = snapshot, let n = snapshot.node(id) else { return }
         worked("updated", id)
-#if APPEARANCE
-#if HOVER
+#if APPEARANCE && HOVER
         let tier = n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
-#else
+#elseif APPEARANCE
         let tier = snapshot.tier(n)
-#endif
 #else
         let tier = n.tier // The core packer refuses every table that raises a tier.
 #endif
@@ -1047,8 +1059,6 @@ final class SessionView: UIView {
 #endif
 #if APPEARANCE
                 (view as? SceneScroll)?.host = self; (view as? SceneBox)?.host = self
-#elseif SCROLL_AUTOMATION
-                (view as? AccessibleScroll)?.host = self
 #endif
 #if REPORTS || SNAP
                 (view as? UIScrollView)?.delegate = self
@@ -1177,6 +1187,9 @@ final class SessionView: UIView {
 #if FIELD
         postedRuns += 1
 #endif
+#if LIST_ACCEPTANCE
+        let observeClose = listAcceptance?.postsClose == true
+#endif
         DispatchQueue.main.async { [weak self] in
             guard let self = self, let session = self.session else { return }
             var publish = true
@@ -1190,6 +1203,9 @@ final class SessionView: UIView {
             self.worked("input-turn", 0)
 #endif
             if publish { self.take() }
+#if LIST_ACCEPTANCE
+            if accepted && publish && observeClose { self.listAcceptance?.recordCloseWake(self.wake.timer != nil) }
+#endif
 #if FIELD
             self.postedRuns -= 1
             self.settleFields()

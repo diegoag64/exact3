@@ -247,28 +247,52 @@ fn seed_automatic_insets(host: &mut Ios) {
     eprintln!("automatic insets refused: {}", failures[0]);
 }
 
-fn check_remaining_coverage(host: &mut Ios) {
+#[test]
+fn caltrain_census_requires_changed_pixels_and_the_observed_key() {
+    assert_eq!(
+        census_findings(true, Some(0), Some(25)),
+        ["glass pixels", "result hover"],
+    );
+    assert_eq!(
+        census_findings(false, Some(25), None),
+        ["station key", "stack pixels", "result hover"],
+    );
+}
+
+fn census_findings(station: bool, glass: Option<u64>, stack: Option<u64>) -> Vec<&'static str> {
     let mut remaining = Vec::new();
-    let draws = |host: &mut Ios, id: &str| {
-        host.send(Record::Texts(id.into()));
-        let work = canvas_work(host);
-        assert_eq!(work["surfaceMounted"], true, "{id}: {work}");
-        work["surfaceDraws"] == true
-    };
-    if !draws(host, "sky") {
+    if !station {
+        remaining.push("station key");
+    }
+    if !glass.is_some_and(|changed| changed > 0) {
         remaining.push("glass pixels");
     }
-    press(host, "deck-toggle");
-    if !draws(host, "deck") {
+    if !stack.is_some_and(|changed| changed > 0) {
         remaining.push("stack pixels");
     }
-    // The linked readers still need platform observations for the station key and both hover edges.
-    remaining.extend(["station key", "result hover"]);
+    remaining.push("result hover");
+    remaining
+}
+
+fn check_remaining_coverage(host: &mut Ios) {
     let deck = host.send(Record::Open("/web-deck".into()));
-    if !matches!(deck.result, Ok(Answered::Opened(Ok(ref url))) if url == "/web-deck")
-        || texts(host, "deck-loaded") != ["true"]
-    {
+    let web_view = matches!(deck.result, Ok(Answered::Opened(Ok(ref url))) if url == "/web-deck")
+        && texts(host, "deck-loaded") == ["true"];
+    if !web_view {
         eprintln!("Web deck coverage: {:?}", deck.result);
+    }
+    let home = host.send(Record::Open("/".into()));
+    assert!(matches!(home.result, Ok(Answered::Opened(Ok(ref url))) if url == "/"));
+    let observation = observe_caltrain(host).expect("read Caltrain pixels and key through XCTest");
+    eprintln!("Caltrain UIKit census: {observation}");
+    let mut remaining = census_findings(
+        observation["station"]
+            .as_bool()
+            .expect("the station-key result"),
+        observation["glass"].as_u64(),
+        observation["stack"].as_u64(),
+    );
+    if !web_view {
         remaining.push("WebView");
     }
     assert!(
@@ -276,6 +300,57 @@ fn check_remaining_coverage(host: &mut Ios) {
         "UIKit census awaiting: {}",
         remaining.join(", ")
     );
+}
+
+fn observe_caltrain(host: &Ios) -> Result<Value, String> {
+    use crate::control_session_tests::{xcode, xcode_command};
+    use exact_apple_tool::{build, root, run, strings};
+
+    let developer = match std::env::var("DEVELOPER_DIR") {
+        Ok(directory) => directory,
+        Err(_) => checked(run("xcode-select", &strings(&["-p"])))?,
+    };
+    let dir = Scratch::at(build::product_directory("caltrain-census-observer"));
+    let project = dir.0.join("Observe.xcodeproj");
+    let scheme = "xcshareddata/xcschemes/Observe.xcscheme";
+    checked(fs::create_dir_all(project.join(scheme).parent().unwrap()))?;
+    let template = root().join("apple/tool/tests/dialog_access/Observe.xcodeproj");
+    for path in ["project.pbxproj", scheme] {
+        checked(fs::copy(template.join(path), project.join(path)))?;
+    }
+    let source = include_str!("../tests/caltrain-observation/Observe.swift");
+    let bundle = checked(serde_json::to_string(&host.product.identifier))?;
+    checked(fs::write(
+        dir.0.join("Observe.swift"),
+        format!("{source}\nprivate let bundleIdentifier = {bundle}\n"),
+    ))?;
+    let derived = dir.0.join("build");
+    xcode(xcode_command(
+        &developer,
+        &project,
+        &derived,
+        "generic/platform=iOS Simulator",
+        "build-for-testing",
+    )?)?;
+    let destination = format!(
+        "id={}",
+        host.device_id().ok_or("Caltrain has no simulator")?
+    );
+    let log = xcode(xcode_command(
+        &developer,
+        &project,
+        &derived,
+        &destination,
+        "test-without-building",
+    )?)?;
+    let mut records = log
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("CALTRAIN-CENSUS "));
+    let record = records.next().ok_or("XCTest wrote no Caltrain census")?;
+    if records.next().is_some() {
+        return Err("XCTest wrote more than one Caltrain census".into());
+    }
+    checked(serde_json::from_str(record))
 }
 
 fn texts(host: &mut Ios, id: &str) -> Vec<String> {

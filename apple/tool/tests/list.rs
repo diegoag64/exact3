@@ -121,6 +121,16 @@ fn the_list_asks_where_a_hand_built_table_asks_and_the_wake_is_one_timer() -> Re
                 .map(|f| f.as_str().unwrap_or_default().to_string())
                 .collect();
             eprintln!("{seed}: {failures:?}\n  {row}");
+            if seed == "keeps-wake" {
+                assert_eq!(
+                    row["closeWakeArmed"], true,
+                    "the Close turn retained the timer"
+                );
+                assert_eq!(
+                    row["closeWakeArmedAfterStall"], false,
+                    "the separately posted sample missed the timer"
+                );
+            }
             if refusal.is_empty() {
                 assert!(failures.is_empty(), "control: {failures:#?}");
             } else {

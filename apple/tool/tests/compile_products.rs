@@ -299,12 +299,17 @@ fn canvas_resident_simulator_without_app_calls_links_its_clock() -> Result<()> {
 fn canvas_standalone_simulator_links_its_clock_and_key_reader() -> Result<()> {
     use std::fs;
     let root = exact_apple_tool::root();
-    let out = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
-        .map(|target| std::path::PathBuf::from(target).join("compile-only"))
-        .unwrap_or_else(|| build::product_directory("compile-only"))
+    let out = build::product_directory("compile-only")
         .join("canvas-clock-reader")
         .join(std::process::id().to_string());
     let staged = out.join("source");
+    let private_target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET");
+    if let Some(target) = &private_target {
+        assert!(
+            !staged.starts_with(target),
+            "exercise an app outside the compiler directory"
+        );
+    }
     let source = staged.join("app.contract");
     let fixture = root.join("apple/tool/tests/canvas/resident");
     fs::create_dir_all(&staged).map_err(|error| error.to_string())?;
@@ -340,7 +345,15 @@ fn canvas_standalone_simulator_links_its_clock_and_key_reader() -> Result<()> {
         "canvas-clock-reader",
         &source,
     )
-    .map(|product| assert!(product.executable.is_file()));
+    .map(|product| {
+        assert!(product.executable.is_file());
+        if private_target.is_some() {
+            assert!(
+                !staged.join(".exact/drawing").exists(),
+                "the worker wrote into the app"
+            );
+        }
+    });
     fs::remove_dir_all(&out).map_err(|error| error.to_string())?;
     result
 }

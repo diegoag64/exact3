@@ -48,6 +48,38 @@ pub(crate) fn resident_canvas(
     canvas_selection(plan, app, true)
 }
 
+fn drawing_worker(app: &std::path::Path) -> Result<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::{fs, os::unix::fs::symlink, path::PathBuf};
+
+    let Some(target) = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET") else {
+        return Ok(exact_engine_carrier::built_drawing(app)?);
+    };
+    let app = app.canonicalize().map_err(|error| error.to_string())?;
+    let data = app
+        .join("data")
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let key = Sha256::digest(app.as_os_str().as_encoded_bytes());
+    let worker = PathBuf::from(target)
+        .join("canvas-workers")
+        .join(format!("{key:x}"));
+    fs::create_dir_all(&worker).map_err(|error| error.to_string())?;
+    let linked_data = worker.join("data");
+    if let Err(error) = symlink(&data, &linked_data) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists
+            || fs::read_link(&linked_data).as_ref().ok() != Some(&data)
+        {
+            return Err(format!(
+                "link Canvas worker data at {}: {error}",
+                linked_data.display()
+            )
+            .into());
+        }
+    }
+    Ok(exact_engine_carrier::built_drawing(&worker)?)
+}
+
 /// A Canvas surface is 2D when the app data source registers its name.
 fn canvas_selection(
     plan: &exact_plan::Plan,
@@ -84,7 +116,7 @@ fn canvas_selection(
         });
     }
     let roster = (|| -> Result<Vec<(String, usize)>> {
-        let worker = exact_engine_carrier::built_drawing(app)?;
+        let worker = drawing_worker(app)?;
         let output = std::process::Command::new(worker)
             .current_dir(app)
             .arg("--drawers")
@@ -321,33 +353,21 @@ fn selects_style(
     })
 }
 
-pub(crate) fn scroll_automation(
-    plan: &exact_plan::Plan,
-    identified_scroll: bool,
-    resident: bool,
-) -> bool {
-    resident
-        || identified_scroll
-            && plan.nodes.iter().any(|node| {
-                node.node_type == exact_kernel::NodeType::View as u8
-                    && node
-                        .bindings
-                        .iter()
-                        .map(|id| plan.binding(id))
-                        .any(|binding| {
-                            binding.kind == exact_plan::BindingKind::Prop
-                                && binding.id
-                                    == exact_kernel::PropId::AccessibilityElementsHidden as u16
-                        })
-            })
-}
-
-pub(crate) fn scroll_class(appearance: bool, automation: bool) -> &'static str {
-    match (appearance, automation) {
-        (true, _) => "SceneScroll",
-        (false, true) => "AccessibleScroll",
-        (false, false) => "UIScrollView",
-    }
+/// A leaf's authored state is already applied by the accessibility presenter.
+pub(crate) fn accessibility_hidden(plan: &exact_plan::Plan) -> bool {
+    plan.nodes
+        .iter()
+        .filter_map(|node| node.parent)
+        .any(|parent| {
+            plan.node(parent)
+                .bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .any(|binding| {
+                    binding.kind == exact_plan::BindingKind::Prop
+                        && binding.id == exact_kernel::PropId::AccessibilityElementsHidden as u16
+                })
+        })
 }
 
 /// A dynamic role can produce a heading; the property id comes from the kernel table.

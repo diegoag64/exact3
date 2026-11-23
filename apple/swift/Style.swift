@@ -1,13 +1,6 @@
 import UIKit
-#if SCROLL_AUTOMATION
-typealias SceneScrollBase = AccessibleScroll
-#else
-typealias SceneScrollBase = UIScrollView
-#endif
-final class SceneScroll: SceneScrollBase {
-#if !SCROLL_AUTOMATION
+final class SceneScroll: UIScrollView {
     weak var host: SessionView?
-#endif
     override var bounds: CGRect { didSet { host?.clip(UInt32(tag),self) } }
     override func layoutSubviews() { super.layoutSubviews(); host?.clip(UInt32(tag), self) }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { sceneHit(self,point,event) }

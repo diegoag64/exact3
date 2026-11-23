@@ -332,8 +332,56 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
     run("xcodebuild", &command)?;
     let mut device =
         Simulator::named_for_automation(&format!("hidden-row-{}", std::process::id()))?;
-    for product in products {
-        device.install(&product?)?;
+    let [development, release] = products;
+    let development = development?;
+    device.install(&development)?;
+    device.install(&release?)?;
+    for seed in ["control", "hidden-visits-retained"] {
+        let path = device.documents(&development)?.join("accessibility.json");
+        let _ = fs::remove_file(path);
+        let pid = device.start(
+            &development,
+            &[
+                "--accessibility-suite",
+                "--visibility-work",
+                "--applier-seed",
+                seed,
+            ],
+        )?;
+        let result = device.tree(&development, "accessibility.json", pid);
+        device.stop(pid)?;
+        let result = result?;
+        let failures = result["failures"]
+            .as_array()
+            .expect("visibility work findings");
+        eprintln!(
+            "hidden work {seed}: {}, failures {failures:?}",
+            result["steps"]
+        );
+        let steps = result["steps"]
+            .as_array()
+            .expect("visibility work readings");
+        assert_eq!(steps.len(), 2, "{result}");
+        for (step, retained) in steps.iter().zip([8, 64]) {
+            assert_eq!(step["retained"], retained, "{result}");
+            assert_eq!(step["publications"], 1, "{result}");
+        }
+        if seed == "control" {
+            assert!(failures.is_empty(), "{result}");
+        } else {
+            assert!(
+                steps[1]["reads"].as_u64().is_some_and(|reads| reads > 42),
+                "{result}"
+            );
+            assert!(
+                failures.iter().any(|failure| {
+                    failure
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("hidden work with 64 retained"))
+                }),
+                "{result}"
+            );
+        }
     }
     let mut command = common;
     command.extend(strings(&[
@@ -342,7 +390,6 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
         "test-without-building",
     ]));
     let report = run("xcodebuild", &command);
-    let deleted = device.delete();
     let report = report?;
     for line in report.lines().filter(|line| line.contains("Test Case")) {
         eprintln!("{line}");
@@ -351,5 +398,5 @@ fn a_hidden_viewless_row_keeps_its_leaves_out_of_automation() -> Result<()> {
         report.contains("Executed 3 tests, with 0 failures"),
         "{report}"
     );
-    deleted
+    device.delete()
 }

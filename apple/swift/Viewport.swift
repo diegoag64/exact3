@@ -1,5 +1,4 @@
 import UIKit
-
 #if SCROLL && VIEWPORT
 struct ViewportScrollInsets {
     var cover = false
@@ -7,7 +6,6 @@ struct ViewportScrollInsets {
     var routes: [UInt32: UInt32?] = [:]
     var scrolls: [UInt32?: Set<UInt32>] = [:]
     var mounted: [UInt32: Bool] = [:] // true for the first policy assignment
-
     mutating func locate(_ id: UInt32, route: UInt32?) {
         let previous = routes[id]
         guard previous != .some(route) else { return }
@@ -16,18 +14,15 @@ struct ViewportScrollInsets {
         scrolls[route, default: []].insert(id)
         if mounted[id] == nil { mounted[id] = previous == nil }
     }
-
     mutating func remove(_ id: UInt32) {
         if let route = routes.removeValue(forKey: id) { unlink(id, from: route) }
         mounted.removeValue(forKey: id)
     }
-
     private mutating func unlink(_ id: UInt32, from route: UInt32?) {
         scrolls[route]?.remove(id)
         if scrolls[route]?.isEmpty == true { scrolls.removeValue(forKey: route) }
     }
 }
-
 extension SessionView {
     func locateScrollInset(_ id: UInt32, under parent: UIView) {
         var route: UInt32?
@@ -43,14 +38,12 @@ extension SessionView {
 #endif
         scrollInsets.locate(id, route: route)
     }
-
     private func hasScrollInsetBar(_ route: UInt32?) -> Bool {
 #if NAV_CHROME
         if let route, let bar = chrome(route) { return bar.bar != 2 }
 #endif
         return false
     }
-
     func applyScrollInsets(cover: Bool, barChanges: [UInt32]) {
         var affected = Set(scrollInsets.mounted.keys)
         if cover != scrollInsets.cover {
@@ -96,13 +89,11 @@ extension SessionView {
     }
 }
 #endif
-
 extension SessionView {
     var viewportCover: Bool {
         let cover = session.map(exact_session_viewport_cover) ?? false
         return seeded("viewport-cover") ? !cover : cover
     }
-
     func fitViewport(cover: Bool) {
         var at: UIResponder? = self
         while let responder = at, !(responder is ScreenController) {

@@ -525,7 +525,7 @@ fn control_developer_directory(test: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-fn xcode_command(
+pub(super) fn xcode_command(
     developer: &str,
     project: &Path,
     derived: &Path,
@@ -561,7 +561,7 @@ fn xcode_command(
     Ok(command)
 }
 
-fn xcode(mut command: Command) -> Result<String, String> {
+pub(super) fn xcode(mut command: Command) -> Result<String, String> {
     let output = command.output().map_err(|error| {
         format!("cannot start {command:?}: {error}; check the Xcode installation")
     })?;

@@ -357,6 +357,7 @@ fn build_at(
             catalogue::read(simulator)?
         };
     let appearance_acceptance = (development || simulator) && app == "apple-appearance";
+    let accessibility_fixture = matches!(app, "product-tabs" | "hidden-row-access");
     let notes_checks = development && app == "notes" && resident.is_none();
     let captured_input_checks = simulator
         && matches!(
@@ -404,7 +405,7 @@ fn build_at(
     ) = (
         false, false, false, false, false, false, false, false, false, false, false,
     );
-    let (mut test_identifiers, mut scroll_automation) = (false, false);
+    let (mut test_identifiers, mut accessibility_hidden) = (false, false);
     let mut vectors = false;
     let (mut field_policy, mut field_input, mut field_keys, mut hover) =
         (false, false, false, false);
@@ -578,11 +579,7 @@ fn build_at(
         };
         reports = resident.is_some() || crate::selection::reports(&plan);
         scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
-        scroll_automation = crate::selection::scroll_automation(
-            &plan,
-            scroll && test_identifiers,
-            resident.is_some(),
-        );
+        accessibility_hidden = crate::selection::accessibility_hidden(&plan);
         clock = resident.is_some() || crate::selection::clock(&plan);
         let companion = !canvas && (images || vectors);
         image_reports = companion && resident.is_none() && reports;
@@ -723,7 +720,7 @@ fn build_at(
         registry += &format!(
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}\n",
             if appearance { "SceneControl" } else { "UIControl" },
-            crate::selection::scroll_class(appearance, scroll_automation),
+            if appearance { "SceneScroll" } else { "UIScrollView" },
             if appearance { "SceneBox" } else { "UIView" },
             if typography { "TypographyLabel" } else if button || field { "ControlLabel" } else { "UILabel" }
         );
@@ -763,7 +760,7 @@ fn build_at(
                 out.join("SceneAccessibility.swift"),
                 root().join("apple/swift/Accessibility.swift"),
             ]);
-            if development && (app == "product-tabs" || resident.is_some() && !canvas) {
+            if development && (accessibility_fixture || resident.is_some() && !canvas) {
                 sources.extend(
                     ["Checks", "Reference", "Tree"]
                         .map(|n| root().join(format!("apple/tool/tests/accessibility/{n}.swift"))),
@@ -969,6 +966,10 @@ fn build_at(
     for directory in [out.clone(), root().join("apple/include")] {
         args.extend(["-I".into(), directory.display().to_string()]);
     }
+    let ordinary_resident = resident.filter(|(_, _, kind)| !kind.draws());
+    if let Some((_, _, kind)) = ordinary_resident {
+        args.extend(prebuilt::Recipe::new(kind).ordinary_swift_flags());
+    }
     if canvas {
         if canvas_field_events {
             args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS"]));
@@ -982,24 +983,26 @@ fn build_at(
             args.extend(strings(&["-D", "CANVAS_DEVELOPMENT"]));
         }
     }
-    if images {
+    if images && ordinary_resident.is_none() {
         args.extend(strings(SWIFT_IMAGES));
     }
     if vectors {
-        args.extend(strings(SWIFT_VECTORS));
+        if ordinary_resident.is_none() {
+            args.extend(strings(SWIFT_VECTORS));
+        }
         let archive = vectors::swift(&out, &sdk, triple, development, swift_cache_root)?;
         if !compile_only {
             args.push(archive.display().to_string());
         }
         args.extend(["-I".into(), out.display().to_string()]);
     }
-    if native_hints {
+    if native_hints && ordinary_resident.is_none() {
         args.extend(strings(SWIFT_NATIVE_HINTS));
     }
-    if scene_admission {
+    if scene_admission && ordinary_resident.is_none() {
         args.extend(strings(SWIFT_SCENE_ADMISSION));
     }
-    if field_change {
+    if field_change && ordinary_resident.is_none() {
         args.extend(strings(&["-D", "FIELD_CHANGE"]));
     }
     if !development {
@@ -1008,7 +1011,7 @@ fn build_at(
             args.extend(strings(&["-Xlinker", "-no_function_starts"]));
         }
     }
-    if let Some((_, _, kind)) = resident {
+    if let Some((_, _, kind)) = resident.filter(|(_, _, kind)| kind.draws()) {
         args.extend(prebuilt::Recipe::new(kind).swift_defines());
         args.extend(strings(&["-D", "FIELD_POLICY", "-D", "FIELD_INPUT"]));
         if field_keys {
@@ -1020,10 +1023,10 @@ fn build_at(
         if canvas_images {
             args.extend(strings(&["-D", "IMAGES", "-D", "IMAGE_CONTROL_HIT"]));
         }
-    } else {
+    } else if ordinary_resident.is_none() {
         for (needed, flag) in [
             (scroll, "SCROLL"),
-            (scroll_automation, "SCROLL_AUTOMATION"),
+            (accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
             (reports, "REPORTS"),
             (image_reports, "IMAGE_REPORTS"),
             (clock, "CLOCK"),
@@ -1074,7 +1077,7 @@ fn build_at(
                 "IMAGE_ACCESSIBILITY_ACCEPTANCE",
             ),
             (
-                accessibility && development && (app == "product-tabs" || resident.is_some()),
+                accessibility && development && (accessibility_fixture || resident.is_some()),
                 "ACCESSIBILITY_ACCEPTANCE",
             ),
             (
@@ -1093,7 +1096,7 @@ fn build_at(
             }
         }
     }
-    if let Some(selected) = selected_inputs {
+    if let Some(selected) = selected_inputs.filter(|_| ordinary_resident.is_none()) {
         args.extend(strings(&["-D", "CAPTURED_SESSION"]));
         if selected.clock {
             args.extend(strings(&["-D", "CAPTURED_CLOCK"]));

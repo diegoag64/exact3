@@ -41,7 +41,9 @@ final class ListChecks {
     var tick: Timer?, typedAt = 0.0, wakesBefore = 0, idleWakes = 0, loopWakes = 0
     var report: [String: Any] = [:]
     var idleObserver: CFRunLoopObserver?
-    var closeWakeArmed: Bool?
+    var postsClose = false
+    private var closeWakeArmed: Bool?
+    func recordCloseWake(_ armed: Bool) { closeWakeArmed = armed }
     init(_ host: SessionView) {
         self.host = host
         if CommandLine.arguments.contains("--captured-inputs-suite") { return }
@@ -153,17 +155,22 @@ final class ListChecks {
                 func says(_ v: UIView) -> Bool { (v as? UILabel)?.text == "Close search" || (v as? UIButton)?.title(for: .normal) == "Close search" || v.subviews.contains(where: says) }
                 let button = host.views.values.compactMap { $0 as? UIControl }.first(where: says)
                 if button == nil { failures.append("no close button") }
+                postsClose = true
                 button?.sendActions(for: .touchUpInside)
-                // The action posts its turn to main. Sample immediately behind that turn.
-                DispatchQueue.main.async { [weak self, weak host] in
-                    guard let self, let host else { return }
-                    self.closeWakeArmed = host.wake.timer != nil
-                    if host.seeded("keeps-wake") { Thread.sleep(forTimeInterval: 0.45) }
+                postsClose = false
+                if host.seeded("keeps-wake") {
+                    // The retained timer expires between posting Close and posting the old sample.
+                    Thread.sleep(forTimeInterval: 0.45)
+                    DispatchQueue.main.async { [weak self, weak host] in
+                        guard let self, let host else { return }
+                        self.report["closeWakeArmedAfterStall"] = host.wake.timer != nil
+                    }
                 }
                 return
             }
             // Read the later frame after the delayed main-queue handler runs.
-            if host.seeded("keeps-wake") && host.wake.timer != nil && stepFrames <= 30 { return }
+            if host.seeded("keeps-wake") && stepFrames <= 30,
+               host.wake.timer != nil || report["closeWakeArmedAfterStall"] == nil { return }
             if field != nil || host.acknowledgement != nil {
                 guard stepFrames > 30 else { return }
                 failures.append("the search did not close")

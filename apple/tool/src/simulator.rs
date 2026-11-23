@@ -325,6 +325,7 @@ pub fn dispose(id: &str) -> Result<()> {
 /// Owns only the simulator it creates and the PIDs it launches on that device.
 pub struct Simulator {
     pub id: String,
+    owns_device: bool,
     pids: Vec<i32>,
     bundles: Mutex<Vec<PathBuf>>,
     name: String,
@@ -337,13 +338,18 @@ impl Simulator {
     }
     pub fn named(session: &str) -> Result<Self> {
         let mut simulator = Self::unbooted(session)?;
-        simulator.fresh_boot(2)?;
+        if simulator.id.is_empty() {
+            simulator.fresh_boot(2)?;
+        }
         Ok(simulator)
     }
 
     /// UI tests can start once SpringBoard runs, while a cold device finishes migration.
     pub fn named_for_automation(session: &str) -> Result<Self> {
         let mut simulator = Self::unbooted(session)?;
+        if !simulator.id.is_empty() {
+            return Ok(simulator);
+        }
         simulator.create_device()?;
         simctl(&["boot", &simulator.id])?;
         let deadline = Instant::now() + Duration::from_secs(300);
@@ -376,8 +382,31 @@ impl Simulator {
         let pin = pin();
         let selection = pin.validate(&simctl(INVENTORY_ARGS)?)?;
         eprintln!("{selection}");
+        let id = match std::env::var("EXACT_TEST_BOOTED_SIMULATOR") {
+            Ok(id) => {
+                let raw = simctl(&["list", "devices", "-j"])?;
+                let inventory: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+                let booted = inventory["devices"][pin.runtime]
+                    .as_array()
+                    .is_some_and(|rows| {
+                        rows.iter()
+                            .any(|row| row["udid"] == id && row["state"] == "Booted")
+                    });
+                if !booted {
+                    return Err(format!(
+                        "test simulator {id} is not booted on {}; boot it before running the check",
+                        pin.runtime
+                    )
+                    .into());
+                }
+                id
+            }
+            Err(std::env::VarError::NotPresent) => String::new(),
+            Err(error) => return Err(format!("EXACT_TEST_BOOTED_SIMULATOR: {error}").into()),
+        };
         Ok(Self {
-            id: String::new(),
+            id,
+            owns_device: false,
             pids: Vec::new(),
             bundles: Mutex::new(Vec::new()),
             name: format!("exact3-{session}"),
@@ -387,6 +416,7 @@ impl Simulator {
 
     fn create_device(&mut self) -> Result<()> {
         self.id = simctl(&["create", &self.name, self.pin.device_type, self.pin.runtime])?;
+        self.owns_device = true;
         Ok(())
     }
 
@@ -412,7 +442,7 @@ impl Simulator {
     }
 
     fn discard(&mut self) -> Result<()> {
-        if !self.id.is_empty() {
+        if self.owns_device && !self.id.is_empty() {
             dispose(&self.id)?;
             self.id.clear();
         }
@@ -596,6 +626,9 @@ impl Simulator {
 
     /// Stops recorded PIDs and reboots this simulator, dismissing any system alert.
     pub fn restart(&mut self) -> Result<()> {
+        if !self.owns_device {
+            return Err("restart needs a simulator this check created".into());
+        }
         self.stop_all();
         simctl(&["shutdown", &self.id])?;
         let Err(error) = self.boot() else {
