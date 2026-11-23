@@ -179,6 +179,9 @@ pub fn above(x: f64) -> f32 {
     }
 }
 
+/// Clamps `x` to `[lo, hi]`, refusing NaN or inverted bounds unconditionally in every profile.
+pub use exact_game_core::data::refusal::clamp_f64 as clamp;
+
 /// The corners of a box, rounded outward to `f32`.
 pub fn outward(lo: W, hi: W) -> (Vec3, Vec3) {
     (

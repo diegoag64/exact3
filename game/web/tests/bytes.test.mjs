@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { describe, test } from 'bun:test';
 import {
+  refusalSources,
   refusalTable,
   assertKindCeilings,
   assertNoRefusalSentences,
@@ -19,8 +20,15 @@ import {
   assertSeed,
   NIGHTLY,
   CEILING,
+  LANTERN_CEILING,
+  SPATIAL_ALLOWANCES,
+  selectGame,
+  assertOrderedSpatialOnly,
   assertNoNames,
   namesHeld,
+  namesHeldStable,
+  lanternNamesHeld,
+  lanternNamesHeldStable,
 } from '../build.mjs';
 
 describe('delivery byte table', () => {
@@ -83,31 +91,40 @@ describe('delivery byte table', () => {
   });
 });
 
-test('all three refusal tables parse every declaration and refuse missing or duplicate codes', async () => {
-  const webSource = await readFile('game/web/src/refusal.rs', 'utf8');
-  const d2Source = await readFile('game/2d/src/refusal.rs', 'utf8');
-  const renderSource = await readFile('game/render-core/src/refusal.rs', 'utf8');
-  const webTable = refusalTable(webSource, 53);
-  const d2Table = refusalTable(d2Source, 14);
-  const renderTable = refusalTable(renderSource, 50);
+test('all refusal tables parse every declaration and refuse missing or duplicate codes', async () => {
+  const parsed = await Promise.all(refusalSources.map(async ([p, n]) => [p, await readFile(p, 'utf8'), n]));
+  const tables = parsed.map(([, s, n]) => refusalTable(s, n));
+  const combined = Object.assign({}, ...tables);
+  assert.equal(Object.keys(combined).length, tables.reduce((a, t) => a + Object.keys(t).length, 0), 'codes unique across all crates');
+  const [dataTable, webTable, d2Table, renderTable] = tables;
+  assert.equal(dataTable.E0010.template, 'min > max, or either was NaN. min = {lo:?}, max = {hi:?}');
+  assert.equal(dataTable.E0011.template, 'min > max, or either was NaN. min = {lo:?}, max = {hi:?}');
   assert.deepEqual(d2Table.E0200.arguments, ['w', 'h', 'expected', 'actual']);
   assert.equal(d2Table.E0213.template, 'Order::Y received non-finite y ({y}): keep world positions finite');
   assert.match(renderTable.E0220.template, /Registrar::pose_order/);
   assert.match(renderTable.E0246.template, /draw a range inside the geometry registered/);
   assert.equal(webTable.E0002.template, 'refusal receipt exceeded 1,024 bytes; fix: see the console or reproduce in a development build');
   assert.equal(webTable.E0130.template, '`{name}` and `{other}` have one id; give one a `#[data(name = "…")]` of its own');
+  assert.match(combined.E0300.template, /scale a collider's chain/);
+  assert.match(combined.E0325.template, /raise `Limits::PAIRS`/);
+  assert.match(combined.E0344.template, /normalize the rotation before steering/);
+  assert.match(combined.E0362.template, /must be > 0/);
+  assert.match(combined.E0385.template, /give it a `Transform`/);
+  assert.match(combined.E0400.template, /precedes/);
+  assert.match(combined.E0421.template, /use 1 for the normal field/);
+  const [, d2Source] = parsed[2], [, renderSource] = parsed[3], [, steerSource] = parsed[6];
   assert.throws(() => refusalTable(d2Source.replace('E0213', 'E99999'), 14), /expected 14 refusals/);
   assert.throws(() => refusalTable(d2Source.replace('E0213', 'E0212'), 14), /unique/);
   assert.throws(() => refusalTable(renderSource.replace('E0221', 'E0220'), 50), /unique/);
+  assert.throws(() => refusalTable(steerSource.replace('E0341', 'E0340'), 18), /unique/);
 });
 
-test('typed refusal receipts decode integers, signed, hex, nested, formats, text and shortest floats', async () => {
+test('typed refusal receipts decode integers, signed, hex, nested, formats, text, f32 and f64', async () => {
   const { decodeRefusal } = await import('../refusal.mjs');
-  const table = {
-    ...refusalTable(await readFile('game/web/src/refusal.rs', 'utf8'), 53),
-    ...refusalTable(await readFile('game/2d/src/refusal.rs', 'utf8'), 14),
-    ...refusalTable(await readFile('game/render-core/src/refusal.rs', 'utf8'), 50),
-  };
+  const table = Object.assign(
+    {},
+    ...(await Promise.all(refusalSources.map(async ([p, n]) => refusalTable(await readFile(p, 'utf8'), n)))),
+  );
   const body = (code, args) => {
     const chunks = [Buffer.from(code)];
     for (const [tag, value] of args) {
@@ -120,6 +137,10 @@ test('typed refusal receipts decode integers, signed, hex, nested, formats, text
       } else if (tag === 2) {
         const bytes = Buffer.alloc(4);
         bytes.writeFloatLE(value);
+        chunks.push(bytes);
+      } else if (tag === 7) {
+        const bytes = Buffer.alloc(8);
+        bytes.writeDoubleLE(value);
         chunks.push(bytes);
       } else if (tag === 3) {
         const len = Buffer.alloc(4);
@@ -146,6 +167,14 @@ test('typed refusal receipts decode integers, signed, hex, nested, formats, text
     assert.equal(decodeRefusal(record('E0205', [[2, value]]), table), `Shape::Circle radius (${sentence}) must be positive`);
   }
   assert.equal(
+    decodeRefusal(record('E0010', [[2, NaN], [2, 0.5]]), table),
+    'min > max, or either was NaN. min = NaN, max = 0.5',
+  );
+  assert.equal(
+    decodeRefusal(record('E0011', [[7, -0], [7, 1]]), table),
+    'min > max, or either was NaN. min = -0.0, max = 1.0',
+  );
+  assert.equal(
     decodeRefusal(record('E0114', [[5, ['E0151', [[1, 99], [1, 5]]]]]), table),
     "the save's format is version 99; this build reads 5; fix: load a compatible save",
   );
@@ -161,6 +190,35 @@ test('typed refusal receipts decode integers, signed, hex, nested, formats, text
     decodeRefusal(record('E0246', [[3, 'probe'], [3, 'color'], [1, 99], [1, 0], [4, -3], [1, 6], [4, 6]]), table),
     '`probe` in pass `color` drew 99 from 0 with base vertex -3 of a geometry of 6 and 6 vertices: draw a range inside the geometry registered',
   );
+  assert.equal(
+    decodeRefusal(record('E0301', [[1, 0], [1, 0], [5, ['E0313', [[5, ['E0302', [[2, -1]]]]]]]]), table),
+    'the collider of 0v0 cannot be placed: the shape Sphere { radius: -1.0 } has a length below zero or not finite; give every radius, half height and half extent a finite length of at least zero',
+  );
+  assert.equal(
+    decodeRefusal(record('E0309', [[2, -1]]), table),
+    "a ray's greatest distance is -1; give a finite distance of at least zero",
+  );
+  assert.equal(
+    decodeRefusal(record('E0325', [[1, 200], [1, 128], [1, 4095]]), table),
+    'the trigger pairs would number 200, past the 128 the crate was registered with; raise `Limits::PAIRS` in the type the game registers exact-game-physics-kinematic with (each pair is 16 bytes of one saved list, which holds at most 4095 within 64 KiB), or give sensors fewer layers to touch',
+  );
+  assert.equal(
+    decodeRefusal(record('E0342', [[3, 'reached'], [2, -0.5]]), table),
+    'steer: `reached` is -0.5; pass a finite value >= 0',
+  );
+  const f32Max = 3.4028234663852886e38;
+  assert.equal(
+    decodeRefusal(record('E0353', [[1, 0], [7, Math.hypot(f32Max, f32Max)], [7, f32Max]]), table),
+    'blend_priority: `steers[0].velocity` speed (481231909652350300000000000000000000000) exceeds `lim.max_speed()` (340282346638528860000000000000000000000); clamp the candidate\'s velocity to `max_speed`',
+  );
+  assert.equal(
+    decodeRefusal(record('E0362', [[3, 'orbit distance'], [2, 0]]), table),
+    'orbit distance must be > 0, got 0',
+  );
+  assert.equal(
+    decodeRefusal(record('E0421', []), table),
+    'field_scale must be positive; fix: use 1 for the normal field',
+  );
 });
 
 test('delivery wasm contains no refusal sentence markers and refuses a seeded sentence', async () => {
@@ -170,6 +228,8 @@ test('delivery wasm contains no refusal sentence markers and refuses a seeded se
   assertNoRefusalSentences(probes);
   const seeded = Buffer.concat([fixture, Buffer.from("the save's format is version")]);
   assert.throws(() => assertNoRefusalSentences(seeded), /unsupported save version/);
+  const seededCap = Buffer.concat([fixture, Buffer.from('normalize the rotation before steering')]);
+  assert.throws(() => assertNoRefusalSentences(seededCap), /steer rotation refusal/);
 });
 
 describe('the delivery toolchain', () => {
@@ -247,14 +307,154 @@ describe('the recorded reading', () => {
   test('holds the ceiling itself once the record is under it', () => {
     assert.throws(() => assertRecorded(CEILING + 10, { total: CEILING, grow: [{ bytes: 20, for: 'a seeded entry' }] }, 'nightly'), /over the ceiling of 163840/);
     assertRecorded(CEILING + 10, { total: CEILING + 1, grow: [{ bytes: 20, for: 'above the ceiling the record alone holds' }] }, 'nightly');
+    assert.throws(() => assertRecorded(LANTERN_CEILING + 1, { total: LANTERN_CEILING, grow: [{ bytes: 10, for: 'a seeded entry' }] }, 'lantern-field', LANTERN_CEILING), new RegExp(`over the ceiling of ${LANTERN_CEILING}`));
+    assertRecorded(LANTERN_CEILING, { total: LANTERN_CEILING, grow: [] }, 'lantern-field', LANTERN_CEILING);
   });
 });
 
-test('the delivery wasm holds no name the sidecar owns but those listed, and a seeded name is refused', async () => {
+describe('game selection, spatial allowance and lantern-field checks', () => {
+  test('selects drift by default, accepts lantern-field with its own stable row, and refuses an unknown game', async () => {
+    assert.equal(selectGame([]).name, 'drift');
+    const lf = selectGame(['--game', 'lantern-field']);
+    assert.equal(lf.name, 'lantern-field');
+    assert.equal(lf.recordKind({ nightly: true, kind: 'nightly' }), 'lantern-field');
+    assert.equal(lf.recordKind({ nightly: false, kind: 'stable' }), 'lantern-field-stable');
+    assert.equal(lf.recordKind({ nightly: false, kind: null }), null);
+    const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8'));
+    const stableRow = recordedRow(records, 'lantern-field-stable', 250_000);
+    const stableLimit = stableRow.total + stableRow.grow.reduce((n, g) => n + g.bytes, 0);
+    assertRecorded(stableLimit, stableRow, 'lantern-field-stable', LANTERN_CEILING);
+    assert.throws(
+      () => assertRecorded(stableLimit + 513, stableRow, 'lantern-field-stable', LANTERN_CEILING),
+      /over its record/,
+      'a seeded stable lantern-field build over its row is refused',
+    );
+    assert.throws(() => selectGame(['--game', 'other']), /unknown game "other"; fix: pass --game drift or --game lantern-field/);
+  });
+
+  test('allows only spatial ordered maps on lantern-field and refuses grown spatial or non-spatial rows', () => {
+    const spatial = [
+      'alloc::collections::btree::map::BTreeMap<[i32; 3], exact_game_spatial::members::Members>::insert',
+      'alloc::collections::btree::map::BTreeMap<i32, u32>::remove',
+      'alloc::collections::btree::node::slice_insert::<[i32; 3]>',
+      'alloc::collections::btree::node::move_to_slice::<[i32; 3]>',
+    ];
+    assert.doesNotThrow(() => assertOrderedSpatialOnly(spatial));
+    assert.throws(
+      () => assertOrderedSpatialOnly([...spatial, 'alloc::collections::btree::map::BTreeMap<u32, u32>::insert']),
+      /non-spatial ordered map bodies linked:.*BTreeMap<u32, u32>::insert/,
+    );
+    assert.doesNotThrow(() => assertKindCeilings({ 'ordered map': { bytes: (SPATIAL_ALLOWANCES.nightly.ordered ?? 12_000) } }, SPATIAL_ALLOWANCES.nightly));
+    assert.throws(
+      () => assertKindCeilings({ 'ordered map': { bytes: (SPATIAL_ALLOWANCES.nightly.ordered ?? 12_000) + 1 } }, SPATIAL_ALLOWANCES.nightly),
+      /ordered map function bodies/,
+      'a seeded ordered-map growth over the spatial allowance is refused',
+    );
+    assert.doesNotThrow(() => assertKindCeilings({
+      'ordered map': { bytes: (SPATIAL_ALLOWANCES.stable.ordered ?? 12_000) },
+      'slice sort': { bytes: SPATIAL_ALLOWANCES.stable.sort },
+      'float formatting': { bytes: SPATIAL_ALLOWANCES.stable.float },
+    }, SPATIAL_ALLOWANCES.stable));
+    assert.throws(
+      () => assertKindCeilings({ 'ordered map': { bytes: (SPATIAL_ALLOWANCES.stable.ordered ?? 12_000) + 1 } }, SPATIAL_ALLOWANCES.stable),
+      /ordered map function bodies/,
+    );
+    assert.throws(
+      () => assertKindCeilings({ 'slice sort': { bytes: SPATIAL_ALLOWANCES.stable.sort + 1 } }, SPATIAL_ALLOWANCES.stable),
+      /slice sort function bodies/,
+    );
+    assert.throws(
+      () => assertKindCeilings({ 'float formatting': { bytes: SPATIAL_ALLOWANCES.stable.float + 1 } }, SPATIAL_ALLOWANCES.stable),
+      /float formatting function bodies/,
+    );
+  });
+});
+
+test('both delivery wasms hold no name the sidecar owns but those listed, and a seeded name is refused', async () => {
   const fixture = await readFile('game/web/dist/fixture.wasm');
   const names = JSON.parse(await readFile('game/web/dist/names.json', 'utf8'));
+  const fixtureMeta = JSON.parse(await readFile('game/web/dist/bytes.json', 'utf8'));
+  const driftHeld = fixtureMeta.toolchain.name === 'stable' ? namesHeldStable : namesHeld;
   assert(Object.values(names).includes('Drifter') && Object.values(names).includes('Pressed'), 'the sidecar names types and variants');
-  assertNoNames(fixture, names);
-  assert.throws(() => assertNoNames(Buffer.concat([fixture, Buffer.from('Drifter')]), names), /holds names the sidecar owns: .*Drifter/);
-  assert.throws(() => assertNoNames(fixture, names, [...namesHeld, 'Wind']), /against the list/, 'a name gone while listed is refused');
+  assertNoNames(fixture, names, driftHeld);
+  assert.throws(() => assertNoNames(Buffer.concat([fixture, Buffer.from('Glow')]), names, driftHeld), /holds names the sidecar owns: .*Glow/);
+  assert.throws(() => assertNoNames(fixture, names, [...driftHeld, 'Glow']), /against the list/, 'a name gone while listed is refused');
+
+  const lfFixture = await readFile('game/fixtures/lantern-field/web/dist/fixture.wasm');
+  const lfNames = JSON.parse(await readFile('game/fixtures/lantern-field/web/dist/names.json', 'utf8'));
+  const lfMeta = JSON.parse(await readFile('game/fixtures/lantern-field/web/dist/bytes.json', 'utf8'));
+  const lfHeld = lfMeta.toolchain.name === 'stable' ? lanternNamesHeldStable : lanternNamesHeld;
+  assert(Object.values(lfNames).includes('Lantern') && Object.values(lfNames).includes('Moth'), 'lantern-field sidecar names its types');
+  assertNoRefusalSentences(lfFixture);
+  assertNoNames(lfFixture, lfNames, lfHeld);
+  assert.throws(
+    () => assertNoNames(Buffer.concat([lfFixture, Buffer.from('BellRing')]), lfNames, lfHeld),
+    /holds names the sidecar owns: .*BellRing/,
+    'a seeded name left in lantern-field wasm is refused',
+  );
+  assert.throws(
+    () => assertNoNames(lfFixture, lfNames, [...lfHeld, 'BellRing']),
+    /against the list/,
+    'a stale name in lanternNamesHeld is refused',
+  );
+  assert.deepEqual(selectGame([]).namesHeld({ nightly: true }), namesHeld);
+  assert.deepEqual(selectGame([]).namesHeld({ nightly: false }), namesHeldStable);
+  assert.deepEqual(selectGame(['--game', 'lantern-field']).namesHeld({ nightly: true }), lanternNamesHeld);
+  assert.deepEqual(selectGame(['--game', 'lantern-field']).namesHeld({ nightly: false }), lanternNamesHeldStable);
+});
+
+describe('stable delivery name checking through the build path', () => {
+  const runBuild = async (args, inspect) => {
+    const dir = await mkdtemp(join(tmpdir(), 'exact-game-stable-names-'));
+    try {
+      const child = Bun.spawn(['bun', 'game/web/build.mjs', ...args], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: { ...process.env, GAME_WEB_DIST: dir, CARGO_BUILD_JOBS: '4' },
+      });
+      const [code, out, err] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      const extra = inspect && code === 0 ? await inspect(dir) : null;
+      return { code, out, err, extra };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('refuses a sidecar name seeded into the stable lantern-field wasm through build.mjs', async () => {
+    const clean = await runBuild(['--game', 'lantern-field', '--toolchain', 'stable', '--check'], async dir => {
+      const lfNames = JSON.parse(await readFile(join(dir, 'names.json'), 'utf8'));
+      const lfWasm = await readFile(join(dir, 'fixture.wasm'));
+      assert(Object.values(lfNames).includes('BellRing'), 'BellRing is owned by the lantern-field sidecar');
+      assert.throws(
+        () => assertNoNames(lfWasm, lfNames, [...lanternNamesHeldStable, 'BellRing']),
+        /against the list/,
+        'a stale name in lanternNamesHeldStable is refused',
+      );
+    });
+    assert.equal(clean.code, 0, `clean stable lantern-field build failed:\n${clean.err}`);
+    const seeded = await runBuild(['--game', 'lantern-field', '--toolchain', 'stable', '--check', '--seed-name', 'BellRing']);
+    assert.notEqual(seeded.code, 0, 'stable lantern-field build must refuse a seeded sidecar name');
+    assert.match(seeded.err, /delivery wasm holds names the sidecar owns:.*BellRing/);
+  }, 120_000);
+
+  test('refuses a sidecar name seeded into the stable drift wasm through build.mjs', async () => {
+    const clean = await runBuild(['--game', 'drift', '--toolchain', 'stable', '--check'], async dir => {
+      const names = JSON.parse(await readFile(join(dir, 'names.json'), 'utf8'));
+      const wasm = await readFile(join(dir, 'fixture.wasm'));
+      assert(Object.values(names).includes('Glow'), 'Glow is owned by the drift sidecar');
+      assert.throws(
+        () => assertNoNames(wasm, names, [...namesHeldStable, 'Glow']),
+        /against the list/,
+        'a stale name in namesHeldStable is refused',
+      );
+    });
+    assert.equal(clean.code, 0, `clean stable drift build failed:\n${clean.err}`);
+    const seeded = await runBuild(['--game', 'drift', '--toolchain', 'stable', '--check', '--seed-name', 'Glow']);
+    assert.notEqual(seeded.code, 0, 'stable drift build must refuse a seeded sidecar name');
+    assert.match(seeded.err, /delivery wasm holds names the sidecar owns:.*Glow/);
+  }, 120_000);
 });

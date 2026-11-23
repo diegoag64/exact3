@@ -89,6 +89,7 @@ mod contact;
 mod near;
 mod pair;
 mod placed;
+mod refusal;
 mod wide;
 mod world;
 
@@ -101,7 +102,7 @@ pub use placed::place_seeded;
 pub use placed::{Placed, Shape, Unplaced};
 pub use world::{Cast, Colliders, Filter, Hit, Overlap, Probe, Ray};
 
-use exact_game_core::data::{DecodeError, Reader as DataReader, Writer};
+use exact_game_core::data::{shared_sort_by_with, DecodeError, Reader as DataReader, Writer};
 use exact_game_core::engine::{self, EngineKey};
 use exact_game_core::math::Vec3;
 use exact_game_core::{
@@ -110,7 +111,9 @@ use exact_game_core::{
 };
 use exact_game_spatial::{self as spatial, Extent, Grid, Layers, Offset};
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+#[cfg(debug_assertions)]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A shape an entity has, where it is in the entity's space, the layers it is on
@@ -191,6 +194,21 @@ pub fn register<G: Grid>(registration: Registration) -> Registration {
     spatial::register::<G>(registration).capability(Some(list()), made)
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct WorkCell(#[cfg(debug_assertions)] Rc<Cell<Work>>);
+
+impl WorkCell {
+    #[inline]
+    pub(crate) fn bump(&self, _f: impl FnOnce(&mut Work)) {
+        #[cfg(debug_assertions)]
+        {
+            let mut w = self.0.get();
+            _f(&mut w);
+            self.0.set(w);
+        }
+    }
+}
+
 fn made(key: EngineKey) -> Box<dyn Capability> {
     Box::new(Collide {
         key,
@@ -198,9 +216,10 @@ fn made(key: EngineKey) -> Box<dyn Capability> {
         owners: Vec::new(),
         read: Vec::new(),
         scratch: Rc::default(),
+        #[cfg(debug_assertions)]
         seeds: 0,
         steps: STEPS,
-        work: Rc::default(),
+        work: WorkCell::default(),
     })
 }
 
@@ -217,9 +236,20 @@ pub struct Collide {
     owners: Vec<Option<Entity>>,
     read: Vec<Entity>,
     scratch: Rc<RefCell<world::Scratch>>,
+    #[cfg(debug_assertions)]
     seeds: u32,
     steps: u32,
-    work: Rc<Cell<Work>>,
+    work: WorkCell,
+}
+
+impl Collide {
+    #[inline]
+    fn seeds(&self) -> u32 {
+        #[cfg(debug_assertions)]
+        return self.seeds;
+        #[cfg(not(debug_assertions))]
+        0
+    }
 }
 
 /// Work the crate counts in a development build (LLP 1177.010 W10); zero in a
@@ -294,8 +324,11 @@ pub enum Seed {
     OffsetUnread,
 }
 
-pub(crate) fn bits(seeds: &[Seed]) -> u32 {
-    seeds.iter().fold(0, |b, s| b | 1 << *s as u32)
+pub(crate) fn bits(_seeds: &[Seed]) -> u32 {
+    #[cfg(debug_assertions)]
+    return _seeds.iter().fold(0, |b, s| b | 1 << *s as u32);
+    #[cfg(not(debug_assertions))]
+    0
 }
 
 #[inline]
@@ -306,16 +339,6 @@ pub(crate) fn has(_seeds: u32, _seed: Seed) -> bool {
     false
 }
 
-#[inline]
-pub(crate) fn count(_work: &Cell<Work>, _count: impl FnOnce(&mut Work)) {
-    #[cfg(debug_assertions)]
-    {
-        let mut work = _work.get();
-        _count(&mut work);
-        _work.set(work);
-    }
-}
-
 #[doc(hidden)]
 #[cfg(debug_assertions)]
 pub fn inject(w: &mut World, seed: Seed) {
@@ -324,13 +347,17 @@ pub fn inject(w: &mut World, seed: Seed) {
 
 /// The crate's counted work since the last [`reset_work`], behind the engine's
 /// key: history is for instrumentation, never for a tick.
-pub fn work(w: &World, _: &EngineKey) -> Work {
-    w.capability::<Collide>().work.get()
+pub fn work(_w: &World, _: &EngineKey) -> Work {
+    #[cfg(debug_assertions)]
+    return _w.capability::<Collide>().work.0.get();
+    #[cfg(not(debug_assertions))]
+    Work::default()
 }
 
 /// Clears the counted work; requires the engine key a tick is not given.
-pub fn reset_work(w: &World, _: &EngineKey) {
-    w.capability::<Collide>().work.set(Work::default());
+pub fn reset_work(_w: &World, _: &EngineKey) {
+    #[cfg(debug_assertions)]
+    _w.capability::<Collide>().work.0.set(Work::default());
 }
 
 /// Gives the search of every sweep and ray of `w` at most `steps` steps, for a
@@ -360,8 +387,8 @@ pub fn remove(w: &mut World, e: Entity) -> Option<Collider> {
 pub fn of(w: &mut World) -> Colliders<'_> {
     refresh(w);
     let me = w.capability::<Collide>();
-    let (seeds, work, scratch) = ((me.seeds, me.steps), me.work.clone(), me.scratch.clone());
-    Colliders::new(spatial::of(w), seeds, work, scratch)
+    let (steps, scratch, seeds, work) = (me.steps, me.scratch.clone(), me.seeds(), me.work.clone());
+    Colliders::new(spatial::of(w), steps, scratch, seeds, work)
 }
 
 /// Starts or stops recording the requests queries ask the spatial index, and
@@ -400,14 +427,18 @@ pub fn ask_again(w: &mut World, _: &EngineKey) -> usize {
 /// [`of`] does before it asks.
 pub fn refresh(w: &mut World) {
     let me = w.capability_mut::<Collide>();
-    let (key, since, seeds, work) = (me.key, me.since, me.seeds, me.work.clone());
+    let (key, since, seeds, work) = (me.key, me.since, me.seeds(), me.work.clone());
     let marks = engine::marks(w, &key);
     let now = marks.revision();
     if since == Some(now) {
         return;
     }
     let me = w.capability_mut::<Collide>();
-    let (mut read, mut owners) = (std::mem::take(&mut me.read), std::mem::take(&mut me.owners));
+    let (mut read, mut owners, scratch) = (
+        std::mem::take(&mut me.read),
+        std::mem::take(&mut me.owners),
+        me.scratch.clone(),
+    );
     read.clear();
     let marks = engine::marks(w, &key);
     let (every, kept, strays) = (
@@ -428,29 +459,28 @@ pub fn refresh(w: &mut World) {
             }
         }
         Some(since) => {
-            read.extend(marks.changed::<Collider>(since));
-            read.extend(marks.changed::<WorldPose>(since));
-            read.extend(marks.changed::<Extent>(since));
-            read.extend(marks.changed::<Layers>(since));
-            read.extend(marks.changed::<Derived>(since));
-            if spatial::offsets(w) && !has(seeds, Seed::OffsetUnread) {
-                read.extend(marks.changed::<Offset>(since));
+            macro_rules! read_marks {
+                ($($c:ty),*) => {
+                    $( for e in marks.changed::<$c>(since) { read.push(e); } )*
+                    if !kept {
+                        $( for i in marks.marked::<$c>(since) {
+                            if let Some(e) = owners.get(i as usize).copied().flatten() { read.push(e); }
+                        } )*
+                    }
+                };
             }
-            if !kept {
-                let gone = marks
-                    .marked::<Collider>(since)
-                    .chain(marks.marked::<WorldPose>(since))
-                    .chain(marks.marked::<Extent>(since))
-                    .chain(marks.marked::<Layers>(since))
-                    .chain(marks.marked::<Derived>(since));
-                read.extend(gone.filter_map(|i| owners.get(i as usize).copied().flatten()));
+            read_marks!(Collider, WorldPose, Extent, Layers, Derived);
+            if spatial::offsets(w) && !has(seeds, Seed::OffsetUnread) {
+                for e in marks.changed::<Offset>(since) {
+                    read.push(e);
+                }
             }
         }
     }
-    read.sort_unstable();
+    shared_sort_by_with(&mut read, &mut scratch.borrow_mut().sort, Ord::cmp);
     read.dedup();
     for &e in &read {
-        count(&work, |c| c.rows += 1);
+        work.bump(|c| c.rows += 1);
         derive(w, e, &mut owners, seeds, &work);
     }
     let me = w.capability_mut::<Collide>();
@@ -463,13 +493,7 @@ pub fn refresh(w: &mut World) {
 /// with the mark that they are the crate's; or, where it has no collider or no
 /// world pose, takes off those the mark says are the crate's. And notes it at
 /// its index while it has a collider or the mark.
-fn derive(
-    w: &mut World,
-    e: Entity,
-    owners: &mut Vec<Option<Entity>>,
-    seeds: u32,
-    work: &Cell<Work>,
-) {
+fn derive(w: &mut World, e: Entity, owners: &mut Vec<Option<Entity>>, seeds: u32, work: &WorkCell) {
     let index = e.index as usize;
     if owners.len() <= index {
         owners.resize(index + 1, None);
@@ -492,30 +516,27 @@ fn derive(
             return;
         }
         if w.remove::<Extent>(e).is_some() {
-            count(work, |c| c.extents += 1);
+            work.bump(|c| c.extents += 1);
         }
         if w.remove::<Layers>(e).is_some() {
-            count(work, |c| c.layers += 1);
+            work.bump(|c| c.layers += 1);
         }
         w.remove::<Derived>(e);
         return;
     };
     owners[index] = Some(e);
-    assert!(
-        !w.has::<WorldMatrix>(e),
-        "the world pose of {e} shears, so its collider {collider:?} has no shape there; \
-         scale a collider's chain the same on every axis, or turn nothing under a scale \
-         that differs by axis"
-    );
+    if w.has::<WorldMatrix>(e) {
+        refusal::shear(e, &collider);
+    }
     let placed = placed::place(&collider.shape, collider.offset, &pose, seeds)
-        .unwrap_or_else(|why| panic!("the collider of {e} cannot be placed: {why}"));
+        .unwrap_or_else(|why| refusal::collider_unplaced(e, why));
     let extent = Extent {
         half: placed::extent(&placed, &pose, seeds),
     };
     let every = has(seeds, Seed::ExtentEveryAsk);
     if every || w.get::<Extent>(e).as_deref() != Some(&extent) {
         w.insert(e, extent);
-        count(work, |c| c.extents += 1);
+        work.bump(|c| c.extents += 1);
     }
     let layers =
         (collider.on != 0 || !has(seeds, Seed::NoLayersRow)).then_some(Layers(collider.on));
@@ -524,11 +545,11 @@ fn derive(
             Some(layers) => w.insert(e, layers),
             None => drop(w.remove::<Layers>(e)),
         }
-        count(work, |c| c.layers += 1);
+        work.bump(|c| c.layers += 1);
     }
     if spatial::offsets(w) && !has(seeds, Seed::OffsetKept) && w.has::<Offset>(e) {
         w.remove::<Offset>(e);
-        count(work, |c| c.extents += 1);
+        work.bump(|c| c.extents += 1);
     }
     if !ours {
         w.insert(e, Derived);

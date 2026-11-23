@@ -1,7 +1,7 @@
 //! Web boundary refusals: one declaration feeds development sentences and delivery data.
-use exact_game_core::{data::DecodeError, LinkRule, LoadError, Refused, SimError};
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
-use exact_game_render_core::refusal::{Argument, Refusal};
+use exact_game_core::data::refusal::{Argument, Refusal};
+use exact_game_core::{data::DecodeError, LinkRule, LoadError, Refused, SimError};
 
 const SAVE_VERSION: u32 = 5;
 

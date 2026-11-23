@@ -2,8 +2,8 @@
 //! with a margin, under orthographic or perspective projection.
 
 use crate::math::{
-    basis, check_ge0, check_lens, check_pos, check_quat, hold_if_empty, ndc_box, pose, project_ndc,
-    smooth_f32, smooth_vec3,
+    basis, check_ge0, check_lens, check_pos, check_quat, clamp_f32, hold_if_empty, ndc_box, pose,
+    project_ndc, smooth_f32, smooth_vec3,
 };
 use crate::{is_fault, rig_impl, seeded_fn, Hook, RigTick, Shot};
 use exact_game_core::{Camera, Lens, Read, Size, Stored, WorldPose};
@@ -11,9 +11,8 @@ use exact_game_math::{tan, Quat, Vec3};
 
 fn collect<C: Stored>(w: &Read, out: &mut Vec<Vec3>) -> u64 {
     out.clear();
-    for (_, (p, _)) in w.query::<(&WorldPose, &C)>().iter() {
-        out.push(p.0.translation);
-    }
+    w.query::<(&WorldPose, &C)>()
+        .for_each(|(p, _)| out.push(p.0.translation));
     out.len() as u64
 }
 
@@ -97,7 +96,9 @@ impl Frame {
 
     /// Sets the margin kept clear on each edge as a fraction of the safe rect (`0.0..0.5`).
     pub fn margin(mut self, fraction: f32) -> Self {
-        assert!((0.0..0.5).contains(&fraction), "margin must be in 0.0..0.5");
+        if !(0.0..0.5).contains(&fraction) {
+            crate::refusal::frame_margin();
+        }
         self.margin = fraction;
         self
     }
@@ -107,7 +108,9 @@ impl Frame {
     pub fn limits(mut self, min: f32, max: f32) -> Self {
         check_pos(min, "frame min");
         check_pos(max, "frame max");
-        assert!(min <= max, "frame limits must satisfy min <= max");
+        if min > max {
+            crate::refusal::frame_limits();
+        }
         self.limits = (min, max);
         self
     }
@@ -164,7 +167,7 @@ impl Frame {
         );
         let need_h =
             ((ext[0][1] - ext[0][0]) / (hx * asp)).max((ext[1][1] - ext[1][0]) / hy) * (1.0 + 1e-4);
-        let want_h = need_h.clamp(self.limits.0, self.limits.1);
+        let want_h = clamp_f32(need_h, self.limits.0, self.limits.1);
         let mid = |i: usize| 0.5 * (ext[i][0] + ext[i][1]);
         let want_f = r * mid(0) + u * mid(1) + b * mid(2);
         let h = self
@@ -223,7 +226,7 @@ impl Frame {
             .max(b1 + near);
         let b_mid = 0.5 * (b0 + b1);
         let pad = (cb_min - b0).max(1.0) * 1e-4;
-        let dist = (cb_min + pad - b_mid).clamp(self.limits.0, self.limits.1);
+        let dist = clamp_f32(cb_min + pad - b_mid, self.limits.0, self.limits.1);
         let cb = if is_fault!(self, FrameBreaksLimit) {
             (b_mid + dist).max(b1 + near)
         } else {
@@ -288,7 +291,7 @@ impl Frame {
             Lens::Perspective { fov_y, near, .. } => {
                 self.fit_persp(fov_y, near, ndc, at.size, axes)
             }
-            other => panic!("unsupported lens: {other:?}"),
+            other => crate::refusal::frame_lens(other),
         };
         self.m.last = Some(cam);
         self.h.shot(cam, cut, moving)

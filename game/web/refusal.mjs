@@ -3,9 +3,7 @@ const FORMATS = ['Float32', 'Float32x2', 'Float32x3', 'Float32x4', 'Uint32', 'Un
 
 export function decodeRefusal(bytes, table) {
   if (bytes[0] !== 0) return null;
-  const text = new TextDecoder();
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const decoded = decodeBody(bytes, view, text, table, 1);
+  const decoded = decodeBody(bytes, new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), new TextDecoder(), table, 1);
   if (decoded.at !== bytes.length) throw Error('refusal argument count differs from sidecar');
   return decoded.text;
 }
@@ -21,9 +19,10 @@ function decodeBody(bytes, view, text, table, at) {
     if (tag === 1 || tag === 4) {
       if (at + 8 > bytes.length) throw Error('truncated refusal integer');
       args[name] = tag === 1 ? view.getBigUint64(at, true) : view.getBigInt64(at, true); at += 8;
-    } else if (tag === 2) {
-      if (at + 4 > bytes.length) throw Error('truncated refusal float');
-      args[name] = displayFloat(view.getFloat32(at, true)); at += 4;
+    } else if (tag === 2 || tag === 7) {
+      const n = tag === 2 ? 4 : 8;
+      if (at + n > bytes.length) throw Error('truncated refusal float');
+      args[name] = { b: tag === 2 ? BigInt(view.getUint32(at, true)) : view.getBigUint64(at, true), f32: tag === 2 }; at += n;
     } else if (tag === 3 || tag === 6) {
       if (at + 4 > bytes.length) throw Error('truncated refusal length');
       const length = view.getUint32(at, true); at += 4;
@@ -35,31 +34,45 @@ function decodeBody(bytes, view, text, table, at) {
       args[name] = inner.text; at = inner.at;
     } else throw Error('invalid refusal argument tag');
   }
-  const formatted = row.template.replace(/\{(\w+)(?::([^}]+))?\}/g, (_, name, spec) => {
+  const formatted = row.template.replace(/\{\{|\}\}|\{(\w+)(?::([^}]+))?\}/g, (m, name, spec) => {
+    if (m === '{{' || m === '}}') return m[0];
     if (!(name in args)) throw Error(`missing refusal argument ${name}`);
-    const value = args[name];
-    if (!spec) return String(value);
-    if (spec === '#x') return '0x' + value.toString(16);
-    if (spec === '#018x') return '0x' + value.toString(16).padStart(16, '0');
+    const v = args[name];
+    if (v && typeof v === 'object') {
+      if (!spec || spec === '?') return formatFloat(v.b, v.f32, spec === '?');
+      throw Error(`unsupported refusal format ${spec}`);
+    }
+    if (!spec) return String(v);
+    if (spec === '?') return typeof v === 'string' ? JSON.stringify(v) : String(v);
+    if (spec === '#x') return '0x' + v.toString(16);
+    if (spec === '#018x') return '0x' + v.toString(16).padStart(16, '0');
     throw Error(`unsupported refusal format ${spec}`);
   });
   return { text: formatted, at };
 }
 
-function displayFloat(value) {
-  if (!Number.isFinite(value)) return Number.isNaN(value) ? 'NaN' : value < 0 ? '-inf' : 'inf';
-  if (Object.is(value, -0)) return '-0';
-  let shortest = value.toPrecision(9);
-  for (let digits = 1; digits < 9; digits++) {
-    const candidate = value.toPrecision(digits);
-    if (Math.fround(Number(candidate)) === value) { shortest = candidate; break; }
+// Rust flt2dec Dragon shortest, ties away from zero.
+function formatFloat(bits, f32, dbg) {
+  const [sb, em, sh] = f32 ? [23n, 255, 31n] : [52n, 2047, 63n], msb = 1n << sb;
+  const neg = bits >> sh, mag = bits & ((1n << sh) - 1n), re = Number(mag >> sb), rs = mag & (msb - 1n);
+  if (re === em) return rs ? 'NaN' : neg ? '-inf' : 'inf';
+  if (!mag) return (neg ? '-' : '') + (dbg ? '0.0' : '0');
+  const asy = re && !rs ? 1n : 0n, inc = !re || !(rs & 1n), cmp = (a, b) => inc ? a <= b : a < b;
+  let m = (re ? rs | msb : rs) << (1n + asy), lo = 1n, e = re - (em >> 1) - Number(sb) - (re ? 1 + Number(asy) : 0);
+  let k = Math.floor((m.toString(2).length + e) * 0.30103) - 1, sc = e < 0 ? 1n << BigInt(-e) : 1n;
+  if (e > 0) { const s = BigInt(e); m <<= s; lo <<= s; }
+  const p = 10n ** BigInt(Math.abs(k));
+  if (k >= 0) sc *= p; else { m *= p; lo *= p; }
+  while (cmp(sc, m + (lo << asy))) { sc *= 10n; k++; }
+  let n = 0n, len = 0;
+  for (;;) {
+    m *= 10n; lo *= 10n; len++;
+    const q = m / sc; m -= q * sc; n = n * 10n + q;
+    const dn = cmp(m, lo), up = cmp(sc, m + (lo << asy));
+    if (dn || up) { if (up && (!dn || (m << 1n) >= sc)) n++; break; }
   }
-  const [mantissa, exponent = '0'] = shortest.split('e'), negative = mantissa.startsWith('-');
-  const parts = mantissa.replace('-', '').split('.'), digits = parts.join('');
-  const point = parts[0].length + Number(exponent);
-  let result = point <= 0 ? '0.' + '0'.repeat(-point) + digits
-    : point >= digits.length ? digits + '0'.repeat(point - digits.length)
-    : digits.slice(0, point) + '.' + digits.slice(point);
-  if (result.includes('.')) result = result.replace(/0+$/, '').replace(/\.$/, '');
-  return (negative ? '-' : '') + result;
+  const dig = '' + n, sign = neg ? '-' : '';
+  if (dig.length > len) k++;
+  if (dbg && (k < -3 || k > 16)) return `${sign}${dig[0]}${dig[1] ? '.' + dig.slice(1) : ''}e${k - 1}`;
+  return sign + (k <= 0 ? '0.' + '0'.repeat(-k) + dig : k >= dig.length ? dig + '0'.repeat(k - dig.length) + (dbg ? '.0' : '') : dig.slice(0, k) + '.' + dig.slice(k));
 }

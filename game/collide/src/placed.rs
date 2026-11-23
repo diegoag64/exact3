@@ -119,11 +119,11 @@ fn index_columns(pose: &Pose) -> [W; 3] {
         f64::from(q.w),
     );
     let s = W::of(pose.scale);
-    let c = [W::X, W::Y, W::Z].map(|e| {
+    let turn = |e: W| {
         let t = v.cross(e) * 2.0;
         e + t * w + v.cross(t)
-    });
-    [c[0] * s.x, c[1] * s.y, c[2] * s.z]
+    };
+    [turn(W::X) * s.x, turn(W::Y) * s.y, turn(W::Z) * s.z]
 }
 
 fn finite(v: Vec3) -> bool {
@@ -274,6 +274,7 @@ fn ceiling_power(x: f64) -> f64 {
 /// power of two, so a shape that moves keeps its extent.
 pub(crate) fn extent(placed: &Placed, pose: &Pose, seeds: u32) -> Vec3 {
     let t = W::of(pose.translation);
+    #[cfg(debug_assertions)]
     let (lo, hi) = match crate::has(seeds, Seed::ExtentIgnoresRotation) {
         true => {
             let unturned = Pose {
@@ -288,20 +289,26 @@ pub(crate) fn extent(placed: &Placed, pose: &Pose, seeds: u32) -> Vec3 {
         }
         false => placed.bounds(),
     };
+    #[cfg(not(debug_assertions))]
+    let (lo, hi) = {
+        let _ = seeds;
+        placed.bounds()
+    };
     let b = (hi - t).max(t - lo);
     let m = index_columns(pose);
-    let rows = [0, 1, 2].map(|i| W::new(m[0].at(i), m[1].at(i), m[2].at(i)));
-    let h = W::new(
-        (0..3)
-            .map(|i| b.at(i) * rows[i].x.abs() / rows[i].dot(rows[i]))
-            .fold(0.0, f64::max),
-        (0..3)
-            .map(|i| b.at(i) * rows[i].y.abs() / rows[i].dot(rows[i]))
-            .fold(0.0, f64::max),
-        (0..3)
-            .map(|i| b.at(i) * rows[i].z.abs() / rows[i].dot(rows[i]))
-            .fold(0.0, f64::max),
-    );
+    let rows = [
+        W::new(m[0].x, m[1].x, m[2].x),
+        W::new(m[0].y, m[1].y, m[2].y),
+        W::new(m[0].z, m[1].z, m[2].z),
+    ];
+    let (mut hx, mut hy, mut hz) = (0.0f64, 0.0f64, 0.0f64);
+    for (i, row) in rows.iter().enumerate() {
+        let (bi, d) = (b.at(i), row.dot(*row));
+        hx = hx.max(bi * row.x.abs() / d);
+        hy = hy.max(bi * row.y.abs() / d);
+        hz = hz.max(bi * row.z.abs() / d);
+    }
+    let h = W::new(hx, hy, hz);
     let scale = W::of(pose.scale);
     let least = scale.x.min(scale.y).min(scale.z);
     let far = ceiling_power(t.most() + b.most()) * (1.0 / 4_194_304.0) / least;
@@ -312,6 +319,7 @@ pub(crate) fn extent(placed: &Placed, pose: &Pose, seeds: u32) -> Vec3 {
 
 /// The bounds of a shape whose seeded placement forgot its rotation: a box's own
 /// axes, a capsule's segment along the world's up axis, a ball as it was.
+#[cfg(debug_assertions)]
 fn unturned_bounds(boxed: &Placed, placed: &Placed) -> (W, W) {
     match placed.core {
         Core::Segment(p, q) => {

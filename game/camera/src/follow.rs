@@ -2,8 +2,8 @@
 //! smoothed look-ahead from the last two steps, and optional orthographic bounds.
 
 use crate::math::{
-    basis, check_finite, check_ge0, check_lens, check_quat, hold_if_empty, look_rotation, ndc_box,
-    pose, project_ndc, safe_lens, smooth_vec3,
+    basis, check_finite, check_ge0, check_lens, check_quat, clamp_f32, hold_if_empty,
+    look_rotation, ndc_box, pose, project_ndc, safe_lens, smooth_vec3,
 };
 use crate::{is_fault, rig_impl, seeded_fn, Hook, RigTick, Shot};
 use exact_game_core::{Camera, Entity, Lens, Read, Size, WorldPose};
@@ -20,7 +20,9 @@ impl Bounds {
     /// Creates orthographic world bounds; refuses non-finite or inverted extents.
     pub fn new(min: Vec2, max: Vec2) -> Self {
         check_finite(&[min.x, min.y, max.x, max.y], "bounds");
-        assert!(min.x <= max.x && min.y <= max.y, "invalid bounds");
+        if !(min.x <= max.x && min.y <= max.y) {
+            crate::refusal::bounds_invalid();
+        }
         Self { min, max }
     }
 
@@ -40,7 +42,7 @@ impl Bounds {
         };
         let ax = |v: f32, lo: f32, hi: f32, e: f32| match hi - lo <= 2.0 * e {
             true => 0.5 * (lo + hi),
-            false => v.clamp(lo + e, hi - e),
+            false => clamp_f32(v, lo + e, hi - e),
         };
         p.x = ax(p.x, self.min.x, self.max.x, ex);
         p.y = ax(p.y, self.min.y, self.max.y, ey);
@@ -50,14 +52,12 @@ impl Bounds {
 
 fn check_bounds_rot(rot: Quat) {
     let (r, u, _) = basis(rot);
-    let ok = r.z.abs() <= 1e-4 && u.z.abs() <= 1e-4;
-    assert!(
-        ok,
-        "bounds require camera rotation in the XY plane (roll about Z only)"
-    );
+    if !(r.z.abs() <= 1e-4 && u.z.abs() <= 1e-4) {
+        crate::refusal::bounds_rot();
+    }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct Motion {
     focus: Option<Vec3>,
     prev: Option<Vec3>,
@@ -80,7 +80,6 @@ struct Motion {
 ///
 /// With `look_ahead > 0`, velocity first decays to zero in
 /// `ceil(look_ahead_hl * log2(|v0| / 1e-5))` ticks before `focus` finishes settling.
-#[derive(Clone)]
 pub struct Follow {
     target: Entity,
     lens: Lens,
@@ -92,6 +91,24 @@ pub struct Follow {
     bounds: Option<Bounds>,
     m: Motion,
     h: Hook<Motion>,
+}
+
+impl Clone for Follow {
+    #[inline(never)]
+    fn clone(&self) -> Self {
+        Self {
+            target: self.target,
+            lens: self.lens,
+            rotation: self.rotation,
+            offset: self.offset,
+            dead_zone: self.dead_zone,
+            half_life: self.half_life,
+            look_ahead: self.look_ahead,
+            bounds: self.bounds,
+            m: self.m,
+            h: self.h.clone(),
+        }
+    }
 }
 
 impl Follow {
@@ -136,8 +153,9 @@ impl Follow {
 
     /// Sets the dead zone as fractions of the safe rectangle (`0.0..=1.0`).
     pub fn dead_zone(mut self, f: Vec2) -> Self {
-        let ok = (0.0..=1.0).contains(&f.x) && (0.0..=1.0).contains(&f.y);
-        assert!(ok, "dead zone fractions must be in 0.0..=1.0");
+        if !((0.0..=1.0).contains(&f.x) && (0.0..=1.0).contains(&f.y)) {
+            crate::refusal::dead_zone();
+        }
         self.dead_zone = f;
         self
     }
@@ -159,10 +177,9 @@ impl Follow {
     /// Sets world bounds for an orthographic lens rolled in the XY plane.
     /// Refuses a perspective lens or an orientation tilted out of the XY plane.
     pub fn bounds(mut self, bounds: Bounds) -> Self {
-        assert!(
-            matches!(self.lens, Lens::Orthographic { .. }),
-            "bounds require orthographic lens"
-        );
+        if !matches!(self.lens, Lens::Orthographic { .. }) {
+            crate::refusal::bounds_ortho();
+        }
         check_bounds_rot(self.rotation);
         self.bounds = Some(bounds);
         self

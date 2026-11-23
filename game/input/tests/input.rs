@@ -338,6 +338,7 @@ fn two_players_receive_only_their_own_actions_and_swap_releases_held() {
     check_two_players_and_swap(None).unwrap();
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_hub_leaking_press_to_other_player_is_refused() {
     refused(
@@ -346,6 +347,7 @@ fn seeded_hub_leaking_press_to_other_player_is_refused() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_swap_not_releasing_held_is_refused() {
     refused(
@@ -444,6 +446,7 @@ fn lost_connection_releases_every_held_action_once() {
     check_lost_connection(None).unwrap();
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_lost_dropping_releases_is_refused() {
     refused(
@@ -452,6 +455,7 @@ fn seeded_lost_dropping_releases_is_refused() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_lost_double_releasing_is_refused() {
     refused(
@@ -656,6 +660,7 @@ fn bindings_refuse_unknown_and_ambiguous_round_trip_and_rebind_outside_hash() {
     check_bindings(None).unwrap();
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_bindings_accepting_unknown_control_is_refused() {
     refused(
@@ -664,6 +669,7 @@ fn seeded_bindings_accepting_unknown_control_is_refused() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_bindings_accepting_ambiguous_pair_is_refused() {
     refused(
@@ -835,6 +841,7 @@ fn axes_apply_dead_zone_scale_composite_cancellation_and_quantization() {
     check_axes(None).unwrap();
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_unquantized_axes_are_refused() {
     refused(
@@ -843,6 +850,7 @@ fn seeded_unquantized_axes_are_refused() {
     );
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_missing_dead_zone_is_refused() {
     refused(check_axes(Some(HubFault::SkipDeadZone)), "inside dead zone");
@@ -1031,6 +1039,7 @@ fn nothing_of_a_device_connection_or_binding_is_saved() {
     check_nothing_of_device_is_saved(None, false).unwrap();
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_device_marker_in_emitted_action_is_refused() {
     refused(

@@ -1,76 +1,11 @@
 //! Typed rendering refusals, decoded by a host with the development sidecar.
 #![allow(unexpected_cfgs)]
 
+#[cfg(panic = "immediate-abort")]
+pub use exact_game_core::data::refusal::raised;
+pub use exact_game_core::data::refusal::{raise_refusal, Argument, Refusal};
 use exact_gpu_device::VertexFormat;
 use std::fmt;
-
-/// One plain argument of a delivery refusal; floats retain their exact bits.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Argument {
-    Unsigned(u64),
-    Float(u32),
-    Text(&'static str),
-    Signed(i64),
-    Owned(String),
-    Nested(Box<Refusal>),
-    Formats(Vec<u8>),
-}
-
-impl From<f32> for Argument {
-    fn from(v: f32) -> Self {
-        Self::Float(v.to_bits())
-    }
-}
-impl From<u8> for Argument {
-    fn from(v: u8) -> Self {
-        Self::Unsigned(v.into())
-    }
-}
-impl From<u16> for Argument {
-    fn from(v: u16) -> Self {
-        Self::Unsigned(v.into())
-    }
-}
-impl From<u32> for Argument {
-    fn from(v: u32) -> Self {
-        Self::Unsigned(v.into())
-    }
-}
-impl From<u64> for Argument {
-    fn from(v: u64) -> Self {
-        Self::Unsigned(v)
-    }
-}
-impl From<usize> for Argument {
-    fn from(v: usize) -> Self {
-        Self::Unsigned(v as u64)
-    }
-}
-impl From<i32> for Argument {
-    fn from(v: i32) -> Self {
-        Self::Signed(v.into())
-    }
-}
-impl From<i64> for Argument {
-    fn from(v: i64) -> Self {
-        Self::Signed(v)
-    }
-}
-impl From<&'static str> for Argument {
-    fn from(v: &'static str) -> Self {
-        Self::Text(v)
-    }
-}
-impl From<String> for Argument {
-    fn from(v: String) -> Self {
-        Self::Owned(v)
-    }
-}
-impl From<Refusal> for Argument {
-    fn from(v: Refusal) -> Self {
-        Self::Nested(Box::new(v))
-    }
-}
 
 /// Vertex layout formatted identically in development and delivery without linking Debug in delivery.
 pub(crate) struct VertexFormats<'a>(pub &'a [VertexFormat]);
@@ -112,14 +47,8 @@ pub(crate) fn sampled_name(kind: crate::Sampled) -> &'static str {
     }
 }
 
-/// A panic or error payload for a delivery host to decode with the refusal sidecar.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal {
-    pub code: &'static str,
-    pub arguments: Vec<Argument>,
-}
-
 #[cfg(any(
+    exact_delivery_refusals,
     exact_render_delivery_refusals,
     all(target_arch = "wasm32", not(debug_assertions))
 ))]
@@ -127,60 +56,14 @@ fn raise(code: &'static str, arguments: Vec<Argument>) -> ! {
     raise_refusal(Refusal { code, arguments })
 }
 
-/// Raises a typed refusal as a panic. Where panics abort at once no hook runs, so
-/// the refusal is first written, encoded, to the slot a host reads after the trap
-/// ([`raised`]).
-pub fn raise_refusal(refusal: Refusal) -> ! {
-    #[cfg(all(panic = "immediate-abort", not(exact_render_seed_unwritten)))]
-    last::write(&refusal);
-    std::panic::panic_any(refusal)
-}
-
-/// The refusal an instance raised before it trapped: written just before the trap,
-/// after which nothing runs but the host's reads, so it is the instance's last word
-/// and not state a running program shares.
-#[cfg(panic = "immediate-abort")]
-mod last {
-    use std::sync::Mutex;
-
-    const CAPACITY: usize = 1024;
-    static RAISED: Mutex<([u8; CAPACITY], usize)> = Mutex::new(([0; CAPACITY], 0));
-
-    /// Writes the receipt, or the overflow code `E0002` when it does not fit.
-    pub(super) fn write(refusal: &super::Refusal) {
-        let Ok(mut slot) = RAISED.lock() else { return };
-        let (bytes, len) = &mut *slot;
-        *len = 0;
-        let written: Result<(), ()> = refusal.write(|chunk| {
-            let end = *len + chunk.len();
-            bytes.get_mut(*len..end).ok_or(())?.copy_from_slice(chunk);
-            *len = end;
-            Ok(())
-        });
-        if written.is_err() {
-            bytes[..5].copy_from_slice(b"E0002");
-            *len = 5;
-        }
-    }
-
-    /// Where the receipt is, and its length: zero until a refusal is raised.
-    pub fn raised() -> (*const u8, usize) {
-        RAISED
-            .lock()
-            .map_or((std::ptr::null(), 0), |slot| (slot.0.as_ptr(), slot.1))
-    }
-}
-#[cfg(panic = "immediate-abort")]
-pub use last::raised;
-
 // The build reads these declarations for the sidecar so both profiles render the same sentence.
 macro_rules! refusals {
     ($( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
         $( pub(crate) fn $name($($arg: $ty),*) -> ! {
             let _ = ($(&$arg),*);
-            #[cfg(not(any(exact_render_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions)))))]
+            #[cfg(not(any(exact_delivery_refusals, exact_render_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions)))))]
             panic!($message);
-            #[cfg(any(exact_render_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions))))]
+            #[cfg(any(exact_delivery_refusals, exact_render_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions))))]
             raise($code, vec![$($arg.into()),*]);
         } )*
     };
@@ -237,53 +120,4 @@ refusals! {
     gpu_missing_sample(name: &'static str, texture: &'static str, kind: &'static str) = "E0267": "`{name}` samples `{texture}` as {kind}, and the schedule made no texture of that name and kind: draw a pass into one before the pass that reads it";
     payload_generations() = "E0268": "payload generations exhausted: start a new renderer";
     pose_generations() = "E0269": "pose generations exhausted: start a new renderer";
-}
-
-impl Refusal {
-    /// Writes a zero marker, five-byte code and tagged arguments. Refuses a sink
-    /// that cannot hold the complete receipt; floats travel as their exact bits.
-    pub fn write<E>(&self, mut put: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
-        put(&[0])?;
-        self.write_body(&mut put)
-    }
-
-    fn write_body<E>(&self, put: &mut dyn FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
-        put(self.code.as_bytes())?;
-        for argument in &self.arguments {
-            match argument {
-                Argument::Unsigned(n) => {
-                    put(&[1])?;
-                    put(&n.to_le_bytes())?;
-                }
-                Argument::Float(bits) => {
-                    put(&[2])?;
-                    put(&bits.to_le_bytes())?;
-                }
-                Argument::Text(text) => {
-                    put(&[3])?;
-                    put(&(text.len() as u32).to_le_bytes())?;
-                    put(text.as_bytes())?;
-                }
-                Argument::Owned(text) => {
-                    put(&[3])?;
-                    put(&(text.len() as u32).to_le_bytes())?;
-                    put(text.as_bytes())?;
-                }
-                Argument::Signed(n) => {
-                    put(&[4])?;
-                    put(&n.to_le_bytes())?;
-                }
-                Argument::Nested(inner) => {
-                    put(&[5])?;
-                    inner.write_body(put)?;
-                }
-                Argument::Formats(formats) => {
-                    put(&[6])?;
-                    put(&(formats.len() as u32).to_le_bytes())?;
-                    put(formats)?;
-                }
-            }
-        }
-        Ok(())
-    }
 }

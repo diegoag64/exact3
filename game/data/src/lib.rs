@@ -12,6 +12,7 @@
 mod codec;
 mod fixed;
 mod index;
+pub mod refusal;
 mod shape;
 mod slots;
 pub use codec::{fnv1a, CodecFault, DecodeError, Hasher, Reader, Sip, Wire, Writer};

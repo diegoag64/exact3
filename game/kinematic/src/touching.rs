@@ -40,12 +40,12 @@
 //! which is what the paged map in the core removes. After a load or a fork it
 //! looks at every collider once.
 
-use crate::{count, has, Kinematic, Seed, Work};
+use crate::{has, Kinematic, Seed, WorkCell};
 use exact_game_collide::{self as collide, overlaps, Collider, Contact, Contacts, Overlap, Phase};
+use exact_game_core::data::{shared_sort_by_with, SortScratch};
 use exact_game_core::engine;
 use exact_game_core::{Data, Entity, World, WorldPose};
 use exact_game_spatial::Reader;
-use std::cell::Cell;
 
 /// The most pairs the saved list holds within 64 KiB: 4 bytes of length and 16
 /// a pair.
@@ -92,9 +92,10 @@ pub fn begin(w: &mut World) {
 /// What the tier derives from the saved list, and the scratch of an update.
 #[derive(Default)]
 pub(crate) struct Derived {
-    /// The saved pairs as (higher, lower), sorted; `None` until rebuilt.
-    by_high: Option<Vec<(Entity, Entity)>>,
+    /// The saved pairs stored swapped (`low = high, high = low`), sorted; `None` until rebuilt.
+    by_high: Option<Vec<Pair>>,
     /// The pairs as of the last update, for the seed that keeps them here.
+    #[cfg(debug_assertions)]
     outside: Vec<Pair>,
     looked: Vec<u32>,
     live: Vec<Entity>,
@@ -102,6 +103,7 @@ pub(crate) struct Derived {
     tested: Vec<Pair>,
     changes: Vec<Contact>,
     list: Vec<Pair>,
+    sort: SortScratch,
 }
 
 impl Derived {
@@ -111,26 +113,23 @@ impl Derived {
     }
 }
 
-/// The first place in a sorted list whose key is not below `index`, counting
-/// each entry the search reads.
-fn search<T>(list: &[T], index: u32, key: impl Fn(&T) -> u32, work: &Cell<Work>) -> usize {
-    list.partition_point(|x| {
-        count(work, |c| c.visited += 1);
-        key(x) < index
+/// The first place in a sorted pair list whose `low.index` is not below `index`.
+fn search(list: &[Pair], index: u32, work: &WorkCell) -> usize {
+    list.partition_point(|p| {
+        work.bump(|c| c.visited += 1);
+        p.low.index < index
     })
 }
 
-/// The entries of a sorted list whose key is `index`, found by two searches.
-fn range<'a, T>(
-    list: &'a [T],
-    index: u32,
-    key: impl Fn(&T) -> u32 + Copy,
-    work: &Cell<Work>,
-) -> &'a [T] {
-    let from = search(list, index, key, work);
-    let to = from + search(&list[from..], index.saturating_add(1), key, work);
-    let to = if index == u32::MAX { list.len() } else { to };
-    count(work, |c| c.visited += (to - from) as u64);
+/// The entries of a sorted pair list whose `low.index` is `index`, found by two searches.
+fn range<'a>(list: &'a [Pair], index: u32, work: &WorkCell) -> &'a [Pair] {
+    let from = search(list, index, work);
+    let to = if index == u32::MAX {
+        list.len()
+    } else {
+        from + search(&list[from..], index + 1, work)
+    };
+    work.bump(|c| c.visited += (to - from) as u64);
     &list[from..to]
 }
 
@@ -146,19 +145,25 @@ pub fn update(w: &mut World) -> Contacts {
     w.propagate();
     collide::refresh(w);
     let me = w.capability_mut::<Kinematic>();
-    let (key, since, seeds, most) = (me.key, me.since, me.seeds, me.most);
+    let (key, since, seeds, most) = (me.key, me.since, me.seeds(), me.most);
     let mut d = std::mem::take(&mut me.derived);
-    let work = &Cell::new(Work::default());
+    let work = WorkCell::default();
     let outside = has(seeds, Seed::TouchingOutsideSaved);
     let every = since.is_none() || has(seeds, Seed::LooksAtAll);
     let saved = w.resource::<Touching>();
-    let pairs: &[Pair] = match outside {
-        true => &d.outside,
-        false => &saved.pairs,
-    };
+    #[cfg(debug_assertions)]
+    let pairs: &[Pair] = if outside { &d.outside } else { &saved.pairs };
+    #[cfg(not(debug_assertions))]
+    let pairs: &[Pair] = &saved.pairs;
     if d.by_high.is_none() || outside {
-        let mut by_high: Vec<(Entity, Entity)> = pairs.iter().map(|p| (p.high, p.low)).collect();
-        by_high.sort_unstable();
+        let mut by_high = Vec::with_capacity(pairs.len());
+        for p in pairs {
+            by_high.push(Pair {
+                low: p.high,
+                high: p.low,
+            });
+        }
+        shared_sort_by_with(&mut by_high, &mut d.sort, Ord::cmp);
         d.by_high = Some(by_high);
     }
     let by_high = d.by_high.as_deref().unwrap_or_default();
@@ -176,31 +181,40 @@ pub fn update(w: &mut World) -> Contacts {
         None => {
             w.query::<&Collider>()
                 .for_each_entity(|e, _| d.live.push(e));
-            d.looked.extend(d.live.iter().map(|e| e.index));
-            d.looked
-                .extend(pairs.iter().flat_map(|p| [p.low.index, p.high.index]));
+            for e in &d.live {
+                d.looked.push(e.index);
+            }
+            for p in pairs {
+                d.looked.push(p.low.index);
+                d.looked.push(p.high.index);
+            }
         }
     }
-    d.looked.sort_unstable();
+    shared_sort_by_with(&mut d.looked, &mut d.sort, Ord::cmp);
     d.looked.dedup();
-    d.live.sort_unstable();
+    shared_sort_by_with(&mut d.live, &mut d.sort, Ord::cmp);
     d.live.dedup();
     // The pairs they were in, by the searches.
     d.tested.clear();
     for &index in &d.looked {
-        count(work, |c| c.looked += 1);
+        work.bump(|c| c.looked += 1);
+        #[cfg(debug_assertions)]
         if has(seeds, Seed::ScansPartners) {
-            count(work, |c| c.visited += pairs.len() as u64);
-            let theirs = pairs
-                .iter()
-                .filter(|p| p.low.index == index || p.high.index == index);
-            d.tested.extend(theirs);
+            work.bump(|c| c.visited += pairs.len() as u64);
+            d.tested.extend(
+                pairs
+                    .iter()
+                    .filter(|p| p.low.index == index || p.high.index == index),
+            );
             continue;
         }
-        d.tested.extend(range(pairs, index, |p| p.low.index, work));
-        let high = range(by_high, index, |p| p.0.index, work);
-        d.tested
-            .extend(high.iter().map(|&(high, low)| Pair { low, high }));
+        d.tested.extend_from_slice(range(pairs, index, &work));
+        for p in range(by_high, index, &work) {
+            d.tested.push(Pair {
+                low: p.high,
+                high: p.low,
+            });
+        }
     }
     drop(saved);
     // The pairs they are in now, by one batch of the index.
@@ -215,24 +229,25 @@ pub fn update(w: &mut World) -> Contacts {
         false => collide::Filter::EVERY,
     };
     view.overlapping_each(&d.live, every, found);
-    for (e, found) in d.live.iter().zip(found.iter()) {
-        let paired = found
-            .iter()
-            .filter(|o| pairing(&reader, *e, o.entity, seeds));
-        d.tested.extend(paired.map(|o| Pair::of(*e, o.entity)));
+    for (i, &e) in d.live.iter().enumerate() {
+        for o in &found[i] {
+            if pairing(&reader, e, o.entity, seeds) {
+                d.tested.push(Pair::of(e, o.entity));
+            }
+        }
     }
-    d.tested.sort_unstable();
+    shared_sort_by_with(&mut d.tested, &mut d.sort, Ord::cmp);
     d.tested.dedup();
     // What changed, then the bound, then one write.
     let saved = reader.resource::<Touching>();
-    let pairs: &[Pair] = match outside {
-        true => &d.outside,
-        false => &saved.pairs,
-    };
+    #[cfg(debug_assertions)]
+    let pairs: &[Pair] = if outside { &d.outside } else { &saved.pairs };
+    #[cfg(not(debug_assertions))]
+    let pairs: &[Pair] = &saved.pairs;
     d.changes.clear();
     let mut grows = 0i64;
     for &pair in &d.tested {
-        count(work, |c| c.pairs += 1);
+        work.bump(|c| c.pairs += 1);
         let now = pairing(&reader, pair.low, pair.high, seeds) && {
             let (a, b) = (view.placed(pair.low), view.placed(pair.high));
             a.zip(b).is_some_and(|(a, b)| overlaps(&a, &b))
@@ -261,18 +276,28 @@ pub fn update(w: &mut World) -> Contacts {
     drop(saved);
     drop(view);
     if !d.changes.is_empty() {
-        count(work, |c| c.written += d.changes.len() as u64);
-        count(work, |c| c.published += d.list.len() as u64);
+        work.bump(|c| {
+            c.written += d.changes.len() as u64;
+            c.published += d.list.len() as u64;
+        });
+        #[cfg(debug_assertions)]
         if outside {
             d.outside.clone_from(&d.list);
         }
-        match early {
-            true => publish_each(w, &d.changes, most),
-            false => std::mem::swap(&mut w.resource_mut::<Touching>().pairs, &mut d.list),
+        #[cfg(debug_assertions)]
+        if early {
+            publish_each(w, &d.changes, most);
+        } else {
+            std::mem::swap(&mut w.resource_mut::<Touching>().pairs, &mut d.list);
         }
+        #[cfg(not(debug_assertions))]
+        std::mem::swap(&mut w.resource_mut::<Touching>().pairs, &mut d.list);
         let by_high = d.by_high.get_or_insert_with(Vec::new);
         for c in &d.changes {
-            let entry = (c.high, c.low);
+            let entry = Pair {
+                low: c.high,
+                high: c.low,
+            };
             match (by_high.binary_search(&entry), c.phase) {
                 (Err(at), Phase::Began) => by_high.insert(at, entry),
                 (Ok(at), Phase::Ended) => {
@@ -287,35 +312,38 @@ pub fn update(w: &mut World) -> Contacts {
     let me = w.capability_mut::<Kinematic>();
     me.since = Some(now);
     me.derived = d;
-    let (mine, done) = (me.work.get(), work.get());
-    me.work.set(Work {
-        looked: mine.looked + done.looked,
-        visited: mine.visited + done.visited,
-        pairs: mine.pairs + done.pairs,
-        written: mine.written + done.written,
-        published: mine.published + done.published,
-    });
+    me.work.add(&work);
     contacts
 }
 
 /// The sorted list with the changes made: those that ended taken out, those
 /// that began put in.
 fn merge(pairs: &[Pair], changes: &[Contact], out: &mut Vec<Pair>) {
-    let mut changes = changes.iter().peekable();
+    let mut at = 0;
     for &pair in pairs {
-        while let Some(c) = changes.next_if(|c| Pair::of(c.low, c.high) < pair) {
-            out.push(Pair::of(c.low, c.high));
+        while at < changes.len() {
+            let p = Pair::of(changes[at].low, changes[at].high);
+            if p < pair {
+                out.push(p);
+                at += 1;
+            } else {
+                break;
+            }
         }
-        match changes.next_if(|c| Pair::of(c.low, c.high) == pair) {
-            Some(_) => {}
-            None => out.push(pair),
+        if at < changes.len() && Pair::of(changes[at].low, changes[at].high) == pair {
+            at += 1;
+        } else {
+            out.push(pair);
         }
     }
-    out.extend(changes.map(|c| Pair::of(c.low, c.high)));
+    for c in &changes[at..] {
+        out.push(Pair::of(c.low, c.high));
+    }
 }
 
 /// The seeded publish: each change written as it comes, the bound checked as
 /// it goes.
+#[cfg(debug_assertions)]
 fn publish_each(w: &mut World, changes: &[Contact], most: usize) {
     let mut saved = w.resource_mut::<Touching>();
     for c in changes {
@@ -339,12 +367,7 @@ fn publish_each(w: &mut World, changes: &[Contact], most: usize) {
 
 #[track_caller]
 fn refuse(n: usize, most: usize) -> ! {
-    panic!(
-        "the trigger pairs would number {n}, past the {most} the crate was registered with; \
-         raise `Limits::PAIRS` in the type the game registers exact-game-physics-kinematic \
-         with (each pair is 16 bytes of one saved list, which holds at most {MOST} within 64 \
-         KiB), or give sensors fewer layers to touch"
-    )
+    crate::refusal::pairs_limit(n, most, MOST)
 }
 
 /// Whether two entities are a pair if they overlap: both alive with a collider

@@ -1,5 +1,6 @@
 //! The contact list every tier returns.
 
+use exact_game_core::data::shared_sort_by;
 use exact_game_core::Entity;
 
 /// Whether a pair began touching or stopped.
@@ -23,10 +24,9 @@ impl Contact {
     /// # Panics
     /// On an entity paired with itself.
     pub fn new(a: Entity, b: Entity, phase: Phase) -> Contact {
-        assert_ne!(
-            a, b,
-            "{a} cannot touch itself; a contact pairs two entities"
-        );
+        if a == b {
+            crate::refusal::contact_self(a.index, a.generation);
+        }
         let (low, high) = if a < b { (a, b) } else { (b, a) };
         Contact { low, high, phase }
     }
@@ -57,22 +57,34 @@ impl Contacts {
         Contacts::sorted(list, by_phase)
     }
 
-    fn sorted(mut list: Vec<Contact>, by_phase: bool) -> Contacts {
-        match by_phase {
-            true => list.sort_unstable(),
-            false => list.sort_by_key(|c| (c.low, c.high)),
-        }
+    fn sorted(mut list: Vec<Contact>, _by_phase: bool) -> Contacts {
+        let by_pair: fn(&Contact, &Contact) -> std::cmp::Ordering =
+            |a, b| (a.low, a.high).cmp(&(b.low, b.high));
+        #[cfg(debug_assertions)]
+        let cmp = if _by_phase {
+            Ord::cmp as fn(&Contact, &Contact) -> _
+        } else {
+            by_pair
+        };
+        #[cfg(not(debug_assertions))]
+        let cmp = by_pair;
+        shared_sort_by(&mut list, cmp);
         for pair in list.windows(2) {
-            let same = (pair[0].low, pair[0].high) == (pair[1].low, pair[1].high);
-            assert!(
-                !same || pair[0].phase != pair[1].phase,
-                "{} and {} are in a contact list as {:?} twice in a row; a pair's entries \
-                 alternate in the order they happened, `Began` then `Ended` or `Ended` then \
-                 `Began`",
-                pair[0].low,
-                pair[0].high,
-                pair[0].phase
-            );
+            let (a, b) = (pair[0], pair[1]);
+            if (a.low, a.high) == (b.low, b.high) && a.phase == b.phase {
+                let p = if a.phase == Phase::Began {
+                    "Began"
+                } else {
+                    "Ended"
+                };
+                crate::refusal::contact_repeat(
+                    a.low.index,
+                    a.low.generation,
+                    a.high.index,
+                    a.high.generation,
+                    p,
+                );
+            }
         }
         Contacts(list)
     }

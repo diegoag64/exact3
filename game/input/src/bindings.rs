@@ -1,5 +1,6 @@
 //! Plain-data bindings table by player, with validation and a canonical text form.
 use crate::control::{is_known_key_code, AxisSource, CompositeKeys, Control, DeviceKind};
+use exact_game_core::data::shared_sort_by;
 use exact_game_core::Player;
 use std::fmt::{self, Write as _};
 /// Dead zone and scale for an axis binding.
@@ -117,7 +118,12 @@ fn parse_keys(keys: [&str; 4], loose: bool) -> Result<CompositeKeys, BindingErro
     if let Some(bad) = keys.into_iter().find(|k| !loose && !is_known_key_code(k)) {
         return Err(BindingError::UnknownControl(bad.into()));
     }
-    Ok(keys.map(str::to_owned))
+    Ok([
+        keys[0].to_owned(),
+        keys[1].to_owned(),
+        keys[2].to_owned(),
+        keys[3].to_owned(),
+    ])
 }
 fn parse_opts(tokens: &[&str], line: usize) -> Result<AxisConfig, BindingError> {
     let pe = |m: String| BindingError::Parse(line, m);
@@ -146,8 +152,12 @@ impl Bindings {
     pub fn parse_seeded(text: &str, fault: BindingsFault) -> Result<Self, BindingError> {
         Self::parse_inner(text, Some(fault))
     }
-    fn parse_inner(text: &str, fault: Option<BindingsFault>) -> Result<Self, BindingError> {
-        let (mut out, loose) = (Self::new(), fault == Some(BindingsFault::AcceptUnknown));
+    fn parse_inner(text: &str, _fault: Option<BindingsFault>) -> Result<Self, BindingError> {
+        #[cfg(debug_assertions)]
+        let loose = _fault == Some(BindingsFault::AcceptUnknown);
+        #[cfg(not(debug_assertions))]
+        let loose = false;
+        let mut out = Self::new();
         for (i, raw) in text.lines().enumerate() {
             let (line, s) = (i + 1, raw.split('#').next().unwrap_or("").trim());
             let pe = |m: String| BindingError::Parse(line, m);
@@ -180,16 +190,25 @@ impl Bindings {
             out.entries.push(Entry(player, t[2].into(), kind));
         }
         out.sort();
-        if fault != Some(BindingsFault::AcceptAmbiguous) {
+        #[cfg(debug_assertions)]
+        let check = _fault != Some(BindingsFault::AcceptAmbiguous);
+        #[cfg(not(debug_assertions))]
+        let check = true;
+        if check {
             out.validate()?;
         }
         Ok(out)
     }
     fn sort(&mut self) {
-        self.entries.sort_by_key(|e| {
-            let k = u8::from(!matches!(e.2, EntryKind::Action(_)))
-                + u8::from(matches!(e.2, EntryKind::Composite(..)));
-            (e.0, k, e.2.label(), e.1.clone())
+        let rank = |k: &EntryKind| {
+            u8::from(!matches!(k, EntryKind::Action(_)))
+                + u8::from(matches!(k, EntryKind::Composite(..)))
+        };
+        shared_sort_by(&mut self.entries, |a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| rank(&a.2).cmp(&rank(&b.2)))
+                .then_with(|| a.2.label().cmp(&b.2.label()))
+                .then_with(|| a.1.cmp(&b.1))
         });
     }
     fn insert(&mut self, e: Entry) -> Result<&mut Self, BindingError> {

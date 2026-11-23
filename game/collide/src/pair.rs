@@ -229,18 +229,14 @@ pub fn ray(origin: Vec3, direction: Vec3, max: f32, b: &Placed) -> Option<Touch>
 #[track_caller]
 pub(crate) fn check_ray(origin: Vec3, direction: Vec3, max: f32) -> W {
     let finite = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
-    assert!(
-        finite(origin),
-        "a ray's origin is {origin:?}; give it finite coordinates"
-    );
-    assert!(
-        max.is_finite() && max >= 0.0,
-        "a ray's greatest distance is {max}; give a finite distance of at least zero"
-    );
+    if !finite(origin) {
+        crate::refusal::ray_origin(origin.x, origin.y, origin.z);
+    }
+    if !(max.is_finite() && max >= 0.0) {
+        crate::refusal::ray_max(max);
+    }
     let unit = finite(direction).then(|| W::of(direction).unit()).flatten();
-    unit.unwrap_or_else(|| {
-        panic!("a ray's direction is {direction:?}; give it a finite direction that is not zero")
-    })
+    unit.unwrap_or_else(|| crate::refusal::ray_direction(direction.x, direction.y, direction.z))
 }
 
 pub(crate) fn cast(origin: Vec3, dir: W, max: f32, b: &Placed, steps: u32) -> Option<Found> {

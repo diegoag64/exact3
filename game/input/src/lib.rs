@@ -7,6 +7,7 @@
 mod bindings;
 mod control;
 mod hub;
+mod refusal;
 
 pub use bindings::{AxisConfig, BindingError, Bindings, BindingsFault};
 pub use control::{

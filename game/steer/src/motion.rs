@@ -12,72 +12,78 @@ pub const UNIT_TOLERANCE: f32 = 1e-4;
 /// Vector widened to `f64` so differences, squares, and lengths of finite `f32` never overflow.
 pub(crate) type Wide = [f64; 3];
 
-pub(crate) fn wide(v: Vec3) -> Wide {
-    [v.x, v.y, v.z].map(f64::from)
-}
+#[rustfmt::skip]
+pub(crate) fn wide(v: Vec3) -> Wide { [v.x as f64, v.y as f64, v.z as f64] }
+#[rustfmt::skip]
 pub(crate) fn wp(v: Vec3, pl: Option<Plane>) -> Wide {
-    match pl {
-        Some(Plane::Xy) => [f64::from(v.x), f64::from(v.y), 0.0],
-        Some(Plane::Xz) => [f64::from(v.x), 0.0, f64::from(v.z)],
-        None => wide(v),
-    }
+    match pl { Some(Plane::Xy) => [v.x as f64, v.y as f64, 0.0], Some(Plane::Xz) => [v.x as f64, 0.0, v.z as f64], None => wide(v) }
 }
-pub(crate) fn w_sub(a: Wide, b: Wide) -> Wide {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-pub(crate) fn w_dot(a: Wide, b: Wide) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-pub(crate) fn w_len(a: Wide) -> f64 {
-    w_dot(a, a).sqrt()
-}
-pub(crate) fn w_add(dst: &mut Wide, src: Wide, k: f64) {
-    for i in 0..3 {
-        dst[i] += src[i] * k;
-    }
-}
+#[rustfmt::skip]
+pub(crate) fn w_sub(a: Wide, b: Wide) -> Wide { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+#[rustfmt::skip]
+pub(crate) fn w_scale(a: Wide, k: f64) -> Wide { [a[0] * k, a[1] * k, a[2] * k] }
+#[rustfmt::skip]
+pub(crate) fn w_dot(a: Wide, b: Wide) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+#[rustfmt::skip]
+pub(crate) fn w_len(a: Wide) -> f64 { w_dot(a, a).sqrt() }
+#[rustfmt::skip]
+pub(crate) fn w_add(dst: &mut Wide, src: Wide, k: f64) { dst[0] += src[0] * k; dst[1] += src[1] * k; dst[2] += src[2] * k; }
 pub(crate) fn w_unit_v(v: Wide, len: f64, pl: Option<Plane>) -> Vec3 {
     if !(len > 0.0 && len.is_finite()) {
         return Vec3::ZERO;
     }
-    let [x, y, z] = v.map(|c| (c / len) as f32);
-    proj(Vec3::new(x, y, z), pl)
+    proj(
+        Vec3::new(
+            (v[0] / len) as f32,
+            (v[1] / len) as f32,
+            (v[2] / len) as f32,
+        ),
+        pl,
+    )
 }
 pub(crate) fn is_finite_v(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
 pub(crate) fn is_unit_q(q: Quat) -> bool {
-    let a = [q.x, q.y, q.z, q.w].map(f64::from);
-    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]).sqrt();
-    a.iter().all(|x| x.is_finite()) && (l - 1.0).abs() <= f64::from(UNIT_TOLERANCE)
+    let (x, y, z, w) = (q.x as f64, q.y as f64, q.z as f64, q.w as f64);
+    let l = (x * x + y * y + z * z + w * w).sqrt();
+    x.is_finite()
+        && y.is_finite()
+        && z.is_finite()
+        && w.is_finite()
+        && (l - 1.0).abs() <= UNIT_TOLERANCE as f64
 }
-pub(crate) fn check_v(name: &str, v: Vec3) {
-    assert!(
-        is_finite_v(v),
-        "steer: `{name}` is non-finite ({v:?}); replace NaN or infinite components with finite numbers"
-    );
+pub(crate) use exact_game_core::data::refusal::{clamp_f32, clamp_f64 as clamp};
+#[track_caller]
+pub(crate) fn check_v(name: &'static str, v: Vec3) {
+    if !is_finite_v(v) {
+        crate::refusal::non_finite_vec(name, v.x, v.y, v.z);
+    }
 }
-pub(crate) fn check_ge0(name: &str, x: f32) {
-    assert!(
-        x.is_finite() && x >= 0.0,
-        "steer: `{name}` is {x}; pass a finite value >= 0"
-    );
+#[track_caller]
+pub(crate) fn check_ge0(name: &'static str, x: f32) {
+    if !(x.is_finite() && x >= 0.0) {
+        crate::refusal::negative_scalar(name, x);
+    }
 }
-pub(crate) fn check_pose(name: &str, p: Pose) {
-    assert!(
-        is_finite_v(p.translation),
-        "steer: `{name}.translation` is non-finite ({:?}); replace NaN or infinite components with finite numbers",
-        p.translation
-    );
-    assert!(
-        is_unit_q(p.rotation),
-        "steer: `{name}.rotation` is not a unit quaternion ({:?}, tolerance {UNIT_TOLERANCE}); normalize the rotation before steering",
-        p.rotation
-    );
+#[track_caller]
+pub(crate) fn check_pose(name: &'static str, p: Pose) {
+    if !is_finite_v(p.translation) {
+        let t = p.translation;
+        crate::refusal::non_finite_translation(name, t.x, t.y, t.z);
+    }
+    if !is_unit_q(p.rotation) {
+        crate::refusal::bad_rot(name, p.rotation);
+    }
 }
 pub(crate) fn turns_from(base: Quat, facing: Quat) -> bool {
-    let [ax, ay, az, aw] = [base.x, base.y, base.z, base.w].map(f64::from);
-    let [bx, by, bz, bw] = [facing.x, facing.y, facing.z, facing.w].map(f64::from);
+    let (ax, ay, az, aw) = (base.x as f64, base.y as f64, base.z as f64, base.w as f64);
+    let (bx, by, bz, bw) = (
+        facing.x as f64,
+        facing.y as f64,
+        facing.z as f64,
+        facing.w as f64,
+    );
     let r = [
         (aw * bx - ax * bw) + (az * by - ay * bz),
         (aw * by - ay * bw) + (ax * bz - az * bx),
@@ -188,7 +194,7 @@ pub(crate) fn still(from: Pose, plane: Option<Plane>) -> Steer {
 pub(crate) fn look_3d(ahead: Vec3, prev: Vec3) -> Quat {
     let y = |v: Vec3| (v.x * v.x + v.z * v.z > 1e-12).then(|| atan2(-v.x, -v.z));
     let yaw = y(ahead).or_else(|| y(prev)).unwrap_or(0.0);
-    let pitch = asin(ahead.y.clamp(-1.0, 1.0));
+    let pitch = asin(clamp_f32(ahead.y, -1.0, 1.0));
     (Quat::from_axis_angle(Vec3::Y, yaw) * Quat::from_axis_angle(Vec3::X, pitch)).normalize()
 }
 pub(crate) fn maybe_pitch(facing: Quat, lim: Limits) -> Quat {
@@ -219,7 +225,7 @@ pub(crate) fn turn_toward(from: Pose, dir: Vec3, lim: Limits) -> (Quat, Vec3, f3
     if let Some(p) = plane {
         let cur = p.heading(from.rotation);
         let delta = wrap_angle(p.angle(dir) - cur);
-        let step = delta.clamp(-limit, limit);
+        let step = clamp_f32(delta, -limit, limit);
         let st = still(from, Some(p)).facing;
         let (facing, turned) = if step == 0.0 && delta == 0.0 {
             (st, dir)
@@ -262,7 +268,7 @@ pub(crate) fn motion(from: Pose, want_dir: Vec3, speed: f32, lim: Limits) -> Ste
     Steer::new(clamp_speed(turned * (cap * scale), cap, plane), facing)
 }
 
-fn bisect_vel(dir: Vec3, mut hi: f32, lim: Limits, bad: impl Fn(Vec3) -> bool) -> Vec3 {
+fn bisect_vel(dir: Vec3, mut hi: f32, lim: Limits, bad: &dyn Fn(Vec3) -> bool) -> Vec3 {
     let (pl, mut lo) = (lim.effective_plane(), 0.0f32);
     let vel = |k: f32| clamp_speed(dir * k, lim.max_speed(), pl);
     for _ in 0..25 {
@@ -285,7 +291,7 @@ pub(crate) fn guard_no_overshoot(from: Pose, to: Vec3, away: Wide, s: &mut Steer
     let vw = wide(s.velocity);
     let len = w_len(vw);
     let hi = len.min(f64::from(lim.max_speed())) as f32;
-    s.velocity = bisect_vel(w_unit_v(vw, len, pl), hi, lim, passes);
+    s.velocity = bisect_vel(w_unit_v(vw, len, pl), hi, lim, &passes);
 }
 
 /// Caps `s.velocity` at first contact of the swept step with circle/sphere `(obs, radius)`.
@@ -296,7 +302,7 @@ pub(crate) fn cap_avoid_contact(from: Pose, obs: Vec3, radius: f32, s: &mut Stee
     let (dt, pl, max_s) = (lim.dt(), lim.effective_plane(), lim.max_speed());
     let (p0, c, vw) = (wp(from.translation, pl), wp(obs, pl), wp(s.velocity, pl));
     let (r2, m) = (f64::from(radius) * f64::from(radius), w_sub(p0, c));
-    let (m2, d) = (w_dot(m, m), vw.map(|x| x * f64::from(dt)));
+    let (m2, d) = (w_dot(m, m), w_scale(vw, f64::from(dt)));
     if m2 < r2 {
         if w_dot(m, d) < 0.0 {
             s.velocity = Vec3::ZERO;
@@ -312,9 +318,13 @@ pub(crate) fn cap_avoid_contact(from: Pose, obs: Vec3, radius: f32, s: &mut Stee
         let ab2 = w_dot(ab, ab);
         let mut t = 0.0;
         if ab2 > 0.0 {
-            t = (w_dot(w_sub(c, p0), ab) / ab2).clamp(0.0, 1.0);
+            t = clamp(w_dot(w_sub(c, p0), ab) / ab2, 0.0, 1.0);
         }
-        let k = [0, 1, 2].map(|i| p0[i] + ab[i] * t - c[i]);
+        let k = [
+            p0[0] + ab[0] * t - c[0],
+            p0[1] + ab[1] * t - c[1],
+            p0[2] + ab[2] * t - c[2],
+        ];
         w_dot(k, k) < r2
     };
     if !enters(s.velocity) {
@@ -323,7 +333,7 @@ pub(crate) fn cap_avoid_contact(from: Pose, obs: Vec3, radius: f32, s: &mut Stee
     let (a, b, cc) = (w_dot(d, d), w_dot(m, d), m2 - r2);
     let mut t_hit = 0.0;
     if a > 0.0 && b < 0.0 {
-        t_hit = (cc / (-b + (b * b - a * cc).max(0.0).sqrt())).clamp(0.0, 1.0);
+        t_hit = clamp(cc / (-b + (b * b - a * cc).max(0.0).sqrt()), 0.0, 1.0);
     }
     let len = w_len(vw);
     let dir = w_unit_v(vw, len, pl);
@@ -331,6 +341,6 @@ pub(crate) fn cap_avoid_contact(from: Pose, obs: Vec3, radius: f32, s: &mut Stee
     let cand = clamp_speed(dir * hi, max_s, pl);
     s.velocity = cand;
     if enters(cand) {
-        s.velocity = bisect_vel(dir, hi, lim, enters);
+        s.velocity = bisect_vel(dir, hi, lim, &enters);
     }
 }

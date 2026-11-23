@@ -23,10 +23,9 @@ impl<'c> Sampled<'c> {
     /// One to three clips, each at a position in 16.16 fixed point, with weights
     /// that sum to one.
     pub(crate) fn of(entries: &[(&'c Clip, u64, f32)], seeded: Seeded) -> Sampled<'c> {
-        assert!(
-            !entries.is_empty(),
-            "a sample of no clip: give it a clip that weighs"
-        );
+        if entries.is_empty() {
+            crate::refusal::sample_empty();
+        }
         let mut all = [entries[0]; 3];
         all[..entries.len()].copy_from_slice(entries);
         Sampled {
@@ -55,14 +54,22 @@ impl<'c> Sampled<'c> {
             let Some(c) = clip.channel(channel).filter(|_| *weight > 0.0) else {
                 continue;
             };
-            assert!(
-                c.kind == V::KIND,
-                "channel `{channel}` of clip `{}` holds a {:?}, read as a {:?}; read it as \
-                 the kind it holds",
-                clip.name(),
-                c.kind,
-                V::KIND
-            );
+            if c.kind != V::KIND {
+                let kind_name = |k: crate::Kind| match k {
+                    crate::Kind::Number => "Number",
+                    crate::Kind::Vec2 => "Vec2",
+                    crate::Kind::Vec3 => "Vec3",
+                    crate::Kind::Rotation => "Rotation",
+                    crate::Kind::Colour => "Colour",
+                    crate::Kind::Frame => "Frame",
+                };
+                crate::refusal::channel_kind(
+                    channel.to_owned(),
+                    clip.name().to_owned(),
+                    kind_name(c.kind),
+                    kind_name(V::KIND),
+                );
+            }
             let (value, steps) = value_at(c, *pos, self.seeded);
             values[n] = (value, *weight, steps);
             n += 1;

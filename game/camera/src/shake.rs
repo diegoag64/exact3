@@ -2,7 +2,7 @@
 //! saved trauma component, zeroed when `settings.reduced_motion` is set.
 
 use crate::is_fault;
-use crate::math::{check_ge0, check_pos, hold_if_empty};
+use crate::math::{check_ge0, check_pos, clamp_f32, hold_if_empty};
 use crate::{Hook, Rig, RigTick, Shot};
 use exact_game_core::{Camera, Entity, Read, Saved, Stored};
 use exact_game_math::{round, Lerp, Pose, Quat, Vec3};
@@ -133,7 +133,9 @@ impl<R: Rig> Shake<R> {
     /// Sets the noise frequency in cycles per tick (`0 < freq <= 65536`).
     pub fn frequency(mut self, freq: f32) -> Self {
         check_pos(freq, "shake frequency");
-        assert!(freq <= 65_536.0, "shake frequency must be <= 65536");
+        if freq > 65_536.0 {
+            crate::refusal::shake_freq();
+        }
         self.p.freq_q16 = (round(freq * 65_536.0) as u64).max(1);
         self
     }
@@ -199,7 +201,7 @@ impl<R: Rig + Clone> Rig for Shake<R> {
         let cam = if !shaking {
             base
         } else {
-            let t = raw.clamp(0.0, 1.0);
+            let t = clamp_f32(raw, 0.0, 1.0);
             let n = |ch: u64| noise_1d(self.p.seed, ch, tick, self.p.freq_q16) * (t * t);
             let (mt, mr) = (self.p.max_t, self.p.max_r);
             let lt = Vec3::new(n(0) * mt.x, n(1) * mt.y, n(2) * mt.z);

@@ -75,6 +75,7 @@ mod clip;
 mod library;
 mod motion;
 mod play;
+mod refusal;
 mod sample;
 
 pub use blend::{fade, Blending, Ease, Fading, Weights};

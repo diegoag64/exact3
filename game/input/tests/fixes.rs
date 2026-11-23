@@ -58,6 +58,7 @@ fn check_stale_raw_and_loss_refuse_before_mutation(seed: Option<HubFault>) {
 fn stale_raw_and_loss_refuse_before_mutation() {
     check_stale_raw_and_loss_refuse_before_mutation(None);
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_stale_raw_and_loss_refuse_before_mutation_is_refused() {
     assert!(
@@ -92,6 +93,7 @@ fn check_refused_lifecycle_does_not_move_clock(seed: Option<HubFault>) {
 fn refused_lifecycle_does_not_move_clock() {
     check_refused_lifecycle_does_not_move_clock(None);
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_refused_lifecycle_does_not_move_clock_is_refused() {
     assert!(
@@ -135,6 +137,7 @@ fn check_rebind_keeps_unchanged_controls_and_players(seed: Option<HubFault>) {
 fn rebind_keeps_unchanged_controls_and_players() {
     check_rebind_keeps_unchanged_controls_and_players(None);
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_rebind_keeps_unchanged_controls_and_players_is_refused() {
     assert!(
@@ -204,6 +207,7 @@ fn check_quantization_matches_independent_bits(seed: Option<HubFault>) {
 fn quantization_matches_independent_bits() {
     check_quantization_matches_independent_bits(None);
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_quantization_matches_independent_bits_is_refused() {
     assert!(

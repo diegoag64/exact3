@@ -1,5 +1,5 @@
 use exact_game_core::{data, Identity, Insets, Player, Rect, Settings, Size, View, ViewId};
-use exact_game_data::Data;
+use exact_game_data::{shared_sort_by, Data};
 use exact_game_input::Bindings;
 use exact_game_replay::Capsule;
 /// A named box outside the world that one view exposes to game presentation.
@@ -97,7 +97,7 @@ pub struct PlayerStart {
 impl PlayerStart {
     pub fn new(player: Player, actions: &[&str]) -> Self {
         let mut actions: Vec<String> = actions.iter().map(|name| (*name).to_owned()).collect();
-        actions.sort();
+        shared_sort_by(&mut actions, Ord::cmp);
         actions.dedup();
         Self { player, actions }
     }
@@ -111,7 +111,7 @@ impl PlayerStart {
             .filter_map(|line| line.split_whitespace().next())
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        actions.sort();
+        shared_sort_by(&mut actions, Ord::cmp);
         actions.dedup();
         Self { player, actions }
     }
@@ -119,7 +119,7 @@ impl PlayerStart {
         self.actions.iter().any(|known| known == action)
     }
     fn normalize(&mut self) {
-        self.actions.sort();
+        shared_sort_by(&mut self.actions, Ord::cmp);
         self.actions.dedup();
     }
 }

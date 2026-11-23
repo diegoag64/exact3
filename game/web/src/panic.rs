@@ -1,4 +1,5 @@
 //! One bounded panic receipt for the one session admitted to a wasm instance.
+#![allow(unexpected_cfgs)]
 #![cfg_attr(panic = "immediate-abort", allow(dead_code, unused_imports))]
 use std::fmt::Write;
 use std::sync::{
@@ -20,7 +21,7 @@ struct Receipt {
 impl Receipt {
     const fn new() -> Self { Self { bytes: [0; CAPACITY], len: 0, cut: false } }
     fn reset(&mut self) { self.len = 0; self.cut = false; }
-    fn write_refusal(&mut self, refused: &exact_game_render_core::refusal::Refusal) {
+    fn write_refusal(&mut self, refused: &exact_game_core::data::refusal::Refusal) {
         self.reset();
         let encoded = refused.write(|bytes| {
             let end = self.len + bytes.len();
@@ -74,7 +75,8 @@ pub fn claim() -> bool {
     std::panic::set_hook(Box::new(|info| {
         let mut receipt = RECEIPT.lock().unwrap();
         receipt.reset();
-        if let Some(refused) = info.payload().downcast_ref::<exact_game_render_core::refusal::Refusal>() {
+        #[cfg(not(web_seed_drop_payload))]
+        if let Some(refused) = info.payload().downcast_ref::<exact_game_core::data::refusal::Refusal>() {
             receipt.write_refusal(refused);
             return;
         }
@@ -89,18 +91,18 @@ pub fn claim() -> bool {
 }
 
 /// The abort leaves this fixed buffer alive and immutable for diagnostic reads. Where
-/// panics abort at once, it is the refusal the render core raised before the trap.
+/// panics abort at once, it is the refusal raised before the trap.
 #[no_mangle]
 pub extern "C" fn panic_message() -> *const u8 {
     #[cfg(panic = "immediate-abort")]
-    return exact_game_render_core::refusal::raised().0;
+    return exact_game_core::data::refusal::raised().0;
     #[cfg(not(panic = "immediate-abort"))]
     RECEIPT.lock().unwrap().bytes.as_ptr()
 }
 #[no_mangle]
 pub extern "C" fn panic_len() -> u32 {
     #[cfg(panic = "immediate-abort")]
-    return exact_game_render_core::refusal::raised().1 as u32;
+    return exact_game_core::data::refusal::raised().1 as u32;
     #[cfg(not(panic = "immediate-abort"))]
     (RECEIPT.lock().unwrap().len as u32)
 }

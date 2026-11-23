@@ -59,6 +59,7 @@
 
 mod behaviours;
 mod motion;
+mod refusal;
 mod school;
 
 pub use behaviours::{
@@ -157,10 +158,9 @@ impl Limits {
     pub fn new(max_speed: f32, turn_rate: f32, hz: u32) -> Self {
         motion::check_ge0("max_speed", max_speed);
         motion::check_ge0("turn_rate", turn_rate);
-        assert!(
-            hz > 0,
-            "steer: `hz` is {hz}; pass a positive tick rate such as `World::hz()`"
-        );
+        if hz == 0 {
+            refusal::hz_zero(hz);
+        }
         Self {
             max_speed,
             turn_rate,

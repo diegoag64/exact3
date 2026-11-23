@@ -83,9 +83,10 @@ impl Fading {
 /// When the entity has no `Playing`.
 #[track_caller]
 pub fn fade(w: &mut World, entity: Entity, to: Playing, ticks: u32, ease: Ease) {
-    let from = w.get::<Playing>(entity).map(|p| *p).unwrap_or_else(|| {
-        panic!("{entity:?} has no `Playing` to fade from; insert one, or insert `to` itself")
-    });
+    let from = w
+        .get::<Playing>(entity)
+        .map(|p| *p)
+        .unwrap_or_else(|| crate::refusal::fade_missing(entity.index, entity.generation));
     let elapsed = 0;
     let fading = Fading {
         from,
@@ -237,18 +238,27 @@ impl Blending {
 
     fn mix<'l>(&self, library: &'l Library) -> Result<Mix<'l>, ClipError> {
         let weights = library.weights(self.space, self.param)?;
-        let clips = weights.clips.map(|c| library.clip(c));
+        let clips = [
+            library.clip(weights.clips[0]),
+            library.clip(weights.clips[1]),
+            library.clip(weights.clips[2]),
+        ];
         // A weight of at most one to the nearest 2^-32, halves up: both steps are exact
         // in `f64`, and the cast takes the integer below.
-        let parts = weights
-            .weights
-            .map(|w| (f64::from(w) * CYCLE as f64 + 0.5) as u64);
-        let lengths = (0..3).map(|i| parts[i] * u64::from(clips[i].length()));
+        let part = |w: f32| (f64::from(w) * CYCLE as f64 + 0.5) as u64;
+        let parts = [
+            part(weights.weights[0]),
+            part(weights.weights[1]),
+            part(weights.weights[2]),
+        ];
+        let den = parts[0] * u64::from(clips[0].length())
+            + parts[1] * u64::from(clips[1].length())
+            + parts[2] * u64::from(clips[2].length());
         Ok(Mix {
             weights,
             clips,
-            sum: parts.iter().sum(),
-            den: lengths.sum(),
+            sum: parts[0] + parts[1] + parts[2],
+            den,
         })
     }
 
@@ -256,11 +266,9 @@ impl Blending {
     /// the weighted length it was counted in to `mix`'s.
     fn at(&self, mix: &Mix) -> u128 {
         let past = self.fraction > CYCLE || (self.fraction == CYCLE && self.rest > 0);
-        assert!(
-            !past,
-            "a blend at fraction {:#x}, past one ({CYCLE:#x}); seek to at most one",
-            self.fraction
-        );
+        if past {
+            crate::refusal::blend_fraction(self.fraction, CYCLE);
+        }
         let rest = match self.over == mix.den {
             true => u128::from(self.rest),
             false => u128::from(self.rest) * u128::from(mix.den) / u128::from(self.over.max(1)),
@@ -313,7 +321,13 @@ impl Blending {
     /// # Panics
     /// When its parameter is not finite.
     pub fn step(&mut self, library: &Library, crossed: &mut Vec<u32>) -> Vec3 {
-        let mix = self.mix(library).unwrap_or_else(|why| panic!("{why}"));
+        let space = library.space(self.space);
+        if !self.param.iter().all(|x| x.is_finite()) {
+            crate::refusal::blend_param(space.name().to_owned(), self.param[0], self.param[1]);
+        }
+        let mix = self.mix(library).unwrap_or_else(|_| {
+            crate::refusal::blend_param(space.name().to_owned(), self.param[0], self.param[1])
+        });
         let moved = self.step_by(&mix, &mut |m| crossed.push(m), library.seed());
         moved.map_or(Vec3::ZERO, |m| m.0)
     }
@@ -362,7 +376,13 @@ impl Blending {
     /// # Panics
     /// When its parameter is not finite.
     pub fn sample<'l>(&self, library: &'l Library, phase: f32) -> Sampled<'l> {
-        let mix = self.mix(library).unwrap_or_else(|why| panic!("{why}"));
+        let space = library.space(self.space);
+        if !self.param.iter().all(|x| x.is_finite()) {
+            crate::refusal::blend_param(space.name().to_owned(), self.param[0], self.param[1]);
+        }
+        let mix = self.mix(library).unwrap_or_else(|_| {
+            crate::refusal::blend_param(space.name().to_owned(), self.param[0], self.param[1])
+        });
         let seeded = library.seed();
         let (s0, s1) = self.span(&mix, fraction(phase), seeded);
         let (mut entries, mut n) = ([(mix.clips[0], 0, 0.0); 3], 0);
@@ -388,8 +408,25 @@ pub(crate) fn advance(w: &World, library: &Library, out: &mut Vec<Crossed>) {
     let seeded = library.seed();
     w.query::<&mut Blending>()
         .for_each_entity(|e, mut blending| {
-            let mix = blending.mix(library);
-            let mix = mix.unwrap_or_else(|why| panic!("{e:?}'s `Blending`: {why}"));
+            let space = library.space(blending.space);
+            if !blending.param.iter().all(|x| x.is_finite()) {
+                crate::refusal::advance_blend_param(
+                    e.index,
+                    e.generation,
+                    space.name().to_owned(),
+                    blending.param[0],
+                    blending.param[1],
+                );
+            }
+            let mix = blending.mix(library).unwrap_or_else(|_| {
+                crate::refusal::advance_blend_param(
+                    e.index,
+                    e.generation,
+                    space.name().to_owned(),
+                    blending.param[0],
+                    blending.param[1],
+                )
+            });
             let clip = mix.weights.clips[mix.weights.winner()];
             let mut next = *blending;
             let crossed = &mut |marker| {

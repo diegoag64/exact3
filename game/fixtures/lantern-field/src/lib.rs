@@ -18,6 +18,8 @@ use exact_game_steer::{
 };
 use exact_game_web::{Renderer, WebGame};
 
+mod refusal;
+
 const HZ: u32 = 60;
 const ROUND_TICKS: u32 = HZ * 180;
 const LANTERN_MAX: u16 = HZ as u16 * 100;
@@ -142,6 +144,16 @@ fn field_half(args: &Args) -> Vec2 {
     Vec2::new(18.0, 13.0) * args.field_scale as f32
 }
 
+fn find_keeper(w: &World) -> Entity {
+    let mut found = None;
+    w.query::<&Keeper>().for_each_entity(|e, _| {
+        if found.is_none() {
+            found = Some(e);
+        }
+    });
+    found.expect("a keeper")
+}
+
 /// The game's atlas: keeper, lit lantern, dark lantern and moth.
 pub fn sprites() -> Sprites {
     Sprites::new(Atlas::flat(
@@ -193,14 +205,12 @@ impl Game for LanternField {
     }
 
     fn setup(w: &mut World, args: &Args) {
-        assert!(
-            (200..=400).contains(&args.moths),
-            "moths must be in 200..=400; fix: choose a supported swarm size"
-        );
-        assert!(
-            args.field_scale > 0,
-            "field_scale must be positive; fix: use 1 for the normal field"
-        );
+        if !(200..=400).contains(&args.moths) {
+            refusal::moths_range();
+        }
+        if args.field_scale == 0 {
+            refusal::field_scale_zero();
+        }
         w.insert_resource(Round {
             ticks_left: ROUND_TICKS,
             score_ticks: 0,
@@ -292,7 +302,12 @@ impl Game for LanternField {
     }
 
     fn view(w: &Read, v: &mut ViewTick) {
-        let keeper = w.query::<&Keeper>().iter().next().map(|(e, _)| e);
+        let mut keeper = None;
+        w.query::<&Keeper>().for_each_entity(|e, _| {
+            if keeper.is_none() {
+                keeper = Some(e);
+            }
+        });
         if let Some(keeper) = keeper {
             let half = Vec2::new(18.0, 13.0);
             v.rig(|| {
@@ -397,7 +412,7 @@ fn move_keeper(w: &mut World, input: &Input) {
     if length > 1.0 {
         axis = axis / length;
     }
-    let keeper = w.query::<&Keeper>().iter().next().map(|(e, _)| e).unwrap();
+    let keeper = find_keeper(w);
     kinematic::walk(
         w,
         keeper,
@@ -411,7 +426,7 @@ fn ring_bell(w: &mut World, input: &Input, args: &Args) {
     if !pressed || cooldown > 0 {
         return;
     }
-    let keeper = w.query::<&Keeper>().iter().next().map(|(e, _)| e).unwrap();
+    let keeper = find_keeper(w);
     let center = point(w.require::<Transform>(keeper).0);
     w.cue(BELL, Some(keeper), center);
     let at_tick = w.tick();
@@ -429,7 +444,7 @@ fn ring_bell(w: &mut World, input: &Input, args: &Args) {
         BELL_RADIUS,
         Filter::layers(MOTH_LAYER),
     );
-    for moth in moths {
+    for &moth in &moths {
         w.require_mut::<Moth>(moth).scatter = HZ as u16 * 2;
     }
 }
@@ -437,20 +452,17 @@ fn ring_bell(w: &mut World, input: &Input, args: &Args) {
 fn steer_moths(w: &mut World, args: &Args) {
     w.propagate();
     collide::refresh(w);
-    let rows: Vec<_> = w
-        .query::<(&Moth, &WorldPose)>()
-        .iter()
-        .map(|(e, (m, p))| (e, *m, p.0))
-        .collect();
-    let entities: Vec<_> = rows.iter().map(|row| row.0).collect();
-    let requests: Vec<_> = rows
-        .iter()
-        .map(|row| Within {
-            center: row.2.translation,
-            radius: SENSE_RADIUS,
-            filter: Filter::layers(LANTERN_LAYER),
-        })
-        .collect();
+    let (mut rows, mut entities, mut requests) = (Vec::new(), Vec::new(), Vec::new());
+    w.query::<(&Moth, &WorldPose)>()
+        .for_each_entity(|e, (m, p)| {
+            rows.push((e, *m, p.0));
+            entities.push(e);
+            requests.push(Within {
+                center: p.0.translation,
+                radius: SENSE_RADIUS,
+                filter: Filter::layers(LANTERN_LAYER),
+            });
+        });
     let mut nearby = vec![Vec::new(); rows.len()];
     let mut school = vec![Steer::ZERO; rows.len()];
     let limits = SteerLimits::new(2.8, 4.0, HZ).in_plane(Plane::Xy);
@@ -460,15 +472,21 @@ fn steer_moths(w: &mut World, args: &Args) {
         view.within_each(&requests, &mut nearby);
         school_each(&view, &entities, &rule, &mut school);
     }
-    let keeper = w.query::<&Keeper>().iter().next().map(|(e, _)| e).unwrap();
+    let keeper = find_keeper(w);
     let keeper_point = w.require::<Transform>(keeper).0.translation;
     let mut entries = 0u32;
-    for (i, (entity, moth, pose)) in rows.into_iter().enumerate() {
+    for (i, &(entity, moth, pose)) in rows.iter().enumerate() {
         entries = entries.wrapping_add(nearby[i].len() as u32);
-        let brightest = nearby[i]
-            .iter()
-            .filter_map(|e| w.get::<Lantern>(*e).map(|l| (*e, l.fuel)))
-            .max_by_key(|(e, fuel)| (*fuel, core::cmp::Reverse(e.index)));
+        let mut brightest: Option<(Entity, u16)> = None;
+        for &e in &nearby[i] {
+            if let Some(l) = w.get::<Lantern>(e) {
+                let better = brightest
+                    .is_none_or(|(be, bf)| l.fuel > bf || (l.fuel == bf && e.index < be.index));
+                if better {
+                    brightest = Some((e, l.fuel));
+                }
+            }
+        }
         let seek_light = brightest.map_or(Steer::ZERO, |(e, _)| {
             seek(pose, w.require::<WorldPose>(e).0.translation, 0.45, limits)
         });
@@ -507,7 +525,7 @@ fn update_lanterns(w: &mut World, args: &Args) {
     let _changes = touching::update(w);
     let pairs = w.resource::<touching::Touching>().pairs().to_vec();
     let mut beside = Vec::new();
-    for pair in pairs {
+    for &pair in &pairs {
         let (a_lantern, b_keeper) = (w.has::<Lantern>(pair.low), w.has::<Keeper>(pair.high));
         let (b_lantern, a_keeper) = (w.has::<Lantern>(pair.high), w.has::<Keeper>(pair.low));
         if a_lantern && b_keeper {
@@ -517,25 +535,26 @@ fn update_lanterns(w: &mut World, args: &Args) {
         }
     }
     w.propagate();
-    let moths: Vec<_> = w
-        .query::<(&Moth, &WorldPose)>()
-        .iter()
-        .map(|(_, (_, p))| p.0.translation)
-        .collect();
-    let lanterns: Vec<_> = w
-        .query::<(&Lantern, &WorldPose)>()
-        .iter()
-        .map(|(e, (l, p))| (e, *l, p.0.translation))
-        .collect();
-    for (entity, before, position) in lanterns {
-        let attackers = moths
-            .iter()
-            .filter(|m| (**m - position).length_squared() <= 0.75 * 0.75)
-            .count() as u16;
-        let keeper = beside
-            .iter()
-            .find(|(lantern, _)| *lantern == entity)
-            .copied();
+    let mut moths = Vec::new();
+    w.query::<(&Moth, &WorldPose)>()
+        .for_each(|(_, p)| moths.push(p.0.translation));
+    let mut lanterns = Vec::new();
+    w.query::<(&Lantern, &WorldPose)>()
+        .for_each_entity(|e, (l, p)| lanterns.push((e, *l, p.0.translation)));
+    for &(entity, before, position) in &lanterns {
+        let mut attackers = 0u16;
+        for &m in &moths {
+            if (m - position).length_squared() <= 0.75 * 0.75 {
+                attackers = attackers.wrapping_add(1);
+            }
+        }
+        let mut keeper = None;
+        for &(lantern, k) in &beside {
+            if lantern == entity {
+                keeper = Some((lantern, k));
+                break;
+            }
+        }
         let mut next = before;
         next.beside = if keeper.is_some() {
             next.beside.saturating_add(1)
@@ -564,11 +583,9 @@ fn update_lanterns(w: &mut World, args: &Args) {
 }
 
 fn finish_tick(w: &mut World, args: &Args) {
-    let lit = w
-        .query::<&Lantern>()
-        .iter()
-        .filter(|(_, l)| l.fuel > 0)
-        .count() as u64;
+    let mut lit = 0u64;
+    w.query::<&Lantern>()
+        .for_each(|l| lit += u64::from(l.fuel > 0));
     let now = w.tick();
     let mut emit = None;
     {
@@ -733,12 +750,14 @@ impl WebGame for LanternField {
     fn inspect(sim: &Sim) -> String {
         let w = sim.world();
         let round = w.resource::<Round>();
+        let mut moths = 0usize;
+        w.query::<&Moth>().for_each(|_| moths += 1);
         format!(
             "{{\"tick\":{},\"score\":{},\"left\":{},\"moths\":{}}}",
             sim.tick().0,
             round.score_ticks / HZ as u64,
             round.ticks_left,
-            w.query::<&Moth>().iter().count()
+            moths
         )
     }
 }

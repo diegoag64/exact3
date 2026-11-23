@@ -3,7 +3,9 @@
 use crate::blend::Weights;
 use crate::clip::{Clip, ClipError};
 use crate::{seeded, Seeded};
-use exact_game_core::data::{self, DecodeError, Hasher, Reader, Shape, Shared, Writer};
+use exact_game_core::data::{
+    self, shared_sort_by, DecodeError, Hasher, Reader, Shape, Shared, Writer,
+};
 use exact_game_core::Data;
 use std::rc::Rc;
 
@@ -97,8 +99,11 @@ impl Space {
             )));
         }
         let (p, clamped) = (&self.points, !seeded!(seeded, Extrapolates));
-        let at = |i: u32| p[i as usize].at.map(f64::from);
-        let param = param.map(f64::from);
+        let at = |i: u32| {
+            let a = p[i as usize].at;
+            [f64::from(a[0]), f64::from(a[1])]
+        };
+        let param = [f64::from(param[0]), f64::from(param[1])];
         let (corners, mut l) = if self.triangles.is_empty() {
             let after = p.partition_point(|q| f64::from(q.at[0]) <= param[0]);
             let after = after.clamp(1, p.len().max(2) - 1) as u32;
@@ -114,7 +119,7 @@ impl Space {
             let mut best = ([0; 3], [f64::NEG_INFINITY; 3]);
             let least = |l: &[f64; 3]| l[0].min(l[1]).min(l[2]);
             for t in &self.triangles {
-                let [a, b, c] = t.map(at);
+                let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
                 let area = twice_area(a, b, c);
                 let lb = twice_area(a, param, c) / area;
                 let lc = twice_area(a, b, param) / area;
@@ -129,18 +134,27 @@ impl Space {
             best
         };
         if clamped {
-            l = l.map(|w| w.max(0.0));
+            l = [l[0].max(0.0), l[1].max(0.0), l[2].max(0.0)];
             let sum = l[0] + l[1] + l[2];
-            assert!(
-                sum > 0.0 && sum.is_finite(),
-                "blend space `{}`: weights {l:?} at {param:?}",
-                self.name
-            );
-            l = l.map(|w| w / sum);
+            if !(sum > 0.0 && sum.is_finite()) {
+                crate::refusal::space_weights(
+                    self.name.clone(),
+                    l[0],
+                    l[1],
+                    l[2],
+                    param[0],
+                    param[1],
+                );
+            }
+            l = [l[0] / sum, l[1] / sum, l[2] / sum];
         }
         Ok(Weights {
-            clips: corners.map(|i| p[i as usize].clip),
-            weights: l.map(|w| w as f32),
+            clips: [
+                p[corners[0] as usize].clip,
+                p[corners[1] as usize].clip,
+                p[corners[2] as usize].clip,
+            ],
+            weights: [l[0] as f32, l[1] as f32, l[2] as f32],
         })
     }
 
@@ -165,7 +179,11 @@ impl Space {
             if t.iter().any(|i| *i as usize >= self.points.len()) {
                 return refuse(&format!("triangle {t:?} names a point it does not have"));
             }
-            let [a, b, c] = t.map(|i| self.points[i as usize].at.map(f64::from));
+            let pt = |i: u32| {
+                let a = self.points[i as usize].at;
+                [f64::from(a[0]), f64::from(a[1])]
+            };
+            let (a, b, c) = (pt(t[0]), pt(t[1]), pt(t[2]));
             let edge = |p: [f64; 2], q: [f64; 2]| {
                 let d = [p[0] - q[0], p[1] - q[1]];
                 d[0] * d[0] + d[1] * d[1]
@@ -218,7 +236,7 @@ fn distinct<I: Ord + Copy + std::fmt::Debug>(
     what: &str,
     named: &mut [(I, &str)],
 ) -> Result<Vec<I>, ClipError> {
-    named.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
+    shared_sort_by(named, |a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
     if let Some(w) = named.windows(2).find(|w| w[0].0 == w[1].0) {
         let ((id, a), b) = (w[0], w[1].1);
         return Err(ClipError(match a == b {
@@ -237,8 +255,10 @@ impl Library {
     }
 
     fn of(mut contents: Contents) -> Result<Library, ClipError> {
-        contents.clips.sort_by_key(|c| c.id());
-        contents.spaces.sort_by_key(|s| SpaceId::of(&s.name));
+        shared_sort_by(&mut contents.clips, |a, b| a.id().cmp(&b.id()));
+        shared_sort_by(&mut contents.spaces, |a, b| {
+            SpaceId::of(&a.name).cmp(&SpaceId::of(&b.name))
+        });
         let mut clips: Vec<_> = contents.clips.iter().map(|c| (c.id(), c.name())).collect();
         let clips = distinct("clips", &mut clips)?;
         let spaces = contents.spaces.iter();
@@ -299,11 +319,7 @@ impl Library {
     pub fn clip(&self, id: ClipId) -> &Clip {
         match self.ids.0.binary_search(&id) {
             Ok(i) => &self.contents.clips[i],
-            Err(_) => panic!(
-                "{id:?} is of no clip in the library, which holds {}; take an id from \
-                 `Library::id` or `ClipId::of`",
-                self.ids.0.len()
-            ),
+            Err(_) => crate::refusal::no_clip(id.0, self.ids.0.len()),
         }
     }
 
@@ -324,11 +340,7 @@ impl Library {
     pub fn space(&self, id: SpaceId) -> &Space {
         match self.ids.1.binary_search(&id) {
             Ok(i) => &self.contents.spaces[i],
-            Err(_) => panic!(
-                "{id:?} is of no blend space in the library, which holds {}; take an id \
-                 from `Library::space_id` or `SpaceId::of`",
-                self.ids.1.len()
-            ),
+            Err(_) => crate::refusal::no_space(id.0, self.ids.1.len()),
         }
     }
 

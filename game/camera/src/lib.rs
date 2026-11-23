@@ -40,6 +40,7 @@ mod follow;
 mod frame;
 mod math;
 mod orbit;
+mod refusal;
 mod shake;
 
 pub use blend::Blend;

@@ -22,11 +22,17 @@ pub fn safe_rect(s: Size, i: Insets) -> Rect {
 pub fn look_rotation(d: Vec3, up: Vec3) -> Quat {
     check_finite(&[d.x, d.y, d.z, up.x, up.y, up.z], "look_rotation");
     let back = (-d).normalize_or_zero();
-    assert!(back.length_squared() > 0.0, "direction must be non-zero");
+    if back.length_squared() <= 0.0 {
+        crate::refusal::zero_dir();
+    }
     let right = up.cross(back).normalize_or_zero();
-    assert!(right.length_squared() > 0.0, "direction is parallel to up");
+    if right.length_squared() <= 0.0 {
+        crate::refusal::parallel_up();
+    }
     Quat::from_columns(right, back.cross(right), back)
 }
+
+pub(crate) use exact_game_core::data::refusal::clamp_f32;
 
 pub(crate) fn pose(translation: Vec3, rotation: Quat) -> Pose {
     Pose {
@@ -40,24 +46,29 @@ pub(crate) fn basis(q: Quat) -> (Vec3, Vec3, Vec3) {
     (q.rotate(Vec3::X), q.rotate(Vec3::Y), q.rotate(Vec3::Z))
 }
 
-pub(crate) fn check_finite(xs: &[f32], what: &str) {
-    assert!(xs.iter().all(|v| v.is_finite()), "{what} must be finite");
+pub(crate) fn check_finite(xs: &[f32], what: &'static str) {
+    if !xs.iter().all(|v| v.is_finite()) {
+        crate::refusal::not_finite(what);
+    }
 }
 
-pub(crate) fn check_ge0(xs: &[f32], what: &str) {
-    assert!(
-        xs.iter().all(|v| *v >= 0.0 && v.is_finite()),
-        "{what} must be >= 0"
-    );
+pub(crate) fn check_ge0(xs: &[f32], what: &'static str) {
+    if !xs.iter().all(|v| *v >= 0.0 && v.is_finite()) {
+        crate::refusal::not_ge0(what);
+    }
 }
 
-pub(crate) fn check_pos(v: f32, what: &str) {
-    assert!(v > 0.0 && v.is_finite(), "{what} must be > 0, got {v}");
+pub(crate) fn check_pos(v: f32, what: &'static str) {
+    if !(v > 0.0 && v.is_finite()) {
+        crate::refusal::not_pos(what, v);
+    }
 }
 
-pub(crate) fn check_quat(q: Quat, what: &str) -> Quat {
+pub(crate) fn check_quat(q: Quat, what: &'static str) -> Quat {
     check_finite(&[q.x, q.y, q.z, q.w], what);
-    assert!(q.length() > 0.0, "{what} must be non-zero");
+    if q.length() <= 0.0 {
+        crate::refusal::zero_quat(what);
+    }
     q.unit()
 }
 
@@ -175,7 +186,7 @@ pub(crate) fn blend_camera(a: Camera, b: Camera, curve: Curve, t: f32, short_arc
     if short_arc && dot < 0.0 {
         (qb.x, qb.y, qb.z, qb.w, dot) = (-qb.x, -qb.y, -qb.z, -qb.w, -dot);
     }
-    let th = acos(dot.clamp(-1.0, 1.0));
+    let th = acos(clamp_f32(dot, -1.0, 1.0));
     let st = sin(th);
     let rot = if dot > 0.9995 || st.abs() <= 1e-6 {
         qa.lerp(qb, w)

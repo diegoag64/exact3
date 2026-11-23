@@ -3,12 +3,14 @@
 
 use crate::pair::{cast, check_ray, overlaps, swept, Found};
 use crate::placed::{place, Placed, Shape};
+use crate::refusal;
 use crate::wide::{outward, W};
-use crate::{count, has, Collider, Seed, Work};
+use crate::{has, Collider, Seed, WorkCell};
+use exact_game_core::data::{shared_sort_by_with, SortScratch};
 use exact_game_core::math::{Pose, Vec3};
 use exact_game_core::{Entity, WorldPose};
 use exact_game_spatial::{self as spatial, InBox, RayRequest, Reader, View};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -177,6 +179,7 @@ pub(crate) struct Scratch {
     rays: Vec<RayRequest>,
     boxes: Vec<InBox>,
     pub(crate) found: Vec<Vec<Entity>>,
+    pub(crate) sort: SortScratch,
     /// Each request the index was asked while a check records them, for one
     /// that tells this crate's allocations from the index's.
     #[cfg(debug_assertions)]
@@ -226,26 +229,25 @@ impl Scratch {
 /// shape cannot be placed at its world pose.
 pub struct Colliders<'a> {
     view: View<'a>,
-    seeds: u32,
     steps: u32,
-    work: Rc<Cell<Work>>,
     scratch: Rc<RefCell<Scratch>>,
+    #[cfg(debug_assertions)]
+    seeds: u32,
+    work: WorkCell,
 }
 
 impl<'a> Colliders<'a> {
-    pub(crate) fn new(
-        view: View<'a>,
-        (seeds, steps): (u32, u32),
-        work: Rc<Cell<Work>>,
-        scratch: Rc<RefCell<Scratch>>,
-    ) -> Colliders<'a> {
-        Colliders {
-            view,
-            seeds,
-            steps,
-            work,
-            scratch,
-        }
+    #[rustfmt::skip]
+    pub(crate) fn new(view: View<'a>, steps: u32, scratch: Rc<RefCell<Scratch>>, _seeds: u32, work: WorkCell) -> Colliders<'a> {
+        Colliders { view, steps, scratch, #[cfg(debug_assertions)] seeds: _seeds, work }
+    }
+
+    #[inline]
+    fn seeds(&self) -> u32 {
+        #[cfg(debug_assertions)]
+        return self.seeds;
+        #[cfg(not(debug_assertions))]
+        0
     }
 
     /// The world, to read while asking.
@@ -263,8 +265,8 @@ impl<'a> Colliders<'a> {
     }
 
     fn place(&self, entity: Entity, collider: &Collider, pose: &Pose) -> Placed {
-        place(&collider.shape, collider.offset, pose, self.seeds)
-            .unwrap_or_else(|why| panic!("the collider of {entity} cannot be placed: {why}"))
+        place(&collider.shape, collider.offset, pose, self.seeds())
+            .unwrap_or_else(|why| refusal::collider_unplaced(entity, why))
     }
 
     /// A candidate's collider, placed, unless the filter passes it by: sensors
@@ -276,51 +278,56 @@ impl<'a> Colliders<'a> {
         let reader = self.view.reader();
         let collider = *reader.get::<Collider>(e)?;
         let pose = reader.get::<WorldPose>(e)?.0;
-        let sensors = always || filter.sensors || has(self.seeds, Seed::SensorsBlock);
-        let mask = match has(self.seeds, Seed::LayersIgnored) {
+        let sensors = always || filter.sensors || has(self.seeds(), Seed::SensorsBlock);
+        let mask = match has(self.seeds(), Seed::LayersIgnored) {
             true => u32::MAX,
             false => filter.layers,
         };
         let layered = filter.unlayered || collider.on & mask != 0;
         let seen = layered && (sensors || !collider.sensor);
-        count(&self.work, |c| c.tested += u64::from(seen));
+        self.work.bump(|c| c.tested += u64::from(seen));
         seen.then(|| self.place(e, &collider, &pose))
+    }
+
+    fn prepare_found(&self, n: usize, found: &mut Vec<Vec<Entity>>) -> bool {
+        if has(self.seeds(), Seed::FreshLists) {
+            *found = Vec::new();
+        }
+        if found.len() < n {
+            found.resize_with(n, Vec::new);
+        }
+        if has(self.seeds(), Seed::QueryScansAll) {
+            let reader = self.view.reader();
+            for f in &mut found[..n] {
+                f.clear();
+                reader
+                    .query::<&Collider>()
+                    .for_each_entity(|e, _| f.push(e));
+            }
+            return true;
+        }
+        false
     }
 
     /// Each request's candidates into the first lists of `found`, which grows to
     /// hold them; under its seed, every collider.
     fn found<Q: spatial::Ask>(&self, requests: &[Q], found: &mut Vec<Vec<Entity>>) {
         let n = requests.len();
-        if has(self.seeds, Seed::FreshLists) {
-            *found = Vec::new();
+        if !self.prepare_found(n, found) {
+            self.view.candidates_each(requests, &mut found[..n]);
         }
-        if found.len() < n {
-            found.resize_with(n, Vec::new);
-        }
-        let found = &mut found[..n];
-        match has(self.seeds, Seed::QueryScansAll) {
-            true => {
-                let reader = self.view.reader();
-                for f in found.iter_mut() {
-                    f.clear();
-                    reader
-                        .query::<&Collider>()
-                        .for_each_entity(|e, _| f.push(e));
-                }
-            }
-            false => self.view.candidates_each(requests, found),
-        }
-        let given = found.iter().map(|f| f.len() as u64).sum::<u64>();
-        count(&self.work, |c| c.candidates += given);
+        self.work.bump(|c| {
+            c.candidates += found[..n].iter().map(|f| f.len() as u64).sum::<u64>();
+        });
     }
 
     fn found_hit(&self, e: Entity, f: Found) -> Hit {
-        count(&self.work, |c| c.exhausted += u64::from(f.exhausted));
+        self.work.bump(|c| c.exhausted += u64::from(f.exhausted));
         Hit::of(e, &f.touch())
     }
 
     /// Calls `hit` with each hit of each ray, by the ray's place.
-    fn ray_hits(&self, rays: &[Ray], mut hit: impl FnMut(usize, Hit)) {
+    fn ray_hits(&self, rays: &[Ray], hit: &mut dyn FnMut(usize, Hit)) {
         let mut scratch = self.scratch.borrow_mut();
         let s = &mut *scratch;
         s.dirs.clear();
@@ -331,7 +338,7 @@ impl<'a> Colliders<'a> {
                 origin: q.origin,
                 direction: q.direction,
                 max: Some(q.max),
-                filter: q.filter.spatial(self.seeds),
+                filter: q.filter.spatial(self.seeds()),
             });
         }
         s.note(true);
@@ -359,7 +366,7 @@ impl<'a> Colliders<'a> {
     pub fn raycast_each(&self, rays: &[Ray], out: &mut [Option<Hit>]) {
         batch(rays.len(), out.len());
         out.fill(None);
-        self.ray_hits(rays, |r, h| first(&mut out[r], h));
+        self.ray_hits(rays, &mut |r, h| first(&mut out[r], h));
     }
 
     /// Every collider the ray enters within its greatest distance.
@@ -370,12 +377,20 @@ impl<'a> Colliders<'a> {
         out
     }
 
+    fn sort_hits(&self, out: &mut [Vec<Hit>]) {
+        let order: fn(&Hit, &Hit) -> Ordering = Hit::order;
+        let mut scratch = self.scratch.borrow_mut();
+        for o in out {
+            shared_sort_by_with(o, &mut scratch.sort, order);
+        }
+    }
+
     /// [`Colliders::raycast_all`] for each ray, into the list of the same place.
     pub fn raycast_all_each(&self, rays: &[Ray], out: &mut [Vec<Hit>]) {
         batch(rays.len(), out.len());
         out.iter_mut().for_each(Vec::clear);
-        self.ray_hits(rays, |r, h| out[r].push(h));
-        out.iter_mut().for_each(|o| o.sort_unstable_by(Hit::order));
+        self.ray_hits(rays, &mut |r, h| out[r].push(h));
+        self.sort_hits(out);
     }
 
     /// The box a placed shape's candidates are asked for: its bounds, rounded
@@ -388,7 +403,7 @@ impl<'a> Colliders<'a> {
         InBox {
             min,
             max,
-            filter: filter.spatial(self.seeds),
+            filter: filter.spatial(self.seeds()),
         }
     }
 
@@ -479,7 +494,7 @@ impl<'a> Colliders<'a> {
     }
 
     /// Calls `hit` with each hit of each cast, by the cast's place.
-    fn sweep_hits(&self, casts: &[Cast], mut hit: impl FnMut(usize, Hit)) {
+    fn sweep_hits(&self, casts: &[Cast], hit: &mut dyn FnMut(usize, Hit)) {
         let mut scratch = self.scratch.borrow_mut();
         let s = &mut *scratch;
         s.shapes.clear();
@@ -487,10 +502,9 @@ impl<'a> Colliders<'a> {
         s.boxes.clear();
         for c in casts {
             let m = c.motion;
-            assert!(
-                m.x.is_finite() && m.y.is_finite() && m.z.is_finite(),
-                "a sweep's motion is {m:?}; give it finite coordinates"
-            );
+            if !(m.x.is_finite() && m.y.is_finite() && m.z.is_finite()) {
+                refusal::sweep_motion(m.x, m.y, m.z);
+            }
             let (shape, motion) = (request(&c.shape, &c.pose), W::of(m));
             s.boxes
                 .push(self.boxed(shape.swept_bounds(motion), &c.filter));
@@ -522,7 +536,7 @@ impl<'a> Colliders<'a> {
     pub fn sweep_each(&self, casts: &[Cast], out: &mut [Option<Hit>]) {
         batch(casts.len(), out.len());
         out.fill(None);
-        self.sweep_hits(casts, |r, h| first(&mut out[r], h));
+        self.sweep_hits(casts, &mut |r, h| first(&mut out[r], h));
     }
 
     /// Every collider the shape touches as it moves along its motion, each where
@@ -538,15 +552,17 @@ impl<'a> Colliders<'a> {
     pub fn sweep_all_each(&self, casts: &[Cast], out: &mut [Vec<Hit>]) {
         batch(casts.len(), out.len());
         out.iter_mut().for_each(Vec::clear);
-        self.sweep_hits(casts, |r, h| out[r].push(h));
-        out.iter_mut().for_each(|o| o.sort_unstable_by(Hit::order));
+        self.sweep_hits(casts, &mut |r, h| out[r].push(h));
+        self.sort_hits(out);
     }
 }
 
 /// Refuses a batch with a result for other than each request.
 #[track_caller]
 fn batch(requests: usize, results: usize) {
-    assert_eq!(requests, results, "a batch has one result for each request");
+    if requests != results {
+        refusal::batch_mismatch(requests, results);
+    }
 }
 
 /// Keeps the first of two hits in their order.
@@ -559,6 +575,5 @@ fn first(best: &mut Option<Hit>, h: Hit) {
 /// A request's shape, placed, refused by name when it cannot be.
 #[track_caller]
 fn request(shape: &Shape, pose: &Pose) -> Placed {
-    place(shape, Vec3::ZERO, pose, 0)
-        .unwrap_or_else(|why| panic!("a query's shape cannot be placed: {why}"))
+    place(shape, Vec3::ZERO, pose, 0).unwrap_or_else(|why| refusal::query_unplaced(why))
 }

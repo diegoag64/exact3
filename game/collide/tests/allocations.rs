@@ -220,6 +220,7 @@ fn seeded_an_index_that_works_in_fresh_scratch_is_refused() {
     assert!(why.contains("the index"), "{why}");
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_queries_that_ask_into_fresh_lists_are_refused() {
     match own_share(&[collide::Seed::FreshLists], &[]) {

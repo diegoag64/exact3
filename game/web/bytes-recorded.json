@@ -15,5 +15,18 @@
       {"bytes": 7197, "for": "A scope reruns only when something it read changed, and a present is published whole: read recording, the index from a read to its scopes, staging."},
       {"bytes": 3059, "for": "Prepared row values and indexes make publication infallible, with replaced values retired after commit."}
     ]
+  },
+  "lantern-field": {
+    "total": 211724,
+    "grow": [
+      {"bytes": 2575, "for": "shared capability refusal sink, restored exact sentences, f64 receipts, and unconditional clamp-bound checks"},
+      {"bytes": 4872, "for": "Read-tracked presentation and its transaction, less the ordered map the spatial index no longer has."}
+    ]
+  },
+  "lantern-field-stable": {
+    "total": 248636,
+    "grow": [
+      {"bytes": 7052, "for": "Read-tracked presentation and its transaction, less the ordered map the spatial index no longer has."}
+    ]
   }
 }

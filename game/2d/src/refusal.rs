@@ -1,9 +1,10 @@
 //! Delivery refusals retain their code and arguments without formatting a sentence.
 #![allow(unexpected_cfgs)]
 
-pub use exact_game_render_core::refusal::{Argument, Refusal};
+pub use exact_game_core::data::refusal::{Argument, Refusal};
 
 #[cfg(any(
+    exact_delivery_refusals,
     exact_2d_delivery_refusals,
     all(target_arch = "wasm32", not(debug_assertions))
 ))]
@@ -14,16 +15,16 @@ fn raise(code: &'static str, arguments: Vec<Argument>) -> ! {
         broken.clear();
         broken
     };
-    exact_game_render_core::refusal::raise_refusal(Refusal { code, arguments })
+    exact_game_core::data::refusal::raise_refusal(Refusal { code, arguments })
 }
 
 macro_rules! refusals {
     ($( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
         $( pub(crate) fn $name($($arg: $ty),*) -> ! {
             let _ = ($(&$arg),*);
-            #[cfg(not(any(exact_2d_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions)))))]
+            #[cfg(not(any(exact_delivery_refusals, exact_2d_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions)))))]
             panic!($message);
-            #[cfg(any(exact_2d_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions))))]
+            #[cfg(any(exact_delivery_refusals, exact_2d_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions))))]
             raise($code, vec![$($arg.into()),*]);
         } )*
     };

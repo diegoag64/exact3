@@ -2,8 +2,8 @@
 //! with clamped pitch and clearance-aware arm distance along the camera arm.
 
 use crate::math::{
-    check_finite, check_ge0, check_lens, check_pos, hold_if_empty, pose, safe_lens, smooth_angle,
-    smooth_f32,
+    check_finite, check_ge0, check_lens, check_pos, clamp_f32, hold_if_empty, pose, safe_lens,
+    smooth_angle, smooth_f32,
 };
 use crate::{is_fault, rig_impl, Hook, RigTick, Shot};
 use exact_game_core::{Camera, Entity, Lens, Read, Saved, Stored, WorldPose};
@@ -144,10 +144,9 @@ impl Orbit {
     pub fn pitch_limits(mut self, min: f32, max: f32) -> Self {
         let pole = core::f32::consts::FRAC_PI_2;
         check_finite(&[min, max], "pitch_limits");
-        assert!(
-            -pole < min && min <= max && max < pole,
-            "invalid pitch limits"
-        );
+        if !(-pole < min && min <= max && max < pole) {
+            crate::refusal::orbit_pitch();
+        }
         self.pitch_range = (min, max);
         self
     }
@@ -169,7 +168,9 @@ impl Orbit {
     /// Sets arm distance half-lives for shortening and recovery (`0 <= shorten <= recover`).
     pub fn distance_half_lives(mut self, shorten: f32, recover: f32) -> Self {
         check_ge0(&[shorten, recover], "orbit distance half-life");
-        assert!(shorten <= recover, "recover must be >= shorten");
+        if shorten > recover {
+            crate::refusal::orbit_recover();
+        }
         self.dist_hl = (shorten, recover);
         self
     }
@@ -211,10 +212,10 @@ impl Orbit {
             .unwrap_or((self.m.yaw, self.m.pitch));
         check_finite(&[tyaw, raw_p], "aim angles");
         let (pmin, pmax) = self.pitch_range;
-        let tp = raw_p.clamp(pmin, pmax);
+        let tp = clamp_f32(raw_p, pmin, pmax);
         let hl_a = if self.m.ready { self.aim_hl } else { 0.0 };
         self.m.yaw = smooth_angle(self.m.yaw, tyaw, hl_a, 1e-5);
-        self.m.pitch = smooth_angle(self.m.pitch, tp, hl_a, 1e-5).clamp(pmin, pmax);
+        self.m.pitch = clamp_f32(smooth_angle(self.m.pitch, tp, hl_a, 1e-5), pmin, pmax);
         let rot = (Quat::from_axis_angle(Vec3::Y, self.m.yaw)
             * Quat::from_axis_angle(Vec3::X, self.m.pitch))
         .unit();
@@ -239,7 +240,7 @@ impl Orbit {
                 };
                 let f = c.clear(w, pivot, to);
                 check_finite(&[f], "Clearance::clear");
-                f.clamp(0.0, 1.0)
+                clamp_f32(f, 0.0, 1.0)
             }
             _ => 1.0,
         };

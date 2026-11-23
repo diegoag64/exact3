@@ -1,9 +1,12 @@
 //! Batched school steering (separation, alignment, cohesion) over `exact-game-spatial`.
 
-use crate::motion::{check_ge0, check_pose, forward_of, motion, w_add, w_len, w_sub, w_unit_v, wp};
+use crate::motion::{
+    check_ge0, check_pose, forward_of, motion, w_add, w_len, w_scale, w_sub, w_unit_v, wp,
+};
 #[cfg(debug_assertions)]
 use crate::motion::{proj, unit_or, Wide};
 use crate::{is_fault, Plane, Steer};
+use exact_game_core::data::{shared_sort_by_with, SortScratch};
 use exact_game_core::{Entity, WorldPose};
 use exact_game_math::{sin_cos, sqrt, Pose, Vec3};
 use exact_game_spatial::{Filter, Near, Nearest, View};
@@ -93,7 +96,7 @@ fn steer_one(entity: Entity, from: Pose, nb: &[(Entity, Pose)], rule: &SchoolRul
         let d = w_len(away);
         if sep_r > 0.0 && d < sep_r {
             let push = match d > 0.0 {
-                true => away.map(|x| x * ((1.0 - d / sep_r) / d)),
+                true => w_scale(away, (1.0 - d / sep_r) / d),
                 false => wp(coincident_dir(entity, oe, pl), pl),
             };
             w_add(&mut apart, push, 1.0);
@@ -111,7 +114,11 @@ fn steer_one(entity: Entity, from: Pose, nb: &[(Entity, Pose)], rule: &SchoolRul
         }
         return motion(from, unit_or(proj(w32, pl), ahead), max_s, rule.limits);
     }
-    let [w_sep, w_ali, w_coh] = [rule.separation, rule.alignment, rule.cohesion].map(f64::from);
+    let (w_sep, w_ali, w_coh) = (
+        f64::from(rule.separation),
+        f64::from(rule.alignment),
+        f64::from(rule.cohesion),
+    );
     let mut want = wp(ahead, pl);
     w_add(&mut want, apart, w_sep);
     if !nb.is_empty() {
@@ -137,7 +144,7 @@ fn scan_all(movers: &[Entity], poses: &[Pose], rule: &SchoolRule, out: &mut [Ste
     use crate::motion::{w_dot, wide};
     let (mut returned, mut visits) = (0u64, 0u64);
     let r2 = f64::from(rule.radius) * f64::from(rule.radius);
-    let (mut cands, mut chosen) = (Vec::new(), Vec::new());
+    let (mut cands, mut chosen, mut sort) = (Vec::new(), Vec::new(), SortScratch::new());
     for (i, (&e, &from)) in movers.iter().zip(poses).enumerate() {
         let fw = wide(from.translation);
         cands.clear();
@@ -151,9 +158,11 @@ fn scan_all(movers: &[Entity], poses: &[Pose], rule: &SchoolRule, out: &mut [Ste
                 }
             }
         }
-        cands.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.index.cmp(&b.1.index)));
+        shared_sort_by_with(&mut cands, &mut sort, |a, b| {
+            a.0.total_cmp(&b.0).then(a.1.index.cmp(&b.1.index))
+        });
         cands.truncate(rule.max_neighbours);
-        cands.sort_unstable_by_key(|c| c.1.index);
+        shared_sort_by_with(&mut cands, &mut sort, |a, b| a.1.index.cmp(&b.1.index));
         visits += cands.len() as u64;
         chosen.clear();
         chosen.extend(cands.iter().map(|&(_, oe, op)| (oe, op)));
@@ -169,16 +178,14 @@ fn school_impl(
     out: &mut [Steer],
 ) -> (u64, u64) {
     let (ml, ol) = (movers.len(), out.len());
-    assert!(ml == ol, "school_each: `out.len()` ({ol}) does not equal `movers.len()` ({ml}); resize `out` to match `movers.len()`");
-    for (name, val) in [
-        ("rule.radius", r.radius),
-        ("rule.separation_radius", r.separation_radius),
-        ("rule.separation", r.separation),
-        ("rule.alignment", r.alignment),
-        ("rule.cohesion", r.cohesion),
-    ] {
-        check_ge0(name, val);
+    if ml != ol {
+        crate::refusal::school_len(ol, ml);
     }
+    check_ge0("rule.radius", r.radius);
+    check_ge0("rule.separation_radius", r.separation_radius);
+    check_ge0("rule.separation", r.separation);
+    check_ge0("rule.alignment", r.alignment);
+    check_ge0("rule.cohesion", r.cohesion);
     if ml == 0 {
         return (0, 0);
     }
@@ -186,7 +193,7 @@ fn school_impl(
     let mut poses = Vec::with_capacity(ml);
     for (i, &e) in movers.iter().enumerate() {
         let Some(wp) = reader.get::<WorldPose>(e) else {
-            panic!("school_each: `movers[{i}]` ({e:?}) has no `WorldPose`; spawn `Transform` and propagate poses before calling `school_each`");
+            crate::refusal::school_missing_pose(i, e.index, e.generation);
         };
         check_pose("mover WorldPose", wp.0);
         poses.push(wp.0);
@@ -199,33 +206,52 @@ fn school_impl(
     let k = r
         .max_neighbours
         .saturating_add(usize::from(r.max_neighbours > 0 && !ov));
-    let flt = |e| if ov { r.filter.except(e) } else { r.filter };
-    let req = |(&e, &p): (&Entity, &Pose)| Nearest {
-        point: p.translation,
-        max: Some(r.radius),
-        k,
-        filter: flt(e),
-    };
-    let reqs: Vec<Nearest> = movers.iter().zip(&poses).map(req).collect();
+    let mut reqs = Vec::with_capacity(ml);
+    for i in 0..ml {
+        let filter = if ov {
+            r.filter.except(movers[i])
+        } else {
+            r.filter
+        };
+        reqs.push(Nearest {
+            point: poses[i].translation,
+            max: Some(r.radius),
+            k,
+            filter,
+        });
+    }
     let mut batches: Vec<Vec<Near>> = vec![Vec::new(); ml];
     view.nearest_each(&reqs, &mut batches);
     let idx_order = is_fault!(r.limits, IndexOrder);
     let mut chosen = Vec::with_capacity(r.max_neighbours);
+    let mut sort = SortScratch::new();
     let (mut returned, mut visits) = (0u64, 0u64);
-    for (i, ((&e, &from), found)) in movers.iter().zip(&poses).zip(&mut batches).enumerate() {
-        returned += found.len() as u64;
-        found.retain(|n| n.entity != e);
-        found.truncate(r.max_neighbours);
-        if !idx_order {
-            found.sort_unstable_by_key(|n| n.entity.index);
+    for (i, found) in batches.iter_mut().enumerate() {
+        let (e, from) = (movers[i], poses[i]);
+        if cfg!(debug_assertions) {
+            returned += found.len() as u64;
         }
-        visits += found.len() as u64;
+        let mut keep = 0;
+        for read in 0..found.len() {
+            if found[read].entity != e {
+                found[keep] = found[read];
+                keep += 1;
+            }
+        }
+        found.truncate(keep.min(r.max_neighbours));
+        if !idx_order {
+            shared_sort_by_with(found, &mut sort, |a, b| a.entity.index.cmp(&b.entity.index));
+        }
+        if cfg!(debug_assertions) {
+            visits += found.len() as u64;
+        }
         chosen.clear();
-        chosen.extend(found.iter().filter_map(|n| {
-            let wp = reader.get::<WorldPose>(n.entity)?;
-            check_pose("neighbour WorldPose", wp.0);
-            Some((n.entity, wp.0))
-        }));
+        for n in found.iter() {
+            if let Some(wp) = reader.get::<WorldPose>(n.entity) {
+                check_pose("neighbour WorldPose", wp.0);
+                chosen.push((n.entity, wp.0));
+            }
+        }
         out[i] = steer_one(e, from, &chosen, r);
     }
     (returned, visits)

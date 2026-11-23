@@ -80,6 +80,7 @@
 
 use crate::{has, Kinematic, Seed};
 use exact_game_collide::{self as collide, Cast, Colliders, Filter, Hit, Ray, Shape};
+use exact_game_core::data::{shared_sort_by_with, SortScratch};
 use exact_game_core::math::{self, Pose, Vec3};
 use exact_game_core::{Data, Entity, Transform, World};
 use std::cell::RefCell;
@@ -176,13 +177,9 @@ impl Character {
             && self.skin > 0.0
             && self.skin < self.radius
             && plane;
-        assert!(
-            ok,
-            "the character {e} is {self:?}; give it a radius above zero, a height of at \
-             least twice its radius, a slope from zero to below a right angle, a step and a \
-             snap of at least zero, a skin above zero and below its radius, and a plane, if \
-             any, of a finite normal that is not zero"
-        );
+        if !ok {
+            crate::refusal::character_invalid(e, *self);
+        }
     }
 }
 
@@ -220,29 +217,31 @@ pub struct Walked {
 pub fn walk(w: &mut World, e: Entity, motion: Vec3) -> Walked {
     let c = *w
         .get::<Character>(e)
-        .unwrap_or_else(|| panic!("{e} has no Character; give it one before walking it"));
+        .unwrap_or_else(|| crate::refusal::missing_character(e.index, e.generation));
     c.check(e);
-    assert!(
-        motion.x.is_finite() && motion.y.is_finite() && motion.z.is_finite(),
-        "the motion of the character {e} is {motion:?}; give it finite coordinates"
-    );
-    assert!(
-        w.parent(e).is_none(),
-        "the character {e} has a parent; a character is a root of the hierarchy, so its \
-         transform is where it is in the world"
-    );
+    if !(motion.x.is_finite() && motion.y.is_finite() && motion.z.is_finite()) {
+        crate::refusal::non_finite_motion(e.index, e.generation, motion.x, motion.y, motion.z);
+    }
+    if w.parent(e).is_some() {
+        crate::refusal::character_has_parent(e.index, e.generation);
+    }
     let start = w
         .get::<Transform>(e)
-        .unwrap_or_else(|| panic!("the character {e} has no Transform; give it one"))
+        .unwrap_or_else(|| crate::refusal::missing_transform(e.index, e.generation))
         .0
         .translation;
     let me = w.capability_mut::<Kinematic>();
-    let (seeds, hits) = (me.seeds, std::mem::take(&mut me.hits));
+    let (seeds, hits, sort) = (
+        me.seeds(),
+        std::mem::take(&mut me.hits),
+        std::mem::take(&mut me.sort),
+    );
     w.propagate();
-    let mover = Mover::new(collide::of(w), c, e, seeds, hits);
+    let mover = Mover::new(collide::of(w), c, e, seeds, hits, sort);
     let (end, walked) = mover.walk(start, motion);
-    let hits = mover.hits.into_inner();
-    w.capability_mut::<Kinematic>().hits = hits;
+    let (hits, sort) = mover.hits.into_inner();
+    let me = w.capability_mut::<Kinematic>();
+    (me.hits, me.sort) = (hits, sort);
     if end != start || has(seeds, Seed::NeverRests) {
         w.require_mut::<Transform>(e).0.translation = end;
     }
@@ -263,9 +262,10 @@ struct Mover<'a> {
     least: f32,
     /// The plane's unit normal.
     plane: Option<Vec3>,
+    #[cfg(debug_assertions)]
     seeds: u32,
-    /// The hits of the last sweep, kept from walk to walk.
-    hits: RefCell<Vec<Hit>>,
+    /// The hits of the last sweep and sort scratch, kept from walk to walk.
+    hits: RefCell<(Vec<Hit>, SortScratch)>,
 }
 
 /// A vector's level part.
@@ -299,7 +299,14 @@ fn toward(x: f32, to: f32) -> f32 {
 }
 
 impl<'a> Mover<'a> {
-    fn new(view: Colliders<'a>, c: Character, e: Entity, seeds: u32, hits: Vec<Hit>) -> Mover<'a> {
+    fn new(
+        view: Colliders<'a>,
+        c: Character,
+        e: Entity,
+        seeds: u32,
+        hits: Vec<Hit>,
+        sort: SortScratch,
+    ) -> Mover<'a> {
         let half_height = c.height * 0.5 - c.radius;
         let body = Shape::Capsule {
             radius: c.radius,
@@ -321,15 +328,24 @@ impl<'a> Mover<'a> {
             cos: math::cos(c.slope),
             least: c.skin * 0.125,
             plane: c.plane.map(Vec3::normalize_or_zero),
+            #[cfg(debug_assertions)]
             seeds,
-            hits: RefCell::new(hits),
+            hits: RefCell::new((hits, sort)),
         }
+    }
+
+    #[inline]
+    fn seeds(&self) -> u32 {
+        #[cfg(debug_assertions)]
+        return self.seeds;
+        #[cfg(not(debug_assertions))]
+        0
     }
 
     /// A vector held to the plane, if there is one.
     fn flat(&self, v: Vec3) -> Vec3 {
         match self.plane {
-            Some(n) if !has(self.seeds, Seed::PlaneIgnored) => v - n * v.dot(n),
+            Some(n) if !has(self.seeds(), Seed::PlaneIgnored) => v - n * v.dot(n),
             _ => v,
         }
     }
@@ -339,7 +355,7 @@ impl<'a> Mover<'a> {
     /// the plane meets the surface, the way the motion leans.
     fn turned(&self, v: Vec3, n: Vec3) -> Vec3 {
         let line = match self.plane {
-            Some(m) if !has(self.seeds, Seed::PlaneIgnored) => m.cross(n).normalize_or_zero(),
+            Some(m) if !has(self.seeds(), Seed::PlaneIgnored) => m.cross(n).normalize_or_zero(),
             _ => return along(v, n),
         };
         match line.dot(v) {
@@ -366,7 +382,7 @@ impl<'a> Mover<'a> {
         let cast = self.cast(p, motion, shape);
         let mut hits = self.hits.borrow_mut();
         self.view
-            .sweep_all_each(slice::from_ref(&cast), slice::from_mut(&mut *hits));
+            .sweep_all_each(slice::from_ref(&cast), slice::from_mut(&mut hits.0));
     }
 
     /// The first thing the capsule's skin meets as it moves by `motion` from
@@ -380,7 +396,7 @@ impl<'a> Mover<'a> {
             false => Vec3::ZERO,
         };
         let mut room = self.c.skin;
-        for h in self.hits.borrow().iter() {
+        for h in self.hits.borrow().0.iter() {
             let closing = -dir.dot(h.normal);
             if h.distance > 0.0 || closing > PASSING {
                 return (Some(*h), room);
@@ -397,7 +413,7 @@ impl<'a> Mover<'a> {
     /// overlaps nothing, or at `from`, which overlaps nothing.
     fn commit(&self, from: Vec3, to: Vec3, room: f32) -> Vec3 {
         let rounding = (far(from).max(far(to)) + (to - from).length()) * (1.0 / 2_097_152.0);
-        if rounding * 2.0 < room || has(self.seeds, Seed::Unrounded) {
+        if rounding * 2.0 < room || has(self.seeds(), Seed::Unrounded) {
             return to;
         }
         let mut q = to;
@@ -422,11 +438,11 @@ impl<'a> Mover<'a> {
     /// tolerance.
     fn clear(&self, q: Vec3) -> bool {
         self.sweep_all(q, Vec3::ZERO, self.body);
-        self.hits.borrow().iter().all(|h| h.depth <= 0.0)
+        self.hits.borrow().0.iter().all(|h| h.depth <= 0.0)
     }
 
     fn walkable(&self, n: Vec3) -> bool {
-        let slack = match has(self.seeds, Seed::SlopeLoose) {
+        let slack = match has(self.seeds(), Seed::SlopeLoose) {
             true => 1e-4,
             false => SLOPE,
         };
@@ -435,7 +451,7 @@ impl<'a> Mover<'a> {
 
     /// Whether a move of this length toward a surface, or a slide, is made.
     fn makes(&self, d: f32) -> bool {
-        d > self.least || has(self.seeds, Seed::NeverRests) && d > 0.0
+        d > self.least || has(self.seeds(), Seed::NeverRests) && d > 0.0
     }
 
     /// Whether a contact holds the capsule up: ground it walks, or a ledge, the
@@ -527,9 +543,12 @@ impl<'a> Mover<'a> {
     /// the deepest.
     fn within(&self, p: Vec3, shape: Shape) -> Option<Hit> {
         self.sweep_all(p, Vec3::ZERO, shape);
-        let mut hits = self.hits.borrow_mut();
+        let mut guard = self.hits.borrow_mut();
+        let (hits, sort) = &mut *guard;
         hits.retain(|h| h.depth > 0.0);
-        hits.sort_unstable_by(|a, b| b.depth.total_cmp(&a.depth).then(a.entity.cmp(&b.entity)));
+        let order: fn(&Hit, &Hit) -> std::cmp::Ordering =
+            |a, b| b.depth.total_cmp(&a.depth).then(a.entity.cmp(&b.entity));
+        shared_sort_by_with(hits, sort, order);
         hits.first().copied()
     }
 
@@ -538,7 +557,8 @@ impl<'a> Mover<'a> {
     /// it cannot be moved out.
     fn out(&self, start: Vec3) -> Result<Vec3, Entity> {
         let skin = self.c.skin;
-        if has(self.seeds, Seed::DeepestAndSkin) {
+        #[cfg(debug_assertions)]
+        if has(self.seeds(), Seed::DeepestAndSkin) {
             let mut p = start;
             for _ in 0..OUT {
                 let Some(h) = self.within(p, self.body) else {
@@ -563,7 +583,7 @@ impl<'a> Mover<'a> {
             least = deep;
             p += self.push(p, skin);
         }
-        let within = self.hits.borrow().first().map_or(0.0, |h| h.depth);
+        let within = self.hits.borrow().0.first().map_or(0.0, |h| h.depth);
         let ease = (skin * EASE).max(far(p) * (1.0 / 1_048_576.0));
         match first.is_some() || within > ease {
             true => Ok(self.ease(p)),
@@ -577,7 +597,7 @@ impl<'a> Mover<'a> {
     /// rounding of a position near `p`.
     fn push(&self, p: Vec3, off: f32) -> Vec3 {
         let mut push = Vec3::ZERO;
-        for h in self.hits.borrow().iter() {
+        for h in self.hits.borrow().0.iter() {
             let u = self.flat(h.normal).normalize_or_zero();
             let c = u.dot(h.normal);
             if c < 1.0 / 1024.0 {
@@ -627,27 +647,25 @@ impl<'a> Mover<'a> {
                 break;
             }
             let dir = left * (1.0 / length);
-            let (found, room, travel) = match has(self.seeds, Seed::FixedReach) {
-                true => {
-                    let found =
-                        self.view
-                            .sweep(&self.cast(p, dir * (length + 16.0 * skin), self.body));
-                    let back = |h: &Hit| match -dir.dot(h.normal) {
-                        cos if cos > 0.0 => skin / cos,
-                        _ => f32::INFINITY,
-                    };
-                    let travel =
-                        found.map_or(length, |h| (h.distance - back(&h)).clamp(0.0, length));
-                    (found, skin, travel)
-                }
-                false => {
-                    let (found, room) = self.first(p, left);
-                    (
-                        found,
-                        room,
-                        found.map_or(length, |h| h.distance.min(length)),
-                    )
-                }
+            let (found, room, travel) = if has(self.seeds(), Seed::FixedReach) {
+                let found = self
+                    .view
+                    .sweep(&self.cast(p, dir * (length + 16.0 * skin), self.body));
+                let back = |h: &Hit| match -dir.dot(h.normal) {
+                    cos if cos > 0.0 => skin / cos,
+                    _ => f32::INFINITY,
+                };
+                let travel = found.map_or(length, |h| {
+                    exact_game_core::data::refusal::clamp_f32(h.distance - back(&h), 0.0, length)
+                });
+                (found, skin, travel)
+            } else {
+                let (found, room) = self.first(p, left);
+                (
+                    found,
+                    room,
+                    found.map_or(length, |h| h.distance.min(length)),
+                )
             };
             let Some(h) = found.filter(|_| travel < length) else {
                 p = self.commit(p, p + left, room);
@@ -692,7 +710,7 @@ impl<'a> Mover<'a> {
                 planes[met] = n;
                 met += 1;
             }
-            left = match has(self.seeds, Seed::NoSlide) {
+            left = match has(self.seeds(), Seed::NoSlide) {
                 true => Vec3::ZERO,
                 false => self.flat(v),
             };
@@ -704,9 +722,9 @@ impl<'a> Mover<'a> {
     /// than its step above `base`, each leg held to the plane; `None` where that
     /// does not get it across, or the plane leaves it no rise.
     fn step(&self, p: Vec3, forward: Vec3, base: f32) -> Option<Vec3> {
-        let (skin, any) = (self.c.skin, has(self.seeds, Seed::AnyStep));
+        let (skin, any) = (self.c.skin, has(self.seeds(), Seed::AnyStep));
         let height = if any { self.c.step * 10.0 } else { self.c.step };
-        let hold = |v: Vec3| match has(self.seeds, Seed::StepUnprojected) {
+        let hold = |v: Vec3| match has(self.seeds(), Seed::StepUnprojected) {
             true => v,
             false => self.flat(v),
         };
@@ -716,7 +734,7 @@ impl<'a> Mover<'a> {
             return None;
         }
         let up = lift * (1.0 / reach);
-        let (found, room) = match has(self.seeds, Seed::CeilingIgnored) {
+        let (found, room) = match has(self.seeds(), Seed::CeilingIgnored) {
             true => (None, skin),
             false => self.first(p, lift),
         };

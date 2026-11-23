@@ -2,7 +2,7 @@
 
 use crate::library::ClipId;
 use crate::{seeded, Seeded};
-use exact_game_core::data::{DecodeError, Reader, Shape, Writer};
+use exact_game_core::data::{shared_sort_by, DecodeError, Reader, Shape, Writer};
 use exact_game_core::math::{Lerp, Quat, Vec2, Vec3};
 use exact_game_core::Data;
 use std::fmt;
@@ -274,7 +274,7 @@ impl Draft {
 
     /// The clip, refused when a channel, a key or a marker is not one it can hold.
     pub fn finish(mut self) -> Result<Clip, ClipError> {
-        self.0.markers.sort_by_key(|m| m.tick);
+        shared_sort_by(&mut self.0.markers, |a, b| a.tick.cmp(&b.tick));
         check(&self.0)?;
         Ok(Clip::of(self.0))
     }
@@ -450,7 +450,11 @@ fn power(
 }
 
 fn eval(c: &[[f64; 4]; 4], s: f64) -> [f64; 4] {
-    [0, 1, 2, 3].map(|i| c[0][i] + s * (c[1][i] + s * (c[2][i] + s * c[3][i])))
+    let mut out = [0.0; 4];
+    for i in 0..4 {
+        out[i] = c[0][i] + s * (c[1][i] + s * (c[2][i] + s * c[3][i]));
+    }
+    out
 }
 
 /// A channel's value at `pos` ticks in 16.16 fixed point, held before the first key
@@ -474,7 +478,7 @@ pub(crate) fn value_at(c: &Channel, pos: u64, seeded: Seeded) -> ([f32; 4], bool
         }
         Interp::Cubic { out, into } => {
             let v = eval(&power(c.kind, a.value, b.value, (out, into), span), s);
-            let v = v.map(|x| x as f32);
+            let v = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32];
             match c.kind {
                 Kind::Rotation => Quat::unpack(v).normalize().pack(),
                 _ => v,
@@ -494,10 +498,14 @@ fn dot(a: [f32; 4], b: [f32; 4]) -> f32 {
 fn mix(kind: Kind, a: [f32; 4], b: [f32; 4], t: f64) -> [f32; 4] {
     match kind {
         Kind::Rotation => Quat::unpack(a).lerp(Quat::unpack(b), t as f32).pack(),
-        _ => [0, 1, 2, 3].map(|i| {
-            let (a, b) = (f64::from(a[i]), f64::from(b[i]));
-            (a + (b - a) * t) as f32
-        }),
+        _ => {
+            let mut out = [0.0; 4];
+            for i in 0..4 {
+                let (a, b) = (f64::from(a[i]), f64::from(b[i]));
+                out[i] = (a + (b - a) * t) as f32;
+            }
+            out
+        }
     }
 }
 
@@ -525,7 +533,12 @@ pub(crate) fn blend(kind: Kind, values: &[([f32; 4], f32, bool)], seeded: Seeded
         };
         (0..4).for_each(|i| sum[i] += f64::from(value[i]) * side);
     }
-    let v = sum.map(|x| (x / total) as f32);
+    let v = [
+        (sum[0] / total) as f32,
+        (sum[1] / total) as f32,
+        (sum[2] / total) as f32,
+        (sum[3] / total) as f32,
+    ];
     match kind {
         Kind::Rotation => Quat::unpack(v).normalize().pack(),
         _ => v,
@@ -552,7 +565,7 @@ const TIE: f64 = 1e-3;
 fn positive(q: [f32; 4]) -> [f32; 4] {
     let big = (1..4).fold(0, |j, i| if q[i].abs() > q[j].abs() { i } else { j });
     match q[big] < 0.0 {
-        true => q.map(|x| -x),
+        true => [-q[0], -q[1], -q[2], -q[3]],
         false => q,
     }
 }
@@ -575,21 +588,27 @@ fn mean_rotation(values: &[([f32; 4], f32, bool)], seeded: Seeded) -> [f32; 4] {
     let n = values.len();
     let (mut root, mut q) = ([0.0f64; 3], [[0.0f64; 4]; 3]);
     for (i, (value, weight, _)) in values.iter().enumerate() {
-        (root[i], q[i]) = (f64::from(*weight).sqrt(), value.map(f64::from));
+        root[i] = f64::from(*weight).sqrt();
+        q[i] = [
+            f64::from(value[0]),
+            f64::from(value[1]),
+            f64::from(value[2]),
+            f64::from(value[3]),
+        ];
     }
     let mut b = [[0.0f64; 3]; 3];
     for i in 0..n {
         for j in 0..n {
-            let dot = (0..4).fold(0.0, |d, k| d + q[i][k] * q[j][k]);
+            let dot = q[i][0] * q[j][0] + q[i][1] * q[j][1] + q[i][2] * q[j][2] + q[i][3] * q[j][3];
             b[i][j] = root[i] * root[j] * dot;
         }
     }
     let trace = b[0][0] + b[1][1] + b[2][2];
-    let mut v = [0, 1, 2].map(|i| [0, 1, 2].map(|j| f64::from(u8::from(i == j))));
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let sweeps = if seeded!(seeded, OneSweep) { 1 } else { SWEEPS };
     for _ in 0..sweeps {
-        for (p, r) in [(0, 1), (0, 2), (1, 2)].into_iter().filter(|(_, r)| *r < n) {
-            if b[p][r].abs() <= 1e-12 * trace {
+        for (p, r) in [(0, 1), (0, 2), (1, 2)] {
+            if r >= n || b[p][r].abs() <= 1e-12 * trace {
                 continue;
             }
             // The rotation by `t = tan φ` that zeroes `b[p][r]`.
@@ -604,21 +623,40 @@ fn mean_rotation(values: &[([f32; 4], f32, bool)], seeded: Seeded) -> [f32; 4] {
                 (v[k][p], v[k][r]) = (c * kp - s * kr, s * kp + c * kr);
             }
             let (rp, rr) = (b[p], b[r]);
-            b[p] = [0, 1, 2].map(|k| c * rp[k] - s * rr[k]);
-            b[r] = [0, 1, 2].map(|k| s * rp[k] + c * rr[k]);
+            for k in 0..3 {
+                b[p][k] = c * rp[k] - s * rr[k];
+                b[r][k] = s * rp[k] + c * rr[k];
+            }
             (b[p][r], b[r][p]) = (0.0, 0.0);
         }
     }
     let first = (1..n).fold(0, |j, i| if b[i][i] > b[j][j] { i } else { j });
     // `M`'s eigenvalues past `B`'s are zero.
-    let next = (0..n).filter(|i| *i != first).map(|i| b[i][i]);
-    let gap = b[first][first] - next.fold(0.0, f64::max);
+    let mut second = 0.0f64;
+    for (i, row) in b.iter().enumerate().take(n) {
+        if i != first {
+            second = second.max(row[i]);
+        }
+    }
+    let gap = b[first][first] - second;
     if gap <= TIE * b[first][first] && !seeded!(seeded, NoTie) {
         return positive(heaviest(values));
     }
-    let mean = (0..n).fold([0.0f64; 4], |m, i| {
+    let mut mean = [0.0f64; 4];
+    for i in 0..n {
         let u = root[i] * v[i][first];
-        [0, 1, 2, 3].map(|k| m[k] + u * q[i][k])
-    });
-    positive(Quat::unpack(mean.map(|x| x as f32)).normalize().pack())
+        for k in 0..4 {
+            mean[k] += u * q[i][k];
+        }
+    }
+    positive(
+        Quat::unpack([
+            mean[0] as f32,
+            mean[1] as f32,
+            mean[2] as f32,
+            mean[3] as f32,
+        ])
+        .normalize()
+        .pack(),
+    )
 }

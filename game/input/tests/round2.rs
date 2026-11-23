@@ -1,5 +1,6 @@
 use exact_game_core::*;
 use exact_game_input::*;
+#[cfg(debug_assertions)]
 use std::panic::catch_unwind;
 
 fn key(down: bool) -> RawEvent {
@@ -41,6 +42,7 @@ fn lost_clock(seed: Option<HubFault>) {
 fn unknown_loss_does_not_move_clock() {
     lost_clock(None);
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_unknown_loss_clock_is_refused() {
     assert!(catch_unwind(|| lost_clock(Some(HubFault::RefusalMovesClock))).is_err());
@@ -163,12 +165,14 @@ fn one_contact_owns_a_view_until_its_end() {
     }
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_rebind_kind_is_refused() {
     for axis_first in [false, true] {
         assert!(catch_unwind(|| rebind(Some(HubFault::RebindKeepsKind), axis_first)).is_err());
     }
 }
+#[cfg(debug_assertions)]
 #[test]
 fn seeded_shared_contact_is_refused() {
     assert!(catch_unwind(|| contacts(Some(HubFault::ShareContact), true, false)).is_err());

@@ -78,7 +78,9 @@ impl Director {
     /// Creates a director over `rigs`, selecting the live rig index with `choose`.
     /// Refuses an empty list.
     pub fn new(rigs: Vec<Box<dyn Rig>>, choose: fn(&Read) -> usize) -> Self {
-        assert!(!rigs.is_empty(), "director requires at least one rig");
+        if rigs.is_empty() {
+            crate::refusal::director_empty();
+        }
         Self {
             rigs,
             choose,
@@ -133,10 +135,9 @@ impl Director {
             self.cut_inner();
         }
         let (choice, len) = ((self.choose)(w), self.rigs.len());
-        assert!(
-            choice < len,
-            "director choice {choice} out of range ({len})"
-        );
+        if choice >= len {
+            crate::refusal::director_choice(choice, len);
+        }
         let skip = is_fault!(self, DirectorSkipsInactive);
         let (live, last) = (self.m.live.unwrap_or(choice), self.m.last);
         let mut shots = Vec::with_capacity(len);

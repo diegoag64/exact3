@@ -6,7 +6,7 @@
 //! none. Two shapes touch when the distance between their cores is at most the sum
 //! of their radii, so every test between shapes is a test between cores.
 
-use crate::wide::{Few, W};
+use crate::wide::{clamp, Few, W};
 use crate::{has, Seed};
 
 /// A shape's core, placed in the world.
@@ -142,7 +142,7 @@ fn on_segment(p: W, s: W, e: W) -> W {
     if dd == 0.0 {
         return s;
     }
-    let u = ((p - s).dot(d) / dd).clamp(0.0, 1.0);
+    let u = clamp((p - s).dot(d) / dd, 0.0, 1.0);
     s + d * u
 }
 
@@ -150,13 +150,13 @@ fn on_segment(p: W, s: W, e: W) -> W {
 /// point inside is at distance zero and not at a rounding's.
 fn on_box(p: W, c: W, axes: &[W; 3], half: W) -> W {
     let r = p - c;
-    let local = [0, 1, 2].map(|i| r.dot(axes[i]));
-    if (0..3).all(|i| local[i].abs() <= half.at(i)) {
+    let local = [r.dot(axes[0]), r.dot(axes[1]), r.dot(axes[2])];
+    if local[0].abs() <= half.x && local[1].abs() <= half.y && local[2].abs() <= half.z {
         return p;
     }
-    (0..3).fold(c, |at, i| {
-        at + axes[i] * local[i].clamp(-half.at(i), half.at(i))
-    })
+    c + axes[0] * clamp(local[0], -half.x, half.x)
+        + axes[1] * clamp(local[1], -half.y, half.y)
+        + axes[2] * clamp(local[2], -half.z, half.z)
 }
 
 /// The nearest points of two segments: each end against the other segment, and
@@ -180,19 +180,22 @@ fn segments(p: W, q: W, s: W, e: W, determinant: bool) -> Near {
     take(Near::of(q, on_segment(q, s, e)));
     take(Near::of(on_segment(s, p, q), s));
     take(Near::of(on_segment(e, p, q), e));
+    #[cfg(debug_assertions)]
     if determinant {
         let r = p - s;
         let (a, b, c) = (d1.dot(d1), d1.dot(d2), d1.dot(r));
         let (ee, f) = (d2.dot(d2), d2.dot(r));
         let denom = a * ee - b * b;
         if a > 0.0 && ee > 0.0 && denom > 0.0 {
-            let u = ((b * f - c * ee) / denom).clamp(0.0, 1.0);
-            let v = ((b * u + f) / ee).clamp(0.0, 1.0);
-            let u = ((b * v - c) / a).clamp(0.0, 1.0);
+            let u = clamp((b * f - c * ee) / denom, 0.0, 1.0);
+            let v = clamp((b * u + f) / ee, 0.0, 1.0);
+            let u = clamp((b * v - c) / a, 0.0, 1.0);
             take(Near::of(p + d1 * u, s + d2 * v));
         }
         return best;
     }
+    #[cfg(not(debug_assertions))]
+    let _ = determinant;
     let n = d1.cross(d2);
     let nn = n.dot(n);
     if nn > 0.0 {
@@ -224,7 +227,16 @@ fn segment_box(p: W, q: W, c: W, axes: &[W; 3], half: W) -> Near {
             }
         }
     }
-    ts.as_mut_slice().sort_unstable_by(f64::total_cmp);
+    let s = ts.as_mut_slice();
+    for i in 1..s.len() {
+        let v = s[i];
+        let mut j = i;
+        while j > 0 && s[j - 1].total_cmp(&v).is_gt() {
+            s[j] = s[j - 1];
+            j -= 1;
+        }
+        s[j] = v;
+    }
     let at = |t: f64| {
         let x = p + (q - p) * t;
         Near::of(x, on_box(x, c, axes, half))
@@ -250,7 +262,7 @@ fn segment_box(p: W, q: W, c: W, axes: &[W; 3], half: W) -> Near {
         // A piece with no square term is constant: inside the box on every axis
         // or level with it, and its middle is a point of it away from rounding.
         let star = match qa > 0.0 {
-            true => (-qb / (2.0 * qa)).clamp(t0, t1),
+            true => clamp(-qb / (2.0 * qa), t0, t1),
             false => mid,
         };
         for t in [star, t1] {

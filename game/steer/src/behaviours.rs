@@ -1,31 +1,31 @@
 //! Pure steering behaviours and blends over [`Steer`]s.
 
 use crate::motion::{
-    cap_avoid_contact, check_ge0, check_pose, check_v, clamp_speed, forward_of, guard_no_overshoot,
-    is_finite_v, is_unit_q, look_3d, maybe_pitch, motion, proj, side_left, still, turn_limit,
-    turn_toward, turns_from, unit_or, w_add, w_dot, w_len, w_sub, w_unit_v, wide, wp, wrap_angle,
-    Wide, UNIT_TOLERANCE,
+    cap_avoid_contact, check_ge0, check_pose, check_v, clamp, clamp_speed, forward_of,
+    guard_no_overshoot, is_finite_v, is_unit_q, look_3d, maybe_pitch, motion, proj, side_left,
+    still, turn_limit, turn_toward, turns_from, unit_or, w_add, w_dot, w_len, w_scale, w_sub,
+    w_unit_v, wide, wp, wrap_angle, Wide,
 };
-use crate::{is_fault, Limits, Steer};
+use crate::refusal;
+use crate::{is_fault, Limits, Plane, Steer};
 use exact_game_math::{sin_cos, Pose, Vec3};
 
-macro_rules! refuse {
-    ($ok:expr, $bare:expr, $short:literal, $($msg:tt)+) => {
-        if !bool::from($ok) { assert!(!$bare, $short); panic!($($msg)+); }
-    };
+fn bare(_on: bool, _msg: &'static str) {
+    #[cfg(debug_assertions)]
+    if _on {
+        panic!("{_msg}");
+    }
 }
 
-fn check_inputs(from: Pose, vs: &[(&str, Vec3)], xs: &[(&str, f32)]) {
-    check_pose("from", from);
-    vs.iter().for_each(|&(n, v)| check_v(n, v));
-    xs.iter().for_each(|&(n, x)| check_ge0(n, x));
-}
-
-fn check_cand(op: &str, i: usize, s: Steer, bare: bool) {
-    refuse!(is_finite_v(s.velocity), bare, "blend_priority: vel not finite",
-        "{op}: `steers[{i}].velocity` is non-finite ({:?}); replace NaN or infinite components with finite numbers", s.velocity);
-    refuse!(is_unit_q(s.facing), bare, "blend_priority: not unit",
-        "{op}: `steers[{i}].facing` is not a unit quaternion ({:?}, tolerance {UNIT_TOLERANCE}); normalize the candidate's facing", s.facing);
+fn check_cand(op: &'static str, i: usize, s: Steer, _bare: bool) {
+    if !is_finite_v(s.velocity) {
+        bare(_bare, "blend_priority: vel not finite");
+        refusal::cand_vel(op, i, s.velocity.x, s.velocity.y, s.velocity.z);
+    }
+    if !is_unit_q(s.facing) {
+        bare(_bare, "blend_priority: not unit");
+        refusal::bad_cand_facing(op, i, s.facing);
+    }
 }
 
 fn clamp_lead_finite(to: Wide, v: Wide, mut lead: f64) -> (f64, Vec3) {
@@ -36,17 +36,20 @@ fn clamp_lead_finite(to: Wide, v: Wide, mut lead: f64) -> (f64, Vec3) {
             lead = lead.min((b / v[i].abs()).max(0.0));
         }
     }
-    let [x, y, z] = [0, 1, 2].map(|i| (to[i] + v[i] * lead).clamp(-max_f, max_f) as f32);
-    (lead, Vec3::new(x, y, z))
+    let aim = Vec3::new(
+        clamp(to[0] + v[0] * lead, -max_f, max_f) as f32,
+        clamp(to[1] + v[1] * lead, -max_f, max_f) as f32,
+        clamp(to[2] + v[2] * lead, -max_f, max_f) as f32,
+    );
+    (lead, aim)
 }
 
 fn seek_impl(from: Pose, to: Vec3, slow: Option<f32>, reached: f32, lim: Limits) -> Steer {
     let sr = slow.unwrap_or(0.0);
-    check_inputs(
-        from,
-        &[("target", to)],
-        &[("reached", reached), ("slow_radius", sr)],
-    );
+    check_pose("from", from);
+    check_v("target", to);
+    check_ge0("reached", reached);
+    check_ge0("slow_radius", sr);
     let pl = lim.effective_plane();
     #[cfg(debug_assertions)]
     if is_fault!(lim, NarrowDistance) {
@@ -87,10 +90,9 @@ pub fn seek(from: Pose, target: Vec3, reached: f32, lim: Limits) -> Steer {
 pub fn arrive(from: Pose, target: Vec3, slow_radius: f32, reached: f32, lim: Limits) -> Steer {
     check_ge0("slow_radius", slow_radius);
     check_ge0("reached", reached);
-    assert!(
-        slow_radius == 0.0 || slow_radius > reached,
-        "arrive: `slow_radius` ({slow_radius}) must be 0 or greater than `reached` ({reached}); set `slow_radius` above `reached` or to 0.0"
-    );
+    if !(slow_radius == 0.0 || slow_radius > reached) {
+        refusal::arrive_slow_radius(slow_radius, reached);
+    }
     seek_impl(from, target, Some(slow_radius), reached, lim)
 }
 
@@ -104,7 +106,10 @@ pub fn flee(from: Pose, threat: Vec3, radius: f32, lim: Limits) -> Steer {
 /// Intercept `to` moving at `vel`, leading at most `lead_t` ticks while keeping the aim point
 /// representable. Refuses non-finite inputs, non-unit pose rotation, or negative `stop`.
 pub fn pursue(from: Pose, to: Vec3, vel: Vec3, lead_t: u32, stop: f32, lim: Limits) -> Steer {
-    check_inputs(from, &[("to", to), ("vel", vel)], &[("stop", stop)]);
+    check_pose("from", from);
+    check_v("to", to);
+    check_v("vel", vel);
+    check_ge0("stop", stop);
     let pl = lim.effective_plane();
     let rel = w_sub(wp(to, pl), wp(from.translation, pl));
     let dist = w_len(rel);
@@ -120,7 +125,7 @@ pub fn pursue(from: Pose, to: Vec3, vel: Vec3, lead_t: u32, stop: f32, lim: Limi
         0.0
     } else if a.abs() <= 1e-12 * v2.max(s * s).max(1e-30) {
         if b < -1e-12 * (dist * v2.sqrt()).max(1e-30) {
-            (-c / b).clamp(0.0, cap)
+            clamp(-c / b, 0.0, cap)
         } else {
             fb
         }
@@ -128,12 +133,12 @@ pub fn pursue(from: Pose, to: Vec3, vel: Vec3, lead_t: u32, stop: f32, lim: Limi
         fb
     } else {
         let r = disc.sqrt();
-        [(-b - r) / (2.0 * a), (-b + r) / (2.0 * a)]
+        let best = [(-b - r) / (2.0 * a), (-b + r) / (2.0 * a)]
             .into_iter()
             .filter(|&x| x.is_finite() && x >= 0.0)
             .reduce(f64::min)
-            .unwrap_or(fb)
-            .clamp(0.0, cap)
+            .unwrap_or(fb);
+        clamp(best, 0.0, cap)
     };
     let (_, aim) = clamp_lead_finite(wide(to), v, lead);
     seek_impl(from, aim, None, stop, lim)
@@ -142,17 +147,20 @@ pub fn pursue(from: Pose, to: Vec3, vel: Vec3, lead_t: u32, stop: f32, lim: Limi
 /// Evade `threat` moving at `vel` while current or led threat lies within `r` (up to `lead_t`
 /// ticks). Refuses non-finite inputs, non-unit pose rotation, or negative `r`.
 pub fn evade(from: Pose, threat: Vec3, vel: Vec3, r: f32, lead_t: u32, lim: Limits) -> Steer {
-    check_inputs(from, &[("threat", threat), ("vel", vel)], &[("r", r)]);
+    check_pose("from", from);
+    check_v("threat", threat);
+    check_v("vel", vel);
+    check_ge0("r", r);
     let pl = lim.effective_plane();
     let away = w_sub(wp(from.translation, pl), wp(threat, pl));
     let (dist, v) = (w_len(away), wp(vel, pl));
     let (cap, v2) = (f64::from(lead_t) * f64::from(lim.dt()), w_dot(v, v));
     let raw = match is_fault!(lim, NoLead) || cap == 0.0 || v2 <= 1e-24 {
         true => 0.0,
-        false => (0.85 * w_dot(away, v) / v2).clamp(0.0, cap),
+        false => clamp(0.85 * w_dot(away, v) / v2, 0.0, cap),
     };
     let (lead, _) = clamp_lead_finite(wide(threat), v, raw);
-    let ev = w_sub(away, v.map(|x| x * lead));
+    let ev = w_sub(away, w_scale(v, lead));
     let (ev_len, rf) = (w_len(ev), f64::from(r));
     if dist > rf && ev_len > rf {
         return still(from, pl);
@@ -178,7 +186,10 @@ fn unit_roll(roll: u64) -> f32 {
 /// replay and save/load determinism. Refuses non-finite poses or non-unit rotations.
 pub fn wander(from: Pose, roll: impl Fn(u32) -> u64, lim: Limits) -> Steer {
     check_pose("from", from);
-    let (r0, r1) = (roll(0), roll(1));
+    wander_impl(from, roll(0), roll(1), lim)
+}
+
+fn wander_impl(from: Pose, r0: u64, r1: u64, lim: Limits) -> Steer {
     let (limit, max_s) = (turn_limit(lim), lim.max_speed());
     if let Some(p) = lim.effective_plane() {
         let cur = p.heading(from.rotation);
@@ -205,7 +216,9 @@ pub fn wander(from: Pose, roll: impl Fn(u32) -> u64, lim: Limits) -> Steer {
 }
 
 fn check_wp(i: usize, p: Vec3) {
-    assert!(is_finite_v(p), "follow: `path[{i}]` is non-finite ({p:?}); replace NaN or infinite components with finite numbers");
+    if !is_finite_v(p) {
+        refusal::follow_waypoint(i, p.x, p.y, p.z);
+    }
 }
 
 /// Follow `path` from `idx`, advancing within `wp_r`; returns `(steer, next_index)`.
@@ -218,13 +231,16 @@ pub fn follow(
     stop: f32,
     lim: Limits,
 ) -> (Steer, usize) {
-    check_inputs(from, &[], &[("wp_r", wp_r), ("stop", stop)]);
-    assert!(
-        !path.is_empty(),
-        "follow: `path` is empty (len 0); pass at least one waypoint"
-    );
+    check_pose("from", from);
+    check_ge0("wp_r", wp_r);
+    check_ge0("stop", stop);
+    if path.is_empty() {
+        refusal::follow_empty();
+    }
     let n = path.len();
-    assert!(idx < n, "follow: `idx` ({idx}) is out of range for `path` of len {n}; pass an index below `path.len()`");
+    if idx >= n {
+        refusal::follow_idx(idx, n);
+    }
     let (pl, mut cur, wp64) = (lim.effective_plane(), idx, f64::from(wp_r));
     let fw = wp(from.translation, pl);
     while cur + 1 < n {
@@ -252,7 +268,9 @@ pub fn follow(
 /// strictly inward it holds zero velocity and turns in place (a zero-turn-rate mover stays still).
 /// Refuses non-finite inputs, non-unit pose rotation, or negative `radius`.
 pub fn avoid(from: Pose, obs: Vec3, radius: f32, horizon: u32, lim: Limits) -> Steer {
-    check_inputs(from, &[("obs", obs)], &[("radius", radius)]);
+    check_pose("from", from);
+    check_v("obs", obs);
+    check_ge0("radius", radius);
     let pl = lim.effective_plane();
     if is_fault!(lim, AvoidIgnored) || radius == 0.0 {
         return still(from, pl);
@@ -266,7 +284,7 @@ pub fn avoid(from: Pose, obs: Vec3, radius: f32, horizon: u32, lim: Limits) -> S
     let (ahead_w, slow_fault) = (wp(ahead, pl), is_fault!(lim, AvoidSlowsClear));
     let (want_dir, slow_spd) = if dist <= r {
         let away = if dist > 0.0 {
-            w_unit_v(to_obs.map(|x| -x), dist, pl)
+            w_unit_v(w_scale(to_obs, -1.0), dist, pl)
         } else if slow_fault {
             side_left(ahead, pl)
         } else {
@@ -275,7 +293,7 @@ pub fn avoid(from: Pose, obs: Vec3, radius: f32, horizon: u32, lim: Limits) -> S
         (away, max_s)
     } else {
         let (safe_r, look, p) = (r + step, step * f64::from(horizon), w_dot(to_obs, ahead_w));
-        let lateral = w_sub(to_obs, ahead_w.map(|x| x * p));
+        let lateral = w_sub(to_obs, w_scale(ahead_w, p));
         let lat = w_len(lateral);
         if look <= 0.0 || p <= 0.0 || lat >= safe_r {
             return still(from, pl);
@@ -284,9 +302,9 @@ pub fn avoid(from: Pose, obs: Vec3, radius: f32, horizon: u32, lim: Limits) -> S
         if hit >= look {
             return still(from, pl);
         }
-        let u = (1.0 - hit / look).clamp(0.0, 1.0);
+        let u = clamp(1.0 - hit / look, 0.0, 1.0);
         let side = if lat > 1e-6 * dist.max(1.0) {
-            w_unit_v(lateral.map(|x| -x), lat, pl)
+            w_unit_v(w_scale(lateral, -1.0), lat, pl)
         } else {
             side_left(ahead, pl)
         };
@@ -321,10 +339,9 @@ pub fn blend_weighted(from: Pose, steers: &[(Steer, f32)], lim: Limits) -> Steer
     let (mut pos_count, mut lone) = (0usize, Steer::ZERO);
     for (i, &(s, w)) in steers.iter().enumerate() {
         check_cand("blend_weighted", i, s, false);
-        assert!(
-            w.is_finite() && w >= 0.0,
-            "blend_weighted: `steers[{i}].1` (weight) is {w}; pass a finite weight >= 0"
-        );
+        if !(w.is_finite() && w >= 0.0) {
+            refusal::blend_weight(i, w);
+        }
         if w > 0.0 {
             (pos_count, lone) = (pos_count + 1, s);
             let wf = f64::from(w);
@@ -344,14 +361,13 @@ pub fn blend_weighted(from: Pose, steers: &[(Steer, f32)], lim: Limits) -> Steer
         return lone;
     }
     let denom = [w_sum, 1.0][usize::from(is_fault!(lim, UnnormalizedBlend))];
-    let vel = vel.map(|x| x / denom);
+    let vel = [vel[0] / denom, vel[1] / denom, vel[2] / denom];
     let len = w_len(vel);
     if len > 0.0 {
         let dir = w_unit_v(vel, len, pl);
         if is_fault!(lim, UnclampedBlend) {
             let mut out = motion(from, dir, len as f32, lim);
-            let [x, y, z] = vel.map(|v| v as f32);
-            out.velocity = proj(Vec3::new(x, y, z), pl);
+            out.velocity = proj(Vec3::new(vel[0] as f32, vel[1] as f32, vel[2] as f32), pl);
             return out;
         }
         return motion(from, dir, len.min(f64::from(lim.max_speed())) as f32, lim);
@@ -373,25 +389,32 @@ pub fn blend_weighted(from: Pose, steers: &[(Steer, f32)], lim: Limits) -> Steer
 /// fallback behaviour. Validates every candidate against `lim`, refusing with argument, value,
 /// and repair.
 pub fn blend_priority(from: Pose, steers: &[Steer], thresh: f32, lim: Limits) -> Steer {
-    check_inputs(from, &[], &[("thresh", thresh)]);
-    assert!(
-        !steers.is_empty(),
-        "blend_priority: `steers` is empty (len 0); pass at least one candidate `Steer`"
-    );
+    check_pose("from", from);
+    check_ge0("thresh", thresh);
+    if steers.is_empty() {
+        refusal::priority_empty();
+    }
     let pl = lim.effective_plane();
     if !is_fault!(lim, PriorityUnchecked) {
-        let (max_s, bare) = (f64::from(lim.max_speed()), is_fault!(lim, BareRefusal));
+        let (max_s, _bare) = (f64::from(lim.max_speed()), is_fault!(lim, BareRefusal));
         for (i, &s) in steers.iter().enumerate() {
-            check_cand("blend_priority", i, s, bare);
+            check_cand("blend_priority", i, s, _bare);
             let spd = w_len(wide(s.velocity));
-            refuse!(spd <= max_s, bare, "blend_priority: > max_speed",
-                "blend_priority: `steers[{i}].velocity` speed ({spd}) exceeds `lim.max_speed()` ({max_s}); clamp the candidate's velocity to `max_speed`");
+            if spd > max_s {
+                bare(_bare, "blend_priority: > max_speed");
+                refusal::priority_speed(i, spd, max_s);
+            }
             if let Some(p) = pl {
+                let plane_name = if p == Plane::Xy { "Xy" } else { "Xz" };
                 let vn = s.velocity.dot(p.normal());
-                refuse!(vn == 0.0, bare, "blend_priority: off plane",
-                    "blend_priority: `steers[{i}].velocity` normal component ({vn}) is non-zero for `{p:?}`; project the candidate's velocity onto the plane of its limits");
-                refuse!(p.in_plane(s.facing), bare, "blend_priority: tilts plane",
-                    "blend_priority: `steers[{i}].facing` ({:?}) tilts out of `{p:?}`; flatten the candidate's facing onto the plane of its limits", s.facing);
+                if vn != 0.0 {
+                    bare(_bare, "blend_priority: off plane");
+                    refusal::priority_plane(i, vn, plane_name);
+                }
+                if !p.in_plane(s.facing) {
+                    bare(_bare, "blend_priority: tilts plane");
+                    refusal::bad_priority_tilt(i, s.facing, plane_name);
+                }
             }
         }
     }

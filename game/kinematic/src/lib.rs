@@ -19,16 +19,47 @@
 #![forbid(unsafe_code)]
 
 mod character;
+mod refusal;
 pub mod touching;
 
 pub use character::{walk, Character, Walked};
 pub use touching::{Pair, Touching};
 
-use exact_game_core::data::{DecodeError, Reader as DataReader, Writer};
+use exact_game_core::data::{DecodeError, Reader as DataReader, SortScratch, Writer};
 use exact_game_core::engine::EngineKey;
 use exact_game_core::{components, Capability, Cost, Registration, Revision, World};
 use std::any::Any;
+#[cfg(debug_assertions)]
 use std::cell::Cell;
+
+#[derive(Default)]
+pub(crate) struct WorkCell(#[cfg(debug_assertions)] Cell<Work>);
+
+impl WorkCell {
+    #[inline]
+    pub(crate) fn bump(&self, _f: impl FnOnce(&mut Work)) {
+        #[cfg(debug_assertions)]
+        {
+            let mut w = self.0.get();
+            _f(&mut w);
+            self.0.set(w);
+        }
+    }
+    #[inline]
+    pub(crate) fn add(&self, _other: &WorkCell) {
+        #[cfg(debug_assertions)]
+        {
+            let (a, b) = (self.0.get(), _other.0.get());
+            self.0.set(Work {
+                looked: a.looked + b.looked,
+                visited: a.visited + b.visited,
+                pairs: a.pairs + b.pairs,
+                written: a.written + b.written,
+                published: a.published + b.published,
+            });
+        }
+    }
+}
 
 components! {
     saved: [Character],
@@ -82,8 +113,10 @@ fn made<L: Limits>(key: EngineKey) -> Box<dyn Capability> {
         most: L::PAIRS,
         derived: touching::Derived::default(),
         hits: Vec::new(),
+        sort: SortScratch::new(),
+        #[cfg(debug_assertions)]
         seeds: 0,
-        work: Cell::default(),
+        work: WorkCell::default(),
     })
 }
 
@@ -98,8 +131,20 @@ pub struct Kinematic {
     most: usize,
     derived: touching::Derived,
     hits: Vec<exact_game_collide::Hit>,
+    sort: SortScratch,
+    #[cfg(debug_assertions)]
     seeds: u32,
-    work: Cell<Work>,
+    work: WorkCell,
+}
+
+impl Kinematic {
+    #[inline]
+    pub(crate) fn seeds(&self) -> u32 {
+        #[cfg(debug_assertions)]
+        return self.seeds;
+        #[cfg(not(debug_assertions))]
+        0
+    }
 }
 
 /// A checkpoint of the capability: the revision of the last update before it,
@@ -107,7 +152,7 @@ pub struct Kinematic {
 #[derive(Clone, Copy)]
 struct Mark {
     since: Option<Revision>,
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    #[cfg(debug_assertions)]
     seeds: u32,
 }
 
@@ -186,16 +231,6 @@ pub(crate) fn has(_seeds: u32, _seed: Seed) -> bool {
     false
 }
 
-#[inline]
-pub(crate) fn count(_work: &Cell<Work>, _count: impl FnOnce(&mut Work)) {
-    #[cfg(debug_assertions)]
-    {
-        let mut work = _work.get();
-        _count(&mut work);
-        _work.set(work);
-    }
-}
-
 #[doc(hidden)]
 #[cfg(debug_assertions)]
 pub fn inject(w: &mut World, seed: Seed) {
@@ -204,13 +239,17 @@ pub fn inject(w: &mut World, seed: Seed) {
 
 /// The crate's counted work since the last [`reset_work`], behind the engine's
 /// key.
-pub fn work(w: &World, _: &EngineKey) -> Work {
-    w.capability::<Kinematic>().work.get()
+pub fn work(_w: &World, _: &EngineKey) -> Work {
+    #[cfg(debug_assertions)]
+    return _w.capability::<Kinematic>().work.0.get();
+    #[cfg(not(debug_assertions))]
+    Work::default()
 }
 
 /// Clears the counted work; requires the engine key a tick is not given.
-pub fn reset_work(w: &World, _: &EngineKey) {
-    w.capability::<Kinematic>().work.set(Work::default());
+pub fn reset_work(_w: &World, _: &EngineKey) {
+    #[cfg(debug_assertions)]
+    _w.capability::<Kinematic>().work.0.set(Work::default());
 }
 
 impl Capability for Kinematic {
@@ -222,6 +261,7 @@ impl Capability for Kinematic {
     fn checkpoint(&self) -> Box<dyn Any> {
         Box::new(Mark {
             since: self.since,
+            #[cfg(debug_assertions)]
             seeds: self.seeds,
         })
     }
@@ -239,10 +279,10 @@ impl Capability for Kinematic {
         {
             self.seeds |= mark.seeds;
         }
-        if has(self.seeds, Seed::TouchingOutsideSaved) {
+        if has(self.seeds(), Seed::TouchingOutsideSaved) {
             return;
         }
-        if self.since.is_some() || has(self.seeds, Seed::ForkKeepsRevision) {
+        if self.since.is_some() || has(self.seeds(), Seed::ForkKeepsRevision) {
             self.since = mark.since;
         }
         self.derived.forget();
@@ -251,7 +291,7 @@ impl Capability for Kinematic {
     /// Starts over: the next update rebuilds what it derives from the saved list
     /// and looks at every collider.
     fn load(&mut self, _: &mut DataReader) -> Result<(), DecodeError> {
-        if !has(self.seeds, Seed::TouchingOutsideSaved) {
+        if !has(self.seeds(), Seed::TouchingOutsideSaved) {
             self.since = None;
             self.derived.forget();
         }

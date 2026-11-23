@@ -269,14 +269,9 @@ impl Playing {
     }
 
     fn run(&self, clip: &Clip) -> Run {
-        assert!(
-            self.phase as u64 <= clip.end(),
-            "a run of `{}` is at phase {:#x}, past the clip's {} ticks; seek to at most \
-             its clip's length in 16.16 fixed point",
-            clip.name(),
-            self.phase,
-            clip.length()
-        );
+        if self.phase as u64 > clip.end() {
+            crate::refusal::play_phase(clip.name().to_owned(), self.phase, clip.length());
+        }
         Run {
             pos: self.phase as u64,
             back: self.back && self.mode == Mode::PingPong,
@@ -316,7 +311,7 @@ impl Playing {
 
 /// A phase in `0..1` as a fraction of 2^16.
 pub(crate) fn fraction(phase: f32) -> u64 {
-    (phase.clamp(0.0, 1.0) * 65536.0) as u64
+    (exact_game_core::data::refusal::clamp_f32(phase, 0.0, 1.0) * 65536.0) as u64
 }
 
 /// Moves an entity's `Transform` by a root channel's change, turned and scaled by it,
@@ -326,10 +321,7 @@ pub(crate) fn walk(w: &World, entity: Entity, rooted: Option<&str>, moved: Vec3)
         return;
     };
     let mut transform = w.get_mut::<Transform>(entity).unwrap_or_else(|| {
-        panic!(
-            "{entity:?} runs `{name}`, whose root channel moves its entity, and has no \
-             `Transform`: give it a `Transform`, or run a clip without a root"
-        )
+        crate::refusal::missing_transform(entity.index, entity.generation, name.to_owned())
     });
     if moved != Vec3::ZERO {
         let pose = transform.0;

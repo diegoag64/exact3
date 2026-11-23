@@ -8,6 +8,11 @@ license.workspace = true
 [lib]
 crate-type = ["lib", "cdylib"]
 
+[[example]]
+name = "capability_refusals"
+path = "tests/probes/lib.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 exact-game-2d.workspace = true
 exact-game-camera.workspace = true
