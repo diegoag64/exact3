@@ -12,3 +12,7 @@ package = "exact-store-web"
 block_on_dependency_change = true
 
 reason = "The development build optimizes the store, its file interface and its fault model, and checks the reference, the crash explorer at its small limits, and each law and seed whose smallest shape is cheap."
+
+builds = "Cargo configuration retains shared-directory ownership."
+exclusive = ["build-directory"]
+quiet = true

@@ -8,3 +8,6 @@ gate = false
 package = "exact-store-reader"
 
 reason = "The development build runs the reader's cases, lists and writer. The reader and the web store compare the 64 generated scripts and both corruption scripts with the full explorer limits."
+
+builds = "The compound check compiles the reader's development and release tests through Cargo in the shared build directory."
+exclusive = ["build-directory"]

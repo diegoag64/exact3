@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { browserMissing } from '../../../tools/browser/agent-playwright.mjs';
+import { tool } from '../../../tools/browser/paths.mjs';
 import { mutant, mutants, ownerSuite } from './owner-cases.mjs';
 import { explore, load, sample } from './owner-model.mjs';
 import { moved, told, unwhole, WHOLE, wide } from './owner-explorer.test.mjs';
@@ -133,9 +134,13 @@ const privateWindows = {
   webkit: {directory: 'UnknownError', storage: 'memory', window: () => suiteBrowser('webkit')},
 };
 
+// Cargo names the reference example's executable, once a run: the unit's row has built it
+// by then, and a run outside the row builds it here.
+let named;
 function reference() {
-  const fixture = Bun.spawnSync([join(target, 'debug', 'examples', process.platform === 'win32' ? 'named.exe' : 'named')]);
-  if (fixture.exitCode !== 0) throw Error(`build the named byte store reference: ${fixture.stderr.toString()}`);
+  named ??= tool(root, 'named', ['-p', 'exact-store-web-host', '--example', 'named']);
+  const fixture = Bun.spawnSync([named]);
+  if (fixture.exitCode !== 0) throw Error(`the named byte store reference failed: ${fixture.stderr.toString()}`);
   return JSON.parse(fixture.stdout.toString());
 }
 

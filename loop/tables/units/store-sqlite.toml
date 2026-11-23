@@ -1,0 +1,10 @@
+check = "cargo test -p exact-store-sqlite"
+measured_ms = 1476
+budget_ms = 3000
+readings_ms = [1476, 1418, 1376, 1423, 1363]
+
+gate = true
+
+package = "exact-store-sqlite"
+
+reason = "The SQLite store runs its own tests."

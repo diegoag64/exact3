@@ -10,3 +10,7 @@ package = "exact-store-files"
 paths = ["store/faults", "llp/1172.026.004.000-the-byte-stores-files.spec.md"]
 
 reason = "The numbered file interface and bounded crash exploration run together, in a development build with local optimization."
+
+builds = "Cargo configuration retains shared-directory ownership."
+exclusive = ["build-directory"]
+quiet = true
