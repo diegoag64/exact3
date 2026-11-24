@@ -111,10 +111,12 @@ export function commit(tail, queue, inflight, after, holdInstant) {
     run.release = () => { Link.Invocation.pending.delete(call); held?.release(); tail.unrun?.(); };
     return run;
   };
+  if (!pending && (typeof document.startViewTransition !== 'function' || matchMedia('(prefers-reduced-motion: reduce)').matches)) return tail();
+  const old = pending ? null : leavers(queue);
+  if (old && !old.size) return tail();
+  // A later completion settles against the accepted rows even while their tree update waits.
+  for (const n of queue) if (!n.gone) n.$acceptRows?.();
   if (pending) { pending.push(deferred()); return true; }
-  if (typeof document.startViewTransition !== 'function' || matchMedia('(prefers-reduced-motion: reduce)').matches) return tail();
-  const old = leavers(queue);
-  if (!old.size) return tail();
   const before = new Set(document.querySelectorAll(NAME)); // an arriver is new
   if (running) { running.skipTransition(); running = null; }
   // Every candidate is captured under its own name; which ones left, and

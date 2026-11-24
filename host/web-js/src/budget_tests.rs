@@ -89,8 +89,10 @@ fn each_reset_point_is_its_own_evaluation() {
         2,
         "{press}"
     );
-    let owned = js.split("const $r").nth(1).expect("the row's slots");
-    let owned = owned.split("};const").next().unwrap();
+    let (_, owned) = js
+        .split_once("const $r0={};")
+        .expect("the row's initializer");
+    let (owned, _) = owned.split_once("return $r0").unwrap();
     assert_eq!(owned.matches("let $s=0").count(), 2, "{owned}");
 }
 

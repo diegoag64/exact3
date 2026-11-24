@@ -118,9 +118,13 @@ const stack_ = r => r[1].find(t => t[0] === r[0])?.[1] ?? [];
 const top_ = r => stack_(r).at(-1) ?? [0, "", "", "", empty(), ""];
 const depth_ = r => stack_(r).length;
 const params_ = (r, name) => stack_(r).map(e => e[4][Names.indexOf(name)]).filter(v => v);
-/** `fragment(entry)` (LLP 1153 D5): reads any entry, as `searchParam` does. */
-export const x_fragment = e => e[5];
+/** `fragment(entry)` (LLP 1153 D5): the validated entry's fragment. */
+export function x_fragment(e) {
+  if (!validEntry(e)) throw new Refusal("`fragment` of a value that is not an entry");
+  return e[5];
+}
 export function x_searchParam(e, name) {
+  if (!validEntry(e)) throw new Refusal("`searchParam` of a value that is not an entry");
   const at = e[2].indexOf("?"); if (at < 0) return "";
   const q = e[2].slice(at + 1);
   for (const pair of q.split("#")[0].split("&").filter(Boolean)) { const [k, ...v] = pair.split("="); if (dec(k, true) === name) return dec(v.join("="), true); }
@@ -281,6 +285,7 @@ export const routeAt = location => matchRoute(canonical(location))?.[0] ?? -1;
 export const routeMatches = location => { const m = matchRoute(canonical(location)); return m !== null && !Routes[m[0]].notfound; };
 // ---------------------------------------------------------------- validity
 const int = n => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 9007199254740991, str = s => typeof s === "string";
+const validEntry = e => Array.isArray(e) && e.length === 6 && int(e[0]) && str(e[1]) && str(e[2]) && str(e[3]) && Array.isArray(e[4]) && e[4].length === Names.length && e[4].every(str) && str(e[5]);
 /** Whether `r` is a valid router (runner/src/runner/router.rs `router`): its shape; tabs of distinct names, each stack
  * starting at its tab's own route; entries of distinct ids below `next`, each URL canonical and matching the entry's
  * route name and params; and a top on the selected tab. A source can answer a forged one. */
@@ -291,7 +296,7 @@ export function validRouter(r) {
     if (!Array.isArray(t) || t.length !== 2 || !str(t[0]) || !Array.isArray(t[1]) || tabs.has(t[0]) || t[1][0]?.[1] !== t[0]) return false;
     tabs.add(t[0]);
     for (const e of t[1]) {
-      if (!Array.isArray(e) || e.length !== 6 || !int(e[0]) || !str(e[1]) || !str(e[2]) || !str(e[3]) || !Array.isArray(e[4]) || e[4].length !== Names.length || !e[4].every(str) || !str(e[5])) return false;
+      if (!validEntry(e)) return false;
       if (e[3] !== t[0] || e[0] >= r[2] || ids.has(e[0]) || canonical(e[2]) !== e[2]) return false;
       ids.add(e[0]);
       const m = matchRoute(e[2]);

@@ -4,7 +4,8 @@
 
 use super::{type_code, type_json, Em};
 use crate::code::{self, Frame, Scope};
-use exact_plan::{Plan, RegionKind};
+use exact_plan::{Opcode, Plan, RegionKind, RegionsRow, Stdlib};
+use exact_runner::vm::instructions;
 use std::fmt::Write as _;
 
 impl Em<'_> {
@@ -120,7 +121,8 @@ impl Em<'_> {
                             .parent
                             .is_some_and(|p| self.panels.binary_search(&p).is_ok());
                     let carry = panel.then(|| format!("{parent}.getAttribute(\"id\")"));
-                    let decl = self.owned(*arm, &format!("$a{arm}"), &mut sc, carry.as_deref())?;
+                    let decl =
+                        self.owned(*arm, &format!("$a{arm}"), &mut sc, carry.as_deref(), false)?;
                     self.out.push_str(&decl);
                     self.children(self.sites.of_arm(*arm), "p", &sc)?;
                     let built = std::mem::replace(&mut self.out, saved);
@@ -169,6 +171,7 @@ impl Em<'_> {
         name: &str,
         scope: &mut Scope,
         carry: Option<&str>,
+        checked: bool,
     ) -> Result<String, String> {
         let plan = self.plan;
         if self.answers.slots(arm).is_empty() {
@@ -213,7 +216,7 @@ impl Em<'_> {
                 );
                 continue;
             }
-            let sig = self.uses.rt("sig");
+            let sig = self.uses.rt(if checked { "rowSignal" } else { "sig" });
             let slot_name = string_name(plan, slot);
             let _ = write!(decl, "{name}[{k}]={sig}({init},{ty}{slot_name});");
         }
@@ -270,7 +273,16 @@ impl Em<'_> {
             &mut self.uses,
         )
         .map_err(|x| format!("region {r} key: {x}"))?;
-        let pure = crate::reads::pure_key(&key, &item, &index);
+        let host_read = instructions(plan.code(row.key)).any(|i| {
+            i.is_ok_and(|i| {
+                i.op == Opcode::Call
+                    && matches!(
+                        Stdlib::from_wire(i.args[0] as u8),
+                        Some(Stdlib::PerformanceNow | Stdlib::SharedFiles)
+                    )
+            })
+        });
+        let pure = !host_read && crate::reads::pure_key(&key, &item, &index);
         let key = code::called_expression(code::evaluated(
             key,
             &code::evaluation(
@@ -283,7 +295,19 @@ impl Em<'_> {
         ));
         // The row's own slots, started from their initializers when
         // the row is created and kept with its key (LLP 1017 P4c).
-        let rows_decl = self.owned(arms[0], &format!("$r{r}"), &mut inner, None)?;
+        let slots = format!("$r{r}");
+        // Lists in conditional and row scopes, and virtualized lists, validate
+        // in the tree update. A nonfinite key there can poison after a sibling
+        // publishes. A dirty range subject with provably finite keys still
+        // incurs one validation walk.
+        let stable = list.is_none() && row.arm.is_none();
+        let initialize = stable && !self.answers.slots(arms[0]).is_empty();
+        let mut rows_decl = self.owned(arms[0], &slots, &mut inner, None, initialize)?;
+        let initializer = initialize.then(|| std::mem::take(&mut rows_decl));
+        if initialize {
+            write!(rows_decl, "const {slots}=$initial;").unwrap();
+            rows_decl.push_str(&self.unsettled(Some(arms[0]), &inner)?);
+        }
         let saved = std::mem::take(&mut self.out);
         self.out.push_str(&rows_decl);
         self.children(self.sites.of_arm(arms[0]), "p", &inner)?;
@@ -297,6 +321,28 @@ impl Em<'_> {
                 );
             }
             None => {
+                if initialize || stable && key_needs_check(plan, row)? {
+                    let each = self.uses.rt("checkedEach");
+                    let pure = u8::from(pure);
+                    let region = if self.dev_reload {
+                        r.to_string()
+                    } else {
+                        "void 0".into()
+                    };
+                    let (state_arg, setup) = match initializer {
+                        Some(decl) => (
+                            ",$key,$initial",
+                            format!(",({item},{index})=>{{{decl}return {slots};}}"),
+                        ),
+                        None => ("", String::new()),
+                    };
+                    write!(
+                        self.out,
+                        "{each}({parent},{subject},({item},{index})=>{key},(p,{item},{index}{state_arg})=>{{{built}}},{pure},{region}{setup});"
+                    )
+                    .unwrap();
+                    return Ok(());
+                }
                 let each = self.uses.rt("each");
                 let pure = if pure { ",1" } else { "" };
                 // A development build names the region, for inspect mode's
@@ -314,6 +360,57 @@ impl Em<'_> {
         }
         Ok(())
     }
+}
+
+/// Direct projections of settled inputs preserve finiteness. Other keys
+/// can compute a non-finite number and must be validated during settlement.
+fn key_needs_check(plan: &Plan, row: &RegionsRow) -> Result<bool, String> {
+    let read = |code| {
+        instructions(plan.code(code))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("row key admission: {error:?}"))
+    };
+    let key = read(row.key)?;
+    let [head, fields @ .., ret] = key.as_slice() else {
+        return Ok(true);
+    };
+    if ret.op != Opcode::Return {
+        return Ok(true);
+    }
+    if fields.is_empty() {
+        match head.op {
+            Opcode::Number => return Ok(!head.number.is_finite()),
+            Opcode::Str | Opcode::Bool | Opcode::LoadIndex => return Ok(false),
+            _ => {}
+        }
+    }
+    let settled = |op| matches!(op, Opcode::LoadSlot | Opcode::LoadResource);
+    if settled(head.op)
+        || head.op == Opcode::LoadDerive && plan.unsettled_body(head.args[0] as u32).is_none()
+    {
+        return Ok(!fields.iter().all(|i| i.op == Opcode::Field));
+    }
+    if head.op != Opcode::LoadItem
+        || head.args[0] != 0
+        || !fields.iter().all(|i| i.op == Opcode::Field)
+    {
+        return Ok(true);
+    }
+    let subject = read(row.subject)?;
+    Ok(!match subject.as_slice() {
+        [load, ret] if ret.op == Opcode::Return => {
+            settled(load.op)
+                || load.op == Opcode::LoadDerive
+                    && plan.unsettled_body(load.args[0] as u32).is_none()
+        }
+        [load, call, ret] => {
+            load.op == Opcode::LoadSlot
+                && call.op == Opcode::Call
+                && call.args[0] == Stdlib::Stack as u64
+                && ret.op == Opcode::Return
+        }
+        _ => false,
+    })
 }
 
 /// A root slot's signal, `s_<i>`, from its initializer.

@@ -465,16 +465,25 @@ fn declared(
     rust: &[String],
     js: &[String],
 ) -> Result<Option<String>, String> {
-    let runner = line_at(rust, at);
-    let js_line = line_at(js, at);
     let table: toml::Value =
         toml::from_str(include_str!("../js-differences.toml")).map_err(|e| e.to_string())?;
     let laws = table
         .get("law")
         .and_then(toml::Value::as_array)
         .ok_or("js-differences.toml: expected law rows")?;
-    Ok(laws
-        .iter()
+    Ok(declared_in(laws, case, at, rust, js))
+}
+
+fn declared_in(
+    laws: &[toml::Value],
+    case: &str,
+    at: usize,
+    rust: &[String],
+    js: &[String],
+) -> Option<String> {
+    let runner = line_at(rust, at);
+    let js_line = line_at(js, at);
+    laws.iter()
         .find(|law| {
             law.get("runner").and_then(toml::Value::as_str) == Some(runner.as_str())
                 && law.get("js").and_then(toml::Value::as_str) == Some(js_line.as_str())
@@ -484,7 +493,7 @@ fn declared(
                     .and_then(toml::Value::as_array)
                     .is_some_and(|c| c.iter().any(|v| v.as_str() == Some(case)))
         })
-        .and_then(|law| law.get("name")?.as_str().map(str::to_owned)))
+        .and_then(|law| law.get("name")?.as_str().map(str::to_owned))
 }
 
 /// A scheduled exception accounts for every changed line and checks the
@@ -676,32 +685,60 @@ mod tests {
         assert_eq!(report.failures[0].step, 1);
     }
 
+    #[test]
+    #[ignore = "needs Bun and the web JS compiler"]
+    fn a_press_that_reaches_an_ancestor_is_outside_direct_dispatch() {
+        let path = crate::leanrun::project().join("corpus/views/press-on-child.contract");
+        let cases = crate::corpus(&[path])
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|s| s.case)
+            .collect::<Vec<_>>();
+        assert_eq!(cases.len(), 1);
+        let verdicts = check(&build().unwrap(), &cases, 1, "press-on-child").unwrap();
+        assert!(
+            matches!(&verdicts[..], [JsVerdict::Outside(reason)] if reason.contains("ancestor")),
+            "expected an outside verdict for a press that bubbles, got {verdicts:?}"
+        );
+    }
+
     /// A named case passes only with its law's first differing pair; another
     /// pair on it, or the same pair on a case not named, is a divergence.
     #[test]
     fn a_declared_divergence_is_its_named_case_and_pair_only() {
-        let case = "corpus/edge/key-nan.contract: nan keys";
+        let case = "corpus/fixture.contract: named case";
+        let law = toml::from_str(
+            r#"
+            name = "fixture-law"
+            runner = "outcome refused"
+            js = "outcome poisoned"
+            cases = ["corpus/fixture.contract: named case"]
+        "#,
+        )
+        .unwrap();
+        let laws = [law];
         assert_eq!(
-            declared(
+            declared_in(
+                &laws,
                 case,
                 0,
                 &["outcome refused".into()],
                 &["outcome poisoned".into()]
-            )
-            .unwrap(),
-            Some("a-refused-tree-update-stops-the-js-target".into())
+            ),
+            Some("fixture-law".into())
         );
         for (case, runner, js) in [
             (case, "outcome refused", "outcome ok"),
             (case, "slot k n0000000000000000", "slot k n3ff0000000000000"),
             (
-                "corpus/edge/key-repeat.contract: repeated keys",
+                "corpus/fixture.contract: another case",
                 "outcome refused",
                 "outcome poisoned",
             ),
         ] {
             assert_eq!(
-                declared(case, 0, &[runner.into()], &[js.into()]).unwrap(),
+                declared_in(&laws, case, 0, &[runner.into()], &[js.into()]),
                 None,
                 "{case}: {js}"
             );
@@ -710,7 +747,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs Bun and the web JS compiler"]
-    fn the_delayed_send_declaration_refuses_a_lost_send() {
+    fn the_due_send_comparison_refuses_a_lost_send() {
         let path = crate::leanrun::project().join("corpus/routes/refused-continuation.contract");
         let cases = crate::corpus(&[path])
             .unwrap()
@@ -722,11 +759,11 @@ mod tests {
         let compiler = build().unwrap();
         let actual = check(&compiler, &cases, 1, "retained-send").unwrap();
         assert!(report(&compiler, &cases, &actual, None, false, false).unwrap());
-        let JsVerdict::Diverge { rust, js, at } = actual.into_iter().next().unwrap() else {
-            panic!("expected the declared JS delay");
+        let JsVerdict::Agree { js } = actual.into_iter().next().unwrap() else {
+            panic!("both executors drain the queued sends before the press");
         };
         for (before, after) in [
-            ("queued saved 1", "queued saved 0"),
+            ("queued saved 0", "queued saved 1"),
             ("slot saved some(true)", "slot saved some(false)"),
         ] {
             let mut lost = js.clone();
@@ -734,16 +771,21 @@ mod tests {
                 .iter()
                 .position(|line| line == "== tap \"open\"")
                 .unwrap();
-            let changed = lost[press + 1..]
-                .iter_mut()
-                .find(|line| line.as_str() == before)
+            let changed = lost
+                .iter()
+                .enumerate()
+                .skip(press + 1)
+                .take_while(|(_, line)| !line.starts_with("== "))
+                .find_map(|(index, line)| (line == before).then_some(index))
                 .unwrap();
-            *changed = after.into();
+            lost[changed] = after.into();
             let seeded = verdict(
-                rust.clone(),
+                js.clone(),
                 &serde_json::json!({ "lines": lost }).to_string(),
             );
-            assert!(matches!(&seeded, JsVerdict::Diverge { at: changed, .. } if *changed == at));
+            assert!(
+                matches!(&seeded, JsVerdict::Diverge { at, .. } if *at == normalized(&js[..changed]).len())
+            );
             assert!(!report(&compiler, &cases, &[seeded], None, false, false).unwrap());
         }
     }

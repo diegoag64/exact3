@@ -358,7 +358,15 @@ async function drive(code, c, hostSources) {
       // The runner dispatches even a disabled control; a browser cannot
       // deliver that press, so it is outside this host comparison.
       if (e?.hasAttribute('disabled')) return { outside: 'a press on a disabled control: the runner dispatches it, the browser does not' };
-      if (!e || !e.$listeners?.click?.length) refused = true; else fire(e, 'click');
+      // A button's activation guard also listens for clicks. The plan's
+      // event marker identifies the press handler the runner dispatches.
+      const press = n => n?.getAttribute('data-exact-on')?.split(' ').includes('press');
+      if (!press(e)) {
+        for (let parent = e?.parentElement; parent; parent = parent.parentElement)
+          if (press(parent)) return { outside: 'a browser click can bubble to an ancestor press handler' };
+        refused = true;
+      } else if (!e.$listeners?.click?.length) refused = true;
+      else fire(e, 'click');
     } else if (ev.type !== undefined) {
       const [id, text] = ev.type;
       out.push(`== type ${quote(id)} ${quote(text)}`);

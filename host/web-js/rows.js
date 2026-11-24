@@ -1,7 +1,11 @@
+import { Refusal } from './shape.js';
+
+export class RowRefusal extends Refusal {}
+
 /** A row key, including its occurrence when repeated, shared by DOM reconciliation and binding probes. */
 export function rowKey(value, rows, seen) {
   if (!(typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value))) {
-    throw new Error(`a row key that is not a string, finite number or bool: ${value}`);
+    throw new RowRefusal(`a row key that is not a string, finite number or bool: ${value}`);
   }
   const key = typeof value + ':' + (Object.is(value, -0) ? 0 : value);
   if (!rows?.has(key)) return key;

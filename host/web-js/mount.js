@@ -1,6 +1,6 @@
 // Mounting the view: its regions (`when`, `match`, `each`), the adoption of a rendered page, in slices once its budget
 // runs out, the boot, and the page's checkpoint.
-import { inOrder, rowKey } from './rows.js';
+import { inOrder, rowKey, RowRefusal } from './rows.js';
 import { reloadOnGone } from './generation-reload.js';
 import { viewChildren, listRow, listOwner, unwrapListItem, sheetLeaves } from './navigation.js';
 import { head } from './document.js';
@@ -15,6 +15,7 @@ import {
   write,
   writeItem,
   sig,
+  memo,
   effect,
   commit,
   say,
@@ -163,14 +164,14 @@ export function match(p, subject, a0, a1) {
 }
 /** `each`: rows by key in item order; a kept row keeps its elements, its
  * item and position are signals its bindings read. */
-export function each(p, list, key, row, pure) {
+export function each(p, list, key, row, pure, region, accept) {
   row = presentRows(row, list, key);
   let [a, b] = range(p),
     own = Owner;
   let rows = new Map(),
     single = false,
     order = null;
-  effect(() => {
+  const update = effect(() => {
     const items = list(),
       // rows go where the end anchor is: at an arm's top, `p` is the fragment the arm was built in
       parent = b?.parentNode ?? p;
@@ -197,13 +198,14 @@ export function each(p, list, key, row, pure) {
       // Rows moving or leaving are adopted rows (a row waiting for its slice
       // shows its rendered values until then, and adopts at the current ones).
       if (b && LazyAt < Lazy.length) adoptAll();
+      accept?.(true);
       // Keys that didn't move: new items to their rows, nothing else (LLP 1071.000 D2).
       if (pure && order && items.length === order.length) {
         let i = 0;
         for (; i < items.length; i++) {
           const item = items[i],
             r = order[i];
-          if (r.item.n.v === item) continue;
+          if (Object.is(r.item.n.v, item)) continue;
           const k = keyAt(i);
           if (rowKey(k) !== r.k) break;
           writeItem(r.item.n, item);
@@ -341,7 +343,66 @@ export function each(p, list, key, row, pure) {
       Paint?.list(parent);
       b ??= mark(p);
     });
-  }).$r = () => [a, b]; // the region's range, for shared.js
+  });
+  update.$r = () => [a, b]; // the region's range, for shared.js
+  if (accept) update.$acceptRows = accept;
+}
+
+/** Prepare keys before new slots. An accepted row may await its DOM update. */
+export function checkedEach(p, list, key, row, pure, region, initialize) {
+  let prepared, rendered, committed = initialize && new Map();
+  const read = memo(previous => {
+    try {
+      const items = list(), raw = [];
+      const seen = new Map(), ids = new Set();
+      items.forEach((item, index) => {
+        const value = pure && previous?.raw && Object.is(previous.items[index], item)
+          ? previous.raw[index] : key(() => item, () => index);
+        ids.add(rowKey(value, ids, seen));
+        raw.push(value);
+      });
+      const initial = initialize && new Map();
+      if (initial) {
+        let index = 0;
+        for (const id of ids) {
+          let slots = committed.get(id);
+          if (!committed.has(id))
+            untracked(() => scope(() => { slots = initialize(() => items[index], () => index); }, null));
+          initial.set(id, slots);
+          index++;
+        }
+      }
+      return { items, raw, initial };
+    } catch (error) {
+      if (error instanceof RowRefusal) throw error;
+      // An expression trap retains its existing tree-update outcome.
+      return { error };
+    }
+  });
+  const accept = initialize && (publishing => {
+    const { initial } = read();
+    if (initial) committed = initial;
+    // A row awaiting adoption still takes its slots from the rendered list.
+    if (publishing) rendered = committed;
+  });
+  const subject = () => {
+    const next = read();
+    if (next.error) throw next.error;
+    prepared = next;
+    return next.items;
+  };
+  const build = initialize ? (p, item, index, id) => {
+    row(p, item, index, id, rendered.get(id));
+    rendered.set(id, undefined);
+  } : row;
+  each(p, subject, (_, index) => prepared.raw[index()], build, pure, region, accept || undefined);
+}
+
+export function rowSignal(value, type, name) {
+  if (!conforms(value, type)) throw new RowRefusal(`a slot's initial value does not conform to its type: ${value}`);
+  const slot = sig(value, undefined, name);
+  slot.n.t = type;
+  return slot;
 }
 // Adoption in slices (LLP 1048.001): a keyed list's rows adopt in the
 // adoption's own task until its budget runs out, then in tasks of a few
