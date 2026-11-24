@@ -133,6 +133,29 @@ func paintChecks(_ host:SessionView,_ view:UIView,_ row:[String:Any],_ id:UInt32
     guard w>1 && h>1 else {return []}
     let format=UIGraphicsImageRendererFormat();format.scale=view.layer.contentsScale;format.opaque=false;format.preferredRange = .standard
     let backdrop = host.layers[id] ?? view.layer
+    let paint: ExactScenePaint? = host.snapshot?.row(id, .paint)
+    let mutation = paint.flatMap { paint -> ExactScenePaint? in
+        var changed = paint
+        switch host.seed {
+        case "narrows-rounded-border":
+            changed.top /= 4
+        case "widens-rounded-border":
+            guard paint.top == 2 else { return nil }
+            changed.top = 3
+        case "changes-rounded-border-radius":
+            changed.top_left_x += 2
+            changed.top_left_y += 2
+        case "drops-rounded-border":
+            changed.top = 0
+            changed.right = 0
+            changed.bottom = 0
+            changed.left = 0
+        default: return nil
+        }
+        return changed
+    }
+    if let mutation { host.paint(mutation, view.bounds.size, on: backdrop) }
+    defer { if mutation != nil, let paint { host.paint(paint, view.bounds.size, on: backdrop) } }
     let image=UIGraphicsImageRenderer(size:view.bounds.size,format:format).image { backdrop.render(in: $0.cgContext) }
     guard let cg=image.cgImage,let data=cg.dataProvider?.data else {return ["paint: node \(id) has no readable platform pixels"]}
     let bytes=data as Data, scale=CGFloat(cg.width)/w
@@ -145,17 +168,41 @@ func paintChecks(_ host:SessionView,_ view:UIView,_ row:[String:Any],_ id:UInt32
         // The renderer uses premultiplied BGRA on the simulator.
         return [Int(bytes[at+2]),Int(bytes[at+1]),Int(bytes[at]),Int(bytes[at+3])]
     }
-    // The background probe stays inside all four borders.
-    var probes:[(CGFloat,CGFloat,[Int])]=w > number("left")+number("right") && h > number("top")+number("bottom") ? [(number("left")+(w-number("left")-number("right"))/2,number("top")+(h-number("top")-number("bottom"))/2,background)] : []
-    for (edge,x,y) in [("top",w/2,number("top")/2),("right",w-number("right")/2,h/2),("bottom",w/2,h-number("bottom")/2),("left",number("left")/2,h/2)] {
-        if number(edge)>0 {
-            let ink=expected(edge+(dark ? "_dark":"_light")), remain=255-ink[3]
-            probes.append((x,y,zip(ink,background).map {$0+$1*remain/255}))
+    var details: [String] = []
+    func probe(_ label: String, _ x: CGFloat, _ y: CGFloat, _ wanted: [Int]) {
+        let actual = pixel(x, y)
+        if zip(actual, wanted).contains(where: { abs($0 - $1) > 4 }) {
+            details.append("\(label) at \(x),\(y): \(actual) expected \(wanted)")
         }
     }
-    var details:[String]=[]
-    var wrong=probes.filter {x,y,wanted in zip(pixel(x,y),wanted).contains {abs($0-$1)>4}}.count
-    for (x,y,wanted) in probes where zip(pixel(x,y),wanted).contains(where:{abs($0-$1)>4}) { details.append("\(x),\(y): \(pixel(x,y)) expected \(wanted)") }
+    if w > number("left") + number("right") && h > number("top") + number("bottom") {
+        probe("fill centre", (w + number("left") - number("right")) / 2,
+              (h + number("top") - number("bottom")) / 2, background)
+    }
+    for (edge, opposite, vertical, near) in [
+        ("top", "bottom", true, true), ("right", "left", false, false),
+        ("bottom", "top", true, false), ("left", "right", false, true)
+    ] {
+        let width = number(edge)
+        guard width > 0 else { continue }
+        let extent = vertical ? h : w
+        let origin: CGFloat = near ? 0 : extent, direction: CGFloat = near ? 1 : -1
+        let ink = expected(edge + (dark ? "_dark" : "_light")), remain = 255 - ink[3]
+        let border = zip(ink, background).map { $0 + $1 * remain / 255 }
+        func sample(_ location: String, _ at: CGFloat, _ colour: [Int]) {
+            probe("\(edge) \(location)", vertical ? w / 2 : at, vertical ? at : h / 2, colour)
+        }
+        sample("midpoint", origin + direction * width / 2, border)
+        // Use the first whole pixel on each side of the authored boundary.
+        let boundary = (origin + direction * width) * scale
+        let lower = (floor(boundary) - 0.5) / scale, upper = (ceil(boundary) + 0.5) / scale
+        let (borderSide, fillSide) = near ? (lower, upper) : (upper, lower)
+        if (0..<extent).contains(borderSide) { sample("border side of inner edge", borderSide, border) }
+        if abs(fillSide - origin) + 0.5 / scale <= extent - number(opposite) {
+            sample("fill side of inner edge", fillSide, background)
+        }
+    }
+    var wrong = details.count
     let sides = ["top", "right", "bottom", "left"]
     if background[3]==255 && sides.allSatisfy({expected($0+(dark ? "_dark":"_light"))[3]==255}) {
         let corners = ["top_left", "top_right", "bottom_right", "bottom_left"]
@@ -167,11 +214,13 @@ func paintChecks(_ host:SessionView,_ view:UIView,_ row:[String:Any],_ id:UInt32
         let activeColours = sides.filter { number($0) > 0 }.map {
             [number($0 + "_light"), number($0 + "_dark")]
         }
-        let uniformWidth = sides.allSatisfy { number($0) == number("top") }
+        let widths = sides.map { max(0, number($0)) }
+        let uniformWidth = widths.allSatisfy { $0 == widths[0] }
         let platformCorners = horizontal == vertical && horizontal.allSatisfy { $0 == 0 || $0 == radius }
             && radius * fit <= halfShortest.nextUp && Set(activeColours).count <= 1
             && (fit == 1 || uniformWidth)
         for (index, corner) in corners.enumerated() {
+            let left = corner.hasSuffix("left"), top = corner.hasPrefix("top")
             let reference=UIGraphicsImageRenderer(size:view.bounds.size,format:format).image {c in
                 let box = CGRect(origin: .zero, size: view.bounds.size)
                 let rx = horizontal[index] * fit, ry = vertical[index] * fit
@@ -180,8 +229,26 @@ func paintChecks(_ host:SessionView,_ view:UIView,_ row:[String:Any],_ id:UInt32
                     expected.frame = box; expected.contentsScale = view.window?.screen.scale ?? UIScreen.main.scale
                     expected.cornerRadius = min(rx, halfShortest); expected.cornerCurve = .circular
                     expected.backgroundColor = UIColor.white.cgColor
-                    if uniformWidth && number("top") <= halfShortest {
-                        expected.borderWidth = number("top"); expected.borderColor = UIColor.white.cgColor
+                    if uniformWidth && widths[0] <= halfShortest {
+                        expected.borderWidth = widths[0]; expected.borderColor = UIColor.white.cgColor
+                    } else if radius > 0 {
+                        // The ring covers the antialiased outer edge again before the pixel is read.
+                        let ring = CGMutablePath()
+                        ring.addRoundedRect(in: box, cornerWidth: rx, cornerHeight: ry)
+                        let innerWidth = w - widths[3] - widths[1], innerHeight = h - widths[0] - widths[2]
+                        if innerWidth > 0 && innerHeight > 0 {
+                            let inner = CGRect(x: widths[3], y: widths[0], width: innerWidth, height: innerHeight)
+                            let insetX = widths[left ? 3 : 1], insetY = widths[top ? 0 : 2]
+                            ring.addRoundedRect(in: inner, cornerWidth: max(0, rx - insetX),
+                                                cornerHeight: max(0, ry - insetY))
+                        }
+                        let border = CAShapeLayer()
+                        border.frame = box
+                        border.contentsScale = expected.contentsScale
+                        border.path = ring
+                        border.fillRule = .evenOdd
+                        border.fillColor = UIColor.white.cgColor
+                        expected.addSublayer(border)
                     }
                     expected.render(in: c.cgContext)
                 } else {
@@ -191,7 +258,6 @@ func paintChecks(_ host:SessionView,_ view:UIView,_ row:[String:Any],_ id:UInt32
             }.cgImage!
             let mask=reference.dataProvider!.data! as Data
             var mismatch=false
-            let left=corner.hasSuffix("left"),top=corner.hasPrefix("top")
             for dy in 0...min(reference.height/2,Int(ceil(max(1,number(corner+"_y"))*scale))) {
                 for dx in 0...min(reference.width/2,Int(ceil(max(1,number(corner+"_x"))*scale))) {
                     let px=left ? dx : reference.width-1-dx,py=top ? dy : reference.height-1-dy

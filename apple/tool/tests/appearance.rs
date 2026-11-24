@@ -7,7 +7,21 @@ use exact_apple_tool::{
     simulator::Simulator,
     Result,
 };
-use std::fs;
+use std::{fs, path::PathBuf};
+
+fn appearance_lease() -> Result<fs::File> {
+    let directory = build::product_directory("appearance");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join("fixture.lock"))
+        .map_err(|error| error.to_string())?;
+    file.lock().map_err(|error| error.to_string())?;
+    Ok(file)
+}
+
 #[test]
 fn appearance_fixture_retires_the_four_style_refusals() {
     let p = contract::compile_path(&root().join("apps/apple-appearance/app.contract")).unwrap();
@@ -17,6 +31,7 @@ fn appearance_fixture_retires_the_four_style_refusals() {
 #[test]
 #[ignore = "compares UIKit appearance and snap delegates on an owned simulator"]
 fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result<()> {
+    let _lease = appearance_lease()?;
     hourly::catalogue(true)?;
     let cases = [
         ("control", ""),
@@ -84,14 +99,9 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
 #[test]
 #[ignore = "reads the final interaction gates of a styled UIKit hover product"]
 fn styled_labels_keep_their_hover_gate() -> Result<()> {
+    let _lease = appearance_lease()?;
     hourly::catalogue(true)?;
-    let source = root().join("target/lane/styled-hover");
-    fs::create_dir_all(&source).map_err(|error| error.to_string())?;
-    fs::copy(root().join("apps/hello/app.json"), source.join("app.json"))
-        .map_err(|error| error.to_string())?;
-    let path = source.join("app.contract");
-    fs::write(&path, include_str!("appearance/hover.contract"))
-        .map_err(|error| error.to_string())?;
+    let path = styled_hover_source()?;
     let mut products = Vec::new();
     for development in [false, true] {
         products.push((
@@ -143,6 +153,17 @@ fn styled_labels_keep_their_hover_gate() -> Result<()> {
     let deleted = simulator.delete();
     result?;
     deleted
+}
+
+fn styled_hover_source() -> Result<PathBuf> {
+    let source = root().join("target/lane/styled-hover");
+    fs::create_dir_all(&source).map_err(|error| error.to_string())?;
+    fs::copy(root().join("apps/hello/app.json"), source.join("app.json"))
+        .map_err(|error| error.to_string())?;
+    let path = source.join("app.contract");
+    fs::write(&path, include_str!("appearance/hover.contract"))
+        .map_err(|error| error.to_string())?;
+    Ok(path)
 }
 
 #[path = "appearance/paint.rs"]

@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 fn stage_notes(root: &Path) -> PathBuf {
     resident_tests::stage_app(
@@ -294,6 +295,49 @@ fn seeded_typed_replay_does_not_restore_an_unreachable_handle() {
     fs::remove_dir_all(root).unwrap();
 }
 
+fn visibility_work_findings(work: &BTreeMap<String, u64>, rows: u64) -> Vec<String> {
+    // The cold publication has the row labels, the edited label and the column.
+    // Visibility visits each node at most once and memoizes ancestor reads.
+    let limit = rows + 2;
+    ["hidden-read", "hidden-visit"]
+        .into_iter()
+        .filter_map(|kind| match work.get(kind) {
+            None => Some(format!("{kind} is missing")),
+            Some(&actual) if actual > limit => {
+                Some(format!("{kind} counted {actual}, limit {limit}"))
+            }
+            Some(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn visibility_work_refuses_missing_and_excess_counters() {
+    for rows in [8, 64] {
+        let limit = rows + 2;
+        let work = BTreeMap::from([
+            ("hidden-read".into(), limit),
+            ("hidden-visit".into(), limit),
+        ]);
+        assert!(visibility_work_findings(&work, rows).is_empty());
+        for kind in ["hidden-read", "hidden-visit"] {
+            let mut seeded = work.clone();
+            seeded.remove(kind);
+            let missing = visibility_work_findings(&seeded, rows);
+            seeded.insert(kind.into(), limit + 1);
+            let excess = visibility_work_findings(&seeded, rows);
+            assert_eq!(
+                [missing, excess],
+                [
+                    vec![format!("{kind} is missing")],
+                    vec![format!("{kind} counted {}, limit {limit}", limit + 1)],
+                ],
+                "{rows} rows"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "counts UIKit publication and binding work on real iOS simulators"]
 fn typed_replay_work_reports_awaited_binding_bound() {
@@ -368,6 +412,11 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                 assert!(work[kind] > 0, "{kind}");
             }
             assert_eq!(work["open-publication-attempts"], open_attempts);
+            failures.extend(
+                visibility_work_findings(&work, count)
+                    .into_iter()
+                    .map(|finding| format!("{count} rows, {seed}: {finding}")),
+            );
             let mut exceeded = Vec::new();
             let mut unbounded = Vec::new();
             for (kind, actual) in &work {
@@ -380,7 +429,7 @@ fn typed_replay_work_reports_awaited_binding_bound() {
                     // Poll before and after each of eight records, once at open and once
                     // after acknowledging its frame. Both counters measure the same poll.
                     "publication-attempt" => 2 * 8 + 2,
-                    "viewport-takes" => continue,
+                    "viewport-takes" | "hidden-read" | "hidden-visit" => continue,
                     "publications"
                     | "publication-attempts"
                     | "builds"

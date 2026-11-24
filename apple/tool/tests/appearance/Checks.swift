@@ -147,7 +147,8 @@ final class AppearanceChecks {
                     CATransaction.commit()
                 }
                 let frame = layer.convert(layer.bounds, to: window.layer)
-                var reading: [String: Any] = ["frame": rect(frame)]
+                let coordinates = [frame.minX, frame.minY, frame.width, frame.height].map(Double.init)
+                var reading: [String: Any] = ["frame": coordinates]
 #if DEVELOPMENT
                 if host.seeded("adds-plain-paint-sublayer"),
                    ["Plain", "Uniform border", "Separator"].contains(name) { layer.addSublayer(CALayer()) }

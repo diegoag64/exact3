@@ -6,7 +6,12 @@ use exact_apple_tool::{
     strings, Result,
 };
 use serde_json::Value;
-use std::{fs, io::BufReader, path::Path};
+use std::{
+    fs,
+    io::BufReader,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 struct Pixels {
     width: usize,
@@ -71,9 +76,25 @@ fn capture(
     )?;
     let result = (|| -> Result<_> {
         let row = simulator.tree(product, "appearance.json", pid)?;
+        if !row["kinds"]["Plain"]["frame"].is_array() {
+            return Err(format!("expected the paint fixture's Plain frame, read {row}").into());
+        }
         simulator.tree(product, "paint-presented.json", pid)?;
-        let path = simulator.screenshot(&format!("paint-{label}.png"))?;
-        Ok((row, Pixels::read(&path)?))
+        let plain = Region::read(&row, "Plain");
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let path = simulator.screenshot(&format!("paint-{label}.png"))?;
+            let pixels = Pixels::read(&path)?;
+            if plain.is_presented(&pixels) {
+                return Ok((row, pixels));
+            }
+            if Instant::now() >= until {
+                return Err(
+                    format!("{label}: screenshot never showed the Plain fixture paint").into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     })();
     simulator.stop(pid)?;
     result
@@ -87,6 +108,10 @@ struct Region {
 }
 
 impl Region {
+    fn is_presented(&self, pixels: &Pixels) -> bool {
+        pixels.rgb(self.x + self.w / 2, self.y + self.h / 2) == [0x15, 0x3f, 0x6a]
+    }
+
     fn read(record: &Value, label: &str) -> Self {
         let scale = record["scale"]
             .as_f64()
@@ -102,6 +127,28 @@ impl Region {
         });
         Self { x, y, w, h }
     }
+}
+
+#[test]
+fn a_blank_capture_has_no_plain_paint() {
+    let plain = Region {
+        x: 0,
+        y: 0,
+        w: 1,
+        h: 1,
+    };
+    let mut pixels = Pixels {
+        width: 1,
+        height: 1,
+        channels: 3,
+        bytes: vec![0; 3],
+    };
+    assert!(
+        !plain.is_presented(&pixels),
+        "the blank launch frame escaped"
+    );
+    pixels.bytes.copy_from_slice(&[0x15, 0x3f, 0x6a]);
+    assert!(plain.is_presented(&pixels));
 }
 
 fn on_corner_aa(
@@ -223,6 +270,7 @@ fn compare(masked: &(Value, Pixels), actual: &(Value, Pixels), publication: &str
 #[test]
 #[ignore = "compares rendered native and masked box pixels on an owned simulator"]
 fn simple_box_pixels_match_the_masked_path() -> Result<()> {
+    let _lease = super::super::appearance_lease()?;
     super::super::hourly::catalogue(true)?;
     let mut device =
         Simulator::named_for_automation(&format!("paint-pixels-{}", std::process::id()))?;
@@ -274,6 +322,24 @@ fn simple_box_pixels_match_the_masked_path() -> Result<()> {
     )?;
     device.install(&release)?;
     let published = capture(&mut device, &release, "release", &[])?;
+    // Overwrite the paint product as a competing build could without the lease.
+    let hover = build::build_app_from(
+        development,
+        "apple-appearance",
+        &super::super::styled_hover_source()?,
+    )?;
+    assert_eq!(dev.bundle, hover.bundle);
+    device.install(&dev)?;
+    let Err(refusal) = capture(&mut device, &dev, "overwritten", &[]) else {
+        panic!("the overwritten paint product supplied a paint census");
+    };
+    let refusal = refusal.to_string();
+    assert!(
+        refusal.contains("expected the paint fixture's Plain frame")
+            && refusal.contains(r#""kinds":{}"#),
+        "{refusal}"
+    );
+    eprintln!("hover overwrote the paint bundle: {refusal}");
     let mut failures = compare(&masked, &actual, "development");
     failures.extend(compare(&masked, &published, "release"));
     device.delete()?;

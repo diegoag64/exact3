@@ -92,6 +92,7 @@ fn painted_box_fixture_is_admitted_with_appearance() -> Result<()> {
 #[test]
 #[ignore = "counts the mounted UIKit layer tree on an owned simulator"]
 fn painted_boxes_pay_for_their_geometry() -> Result<()> {
+    let _lease = super::appearance_lease()?;
     super::hourly::catalogue(true)?;
     let product = build::build_app_from(
         Options {
@@ -165,6 +166,7 @@ fn painted_boxes_pay_for_their_geometry() -> Result<()> {
 #[test]
 #[ignore = "restyles the same mounted border and separator under a scoped scheme"]
 fn scoped_scheme_repaints_the_native_border_and_separator() -> Result<()> {
+    let _lease = super::appearance_lease()?;
     super::hourly::catalogue(true)?;
     let source = source()?;
     let mut device =

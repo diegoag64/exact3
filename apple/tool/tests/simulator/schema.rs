@@ -859,6 +859,63 @@ fn applier_schema_comparison() -> Result<()> {
 }
 
 #[test]
+#[ignore = "checks rounded-border mutations on an owned simulator"]
+fn applier_schema_refuses_rounded_border_mutations() -> Result<()> {
+    crate::hourly::catalogue(true)?;
+    let product = crate::notes_product()?;
+    let mut device = Simulator::create()?;
+    let name = "uneven-rounded-border";
+    let fixture = named("Paint.top", "set", name);
+    super::products::install_cases(&mut device, &product, &[fixture])?;
+    let mut failures = Vec::new();
+    let seeds = [
+        ("narrows-rounded-border", "top border side of inner edge"),
+        ("widens-rounded-border", "top fill side of inner edge"),
+        (
+            "changes-rounded-border-radius",
+            "top_left: native-pixel alpha differs",
+        ),
+        ("drops-rounded-border", "native-pixel alpha differs"),
+    ];
+    for appearance in ["dark", "light"] {
+        exact_apple_tool::simulator::simctl(&["ui", &device.id, "appearance", appearance])?;
+        for (seed, diagnostic) in seeds {
+            let (record, pid) = device.launch(
+                &product,
+                &format!("{appearance}-{seed}.json"),
+                &[
+                    "--notes-suite",
+                    "--applier-fixtures",
+                    "--applier-seed",
+                    seed,
+                ],
+            )?;
+            device.stop(pid)?;
+            let row = &record["fixtures"][0];
+            let observations = &row["failures"];
+            let caught = row["name"] == name
+                && observations.as_array().is_some_and(|observations| {
+                    observations.iter().any(|observation| {
+                        observation["observation"] == "paint"
+                            && observation["step"] == 2
+                            && observation["diagnostic"]
+                                .as_str()
+                                .is_some_and(|text| text.contains(diagnostic))
+                    })
+                });
+            eprintln!("{appearance} {seed}: {row}");
+            if !caught {
+                failures.push(format!(
+                    "{appearance} {seed}: expected paint refusal containing {diagnostic}"
+                ));
+            }
+        }
+    }
+    super::assert_fixture_comparisons("applier_schema_refuses_rounded_border_mutations", &failures);
+    Ok(())
+}
+
+#[test]
 #[ignore = "creates and deletes its own simulator for acknowledgement schedules"]
 fn applier_timing_comparison() -> Result<()> {
     build::prebuild(true)?;

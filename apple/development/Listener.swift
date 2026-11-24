@@ -521,17 +521,24 @@ final class HostListener {
     }
 
     private func homeBoard(_ id: UInt32) -> [String: Any] {
-        guard let snapshot = host.snapshot, let board = host.views[id],
-              let mask = host.layers[id]?.mask as? CAShapeLayer, let path = mask.path else { return [:] }
-        let box = path.boundingBoxOfPath
+        guard let snapshot = host.snapshot, let board = host.views[id], let layer = host.layers[id] else { return [:] }
+        let breaksMask = seed == "measure-caltrain-home-broken-board-mask"
+        let originalMask = layer.mask
+        if breaksMask { layer.mask = CAShapeLayer() }
+        defer { if breaksMask { layer.mask = originalMask } }
+        let corners: [CACornerMask] = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner, .layerMinXMaxYCorner, .layerMinXMinYCorner]
         var radii: [CGFloat] = []
-        path.applyWithBlock { element in
-            if element.pointee.type == .addCurveToPoint {
-                let point = element.pointee.points[2]
-                radii.append(min(point.x - box.minX, box.maxX - point.x) +
-                             min(point.y - box.minY, box.maxY - point.y))
+        if let mask = layer.mask {
+            guard let path = (mask as? CAShapeLayer)?.path, !path.isEmpty else {
+                return ["error": "mounted board mask has no readable shape path"]
             }
-        }
+            let box = path.boundingBoxOfPath
+            path.applyWithBlock { element in
+                guard element.pointee.type == .addCurveToPoint else { return }
+                let point = element.pointee.points[2]
+                radii.append(min(point.x - box.minX, box.maxX - point.x) + min(point.y - box.minY, box.maxY - point.y))
+            }
+        } else { radii = corners.map { layer.maskedCorners.contains($0) ? layer.cornerRadius : 0 } }
         let clip = sequence(first: board, next: { $0.superview }).reduce(host.bounds) { visible, view in
             view.clipsToBounds ? visible.intersection(view.convert(view.bounds, to: host)) : visible
         }

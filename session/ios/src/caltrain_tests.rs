@@ -224,7 +224,25 @@ fn run_caltrain_home(check_coverage: bool) {
         check_remaining_coverage(&mut host);
     } else if host.seed == "measure-caltrain-home" {
         seed_automatic_insets(&mut host);
+        seed_broken_board_mask(&mut host);
     }
+}
+
+fn seed_broken_board_mask(host: &mut Ios) {
+    host.seed = "measure-caltrain-home-broken-board-mask".into();
+    host.restart(None)
+        .expect("reopen with the broken board mask");
+    let opened = host.send(Record::Open("/".into()));
+    assert!(matches!(opened.result, Ok(Answered::Opened(Ok(ref url))) if url == "/"));
+    texts(host, "caltrain-main");
+    let boards = &host.presentation["home"]["boards"];
+    let refusal = serde_json::json!({"error": "mounted board mask has no readable shape path"});
+    assert_eq!(
+        boards,
+        &serde_json::json!([refusal, refusal]),
+        "the pathless masks must refuse both boards"
+    );
+    eprintln!("pathless board masks refused: {boards}");
 }
 
 fn seed_automatic_insets(host: &mut Ios) {
