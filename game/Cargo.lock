@@ -629,6 +629,7 @@ dependencies = [
  "exact-game-render-core",
  "exact-game-replay",
  "exact-game-scenario",
+ "exact-game-scene",
  "exact-game-spatial",
  "exact-game-steer",
  "exact-game-web",
@@ -760,6 +761,8 @@ version = "0.1.0"
 dependencies = [
  "exact-game-core",
  "exact-game-lantern-field",
+ "exact-game-physics-kinematic",
+ "exact-game-replay",
  "exact-game-scene-text",
 ]
 

@@ -29,8 +29,9 @@
 //! (`scripts/miri`).
 //!
 //! 1. **A page's presence bits name exactly its initialized rows.** A bit is set
-//!    after its row is written (an insert, a page copy's clone, a load) and cleared
-//!    before its value is moved out or dropped (a remove, a despawn). The rows of
+//!    after its row is written (an insert, a page copy's clone, a load, a staged
+//!    row) and cleared before its value is moved out or dropped (a remove, a
+//!    despawn, a staged row installed). The rows of
 //!    a page that nothing holds any longer are dropped by its bits, which are
 //!    cleared before the page is used again.
 //! 2. **A column's rows are of its kind's type.** A [`Kind`] is made by a
@@ -63,7 +64,11 @@
 //! 6. **An index that is alive has a generation, and a row belongs to an entity
 //!    that is alive.** A spawn writes the generation first, a despawn takes every
 //!    row, and a load checks the allocator and each column's runs before it reads
-//!    a row ([`Store::decode_allocator`], [`Store::decode_column`]).
+//!    a row ([`Store::decode_allocator`], [`Store::decode_column`]). A row is
+//!    staged only for an entity of a batch the store gives next, into a page of
+//!    its column's own kind that only the [`Staged`] holds; a staging holds its
+//!    store's identity, and is committed only to that store while it still gives
+//!    the batch next, which spawns the batch before any row moves ([`Store::commit`]).
 //! 7. **A query's columns are its store's, and every column of a store has one page
 //!    size.** A plan is built only by [`Store::query`], over the store the query
 //!    borrows; a store's columns are made with it and never move, and
@@ -114,6 +119,7 @@ mod page;
 mod pages;
 mod query;
 mod reduce;
+mod staged;
 #[cfg(debug_assertions)]
 mod watch;
 mod work;
@@ -128,6 +134,7 @@ pub use page::{Kind, Rows, RowsOwned};
 pub use pages::{Page, Pages};
 pub use query::{Fetch, Iter, Query, ReadObserver, Reads, Term};
 pub use reduce::Rounded;
+pub use staged::Staged;
 #[cfg(debug_assertions)]
 pub use watch::{How, Wrote};
 #[cfg(debug_assertions)]

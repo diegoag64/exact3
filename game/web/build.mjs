@@ -171,7 +171,7 @@ export const refusalSources = [
   ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 65], ['game/2d/src/refusal.rs', 33],
   ['game/render-core/src/refusal.rs', 57], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 11],
-  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 10], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
+  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
 ];
 export function refusalTable(source, expected = 14) {
   const rows = [...source.matchAll(/(\w+)\(([^)]*)\) = "(E\d{4})": "((?:[^"\\\n]|\\.)+)";/g)];

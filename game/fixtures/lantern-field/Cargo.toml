@@ -32,6 +32,7 @@ exact-game-web.workspace = true
 
 [dev-dependencies]
 exact-gpu-device.workspace = true
+exact-game-scene = { path = "../../scene" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_sound_seed, values("unhooked"))', 'cfg(exact_architecture)', 'cfg(exact_post_seed)'] }

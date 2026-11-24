@@ -87,7 +87,7 @@ struct Carried {
 }
 
 /// What a refused value's reader said, in words a delivery holds no sentence for.
-fn why(e: &DecodeError) -> &'static str {
+pub(crate) fn why(e: &DecodeError) -> &'static str {
     match e {
         DecodeError::UnknownField { .. } => "a field it holds was removed",
         DecodeError::MissingField { .. } => "a field added since has no default",
@@ -161,6 +161,8 @@ fn resolve_with<A: Authored>(
         let resolved = r.table(table)?;
         r.resolved.tables.push(resolved);
     }
+    #[cfg(debug_assertions)]
+    r.resolved.seed.set(seed);
     Ok(Scenes {
         bundle: scenes.bundle,
         resolved: std::rc::Rc::new(r.resolved),
@@ -261,9 +263,13 @@ impl Resolving<'_> {
             }
         };
         let nodes = node_of_rows(part)?;
+        let fields = probe
+            .as_ref()
+            .map(|(_, f)| f.iter().map(|f| (f.0, f.3.clone())));
         let mut out = ResolvedPart {
             rows: Vec::with_capacity(part.rows.len()),
             holes: Vec::with_capacity(part.holes.len()),
+            fields: fields.map_or_else(Vec::new, |f| f.collect()),
         };
         let mut next = 0;
         for (r, row) in part.rows.iter().enumerate() {
@@ -649,8 +655,8 @@ fn spans(typed: &Typed) -> Result<Probe<'_>, Fragment> {
 
 /// Each row's node, from the nodes' runs of rows: in order, each node's after
 /// the one before and its parent before it, every row a node's, each count
-/// compared with the rows that remain before any is taken; and the keyed
-/// paths in node order, each a node's.
+/// compared with the rows that remain before any is taken; the keyed paths in
+/// node order, each a node's; and a prefab's one root, node zero, keyed by none.
 fn node_of_rows(part: &Part) -> Result<Vec<u32>, Fragment> {
     let mut out = Vec::with_capacity(part.rows.len());
     for (i, node) in part.nodes.iter().enumerate() {
@@ -668,9 +674,13 @@ fn node_of_rows(part: &Part) -> Result<Vec<u32>, Fragment> {
     let paths = paths.chain([n]).try_fold(None, |last: Option<u64>, node| {
         (last.is_none_or(|l| l < node) && node <= n).then_some(Some(node))
     });
-    match out.len() == part.rows.len() && paths.is_some() {
+    if out.len() != part.rows.len() || paths.is_none() {
+        return Err(no::malformed("every row a node's, key paths by node"));
+    }
+    let roots = part.nodes.iter().filter(|n| n.parent == u32::MAX).count();
+    match !part.prefab || roots == 1 && part.paths.first().is_none_or(|k| k.node > 0) {
         true => Ok(out),
-        false => Err(no::malformed("every row a node's, key paths by node")),
+        false => Err(no::malformed("a prefab of one root at node zero, unkeyed")),
     }
 }
 

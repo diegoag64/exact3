@@ -10,13 +10,16 @@ exact-game-core.workspace = true
 
 [dev-dependencies]
 exact-game-lantern-field = { path = "../fixtures/lantern-field" }
+exact-game-physics-kinematic.workspace = true
+exact-game-replay.workspace = true
 
 # The checker is a native tool; the tests bake with it, and the wasm example does not.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 exact-game-scene-text = { path = "../scene-text" }
 
-# The digest of Lantern Field's bundle and of its resolved form, built for wasm32
-# as a module Bun loads, beside the pinned native one (`tests/lantern.rs`).
+# The digest of Lantern Field's bundle and of its resolved form, and the hash of
+# the world spawned from it, built for wasm32 as a module Bun loads, beside the
+# pinned native ones (`tests/lantern.rs`).
 [[example]]
 name = "scene_digest_wasm"
 crate-type = ["cdylib"]

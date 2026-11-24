@@ -6,21 +6,77 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+mod keys;
 mod refusal;
 mod resolve;
+mod spawn;
+mod tables;
 
 pub use bundle::{Bundle, Hole, KeyPath, Node, Part, Row, Schema, Source, Table, FORMAT};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use keys::{inject, work, SpawnSeed, SpawnWork};
+pub use keys::{of, Keys};
 pub use resolve::resolve;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use resolve::resolve_seeded;
+pub use spawn::{NoParams, Params, PrefabId, SceneId, SceneWorld, SpawnRefused, Spawned};
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+pub use tables::key_texts;
+pub use tables::{KeyId, TableRow, Tables};
 
 use exact_game_core::data::{self, DecodeError, Reader, Shape, Writer};
-use exact_game_core::{components, Data};
+use exact_game_core::{components, Data, Registration};
 use std::rc::Rc;
 
 components! {
+    engine_saved: [Key],
     resources: [Scenes],
+}
+
+/// The id of a spawned entity's key path (LLP 1183.004 K4): `fnv1a` of the
+/// path's text, with each include's key and a `/` before the entity's own.
+/// Saved and hashed with the world; only a spawn writes it, through this
+/// crate's capability, and neither a game nor a scene can. It rolls as its
+/// path does ([`exact_game_core::RollKey`]), never as its integer.
+///
+/// A game cannot write one:
+///
+/// ```compile_fail,E0277
+/// fn tick(w: &mut exact_game_core::World, e: exact_game_core::Entity) {
+///     w.insert(e, exact_game_scene::Key(1));
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn tick(w: &mut exact_game_core::World) {
+///     w.spawn(exact_game_scene::Key(1));
+/// }
+/// ```
+///
+/// Nor take one off:
+///
+/// ```compile_fail,E0425
+/// fn tick(w: &mut exact_game_core::World) {
+///     exact_game_scene::unkeyed(w);
+/// }
+/// ```
+///
+/// ```
+/// fn tick(w: &mut exact_game_core::World, e: exact_game_core::Entity) {
+///     let _ = w.get::<exact_game_scene::Key>(e);
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Data)]
+#[data(name = "exact.scene.key")]
+pub struct Key(pub u64);
+
+/// Adds this crate's list and its capability, which keeps the index from key to
+/// entity, to a registration. The bundle itself is supplied content:
+/// `.supplied::<Scenes>(resolve::<Authored>)`.
+pub fn register(registration: Registration) -> Registration {
+    registration.capability(Some(list()), keys::made)
 }
 
 /// A game's baked content as one resource: the bundle, whose canonical encoding
@@ -43,11 +99,19 @@ pub(crate) struct Resolved {
     pub tables: Vec<ResolvedTable>,
     #[cfg(debug_assertions)]
     pub work: std::cell::Cell<Work>,
+    #[cfg(debug_assertions)]
+    pub seed: std::cell::Cell<Option<Seed>>,
+    /// The key texts beside the bundle, where a host gave them.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub texts: std::cell::OnceCell<Vec<String>>,
 }
 
+/// A part resolved: its rows' literals, its holes, and a prefab's parameter
+/// fields in this build's order, each its tag and shape.
 pub(crate) struct ResolvedPart {
     pub rows: Vec<Option<Vec<u8>>>,
     pub holes: Vec<[u32; 3]>,
+    pub fields: Vec<(u32, Shape)>,
 }
 
 pub(crate) struct ResolvedTable {
@@ -68,6 +132,9 @@ pub struct Work {
     pub written: u64,
     pub walked: u64,
     pub validated: u64,
+    /// Table rows a read decoded, and keys it compared to find them.
+    pub decoded: u64,
+    pub compared: u64,
 }
 
 /// A resolve's behaviour broken on purpose, for the check that must refuse it.
@@ -98,6 +165,8 @@ pub enum Seed {
     ListedNoColumn = 11,
     /// A sequence's count compared with the bytes that remain, its holes not.
     CountInBytes = 12,
+    /// A table's key found by a scan of its keys, not a binary search.
+    KeysScanned = 13,
 }
 
 impl Seed {
@@ -117,6 +186,7 @@ impl Seed {
             Uncanonical,
             ListedNoColumn,
             CountInBytes,
+            KeysScanned,
         ]
         .into_iter()
         .find(|s| *s as u8 == n)
@@ -207,19 +277,61 @@ impl Scenes {
     /// The row of key id `key` in the table of the row type whose record has id
     /// `row`, in the build's layout.
     pub fn row(&self, row: u64, key: u64) -> Option<&[u8]> {
-        let t = self
-            .bundle
-            .tables
-            .binary_search_by_key(&row, |t| t.row)
-            .ok()?;
+        let t = self.table(row)?;
+        Some(self.row_at(t, self.find(t, key)?))
+    }
+
+    /// The index of the table of the row type `row`.
+    pub(crate) fn table(&self, row: u64) -> Option<usize> {
+        let tables = &self.bundle.tables;
+        tables.binary_search_by_key(&row, |t| t.row).ok()
+    }
+
+    /// Where a key is in table `t`: at most ⌈log₂ keys⌉ + 1 keys compared.
+    pub(crate) fn find(&self, t: usize, key: u64) -> Option<usize> {
+        let (keys, mut compared) = (&self.bundle.tables[t].keys, 0);
+        let mut probe = |k: &u64| {
+            compared += 1;
+            k.cmp(&key)
+        };
+        let found = match self.seeded(Seed::KeysScanned) {
+            true => keys.iter().position(|k| probe(k).is_eq()),
+            false => keys.binary_search_by(probe).ok(),
+        };
+        self.count(|w| w.compared += compared);
+        found
+    }
+
+    /// The row at index `i` of table `t`'s sorted keys, in the build's layout.
+    pub(crate) fn row_at(&self, t: usize, i: usize) -> &[u8] {
         let (table, resolved) = (&self.bundle.tables[t], &self.resolved.tables[t]);
-        let i = table.keys.binary_search(&key).ok()?;
         let (rows, at) = match &resolved.rows {
             Some(rows) => (&rows[..], &resolved.at[..]),
             None => (&table.rows[..], &table.at[..]),
         };
         let end = at.get(i + 1).map_or(rows.len(), |e| *e as usize);
-        Some(&rows[at[i] as usize..end])
+        &rows[at[i] as usize..end]
+    }
+
+    /// A prefab's parameter fields in this build's order: each tag and shape.
+    pub(crate) fn fields(&self, part: usize) -> &[(u32, Shape)] {
+        &self.resolved.parts[part].fields
+    }
+
+    pub(crate) fn seeded(&self, _seed: Seed) -> bool {
+        #[cfg(debug_assertions)]
+        return self.resolved.seed.get() == Some(_seed);
+        #[cfg(not(debug_assertions))]
+        false
+    }
+
+    pub(crate) fn count(&self, _count: impl FnOnce(&mut Work)) {
+        #[cfg(debug_assertions)]
+        {
+            let mut work = self.resolved.work.get();
+            _count(&mut work);
+            self.resolved.work.set(work);
+        }
     }
 
     /// What resolving this value read, wrote and decoded.

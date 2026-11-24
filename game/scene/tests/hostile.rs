@@ -110,6 +110,9 @@ refused! {
     node_counts_every_row: |b| { let p = at(&b, "lamp"); b.parts[p].nodes[1].count = 0 } => "every row a node's";
     key_path_a_node: |b| { let p = at(&b, "lamp"); b.parts[p].paths[0].node = 9 } => "key paths by node";
     key_paths_by_node: |b| { let p = at(&b, "lamp"); let k = b.parts[p].paths[0].clone(); b.parts[p].paths.push(k) } => "key paths by node";
+    prefab_a_root: |b| { let i = at(&b, "lamp"); let p = &mut b.parts[i]; p.nodes.clear(); p.paths.clear(); p.rows.clear(); p.holes.clear() } => "a prefab of one root at node zero";
+    prefab_one_root: |b| { let p = at(&b, "lamp"); b.parts[p].nodes[1].parent = u32::MAX } => "a prefab of one root at node zero";
+    key_path_below_the_root: |b| { let p = at(&b, "lamp"); b.parts[p].paths[0].node = 0 } => "a prefab of one root at node zero";
     row_column_a_schema: |b| { let p = at(&b, "s"); b.parts[p].rows[0].column = 99 } => "a row's column a saved column";
     row_column_a_saved_column: |b| { let p = at(&b, "s"); b.parts[p].rows[0].column = lit(&b) } => "a row's column a saved column";
     part_params_listed: |b| { let p = at(&b, "lamp"); b.parts[p].params = 7 } => "takes the parameter record 0x0000000000000007";

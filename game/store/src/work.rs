@@ -120,6 +120,8 @@ counts! {
     floors_set = FloorsSet;
     /// Passes that set the marks of a page's rows a dense traversal wrote.
     mark_passes = MarkPasses;
+    /// Directory cells a staging made or walked.
+    staged_cells = StagedCells;
 }
 
 impl Counters {
@@ -276,6 +278,12 @@ pub enum Fault {
     DerivePageUnchecked,
     /// A whole page's derivation makes its rows present before it writes them.
     DerivePresenceFirst,
+    /// The next handles are read as fresh indexes, the free ones skipped.
+    UpcomingSkipsFree,
+    /// A staged row is kept at its entity's index, not its ordinal.
+    StagedByIndex,
+    /// A commit panics after its first row lands.
+    CommitPanics,
 }
 
 impl Fault {

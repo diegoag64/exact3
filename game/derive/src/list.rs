@@ -153,7 +153,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
                 id: <#ty as #core::Component>::ID,
                 name: #core::data::shown(#name),
                 #tools short: #short,
-                #tools writer: #core::By::#by,
+                writer: #core::By::#by,
                 #tools about: Some(<#ty as #core::data::Data>::about),
                 class: #core::Class::Saved,
                 kind: |rows| {
@@ -185,7 +185,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
                 id: <#ty as #core::Component>::ID,
                 name: #core::data::shown(#name),
                 #tools short: #name,
-                #tools writer: #core::By::#by,
+                writer: #core::By::#by,
                 #tools about: None,
                 class: #core::Class::Derived,
                 kind: |rows| {

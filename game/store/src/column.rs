@@ -570,6 +570,10 @@ impl Column {
     ///
     /// # Safety
     /// `C` is this column's component.
+    // Inline, so each crate that spawns compiles its own copy into its caller: the
+    // store's own spawn of an empty entity (a staging's commit) would otherwise be
+    // the one shared copy, called from every page.
+    #[inline]
     #[track_caller]
     pub(crate) unsafe fn insert<C>(&mut self, index: u32, value: C) {
         #[cfg(debug_assertions)]
@@ -586,6 +590,32 @@ impl Column {
             at.write(value);
             word.set(word.get() | bit);
         }
+        #[cfg(debug_assertions)]
+        self.did(index, crate::How::Inserted, seen);
+    }
+
+    /// Sets an absent row to the value at `from`, moved: a staged row's step.
+    ///
+    /// # Safety
+    /// `from` is an initialized value of this column's component that the
+    /// caller gives up, so it is moved once and never dropped where it was.
+    #[track_caller]
+    pub(crate) unsafe fn insert_moved(&mut self, index: u32, from: *const u8) {
+        #[cfg(debug_assertions)]
+        let seen = self.seen(index);
+        let (page, row) = self.split(index);
+        self.grow(page);
+        let at = self.write(index);
+        let word = &Kind::mask(self.page(page))[row / 64];
+        self.settle();
+        assert!(
+            word.get() >> (row % 64) & 1 == 0,
+            "a staged row lands on none"
+        );
+        // SAFETY: `at` is row `row` of a page that is now this store's alone,
+        // absent, and of the component `from` holds; the bit is set after.
+        from.copy_to_nonoverlapping(at, self.table.kind.size);
+        word.set(word.get() | 1 << (row % 64));
         #[cfg(debug_assertions)]
         self.did(index, crate::How::Inserted, seen);
     }

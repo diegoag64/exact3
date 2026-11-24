@@ -172,6 +172,8 @@ pub use scratch::Scratch;
 #[cfg(debug_assertions)]
 pub use scratch::ScratchMismatch;
 mod sim;
+mod staged;
+pub use staged::{Staging, Unstaged};
 mod view;
 #[cfg(debug_assertions)]
 mod warn;

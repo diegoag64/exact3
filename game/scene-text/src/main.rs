@@ -1,12 +1,13 @@
 //! `scene-check <description> <content dir> [--bake <bundle>]`: checks every
 //! `.scene` file of a directory against an authoring description, prints every
 //! refusal, and exits with 1 when there is one and 2 when it could not read its
-//! inputs; with `--bake` and no refusal, writes the bundle and its digest.
+//! inputs; with `--bake` and no refusal, writes the bundle and its digest, and
+//! beside it `<bundle>.keys`, its key texts.
 
 #![forbid(unsafe_code)]
 
 use exact_game_core::data::{encode, Hasher};
-use exact_game_scene_text::{bake, check, Desc, Diagnostic, Pos};
+use exact_game_scene_text::{bake, check, Desc, Diagnostic, PartKind, Pos};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -78,6 +79,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         println!("bundle {:#018x}, {} bytes", digest.finish(), bytes.len());
+        // The key texts beside the bundle, out of its digest (LLP 1183.004 K17).
+        let texts = verdict.parts.iter().flat_map(|p| match p.kind {
+            PartKind::Table => p.rows.iter().map(|(k, _)| k.as_str()).collect(),
+            PartKind::Scene => p.paths.iter().map(String::as_str).collect(),
+            PartKind::Prefab => Vec::new(),
+        });
+        let keys = format!("{out}.keys");
+        if let Err(e) = std::fs::write(&keys, exact_game_scene::key_texts(texts)) {
+            eprintln!("{keys}: {e}");
+            return ExitCode::from(2);
+        }
     }
     if verdict.diagnostics.is_empty() {
         println!(

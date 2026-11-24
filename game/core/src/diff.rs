@@ -175,6 +175,7 @@ fn compare(
     b: &[u8],
     deep: bool,
     retained: Option<&dyn Fn(u64) -> Option<Difference>>,
+    skipped: &[u64],
 ) -> Result<Option<Difference>, LoadError> {
     let (pa, pb) = (Parsed::read(a)?, Parsed::read(b)?);
     let differ = |section: Section, x: &dyn std::fmt::Debug, y: &dyn std::fmt::Debug| {
@@ -264,6 +265,9 @@ fn compare(
         .iter()
         .zip(pa.column_rows.iter().zip(&pb.column_rows))
     {
+        if skipped.contains(&entry.id) {
+            continue;
+        }
         if let Some(found) = column(Section::Component(entry.id), entry.shape(), x, y)? {
             return Ok(Some(found));
         }
@@ -320,18 +324,28 @@ fn compare(
 /// Compares identity, schema, clock, arguments, allocator, components and resources
 /// in id order, then inputs, messages, cues, emitted digest and capabilities.
 pub fn first_difference(a: &[u8], b: &[u8]) -> Result<Option<Difference>, LoadError> {
-    compare(a, b, true, None)
+    compare(a, b, true, None, &[])
 }
 
 /// As [`first_difference`], stopping at the section (a seeded fault).
 #[doc(hidden)]
 pub fn first_difference_shallow(a: &[u8], b: &[u8]) -> Result<Option<Difference>, LoadError> {
-    compare(a, b, false, None)
+    compare(a, b, false, None, &[])
 }
 
 impl crate::Sim {
     /// Compares retained paged resources without serializing them; external saves use `first_difference`.
     pub fn first_difference(&self, other: &Self) -> Result<Option<Difference>, LoadError> {
+        self.first_difference_except(other, &[])
+    }
+
+    /// As [`Sim::first_difference`], with the components of the ids `skipped`
+    /// left out of the comparison.
+    pub fn first_difference_except(
+        &self,
+        other: &Self,
+        skipped: &[u64],
+    ) -> Result<Option<Difference>, LoadError> {
         self.whole();
         other.whole();
         let paged = &self.world.schema.registration.paged;
@@ -368,6 +382,7 @@ impl crate::Sim {
             &other.save_retained::<true>(paged),
             true,
             Some(&retained),
+            skipped,
         )
     }
 }

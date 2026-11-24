@@ -370,11 +370,12 @@ impl Cleared<'_> {
 pub struct ColumnEntry {
     pub id: u64,
     pub name: &'static str,
-    /// The Rust type's name, which a scene writes (LLP 1183.004 K14). This,
-    /// the writer and `about` are a tool's, and not in a delivery build.
+    /// The Rust type's name, which a scene writes (LLP 1183.004 K14). This and
+    /// `about` are a tool's, and not in a delivery build.
     #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     pub short: &'static str,
-    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    /// Who writes the column: a staged row is refused one the engine writes,
+    /// in every build.
     pub writer: By,
     /// A saved component's defaults, units and capacities; none for a derived one.
     #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
