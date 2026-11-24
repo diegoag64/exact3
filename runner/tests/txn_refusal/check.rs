@@ -1,8 +1,8 @@
 //! Refusal acceptance: the declared defects must fail, and every control must hold.
 use super::*;
-use crate::{Answer, Outcome as Out, Store};
+use crate::{instance::RefusalFault, Answer, Outcome as Out, Store};
 use crate::{CollectionFeedback, RowMeasurement};
-use std::collections::BTreeSet;
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 /// No source answers now; `later` answers by a reply whose body is one row's id.
 struct NoData;
 impl DataSource for NoData {
@@ -280,8 +280,11 @@ mod kinds;
 mod product;
 
 impl<D: DataSource> Runner<D> {
+    pub(crate) fn seed_instance(&mut self, fault: Rc<RefCell<RefusalFault>>) {
+        self.refusal_fault = Some(fault);
+    }
     pub(super) fn refusal_checkpoint(&self, point: &'static str) -> Result<(), RunnerError> {
-        crate::instance::RefusalFault::check(&self.refusal_fault, point).map_err(Into::into)
+        RefusalFault::check(&self.refusal_fault, point).map_err(Into::into)
     }
 }
 #[path = "state.rs"]

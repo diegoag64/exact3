@@ -15,7 +15,22 @@ cargo test --release -p exact-engine-cost decoder_fit -- --ignored --exact tests
 cargo test --release -p exact-engine-cost seeded_quadratic_acceptance_fails -- --ignored --exact tests::seeded_quadratic_acceptance_fails --test-threads=1
 ```
 
-The last command must fail. `variation` measures without accepting the awaited
+The last command above must fail.
+
+To attribute the first-row press and its publication, run the optimized phase
+check on the same fixture.
+
+```sh
+cargo test --release -p exact-engine-cost interim_row_publication_phases -- --ignored --exact rows::interim_row_publication_phases --test-threads=1 --nocapture
+```
+
+It asserts the 1.25× bound on the raw press at 10 and 10,000 rows and reports
+layout, receipt publication, application and acknowledgement separately. The
+legacy baseline `press` row includes the following publication attempts.
+The full scene walk is a separate reading. The receipt publisher's result
+agrees with the same engine's normal publication.
+
+`variation` measures without accepting the awaited
 list. Never run measured commands concurrently: the counter covers this process.
 An unavailable `proc_pid_rusage` v4 instruction counter refuses with its fix.
 
@@ -53,6 +68,12 @@ acknowledgement, with a second edit already committed.
 | One-row or equal-value list reply | Action after the fixed per-byte decoder subtraction obeys the same flat law |
 | Published change | Instructions per changed node obey the flat law |
 | Cold open, every-row reply, swap, append, delete | At most 12 per measured tenfold; publication and acknowledgement also have independent laws |
+
+The interim row publication probe presses the first, middle and last entries at
+10 and 10,000 rows. The press bracket includes the runner's lexical frame
+lookup. The middle and last press laws remain awaited because
+`runner/src/instance/find.rs` compares preceding rows. Each position has a
+separate 1.25× bound and publishes the expected counter text.
 
 The key-sequence controls enter the reference's rebuild, which sorts keyed
 identities and is linearithmic. They do not claim constant reconciliation.

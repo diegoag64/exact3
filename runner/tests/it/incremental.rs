@@ -11,10 +11,13 @@
 use exact_kernel::{Kernel, NodeKey, PropId, ViewId};
 use exact_plan::{EventKind, Plan, TypeKind, TypesId, Value};
 use exact_runner::{
-    Answer, CollectionFeedback, DataError, DataSource, Event, Outcome, Request, RowMeasurement,
-    Runner, RunnerError, Store,
+    self, Answer, CollectionFeedback, DataError, DataSource, Event, Outcome, Request,
+    RowMeasurement, Runner, RunnerError, Store,
 };
 use std::path::Path;
+
+#[path = "incremental_rows.rs"]
+mod rows;
 
 /// Answers every declared source with a value of its declared shape: small
 /// lists of scalars that are partly stable across answers (strings are hex
@@ -294,10 +297,7 @@ fn observe<D: DataSource>(r: &mut Runner<D>) -> (Seen, Vec<u64>) {
         collections,
         r.journal().collect::<Vec<_>>(),
     );
-    // Its own roles, as a host binds them (LLP 1121 stage 5): the two
-    // runners compared share this thread.
-    let _roles = r.bind_roles();
-    let kernel = r.kernel().export(None).map_err(|e| format!("{e:?}"));
+    let kernel = rows::scene(r);
     (Seen { kernel, rest }, tickets)
 }
 
@@ -922,4 +922,25 @@ fn pointer(rng: &mut Rng) -> exact_runner::PointerEvent {
     let (x, y) = (rng.below(200), rng.below(200));
     let line = format!("{x},{y},0,1,0.5,mouse,1,{x},{y}");
     exact_runner::PointerEvent::parse(&line).unwrap()
+}
+
+#[test]
+fn generated_row_edits() {
+    use rows::RowEdit::*;
+    for edit in [
+        Local, Root, Count, Store, Route, Clock, Call, Match, TwoOwners, Unbound, Refusal, Nested,
+    ] {
+        let mut accepted = 0;
+        for size in [3, 8] {
+            for position in [0, size / 2, size - 1] {
+                for amount in [1, 2] {
+                    rows::row_case(edit, size, position, amount, |_| {})
+                        .unwrap_or_else(|why| panic!("{edit:?}/{size}/{position}/{amount}: {why}"));
+                    accepted += 1;
+                }
+            }
+        }
+        assert_eq!(accepted, 12);
+        eprintln!("row product {edit:?}: {accepted} accepted");
+    }
 }

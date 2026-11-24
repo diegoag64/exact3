@@ -714,12 +714,33 @@ impl Seen {
 
 /// Rows an action wrote since the last update: each row's slots and the
 /// rows enclosing it, by identity. A row-slot write dirties only its row.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RowWrites {
     /// Every row on the written rows' scope chains.
-    pub(crate) path: Vec<usize>,
+    pub(super) path: RowPath,
     /// `(row, slot)` for each write.
     pub(crate) writes: Vec<(usize, u32)>,
+}
+
+/// The union of the lexical scopes that recorded writes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct RowPath {
+    pub(super) scopes: Vec<RowScope>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RowScope {
+    pub(super) position: usize,
+    pub(super) region: u32,
+    pub(super) id: usize,
+    /// The nearest enclosing slot owner distinguishes repeated lists at this site. Zero is the root.
+    pub(super) enclosing: usize,
+}
+
+impl RowPath {
+    pub(super) fn contains(&self, id: &usize) -> bool {
+        self.scopes.iter().any(|scope| scope.id == *id)
+    }
 }
 
 impl RowWrites {
@@ -728,19 +749,24 @@ impl RowWrites {
         std::rc::Rc::as_ptr(row) as *const () as usize
     }
     /// Record that `slot` of the innermost row in `frames` owning it was written.
+    #[inline(never)]
     pub(crate) fn record(&mut self, frames: &[vm::Frame], row: &RowSlots, slot: u32) {
+        let mut enclosing = 0;
         for frame in frames {
-            if let Some(r) = &frame.row {
-                let id = Self::id(r);
+            if let Some(row) = &frame.row {
+                let id = Self::id(row);
                 if !self.path.contains(&id) {
-                    self.path.push(id);
+                    self.path.scopes.push(RowScope {
+                        position: frame.index.unwrap_or(usize::MAX),
+                        region: frame.region.unwrap_or(u32::MAX),
+                        id,
+                        enclosing,
+                    });
                 }
+                enclosing = id;
             }
         }
         let id = Self::id(row);
-        if !self.path.contains(&id) {
-            self.path.push(id);
-        }
         self.writes.push((id, slot));
     }
 }

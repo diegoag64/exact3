@@ -363,9 +363,13 @@ fn variation() {
 fn all_readings(acceptance: bool) {
     let start = std::time::Instant::now();
     let mut errors = decoder_errors();
-    let (baseline, mut work) = replay();
+    let (mut baseline, mut work) = replay();
     let (widened, wide_work) = wide_tests::replay();
     work.extend(wide_work);
+    for (key, ratio, bound) in rows::positioned_press_laws() {
+        println!("LAW {}", json!({"key":key,"ratio":ratio,"bound":bound}));
+        baseline.push((key, ratio, bound));
+    }
     // Recorded work is evidence, not a verdict: two replays of one tree differ by more
     // than the noise allowance. The blocking suite holds references on main.
     let profile = work_profile(include_str!("../readings.jsonl"));

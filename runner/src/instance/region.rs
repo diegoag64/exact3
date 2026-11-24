@@ -40,16 +40,7 @@ impl RegionInst {
                 let want = if !subject_stale {
                     *arm
                 } else {
-                    match u.eval_named(row.subject, frames, || {
-                        format!(
-                            "{} subject",
-                            match row.kind {
-                                RegionKind::When => "when",
-                                RegionKind::Match => "match",
-                                RegionKind::Each => "each",
-                            }
-                        )
-                    })? {
+                    match u.eval_named(row.subject, frames, || "when subject".into())? {
                         Value::Bool(true) => Some(0),
                         Value::Bool(false) => Some(1),
                         _ => {
@@ -74,16 +65,7 @@ impl RegionInst {
                 let (want, new_frame) = if !subject_stale {
                     (*arm, frame.clone())
                 } else {
-                    match u.eval_named(row.subject, frames, || {
-                        format!(
-                            "{} subject",
-                            match row.kind {
-                                RegionKind::When => "when",
-                                RegionKind::Match => "match",
-                                RegionKind::Each => "each",
-                            }
-                        )
-                    })? {
+                    match u.eval_named(row.subject, frames, || "match subject".into())? {
                         Value::Option(Some(v)) => (
                             Some(0),
                             ArmFrame {
@@ -105,16 +87,7 @@ impl RegionInst {
                 let body = &deps.bodies[index];
                 let keys_stale = fresh || u.stale_outside(&deps.keys[index], 1);
                 let subject = if subject_stale || keys_stale {
-                    Some(u.eval_named(row.subject, frames, || {
-                        format!(
-                            "{} subject",
-                            match row.kind {
-                                RegionKind::When => "when",
-                                RegionKind::Match => "match",
-                                RegionKind::Each => "each",
-                            }
-                        )
-                    })?)
+                    Some(u.eval_named(row.subject, frames, || "each subject".into())?)
                 } else {
                     None
                 };
@@ -125,11 +98,7 @@ impl RegionInst {
                     (Some(_), None) => true,
                 };
                 if !rekey {
-                    let mut roots = false;
-                    for r in rows.iter_mut() {
-                        roots |= update_row(u, r, frames, 0, body)?;
-                    }
-                    return Ok(roots);
+                    return update_kept(u, self.region, rows, frames, body);
                 }
                 let subject = subject.expect("rekeyed");
                 let Value::List(items) = &subject else {
@@ -475,6 +444,89 @@ impl RegionInst {
     }
 }
 
+/// Resolve a written scope in the current row order. A detached event may
+/// still hold the frame from before the row moved.
+#[inline(never)]
+fn update_kept(
+    u: &mut Update<'_>,
+    region: RegionsId,
+    rows: &mut [Row],
+    frames: &[Frame],
+    body: &Reads,
+) -> Result<bool, InstanceError> {
+    // Full, fresh and rethemed updates already take the rekey path.
+    let all = body.opaque
+        || u.changed
+            .as_ref()
+            .is_some_and(|dirty| body.bits.intersects(dirty))
+        || body.frames_outside(1) & u.dirty_frames != 0
+        || reads_written_outer_slot(u, body, frames);
+    #[cfg(test)]
+    let all = all || u.refusal_point("visit every row").is_err();
+    let mut roots = false;
+    if all {
+        for row in rows {
+            roots |= update_row(u, row, frames, 0, body)?;
+        }
+    } else if u.on_path {
+        #[cfg(test)]
+        if u.refusal_point("skip written row").is_err() {
+            return Ok(false);
+        }
+        let enclosing = frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.row.as_ref())
+            .map_or(0, RowWrites::id);
+        #[cfg(test)]
+        let search_siblings = u.refusal_point("search sibling list").is_err();
+        #[cfg(not(test))]
+        let search_siblings = false;
+        for i in 0..u.rows.path.scopes.len() {
+            let scope = u.rows.path.scopes[i];
+            if scope.region != region.0 || (scope.enclosing != enclosing && !search_siblings) {
+                continue;
+            }
+            let same = |row: &Row| {
+                row.slots
+                    .as_ref()
+                    .is_some_and(|slots| RowWrites::id(slots) == scope.id)
+            };
+            let row = if rows.get(scope.position).is_some_and(same) {
+                rows.get_mut(scope.position)
+            } else {
+                rows.iter_mut().find(|row| {
+                    u.work.rows_scanned += 1;
+                    same(row)
+                })
+            };
+            if let Some(row) = row {
+                roots |= update_row(u, row, frames, 0, body)?;
+            }
+        }
+    }
+    Ok(roots)
+}
+
+fn reads_written_outer_slot(u: &Update<'_>, body: &Reads, frames: &[Frame]) -> bool {
+    if body.row_slots && u.in_written {
+        for &(id, slot) in &u.rows.writes {
+            if body.bits.get(slot as usize) {
+                for frame in frames {
+                    if frame
+                        .row
+                        .as_ref()
+                        .is_some_and(|scope| RowWrites::id(scope) == id)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 // A row needs an identity table if it owns state, or if nested state reads
 // use its identity to limit traversal to the written instance's scope chain.
 // Decide once, only when this update actually creates a row.
@@ -521,3 +573,7 @@ pub(super) fn init_owned(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "row_tests.rs"]
+mod row_tests;

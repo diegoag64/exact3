@@ -4,6 +4,9 @@
 notes = 122.0
 rows = 123.0
 [laws]
+# Dispatch resolves the lexical frames in runner/src/instance/find.rs.
+"rows.interim.1.press-middle.10-10000" = 5.021669924602066
+"rows.interim.1.press-last.10-10000" = 9.00127813281467
 "notes.interim.2.list-reply-residual.10-100" = 2.4601682075035436
 "notes.interim.2.list-reply-residual.10-1000" = 16.197292287794994
 "notes.interim.2.list-reply-residual.10-10000" = 150.3988254800155

@@ -271,6 +271,10 @@ impl Update<'_> {
         new: Option<Value>,
     ) {
         let old = std::mem::replace(&mut last[slot], new);
+        #[cfg(test)]
+        if self.refusal_point("skip binding undo").is_err() {
+            return;
+        }
         self.record(|| Entry::Last(slot, old));
     }
 

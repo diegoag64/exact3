@@ -764,7 +764,31 @@ impl<D: DataSource> Runner<D> {
             }
         }
         #[cfg(all(exact_canvas_draw, exact_native))]
-        self.check_canvas_cancel(first_command)?;
+        {
+            let checked = self.check_canvas_cancel(first_command);
+            let discard = checked.is_err();
+            #[cfg(test)]
+            let discard = (discard
+                || crate::instance::RefusalFault::check(
+                    &self.refusal_fault,
+                    "discard accepted writes",
+                )
+                .is_err())
+                && crate::instance::RefusalFault::check(&self.refusal_fault, "keep refused writes")
+                    .is_ok();
+            if discard {
+                // The preceding action reached update_ops, which took its record.
+                if cfg!(debug_assertions) {
+                    let mut refused = crate::instance::RowWrites::default();
+                    for (row, slot) in &written_rows {
+                        refused.record(frames, row, *slot);
+                    }
+                    debug_assert_eq!(self.row_writes, refused);
+                }
+                self.row_writes = Default::default();
+            }
+            checked?;
+        }
         let result = self.update();
         // Commands are journaled only once the update committed: a refused
         // update drops them with the rest of the commit.
