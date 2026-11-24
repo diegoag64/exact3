@@ -1486,9 +1486,14 @@ fn ignored_painted_navigation_shards_cover_the_harness() {
         &root(),
         "cargo test -p exact-apple-tool --test navigation_phase",
         &[
-            // The field-turn shard already runs both walks.
+            // The field-turn shard runs these with one simulator.
             "field_turn::field_echoes_keep_native_input_and_bound_state",
+            "field_turn::field_lifetime::a_change_only_field_keeps_its_return_value_as_the_next_baseline",
+            "field_turn::field_lifetime::controlled_field_answer_identity",
             "field_turn::field_lifetime::marked_field_edits_retire_when_their_posts_drain",
+            "field_turn::native_keyboard_bursts_keep_the_full_text",
+            "field_turn::native_keyboard_return_reaches_the_authored_submit",
+            "field_turn::return_follows_buffered_text_and_preserves_platform_defaults",
             "viewport_work::viewport_cover_reads_follow_placed_outlets",
         ],
     );

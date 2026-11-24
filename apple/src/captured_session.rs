@@ -281,3 +281,12 @@ macro_rules! core_entries {
 
 #[cfg(exact_native)]
 pub use native::native_input;
+
+impl<S: exact_engine_interim::Answering> Session<exact_engine_interim::Calling<S>> {
+    #[doc(hidden)]
+    pub fn field_edit_queued(&self, target: Target) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|loaded| loaded.engine.field_edit_queued(target))
+    }
+}

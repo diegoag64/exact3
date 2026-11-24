@@ -1,6 +1,9 @@
 use super::*;
 #[path = "field_lifetime.rs"]
 mod field_lifetime;
+#[path = "../fields/xctest.rs"]
+mod xctest;
+use xctest::run_field_xctest;
 
 fn shown_label(state: &Value, text: &str) -> bool {
     state["labels"]
@@ -14,7 +17,7 @@ fn echo_source(fields: usize) -> PathBuf {
     let mut fixture = include_str!("field_echo.contract").to_owned();
     for index in 1..fields {
         fixture.push_str(&format!(
-            "            input value=\"Retained\" aria-label=\"Field {index}\"\n"
+            "            input value=retained aria-label=\"Field {index}\"\n"
         ));
     }
     source_with(&fixture, &format!("field-echo-{fields}"), "", false, false)
@@ -35,7 +38,7 @@ fn echo_product(source: &Path, development: bool) -> Result<Product> {
 fn stalled_echo() -> [Value; 5] {
     [
         json!({"probe-field-writes":"yes", "append-text":"j"}),
-        json!({"append-text":"a", "type-before-answer":"c"}),
+        json!({"append-text":"a", "type-before-answer":"c", "deliver-held":"yes"}),
         json!({"append-text":"k"}),
         json!({"append-text":"e"}),
         json!({"append-text":"t"}),
@@ -57,31 +60,38 @@ fn field_echo_keeps_newer_typing(device: &mut Simulator) -> Result<()> {
             let record = walk_capturing(device, &product, "/", &steps, seed, |_| false)?;
             let states = record["walk"].as_array().unwrap();
             assert_eq!(states[1]["beforeEcho"], "jac", "{record}");
-            assert_eq!(states[1]["postedBeforeEcho"], 1, "{record}");
-            assert!(shown_label(&states[2], "Model: ja"), "{record}");
+            assert_eq!(states[1]["postedBeforeEcho"], 2, "{record}");
+            assert_eq!(states[1]["firstAnswerModel"], "Model: ja", "{record}");
             let text = &states[5]["edit"]["text"];
             let writes: Vec<_> = states[1..]
                 .iter()
                 .map(|state| state["fieldWrites"].as_u64())
                 .collect();
             if development {
-                let comparisons: Vec<_> = states[1..]
+                let answers: Vec<_> = states[1..]
                     .iter()
-                    .map(|state| state["work"]["field-echo-comparison"].as_u64())
+                    .map(|state| state["work"]["field-answer"].as_u64())
                     .collect();
                 let milliseconds: Vec<_> = states[1..]
                     .iter()
                     .map(|state| &state["milliseconds"])
                     .collect();
-                eprintln!("field echo comparisons {comparisons:?}; ms {milliseconds:?}");
-                assert_eq!(comparisons, [Some(1); 5], "{record}");
+                eprintln!("field answers {answers:?}; ms {milliseconds:?}");
+                if seed.is_empty() {
+                    assert_eq!(
+                        answers,
+                        [Some(1), Some(2), Some(1), Some(1), Some(1)],
+                        "{record}"
+                    );
+                }
             }
             eprintln!(
                 "development={development} seed={seed:?}: editor after echo {}, final editor {text}, field writes {writes:?}",
                 states[2]["edit"]["text"]
             );
             if seed.is_empty() {
-                if states[2]["edit"]["text"] != "jac"
+                if states[1]["firstAnswerEditor"] != "jac"
+                    || states[2]["edit"]["text"] != "jac"
                     || text != "jacket"
                     || !shown_label(&states[5], "Model: jacket")
                     || writes != [Some(0); 5]
@@ -91,10 +101,9 @@ fn field_echo_keeps_newer_typing(device: &mut Simulator) -> Result<()> {
                     ));
                 }
             } else {
-                assert_eq!(states[2]["edit"]["text"], "ja", "{record}");
-                assert_eq!(text, "jaket", "{record}");
-                assert!(shown_label(&states[5], "Model: jaket"), "{record}");
-                assert_eq!(writes, [Some(0), Some(1), Some(0), Some(0), Some(0)]);
+                assert_eq!(states[1]["firstAnswerEditor"], "ja", "{record}");
+                assert_eq!(text, "jacket", "{record}");
+                assert_eq!(writes, [Some(0), Some(2), Some(0), Some(0), Some(0)]);
                 eprintln!("{seed} refused at the bound echo");
             }
         }
@@ -108,7 +117,7 @@ fn field_echo_work_follows_delivered_edits(device: &mut Simulator) -> Result<()>
     for fields in [8, 64] {
         for development in [true, false] {
             let product = echo_product(&echo_source(fields), development)?;
-            let seeds: &[&str] = if development && fields == 8 {
+            let seeds: &[&str] = if development {
                 &["", "field-extra-work"]
             } else {
                 &[""]
@@ -117,7 +126,7 @@ fn field_echo_work_follows_delivered_edits(device: &mut Simulator) -> Result<()>
                 let record = walk_capturing(device, &product, "/", &steps, seed, |_| false)?;
                 let states = record["walk"].as_array().unwrap();
                 assert_eq!(states[1]["retainedFields"], fields, "{record}");
-                assert_eq!(states[1]["postedBeforeEcho"], 1, "{record}");
+                assert_eq!(states[1]["postedBeforeEcho"], 2, "{record}");
                 assert_eq!(states[2]["edit"]["text"], "jac", "{record}");
                 assert_eq!(states[5]["edit"]["text"], "jacket", "{record}");
                 assert!(shown_label(&states[5], "Model: jacket"), "{record}");
@@ -132,15 +141,29 @@ fn field_echo_work_follows_delivered_edits(device: &mut Simulator) -> Result<()>
                             .map(|s| s["work"][name].as_u64().unwrap_or(0))
                             .collect::<Vec<_>>()
                     };
-                    let comparisons = count("field-echo-comparison");
+                    let answers = count("field-answer");
                     let reads = count("field-read");
                     let turns = count("input-turn");
                     let publications = count("publication-attempt");
                     let millis: Vec<_> = states[1..].iter().map(|s| &s["milliseconds"]).collect();
-                    eprintln!("{fields} fields seed={seed:?}: {comparisons:?} comparisons, {reads:?} reads, {turns:?} turns, {publications:?} publications, ms {millis:?}");
-                    assert_eq!(comparisons, [1; 5], "{record}");
-                    assert_eq!(turns, [1; 5], "{record}");
-                    assert!(publications.iter().all(|&count| count <= 4), "{record}");
+                    eprintln!("{fields} fields seed={seed:?}: {answers:?} answers, {reads:?} reads, {turns:?} turns, {publications:?} publications, ms {millis:?}");
+                    assert_eq!(turns, [1, 2, 1, 1, 1], "{record}");
+                    assert!(
+                        publications
+                            .iter()
+                            .zip(&turns)
+                            .all(|(takes, turns)| *takes <= 4 * turns),
+                        "{record}"
+                    );
+                    // One deferred field per run, plus at most one follow-up take per run.
+                    assert_eq!(
+                        answers
+                            .iter()
+                            .zip(&turns)
+                            .all(|(visits, turns)| *visits <= 2 * turns),
+                        seed.is_empty(),
+                        "{record}"
+                    );
                     assert_eq!(
                         reads.iter().all(|&count| count <= 1),
                         seed.is_empty(),
@@ -159,55 +182,147 @@ fn field_echo_work_follows_delivered_edits(device: &mut Simulator) -> Result<()>
     Ok(())
 }
 
-fn field_typing_bursts_are_exact(device: &Simulator) -> Result<()> {
-    use exact_apple_tool::{run, strings};
-    let source = echo_source(1);
+fn field_keyboard_trials(device: &Simulator, return_only: bool) -> Result<()> {
     for development in [true, false] {
-        device.install(&echo_product(&source, development)?)?;
+        if !return_only {
+            device.install(&echo_product(&echo_source(1), development)?)?;
+            continue;
+        }
+        let source = source_with(
+            include_str!("field_lifetime.contract"),
+            "keyboard-return",
+            "",
+            false,
+            false,
+        );
+        device.install(&build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "phase-field-lifetime",
+            &source,
+        )?)?;
     }
-    let out = build::product_directory("field-burst");
-    let project = out.join("Observe.xcodeproj");
-    let scheme = "xcshareddata/xcschemes/Observe.xcscheme";
-    let reference = root().join("apple/tool/tests/dialog_access/Observe.xcodeproj");
-    fs::create_dir_all(project.join(scheme).parent().unwrap()).map_err(|e| e.to_string())?;
-    for path in ["project.pbxproj", scheme] {
-        fs::copy(reference.join(path), project.join(path)).map_err(|e| e.to_string())?;
-    }
-    fs::write(
-        out.join("Observe.swift"),
-        include_str!("../fields/Burst.swift"),
+    run_field_xctest(
+        device,
+        if return_only {
+            "testKeyboardReturn"
+        } else {
+            "testTypingBurst"
+        },
     )
-    .map_err(|e| e.to_string())?;
-    let derived = out.join("build");
-    let common = strings(&[
-        "-project",
-        project.to_str().unwrap(),
-        "-scheme",
-        "Observe",
-        "-derivedDataPath",
-        derived.to_str().unwrap(),
-        "-jobs",
-        "8",
-        "-parallel-testing-enabled",
-        "NO",
-        "ARCHS=arm64",
-        "CODE_SIGNING_ALLOWED=NO",
-        "-destination",
-        &format!("id={}", device.id),
-    ]);
-    run(
-        "xcodebuild",
-        &[common.clone(), strings(&["-quiet", "build-for-testing"])].concat(),
-    )?;
-    let output = run(
-        "xcodebuild",
-        &[common, strings(&["test-without-building"])].concat(),
-    )?;
-    for line in output
-        .lines()
-        .filter(|line| line.contains("UIKIT FIELD BURST"))
+}
+
+#[test]
+#[ignore = "drives the deployed UIKit editor and authored Return handler through XCTest"]
+fn native_keyboard_return_reaches_the_authored_submit() -> Result<()> {
+    prepare_native()?;
+    let mut device = Simulator::named(&format!("keyboard-return-{}", std::process::id()))?;
+    let result = field_keyboard_trials(&device, true);
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+#[test]
+#[ignore = "checks fifty native typing bursts in each UIKit product through XCTest"]
+fn native_keyboard_bursts_keep_the_full_text() -> Result<()> {
+    prepare_native()?;
+    let device = Simulator::named(&format!("keyboard-burst-{}", std::process::id()))?;
+    field_keyboard_trials(&device, false)
+}
+
+#[test]
+#[ignore = "checks the UIKit Return delegate against displayed field admission"]
+fn return_follows_buffered_text_and_preserves_platform_defaults() -> Result<()> {
+    prepare_native()?;
+    let mut device = Simulator::named(&format!("field-return-{}", std::process::id()))?;
+    let result = return_admission(&mut device);
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
+fn return_admission(device: &mut Simulator) -> Result<()> {
+    for (fields, development) in [8, 64]
+        .into_iter()
+        .flat_map(|fields| [(fields, true), (fields, false)])
     {
-        eprintln!("{line}");
+        let mut fixture = include_str!("field_return.contract").to_owned();
+        for index in 4..fields {
+            fixture.push_str(&format!(
+                "          input value=\"Retained\" aria-label=\"Retained {index}\"\n"
+            ));
+        }
+        let source = source_with(
+            &fixture,
+            &format!("field-return-{fields}"),
+            "",
+            false,
+            false,
+        );
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            "phase-field-return",
+            &source,
+        )?;
+        let steps = [
+            json!({"keyboard-return":"Disabled", "probe-field-writes":"yes"}),
+            json!({"keyboard-return":"No handler"}),
+            json!({"focus":"Edit", "undelivered":"buffered", "keyboard-return":"Edit"}),
+            json!({"editor":"Unbound", "edit":"offered"}),
+            json!({"keyboard-return":"Unbound"}),
+            json!({"editor":"Unbound", "undelivered":"later", "keyboard-return":"Unbound"}),
+        ];
+        for &seed in if development {
+            &["", "field-drops-submit", "field-repeats-submit"][..]
+        } else {
+            &[""][..]
+        } {
+            let record = walk_capturing(device, &product, "/", &steps, seed, |_| false)?;
+            let states = record["walk"].as_array().unwrap();
+            assert_eq!(states[1]["retainedFields"], fields, "{record}");
+            for i in 0..2 {
+                assert_eq!(
+                    states[i]["keepsUIKitReturn"], true,
+                    "default at {i}: {record}"
+                );
+                assert!(shown_label(&states[i + 1], "Submitted:"), "{record}");
+                if development {
+                    assert_eq!(states[i + 1]["work"]["input-turn"].as_u64().unwrap_or(0), 0);
+                }
+            }
+            let last = &states[3];
+            let turns = &last["work"]["input-turn"];
+            eprintln!("{fields} fields development={development} seed={seed:?}: {turns} Return turns, {} ms", last["milliseconds"]);
+            assert_eq!(states[2]["keepsUIKitReturn"], false, "{record}");
+            assert_eq!(
+                shown_label(last, "Submitted: buffered"),
+                seed.is_empty(),
+                "{record}"
+            );
+            if seed.is_empty() {
+                assert!(shown_label(last, "Model:"), "{record}");
+                assert_eq!(last["edit"]["text"], "", "{record}");
+                assert!(shown_label(&states[5], "Unbound: offered (1)"), "{record}");
+                assert!(shown_label(&states[6], "Unbound: later (2)"), "{record}");
+                if development {
+                    assert_eq!(turns, 2);
+                }
+            } else if seed == "field-drops-submit" {
+                assert!(shown_label(last, "Model: buffered"), "{record}");
+                assert_eq!(turns, 1);
+            } else {
+                assert!(shown_label(last, "Submitted:"), "{record}");
+                assert_eq!(turns, 3);
+            }
+        }
     }
     Ok(())
 }
@@ -216,6 +331,7 @@ fn field_echo_walks(device: &mut Simulator) -> Result<()> {
     field_echo_keeps_newer_typing(device)?;
     field_echo_work_follows_delivered_edits(device)?;
     field_lifetime::field_echo_keeps_program_writes_and_lifetime(device)?;
+    field_lifetime::field_answer_identity(device)?;
     field_lifetime::field_refocus_keeps_a_newer_edit(device)
 }
 
@@ -456,7 +572,11 @@ fn field_turns_touch_only_changed_values() -> Result<()> {
         assert!(findings.is_empty(), "{}", findings.join("\n"));
         field_echo_walks(&mut device)?;
         field_lifetime::marked_edit_walks(&mut device)?;
-        field_typing_bursts_are_exact(&device)
+        field_lifetime::image_field_queue_walk(&mut device)?;
+        return_admission(&mut device)?;
+        field_lifetime::change_only_field_keeps_return_baseline(&mut device)?;
+        field_keyboard_trials(&device, false)?;
+        field_keyboard_trials(&device, true)
     })();
     let deleted = device.delete();
     result?;

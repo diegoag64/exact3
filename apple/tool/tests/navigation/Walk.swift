@@ -715,6 +715,36 @@ extension FrameObserver {
             walk[walk.count - 1]["fillTarget"] = ["accepted": count, "button": control is UIButton, "node": node.node]
         }
 #endif
+#if FIELD && IMAGES && CAPTURED_SHOWN && !CANVAS
+        if let turn = step["image-field-turn"] {
+            guard let edit = editField(h), let session = h.session, let snapshot = h.snapshot,
+                  let node = snapshot.node(edit.tag), let shown = snapshot.authority,
+                  h.acknowledgement == nil else {
+                throw NSError(domain: "image field needs an acknowledged target", code: 1)
+            }
+            if turn == "post" {
+                var target = ExactSceneTarget(revision: snapshot.header.revision, node: node.node, generation: node.generation)
+                for text in ["a", "ab"] {
+                    edit.text = text
+                    h.dirtyFields[node.node] = text
+                    var queued = false
+                    let accepted = Array(text.utf8).withUnsafeBufferPointer {
+                        exact_session_text(session, &target, shown.raw, $0.baseAddress, $0.count, &queued)
+                    }
+                    guard accepted && queued else { throw NSError(domain: "image field text did not queue", code: 1) }
+                }
+            }
+            var ran = false
+            guard exact_session_run_shown(session, &ran) && ran else {
+                throw NSError(domain: "image field text did not run", code: 1)
+            }
+            h.take()
+            walk[walk.count - 1]["imageFieldTurn"] = [
+                "queued": exact_session_field_edit_queued(session, node.node, node.generation),
+                "editor": edit.text ?? ""
+            ]
+        }
+#endif
 #if FIELD
         if step["probe-field-writes"] != nil {
             guard let field = editField(h) else {
@@ -722,7 +752,7 @@ extension FrameObserver {
             }
             _ = FieldWriteProbe(field)
         }
-        if let edit = editField(h) {
+        if let edit = editField(h, named: step["editor"] ?? "Edit") {
             if let text = step["append-text"], let probe = FieldWriteProbe.attached(to: edit) {
                 guard edit.isFirstResponder || edit.becomeFirstResponder() else {
                     throw NSError(domain: "echo walk needs a focused editor", code: 1)
@@ -734,18 +764,23 @@ extension FrameObserver {
                 edit.sendActions(for: .editingChanged)
                 if let held = step["type-before-answer"] {
                     let checkpoint = walk.count - 1
+                    edit.removeTarget(h, action: action, for: .editingChanged)
+                    edit.insertText(held)
+                    edit.addTarget(h, action: action, for: .editingChanged)
+                    if step["deliver-held"] != nil { edit.sendActions(for: .editingChanged) }
                     if step["refocus-before-answer"] != nil {
                         guard edit.resignFirstResponder(), edit.becomeFirstResponder() else {
                             throw NSError(domain: "echo walk could not refocus the editor", code: 1)
                         }
                         edit.selectedTextRange = edit.textRange(from: edit.endOfDocument, to: edit.endOfDocument)
                     }
-                    edit.removeTarget(h, action: action, for: .editingChanged)
-                    edit.insertText(held)
-                    edit.addTarget(h, action: action, for: .editingChanged)
-                    if step["deliver-held"] != nil { edit.sendActions(for: .editingChanged) }
                     walk[checkpoint]["beforeEcho"] = edit.text
                     walk[checkpoint]["postedBeforeEcho"] = h.postedRuns
+                    DispatchQueue.main.async {
+                        self.walk[checkpoint]["firstAnswerEditor"] = edit.text
+                        self.walk[checkpoint]["firstAnswerModel"] = h.views.values.compactMap { ($0 as? UILabel)?.text }
+                            .first { $0.hasPrefix("Model:") }
+                    }
                 }
                 if step["blur-before-answer"] != nil && !edit.resignFirstResponder() {
                     throw NSError(domain: "echo walk could not blur the editor", code: 1)
@@ -771,6 +806,8 @@ extension FrameObserver {
                 DispatchQueue.main.async {
                     self.walk[checkpoint]["ackBeforeBuffer"] = h.acknowledgement != nil
                     self.walk[checkpoint]["textBeforeBuffer"] = edit.text
+                    self.walk[checkpoint]["modelBeforeBuffer"] = h.views.values.compactMap { ($0 as? UILabel)?.text }
+                        .first { $0.hasPrefix("Model:") }
                     edit.text = value
                 }
             }
@@ -857,6 +894,13 @@ extension FrameObserver {
             }
             field.text = secret
             field.sendActions(for: .editingChanged)
+        }
+        if let name = step["keyboard-return"] {
+            guard let field = h.views.values.compactMap({ $0 as? UITextField })
+                .first(where: { $0.accessibilityLabel == name }) else {
+                throw NSError(domain: "Return needs a mounted editor named \(name)", code: 1)
+            }
+            walk[walk.count - 1]["keepsUIKitReturn"] = field.delegate?.textFieldShouldReturn?(field) ?? true
         }
 #endif
 #if CLOCK
@@ -1007,8 +1051,8 @@ extension FrameObserver {
     }
 #endif
 #if FIELD
-    private func editField(_ host: SessionView) -> UITextField? {
-        host.views.values.first { $0.accessibilityLabel == "Edit" } as? UITextField
+    private func editField(_ host: SessionView, named label: String = "Edit") -> UITextField? {
+        host.views.values.first { $0.accessibilityLabel == label } as? UITextField
     }
     private func selection(_ field: UITextField) -> [Int] {
         guard let range = field.selectedTextRange else { return [] }

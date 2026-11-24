@@ -264,3 +264,60 @@ use exact_engine_interim::CapturedInputs as SourceInputs;
 companion!(selected, "exact_images_clock_shown_", SourceInputs<true, true>, Some(dispatch_shown); shown, clock, resident);
 #[cfg(feature = "shown-archive")]
 companion!(selected, "exact_images_clock_shown_", SourceInputs<false, true>, Some(dispatch_shown); shown);
+
+type FieldSession = ImageSession<SourceInputs<{ !cfg!(feature = "shown-archive") }, true>>;
+
+/// # Safety
+/// Session is live and exclusive.
+#[no_mangle]
+pub unsafe extern "C" fn exact_images_clock_shown_field_edit_queued(
+    raw: *mut c_void,
+    node: u32,
+    generation: u32,
+) -> bool {
+    (*raw.cast::<FieldSession>()).field_edit_queued(Target::new(0, node, generation))
+}
+
+#[cfg(exact_native)]
+#[no_mangle]
+pub(super) unsafe extern "C" fn exact_images_clock_shown_submit(
+    raw: *mut c_void,
+    target: *const Target,
+    shown: *const ShownIdentity,
+    queued: *mut bool,
+) -> bool {
+    let session = &mut *raw.cast::<FieldSession>();
+    let (shown, target) = (*shown, *target);
+    *queued = false;
+    if session.shown != Some(shown) || !session.accepts_shown_target(target) {
+        return true;
+    }
+    // With a receiver, raw Submit requires shown identity. Without it the engine
+    // refuses before reserving anything, even though the scene has no Submit bit.
+    match session
+        .base
+        .engine()
+        .map(|engine| engine.post(Event::Submit { target }))
+    {
+        Ok(Verdict::WrongSession) => {}
+        Ok(verdict) => {
+            return session.base.record(Err(format!(
+                "post shown {verdict:?}; install the selected field Submit receiver"
+            )));
+        }
+        Err(error) => return session.base.record(Err(error)),
+    }
+    if !session
+        .images
+        .producer
+        .snapshot()
+        .field_accepts_submit(target.node)
+    {
+        return true;
+    }
+    // Reserve space without sending Submit through the core's raw input entry.
+    *queued = session.post_pending(Event::Back, |_| {
+        Pending::Shown(shown, target, Event::Submit { target }, false)
+    });
+    *queued
+}

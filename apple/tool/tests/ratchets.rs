@@ -177,6 +177,58 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "links a device product with one authored field submit handler"]
+fn a_single_field_product_links_its_submit_receiver() -> Result<()> {
+    let source = root().join("target/field-submit-product/app.contract");
+    std::fs::create_dir_all(source.parent().unwrap()).map_err(|error| error.to_string())?;
+    std::fs::write(&source, include_str!("fields/field_submit.contract"))
+        .map_err(|error| error.to_string())?;
+    let options = Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    };
+    let product = build::build_app_from(options, "field-submit", &source)?;
+    let directory = product.bundle.parent().unwrap();
+    let symbols = std::fs::read_to_string(directory.join("symbols.txt"))
+        .map_err(|error| error.to_string())?;
+    for symbol in [
+        "_exact_clock_shown_install_field_submit",
+        "_exact_clock_shown_submit",
+    ] {
+        assert!(
+            symbols
+                .lines()
+                .any(|line| line.contains(" T ") && line.ends_with(symbol)),
+            "the single-field product must link {symbol}"
+        );
+    }
+    let map = std::fs::read(directory.join("link.map")).map_err(|error| error.to_string())?;
+    let notes = build::build_app(options, "notes")?;
+    let notes_map = std::fs::read(notes.bundle.parent().unwrap().join("link.map"))
+        .map_err(|error| error.to_string())?;
+    let has_return_delegate = |map: &[u8]| {
+        String::from_utf8_lossy(map).lines().any(|line| {
+            line.starts_with("0x") && line.contains("SessionViewC21textFieldShouldReturn")
+        })
+    };
+    assert!(
+        has_return_delegate(&map),
+        "the Submit product must link the UIKit delegate"
+    );
+    assert!(
+        !has_return_delegate(&notes_map),
+        "Notes must omit the UIKit Return delegate"
+    );
+    let (text, _) = ratchets::navigation_linked_sections(&map)?;
+    eprintln!(
+        "field-submit: executable {} bytes, linked text {text} bytes",
+        product.executable_bytes
+    );
+    Ok(())
+}
+
 fn finish_device_checks<T>(
     paired_failures: Vec<String>,
     mut failures: Vec<String>,

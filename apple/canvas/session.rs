@@ -631,6 +631,25 @@ mod shown_native {
     }
 
     /// # Safety
+    /// Session is exclusive. Target and identity are live and queued is writable.
+    #[no_mangle]
+    pub unsafe extern "C" fn exact_canvas_post_submit(
+        raw: *mut c_void,
+        target: *const Target,
+        identity: *const ShownIdentity,
+        queued: *mut bool,
+    ) -> bool {
+        let target = *target;
+        post_input(
+            raw,
+            target,
+            *identity,
+            Ok(Event::Submit { target }),
+            &mut *queued,
+        )
+    }
+
+    /// # Safety
     /// Session is exclusive. Target and identity are live, value is readable for len, and queued is writable.
     #[no_mangle]
     pub unsafe extern "C" fn exact_canvas_post_native(
@@ -723,6 +742,18 @@ crate::native_input_installers!(
     "exact_canvas_",
     Session,
     install_field_policy,
+    install_field_submit,
     install_key_receiver,
     install_hover_receiver,
 );
+
+/// # Safety
+/// Session is live and exclusive. This asks about the queue after the frame was taken.
+#[no_mangle]
+pub unsafe extern "C" fn exact_canvas_field_edit_queued(
+    raw: *mut c_void,
+    node: u32,
+    generation: u32,
+) -> bool {
+    (*raw.cast::<Session>()).field_edit_queued(node, generation)
+}

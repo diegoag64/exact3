@@ -3,6 +3,7 @@ routes nav
 
 component App
   state value = ""
+  state retained = "Retained"
   action edit(v: string)
     value = v
   action clear

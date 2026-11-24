@@ -402,3 +402,15 @@ use canvas as exact_engine_selected;
 
 #[doc(hidden)]
 pub mod captured_session;
+
+impl Session {
+    /// The selected field adapter asks without running another turn.
+    #[inline]
+    pub fn field_edit_queued(&self, node: u32, generation: u32) -> bool {
+        self.engine.as_ref().is_some_and(|loaded| {
+            loaded
+                .engine
+                .field_edit_queued(Target::new(0, node, generation))
+        })
+    }
+}

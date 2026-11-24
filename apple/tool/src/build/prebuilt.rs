@@ -3,7 +3,7 @@ use super::*;
 use exact_session_host::{
     lease::process_identity, BuildInput, BuildPublication, BuildRecord, BuildStatus, BuildStep,
 };
-use publication::{Output, Publication};
+use publication::{plist_with_network, Output, Publication};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -884,6 +884,7 @@ pub(super) fn stamp_with<'a>(
         &manifest.name,
         true,
         crate::selection::test_identifiers(&plan),
+        !kind.draws() && crate::selection::field_submit(&plan),
     );
     fs::write(bundle.join("Info.plist"), &plist).map_err(|e| e.to_string())?;
     fs::write(bundle.join("hello.plan"), &bytes).map_err(|e| e.to_string())?;

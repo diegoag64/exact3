@@ -411,6 +411,9 @@ final class SessionView: UIView {
 #else
         let taken = exact_session_take(session)
 #endif
+#if FIELD
+        let queuedEdits = fieldEditsQueued(session)
+#endif
         guard let raw = taken else {
             let error = sessionError(); if !error.isEmpty { refuse(error) }
 #if RESIDENT
@@ -429,7 +432,7 @@ final class SessionView: UIView {
             if error.isEmpty { syncTestIdentifiers(session) }
 #endif
 #if FIELD
-            settleFields()
+            settleFields(queuedEdits)
 #endif
             return
         }
@@ -480,6 +483,9 @@ final class SessionView: UIView {
 #if CAPTURED_SHOWN && !ALERTS && !HREFS && !FIELD_KEYS && !HOVER
             if let raw = exact_session_shown_identity(session) { snapshot?.authority = ShownAuthority(raw) }
 #endif
+#endif
+#if FIELD
+            settleFields(queuedEdits)
 #endif
         } catch {
 #if CANVAS_ACCEPTANCE
@@ -1211,7 +1217,7 @@ final class SessionView: UIView {
 #endif
 #if FIELD
             self.postedRuns -= 1
-            self.settleFields()
+            if !publish { self.settleFields() }
 #endif
 #if DEVELOPMENT
             if self.presentationIsSettled { self.afterPresentation?() }
@@ -1232,7 +1238,6 @@ final class SessionView: UIView {
             self.take()
 #if FIELD
             self.postedRuns -= 1
-            self.settleFields()
 #endif
 #if DEVELOPMENT
             if self.presentationIsSettled { self.afterPresentation?() }

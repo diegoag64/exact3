@@ -83,3 +83,52 @@ impl Publication {
         )
     }
 }
+
+pub(super) fn plist(identifier: &str, images: bool) -> String {
+    plist_with_network(identifier, "Hello", images, false, false)
+}
+pub(super) fn plist_with_network(
+    identifier: &str,
+    name: &str,
+    images: bool,
+    identifiers: bool,
+    field_submit: bool,
+) -> String {
+    let network = if images {
+        "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>"
+    } else {
+        ""
+    };
+    let identifiers = if identifiers {
+        "<key>ExactTestIdentifiers</key><true/>"
+    } else {
+        ""
+    };
+    let submit = if field_submit {
+        format!("<key>{FIELD_SUBMIT_KEY}</key><true/>")
+    } else {
+        String::new()
+    };
+    let name = name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>{identifier}</string>
+<key>CFBundleExecutable</key><string>Hello</string>
+<key>CFBundleName</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>1.0</string>
+<key>MinimumOSVersion</key><string>16.0</string><key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+<key>UILaunchScreen</key><dict/><key>UIStatusBarHidden</key><true/><key>UIViewControllerBasedStatusBarAppearance</key><false/>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>exact3</string></array></dict></array>
+<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/>
+<key>UISceneConfigurations</key><dict><key>UIWindowSceneSessionRoleApplication</key><array><dict>
+<key>UISceneConfigurationName</key><string>Exact</string><key>UISceneClassName</key><string>UIWindowScene</string>
+<key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string></dict></array></dict></dict>
+{network}{identifiers}{submit}</dict></plist>
+"#
+    )
+}

@@ -1,15 +1,5 @@
 import UIKit
 
-private final class PendingFieldEdits {
-    static let key = unsafeBitCast(PendingFieldEdits.self, to: UnsafeRawPointer.self)
-    var values: ArraySlice<String> = []
-}
-private extension UITextField {
-    var pendingEdits: PendingFieldEdits? {
-        get { objc_getAssociatedObject(self, PendingFieldEdits.key) as? PendingFieldEdits }
-        set { objc_setAssociatedObject(self, PendingFieldEdits.key, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
-    }
-}
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
 struct FieldChangeDraft {
     let original: String?
@@ -32,7 +22,7 @@ extension SessionView: UITextFieldDelegate {
 #endif
 #if CANVAS_FIELD_EVENTS || FIELD_KEYS || FIELD_INPUT || CAPTURED_INPUT_ACCEPTANCE
     func textFieldDidEndEditing(_ field: UITextField) {
-        if seeded("field-forgets-pending-on-blur") { field.pendingEdits = nil }
+        if seeded("field-forgets-pending-on-blur") { dirtyFields[UInt32(clamping: field.tag)] = nil }
 #if FIELD_KEYS
         let id = UInt32(clamping: field.tag)
         heldKeys = heldKeys.filter { $0.value != id }
@@ -79,7 +69,7 @@ extension SessionView: UITextFieldDelegate {
               !seeded("field-drops-change") else { return }
         let value = readField(id, field)
         if draft.original?.utf8.elementsEqual(value.utf8) == true &&
-            !seeded("field-reports-reverted-change") { return }
+            !seeded("field-reports-reverted-change") { settleFields(); return }
         dirtyFields[id] = value
         deliverText(owner, value)
     }
@@ -104,7 +94,6 @@ extension SessionView: UITextFieldDelegate {
     }
 #endif
     func retireField(_ id: UInt32, _ field: UITextField) {
-        field.pendingEdits = nil
         fieldValues[id] = nil; dirtyFields[id] = nil; composingFields[id] = nil
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
         changeDrafts[id] = nil
@@ -121,36 +110,55 @@ extension SessionView: UITextFieldDelegate {
         worked("field-read", id)
         return field.text ?? ""
     }
-    @discardableResult private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) -> Bool {
-        guard live != value || (seeded("field-compares-live-bytes") && !live.utf8.elementsEqual(value.utf8)) else { return false }
+    private func writeField(_ id: UInt32, _ field: UITextField, _ live: String, _ value: String) {
+        guard live != value || (seeded("field-compares-live-bytes") && !live.utf8.elementsEqual(value.utf8)) else { return }
         worked("field-write", id)
         field.text = value
 #if DEVELOPMENT
         privateFieldCaptures.remove(id)
 #endif
-        return true
+    }
+    func fieldEditsQueued(_ session: UnsafeMutableRawPointer) -> Set<UInt32> {
+        var queued = Set<UInt32>()
+        for id in dirtyFields.keys {
+            worked("field-answer", id)
+            if let generation = snapshot?.node(id)?.generation,
+               exact_session_field_edit_queued(session, id, generation),
+               !seeded("field-writes-own-echo") { queued.insert(id) }
+        }
+        return queued
     }
     func settleFields() {
-        guard postedRuns == 0, acknowledgement == nil else { return }
+        if let session { settleFields(fieldEditsQueued(session)) }
+    }
+    func settleFields(_ queued: Set<UInt32>) {
+        guard acknowledgement == nil else { return }
 #if DEVELOPMENT
         if seeded("field-extra-work") || seeded("field-erases-undelivered") {
             for (id, value) in fieldValues {
                 guard let field = views[id] as? UITextField else { continue }
-                if seeded("field-extra-work") { _ = readField(id, field) }
+                if seeded("field-extra-work") { worked("field-answer", id); _ = readField(id, field) }
                 else if field.markedTextRange == nil { writeField(id, field, readField(id, field), value) }
             }
         }
 #endif
-        for (id, delivered) in dirtyFields { settleField(id, delivered) }
+        for (id, delivered) in dirtyFields where !queued.contains(id) { settleField(id, delivered) }
     }
     private func settleField(_ id: UInt32, _ delivered: String?) {
-        dirtyFields[id] = nil
-        if seeded("field-keeps-rejected") { return }
         worked("field-settle", id)
-        guard let field = views[id] as? UITextField, let value = fieldValues[id] else { return }
-        field.pendingEdits = nil
-        guard field.markedTextRange == nil else { return }
+        guard let field = views[id] as? UITextField else { return }
+        if field.markedTextRange != nil {
+            if delivered != nil { dirtyFields[id] = nil }
+            return
+        }
+#if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+        guard changeDrafts[id]?.owner == nil else { return }
+#endif
+        dirtyFields[id] = nil
+        settleFieldDelivery(id, field)
+        guard let value = fieldValues[id], !seeded("field-keeps-rejected") || delivered == nil else { return }
         let live = readField(id, field)
+        if seeded("field-erases-newer") && live == value { dirtyFields[id] = .some(live) }
         guard delivered?.utf8.elementsEqual(live.utf8) != false
                 || seeded("field-erases-newer") else { return }
         writeField(id, field, live, value)
@@ -162,7 +170,7 @@ extension SessionView: UITextFieldDelegate {
         let finish = { [weak self] in
             guard let self, self.views[id] === field, field.markedTextRange == nil,
                   let delivered = self.composingFields.removeValue(forKey: id) else { return }
-            self.dirtyFields[id] = .some(delivered)
+            if self.dirtyFields[id] == nil { self.dirtyFields[id] = .some(delivered) }
             self.settleFields()
         }
         if seeded("field-writes-during-selection") { finish(); return }
@@ -215,30 +223,21 @@ extension SessionView: UITextFieldDelegate {
             let value = snapshot.text(id), previous = fieldValues[id]
             if previous?.utf8.elementsEqual(value.utf8) != true && !(previous != nil && seeded("field-skips-bound-change")) {
                 fieldValues[id] = value
+                var held = dirtyFields[id] != nil
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-                changeDrafts[id] = nil
+                held = held || changeDrafts[id]?.owner != nil
 #endif
-                let echo = matchesFieldEcho(id, field, value)
-                if !echo && field.markedTextRange == nil {
-                    if writeField(id, field, readField(id, field), value) { dirtyFields[id] = nil }
-                } else if !echo && composingFields[id] == nil && !seeded("field-drops-postponed") {
-                    composingFields[id] = .some(nil)
-                }
+                if field.markedTextRange != nil {
+                    if (composingFields[id] ?? nil) != value && !seeded("field-drops-postponed") {
+                        if composingFields[id] == nil { composingFields[id] = .some(nil) }
+                        dirtyFields[id] = .some(nil)
+                    }
+                } else if held { dirtyFields[id] = .some(nil) }
+                else { writeField(id, field, readField(id, field), value) }
             }
         }
         if seeded("field-resets-selection") { field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.beginningOfDocument) }
         if seeded("field-loses-responder") { field.resignFirstResponder() }
-    }
-    private func matchesFieldEcho(_ id: UInt32, _ field: UITextField, _ value: String) -> Bool {
-        guard let edits = field.pendingEdits else { return false }
-        while let delivered = edits.values.first {
-            edits.values[edits.values.startIndex] = ""
-            edits.values.removeFirst()
-            if edits.values.isEmpty { field.pendingEdits = nil }
-            worked("field-echo-comparison", id)
-            if delivered.utf8.elementsEqual(value.utf8) && !seeded("field-writes-own-echo") { return field.isFirstResponder }
-        }
-        return false
     }
     @objc func edit(_ field: UITextField) {
         let id = UInt32(clamping: field.tag)
@@ -287,9 +286,8 @@ extension SessionView: UITextFieldDelegate {
             if !repeated { composingFields[id] = delivered }
             if !marked { textFieldDidChangeSelection(field) }
             if repeated && !seeded("field-repeats-composition-end") { return }
-        } else {
-            dirtyFields[id] = delivered
         }
+        if !marked || fieldValues[id] != nil { dirtyFields[id] = delivered }
         guard allowed else { settleFields(); return }
 #if DEVELOPMENT
         textSink?(target)
@@ -299,26 +297,17 @@ extension SessionView: UITextFieldDelegate {
 #endif
 #if FIELD_INPUT || CAPTURED_INPUT_ACCEPTANCE
 #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
-        let shown = snapshot.shown(target)
-#if FIELD_POLICY
-        if shown == nil { settleFields() }
-#endif
-        let queued = shown.map { deliverText($0, delivered) } ?? false
+        guard let shown = snapshot.shown(target) else { settleFields(); return }
+        deliverText(shown, delivered)
 #else
         let bytes = Array(delivered.utf8)
         let queued = bytes.withUnsafeBufferPointer { exact_session_text(session, &target, $0.baseAddress, $0.count) }
         if !queued { refuse(sessionError()) }
         runPosted()
 #endif
-        if queued && field.isFirstResponder && fieldValues[id] != nil {
-            let edits = field.pendingEdits ?? PendingFieldEdits()
-            edits.values.append(delivered)
-            field.pendingEdits = edits
-            if marked && !seeded("field-retains-settled-marked-edits") { dirtyFields[id] = delivered }
-        }
 #endif
     }
-#if (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS) && (FIELD_INPUT || CAPTURED_INPUT_ACCEPTANCE)
+#if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
     @discardableResult func deliverText(_ shown: ShownTarget, _ value: String) -> Bool {
         guard let session else { return false }
         var target = shown.target, queued = false
@@ -326,10 +315,11 @@ extension SessionView: UITextFieldDelegate {
             exact_session_text(session, &target, shown.authority.raw, $0.baseAddress, $0.count, &queued)
         }
         if !accepted { refuse(sessionError()) }
-        if queued { runPosted(shown: true) }
-#if FIELD_POLICY
-        if !queued { settleFields() }
-#endif
+        if queued {
+            rememberFieldDelivery(target.node, value)
+            runPosted(shown: true)
+        }
+        if !queued && postedRuns == 0 { settleFields() }
         return queued
     }
 #endif

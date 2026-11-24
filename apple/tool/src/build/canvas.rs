@@ -11,6 +11,7 @@ pub(super) struct CanvasProduct {
     pub clock: bool,
     pub field_events: bool,
     pub field_change: bool,
+    pub field_submit: bool,
     pub field_keys: bool,
     pub hover: bool,
     pub accessibility_hidden: bool,
@@ -43,6 +44,7 @@ struct Configuration {
     images: bool,
     field_events: bool,
     field_change: bool,
+    field_submit: bool,
     field_keys: bool,
     hover: bool,
     accessibility_hidden: bool,
@@ -55,14 +57,20 @@ impl Configuration {
         use exact_plan::EventKind::{Blur, Change, Focus, Hover, Key};
         let field_handles = |event| crate::selection::field_handles(plan, event);
         let field_change = field_handles(Change);
+        let field_submit = crate::selection::field_submit(plan);
         let field_keys = field_handles(Key);
         let hover = plan.handlers.iter().any(|handler| handler.event == Hover);
-        let field_events =
-            field_change || field_keys || hover || field_handles(Blur) || field_handles(Focus);
+        let field_events = field_change
+            || field_submit
+            || field_keys
+            || hover
+            || field_handles(Blur)
+            || field_handles(Focus);
         Self {
             images: crate::selection::native(plan, "Image"),
             field_events,
             field_change,
+            field_submit,
             field_keys,
             hover,
             accessibility_hidden: crate::selection::accessibility_hidden(plan),
@@ -148,6 +156,7 @@ pub(super) fn prepare(
         clock: configuration.seek_clock,
         field_events: configuration.field_events,
         field_change: configuration.field_change,
+        field_submit: configuration.field_submit,
         field_keys: configuration.field_keys,
         hover: configuration.hover,
         accessibility_hidden: configuration.accessibility_hidden,

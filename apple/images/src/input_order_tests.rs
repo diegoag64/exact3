@@ -1,5 +1,6 @@
 use super::*;
-use exact_core_scene::NativeEvent;
+use crate::entries::{exact_images_clock_shown_field_edit_queued, exact_images_clock_shown_submit};
+use exact_core_scene::{NativeEvent, Observation, Observed, Phase};
 use exact_engine_interim::Links;
 
 struct Fixed;
@@ -131,7 +132,6 @@ fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
     let remove = find("remove");
     let owner = find("owner");
     let raw = (&mut session as *mut ImageSession<Source>).cast();
-    let before = session.base.engine().unwrap().turns(0).len();
     let mut queued = false;
     if matches!(input, Input::Key) {
         let Event::Native {
@@ -152,15 +152,56 @@ fn order(input: Input, rows: usize, overtakes: bool) -> Result<(), String> {
         assert!(!session.post_native(shown, target, oversized, &mut queued));
         assert!(!queued && session.pending.is_empty());
     }
+    let value = b"foreign".to_vec();
+    let mut record = Observation::new(
+        h.session + 1,
+        owner.revision,
+        h.generation,
+        owner.node,
+        owner.generation,
+        1,
+        Observed::Value as u32,
+        Phase::Completed as u32,
+    );
+    record.value_count = value.len() as u32;
+    assert_eq!(
+        session
+            .base
+            .engine()
+            .unwrap()
+            .post(Event::Observed { record, value }),
+        Verdict::Queued
+    );
     assert!(unsafe { exact_images_press(raw, &remove, &shown, &mut queued) } && queued);
+    let edit_queued =
+        || unsafe { exact_images_clock_shown_field_edit_queued(raw, owner.node, owner.generation) };
+    assert!(
+        !edit_queued(),
+        "a parked observation belongs to another session"
+    );
+    assert_eq!(
+        session.run_next::<0>(Some(dispatch_shown)).unwrap().0,
+        Verdict::WrongSession
+    );
+    let before = session.base.engine().unwrap().turns(0).len();
     assert!(input.post(raw, owner, shown));
+    assert_eq!(edit_queued(), matches!(input, Input::Text));
+    assert!(!unsafe {
+        exact_images_clock_shown_field_edit_queued(raw, owner.node, owner.generation + 1)
+    });
     if overtakes {
         // The broken bridge lets the second post reach dispatch before the queued press.
         session.pending.swap(0, 1);
     }
     let started = std::time::Instant::now();
     assert!(unsafe { exact_images_run(raw) });
+    assert_eq!(matches!(input, Input::Text), edit_queued());
     assert!(unsafe { exact_images_run(raw) });
+    assert_eq!(overtakes && matches!(input, Input::Text), edit_queued());
+    let revision = session.take(None).cast::<Revision>();
+    assert!(!revision.is_null());
+    drop(unsafe { Box::from_raw(revision) });
+    assert!(!edit_queued());
     let turns = session.base.engine().unwrap().turns(0);
     let changes = session
         .base
@@ -190,6 +231,87 @@ fn an_image_press_retires_the_later_edit_key_and_hover_before_they_run() {
                 Err(format!("{input:?} ran a turn before its owner retired"))
             );
         }
+    }
+}
+
+#[test]
+fn image_submit_reports_a_missing_receiver_at_post() {
+    for installed in [false, true] {
+        let plan = contract::compile(
+            r#"component App
+  state count = 0
+  action submit
+    count = count + 1
+  view
+    column
+      image "symbol:star"
+      input submit=submit testId="owner" aria-label="Editor"
+      text `${count}`
+"#,
+        )
+        .unwrap()
+        .encode();
+        let mut session = ImageSession::<Source>::build::<true>(7, || {
+            let mut engine = Calling::from_plan_inputs::<false>(
+                &plan,
+                7,
+                Box::new(Fixed),
+                exact_engine_interim::DEFAULT_VIEWPORT,
+                Links::ALL,
+            )?;
+            engine.install_field_policy();
+            if installed {
+                engine.install_field_submit();
+            }
+            Ok(engine)
+        })
+        .unwrap();
+        let publication = unsafe { Box::from_raw(session.take(None).cast::<Revision>()) };
+        let h = publication.header;
+        assert_eq!(
+            session
+                .images
+                .acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+        let shown = unsafe { *Box::from_raw(capture(&mut session)) };
+        let engine = session.base.engine().unwrap();
+        let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+            test_id: "owner".into(),
+        }) else {
+            panic!("missing field");
+        };
+        let before = engine.turns(0).len();
+        let snapshot = session.images.producer.snapshot();
+        let target = Target::new(
+            h.revision,
+            node,
+            snapshot.item(node).unwrap().node.generation,
+        );
+        assert_eq!(snapshot.field_accepts_submit(node), installed);
+        let raw = (&mut session as *mut ImageSession<Source>).cast();
+        let mut queued = true;
+        let accepted =
+            unsafe { exact_images_clock_shown_submit(raw, &target, &shown, &mut queued) };
+        assert_eq!(
+            (accepted, queued),
+            (installed, installed),
+            "image Submit without its receiver must refuse at post"
+        );
+        assert_eq!(session.pending.len(), usize::from(installed));
+        assert_eq!(session.base.engine().unwrap().turns(0).len(), before);
+        if installed {
+            assert!(unsafe { exact_images_run(raw) });
+        } else {
+            let error = String::from_utf8_lossy(session.base.error_output());
+            assert!(error.contains("AppRefused"), "{error}");
+        }
+        let engine = session.base.engine().unwrap();
+        assert_eq!(engine.turns(0).len(), before + usize::from(installed));
+        assert_eq!(
+            engine.engine.state(&["count".into()]).unwrap(),
+            [if installed { "1" } else { "0" }]
+        );
     }
 }
 

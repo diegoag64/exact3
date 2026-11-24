@@ -158,6 +158,7 @@ mod paths;
 use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
+use publication::plist;
 pub mod resident;
 mod vectors;
 pub fn build_resident(session: &str, out: &Path) -> Result<resident::Publication> {
@@ -189,6 +190,19 @@ pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Prod
     )
 }
 #[doc(hidden)]
+pub fn build_image_field_probe(options: Options, app: &str, source: &Path) -> Result<Product> {
+    app_product_at(
+        options,
+        app,
+        true,
+        false,
+        None,
+        source,
+        BuildAction::LinkImageFieldProbe,
+        None,
+    )
+}
+#[doc(hidden)]
 pub fn product_directory(name: &str) -> PathBuf {
     let shared = format!("target/skelios/{name}");
     let declared = std::env::var("EXACT_HOURLY_SHARED_PRODUCTS")
@@ -212,9 +226,11 @@ const SWIFT_VECTORS: &[&str] = &["-Xcc", "-DVECTORS"];
 const SWIFT_NATIVE_HINTS: &[&str] = &["-Xcc", "-DNATIVE_HINTS"];
 const SWIFT_SCENE_ADMISSION: &[&str] = &["-Xcc", "-DSCENE_ADMISSION"];
 const SWIFT_OBSERVATION: &[&str] = &["-D", "OBSERVATION"];
+const FIELD_SUBMIT_KEY: &str = "ExactFieldSubmit";
 enum BuildAction<'a> {
     Compile,
     Link,
+    LinkImageFieldProbe,
     RecordSwift(&'a mut String),
     PrepareAndLink(fn(bool) -> Result<PathBuf>),
 }
@@ -516,6 +532,12 @@ fn build_at(
         accessibility |= alerts;
         field = resident.is_some() || crate::selection::native(&plan, "Field");
         field_policy = resident.is_some() || crate::selection::field_policy(&plan);
+        let resident_submit = resident.is_some() && !canvas;
+        let field_submit = resident_submit
+            || canvas_product.map_or_else(
+                || crate::selection::field_submit(&plan),
+                |canvas| canvas.field_submit,
+            );
         if let Some(canvas) = canvas_product {
             prompt_fields = canvas.prompt_fields;
             field_change = canvas.field_change;
@@ -690,6 +712,18 @@ fn build_at(
         }
         if field {
             sources.push(root().join("apple/swift/Field.swift"));
+            if field_submit {
+                sources.push(root().join("apple/swift/FieldSubmit.swift"));
+            }
+            captured_inputs::emit_field_entries(
+                &mut header,
+                &mut registry,
+                canvas,
+                selected_inputs,
+                companion,
+                field_submit,
+                simulator && matches!(action, BuildAction::LinkImageFieldProbe),
+            );
         }
         if field_keys {
             sources.push(root().join("apple/swift/FieldKeys.swift"));
@@ -697,29 +731,13 @@ fn build_at(
         if hover {
             sources.push(root().join("apple/swift/Hover.swift"));
         }
-        if field_policy || field_keys || hover {
-            let prefix = if canvas {
-                "exact_canvas_"
-            } else {
-                "exact_clock_shown_"
-            };
-            let calls = [
-                (field_policy, "install_field_policy"),
-                (field_keys, "install_key_receiver"),
-                (hover, "install_hover_receiver"),
-            ]
-            .into_iter()
-            .filter(|(selected, _)| *selected)
-            .map(|(_, name)| {
-                header += &format!("bool {prefix}{name}(void *);\n");
-                format!("{prefix}{name}(session)")
-            })
-            .collect::<Vec<_>>()
-            .join(" && ");
-            registry += &format!(
-                "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool {{ {calls} }}\n"
-            );
-        }
+        captured_inputs::emit_installers(
+            &mut header,
+            &mut registry,
+            canvas,
+            resident_submit,
+            [field_policy, field_submit, field_keys, hover],
+        );
         if development && app == "apple-fields" {
             sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
         }
@@ -1436,44 +1454,6 @@ fn directory_bytes(path: &Path) -> Result<u64> {
         };
     }
     Ok(bytes)
-}
-
-fn plist(identifier: &str, images: bool) -> String {
-    plist_with_network(identifier, "Hello", images, false)
-}
-fn plist_with_network(identifier: &str, name: &str, images: bool, identifiers: bool) -> String {
-    let network = if images {
-        "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>"
-    } else {
-        ""
-    };
-    let identifiers = if identifiers {
-        "<key>ExactTestIdentifiers</key><true/>"
-    } else {
-        ""
-    };
-    let name = name
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>{identifier}</string>
-<key>CFBundleExecutable</key><string>Hello</string>
-<key>CFBundleName</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string><key>CFBundleShortVersionString</key><string>1.0</string>
-<key>MinimumOSVersion</key><string>16.0</string><key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
-<key>UILaunchScreen</key><dict/><key>UIStatusBarHidden</key><true/><key>UIViewControllerBasedStatusBarAppearance</key><false/>
-<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>exact3</string></array></dict></array>
-<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/>
-<key>UISceneConfigurations</key><dict><key>UIWindowSceneSessionRoleApplication</key><array><dict>
-<key>UISceneConfigurationName</key><string>Exact</string><key>UISceneClassName</key><string>UIWindowScene</string>
-<key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string></dict></array></dict></dict>
-{network}{identifiers}</dict></plist>
-"#
-    )
 }
 
 #[path = "../../transport/build.rs"]

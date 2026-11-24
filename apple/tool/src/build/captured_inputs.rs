@@ -190,6 +190,93 @@ impl CapturedInputs {
     }
 }
 
+pub(super) fn emit_field_entries(
+    header: &mut String,
+    swift: &mut String,
+    canvas: bool,
+    selected: Option<CapturedInputs>,
+    companion: bool,
+    submit: bool,
+    image_queue_probe: bool,
+) {
+    let prefix = if canvas {
+        "exact_canvas_"
+    } else {
+        let inputs = selected.expect("a UIKit field selects the shown-input session");
+        if companion {
+            inputs.image_prefix()
+        } else {
+            inputs.prefix()
+        }
+    };
+    *header += &format!("bool {prefix}field_edit_queued(void *, uint32_t, uint32_t);\n");
+    if image_queue_probe {
+        assert!(companion && !canvas);
+        *header += "bool exact_clock_shown_field_edit_queued(void *, uint32_t, uint32_t);\n";
+        *swift += &format!(
+            "let exact_session_field_edit_queued = argument(\"--applier-seed\") == \"image-field-engine-only\" ? exact_clock_shown_field_edit_queued : {prefix}field_edit_queued\n"
+        );
+    } else {
+        *swift += &format!("let exact_session_field_edit_queued = {prefix}field_edit_queued\n");
+    }
+    if !submit {
+        *swift += "extension SessionView { func rememberFieldDelivery(_ id: UInt32, _ value: String) {}; func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {} }\n";
+        return;
+    }
+    let symbol = if canvas {
+        "exact_canvas_post_submit".into()
+    } else {
+        format!("{prefix}submit")
+    };
+    *header += &format!(
+        "bool {symbol}(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n"
+    );
+    *swift += &format!("let postFieldSubmit = {symbol}\n");
+}
+
+pub(super) fn emit_installers(
+    header: &mut String,
+    swift: &mut String,
+    canvas: bool,
+    resident: bool,
+    selected: [bool; 4],
+) {
+    if !selected.contains(&true) {
+        return;
+    }
+    let prefix = if canvas {
+        "exact_canvas_"
+    } else {
+        "exact_clock_shown_"
+    };
+    let calls = selected
+        .into_iter()
+        .zip([
+            "install_field_policy",
+            "install_field_submit",
+            "install_key_receiver",
+            "install_hover_receiver",
+        ])
+        .filter(|(selected, _)| *selected)
+        .map(|(_, name)| {
+            *header += &format!("bool {prefix}{name}(void *);\n");
+            let install = format!("{prefix}{name}(session)");
+            if resident && name == "install_field_submit" {
+                format!(
+                    "(Bundle.main.object(forInfoDictionaryKey: \"{}\") as? Bool != true || {install})",
+                    super::FIELD_SUBMIT_KEY,
+                )
+            } else {
+                install
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" && ");
+    *swift += &format!(
+        "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool {{ {calls} }}\n"
+    );
+}
+
 // Compile the same flags and select the same piece as the link. The companion cases
 // still carry a clock-capable runner even when the plan selects no wake handler.
 pub(super) fn check_clock(

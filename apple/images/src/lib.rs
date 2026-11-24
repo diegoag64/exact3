@@ -520,3 +520,44 @@ fn reserve_input<S: Answering>(
 
 #[cfg(all(test, exact_native, not(feature = "reports")))]
 mod input_order_tests;
+
+impl<S: Answering> ImageSession<S> {
+    fn field_edit_queued(&mut self, target: Target) -> bool {
+        use exact_core_scene::{Observed, Phase};
+        self.pending.iter().any(|pending| match pending {
+            Pending::Shown(_, shown, Event::Text { .. }, ..) => {
+                shown.node == target.node && shown.generation == target.generation
+            }
+            Pending::Engine(Event::Text { node, .. }) if *node == target.node => {
+                self.base.engine().is_ok_and(|loaded| {
+                    loaded
+                        .engine
+                        .image_read(|kernel, _, _| {
+                            kernel.arena().key_of(*node).map(|key| key.generation)
+                        })
+                        .flatten()
+                        .is_none_or(|generation| generation == target.generation)
+                })
+            }
+            Pending::Engine(Event::Shown {
+                generation, input, ..
+            }) => {
+                *generation == target.generation
+                    && matches!(input.as_ref(), Event::Text { node, .. } if *node == target.node)
+            }
+            Pending::Engine(Event::Observed { record, .. }) => {
+                record.session == self.images.producer.snapshot().header.session
+                    && record.node == target.node
+                    && record.node_generation == target.generation
+                    && matches!(
+                        (Observed::of(record.kind), Phase::of(record.phase)),
+                        (
+                            Some(Observed::Value),
+                            Some(Phase::Began | Phase::Changed | Phase::Completed)
+                        ) | (Some(Observed::Composition), Some(Phase::Completed))
+                    )
+            }
+            _ => false,
+        }) || self.base.field_edit_queued(target)
+    }
+}

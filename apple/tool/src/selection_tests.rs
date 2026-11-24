@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn field_submit_is_selected_only_for_an_authored_field_handler() {
+    let field = r#"component App
+  state value = ""
+  action edit(text: string)
+    value = text
+  action submit
+    value = ""
+  view
+    input value=value input=edit aria-label="Value"
+"#;
+    let bound = contract::compile(field).unwrap();
+    let submitted = contract::compile(&format!("{} submit=submit\n", field.trim_end())).unwrap();
+    let no_fields = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
+    assert!(field_submit(&submitted));
+    assert!(!field_submit(&bound));
+    assert!(!field_submit(&no_fields));
+    assert!(!field_policy(&bound));
+    assert!(!native_hints(&bound));
+}
+
+#[test]
 fn retargeted_canvas_data_stages_a_distinct_worker() {
     use std::{fs, os::unix::fs::symlink, time::SystemTime};
 

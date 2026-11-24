@@ -71,6 +71,7 @@ fn applier_and_swift_stay_within_their_ceilings() {
             "Button.swift",
             "Control.swift",
             "Field.swift",
+            "FieldSubmit.swift",
             "TextStyle.swift",
             "Typography.swift",
             "Dialogs.swift",
@@ -97,6 +98,19 @@ fn applier_and_swift_stay_within_their_ceilings() {
             .sum::<usize>()
             <= swift
     );
+}
+
+#[test]
+fn swift_submit_delegate_is_counted_as_source() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let generator = fs::read_to_string(root.join("tool/src/build/captured_inputs.rs")).unwrap();
+    let entry = "func textFieldShouldReturn(";
+    assert!(
+        !generator.contains(entry),
+        "the Return delegate belongs in counted Swift source"
+    );
+    let source = fs::read_to_string(root.join("swift/FieldSubmit.swift")).unwrap();
+    assert_eq!(source.matches(entry).count(), 1);
 }
 
 #[test]

@@ -2,11 +2,11 @@
 # apple/ledger.toml attributes these bytes by group. The shared list-maximum code
 # in 03bfc8d0 changes attribution within these totals.
 # Includes the image paths and the settled navigation, clipping and border projections.
-applier_lines = 3608 # Adds 15 lines for pending UIKit field edits and echo settlement.
-swift_lines = 5169 # Adds 12 lines to deliver the captured Canvas wake arm.
+applier_lines = 3646 # Counts the selected UIKit Return delegate and its change-draft baseline.
+swift_lines = 5207 # Counts 43 lines for the UIKit Return delegate and the Canvas wake-arm delivery.
 
-# While engine/interim stands, hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry;
-# the ceiling returns to the M0 figure or below when the shell replaces the interim.
+# Hello links copied plan boot, the interim adapter and the general presenter with ordered mounts, input gates and content geometry.
+# Link cuts on the runner path for the router, collection and Canvas bring the ceiling to the owed figure.
 [device.hello]
 owed = 3781968
 executable_bytes = 4168040 # ac7a5953e shares the turn collector and a0cd9ee11 reads retained bounds. The cuts fit inside the existing pages.

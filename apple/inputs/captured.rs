@@ -474,3 +474,41 @@ macro_rules! enable {
 host!(both, "exact_clock_shown_", true, true; shown, clock(true));
 #[cfg(feature = "shown-archive")]
 host!(shown, "exact_clock_shown_", false, true; shown);
+
+type FieldSession = Session<Selected<{ !cfg!(feature = "shown-archive") }, true>>;
+
+/// # Safety
+/// Session is live and exclusive.
+#[no_mangle]
+pub unsafe extern "C" fn exact_clock_shown_field_edit_queued(
+    raw: *mut c_void,
+    node: u32,
+    generation: u32,
+) -> bool {
+    (*raw.cast::<FieldSession>()).field_edit_queued(Target::new(0, node, generation))
+}
+
+#[cfg(exact_native)]
+#[no_mangle]
+unsafe extern "C" fn exact_clock_shown_submit(
+    raw: *mut c_void,
+    target: *const Target,
+    identity: *const ShownIdentity,
+    queued: *mut bool,
+) -> bool {
+    let target = *target;
+    post_shown(
+        &mut *raw.cast::<FieldSession>(),
+        target,
+        *identity,
+        Event::Submit { target },
+        &mut *queued,
+    )
+}
+
+#[cfg(exact_native)]
+exact_apple_session::native_input_installers!(
+    "exact_clock_shown_",
+    FieldSession,
+    install_field_submit,
+);

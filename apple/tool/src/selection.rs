@@ -468,6 +468,10 @@ pub(crate) fn field_handles(plan: &exact_plan::Plan, event: exact_plan::EventKin
     })
 }
 
+pub(crate) fn field_submit(plan: &exact_plan::Plan) -> bool {
+    field_handles(plan, exact_plan::EventKind::Submit)
+}
+
 fn scene_table() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../scene/tables/scene.json")).expect("scene schema")
 }
