@@ -151,12 +151,16 @@ impl<D: DataSource> Runner<D> {
     /// commit; the turn record puts the tree back.
     pub(super) fn update(&mut self) -> Result<CommitReceipt, RunnerError> {
         let requests = std::mem::take(&mut self.into_view);
-        let receipt = if requests.is_empty() {
-            self.update_tree(true, |tree, u| tree.update(u))?
-        } else {
-            self.update_into_views(&requests, true)?
-        };
-        Ok(receipt)
+        if requests.is_empty() {
+            return self.update_tree(true, |tree, u| tree.update(u));
+        }
+        let prior_batch = self.batch;
+        self.update_into_views(&requests, true).inspect_err(|_| {
+            // A finished document has already applied these requests.
+            if self.batch == prior_batch {
+                self.into_view = requests;
+            }
+        })
     }
 
     /// Update and apply; outside a commit, as its own transaction.

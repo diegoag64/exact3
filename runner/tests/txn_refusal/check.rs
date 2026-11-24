@@ -34,13 +34,12 @@ fn boot(plan: &Plan, full: bool) -> Runner<NoData> {
     r.set_full_evaluation(full);
     r
 }
-#[derive(Clone, Debug, PartialEq)]
 struct Before {
     tree: Vec<u8>,
     ids: String,
     kernel: Vec<u8>,
     slots: String,
-    live: String,
+    live: Vec<(exact_kernel::NodeKey, ViewId)>,
     protocol: String,
     sides: String,
     aliases: Vec<usize>,
@@ -50,22 +49,20 @@ struct Before {
 fn before(r: &Runner<NoData>) -> Before {
     let arena = r.kernel.arena();
     let protocol = format!(
-        "{:?}/{:?}",
+        "{:?}/{:?}/{}",
         r.collections(),
-        r.kernel.receipts().collect::<Vec<_>>()
+        r.kernel.receipts().collect::<Vec<_>>(),
+        r.into_view_json(),
     );
     Before {
         tree: r.tree.as_ref().unwrap().refusal_bytes(),
         ids: r.ids.refusal_all(),
         kernel: r.kernel.export(None).unwrap(),
         slots: format!("{:?}", r.slots),
-        live: format!(
-            "{:?}",
-            arena
-                .iter_live()
-                .map(|s| (arena.key(s), arena.local_id(s)))
-                .collect::<Vec<_>>()
-        ),
+        live: arena
+            .iter_live()
+            .map(|s| (arena.key(s), arena.local_id(s)))
+            .collect(),
         protocol,
         sides: format!(
             "{:?}",
@@ -94,50 +91,33 @@ fn before(r: &Runner<NoData>) -> Before {
     }
 }
 fn equivalent(a: &Runner<NoData>, b: &Runner<NoData>) -> bool {
-    fn same(name: &str, a: String, b: String) -> bool {
-        if a == b {
-            return true;
-        }
-        let at = a
-            .bytes()
-            .zip(b.bytes())
-            .position(|(a, b)| a != b)
-            .unwrap_or(a.len().min(b.len()));
-        eprintln!(
-            "full comparison {name} differs at {at}: {:?} / {:?}",
-            a.chars()
-                .skip(at.saturating_sub(40))
-                .take(180)
-                .collect::<String>(),
-            b.chars()
-                .skip(at.saturating_sub(40))
-                .take(180)
-                .collect::<String>()
-        );
-        false
-    }
-    let kernel = a.kernel.export(None).unwrap() == b.kernel.export(None).unwrap();
-    if !kernel {
-        eprintln!("full comparison kernel differs");
-    }
-    kernel
-        & same(
-            "tree",
-            a.tree.as_ref().unwrap().refusal_semantics(),
-            b.tree.as_ref().unwrap().refusal_semantics(),
+    let snapshot = |r: &Runner<NoData>| {
+        let tree = r.tree.as_ref().unwrap();
+        (
+            r.kernel.export(None).unwrap(),
+            tree.refusal_semantics(),
+            tree.refusal_aliases(),
+            r.ids.refusal_semantics(),
+            format!("{:?}", r.slots),
+            format!("{:?}", r.collections()),
         )
-        & (a.tree.as_ref().unwrap().refusal_aliases() == b.tree.as_ref().unwrap().refusal_aliases())
-        & same("ids", a.ids.refusal_semantics(), b.ids.refusal_semantics())
-        & same("slots", format!("{:?}", a.slots), format!("{:?}", b.slots))
-        & same(
-            "collections",
-            format!("{:?}", a.collections()),
-            format!("{:?}", b.collections()),
-        )
+    };
+    snapshot(a) == snapshot(b)
 }
-
+fn boot_measured(plan: &Plan, full: bool) -> Runner<NoData> {
+    let mut r = boot(plan, full);
+    measured_rows(&mut r);
+    r
+}
 fn measured_rows(r: &mut Runner<NoData>) {
     feedback(r, 0.0, None);
+}
+fn seek(key: u32) -> crate::instance::collection::IntoView {
+    crate::instance::collection::IntoView::from_command(&[
+        Value::str("feed"),
+        Value::Number(key.into()),
+    ])
+    .unwrap()
 }
 fn feedback(r: &mut Runner<NoData>, offset: f64, pin: Option<ViewId>) {
     for c in r.collections() {
@@ -259,8 +239,6 @@ fn helper_instrument_is_under_its_ceiling() {
             .sum()
     }
     let n = lines(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/txn_refusal"));
-    // 2,000 until the completion observers, the `later` source and the
-    // five refused-turn seeds (LLP 1177.012) took 131 lines.
     assert!(
         n <= 2_140,
         "{n} Rust lines exceeds 2,140; reduce the instrument"
@@ -278,7 +256,6 @@ mod faults;
 mod kinds;
 #[path = "product.rs"]
 mod product;
-
 impl<D: DataSource> Runner<D> {
     pub(crate) fn seed_instance(&mut self, fault: Rc<RefCell<RefusalFault>>) {
         self.refusal_fault = Some(fault);

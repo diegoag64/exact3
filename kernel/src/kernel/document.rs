@@ -58,8 +58,7 @@ impl Kernel {
                 ..CommitReceipt::default()
             });
         }
-        let changed_language =
-            language.is_some_and(|(lang, _)| lang != self.arena.document_language);
+        let new_language = language.filter(|(lang, _)| *lang != self.arena.document_language);
         let next_epoch = self.epoch + 1;
         let mut unmirrored = Unmirrored;
         let target = Target {
@@ -76,8 +75,8 @@ impl Kernel {
             }
             None => txn::apply(target, ops, batch, root_id, next_epoch),
         }?;
-        if changed_language {
-            self.measurer.set_language(&self.arena.document_language);
+        if let Some((lang, _)) = new_language {
+            self.publish_language(lang.into());
         }
         Ok(self.publish_document_commit(receipt))
     }
@@ -141,10 +140,13 @@ impl Kernel {
                 "the active document commit failed; reset required",
             ));
         }
-        let commit = self
+        let mut commit = self
             .document_commit
             .take()
             .expect("active commit checked above");
+        if let Some(language) = commit.language.take() {
+            self.publish_language(language.into());
+        }
         let mut receipt = txn::finish_document(&self.arena, *commit);
         if self.detached {
             receipt.epoch = self.epoch;
@@ -162,8 +164,6 @@ impl Kernel {
         if self.detached {
             return Ok(());
         }
-        let changed_language =
-            language.is_some_and(|(lang, _)| lang != self.arena.document_language);
         let mut unmirrored = Unmirrored;
         txn::continue_document(
             Target {
@@ -178,10 +178,16 @@ impl Kernel {
             language,
             commit,
         )?;
-        if changed_language {
-            self.measurer.set_language(&self.arena.document_language);
+        if let Some((lang, _)) = language.filter(|(lang, _)| *lang != self.arena.document_language)
+        {
+            commit.language = Some(lang.into());
         }
         Ok(())
+    }
+
+    fn publish_language(&mut self, language: String) {
+        self.arena.document_language = language;
+        self.measurer.set_language(&self.arena.document_language);
     }
 
     fn publish_document_commit(&mut self, mut receipt: CommitReceipt) -> CommitReceipt {
@@ -212,5 +218,65 @@ impl Kernel {
             self.wide_changed();
         }
         receipt
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    struct Measurer(Rc<RefCell<Vec<String>>>);
+    impl TextMeasurer for Measurer {
+        fn measure(&mut self, request: &crate::TextMeasureRequest<'_>) -> crate::TextMetrics {
+            MonospaceMeasurer::default().measure(request)
+        }
+
+        fn set_language(&mut self, language: &str) {
+            self.0.borrow_mut().push(language.into());
+        }
+    }
+
+    fn refuse_continuation(kernel: &mut Kernel) {
+        let invalid = [Op::DestroyView { id: 9 }];
+        assert!(matches!(
+            kernel.continue_document_commit(&invalid),
+            Err(KernelError::Apply(crate::ApplyError::UnknownView { .. }))
+        ));
+    }
+
+    #[test]
+    fn document_measurer_language_waits_for_finish() {
+        for refused in [false, true] {
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let mut kernel = Kernel::new(Box::new(Measurer(calls.clone())));
+            let language = Some(("ar", crate::Direction::Rtl));
+            let untouched = || calls.borrow().is_empty();
+            kernel.begin_document_commit(0, 1, &[], language).unwrap();
+            assert!(untouched(), "language published during preparation");
+            if refused {
+                refuse_continuation(&mut kernel);
+                assert!(untouched(), "a refused phase published language");
+            } else {
+                kernel.finish_document_commit().unwrap();
+                assert_eq!(*calls.borrow(), ["ar"]);
+            }
+        }
+    }
+
+    #[test]
+    fn document_measurer_language_survives_reset_after_refusal() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut kernel = Kernel::new(Box::new(Measurer(calls.clone())));
+        let arabic = Some(("ar", crate::Direction::Rtl));
+        kernel
+            .apply_document(0, 1, &[], Some(("en", crate::Direction::Ltr)))
+            .unwrap();
+        kernel.begin_document_commit(0, 2, &[], arabic).unwrap();
+        refuse_continuation(&mut kernel);
+        assert_eq!(*calls.borrow(), ["en"]);
+        kernel.reset();
+        kernel.apply_document(0, 3, &[], arabic).unwrap();
+        assert_eq!(*calls.borrow(), ["en", "ar"]);
     }
 }

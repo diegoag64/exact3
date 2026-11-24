@@ -582,6 +582,7 @@ pub(crate) struct DocumentCommit {
     left: IdMap<NodeKey, NodeKey>,
     leavers: Vec<crate::handoff::Leaver>,
     pub(crate) failed: bool,
+    pub(crate) language: Option<Box<str>>,
 }
 
 impl DocumentCommit {
@@ -598,6 +599,7 @@ impl DocumentCommit {
             left: IdMap::default(),
             leavers: Vec::new(),
             failed: false,
+            language: None,
         }
     }
 }
@@ -1019,7 +1021,6 @@ pub(crate) fn continue_document(
         let changed = arena.document_language != lang;
         let turned = arena.document_style.direction != direction;
         if changed || turned {
-            arena.document_language = lang.into();
             arena.document_style.direction = direction;
             arena.document_style.mask.set(crate::StyleId::Direction);
             let rows = StyleMask::of(crate::StyleId::Direction);

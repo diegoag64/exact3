@@ -3,7 +3,5 @@
 phase/nested	following_read
 phase/nested	kernel_bytes
 phase/nested	live_membership
-phase/nested	side_channels
 phase/outer	following_read
 phase/outer	kernel_bytes
-phase/outer	side_channels

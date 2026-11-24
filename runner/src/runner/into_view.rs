@@ -158,6 +158,23 @@ impl<D: DataSource> Runner<D> {
         requests: &[IntoView],
         settled: bool,
     ) -> Result<CommitReceipt, RunnerError> {
+        let prior_batch = self.batch;
+        let mut live_undos = Vec::new();
+        let result = self.apply_into_views(requests, settled, &mut live_undos);
+        if result.is_err() && self.batch == prior_batch {
+            for undo in live_undos.into_iter().rev() {
+                undo.restore(&mut self.live_times);
+            }
+        }
+        result
+    }
+
+    fn apply_into_views(
+        &mut self,
+        requests: &[IntoView],
+        settled: bool,
+        live_undos: &mut Vec<super::live_time::LiveUndo>,
+    ) -> Result<CommitReceipt, RunnerError> {
         let (mut ops, mut surfaces, _) =
             self.update_ops(
                 settled,
@@ -181,13 +198,13 @@ impl<D: DataSource> Runner<D> {
         // it changes are read before it applies. A failure after the first
         // phase leaves the kernel's document commit open: the kernel keeps no
         // rollback for earlier phases.
-        self.prepare_live_times(&mut ops);
+        live_undos.push(self.prepare_live_times(&mut ops));
         let mut axes = self.prepare_text_axes(&ops);
         let mut created = created_views(&ops);
-        self.batch += 1;
+        let batch = self.batch + 1;
         let (language, direction) = self.document_facts();
         self.kernel
-            .begin_document_commit(0, self.batch, &ops, Some((&language, direction)))?;
+            .begin_document_commit(0, batch, &ops, Some((&language, direction)))?;
         let mut effects = CommitReceipt::default();
         self.settle_into_view_phase(&mut effects);
         let mut notes = std::mem::take(&mut self.notes);
@@ -209,7 +226,7 @@ impl<D: DataSource> Runner<D> {
                     };
                     Ok(())
                 })?;
-                self.prepare_live_times(&mut phase);
+                live_undos.push(self.prepare_live_times(&mut phase));
                 axes = AxesBefore::join(axes, self.prepare_text_axes(&phase), &created);
                 created.extend(created_views(&phase));
                 self.kernel.continue_document_commit(&phase)?;
@@ -232,21 +249,26 @@ impl<D: DataSource> Runner<D> {
         }
         let mut cleanup = self.reconcile_reorder()?;
         if !cleanup.is_empty() {
-            self.prepare_live_times(&mut cleanup);
+            live_undos.push(self.prepare_live_times(&mut cleanup));
             axes = AxesBefore::join(axes, self.prepare_text_axes(&cleanup), &created);
             self.kernel.continue_document_commit(&cleanup)?;
             ops.extend(cleanup);
         }
         let mut receipt = self.kernel.finish_document_commit()?;
-        let live_unique = |keys: &mut Vec<exact_kernel::NodeKey>| {
-            keys.retain(|key| self.kernel.node_by_key(*key).is_some());
-            keys.sort_unstable_by_key(|key| (key.index, key.generation));
-            keys.dedup();
+        self.batch = batch;
+        let arena = self.kernel.arena();
+        let live_unique = |keys: Vec<exact_kernel::NodeKey>| {
+            let mut slots: Vec<_> = keys
+                .into_iter()
+                .filter_map(|key| arena.resolve(key))
+                .collect();
+            // Each live slot has one generation. Its index orders the receipt.
+            slots.sort_unstable();
+            slots.dedup();
+            slots.into_iter().map(|slot| arena.key(slot)).collect()
         };
-        live_unique(&mut effects.renewed);
-        live_unique(&mut effects.revealed);
-        receipt.renewed = effects.renewed;
-        receipt.revealed = effects.revealed;
+        receipt.renewed = live_unique(effects.renewed);
+        receipt.revealed = live_unique(effects.revealed);
         self.tally(&ops, &receipt.touched);
         for note in notes {
             self.log(note);

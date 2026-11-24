@@ -2,12 +2,61 @@
 //! delivered again, never lost.
 use super::*;
 const SOURCE: &str = "shape Row\n  id: number\ncomponent App\n  state d = 1\n  state z = 1\n  resource rows = later(d) as shape Row[]\n  action bump\n    d = d + 1\n  action blow\n    z = 0\n  task t mount\n    every(100, blow)\n  view\n    column\n      for row in rows key=1 / row.id\n        text `${row.id}` testId=`row-${row.id}`\n      for p in range(1 / z) key=p\n        text \"p\"\n";
+const LATE_SOURCE: &str = "shape Row\n  id: number\ncomponent App\n  state language = \"en\"\n  state d = 1\n  resource rows = later(d) as shape Row[]\n  action bump\n    d = d + 1\n  action choose\n    language = \"ar\"\n    scrollIntoView(\"feed\", 90)\n  view\n    column\n      for row in rows key=1 / row.id\n        text `${row.id}` testId=`row-${row.id}`\n      list id=\"feed\" virtualized=true height=60 estimated-item-height=20\n        for j in range(100) key=j\n          text `${j}`\n";
 fn reply(id: &str) -> crate::Outcome {
     crate::Outcome::Response(crate::Response {
         status: 200,
         headers: vec![],
         body: id.as_bytes().to_vec(),
     })
+}
+#[test]
+fn late_refusal_keeps_published_seeks_consumed() {
+    let plan = contract::compile(LATE_SOURCE).unwrap();
+    let locale = exact_plan::SlotsId(0);
+    assert_eq!(plan.str(plan.slot(locale).name), "language");
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+    builder.set_locale(locale);
+    builder.locale("en", false, "", &[]);
+    builder.locale("ar", true, "", &[]);
+    let plan = builder.finish().unwrap();
+    let mut failures = BTreeSet::new();
+    for case in ["action", "reply"] {
+        let mut check = |name, holds| record(&mut failures, case, name, holds);
+        let mut r = boot_measured(&plan, false);
+        let list = r.collections()[0].view;
+        r.into_view.push(seek(80));
+        r.held_edges.push(list);
+        let batch = r.batch;
+        let fault = faults::arm(&mut r, "held_edge", 0);
+        if case == "action" {
+            let error = r.act("choose", vec![]).unwrap_err();
+            assert!(format!("{error:?}").contains("held_edge"));
+            let direction = r.kernel.node(list).unwrap().paragraph().direction;
+            assert_eq!(direction, exact_kernel::Direction::Rtl);
+        } else {
+            let ticket = r.take_requests()[0].ticket;
+            assert!(r.fulfill(ticket, reply("2")).unwrap().is_some());
+            assert!(r.journal().any(|s| s.contains("held_edge")));
+            check(
+                "reply_recovery_did_not_replay",
+                r.collections()[0].request <= 1,
+            );
+        }
+        assert_eq!(fault.borrow().hits, 1, "{case}");
+        check(
+            "published_before_refusal",
+            r.kernel
+                .receipts()
+                .any(|receipt| receipt.batch == batch + 1),
+        );
+        check("seek_consumed", r.into_view.is_empty());
+        r.refusal_fault = None;
+        let request = r.collections()[0].request;
+        r.act("bump", vec![]).unwrap();
+        check("no_seek_replay", r.collections()[0].request == request);
+    }
+    qualify(failures, "");
 }
 /// Each observer over the reply refused by an infinite row key; `seed`
 /// mutates the runner after the refusal as a defect would leave it.

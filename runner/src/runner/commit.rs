@@ -752,6 +752,7 @@ impl<D: DataSource> Runner<D> {
         // 1070.000): it runs in this commit, after the update, and never
         // reaches a host. An element's (its id and three options, not the
         // row form's seven arguments) is the host's, as `focus` is.
+        let queued_requests = self.into_view.len();
         let stated: Vec<Command> = self.commands.drain(first_command..).collect();
         for command in stated {
             if command.name != "scrollIntoView" || command.args.len() != 7 {
@@ -763,33 +764,38 @@ impl<D: DataSource> Runner<D> {
                 Err(why) => self.log(format!("scrollIntoView refused: {why}")),
             }
         }
-        #[cfg(all(exact_canvas_draw, exact_native))]
-        {
-            let checked = self.check_canvas_cancel(first_command);
-            let discard = checked.is_err();
-            #[cfg(test)]
-            let discard = (discard
-                || crate::instance::RefusalFault::check(
-                    &self.refusal_fault,
-                    "discard accepted writes",
-                )
-                .is_err())
-                && crate::instance::RefusalFault::check(&self.refusal_fault, "keep refused writes")
+        let result = (|| {
+            #[cfg(all(exact_canvas_draw, exact_native))]
+            {
+                let checked = self.check_canvas_cancel(first_command);
+                let discard = checked.is_err();
+                #[cfg(test)]
+                let discard = (discard
+                    || crate::instance::RefusalFault::check(
+                        &self.refusal_fault,
+                        "discard accepted writes",
+                    )
+                    .is_err())
+                    && crate::instance::RefusalFault::check(
+                        &self.refusal_fault,
+                        "keep refused writes",
+                    )
                     .is_ok();
-            if discard {
-                // The preceding action reached update_ops, which took its record.
-                if cfg!(debug_assertions) {
-                    let mut refused = crate::instance::RowWrites::default();
-                    for (row, slot) in &written_rows {
-                        refused.record(frames, row, *slot);
+                if discard {
+                    // The preceding action reached update_ops, which took its record.
+                    if cfg!(debug_assertions) {
+                        let mut refused = crate::instance::RowWrites::default();
+                        for (row, slot) in &written_rows {
+                            refused.record(frames, row, *slot);
+                        }
+                        debug_assert_eq!(self.row_writes, refused);
                     }
-                    debug_assert_eq!(self.row_writes, refused);
+                    self.row_writes = Default::default();
                 }
-                self.row_writes = Default::default();
+                checked?;
             }
-            checked?;
-        }
-        let result = self.update();
+            self.update()
+        })();
         // Commands are journaled only once the update committed: a refused
         // update drops them with the rest of the commit.
         if result.is_ok() {
@@ -804,6 +810,8 @@ impl<D: DataSource> Runner<D> {
             }
             self.apply_sounds(first_command);
             self.run_module_effects(effects);
+        } else {
+            self.into_view.truncate(queued_requests);
         }
         result
     }

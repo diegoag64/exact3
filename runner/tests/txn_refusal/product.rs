@@ -296,30 +296,17 @@ fn observe(c: Case, f: &mut BTreeSet<String>) {
     refusal_observations(&r, &b, f, &format!("{case}/refusal1"));
     // No helper update: a second refusal must enter evaluation again.
     let retry = r.act("step", vec![Value::Bool(true)]);
-    record(
-        f,
-        &case,
-        "second_refusal_reaches_trap",
-        retry
-            .as_ref()
-            .is_err_and(|e| format!("{e:?}").contains("RangeCount")),
-    );
+    let trapped = retry
+        .as_ref()
+        .is_err_and(|e| format!("{e:?}").contains("RangeCount"));
+    record(f, &case, "second_refusal_reaches_trap", trapped);
     refusal_observations(&r, &b, f, &format!("{case}/refusal2"));
     let next = r.act("read", vec![]);
     let control = reference.act("read", vec![]).unwrap();
-    record(
-        f,
-        &case,
-        "following_read",
-        next.is_ok() && equivalent(&r, &reference) && text(&r, "tick") == Some("1".into()),
-    );
-    record(
-        f,
-        &case,
-        "following_receipt",
-        next.as_ref()
-            .is_ok_and(|v| format!("{v:?}") == format!("{control:?}")),
-    );
+    let reads = next.is_ok() && equivalent(&r, &reference) && text(&r, "tick") == Some("1".into());
+    let receipt = next.is_ok_and(|v| format!("{v:?}") == format!("{control:?}"));
+    record(f, &case, "following_read", reads);
+    record(f, &case, "following_receipt", receipt);
     // This accepted edit is independent of the refusal and has concrete assertions.
     let mut a = setup();
     let mut full = setup();
@@ -375,17 +362,15 @@ fn generated_product() {
     let start = std::time::Instant::now();
     let mut failures = BTreeSet::new();
     let cases = cases();
+    assert_eq!(cases.len(), 620);
     for &c in &cases {
         observe(c, &mut failures);
     }
-    let mut counts = std::collections::BTreeMap::new();
-    for f in &failures {
-        *counts.entry(f.split_once('\t').unwrap().1).or_insert(0) += 1;
-    }
     eprintln!(
-        "product: {} cases in {:?}; failures: {counts:?}",
+        "product: {} cases in {:?}; {} failures",
         cases.len(),
-        start.elapsed()
+        start.elapsed(),
+        failures.len()
     );
     qualify(failures, include_str!("awaited.tsv"));
 }

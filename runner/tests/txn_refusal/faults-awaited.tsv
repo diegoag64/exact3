@@ -1,6 +1,5 @@
 # Each entry must fail until its cause is repaired; a listed pass refuses acceptance.
-# Cause: a refusal after the first phase of a document commit (into_view). The kernel keeps no rollback for the phases it applied, so its commit stays open and the next turn is refused as well.
+# The open document blocks the next turn. The request changes its collection before the turn records it.
 fault/into_view	following_read
 fault/into_view	protocol_and_receipts
 fault/into_view	retained_tree
-fault/into_view	side_channels

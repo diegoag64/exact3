@@ -72,8 +72,7 @@ fn fault_boundaries() {
         ("handoff", 0, "edit"),
     ] {
         let plan = contract::compile(&fixture()).unwrap();
-        let mut r = boot(&plan, false);
-        measured_rows(&mut r);
+        let mut r = boot_measured(&plan, false);
         let b = before(&r);
         let f = arm(&mut r, point, skip);
         let result = r.act(action, vec![]);
@@ -87,8 +86,7 @@ fn fault_boundaries() {
         );
         r.refusal_fault = None;
         refusal_observations(&r, &b, &mut failures, &format!("fault/{point}"));
-        let mut full = boot(&plan, true);
-        measured_rows(&mut full);
+        let mut full = boot_measured(&plan, true);
         let next = r.act("read", vec![]);
         full.act("read", vec![]).unwrap();
         record(
@@ -97,10 +95,8 @@ fn fault_boundaries() {
             "following_read",
             next.is_ok() && equivalent(&r, &full),
         );
-        let mut a = boot(&plan, false);
-        let mut b = boot(&plan, true);
-        measured_rows(&mut a);
-        measured_rows(&mut b);
+        let mut a = boot_measured(&plan, false);
+        let mut b = boot_measured(&plan, true);
         let ar = a.act(action, vec![]).unwrap();
         let br = b.act(action, vec![]).unwrap();
         assert!(equivalent(&a, &b), "{point}: no-fault control");
@@ -118,14 +114,13 @@ fn later_document_phase_restores_the_ordinary_edit() {
             "scrollIntoView(\"feed\", 80)"
         };
         let body = if nested {
-            "          list id=\"inner\" virtualized=true height=60 estimated-item-height=20\n            for child in range(100) key=child\n              column\n                text `${child}`\n                for probe in range(1 / (j == 80 and child == 80 ? divisor : 1)) key=probe\n                  text \"probe\"\n"
+            "          column\n            time datetime=((j + divisor) * 60000) format=\"timer\"\n            list id=\"inner\" virtualized=true height=60 estimated-item-height=20\n              for child in range(100) key=child\n                column\n                  text `${child}`\n                  for probe in range(1 / (j == 80 and child == 80 ? divisor : 1)) key=probe\n                    text \"probe\"\n"
         } else {
             "          column\n            text `${j}`\n            for probe in range(1 / (j == 80 ? divisor : 1)) key=probe\n              text \"probe\"\n"
         };
-        let source=format!("component App\n  state label = \"old\"\n  state divisor = 1\n  action edit(bad: bool)\n    label = \"new\"\n    divisor = bad ? 0 : 1\n    {request}\n  action read\n    label = \"read\"\n  view\n    column\n      text label testId=\"label\"\n      list id=\"feed\" virtualized=true height=60 estimated-item-height=20\n        for j in range(100) key=j\n{body}");
+        let source=format!("component App\n  state label = \"old\"\n  state divisor = 1\n  action edit(bad: bool)\n    label = \"new\"\n    divisor = bad ? 0 : 1\n    {request}\n  action read\n    label = \"read\"\n  view\n    column\n      text label testId=\"label\"\n      time datetime=(divisor * 60000) format=\"timer\"\n      list id=\"feed\" virtualized=true height=60 estimated-item-height=20\n        for j in range(100) key=j\n{body}");
         let plan = contract::compile(&source).unwrap();
-        let mut r = boot(&plan, false);
-        measured_rows(&mut r);
+        let mut r = boot_measured(&plan, false);
         let b = before(&r);
         let error = r.act("edit", vec![Value::Bool(true)]).unwrap_err();
         assert!(format!("{error:?}").contains("RangeCount"), "{error:?}");
@@ -135,8 +130,7 @@ fn later_document_phase_restores_the_ordinary_edit() {
             "phase/outer"
         };
         refusal_observations(&r, &b, &mut failures, case);
-        let mut full = boot(&plan, true);
-        measured_rows(&mut full);
+        let mut full = boot_measured(&plan, true);
         let valid = r.act("read", vec![]);
         full.act("read", vec![]).unwrap();
         record(
@@ -145,10 +139,8 @@ fn later_document_phase_restores_the_ordinary_edit() {
             "following_read",
             valid.is_ok() && equivalent(&r, &full) && text(&r, "label") == Some("read".into()),
         );
-        let mut a = boot(&plan, false);
-        let mut full = boot(&plan, true);
-        measured_rows(&mut a);
-        measured_rows(&mut full);
+        let mut a = boot_measured(&plan, false);
+        let mut full = boot_measured(&plan, true);
         let ar = a.act("edit", vec![Value::Bool(false)]).unwrap();
         let br = full.act("edit", vec![Value::Bool(false)]).unwrap();
         assert!(equivalent(&a, &full));
@@ -160,40 +152,36 @@ fn later_document_phase_restores_the_ordinary_edit() {
 #[test]
 fn identity_probe_has_its_own_session() {
     let plan = contract::compile(&fixture()).unwrap();
-    let mut r = boot(&plan, false);
-    measured_rows(&mut r);
+    let mut r = boot_measured(&plan, false);
     let id = r.ids.refusal_next_mount();
     arm(&mut r, "create", 1);
     assert!(r.act("edit", vec![]).is_err());
     r.refusal_fault = None;
-    // An independent allocation probe, outside the recovery sequence.
-    let mut allocated = None;
-    let next = r.update_tree(false, |tree, u| {
-        allocated = Some(tree.refusal_probe_mount(u)?);
-        Ok(())
-    });
+    let probe = |r: &mut Runner<NoData>| {
+        let mut allocated = None;
+        r.update_tree(false, |tree, u| {
+            allocated = Some(tree.refusal_probe_mount(u)?);
+            Ok(())
+        })
+        .ok()
+        .and(allocated)
+    };
+    let allocated = probe(&mut r);
     let mut failures = BTreeSet::new();
     record(
         &mut failures,
         "identity/second_create",
         "same_next_node",
-        next.is_ok() && allocated == Some(id),
+        allocated == Some(id),
     );
-    let mut control = boot(&plan, false);
-    measured_rows(&mut control);
-    let mut reference = None;
-    control
-        .update_tree(false, |tree, u| {
-            reference = Some(tree.refusal_probe_mount(u)?);
-            Ok(())
-        })
-        .unwrap();
+    let mut control = boot_measured(&plan, false);
+    let reference = probe(&mut control).expect("control allocation");
     record(
         &mut failures,
         "identity/second_create",
         "same_next_node_key",
         allocated.and_then(|id| r.kernel.arena().key_of(id))
-            == reference.and_then(|id| control.kernel.arena().key_of(id)),
+            == control.kernel.arena().key_of(reference),
     );
     qualify(failures, include_str!("identity-awaited.tsv"));
 }

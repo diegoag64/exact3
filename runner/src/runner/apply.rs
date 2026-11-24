@@ -18,8 +18,15 @@ impl<D: DataSource> Runner<D> {
         self.batch += 1;
         let (language, direction) = self.document_facts();
         let shown = std::mem::take(&mut self.shown);
+        let restore_live = |runner: &mut Self| {
+            live_undo.restore(&mut runner.live_times);
+            runner.notes.clear();
+        };
         #[cfg(test)]
-        self.refusal_checkpoint("apply")?;
+        if let Err(error) = self.refusal_checkpoint("apply") {
+            restore_live(self);
+            return Err(error);
+        }
         let mut receipt =
             match self
                 .kernel
@@ -27,8 +34,7 @@ impl<D: DataSource> Runner<D> {
             {
                 Ok(receipt) => receipt,
                 Err(e) => {
-                    live_undo.restore(&mut self.live_times);
-                    self.notes.clear();
+                    restore_live(self);
                     return Err(e.into());
                 }
             };

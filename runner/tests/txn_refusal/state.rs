@@ -136,8 +136,15 @@ fn window_pins_reuse_apply_and_edge_tails() {
             })
             .and_then(|a| a.error.map_or(Ok(()), Err))
         } else {
-            r.act(if point == "into_view" { "seekOther" } else { "edit" }, vec![])
-                .map(|_| ())
+            r.act(
+                if point == "into_view" {
+                    "seekOther"
+                } else {
+                    "edit"
+                },
+                vec![],
+            )
+            .map(|_| ())
         };
         assert!(result.is_err(), "{point} must refuse");
         assert!(f.borrow().hits > 0, "{point} checkpoint not reached");
@@ -152,10 +159,25 @@ fn window_pins_reuse_apply_and_edge_tails() {
         );
     }
     qualify(failures, include_str!("window-awaited.tsv"));
+    let mut r = boot_measured(&plan, false);
+    let live = r.live_times.refusal_bytes();
+    r.reorder_ops
+        .push(exact_kernel::Op::DestroyView { id: u32::MAX });
+    let error = r.act("edit", vec![]).unwrap_err();
+    assert!(format!("{error:?}").contains("UnknownView"));
+    assert_eq!(r.live_times.refusal_bytes(), live);
 }
 #[test]
 fn absorbed_trap_then_structural_refusal_keeps_retry_and_queued_request() {
     let mut failures = BTreeSet::new();
+    let restored = |seeks: &[crate::instance::collection::IntoView]| {
+        seeks
+            .iter()
+            .map(|r| &r.key)
+            .eq([&Value::Number(70.0), &Value::Number(90.0)])
+    };
+    assert!(!restored(&[seek(80)]), "keeping the action seek must fail");
+    assert!(!restored(&[seek(90), seek(70)]), "reversed prefix escaped");
     for property in [true, false] {
         let binding = if property {
             "text `${range(1 / bad).length + tick * 0}` testId=\"bad\""
@@ -182,41 +204,22 @@ fn absorbed_trap_then_structural_refusal_keeps_retry_and_queued_request() {
             r.journal().filter(|s| s.contains("; unset")).count(),
             diagnostics
         );
-        // Refusal discards new effects but must retain a request already pending.
-        let pending = crate::instance::collection::IntoView::from_command(&[
-            Value::str("feed"),
-            Value::Number(80.0),
-        ])
-        .unwrap();
-        r.into_view.push(pending.clone());
-        full.into_view.push(pending);
+        r.into_view.extend([seek(70), seek(90)]);
+        full.into_view.extend([seek(70), seek(90)]);
         let b = before(&r);
         assert!(format!("{:?}", r.act("refuse", vec![]).unwrap_err()).contains("RangeCount"));
         let case = format!("absorbed/{property}");
         refusal_observations(&r, &b, &mut failures, &case);
-        record(
-            &mut failures,
-            &case,
-            "queued_request_retained",
-            r.into_view.len() == 1,
-        );
+        let mut check = |name, holds| record(&mut failures, &case, name, holds);
+        check("queued_request_retained", restored(&r.into_view));
         let next = r.act("retry", vec![]);
         full.act("retry", vec![]).unwrap();
-        record(
-            &mut failures,
-            &case,
-            "absorbed_retry",
-            next.is_ok()
-                && equivalent(&r, &full)
-                && text(&r, "tick") == Some("3".into())
-                && r.journal().filter(|s| s.contains("; unset")).count() == diagnostics,
-        );
-        record(
-            &mut failures,
-            &case,
-            "repair_binding",
-            r.act("repair", vec![]).is_ok(),
-        );
+        let retried = next.is_ok()
+            && equivalent(&r, &full)
+            && text(&r, "tick") == Some("3".into())
+            && r.journal().filter(|s| s.contains("; unset")).count() == diagnostics;
+        check("absorbed_retry", retried);
+        check("repair_binding", r.act("repair", vec![]).is_ok());
     }
     qualify(failures, include_str!("absorbed-awaited.tsv"));
 }

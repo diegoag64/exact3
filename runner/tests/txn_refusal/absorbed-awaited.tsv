@@ -1,8 +1,1 @@
 # Each entry must fail until its cause is repaired; a listed pass refuses acceptance.
-# Cause: the turn record does not yet record queued requests, the absorbed retry or the side channels a refused turn touched.
-absorbed/false	absorbed_retry
-absorbed/false	queued_request_retained
-absorbed/false	side_channels
-absorbed/true	absorbed_retry
-absorbed/true	queued_request_retained
-absorbed/true	side_channels
