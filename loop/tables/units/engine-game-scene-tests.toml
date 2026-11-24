@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene"
+measured_ms = 439
+budget_ms = 900
+readings_ms = [417, 430, 439, 409, 423]
+
+gate = true
+
+paths = ["game/scene", "game/scene-text", "game/core", "game/data", "game/derive", "game/fixtures/lantern-field"]
+
+reason = "A bundle's form, its conversion to a build's layout, its validation, the bounds on hostile bytes and the cost law block changes to the scene crate, to the bake that writes a bundle, to the codec's shapes and to the first game's content."

@@ -41,6 +41,8 @@
   },
   "sounding-stable": {
     "total": 235516,
-    "grow": []
+    "grow": [
+      {"bytes": 618, "for": "a sequence's capacity on its shape and a default's encoder, which a bundle's resolve checks in every build"}
+    ]
   }
 }

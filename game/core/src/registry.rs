@@ -563,6 +563,59 @@ impl Registration {
     pub fn lists(&self) -> &[&'static List] {
         &self.lists
     }
+
+    /// The saved column of id `id`, and its shape in this build.
+    pub fn saved_column(&self, id: u64) -> Option<(&'static ColumnEntry, Shape)> {
+        let mut columns = self.lists.iter().flat_map(|l| l.columns);
+        let c = columns.find(|c| c.id == id && c.class == Class::Saved)?;
+        Some((c, (c.kind)(64).shape()?))
+    }
+
+    /// Reads `n` values of the saved column `id`, each in this build's layout,
+    /// from exactly `bytes` with this build's typed reader, and appends their
+    /// canonical encoding to `to`: a load's reader, run once over many rows, in
+    /// one scratch store (LLP 1183.004 K32). Gives the bytes it read; `None`
+    /// when no saved column has that id.
+    #[track_caller]
+    pub fn read_rows(
+        &self,
+        id: u64,
+        n: u32,
+        bytes: &[u8],
+        to: &mut Writer,
+    ) -> Option<Result<usize, DecodeError>> {
+        let (entry, _) = self.saved_column(id)?;
+        if n == 0 {
+            return Some(match bytes.is_empty() {
+                true => Ok(0),
+                false => Err(DecodeError::Invalid {
+                    at: 0,
+                    what: "no row",
+                }),
+            });
+        }
+        let store = exact_game_store::Store::new(64, vec![(ListId(0), vec![(entry.kind)(64)])]);
+        // `n` entities alive at generation zero; then one run of `n` rows.
+        let run = [1u32, 0, n].map(u32::to_le_bytes).concat();
+        let mut made = Writer::new();
+        made.u32(n);
+        made.raw(&run);
+        (0..n).for_each(|_| made.u32(0));
+        made.raw(&run);
+        let rows = [&run[..], bytes].concat();
+        Some((|| {
+            let mut loaded = store.decode_allocator(&mut Reader::new(made.as_bytes()))?;
+            let mut r = Reader::new(&rows);
+            store.decode_column(&mut loaded, 0, &mut r)?;
+            r.finish()?;
+            let read = r.position() - run.len();
+            let mut column = Writer::new();
+            let opened = exact_game_store::Store::open(&loaded);
+            opened.columns()[0].encode(&mut column, std::panic::Location::caller());
+            to.raw(&column.as_bytes()[run.len()..]);
+            Ok(read)
+        })())
+    }
 }
 
 /// Why a registration was refused.

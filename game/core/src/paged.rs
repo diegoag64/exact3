@@ -299,7 +299,8 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> Data for PagedMap
             fields: vec![Field {
                 tag: 0,
                 name: "entries",
-                shape: Shape::Seq(Box::new(Entry::<K, V>::shape())),
+                shape: Shape::Seq(Box::new(Entry::<K, V>::shape()), crate::data::Cap::NONE),
+                default: None,
             }],
         })
     }
@@ -334,11 +335,13 @@ impl<K: Data, V: Data> Data for Entry<K, V> {
                     tag: 0,
                     name: "key",
                     shape: K::shape(),
+                    default: None,
                 },
                 Field {
                     tag: 1,
                     name: "value",
                     shape: V::shape(),
+                    default: None,
                 },
             ],
         })

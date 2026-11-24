@@ -385,7 +385,7 @@ fn input_shapes(
                 }
                 Ok(())
             }
-            (Shape::Seq(a), Shape::Seq(b)) | (Shape::Option(a), Shape::Option(b)) => {
+            (Shape::Seq(a, _), Shape::Seq(b, _)) | (Shape::Option(a), Shape::Option(b)) => {
                 same(a, b, name)
             }
             (Shape::Array(a, n), Shape::Array(b, m)) if n == m => same(a, b, name),
@@ -451,7 +451,7 @@ mod content_shapes {
                     }
                 }
             }
-            Shape::Seq(s) | Shape::Array(s, _) | Shape::Option(s) => mutate(s, reorder),
+            Shape::Seq(s, _) | Shape::Array(s, _) | Shape::Option(s) => mutate(s, reorder),
             _ => {}
         }
     }

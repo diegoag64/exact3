@@ -388,7 +388,7 @@ fn resource_difference(
             ))),
         },
         Shape::Record(record) if record.id == crate::paged::MAP_ID => {
-            let Shape::Seq(item) = &record.fields[0].shape else {
+            let Shape::Seq(item, _) = &record.fields[0].shape else {
                 unreachable!()
             };
             let Shape::Record(entry) = &**item else {
@@ -422,7 +422,7 @@ fn resource_difference(
             }
             Ok(None)
         }
-        Shape::Seq(item) => {
+        Shape::Seq(item, _) => {
             let (n, m) = (a.count()?, b.count()?);
             for i in 0..n.max(m) {
                 path.push(i as u32);

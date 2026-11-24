@@ -97,10 +97,12 @@ export function assertNoRefusalSentences(wasm, markers = deliveryRefusalMarkers)
   const found = markers.filter(([, text]) => wasm.includes(Buffer.from(text))).map(([name]) => name);
   assert.deepEqual(found, [], `delivery wasm retains refusal sentences: ${found.join(', ')}`);
 }
-/** What a delivery's wasm, its names not yet stripped, may not hold of the authoring description (LLP 1183.004 K14), as a symbol's segments name it: the export's module, the notes `about` gives tools, the description's type; and the Rust path of a type a game lists for tools. An `Authored` list a delivery walks is in neither module. */
-export const DESCRIPTIVE = ['9described', '5about', '11Description', '::authored::'];
-export function assertNothingDescriptive(wasm, descriptive = DESCRIPTIVE) {
-  const found = descriptive.filter(s => wasm.includes(Buffer.from(s)));
+/** What a delivery may not hold of the authoring description (LLP 1183.004 K14), by a function's demangled path: the export's module, and a type's notes for tools; and by its bytes, the marker every record's and variant's notes point at (`exact_game_data::DESCRIBED`), which an optimized build keeps as data where it inlines the function that tells them. A game's listed types and the `Authored` list a resolve walks are allowed. */
+export const DESCRIPTIVE = [/(?:^|[<\s])exact_game_core::authoring::describe(?:d::|::|$)/, /(?: as exact_game_data::Data>|^exact_game_data::Data)::about(?:::|$)/];
+export const DESCRIBED = Buffer.from('exact-described\x7f', 'latin1');
+export function assertNothingDescriptive(names, wasm) {
+  const found = [...new Set(names.filter(n => DESCRIPTIVE.some(p => p.test(n))))];
+  if (wasm?.includes(DESCRIBED)) found.push('the data of a type\'s notes for tools (its marker)');
   assert.deepEqual(found, [], `a delivery holds the authoring description: ${found.join(', ')}; fix: call \`authoring::describe\` from a native program alone, and walk an \`Authored\` list in a delivery with a \`Listing\` that takes no name or shape`);
 }
 // Names a delivery still holds until their owners change: shapes written by hand in
@@ -166,7 +168,7 @@ export const refusalSources = [
   ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 65], ['game/2d/src/refusal.rs', 33],
   ['game/render-core/src/refusal.rs', 55], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 11],
-  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
+  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 10], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
 ];
 export function refusalTable(source, expected = 14) {
   const rows = [...source.matchAll(/(\w+)\(([^)]*)\) = "(E\d{4})": "((?:[^"\\\n]|\\.)+)";/g)];
@@ -368,7 +370,6 @@ export async function build(argv = process.argv) {
   // The optimizer is absent because -Oz increased this wasm's gzip reading from
   // 174,519 to 175,729 bytes even though it reduced the raw file.
   const named = await readFile(namedPath);
-  if (!development) assertNothingDescriptive(named);
   const stripped = stripNames(named), module = await WebAssembly.compile(stripped);
   const seedName = argv.includes('--seed-name') ? argv[argv.indexOf('--seed-name') + 1] : '';
   if (argv.includes('--seed-name')) assert(seedName, '--seed-name requires a sidecar name');
@@ -473,6 +474,7 @@ export async function build(argv = process.argv) {
   const accounting = inspectWasm(named);
   const names = execFileSync('c++filt', { input: accounting.functions.map(f => f.name).join('\n') + '\n', encoding: 'utf8' }).trim().split('\n');
   assertOneCallDriver(names);
+  if (!development) assertNothingDescriptive(names, wasm);
   if (!heard) assertNoDeliveryQueue(game.name, names);
   const kinds = {};
   accounting.functions.forEach((f, i) => { const k = functionKind(names[i]); kinds[k] ??= { bytes: 0, functions: 0 }; kinds[k].bytes += f.bytes; kinds[k].functions++; });

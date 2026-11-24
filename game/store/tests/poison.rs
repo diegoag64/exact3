@@ -37,7 +37,7 @@ macro_rules! text {
                 Ok($ty(r.str()?.to_owned()))
             }
             fn shape() -> Shape {
-                Shape::Str
+                Shape::Str(exact_game_data::Cap::NONE)
             }
         }
     };

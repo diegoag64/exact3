@@ -32,7 +32,7 @@ fn shapes_alone(registration: &Registration, more: &[Shape]) -> Written {
                     v.fields.iter().for_each(|f| walk(&f.shape, out));
                 }
             }
-            Shape::Array(item, _) | Shape::Option(item) | Shape::Seq(item) => walk(item, out),
+            Shape::Array(item, _) | Shape::Option(item) | Shape::Seq(item, _) => walk(item, out),
             _ => {}
         }
     }
@@ -122,6 +122,7 @@ fn renamed() -> Shape {
         tag,
         name: "f",
         shape,
+        default: None,
     };
     Shape::Record(Record {
         id: 8,

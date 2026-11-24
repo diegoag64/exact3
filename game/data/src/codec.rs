@@ -183,6 +183,10 @@ pub enum CodecFault {
     SavedOrder,
     /// The shell decodes a field the plan did not find from wherever the reader is.
     IgnoreMissing,
+    /// A conversion walks each item a count claims, the count unchecked.
+    CountUnbounded,
+    /// A conversion compares a count with the bytes that remain.
+    CountInBytes,
 }
 
 /// Reads canonical bytes.
@@ -193,6 +197,8 @@ pub struct Reader<'a> {
     wire: Option<&'a Wire>,
     #[cfg(debug_assertions)]
     fault: CodecFault,
+    #[cfg(debug_assertions)]
+    pub(crate) steps: u64,
 }
 
 macro_rules! get {
@@ -213,6 +219,8 @@ impl<'a> Reader<'a> {
             wire: None,
             #[cfg(debug_assertions)]
             fault: CodecFault::None,
+            #[cfg(debug_assertions)]
+            steps: 0,
         }
     }
 
@@ -225,6 +233,8 @@ impl<'a> Reader<'a> {
             wire: (!wire.is_empty()).then_some(wire),
             #[cfg(debug_assertions)]
             fault: CodecFault::None,
+            #[cfg(debug_assertions)]
+            steps: 0,
         }
     }
 
@@ -334,7 +344,15 @@ impl<'a> Reader<'a> {
             wire: self.wire,
             #[cfg(debug_assertions)]
             fault: self.fault,
+            #[cfg(debug_assertions)]
+            steps: 0,
         })
+    }
+
+    /// The values a conversion has visited with this reader.
+    #[cfg(debug_assertions)]
+    pub fn steps(&self) -> u64 {
+        self.steps
     }
 
     pub fn position(&self) -> usize {

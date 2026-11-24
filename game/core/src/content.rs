@@ -40,6 +40,13 @@ impl Content {
         self.insert(digest, bytes);
         digest
     }
+    /// Each digest and its bytes, in digest order.
+    pub fn each(&self, mut f: impl FnMut(u64, &[u8])) {
+        self.0
+            .borrow()
+            .iter()
+            .for_each(|(digest, bytes)| f(*digest, bytes));
+    }
     fn insert(&self, digest: u64, bytes: Rc<[u8]>) {
         let mut source = self.0.borrow_mut();
         if let Some(held) = source.get(&digest) {
@@ -396,6 +403,11 @@ pub(crate) fn observe_construction(schema: &Rc<Schema>, source: Option<&Content>
 }
 
 impl Sim {
+    /// The source of bytes by digest this world's supplied content resolves
+    /// from, shared with it: none for a game that supplies none.
+    pub fn content(&self) -> Option<Content> {
+        self.content_source().cloned()
+    }
     pub(crate) fn content_source(&self) -> Option<&Content> {
         self.content
             .as_ref()

@@ -18,12 +18,14 @@ mod index;
 pub mod refusal;
 mod shape;
 mod slots;
-pub use about::{About, Fields, Form, Told};
+pub use about::{About, Fields, Form, Told, DESCRIBED};
 pub use codec::{fnv1a, CodecFault, DecodeError, Hasher, Reader, Sip, Wire, Writer};
 pub use fixed::{Seq, Shared, Str};
 #[rustfmt::skip]
 pub use index::{shared_sort_by, shared_sort_by_key, shared_sort_by_key_with, shared_sort_by_with, IndexFault, KeyMap, KeySet, OrderedMap, OrderedSet, PackKey, SortFault, SortScratch, SortedMap, SortedSet};
-pub use shape::{variant_id, Enum, Field, Record, Shape, Variant};
+pub use shape::{
+    variant_id, Bytes, Cap, Enum, Field, Hole, Placed, Record, Shape, Variant, NESTING,
+};
 pub use slots::{fields, repeat, skip, step, step_variant, variants, Alt, Cursor, Slot};
 /// A value with a canonical encoding, a decoding and a description.
 pub trait Data: Sized {
@@ -236,7 +238,15 @@ impl<T: Data> Data for Vec<T> {
         Ok(out)
     }
     fn shape() -> Shape {
-        Shape::Seq(Box::new(T::shape()))
+        let item = T::shape();
+        // `Reader::count` bounds a growing list's count by the bytes that remain, an
+        // item being at least one byte. A list of values that hold nothing has only
+        // a length, which no bytes bound: it is not a type.
+        debug_assert!(
+            item.least() > 0,
+            "a growing list's item must encode to at least one byte; fix: keep the count as a number, or use `Seq<T, N>`"
+        );
+        Shape::Seq(Box::new(item), Cap::NONE)
     }
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
         slots::items(r, |r| r.count(), T::skip)
@@ -256,7 +266,7 @@ impl Data for String {
         r.str().map(str::to_owned)
     }
     fn shape() -> Shape {
-        Shape::Str
+        Shape::Str(Cap::NONE)
     }
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
         r.str().map(drop)

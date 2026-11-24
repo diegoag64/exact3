@@ -2,7 +2,7 @@
 //! plans a decode, steps over a value and builds its shape, and the derive emits
 //! only a thin typed shell.
 
-use crate::codec::{CodecFault, DecodeError, Reader};
+use crate::codec::{CodecFault, DecodeError, Reader, Writer};
 use crate::shape::{Field, Shape, Variant};
 use crate::Data;
 
@@ -12,13 +12,13 @@ type Done = Result<(), DecodeError>;
 pub type Step = fn(&mut Reader) -> Done;
 
 /// One declared field of a derived type: its tag, its name, its shape, how to step
-/// over its encoding, and whether a record's field has a default.
+/// over its encoding, and a record's field's default's encoder where it has one.
 pub struct Slot {
     pub tag: u32,
     pub name: &'static str,
     pub shape: fn() -> Shape,
     pub skip: Step,
-    pub default: bool,
+    pub default: Option<fn(&mut Writer)>,
 }
 
 /// One declared variant of a derived enum: its tag, its name and its fields.
@@ -42,6 +42,7 @@ pub fn fields(slots: &[Slot]) -> Vec<Field> {
         tag: s.tag,
         name: s.name,
         shape: (s.shape)(),
+        default: s.default,
     };
     slots.iter().map(field).collect()
 }
@@ -70,7 +71,7 @@ fn walk(r: &mut Reader, ty: u64, saved: &[u32], slots: &[Slot], at: &mut [usize]
     }
     match slots
         .iter()
-        .find(|s| !s.default && saved.iter().all(|&t| t != s.tag))
+        .find(|s| s.default.is_none() && saved.iter().all(|&t| t != s.tag))
     {
         Some(s) => Err(DecodeError::MissingField { ty, tag: s.tag }),
         None => Ok(()),

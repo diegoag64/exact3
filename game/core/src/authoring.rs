@@ -220,6 +220,7 @@ mod described {
     const NONE: Fields = Fields {
         form: data::Form::Named,
         fields: &[],
+        marked: &data::DESCRIBED,
     };
 
     /// Refuses a listed type that is not a record, and one listed twice in a role.
@@ -363,8 +364,8 @@ mod described {
                 _ => (None, About::plain as fn() -> About),
             };
             let node = match shape {
-                Shape::Str => Node::Str(cap),
-                Shape::Seq(item) => Node::Seq {
+                Shape::Str(_) => Node::Str(cap),
+                Shape::Seq(item, _) => Node::Seq {
                     item: self.node(item, items()),
                     cap,
                 },

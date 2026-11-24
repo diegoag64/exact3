@@ -1,10 +1,10 @@
-check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene-text --lib --test acceptance --test values --test names --test refusals --test delivery"
-measured_ms = 451
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene-text --lib --test acceptance --test values --test names --test refusals --test delivery --test bake"
+measured_ms = 468
 budget_ms = 1000
-readings_ms = [451, 440, 437, 436, 438]
+readings_ms = [461, 455, 466, 462, 468]
 
 gate = true
 
 paths = ["game/scene-text", "game/core", "game/data", "game/derive", "game/fixtures/lantern-field"]
 
-reason = "The scene checker's acceptance cases, value and name laws and refusal fixtures block changes to the checker, to the authoring description and to the first game's content. Its fuzz, limits and cost laws run hourly with the whole game workspace."
+reason = "The scene checker's acceptance cases, value and name laws, refusal fixtures and the bake's charge block changes to the checker, to the authoring description and to the first game's content. Its fuzz, limits and cost laws run hourly with the whole game workspace."

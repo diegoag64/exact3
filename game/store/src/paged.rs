@@ -574,7 +574,7 @@ impl<T: Data + Copy + 'static> Data for PagedVec<T> {
         Ok(out)
     }
     fn shape() -> Shape {
-        Shape::Seq(Box::new(T::shape()))
+        Shape::Seq(Box::new(T::shape()), exact_game_data::Cap::NONE)
     }
 }
 impl<T: Data + Copy + 'static> SavedField for PagedVec<T> {

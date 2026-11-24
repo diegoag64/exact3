@@ -11,13 +11,25 @@ macro_rules! calls {
 
 /// Exports one game's plain ABI. The host keeps session pointers live,
 /// serializes calls, and borrows output unchanged until the terminal GPU reply.
+/// `export!(Game, supplied)` exports a game that supplies content (LLP 1183.004
+/// K19): `make` takes the content its history starts from before its arguments,
+/// and `content` adds bytes to the world's source.
 #[macro_export]
 macro_rules! export {
     ($game:ty) => {
+        $crate::export!(@ $game, make, load);
+    };
+    ($game:ty, supplied) => {
+        $crate::export!(@ $game, make_supplied, load_supplied);
+        $crate::calls! {
+            content(s) -> u32 = s.supply();
+        }
+    };
+    (@ $game:ty, $make:ident, $load:ident) => {
         use $crate::Session as WebSession;
         $crate::calls! {
-            make(s) -> u32 = s.make::<$game>();
-            load(s) -> u32 = s.load();
+            make(s) -> u32 = s.$make::<$game>();
+            load(s) -> u32 = s.$load();
             allocate(s, len: u32) -> *mut u8 = s.allocate(len);
             attach(s, id: u32, width: f32, height: f32, scale: f32) -> u32 = s.attach(id, width, height, scale);
             resize(s, id: u32, width: f32, height: f32, scale: f32) -> u32 = s.resize(id, width, height, scale);

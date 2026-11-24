@@ -22,7 +22,7 @@ fn shape(s: &Shape) -> String {
         }
         Shape::Array(t, n) => format!("{{array:[{n},{}]}}", shape(t)),
         Shape::Option(t) => format!("{{option:{}}}", shape(t)),
-        Shape::Seq(t) => format!("{{seq:{}}}", shape(t)),
+        Shape::Seq(t, _) => format!("{{seq:{}}}", shape(t)),
         _ => format!("'{s:?}'"),
     }
 }
@@ -54,7 +54,7 @@ fn shaped(s: &Shape, names: &mut Names) {
                 v.fields.iter().for_each(|f| shaped(&f.shape, names));
             }
         }
-        Shape::Array(t, _) | Shape::Option(t) | Shape::Seq(t) => shaped(t, names),
+        Shape::Array(t, _) | Shape::Option(t) | Shape::Seq(t, _) => shaped(t, names),
         _ => {}
     }
 }

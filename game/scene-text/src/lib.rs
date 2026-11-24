@@ -11,6 +11,7 @@
 // A refusal is five sentences, returned once a lookup and never in a loop.
 #![allow(clippy::result_large_err)]
 
+mod bake;
 mod desc;
 mod lex;
 mod near;
@@ -18,11 +19,15 @@ mod parse;
 mod scene;
 mod value;
 
+pub use bake::{bake, bake_within, shape};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use bake::{bake_seeded, bake_uncharged};
 pub use desc::Desc;
 pub use near::NEAR_PER_BYTE;
-pub use scene::{CheckedEntity, CheckedPart, PartKind};
+pub use scene::{CheckedEntity, CheckedPart, CheckedUse, PartKind};
 use std::fmt;
-pub use value::{Checked, Hole};
+pub use value::{Checked, Field, Hole};
 
 /// The deepest a value nests, in brackets: `(`, `[` and `{`. Deeper is refused
 /// where its bracket opens (`K-syntax`), before the parser descends, and so is a

@@ -1,17 +1,23 @@
-//! `scene-check <description> <content dir>`: checks every `.scene` file of a
-//! directory against an authoring description, prints every refusal, and exits
-//! with 1 when there is one and 2 when it could not read its inputs.
+//! `scene-check <description> <content dir> [--bake <bundle>]`: checks every
+//! `.scene` file of a directory against an authoring description, prints every
+//! refusal, and exits with 1 when there is one and 2 when it could not read its
+//! inputs; with `--bake` and no refusal, writes the bundle and its digest.
 
 #![forbid(unsafe_code)]
 
-use exact_game_scene_text::{check, Desc, Diagnostic, Pos};
+use exact_game_core::data::{encode, Hasher};
+use exact_game_scene_text::{bake, check, Desc, Diagnostic, Pos};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [description, dir] = &args[..] else {
-        eprintln!("usage: scene-check <description> <content dir>");
-        return ExitCode::from(2);
+    let (description, dir, out) = match &args[..] {
+        [description, dir] => (description, dir, None),
+        [description, dir, flag, out] if flag == "--bake" => (description, dir, Some(out)),
+        _ => {
+            eprintln!("usage: scene-check <description> <content dir> [--bake <bundle>]");
+            return ExitCode::from(2);
+        }
     };
     let bytes = match std::fs::read(description) {
         Ok(bytes) => bytes,
@@ -56,6 +62,23 @@ fn main() -> ExitCode {
         }
     }
     let verdict = check(&desc, &files);
+    let baked = out.filter(|_| verdict.diagnostics.is_empty());
+    if let Some((out, bundle)) = baked.map(|out| (out, bake(&desc, &verdict))) {
+        let bundle = match bundle {
+            Ok(bundle) => bundle,
+            Err(why) => {
+                println!("{out}: {why}");
+                return ExitCode::from(1);
+            }
+        };
+        let (bytes, mut digest) = (encode(&bundle), Hasher::new());
+        digest.bytes(&bytes);
+        if let Err(e) = std::fs::write(out, &bytes) {
+            eprintln!("{out}: {e}");
+            return ExitCode::from(2);
+        }
+        println!("bundle {:#018x}, {} bytes", digest.finish(), bytes.len());
+    }
     if verdict.diagnostics.is_empty() {
         println!(
             "{} files checked against description {:#018x}: no refusal",

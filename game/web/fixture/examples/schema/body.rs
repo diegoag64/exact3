@@ -24,8 +24,8 @@ fn shape(s: &Shape) -> String {
         ),
         Array(item, n) => format!("{{array:[{n},{}]}}", shape(item)),
         Option(item) => format!("{{option:{}}}", shape(item)),
-        Seq(item) => format!("{{seq:{}}}", shape(item)),
-        Bool | U8 | U16 | U32 | U64 | I8 | I16 | I32 | I64 | F32 | F64 | Str => format!("'{s:?}'"),
+        Seq(item, _) => format!("{{seq:{}}}", shape(item)),
+        Bool | U8 | U16 | U32 | U64 | I8 | I16 | I32 | I64 | F32 | F64 | Str(_) => format!("'{s:?}'"),
     }
 }
 
@@ -79,7 +79,7 @@ fn shaped(s: &Shape, names: &mut Names) -> Result<(), String> {
             }
             Ok(())
         }
-        Shape::Array(item, _) | Shape::Option(item) | Shape::Seq(item) => shaped(item, names),
+        Shape::Array(item, _) | Shape::Option(item) | Shape::Seq(item, _) => shaped(item, names),
         _ => Ok(()),
     }
 }

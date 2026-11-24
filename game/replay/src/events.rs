@@ -33,7 +33,7 @@ pub(crate) fn names(shape: &Shape, w: &mut Writer) {
                 names(&f.shape, w);
             }
         }
-        Shape::Seq(s) | Shape::Array(s, _) | Shape::Option(s) => names(s, w),
+        Shape::Seq(s, _) | Shape::Array(s, _) | Shape::Option(s) => names(s, w),
         _ => {}
     }
 }
@@ -115,14 +115,14 @@ fn value(
     }
     atoms!(Bool: bool, U8: u8, U16: u16, U32: u32, U64: u64,
         I8: i8, I16: i16, I32: i32, I64: i64, F32: f32, F64: f64;
-        Shape::Str => {
+        Shape::Str(_) => {
             if from_text {
                 w.str(&super::text::unname(&word(words)?)?);
             } else {
                 words.push_back(super::text::name(r.str().map_err(error)?));
             }
         }
-        Shape::Seq(item) if **item == Shape::U8 => {
+        Shape::Seq(item, _) if **item == Shape::U8 => {
             if from_text {
                 w.bytes(&super::text::unhex(
                     word(words)?
@@ -133,7 +133,7 @@ fn value(
                 words.push_back(format!("0x{}", super::text::hex(r.bytes().map_err(error)?)));
             }
         }
-        Shape::Array(item, _) | Shape::Seq(item) => {
+        Shape::Array(item, _) | Shape::Seq(item, _) => {
             let n = if let Shape::Array(_, n) = s {
                 *n as usize
             } else if from_text {

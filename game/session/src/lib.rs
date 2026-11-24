@@ -129,6 +129,38 @@ impl Origin {
         }
     }
 
+    /// Game `G`, which supplies content (LLP 1183.004 K19). A new history's
+    /// `args` are the content it starts from, then its arguments in the core's
+    /// encoding; a save to load is followed by the content it may name and that
+    /// content's length as a `u32`. The content is a count, and for each a key
+    /// (a resource, for a start) and its bytes as a length and the bytes.
+    pub fn supplied<G: Game>(
+        identity: Identity,
+        args: Vec<u8>,
+        seed: u64,
+        producers: fn(&mut Renderer),
+    ) -> Origin {
+        let mut origin = Origin::of::<G>(identity, args, seed, producers);
+        origin.new = |bytes, seed, identity| {
+            let (source, starts, args) = supplied(bytes)?;
+            let args = data::decode::<G::Args>(args)
+                .map_err(|e| refusal::bad_args(refusal::decode_error(e)))?;
+            Sim::new_with::<G>(args, seed, identity, &source, &starts).map_err(refusal::sim_error)
+        };
+        origin.load = |bytes| {
+            let refused = |e| refusal::load_failed(refusal::load_error(e));
+            let at = bytes.len().saturating_sub(4);
+            let n = bytes[at..].try_into().map_or(0, u32::from_le_bytes) as usize;
+            let save = at
+                .checked_sub(n)
+                .ok_or(exact_game_core::LoadError::NotASave);
+            let save = save.map_err(refused)?;
+            let (source, _, _) = supplied(&bytes[save..at])?;
+            Sim::load_with::<G>(&bytes[..save], &source).map_err(refused)
+        };
+        origin
+    }
+
     /// Native game `G`, retaining its arguments for the first construction while
     /// keeping their encoding for a seeded restart and its save schema.
     #[cfg(not(target_arch = "wasm32"))]
@@ -161,6 +193,21 @@ impl Origin {
             native_producers: Some(producers),
         }
     }
+}
+
+/// Content ahead of a supplying game's arguments or save ([`Origin::supplied`]):
+/// the source holding it, each key with its digest, and the bytes after it.
+type Supplied<'a> = (exact_game_core::Content, Vec<(u64, u64)>, &'a [u8]);
+
+fn supplied(bytes: &[u8]) -> Result<Supplied<'_>, Refusal> {
+    let refused = |e| refusal::bad_args(refusal::decode_error(e));
+    let (source, mut keys) = (exact_game_core::Content::default(), Vec::new());
+    let mut r = data::Reader::new(bytes);
+    for _ in 0..r.count().map_err(refused)? {
+        let key = r.u64().map_err(refused)?;
+        keys.push((key, source.add(r.bytes().map_err(refused)?)));
+    }
+    Ok((source, keys, r.rest()))
 }
 
 /// A view's size in points, its pixels a point, and the target it draws to.

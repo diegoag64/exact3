@@ -19,11 +19,13 @@ impl Data for Padded {
                     tag: 0,
                     name: "small",
                     shape: u8::shape(),
+                    default: None,
                 },
                 exact_game_data::Field {
                     tag: 1,
                     name: "large",
                     shape: u64::shape(),
+                    default: None,
                 },
             ],
         })

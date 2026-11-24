@@ -66,7 +66,7 @@ impl Data for Name {
         Ok(Name(r.str()?.to_owned(), Rc::new(())))
     }
     fn shape() -> Shape {
-        Shape::Str
+        Shape::Str(exact_game_data::Cap::NONE)
     }
 }
 

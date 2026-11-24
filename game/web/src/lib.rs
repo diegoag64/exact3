@@ -140,6 +140,41 @@ impl Session {
         self.code(done)
     }
 
+    /// Adds the input bytes to the source the world's supplied content resolves
+    /// from (LLP 1183.004 K19) and leaves their digest in the output, as a
+    /// little-endian `u64`: content a later edit or load names.
+    #[inline]
+    pub fn supply(&mut self) -> u32 {
+        let bytes = &self.bytes;
+        let done = self.session.read(|sim| {
+            let source = sim.content().expect("a game exported as supplying content");
+            source.add(bytes.as_slice())
+        });
+        let done = done.map(|digest| self.put(&digest.to_le_bytes()));
+        self.code(done)
+    }
+
+    /// [`Session::make`] for a game that supplies content: its input is the
+    /// content its new history starts from, then its arguments and seed
+    /// (`exact_game_session::Origin::supplied`). The page fetches the content
+    /// beside its wasm and passes it here.
+    #[inline]
+    pub fn make_supplied<G: WebGame>(&mut self) -> u32 {
+        let bytes = &self.bytes;
+        let done = self.session.make(|| {
+            let at = bytes.len().checked_sub(8);
+            let at = at.ok_or_else(refusal::missing_seed)?;
+            let seed = u64::from_le_bytes(bytes[at..].try_into().expect("eight bytes"));
+            let args = bytes[..at].to_vec();
+            let identity = G::identity();
+            Ok(Origin::supplied::<G>(identity, args, seed, G::producers))
+        });
+        if done.is_ok() {
+            self.inspect = G::inspect;
+        }
+        self.code(done)
+    }
+
     /// Leaves the target's pixels in the output, as two little-endian `u32`s.
     fn sized(&mut self, done: Result<[u32; 2], Refusal>) -> u32 {
         let done = done.map(|[w, h]| self.put(&(u64::from(h) << 32 | u64::from(w)).to_le_bytes()));
@@ -332,6 +367,29 @@ impl Session {
         let done = self.session.load(&self.bytes);
         self.code(done)
     }
+    /// [`Session::load`] of a game that supplies content: it resolves from the
+    /// source of the world it replaces, which follows the save.
+    #[inline]
+    pub fn load_supplied(&mut self) -> u32 {
+        let mut with = data::Writer::new();
+        with.raw(&self.bytes);
+        let source = self
+            .session
+            .sim()
+            .and_then(Sim::content)
+            .unwrap_or_default();
+        let mut n = 0;
+        source.each(|_, _| n += 1);
+        with.len(n);
+        source.each(|digest, bytes| {
+            with.u64(digest);
+            with.bytes(bytes);
+        });
+        with.u32((with.as_bytes().len() - self.bytes.len()) as u32);
+        let done = self.session.load(with.as_bytes());
+        self.code(done)
+    }
+
     /// Rebuilds all device resources after the ring recovers a lost generation.
     #[inline]
     pub fn rebuild(&mut self, generation: u32) -> u32 {

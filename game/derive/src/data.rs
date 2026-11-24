@@ -131,7 +131,7 @@ fn told(fields: &[Field], form: &Fields) -> TokenStream {
         Fields::Unnamed(_) => quote!(__d::Form::Positional),
         Fields::Unit => quote!(__d::Form::Unit),
     };
-    quote!(__d::Fields { form: #form, fields: &[#(#told),*] })
+    quote!(__d::Fields { form: #form, fields: &[#(#told),*], marked: &__d::DESCRIBED })
 }
 
 /// The fields' slots, the inline test and the checks, shared by structs and variants.
@@ -144,7 +144,13 @@ struct Parts {
 /// Each field's slot: its tag, name, shape, step and default.
 fn parts(fields: &[Field], parts: &mut Parts) {
     for f in fields {
-        let (ty, tag, name, default) = (&f.ty, f.tag, &f.name, f.default);
+        let (ty, tag, name) = (&f.ty, f.tag, &f.name);
+        let default = match f.default {
+            true => quote!(Some(|w: &mut __d::Writer| {
+                __d::Data::encode(&<#ty as ::core::default::Default>::default(), w)
+            })),
+            false => quote!(None),
+        };
         parts.slots.push(quote! {
             __d::Slot { tag: #tag, name: #name, shape: <#ty as __d::Data>::shape, skip: __d::skip::<#ty>, default: #default }
         });

@@ -35,6 +35,7 @@ impl Data for Entity {
             tag,
             name,
             shape: Shape::U32,
+            default: None,
         };
         Shape::Record(Record {
             id: fnv1a(b"Entity"),

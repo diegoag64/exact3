@@ -224,14 +224,14 @@ static LOOSE: &[Slot] = &[
         name: "limit",
         shape: u32::shape,
         skip: skip::<u32>,
-        default: false,
+        default: None,
     },
     Slot {
         tag: 1,
         name: "level",
         shape: u32::shape,
         skip: skip::<u32>,
-        default: true,
+        default: Some(|w| w.u32(0)),
     },
 ];
 

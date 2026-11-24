@@ -37,6 +37,20 @@ pub struct CheckedPart {
     pub entities: Vec<CheckedEntity>,
     pub paths: Vec<String>,
     pub rows: Vec<(String, Checked)>,
+    pub uses: Vec<CheckedUse>,
+    /// A prefab's parameter record's node, or a table's row type's.
+    pub node: Option<u32>,
+}
+
+/// An include: its key, its part's name, the entity it is under, how many of its
+/// part's entities come before it, and its parameter record where it takes one.
+#[derive(Clone, Debug)]
+pub struct CheckedUse {
+    pub key: String,
+    pub part: String,
+    pub parent: Option<u32>,
+    pub before: u32,
+    pub record: Option<Checked>,
 }
 
 #[derive(Clone, Debug)]
@@ -303,6 +317,8 @@ impl Checker<'_> {
             entities: Vec::new(),
             paths: Vec::new(),
             rows: Vec::new(),
+            uses: Vec::new(),
+            node: self.infos[i].params.ok(),
         };
         if out.kind == PartKind::Prefab {
             self.root(i, part);
@@ -460,7 +476,16 @@ impl Checker<'_> {
                     self.walk(i, &e.children, Some(index), labels, &chain, out);
                     labels.pop();
                 }
-                Item::Use(u) => self.include(i, u, labels, level),
+                Item::Use(u) => {
+                    let record = self.include(i, u, labels, level);
+                    out.uses.push(crate::CheckedUse {
+                        key: u.key.text.clone(),
+                        part: u.name.text.clone(),
+                        parent,
+                        before: out.entities.len() as u32,
+                        record,
+                    });
+                }
             }
         }
     }
@@ -543,7 +568,13 @@ impl Checker<'_> {
     }
 
     /// `use NAME KEY [record]`: the part it names, and its parameter record.
-    fn include(&mut self, i: usize, u: &crate::parse::Use, labels: &[String], level: u32) {
+    fn include(
+        &mut self,
+        i: usize,
+        u: &crate::parse::Use,
+        labels: &[String],
+        level: u32,
+    ) -> Option<Checked> {
         let (desc, file) = (self.desc, self.infos[i].file);
         self.probe(1);
         let target = self.names.get(&u.name.text).copied();
@@ -569,11 +600,12 @@ impl Checker<'_> {
             );
             let names = self.infos.iter().map(|x| format!("`{}`", x.name));
             let fault = fault.expected(some_of(names, self.infos.len()));
-            return self.fail(
+            self.fail(
                 file,
                 u.name.at,
                 fault.at(format!("{at} > {}", u.key.text)).nearest(near),
             );
+            return None;
         };
         let here = format!("{at} > {} ({})", u.key.text, self.label(t));
         let Some(params) = self.infos[t]
@@ -586,7 +618,7 @@ impl Checker<'_> {
                 let fault = Fault::new("K-use", message, "leave the record out".into());
                 self.fail(file, record.at, fault.at(here));
             }
-            return;
+            return None;
         };
         let empty = Value {
             at: u.key.at,
@@ -604,6 +636,7 @@ impl Checker<'_> {
             }
         }
         self.absorb(i, ctx);
+        Some(checked)
     }
 
     /// A table: its row type listed, a record of named fields, the only table of
@@ -621,6 +654,8 @@ impl Checker<'_> {
             entities: Vec::new(),
             paths: Vec::new(),
             rows: Vec::new(),
+            uses: Vec::new(),
+            node: None,
         };
         let label = format!("table of {}", ty.text);
         let (node, listed) = match self.desc.tool(Role::Row, &ty.text, self.near) {
@@ -630,6 +665,7 @@ impl Checker<'_> {
                 return out;
             }
         };
+        out.node = Some(node);
         let refuse = |me: &mut Self, at: Pos, message: String, fix: &str| {
             me.fail(
                 file,

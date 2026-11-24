@@ -1,13 +1,15 @@
 //! The description of an encoded value: what a save's header holds for each type, and
 //! what renders a value, or the first difference between two, from bytes alone.
 
-use crate::codec::{DecodeError, Hasher, Reader, Wire, Writer};
+use crate::codec::{CodecFault, DecodeError, Hasher, Reader, Wire, Writer};
 use std::fmt::Write as _;
+
+type Done = Result<(), DecodeError>;
 
 /// How a value is laid out in the canonical encoding.
 ///
 /// A shape decoded from a save has no names; ids and tags are its identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Shape {
     Bool,
     U8,
@@ -20,10 +22,10 @@ pub enum Shape {
     I64,
     F32,
     F64,
-    /// A length, then UTF-8.
-    Str,
-    /// A count, then that many items.
-    Seq(Box<Shape>),
+    /// A length, then UTF-8, of at most the capacity in bytes.
+    Str(Cap),
+    /// A count, then that many items, at most the capacity.
+    Seq(Box<Shape>, Cap),
     /// Exactly this many items, with no count.
     Array(Box<Shape>, u32),
     /// A flag, then the value when the flag is set.
@@ -40,12 +42,72 @@ pub struct Record {
     pub fields: Vec<Field>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A field: its tag, its name, its shape, and in a build, the encoder of its
+/// default where it has one: what a conversion writes where a value lacks the
+/// field (LLP 1183.004 K32). The encoder is out of the field's equality.
+#[derive(Clone)]
 pub struct Field {
     pub tag: u32,
     pub name: &'static str,
     pub shape: Shape,
+    pub default: Option<fn(&mut Writer)>,
 }
+
+impl PartialEq for Field {
+    fn eq(&self, other: &Field) -> bool {
+        (self.tag, self.name, &self.shape) == (other.tag, other.name, &other.shape)
+    }
+}
+
+impl Eq for Field {}
+
+/// As a shape's: what a build adds to it is not shown.
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Field");
+        out.field("tag", &self.tag).field("name", &self.name);
+        out.field("shape", &self.shape).finish()
+    }
+}
+
+/// A shape as its wire form has it: a capacity is not shown.
+impl std::fmt::Debug for Shape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const NAMES: [&str; 12] = [
+            "Bool", "U8", "U16", "U32", "U64", "I8", "I16", "I32", "I64", "F32", "F64", "Str",
+        ];
+        match self {
+            Shape::Seq(item, _) => f.debug_tuple("Seq").field(item).finish(),
+            Shape::Array(item, n) => f.debug_tuple("Array").field(item).field(n).finish(),
+            Shape::Option(item) => f.debug_tuple("Option").field(item).finish(),
+            Shape::Record(r) => f.debug_tuple("Record").field(r).finish(),
+            Shape::Enum(e) => f.debug_tuple("Enum").field(e).finish(),
+            leaf => {
+                let at = LEAVES.iter().position(|l| l == leaf);
+                f.write_str(NAMES[at.expect("a leaf")])
+            }
+        }
+    }
+}
+
+/// A string's capacity in bytes or a sequence's in items, as a build declares
+/// it: [`Cap::NONE`] for a growing `String` or `Vec`, and in a shape decoded from
+/// bytes, which hold none. It is out of a shape's equality and encoding (LLP
+/// 1183.004 K14), so a capacity changed changes no save.
+#[derive(Clone, Copy, Debug)]
+pub struct Cap(pub u32);
+
+impl Cap {
+    pub const NONE: Cap = Cap(u32::MAX);
+}
+
+impl PartialEq for Cap {
+    fn eq(&self, _: &Cap) -> bool {
+        true
+    }
+}
+
+impl Eq for Cap {}
 
 /// An enum: a `u32` variant tag, then that variant's fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +132,12 @@ pub fn variant_id(enum_id: u64, tag: u32) -> u64 {
     h.finish()
 }
 
+/// The deepest a shape decoded from bytes nests: an option, an array, a
+/// sequence, a record or an enum is a level. A game's deepest type is a few;
+/// a deeper one is refused before it is read, so no walk of a shape a save or
+/// a bundle carries runs out of stack.
+pub const NESTING: u32 = 64;
+
 const LEAVES: [Shape; 12] = [
     Shape::Bool,
     Shape::U8,
@@ -82,7 +150,7 @@ const LEAVES: [Shape; 12] = [
     Shape::I64,
     Shape::F32,
     Shape::F64,
-    Shape::Str,
+    Shape::Str(Cap::NONE),
 ];
 
 fn encode_fields(fields: &[Field], w: &mut Writer) {
@@ -93,13 +161,14 @@ fn encode_fields(fields: &[Field], w: &mut Writer) {
     }
 }
 
-fn decode_fields(r: &mut Reader) -> Result<Vec<Field>, DecodeError> {
+fn decode_fields(r: &mut Reader, depth: u32) -> Result<Vec<Field>, DecodeError> {
     let mut out = Vec::new();
     for _ in 0..r.count()? {
         out.push(Field {
             tag: r.u32()?,
             name: "",
-            shape: Shape::decode(r)?,
+            shape: Shape::within(r, depth)?,
+            default: None,
         });
     }
     Ok(out)
@@ -120,7 +189,7 @@ impl Shape {
             return w.u8(kind as u8);
         }
         match self {
-            Shape::Seq(item) => {
+            Shape::Seq(item, _) => {
                 w.u8(12);
                 item.encode(w);
             }
@@ -151,23 +220,34 @@ impl Shape {
         }
     }
 
+    /// A shape as a save's header holds it. Refused past [`NESTING`] levels,
+    /// before it descends.
     pub fn decode(r: &mut Reader) -> Result<Shape, DecodeError> {
+        Shape::within(r, 0)
+    }
+
+    fn within(r: &mut Reader, depth: u32) -> Result<Shape, DecodeError> {
         let at = r.position();
         let kind = r.u8()? as usize;
         if let Some(leaf) = LEAVES.get(kind) {
             return Ok(leaf.clone());
         }
+        let depth = depth + 1;
+        if depth > NESTING {
+            let what = "a shape nested at most 64 deep";
+            return Err(DecodeError::Invalid { at, what });
+        }
         Ok(match kind {
-            12 => Shape::Seq(Box::new(Shape::decode(r)?)),
+            12 => Shape::Seq(Box::new(Shape::within(r, depth)?), Cap::NONE),
             13 => {
                 let n = r.u32()?;
-                Shape::Array(Box::new(Shape::decode(r)?), n)
+                Shape::Array(Box::new(Shape::within(r, depth)?), n)
             }
-            14 => Shape::Option(Box::new(Shape::decode(r)?)),
+            14 => Shape::Option(Box::new(Shape::within(r, depth)?)),
             15 => Shape::Record(Record {
                 id: r.u64()?,
                 name: "",
-                fields: decode_fields(r)?,
+                fields: decode_fields(r, depth)?,
             }),
             16 => {
                 let id = r.u64()?;
@@ -176,7 +256,7 @@ impl Shape {
                     variants.push(Variant {
                         tag: r.u32()?,
                         name: "",
-                        fields: decode_fields(r)?,
+                        fields: decode_fields(r, depth)?,
                     });
                 }
                 Shape::Enum(Enum {
@@ -210,7 +290,7 @@ impl Shape {
             Ok(saved.iter().map(|f| f.tag).ne(now.iter().map(|f| f.tag)))
         };
         match (self, current) {
-            (Shape::Seq(a), Shape::Seq(b)) | (Shape::Option(a), Shape::Option(b)) => {
+            (Shape::Seq(a, _), Shape::Seq(b, _)) | (Shape::Option(a), Shape::Option(b)) => {
                 a.evolved(b, ty, wire)
             }
             (Shape::Array(a, n), Shape::Array(b, m)) if n == m => a.evolved(b, ty, wire),
@@ -252,7 +332,7 @@ impl Shape {
             Shape::I64 => write!(out, "{}", r.i64()?),
             Shape::F32 => write!(out, "{:?}", r.f32()?),
             Shape::F64 => write!(out, "{:?}", r.f64()?),
-            Shape::Str => write!(out, "{:?}", r.str()?),
+            Shape::Str(_) => write!(out, "{:?}", r.str()?),
             _ => return Ok(false),
         };
         Ok(true)
@@ -264,11 +344,22 @@ impl Shape {
         match self {
             Shape::Bool => r.pass(1, true)?, Shape::U8 | Shape::I8 => r.pass(1, false)?,
             Shape::U16 | Shape::I16 => r.pass(2, false)?, Shape::U32 | Shape::I32 | Shape::F32 => r.pass(4, false)?,
-            Shape::U64 | Shape::I64 | Shape::F64 => r.pass(8, false)?, Shape::Str => { r.str()?; }
-            Shape::Seq(item) => for _ in 0..r.count()? { item.skip(r)?; }, Shape::Array(item, n) => for _ in 0..*n { item.skip(r)?; },
+            Shape::U64 | Shape::I64 | Shape::F64 => r.pass(8, false)?, Shape::Str(_) => { r.str()?; }
+            Shape::Seq(item, _) => for _ in 0..r.count()? { item.skip(r)?; }, Shape::Array(item, n) => for _ in 0..*n { item.skip(r)?; },
             Shape::Option(item) => if r.bool()? { item.skip(r)?; }, Shape::Record(record) => for field in &record.fields { field.shape.skip(r)?; },
             Shape::Enum(e) => for field in &Self::variant(e, r)?.fields { field.shape.skip(r)?; },
         } Ok(())
+    }
+
+    /// The fewest bytes a value of this shape takes, or one where it takes
+    /// some: zero only for records and arrays of nothing else.
+    pub(crate) fn least(&self) -> u64 {
+        let add = |sum: u64, f: &Field| sum.saturating_add(f.shape.least());
+        match self {
+            Shape::Array(item, n) => item.least().saturating_mul(u64::from(*n)),
+            Shape::Record(r) => r.fields.iter().fold(0, add),
+            _ => 1,
+        }
     }
 
     fn variant<'s>(e: &'s Enum, r: &mut Reader) -> Result<&'s Variant, DecodeError> {
@@ -294,7 +385,7 @@ impl Shape {
             Ok(())
         };
         match self {
-            Shape::Seq(item) | Shape::Array(item, _) => {
+            Shape::Seq(item, _) | Shape::Array(item, _) => {
                 let n = if let Shape::Array(_, n) = self {
                     *n as usize
                 } else {
@@ -349,7 +440,7 @@ impl Shape {
             Ok(None)
         };
         match self {
-            Shape::Seq(item) | Shape::Array(item, _) => {
+            Shape::Seq(item, _) | Shape::Array(item, _) => {
                 let (n, m) = match self {
                     Shape::Array(_, n) => (*n as usize, *n as usize),
                     _ => (a.count()?, b.count()?),
@@ -403,7 +494,7 @@ impl Shape {
             out.push_str(if i == 0 { "" } else { "." });
             let fields = match shape {
                 Shape::Record(record) => &record.fields[..],
-                Shape::Seq(item) | Shape::Array(item, _) => {
+                Shape::Seq(item, _) | Shape::Array(item, _) => {
                     shape = item;
                     &[]
                 }
@@ -421,4 +512,293 @@ impl Shape {
         }
         out
     }
+}
+
+/// A hole a value is converted around (LLP 1183.004 K17, K32): its path from
+/// the value's root (a field's tag in a record or in a variant's payload, an
+/// index in an array or a sequence, zero for an option's value), and its index.
+pub type Hole<'p> = (&'p [u32], u32);
+
+/// What [`Shape::convert`] reads and writes.
+pub enum Bytes<'w> {
+    /// The input lacks each hole's value; it is written in the build's layout.
+    Write(&'w mut Writer),
+    /// The input lacks each hole's value and is in the build's layout: it is
+    /// read, and nothing is written.
+    Locate,
+    /// The input holds a value at each hole and is in the build's layout: each
+    /// hole's value is read past, and nothing is written.
+    Filled,
+}
+
+/// A hole as [`Shape::convert`] placed it: its index; the order it was met in
+/// the input; its offset in the output, or in the input where nothing is
+/// written; the input's offset after it; and the build's shape there.
+#[derive(Clone, Copy, Debug)]
+pub struct Placed<'s> {
+    pub hole: u32,
+    pub met: u32,
+    pub at: usize,
+    pub end: usize,
+    pub shape: &'s Shape,
+}
+
+struct Conv<'b, 'w> {
+    bytes: &'b mut Bytes<'w>,
+    met: u32,
+    /// What growing sequences of zero-width items may still count in this row.
+    hollow: u64,
+}
+
+impl Conv<'_, '_> {
+    fn write(&mut self, bytes: &[u8]) {
+        if let Bytes::Write(w) = self.bytes {
+            w.raw(bytes);
+        }
+    }
+
+    /// A count is refused only where no valid value has it: over the build's
+    /// capacity; or with more items holding no hole than the bytes that remain
+    /// hold at their least width. A growing sequence of zero-width items is no
+    /// type a build has (`Vec<T>::shape`), so one a carried schema claims is
+    /// charged a byte of the row's, or one of its holes, an item.
+    fn count(&mut self, n: u32, a: &Shape, cap: u32, holes: usize, r: &Reader) -> Done {
+        let (rest, least, at) = (r.rest().len() as u64, a.least(), r.position() - 4);
+        let bare = u64::from(n).saturating_sub(holes as u64);
+        let at_least = match r.fault() {
+            CodecFault::CountUnbounded => return Ok(()),
+            CodecFault::CountInBytes => u64::from(n) > rest,
+            _ => bare.saturating_mul(least) > rest,
+        };
+        let hollow = u64::from(n) * u64::from(least == 0 && cap == Cap::NONE.0);
+        let what = "a count the bytes that remain can hold";
+        match self.hollow.checked_sub(hollow) {
+            Some(left) if !at_least => self.hollow = left,
+            _ => return Err(DecodeError::Invalid { at, what }),
+        }
+        let (capacity, len) = (cap as usize, n as usize);
+        let over = DecodeError::TooLong { capacity, len };
+        (n <= cap).then_some(()).ok_or(over)
+    }
+
+    /// A field the input lacks: its default's encoding, or refused.
+    fn absent(&mut self, ty: u64, f: &Field) -> Result<(), DecodeError> {
+        let tag = f.tag;
+        let given = f.default.ok_or(DecodeError::MissingField { ty, tag })?;
+        if let Bytes::Write(w) = self.bytes {
+            given(w);
+        }
+        Ok(())
+    }
+}
+
+/// The holes, sorted by path, whose step at `depth` is `step`.
+fn within<'h, 'p>(holes: &'h [Hole<'p>], depth: usize, step: u32) -> &'h [Hole<'p>] {
+    let lo = holes.partition_point(|h| h.0[depth] < step);
+    &holes[lo..lo + holes[lo..].partition_point(|h| h.0[depth] == step)]
+}
+
+impl Shape {
+    /// Converts one value written in this shape, a carried one, to the layout
+    /// of `now`, the build's (LLP 1183.004 K32), around holes at `holes`, which
+    /// are sorted by path and none under another, as `bytes` says; appends each
+    /// hole as it stands in the output to `placed`, in the build's order. A
+    /// record's fields are written in the build's order by tag, a field the
+    /// build added as its default's encoding, and leaves are copied. At a hole
+    /// nothing is read or written: what a hole holds is never read, so a field
+    /// added under one needs no default. Refused: a field added with no default
+    /// where the value lacks it; a field, variant or shape `now` has not; a hole
+    /// at a place the value has not, under a `none`, past a sequence's end or in
+    /// a variant the bytes do not hold; a sequence's count no value has
+    /// (`Conv::count`). The work is the value's bytes, and at each place holes
+    /// are under, two searches of them: zero-width items that hold no hole are
+    /// walked once, whatever their count.
+    pub fn convert<'s>(
+        &self,
+        now: &'s Shape,
+        r: &mut Reader,
+        holes: &[Hole],
+        bytes: &mut Bytes,
+        placed: &mut Vec<Placed<'s>>,
+    ) -> Result<(), DecodeError> {
+        let hollow = (r.rest().len() + holes.len()) as u64;
+        let c = &mut Conv {
+            bytes,
+            met: 0,
+            hollow,
+        };
+        self.conv(now, r, holes, 0, c, placed)
+    }
+
+    fn conv<'s>(
+        &self,
+        now: &'s Shape,
+        r: &mut Reader,
+        holes: &[Hole],
+        depth: usize,
+        c: &mut Conv,
+        placed: &mut Vec<Placed<'s>>,
+    ) -> Result<(), DecodeError> {
+        #[cfg(debug_assertions)]
+        let () = r.steps += 1;
+        let (start, rest) = (r.position(), r.rest());
+        let misplaced = DecodeError::Invalid {
+            at: start,
+            what: "a hole at a place the value has",
+        };
+        if let Some(&(_, hole)) = holes.first().filter(|h| h.0.len() == depth) {
+            if holes.len() > 1 {
+                return Err(misplaced);
+            }
+            let at = match &c.bytes {
+                Bytes::Write(w) => w.as_bytes().len(),
+                Bytes::Locate => start,
+                Bytes::Filled => {
+                    now.conv(now, r, &[], depth, c, placed)?;
+                    start
+                }
+            };
+            let (met, end) = (c.met, r.position());
+            placed.push(Placed {
+                hole,
+                met,
+                at,
+                end,
+                shape: now,
+            });
+            c.met += 1;
+            return Ok(());
+        }
+        let mut under = 0;
+        let mut item = |old: &Shape, new: &'s Shape, step: u32, r: &mut Reader, c: &mut Conv| {
+            let here = within(holes, depth, step);
+            under += here.len();
+            old.conv(new, r, here, depth + 1, c, placed)
+        };
+        match (self, now) {
+            (Shape::Option(a), Shape::Option(b)) => {
+                let set = r.bool()?;
+                c.write(&[set as u8]);
+                if set {
+                    item(a, b, 0, r, c)?;
+                }
+            }
+            (Shape::Array(a, n), Shape::Array(b, m)) if n == m => {
+                (0..*n).try_for_each(|i| item(a, b, i, r, c))?;
+            }
+            (Shape::Seq(a, _), Shape::Seq(b, cap)) => {
+                let n = r.u32()?;
+                c.count(n, a, cap.0, holes.len(), r)?;
+                c.write(&n.to_le_bytes());
+                if a.least().max(b.least()) > 0 || r.fault() == CodecFault::CountUnbounded {
+                    (0..n).try_for_each(|i| item(a, b, i, r, c))?;
+                } else {
+                    // Items of no width that hold no hole are alike: one is walked.
+                    let held = holes.iter().map(|h| h.0[depth]).take_while(|i| *i < n);
+                    let mut held: Vec<u32> = held.collect();
+                    held.dedup();
+                    let free = (0..n).find(|i| held.get(*i as usize) != Some(i));
+                    held.extend(free);
+                    held.into_iter().try_for_each(|i| item(a, b, i, r, c))?;
+                }
+            }
+            (Shape::Record(a), Shape::Record(b)) if a.id == b.id => {
+                under = fields(a.id, &a.fields, &b.fields, r, holes, depth, c, placed)?;
+            }
+            (Shape::Enum(a), Shape::Enum(b)) if a.id == b.id => {
+                let v = Self::variant(a, r)?;
+                let found = b.variants.iter().find(|n| n.tag == v.tag);
+                let (ty, tag) = (a.id, v.tag);
+                let found = found.ok_or(DecodeError::UnknownVariant { ty, tag })?;
+                c.write(&tag.to_le_bytes());
+                let ty = variant_id(ty, tag);
+                under = fields(ty, &v.fields, &found.fields, r, holes, depth, c, placed)?;
+            }
+            (a, b) if a == b && LEAVES.contains(a) => {
+                a.skip(r)?;
+                c.write(&rest[..r.position() - start]);
+            }
+            _ => return Err(DecodeError::Reshaped { ty: 0 }),
+        }
+        match under == holes.len() {
+            true => Ok(()),
+            false => Err(misplaced),
+        }
+    }
+}
+
+/// A record's or a variant's fields, read in the order `old` wrote them and
+/// written in `now`'s; the holes under them, counted.
+#[allow(clippy::too_many_arguments)]
+fn fields<'s>(
+    ty: u64,
+    old: &[Field],
+    now: &'s [Field],
+    r: &mut Reader,
+    holes: &[Hole],
+    depth: usize,
+    c: &mut Conv,
+    placed: &mut Vec<Placed<'s>>,
+) -> Result<usize, DecodeError> {
+    let mut to = Vec::with_capacity(old.len());
+    for f in old {
+        let found = now.iter().position(|n| n.tag == f.tag);
+        to.push(found.ok_or(DecodeError::UnknownField { ty, tag: f.tag })?);
+    }
+    let mut under = 0;
+    if to.windows(2).all(|w| w[0] < w[1]) {
+        let mut next = old.iter().zip(&to).peekable();
+        for (i, f) in now.iter().enumerate() {
+            match next.next_if(|(_, t)| **t == i) {
+                Some((o, _)) => {
+                    let here = within(holes, depth, f.tag);
+                    under += here.len();
+                    o.shape.conv(&f.shape, r, here, depth + 1, c, placed)?;
+                }
+                None => c.absent(ty, f)?,
+            }
+        }
+        return Ok(under);
+    }
+    // Reordered: each field converted apart, then written in the build's order.
+    if !matches!(c.bytes, Bytes::Write(_)) {
+        return Err(DecodeError::Reshaped { ty });
+    }
+    let mut parts = Vec::with_capacity(old.len());
+    for (o, t) in old.iter().zip(&to) {
+        let (mut w, mut p) = (Writer::new(), Vec::new());
+        let here = within(holes, depth, o.tag);
+        under += here.len();
+        let sub = &mut Conv {
+            bytes: &mut Bytes::Write(&mut w),
+            met: c.met,
+            hollow: c.hollow,
+        };
+        o.shape
+            .conv(&now[*t].shape, r, here, depth + 1, sub, &mut p)?;
+        (c.met, c.hollow) = (sub.met, sub.hollow);
+        parts.push((*t, w, p));
+    }
+    let Bytes::Write(out) = c.bytes else {
+        unreachable!("a reordered record is written")
+    };
+    for (i, f) in now.iter().enumerate() {
+        match parts.iter().find(|p| p.0 == i) {
+            Some((_, w, p)) => {
+                let base = out.as_bytes().len();
+                out.raw(w.as_bytes());
+                placed.extend(p.iter().map(|h| Placed {
+                    at: h.at + base,
+                    ..*h
+                }));
+            }
+            None => {
+                let given = f
+                    .default
+                    .ok_or(DecodeError::MissingField { ty, tag: f.tag })?;
+                given(out);
+            }
+        }
+    }
+    Ok(under)
 }

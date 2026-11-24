@@ -33,7 +33,7 @@ macro_rules! record {
             }
             fn shape() -> Shape {
                 let names = [$(stringify!($field)),+];
-                let field = |(tag, name)| Field { tag: tag as u32, name, shape: <$of>::shape() };
+                let field = |(tag, name)| Field { tag: tag as u32, name, shape: <$of>::shape(), default: None };
                 Shape::Record(Record {
                     id: exact_game_data::fnv1a(stringify!($name).as_bytes()),
                     name: stringify!($name),
@@ -42,7 +42,7 @@ macro_rules! record {
             }
             /// Written by position: `(1, 2, 0)`.
             fn about() -> About {
-                About::Record(stringify!($name), Fields { form: Form::Positional, fields: &[] })
+                About::Record(stringify!($name), Fields { form: Form::Positional, fields: &[], marked: &exact_game_data::DESCRIBED })
             }
         }
 
@@ -450,7 +450,12 @@ impl Data for Pose {
         })
     }
     fn shape() -> Shape {
-        let field = |tag, name, shape| Field { tag, name, shape };
+        let field = |tag, name, shape| Field {
+            tag,
+            name,
+            shape,
+            default: None,
+        };
         Shape::Record(Record {
             id: exact_game_data::fnv1a(b"Pose"),
             name: "Pose",
@@ -485,6 +490,7 @@ impl Data for Pose {
             Fields {
                 form: Form::Named,
                 fields: &FIELDS,
+                marked: &exact_game_data::DESCRIBED,
             },
         )
     }

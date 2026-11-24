@@ -17,6 +17,19 @@ use exact_game_core::math::{Quat, Vec3};
 pub struct Checked {
     pub bytes: Vec<u8>,
     pub holes: Vec<Hole>,
+    /// Each hole's offset in `bytes`, by its index.
+    pub offsets: Vec<u32>,
+    /// Each field of a record at the value's root: its tag, its bytes' span, and
+    /// the span of its holes' indices. A bake splices a parameter field by it.
+    pub fields: Vec<Field>,
+}
+
+/// A field of a value's root record, as [`Checked::fields`] holds it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Field {
+    pub tag: u32,
+    pub bytes: (u32, u32),
+    pub holes: (u32, u32),
 }
 
 /// What fills a place in a value when it is spawned, placed by its path from the
@@ -265,6 +278,7 @@ impl<'a> Ctx<'a> {
                     );
                     return self.fail(v.at, path, fault);
                 }
+                out.offsets.push(out.bytes.len() as u32);
                 out.holes.push(Hole::Ref {
                     path: self.place.clone(),
                     to: to.clone(),
@@ -398,7 +412,7 @@ impl<'a> Ctx<'a> {
         match (&v.v, form) {
             (V::Tuple(items), Form::Positional) if items.len() == fields.len() => {
                 for (m, x) in fields.iter().zip(items) {
-                    self.field(m, x, path, out);
+                    self.spanned(m.tag, out, |me, out| me.field(m, x, path, out));
                 }
             }
             (V::Record(written), Form::Named) => {
@@ -431,11 +445,11 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 for (m, slot) in fields.iter().zip(slot) {
-                    match slot {
-                        Some(w) => self.field(m, &written[w].1, path, out),
-                        None if m.defaulted => self.put(out, &m.default),
-                        None => self.missing(v.at, path, short, m),
-                    }
+                    self.spanned(m.tag, out, |me, out| match slot {
+                        Some(w) => me.field(m, &written[w].1, path, out),
+                        None if m.defaulted => me.put(out, &m.default),
+                        None => me.missing(v.at, path, short, m),
+                    });
                 }
             }
             _ => {
@@ -446,6 +460,25 @@ impl<'a> Ctx<'a> {
                 };
                 self.kind_fault(v, path, form);
             }
+        }
+    }
+
+    /// Writes a record's field, and its span where the record is the value's root.
+    fn spanned(
+        &mut self,
+        tag: u32,
+        out: &mut Checked,
+        write: impl FnOnce(&mut Self, &mut Checked),
+    ) {
+        let (b, h, root) = (
+            out.bytes.len() as u32,
+            out.holes.len() as u32,
+            self.place.is_empty(),
+        );
+        write(self, out);
+        if root {
+            let (bytes, holes) = ((b, out.bytes.len() as u32), (h, out.holes.len() as u32));
+            out.fields.push(Field { tag, bytes, holes });
         }
     }
 
@@ -506,6 +539,7 @@ impl<'a> Ctx<'a> {
             true => self.place.last().copied().unwrap_or(0),
             false => m.tag,
         };
+        out.offsets.push(out.bytes.len() as u32);
         out.holes.push(Hole::Param {
             path: self.place.clone(),
             tag,

@@ -24,12 +24,19 @@ pub enum About {
 }
 
 /// A record's or a variant's fields in declaration order, and the form it is
-/// declared in. A field past the end of `fields` is plain.
+/// declared in. A field past the end of `fields` is plain. Each points at
+/// [`DESCRIBED`], so a delivery that keeps any as data is found by its bytes.
 #[derive(Clone, Copy)]
 pub struct Fields {
     pub form: Form,
     pub fields: &'static [Told],
+    pub marked: &'static [u8; 16],
 }
+
+/// The marker of what a tool is told of a type: bytes a delivery build's check
+/// refuses to find, beside the paths of the functions that tell it (LLP
+/// 1183.004 K14).
+pub static DESCRIBED: [u8; 16] = *b"exact-described\x7f";
 
 /// How a record or a variant is declared, and so written: with named fields, by
 /// position (a tuple struct or variant, or one of the math crate's vectors), or

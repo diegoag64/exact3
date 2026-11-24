@@ -2,7 +2,7 @@
 //! a string and a sequence of fixed capacity, and an immutable value behind a counted
 //! reference.
 
-use crate::{About, Data, DecodeError, Reader, SavedField, Shape, Writer};
+use crate::{About, Cap, Data, DecodeError, Reader, SavedField, Shape, Writer};
 use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -63,7 +63,7 @@ impl<const N: usize> Data for Str<N> {
         About::Capped(N as u32, About::plain)
     }
     fn shape() -> Shape {
-        Shape::Str
+        Shape::Str(Cap(N as u32))
     }
 }
 
@@ -148,7 +148,7 @@ impl<T: Data + Copy + Default, const N: usize> Data for Seq<T, N> {
         Ok(seq)
     }
     fn shape() -> Shape {
-        Shape::Seq(Box::new(T::shape()))
+        Shape::Seq(Box::new(T::shape()), Cap(N as u32))
     }
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
         let len = r.count()?;
