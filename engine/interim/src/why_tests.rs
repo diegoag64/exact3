@@ -48,9 +48,9 @@ fn feed() -> Interim {
 }
 
 fn notes() -> Interim {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
-    let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
-    let report = exact_engine_slice::run(&mut engine, &app).unwrap();
+    let app = token_tests::App::notes();
+    let mut engine = Interim::new(&app.path().join("app.contract"), 1).unwrap();
+    let report = exact_engine_slice::run(&mut engine, app.path()).unwrap();
     assert!(report.failures().is_empty(), "{:#?}", report.failures());
     engine
 }

@@ -10,16 +10,8 @@ use exact_plan::Plan;
 use exact_runner::DataSource;
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc};
 
-fn outside(plan: &Plan, case: &Case) -> Option<String> {
-    if let Some(class) = Shell::refused_class(plan) {
-        return Some(format!("the shell has no {class}"));
-    }
-    let why = if case.prerendered {
-        "the shell has no prerendered tab boot"
-    } else {
-        return None;
-    };
-    Some(why.into())
+fn outside(plan: &Plan, case: &Case) -> Option<&'static str> {
+    Shell::refused_class(plan).or_else(|| case.prerendered.then_some("prerendered tab boot"))
 }
 
 fn state(shell: &mut Shell, plan: &Plan, out: &mut Vec<String>) {
@@ -330,19 +322,57 @@ impl Census {
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or_else(|| format!("census needs nonnegative {key}"))
         };
+        let count = |key| match v.get(key).and_then(toml::Value::as_table) {
+            Some(cases) => Ok(cases.len()),
+            None => n(key),
+        };
         Ok(Self {
             agree: n("agree")?,
-            differ: n("differ")?,
+            differ: count("differ")?,
             declared: n("declared")?,
-            outside: n("outside")?,
+            outside: count("outside")?,
             refused: 0,
         })
     }
 }
+#[derive(Default)]
+struct CaseLists {
+    differ: Vec<(String, Vec<String>)>,
+    outside: Vec<(String, &'static str)>,
+}
+
+impl CaseLists {
+    fn failures(&self, bound: &toml::Value) -> Result<Vec<String>, String> {
+        let names = |key| {
+            bound
+                .get(key)
+                .and_then(toml::Value::as_table)
+                .ok_or_else(|| format!("corpus census needs named {key} cases"))
+        };
+        let differ = names("differ")?;
+        let outside = names("outside")?;
+        let mut failures = vec![];
+        for (name, fields) in &self.differ {
+            let recorded = differ.get(name).and_then(toml::Value::as_str);
+            if recorded.is_none_or(|why| why.trim().is_empty())
+                || fields.iter().any(|field| field == "Lean/runner")
+            {
+                failures.push(format!("DIFFER {name}: {}", fields.join(", ")));
+            }
+        }
+        for (name, why) in &self.outside {
+            if outside.get(name).and_then(toml::Value::as_str) != Some(*why) {
+                failures.push(format!("OUTSIDE-SHELL {name}: the shell has no {why}"));
+            }
+        }
+        Ok(failures)
+    }
+}
+
 pub fn run(args: &[String]) -> Result<bool, String> {
     if args.first().is_none_or(|a| a != "check") {
-        let n = measure(args)?;
-        return Ok(n.differ == 0 && n.refused == 0);
+        let (actual, _) = measure(args)?;
+        return Ok(actual.differ == 0 && actual.refused == 0);
     }
     if args.len() != 1 {
         return Err("shell check takes no arguments".into());
@@ -359,12 +389,14 @@ pub fn run(args: &[String]) -> Result<bool, String> {
             vec!["random", "--seed", "7", "--count", "500", "--lean"],
         ),
     ] {
-        let actual = measure(&argv.into_iter().map(str::to_owned).collect::<Vec<_>>())?;
-        let bound = Census::read(
-            floor
-                .get(name)
-                .ok_or_else(|| format!("missing {name} census"))?,
-        )?;
+        let (actual, cases) = measure(&argv.into_iter().map(str::to_owned).collect::<Vec<_>>())?;
+        let row = floor
+            .get(name)
+            .ok_or_else(|| format!("missing {name} census"))?;
+        let bound = Census::read(row)?;
+        if name == "corpus" {
+            failures.extend(cases.failures(row)?);
+        }
         failures.extend(
             actual
                 .failures(&bound)
@@ -382,7 +414,7 @@ pub fn run(args: &[String]) -> Result<bool, String> {
     }
 }
 
-fn measure(args: &[String]) -> Result<Census, String> {
+fn measure(args: &[String]) -> Result<(Census, CaseLists), String> {
     let lean = std::process::Command::new(crate::leanrun::lake())
         .arg("--version")
         .current_dir(crate::leanrun::project())
@@ -432,7 +464,8 @@ fn measure(args: &[String]) -> Result<Census, String> {
     };
     let dir = crate::work_dir().join("failures");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let (mut agree, mut differ, mut outside_count, mut refused, mut declarations) = (0, 0, 0, 0, 0);
+    let (mut agree, mut refused, mut declarations) = (0, 0, 0);
+    let mut case_lists = CaseLists::default();
     let mut classes = BTreeMap::<String, usize>::new();
     for (i, case) in cases.iter().enumerate() {
         let plan = match crate::compile(case) {
@@ -444,9 +477,11 @@ fn measure(args: &[String]) -> Result<Census, String> {
             }
         };
         if let Some(why) = outside(&plan, case) {
-            outside_count += 1;
-            *classes.entry(format!("OUTSIDE-SHELL: {why}")).or_default() += 1;
-            println!("OUTSIDE-SHELL {}: {why}", case.name);
+            *classes
+                .entry(format!("OUTSIDE-SHELL: the shell has no {why}"))
+                .or_default() += 1;
+            println!("OUTSIDE-SHELL {}: the shell has no {why}", case.name);
+            case_lists.outside.push((case.name.clone(), why));
             continue;
         }
         let (runner, _) = observe::run(plan.clone(), Oracle::for_case(&plan, case), &case.events);
@@ -489,7 +524,6 @@ fn measure(args: &[String]) -> Result<Census, String> {
             agree += 1;
             continue;
         }
-        differ += 1;
         for field in &fields {
             *classes.entry(format!("DIFFER: {field}")).or_default() += 1;
         }
@@ -520,18 +554,24 @@ fn measure(args: &[String]) -> Result<Census, String> {
             fields.join(", "),
             stem.display()
         );
+        case_lists.differ.push((case.name.clone(), fields));
     }
     for (class, count) in classes {
         println!("CLASS {class}: {count}");
     }
-    println!("shell: {} cases: {agree} agree, {differ} differ, {declarations} DECLARED, {outside_count} OUTSIDE-SHELL, {refused} refused", cases.len());
-    Ok(Census {
-        agree,
-        differ,
-        declared: declarations,
-        outside: outside_count,
-        refused,
-    })
+    let differ = case_lists.differ.len();
+    let outside = case_lists.outside.len();
+    println!("shell: {} cases: {agree} agree, {differ} differ, {declarations} DECLARED, {outside} OUTSIDE-SHELL, {refused} refused", cases.len());
+    Ok((
+        Census {
+            agree,
+            differ,
+            declared: declarations,
+            outside,
+            refused,
+        },
+        case_lists,
+    ))
 }
 
 #[cfg(test)]

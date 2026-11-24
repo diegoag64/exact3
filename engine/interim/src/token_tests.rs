@@ -1,29 +1,38 @@
 //! A checked edit reaches the running app without replacing its session.
 use super::*;
 
-struct App(PathBuf);
+pub(super) struct App(tempfile::TempDir);
 impl App {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "exact-token-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(tempfile::tempdir().unwrap())
+    }
+    pub(super) fn notes() -> Self {
+        let app = Self::new();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
+        for name in [
+            "app.contract",
+            "app.forma",
+            "slice.toml",
+            "data/notes.json",
+            "data/note-2.json",
+            "data/note-2-saved.json",
+            "data/notes-saved.json",
+            "data/note-1.json",
+        ] {
+            app.write(name, &std::fs::read_to_string(source.join(name)).unwrap());
+        }
+        app
+    }
+    pub(super) fn path(&self) -> &Path {
+        self.0.path()
     }
     fn write(&self, path: &str, text: &str) {
-        let path = self.0.join(path);
+        let path = self.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
     fn engine(&self) -> Interim {
-        Interim::new(&self.0.join("app.contract"), 7).unwrap()
-    }
-}
-impl Drop for App {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        Interim::new(&self.path().join("app.contract"), 7).unwrap()
     }
 }
 fn edit(engine: &mut Interim, value: &str) -> Result<Answered, Verdict> {
@@ -67,6 +76,7 @@ fn a_token_edit_and_inverse_replace_the_running_plan_and_keep_session_state() {
     else {
         panic!()
     };
+    let original_plan = engine.runner.as_ref().unwrap().plan().encode();
     engine.post(Event::Text {
         node: field,
         text: "kept".into(),
@@ -76,6 +86,11 @@ fn a_token_edit_and_inverse_replace_the_running_plan_and_keep_session_state() {
         assert_eq!(token(&engine.plan), format!("{value}ff"));
         let runner = engine.runner.as_ref().unwrap();
         assert_eq!(token(runner.plan()), format!("{value}ff"));
+        assert_eq!(
+            runner.plan().encode() == original_plan,
+            value == "#1d4ed8",
+            "the running plan's bytes must change on edit and return on inverse"
+        );
         assert_eq!(runner.slot("draft"), Some(&Value::str("kept")));
         let node: Json = serde_json::from_str(&agent::node(runner, label)).unwrap();
         assert_eq!(node["style"]["text_color"]["value"], value, "{node}");
@@ -106,7 +121,7 @@ fn a_host_token_edit_keeps_imported_package_tokens_in_scope() {
     let mut engine = app.engine();
     engine.open("/").unwrap();
     assert!(edit(&mut engine, "#b91c1c").is_ok());
-    assert!(std::fs::read_to_string(app.0.join("app.forma"))
+    assert!(std::fs::read_to_string(app.path().join("app.forma"))
         .unwrap()
         .contains("ink = #b91c1c"));
 }
@@ -128,7 +143,7 @@ fn a_refused_plan_swap_restores_the_file_and_the_running_session() {
     );
     assert_eq!(edit(&mut engine, "#b91c1c"), Err(Verdict::AppRefused));
     assert_eq!(
-        std::fs::read_to_string(app.0.join("app.forma")).unwrap(),
+        std::fs::read_to_string(app.path().join("app.forma")).unwrap(),
         design
     );
     assert_eq!(token(&engine.plan), "#1d4ed8ff");
@@ -226,26 +241,36 @@ impl Engine for ReadEdits {
 }
 
 fn read_slice(seed: Option<&'static str>) -> exact_engine_slice::Report {
-    let app = App::new();
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes");
-    for name in [
-        "app.contract",
-        "app.forma",
-        "slice.toml",
-        "data/notes.json",
-        "data/note-2.json",
-        "data/note-2-saved.json",
-        "data/notes-saved.json",
-        "data/note-1.json",
-    ] {
-        app.write(name, &std::fs::read_to_string(source.join(name)).unwrap());
-    }
-    exact_engine_slice::run(&mut ReadEdits(app.engine(), seed), &app.0).unwrap()
+    let app = App::notes();
+    exact_engine_slice::run(&mut ReadEdits(app.engine(), seed), app.path()).unwrap()
 }
 
 #[test]
 fn notes_slice_reads_the_live_token_after_the_edit_and_inverse() {
     assert!(read_slice(None).failures().is_empty());
+}
+
+#[test]
+fn an_open_token_edit_does_not_change_another_notes_fixture() {
+    let edit = |app: &App| {
+        let mut engine = app.engine();
+        engine.open("/").unwrap();
+        engine.sync(Question::SetToken {
+            name: "note.ink".into(),
+            value: "#b91c1c".into(),
+        })
+    };
+    let writer = App::notes();
+    let answer = edit(&writer);
+    assert!(matches!(&answer, Ok(Answered::Texts(diff)) if !diff.is_empty()));
+    let reader = App::notes();
+    assert_eq!(edit(&reader), answer);
+
+    // Seed the old interleaving by copying the first walk's design before its inverse.
+    let seeded = App::notes();
+    let between_edits = std::fs::read_to_string(writer.path().join("app.forma")).unwrap();
+    seeded.write("app.forma", &between_edits);
+    assert_eq!(edit(&seeded), Ok(Answered::Texts(vec![])));
 }
 
 #[test]

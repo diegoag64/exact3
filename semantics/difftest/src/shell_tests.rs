@@ -399,7 +399,10 @@ fn first_mount_initializers_match_separate_runner_deliveries() {
 
 #[test]
 fn url_regressions_follow_the_definition_and_refuse_transition_seeds() {
-    for path in ["routes/fragment.contract", "routes/location-values.contract"] {
+    for path in [
+        "routes/fragment.contract",
+        "routes/location-values.contract",
+    ] {
         for script in crate::corpus(&[crate::leanrun::project().join("corpus").join(path)])
             .unwrap()
             .0
@@ -470,22 +473,37 @@ fn url_typed_links_compare_declared_refusals_and_every_later_field() {
 }
 
 #[test]
-fn the_corpus_bound_admits_its_named_differences_and_refuses_one_more() {
+fn the_corpus_bounds_refuse_new_names_even_when_counts_shrink() {
+    const DIFFER: &str =
+        "corpus/routes/entry-negative-id.contract: an entry with a negative id refuses at boot";
+    const OUTSIDE: &str = "corpus/timers/input-budget.contract: a press shares one firing budget across a change task and its replies";
     let floor: toml::Value =
         toml::from_str(include_str!("../../../engine/shell/census.toml")).unwrap();
-    let bound = Census::read(&floor["corpus"]).unwrap();
-    assert_eq!(bound.differ, 12);
+    let row = &floor["corpus"];
+    let bound = Census::read(row).unwrap();
     assert!(bound.failures(&bound).is_empty());
-    let thirteenth = Census {
-        differ: bound.differ + 1,
-        agree: bound.agree - 1,
-        ..bound
+    let mut cases = CaseLists {
+        differ: vec![(DIFFER.into(), vec!["view".into()])],
+        outside: vec![(OUTSIDE.into(), "timers and sequences")],
     };
+    assert!(cases.failures(row).unwrap().is_empty());
+    cases.differ[0].0 = "a new difference".into();
+    cases.outside[0].0 = "a new outside case".into();
     assert_eq!(
-        thirteenth.failures(&bound),
-        vec![
-            "agree: 548, recorded bound 549",
-            "differ: 13, recorded bound 12"
+        cases.failures(row).unwrap(),
+        [
+            "DIFFER a new difference: view",
+            "OUTSIDE-SHELL a new outside case: the shell has no timers and sequences",
         ]
     );
+    cases.differ[0] = (DIFFER.into(), vec!["Lean/runner".into()]);
+    cases.outside[0] = (OUTSIDE.into(), "persistent store");
+    assert_eq!(
+        cases.failures(row).unwrap(),
+        [
+            format!("DIFFER {DIFFER}: Lean/runner"),
+            format!("OUTSIDE-SHELL {OUTSIDE}: the shell has no persistent store"),
+        ]
+    );
+    assert!(CaseLists::default().failures(row).unwrap().is_empty());
 }

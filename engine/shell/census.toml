@@ -1,18 +1,115 @@
-# Agreement is a floor; differences and outside cases are ceilings.
+# Agreement is a floor. Named corpus cases give the ceilings for their classes.
 # Declared cases remain distinct from agreement.
 [corpus]
 agree = 549
-# Twelve differ. Three of them follow from the definition's refused turn (LLP 1172.005): it
-# rolls the whole turn back, reports the refusal and continues. The shell refuses the turn's
-# tree update but keeps its writes (`CommitRefused kept-state=false`) and reports the handler
-# as having run. No further behaviour is ported into the shell (LLP 1177 §8 item 14).
-#   corpus/edge/key-infinity.contract: infinite keys
-#   corpus/edge/key-nan.contract: nan keys
-#   corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on
-differ = 12
 declared = 4
-# The due continuation, held press, and held target regressions require timers.
-outside = 86
+
+# The shell stays a reference with a closed scope (LLP 1177 §8 item 14).
+[corpus.differ]
+"corpus/components/device-facts.contract: child device facts share declarations and preserve function calls" = "The shell reads a different pick resource value for the app and its children."
+"corpus/components/prop-sharing-forwarded.contract: forwarded arguments share their reads and keep their timing" = "The shell refuses boot on the forwarded prop case that the runner boots and drives."
+"corpus/components/prop-sharing-refused.contract: a shared prop refusal unsets only its display binding" = "The shell refuses boot where the runner boots and unsets only the refused binding."
+"corpus/edge/key-infinity.contract: infinite keys" = "The shell keeps the written slot and reports a handler for an infinite-key refusal (LLP 1172.005 E12)."
+"corpus/edge/key-nan.contract: nan keys" = "The shell keeps the written slot and reports a handler for a NaN-key refusal (LLP 1172.005 E12)."
+"corpus/localized/texts.contract: texts" = "The shell traps in the initial slot call that the runner evaluates to localized text."
+"corpus/numbers/refuse-boot.contract: boot refused" = "The shell accepts boot with a nonfinite derive that the runner refuses (LLP 1172.005 E12)."
+"corpus/numbers/refuse-derive.contract: two would make root NaN" = "The shell accepts the turn setting a nonfinite root derive that the runner rolls back (LLP 1172.005 E12)."
+"corpus/properties/value-refusals.contract: a non-finite derive rolls back" = "The shell accepts the input making the inverse derive nonfinite and keeps the written slot (LLP 1172.005 E12)."
+"corpus/routes/entry-fragment-negative-id.contract: a forged entry cannot supply a fragment" = "The runner refuses a fragment read from a negative entry id. The shell keeps a default entry and view (LLP 1172.005 E12)."
+"corpus/routes/entry-negative-id.contract: an entry with a negative id refuses at boot" = "The runner refuses a query read from a negative entry id. The shell keeps a default entry and view (LLP 1172.005 E12)."
+"corpus/routes/entry-shared-files-negative-id.contract: a forged entry cannot supply shared files" = "The runner refuses a shared-files read from a negative entry id. The shell keeps a default entry and view (LLP 1172.005 E12)."
+"corpus/routes/forged.contract: a forged router is refused or traps" = "The shell refuses boot before the runner can exercise the forged router operations."
+"corpus/routes/forged.contract: a router saved and restored is valid" = "The shell refuses boot before the runner can exercise the saved router round trip."
+"corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on" = "The shell reports the handler as run on an answer that refuses an invalid row key (LLP 1172.005 E12)."
+
+[corpus.outside]
+"corpus/actions/scroll-into-view.contract: a list row scroll is consumed by the runner" = "windowed lists"
+"corpus/actions/scroll-into-view.contract: an element scroll reaches the host" = "windowed lists"
+"corpus/actions/scroll-into-view.contract: host commands around row scrolls keep their order" = "windowed lists"
+"corpus/components/tab-eligibility.contract: literal panels defer across components and fills, stopping at a route (prerendered)" = "prerendered tab boot"
+"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner" = "windowed lists"
+"corpus/components/tab-list.contract: a virtualized panel keeps its for as its state owner (prerendered)" = "windowed lists"
+"corpus/components/tab-order.contract: tab order finds the route and a held route beats aria-selected (prerendered)" = "prerendered tab boot"
+"corpus/components/tab-order.contract: an unknown root key opens every panel (prerendered)" = "prerendered tab boot"
+"corpus/components/tab-order.contract: a panel opens when its tab leaves (prerendered)" = "prerendered tab boot"
+"corpus/components/tab-panel-in-list.contract: a panel inside its tablist waits until its tab is chosen (prerendered)" = "prerendered tab boot"
+"corpus/components/tab-panels.contract: first selection initializes state and revisits retain it (prerendered)" = "prerendered tab boot"
+"corpus/components/tab-rows.contract: selected rows initialize on first visit and survive reordering (prerendered)" = "prerendered tab boot"
+"corpus/components/view-surface-names.contract: explored" = "canvas"
+"corpus/edge/timer-fire-limit.contract: exactly the limit" = "timers and sequences"
+"corpus/edge/timer-fire-limit.contract: one over the limit" = "timers and sequences"
+"corpus/edge/timer-fractional.contract: fractions" = "timers and sequences"
+"corpus/edge/timer-refused-midway.contract: refused tick" = "timers and sequences"
+"corpus/edge/timer-refused-midway.contract: refusal state" = "timers and sequences"
+"corpus/edge/timer-writes-row-slot.contract: rows across ticks" = "timers and sequences"
+"corpus/format/now-formatted.contract: advance" = "timers and sequences"
+"corpus/mutations/queue-then.contract: one then a reply, before the timer" = "timers and sequences"
+"corpus/mutations/queue-timer-sends.contract: beats" = "timers and sequences"
+"corpus/mutations/queue-two-sends.contract: two sends, in order" = "timers and sequences"
+"corpus/mutations/then-refused.contract: refused then" = "timers and sequences"
+"corpus/mutations/then-timer-race.contract: race" = "timers and sequences"
+"corpus/mutations/timer-send.contract: beats" = "timers and sequences"
+"corpus/persist/settings.contract: the store follows the state" = "persistent store"
+"corpus/persist/settings.contract: the store follows the state (stored)" = "persistent store"
+"corpus/persist/settings.contract: a refused commit keeps nothing" = "persistent store"
+"corpus/persist/settings.contract: a refused commit keeps nothing (stored)" = "persistent store"
+"corpus/properties/clock-until.contract: a then wrote the slot before the wait" = "timers and sequences"
+"corpus/properties/clock-until.contract: a wait does not fire a pending timer" = "timers and sequences"
+"corpus/properties/clock-until.contract: field waits read the observation without firing a timer" = "timers and sequences"
+"corpus/properties/land.contract: the mutation clock lands the remaining then and timer" = "timers and sequences"
+"corpus/properties/land.contract: data with nothing armed" = "timers and sequences"
+"corpus/properties/land.contract: inputs land their continuations before expectations" = "timers and sequences"
+"corpus/properties/land.contract: settle follows the mutation clock" = "timers and sequences"
+"corpus/properties/settle.contract: settle reads the task armed by the input" = "timers and sequences"
+"corpus/resources/module-unanswered.contract: an unanswered read is no fact" = "module binding"
+"corpus/resources/module.contract: the module's status holds through a re-asked source" = "module binding"
+"corpus/resources/select-outside.contract: a missing reply after an unsupported select is outside" = "timers and sequences"
+"corpus/routes/binding-trap.contract: a handler can unset a bad href and recover" = "timers and sequences"
+"corpus/routes/binding-trap.contract: a timer can unset a bad href and keep firing" = "timers and sequences"
+"corpus/routes/refused-continuation.contract: a refused continuation leaves the next queued send due before the press" = "timers and sequences"
+"corpus/timers/after-and-every.contract: tie" = "timers and sequences"
+"corpus/timers/after-refused.contract: refused once" = "timers and sequences"
+"corpus/timers/after.contract: fires once" = "timers and sequences"
+"corpus/timers/change-before-press.contract: an inert tap leaves the task due and the next press runs after it" = "timers and sequences"
+"corpus/timers/change-refused.contract: a refused firing is consumed and a refused key preserves the pending firing" = "timers and sequences"
+"corpus/timers/change.contract: first activation is a separate commit at the same time" = "timers and sequences"
+"corpus/timers/change.contract: a closed gate does no work and reopening uses the current key" = "timers and sequences"
+"corpus/timers/every.contract: fires per interval" = "timers and sequences"
+"corpus/timers/every.contract: one big advance" = "timers and sequences"
+"corpus/timers/frame-and-after.contract: stopped at 100ms" = "timers and sequences"
+"corpus/timers/frame.contract: sixty a second" = "timers and sequences"
+"corpus/timers/frame.contract: too many in one advance" = "timers and sequences"
+"corpus/timers/gated-after.contract: on then off fires nothing" = "timers and sequences"
+"corpus/timers/gated-after.contract: a new key restarts it" = "timers and sequences"
+"corpus/timers/gated-every.contract: three ticks, then idle" = "timers and sequences"
+"corpus/timers/gated-frame.contract: re-armed where the gate turns true" = "timers and sequences"
+"corpus/timers/input-budget.contract: a press shares one firing budget across a change task and its replies" = "timers and sequences"
+"corpus/timers/refused-fire-keeps-time.contract: the clock's readers keep the committed time" = "timers and sequences"
+"corpus/timers/remove-before-press.contract: a held press refuses after its selected button is removed" = "timers and sequences"
+"corpus/timers/rename-before-press.contract: a held press follows the live button when its test id changes" = "timers and sequences"
+"corpus/timers/timer-and-tap.contract: halving then refused" = "timers and sequences"
+"corpus/timers/timer-reads-derive.contract: doubling" = "timers and sequences"
+"corpus/timers/timer-rows.contract: rows across fires" = "timers and sequences"
+"corpus/timers/two-timers.contract: interleaving" = "timers and sequences"
+"corpus/timers/wait-frame-every.contract: wait-frame-every" = "timers and sequences"
+"corpus/timers/wait-frame.contract: wait-frame" = "timers and sequences"
+"corpus/timers/wait-idle-order.contract: wait-idle-order" = "timers and sequences"
+"corpus/timers/wait-idle.contract: wait-idle" = "timers and sequences"
+"corpus/timers/wait-same-time.contract: wait-same-time" = "timers and sequences"
+"corpus/timers/wait-scrollend.contract: wait-scrollend" = "timers and sequences"
+"corpus/timers/wait-split-seeks.contract: wait-split-seeks" = "timers and sequences"
+"corpus/timers/wait-update.contract: wait-update" = "timers and sequences"
+"corpus/trace/tasks.contract: due task refuses and the handler commits" = "timers and sequences"
+"corpus/trace/tasks.contract: two firings in one clock step" = "timers and sequences"
+"corpus/trace/tasks.contract: no handler and a refused curried argument" = "timers and sequences"
+"corpus/views/delete-row-components.contract: component props preserve list admission and the generated action" = "windowed lists"
+"corpus/views/delete-row-components.contract: an enum argument is admitted as its string is" = "windowed lists"
+"corpus/views/delete-row-contexts.contract: delete expands through regions in grouped and cell lists" = "windowed lists"
+"corpus/views/delete-row-contexts.contract: authored attributes override a class's admission and nested lists start their own context" = "windowed lists"
+"corpus/views/delete-row-contexts.contract: an authored grouped swipe takes precedence and a cell still expands delete" = "windowed lists"
+"corpus/views/delete-row-contexts.contract: authored and class attributes override a grouped row's layout" = "windowed lists"
+"corpus/views/delete-row-contexts.contract: delete outside an admitted row generates no button" = "windowed lists"
+"corpus/views/delete-rows.contract: a row's delete button runs its action and respects its lock" = "windowed lists"
 
 [random]
 seed = 7
