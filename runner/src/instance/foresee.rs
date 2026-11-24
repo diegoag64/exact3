@@ -90,7 +90,7 @@ fn region(
     let row = plan.region(r.region);
     let kind_error = InstanceError::SubjectKind { region: r.region };
     match &r.active {
-        Active::Rows { rows } => {
+        Active::Rows { rows, .. } => {
             let body = &sites.data.deps.bodies[index];
             for row in rows {
                 let saved = u.enter(0, row.slots.as_ref());

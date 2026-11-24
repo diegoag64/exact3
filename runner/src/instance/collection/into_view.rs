@@ -757,7 +757,7 @@ fn lists<'a>(
                     inner.push(frame.scope());
                     lists(roots, (plan, sites), &inner, out);
                 }
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for row in rows {
                         let mut inner = frames.to_vec();
                         inner.push(row.frame.clone());
@@ -805,7 +805,7 @@ fn by_view<'a>(
                         return Some(found);
                     }
                 }
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for row in rows {
                         let mut inner = frames.to_vec();
                         inner.push(row.frame.clone());
@@ -1018,7 +1018,7 @@ impl Tree {
                 }
                 Child::Region(region) => match &region.active {
                     Active::Arm { roots, .. } => stack.extend(roots.iter()),
-                    Active::Rows { rows } => {
+                    Active::Rows { rows, .. } => {
                         for row in rows {
                             stack.extend(row.roots.iter());
                         }

@@ -275,7 +275,7 @@ impl Build<'_> {
                 Child::Node(n) => self.node(n, parent, depth)?,
                 Child::Region(r) => match &r.active {
                     Active::Arm { roots, .. } => self.children(roots, parent, depth)?,
-                    Active::Rows { rows } => {
+                    Active::Rows { rows, .. } => {
                         for row in rows {
                             self.children(&row.roots, parent, depth)?;
                         }

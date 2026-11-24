@@ -253,7 +253,7 @@ impl Tree {
                 }
                 Child::Region(region) => match &region.active {
                     Active::Arm { roots, .. } => stack.extend(roots.iter()),
-                    Active::Rows { rows } => {
+                    Active::Rows { rows, .. } => {
                         for row in rows {
                             stack.extend(row.roots.iter());
                         }
@@ -280,7 +280,7 @@ impl Tree {
                 }
                 Child::Region(region) => match &region.active {
                     Active::Arm { roots, .. } => stack.extend(roots.iter()),
-                    Active::Rows { rows } => {
+                    Active::Rows { rows, .. } => {
                         for row in rows {
                             stack.extend(row.roots.iter());
                         }
@@ -568,7 +568,7 @@ fn find_collection<'a>(
                         return Some(found);
                     }
                 }
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for row in rows.iter().rev() {
                         if let Some(found) = find_collection(&row.roots, view, path) {
                             return Some(found);
@@ -660,7 +660,7 @@ fn find_collection_mut(children: &mut [Child], view: ViewId) -> Option<&mut Coll
             }
             Child::Region(region) => match &mut region.active {
                 Active::Arm { roots, .. } => stack.extend(roots.iter_mut()),
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for row in rows {
                         stack.extend(row.roots.iter_mut());
                     }
@@ -931,7 +931,7 @@ fn push_active_bounded<'a>(
 ) -> Result<(), &'static str> {
     match active {
         Active::Arm { roots, .. } => push_children_bounded(stack, roots, limit),
-        Active::Rows { rows } => {
+        Active::Rows { rows, .. } => {
             for row in rows.iter().rev() {
                 push_children_bounded(stack, &row.roots, limit)?;
             }

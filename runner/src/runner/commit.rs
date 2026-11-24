@@ -525,8 +525,32 @@ impl<D: DataSource> Runner<D> {
         }
         // Row writes land in their rows now, remembered for a rollback.
         let mut written_rows = Vec::new();
+        let has_collections = self.tree.as_ref().is_some_and(|tree| tree.has_collections);
+        #[cfg(test)]
+        let has_collections = has_collections
+            && crate::instance::RefusalFault::check(&self.refusal_fault, "drop equal list write")
+                .is_ok();
         for (slot, value, rows) in outcome.row_writes {
-            let old = rows.borrow_mut().insert(slot, value);
+            let old = {
+                let mut slots = rows.borrow_mut();
+                // A collection observing this slot also observes an equal
+                // assignment as a reason to settle an in-flight preview.
+                let equal = !has_collections
+                    && slots
+                        .get(&slot)
+                        .is_some_and(|old| crate::compare::equivalent(old, &value));
+                #[cfg(test)]
+                let equal = equal
+                    && crate::instance::RefusalFault::check(
+                        &self.refusal_fault,
+                        "keep equal write",
+                    )
+                    .is_ok();
+                if equal {
+                    continue;
+                }
+                slots.insert(slot, value)
+            };
             if let Some(turn) = self.turn.as_mut() {
                 turn.slot(rows.clone(), slot, old);
             }
@@ -1342,5 +1366,17 @@ mod shared_rule_tests {
         assert_eq!(mutation_then(true, true, action), action);
         assert_eq!(mutation_then(true, false, action), None);
         assert_eq!(mutation_then(false, true, action), None);
+    }
+}
+
+#[cfg(test)]
+impl<D: DataSource> Runner<D> {
+    #[cfg(all(exact_canvas_draw, exact_native))]
+    pub(crate) fn has_unpublished_row_writes(&self) -> bool {
+        self.row_writes != crate::instance::RowWrites::default()
+    }
+
+    pub(crate) fn instance_for_test(&self) -> &crate::instance::Tree {
+        self.tree.as_ref().expect("booted")
     }
 }

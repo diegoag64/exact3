@@ -360,7 +360,7 @@ impl Collection {
             end_sent: f64::NAN,
             reuse,
         });
-        this.update_data(u, frames, true, false)?;
+        this.update_data(u, frames, true, false, false)?;
         Ok(Some(this))
     }
 }

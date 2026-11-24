@@ -132,7 +132,7 @@ impl Reuse {
             }
             Child::Region(r) => match &r.active {
                 Active::Arm { roots, .. } => self.admits(roots),
-                Active::Rows { rows } => rows.iter().all(|row| self.admits(&row.roots)),
+                Active::Rows { rows, .. } => rows.iter().all(|row| self.admits(&row.roots)),
             },
         })
     }
@@ -181,7 +181,7 @@ fn views(children: &[Child], out: &mut Vec<ViewId>) {
             }
             Child::Region(r) => match &r.active {
                 Active::Arm { roots, .. } => views(roots, out),
-                Active::Rows { rows } => rows.iter().for_each(|row| views(&row.roots, out)),
+                Active::Rows { rows, .. } => rows.iter().for_each(|row| views(&row.roots, out)),
             },
         }
     }

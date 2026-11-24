@@ -4,7 +4,9 @@ fn region(rows: RowSlots) -> Child {
         region: RegionsId(0),
         subject: None,
         active: Active::Rows {
+            lookup: None,
             rows: vec![Row {
+                allocated: [0; 2],
                 key: Value::Number(1.),
                 dup: 0,
                 frame: Frame {
@@ -31,7 +33,7 @@ fn candidate_cells_and_allocators_are_independent_until_replaced() {
     let Child::Region(r) = &copy.children[0] else {
         panic!()
     };
-    let Active::Rows { rows } = &r.active else {
+    let Active::Rows { rows, .. } = &r.active else {
         panic!()
     };
     let candidate = rows[0].slots.as_ref().unwrap();

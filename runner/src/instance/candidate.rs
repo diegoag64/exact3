@@ -55,12 +55,18 @@ fn children(live: &[Child], share: bool) -> Result<Vec<Child>, InstanceError> {
                             },
                             roots: children(roots, share)?,
                         },
-                        Active::Rows { rows } => Active::Rows {
-                            rows: rows
+                        Active::Rows { rows, lookup } => {
+                            let rows: Vec<Row> = rows
                                 .iter()
                                 .map(|r| r.fork(share))
-                                .collect::<Result<_, InstanceError>>()?,
-                        },
+                                .collect::<Result<_, InstanceError>>()?;
+                            let lookup = if share {
+                                lookup.clone()
+                            } else {
+                                lookup.as_ref().and_then(|index| index.fork(&rows))
+                            };
+                            Active::Rows { rows, lookup }
+                        }
                     },
                 }),
             })
@@ -73,6 +79,7 @@ impl Row {
         Ok(Row {
             key: self.key.clone(),
             dup: self.dup,
+            allocated: self.allocated,
             frame: Frame {
                 row: slots.clone(),
                 ..self.frame.clone()

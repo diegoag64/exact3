@@ -36,7 +36,6 @@
 "notes.interim.one.last.1.publication-per-node.10-10000" = 252.7033554856433
 "notes.interim.open.first.1.publication-per-node.10-1000" = 2.3563930808359173
 "notes.interim.open.first.1.publication-per-node.10-10000" = 14.451992015482121
-"notes.interim.open.last.1.press-shown.10-10000" = 1.8141351535025012
 "notes.interim.open.last.1.publication-per-node.10-1000" = 2.356547615023538
 "notes.interim.open.last.1.publication-per-node.10-10000" = 14.44932248956073
 "notes.interim.refresh.first.1.publication-per-node.10-100" = 2.6142070842717606
@@ -164,17 +163,11 @@
 "notes.shell.save.last.1.save-shown.10-1000" = 47.41879873320767
 "notes.shell.save.last.1.save-shown.10-10000" = 499.5491628015506
 "rows.interim.duplicate.first.1.publication-per-node.10-10000" = 632.9172240993444
-"rows.interim.duplicate.last.1.press-shown.10-1000" = 3.716399565828119
-"rows.interim.duplicate.last.1.press-shown.10-10000" = 28.326091814583066
 "rows.interim.duplicate.last.1.publication-per-node.10-10000" = 632.4044147814159
 "rows.interim.equal.first.1.list-reply.10-100" = 2.4385568099162027
 "rows.interim.equal.first.1.list-reply.10-1000" = 14.17703091838463
 "rows.interim.equal.first.1.list-reply.10-10000" = 129.05019878239554
 "rows.interim.inflight.first.1.publication-per-node.10-10000" = 631.1640823976616
-"rows.interim.inflight.first.1.second-edit.10-1000" = 64.15521369503551
-"rows.interim.inflight.first.1.second-edit.10-10000" = 704.5536744637493
-"rows.interim.inflight.last.1.first-edit.10-1000" = 3.5853580756848693
-"rows.interim.inflight.last.1.first-edit.10-10000" = 26.99655287614651
 "rows.interim.inflight.last.1.publication-per-node.10-10000" = 631.132638839383
 "rows.interim.one.first.1.list-reply.10-100" = 2.211689665529975
 "rows.interim.one.first.1.list-reply.10-1000" = 12.051668223557819
@@ -185,11 +178,7 @@
 "rows.interim.one.last.1.list-reply.10-10000" = 106.30742970477762
 "rows.interim.one.last.1.publication-per-node.10-10000" = 629.1815228238393
 "rows.interim.press.first.1.publication-per-node.10-10000" = 630.0947294871293
-"rows.interim.press.last.1.press-shown.10-1000" = 3.5734873803438836
-"rows.interim.press.last.1.press-shown.10-10000" = 26.886929695888217
 "rows.interim.press.last.1.publication-per-node.10-10000" = 629.0650070579327
-"rows.interim.refused.last.1.refused-row.10-1000" = 2.208822373224013
-"rows.interim.refused.last.1.refused-row.10-10000" = 13.084236536193632
 "rows.interim.state.first.1.list-reply.10-100" = 2.217548922990286
 "rows.interim.state.first.1.list-reply.10-1000" = 12.07254856696381
 "rows.interim.state.first.1.list-reply.10-10000" = 106.61593919806798
@@ -197,8 +186,6 @@
 "rows.interim.state.last.1.list-reply.10-100" = 2.2138957903208873
 "rows.interim.state.last.1.list-reply.10-1000" = 11.999858713408981
 "rows.interim.state.last.1.list-reply.10-10000" = 106.5654907501435
-"rows.interim.state.last.1.press-after.10-1000" = 3.6880659997155183
-"rows.interim.state.last.1.press-after.10-10000" = 28.054604649692603
 "rows.interim.state.last.1.publication-per-node.10-10000" = 632.3650213158318
 "rows.shell.append.first.1.list-reply.100-1000" = 17.77067335164513
 "rows.shell.append.first.1.list-reply.1000-10000" = 57.622229202223075

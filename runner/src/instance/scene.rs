@@ -43,7 +43,7 @@ fn region(r: &RegionInst, path: &mut Vec<InstanceStep>, out: &mut Sites) {
             children(roots, path, out);
             path.pop();
         }
-        Active::Rows { rows } => {
+        Active::Rows { rows, .. } => {
             for row in rows {
                 path.push(InstanceStep::Row {
                     region: r.region,

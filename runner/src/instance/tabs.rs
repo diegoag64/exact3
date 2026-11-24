@@ -200,7 +200,7 @@ impl Index {
                 }
                 Child::Region(r) => match &r.active {
                     Active::Arm { roots, .. } => self.visit(plan, sites, roots, parent),
-                    Active::Rows { rows } => {
+                    Active::Rows { rows, .. } => {
                         for row in rows {
                             self.visit(plan, sites, &row.roots, parent);
                         }
@@ -543,7 +543,7 @@ impl Tree {
                 }
                 Child::Region(r) => match &r.active {
                     Active::Arm { roots, .. } => stack.extend(roots),
-                    Active::Rows { rows } => stack.extend(rows.iter().flat_map(|r| &r.roots)),
+                    Active::Rows { rows, .. } => stack.extend(rows.iter().flat_map(|r| &r.roots)),
                 },
             }
         }

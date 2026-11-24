@@ -110,10 +110,15 @@ fn run(
     for (target, changed) in [(target, local), (sibling, both)] {
         if changed {
             let (_, frames) = tree
-                .find(
+                .find_frames(
                     target,
                     |v| kernel.node(v).and_then(|n| n.parent),
                     &mut lookup,
+                    &mut find::LookupProbe {
+                        use_index: fault != Some("search attached rows"),
+                        direct_first: true,
+                        regions: 0,
+                    },
                 )
                 .unwrap();
             let row = frames.iter().rev().find_map(|f| f.row.as_ref()).unwrap();
@@ -167,14 +172,18 @@ fn run(
 }
 
 #[test]
-#[ignore = "attached dispatch still searches retained rows"]
 fn attached_lookup_compares_one_row_at_every_position() {
+    assert_eq!(attached_readings(None), [[1, 1, 1]; 2]);
+    let scanned = attached_readings(Some("search attached rows"));
+    assert_eq!(scanned, [[1, 6, 10], [1, 5001, 10000]]);
+}
+
+fn attached_readings(fault: Option<&'static str>) -> [[usize; 3]; 2] {
     let plan = contract::compile(PROGRAM).unwrap();
-    let readings = [10, 10_000].map(|size| {
+    [10, 10_000].map(|size| {
         [0, size / 2, size - 1]
-            .map(|position| run(&plan, size, position, Change::Local, None).unwrap())
-    });
-    assert_eq!(readings, [[1, 1, 1]; 2]);
+            .map(|position| run(&plan, size, position, Change::Local, fault).unwrap())
+    })
 }
 
 #[test]
@@ -211,6 +220,17 @@ fn row_visit_acceptance_refuses_a_stale_row_and_excess_visits() {
         eprintln!("{error}");
         assert!(error.starts_with(diagnostic), "{error}");
     }
+}
+
+#[test]
+fn collection_comparison_refuses_an_unscoped_row_write() {
+    let why = rows::row_case(rows::RowEdit::TwoOwners, 3, 0, 1, |r| {
+        r.set_full_evaluation(true);
+        r.seed_instance(seed("ignore collection write scope"));
+    })
+    .unwrap_err();
+    eprintln!("unscoped write: {why}");
+    assert_eq!(why, "untouched collection refused its captured measurement");
 }
 
 struct Data;
@@ -315,12 +335,85 @@ fn enclosing_row_write_fans_out_only_to_the_inner_list_that_reads_it() {
 }
 
 #[test]
+fn equal_enclosing_row_writes_leave_dependents_untouched() {
+    assert_eq!(equal_write_scans(None), [1, 1]);
+    assert_eq!(equal_write_scans(Some("keep equal write")), [12, 10_002]);
+}
+
+fn equal_write_scans(fault: Option<&'static str>) -> [usize; 2] {
+    [10, 10_000].map(|size| {
+        let mut r = boot(
+            &NESTED
+                .replace("shared = shared + 1", "shared = shared")
+                .replace("[0, 1, 2] key=b", &format!("range({size}) key=b")),
+        );
+        if let Some(point) = fault {
+            r.seed_instance(seed(point));
+        }
+        let before = r.kernel().export(None).unwrap();
+        let start = Instant::now();
+        tap(&mut r, "outer-0");
+        let elapsed = start.elapsed();
+        assert_eq!(r.kernel().export(None).unwrap(), before);
+        let scans = r.last_instance_work().rows_scanned;
+        eprintln!("size={size} equal write scans={scans} elapsed={elapsed:?}");
+        scans
+    })
+}
+
+#[test]
+fn a_collection_commit_compares_only_its_owning_row() {
+    assert_eq!(collection_commit_counts(None), [1, 1]);
+    assert_eq!(
+        collection_commit_counts(Some("scan journal rows")),
+        [10, 10_000]
+    );
+}
+
+fn collection_commit_counts(fault: Option<&'static str>) -> [usize; 2] {
+    [10, 10_000].map(|size| {
+        let mut r = boot(&format!(
+            r#"component App
+  view
+    column
+      for item in range({size}) key=item
+        Counter(item=item)
+component Counter
+  props
+    item: number
+  state count = 0
+  action increment
+    count = count + 1
+  view
+    column
+      button press=increment testId=`row-${{item}}`
+        text `${{count}}`
+      if item == {size} - 1
+        list virtualized=true height=40
+          for entry in [0] key=entry
+            text `${{count}}` testId="last-value"
+"#,
+        ));
+        if let Some(point) = fault {
+            r.seed_instance(seed(point));
+        }
+        let target = view(&r, &format!("row-{}", size - 1));
+        let start = Instant::now();
+        r.dispatch(target, crate::Event::Press).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(text(&r, "last-value"), "1");
+        let compared = r.last_instance_work().journal_rows_compared;
+        eprintln!("size={size} commit row comparisons={compared} elapsed={elapsed:?}");
+        compared
+    })
+}
+
+#[test]
 fn keyed_reorder_keeps_state_and_addresses_the_new_position() {
     moved_press();
 }
 
 #[test]
-#[ignore = "dispatch still compares the preceding rows after a keyed move"]
 fn moved_row_dispatch_compares_one_row() {
     assert_eq!(moved_press(), 2);
 }
@@ -377,7 +470,6 @@ component Counter
 }
 
 #[test]
-#[ignore = "nested dispatch still compares the preceding rows in each scope"]
 fn a_press_in_the_last_nested_row_compares_one_row_per_scope() {
     let readings = [(2, 8), (8, 64)].map(|(groups, rows)| {
         let mut r = boot(
@@ -517,12 +609,18 @@ component Counter
 
 #[test]
 fn detached_focusout_updates_the_retained_row_after_reorder() {
-    let mut r = boot(
-        r#"component App
-  state items = [0, 1]
+    assert_eq!(detached_update_scans(None), [1, 1]);
+    assert_eq!(detached_update_scans(Some("scan moved rows")), [11, 10_001]);
+}
+
+fn detached_update_scans(fault: Option<&'static str>) -> [usize; 2] {
+    [10, 10_000].map(|size| {
+        let mut r = boot(&format!(
+            r#"component App
+  state items = range({size})
   state shown = true
   action move
-    items = [1, 0]
+    items = range({size}).map(i => i == {size} - 1 ? 0 : i + 1)
     shown = false
   view
     column
@@ -538,34 +636,43 @@ component Counter
     count = count + 1
   view
     column
-      text `${count}` testId=`count-${item}`
+      text `${{count}}` testId=`count-${{item}}`
       if shown
-        column focusout=leave testId=`wrap-${item}`
-          input aria-label="Field" blur=move testId=`field-${item}`
+        column focusout=leave testId=`wrap-${{item}}`
+          input aria-label="Field" blur=move testId=`field-${{item}}`
 "#,
-    );
-    let wrapper = view(&r, "wrap-0");
-    r.dispatch(view(&r, "field-0"), crate::Event::Blur).unwrap();
-    assert!(r.kernel().node(wrapper).is_none());
-    r.dispatch(
-        wrapper,
-        crate::Event::Focusout {
-            target: "field-0".into(),
-            related_target: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(text(&r, "count-0"), "1");
-    assert_eq!(text(&r, "count-1"), "0");
+        ));
+        let wrapper = view(&r, "wrap-0");
+        r.dispatch(view(&r, "field-0"), crate::Event::Blur).unwrap();
+        assert!(r.kernel().node(wrapper).is_none());
+        if let Some(point) = fault {
+            r.seed_instance(seed(point));
+        }
+        let start = Instant::now();
+        r.dispatch(
+            wrapper,
+            crate::Event::Focusout {
+                target: "field-0".into(),
+                related_target: None,
+            },
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(text(&r, "count-0"), "1");
+        assert_eq!(text(&r, "count-1"), "0");
+        let scans = r.last_instance_work().rows_scanned;
+        eprintln!("size={size} detached update scans={scans} elapsed={elapsed:?}");
+        scans
+    })
 }
 
 #[test]
 fn an_attached_press_does_not_search_a_sibling_list_instance() {
     assert_eq!(sibling_searches(None), [0, 0]);
-    assert_eq!(sibling_searches(Some("search sibling list")), [8, 448]);
+    assert_eq!(sibling_searches(Some("search sibling list")), [1, 7]);
 }
 
-fn sibling_searches(seed: Option<&'static str>) -> [isize; 2] {
+fn sibling_searches(seed: Option<&'static str>) -> [usize; 2] {
     [(2, 8), (8, 64)].map(|(groups, rows)| {
         let mut r = boot(&format!(
             r#"component App
@@ -610,11 +717,9 @@ component Inner
         assert_eq!(text(&r, "shared"), "1");
         assert_eq!(text(&r, "count-0-0"), "1");
         assert_eq!(text(&r, "count-1-0"), "0");
-        let scanned = r.last_instance_work().rows_scanned;
-        eprintln!("groups={groups} rows={rows} scanned={scanned} elapsed={elapsed:?}");
-        // Three lookups and three targeted updates. The enclosing write also
-        // visits the other groups to check their subjects.
-        scanned as isize - (groups + 5)
+        let missed = r.last_instance_work().row_scope_misses;
+        eprintln!("groups={groups} rows={rows} sibling probes={missed} elapsed={elapsed:?}");
+        missed
     })
 }
 
@@ -628,10 +733,7 @@ fn a_refused_cancel_leaves_no_row_write_for_the_next_press() {
 #[test]
 fn cancel_acceptance_refuses_leaked_and_discarded_writes() {
     for (point, expected) in [
-        (
-            "keep refused writes",
-            "next press compared or visited [4, 4] rows",
-        ),
+        ("keep refused writes", "refusal left unpublished row writes"),
         ("discard accepted writes", "stale text: expected 1, got 0"),
     ] {
         let error = refused_cancel_followup(Some(point)).unwrap_err();
@@ -691,6 +793,9 @@ component Counter
             matches!(refusal, crate::RunnerError::InvalidValue { event: "cancel", reason } if reason.contains("native cancel command `focus`"))
         );
         assert_eq!(r.kernel().export(None).unwrap(), before);
+        if r.has_unpublished_row_writes() {
+            return Err("refusal left unpublished row writes".into());
+        }
         tap(&mut r, "button-1");
         assert_eq!(text(&r, "count-0"), "0");
         let want = if earlier_press { "2" } else { "1" };
@@ -704,7 +809,7 @@ component Counter
         );
         scanned.push(rows);
     }
-    if scanned != [3, 3] {
+    if scanned != [2, 2] {
         return Err(format!("next press compared or visited {scanned:?} rows"));
     }
     Ok(())
@@ -723,4 +828,329 @@ fn generated_row_comparison_refuses_stale_rows_and_excess_work() {
         eprintln!("row product seed {point}: {error}");
         assert_eq!(error, expected);
     }
+}
+
+fn tail_index_readings(fault: Option<&'static str>) -> [[(usize, usize); 2]; 3] {
+    [10, 1_000, 10_000].map(|size| {
+        let mut r = boot(&format!(
+            r#"component App
+  state size = {size}
+  action append
+    size = size + 1
+  action remove
+    size = size - 1
+  view
+    column
+      button "Append" press=append testId="append"
+      button "Remove" press=remove testId="remove"
+      for item, i in range(size) key=i
+        button press=remove testId=`row-${{item}}`
+          text `${{item}}`
+"#
+        ));
+        if let Some(point) = fault {
+            r.seed_instance(seed(point));
+        }
+        let first = view(&r, "row-0");
+        let previous_tail = view(&r, &format!("row-{}", size - 1));
+        let added = format!("row-{size}");
+        ["append", "remove"].map(|press| {
+            let start = Instant::now();
+            tap(&mut r, press);
+            let work = r.last_instance_work();
+            let mounted = r.kernel().find_first_by_test_id(&added).is_some();
+            assert_eq!(mounted, press == "append");
+            assert_eq!(view(&r, "row-0"), first);
+            assert_eq!(view(&r, &format!("row-{}", size - 1)), previous_tail);
+            eprintln!(
+                "size={size} press={press} entries={} comparisons={} elapsed={:?}",
+                work.row_index_entries,
+                work.row_index_comparisons,
+                start.elapsed()
+            );
+            (work.row_index_entries, work.row_index_comparisons)
+        })
+    })
+}
+
+fn check_tail_index(fault: Option<&'static str>) -> Result<(), [[(usize, usize); 2]; 3]> {
+    let readings = tail_index_readings(fault);
+    if readings == [[(0, 0); 2]; 3] {
+        Ok(())
+    } else {
+        Err(readings)
+    }
+}
+
+#[test]
+fn positional_tail_changes_do_no_index_work_for_retained_rows() {
+    check_tail_index(None).unwrap();
+    let rejected = check_tail_index(Some("rebuild the tail index")).unwrap_err();
+    assert!(rejected.into_iter().all(|edits| edits
+        .into_iter()
+        .all(|(entries, comparisons)| entries > 0 && comparisons > 0)));
+}
+
+#[test]
+fn list_free_press_skips_an_unrelated_active_arm() {
+    fn readings(direct_first: bool) -> Result<(), usize> {
+        let mut r = boot(
+            r#"component App
+  state active = true
+  state count = 0
+  action increment
+    count = count + 1
+  view
+    column
+      if active
+        if active
+          text "Unrelated"
+      button press=increment testId="direct"
+        text `${count}` testId="count"
+"#,
+        );
+        let target = view(&r, "direct");
+        let mut probe = find::LookupProbe {
+            use_index: true,
+            direct_first,
+            regions: 0,
+        };
+        r.instance_for_test()
+            .find_frames(
+                target,
+                |v| r.kernel().node(v).and_then(|n| n.parent),
+                &mut 0,
+                &mut probe,
+            )
+            .unwrap();
+        tap(&mut r, "direct");
+        assert_eq!(text(&r, "count"), "1");
+        if probe.regions == 0 {
+            Ok(())
+        } else {
+            Err(probe.regions)
+        }
+    }
+    assert_eq!(readings(true), Ok(()));
+    assert_eq!(readings(false), Err(2));
+}
+
+fn measurement(
+    r: &Runner,
+    list: &str,
+    width: f64,
+    pin: Option<ViewId>,
+) -> crate::CollectionFeedback {
+    let c = r.collection(view(r, list)).unwrap();
+    assert!(!c.rows.is_empty());
+    crate::CollectionFeedback {
+        view: c.view,
+        revision: c.revision,
+        scroll_sequence: c.scroll_sequence + 1,
+        offset: 0.0,
+        port_main: 100.0,
+        port_cross: width,
+        cross: width,
+        padding: [0.0; 2],
+        focus_view: None,
+        interaction_view: pin,
+        measurements: c
+            .rows
+            .iter()
+            .map(|row| crate::RowMeasurement {
+                view: row.view,
+                epoch: row.epoch,
+                size: 20.0,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn an_equal_row_write_ends_the_reorder_preview() {
+    assert_eq!(equal_write_preview(None), Ok(()));
+    assert_eq!(
+        equal_write_preview(Some("drop equal list write")),
+        Err("equal write left the preview active")
+    );
+}
+
+fn equal_write_preview(fault: Option<&'static str>) -> Result<(), &'static str> {
+    let mut r = boot(
+        r#"component App
+  view
+    column
+      for item in [0] key=item
+        Outer()
+component Outer
+  state values = [1]
+  action write
+    values = [1]
+  action move(item: string, before: option<string>)
+    values = [2]
+  view
+    column
+      button "Write" press=write testId="write"
+      list id="arrange" testId="list" virtualized=true estimated-item-height=20 height=100 reorderdrop=move
+        for key in ["a", "b"] key=key
+          column reorderFor="arrange" testId=`grip-${key}` height=20
+            text `${values.length}`
+"#,
+    );
+    let handle = r.kernel().find_first_by_test_id("grip-a").unwrap();
+    let pin = Some(r.kernel().node_by_key(handle).unwrap().id);
+    for _ in 0..3 {
+        let feedback = measurement(&r, "list", 320.0, pin);
+        r.collection_feedback(feedback).unwrap();
+    }
+    let binding = r.reorder_binding(handle).unwrap();
+    let geometry = r.reorder_geometry(binding.list).unwrap();
+    let token = r.begin_reorder(binding, geometry).unwrap().unwrap().token;
+    let geometry = r.reorder_geometry(binding.list).unwrap();
+    r.preview_reorder(token, geometry, 39.0).unwrap();
+    let preview = r.reorder_frame(token).unwrap();
+    assert!(!preview.terminal && preview.wrappers.iter().any(|row| row.offset != 0.0));
+    if let Some(point) = fault {
+        r.seed_instance(seed(point));
+    }
+    tap(&mut r, "write");
+    let preview = r.reorder_frame(token).unwrap();
+    if !preview.terminal || preview.wrappers.iter().any(|row| row.offset != 0.0) {
+        return Err("equal write left the preview active");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_sibling_list_refuses_feedback_for_its_old_width() {
+    assert_eq!(sibling_width_feedback(None), Ok(()));
+    assert_eq!(
+        sibling_width_feedback(Some("ignore list width change")),
+        Err("old-width feedback was accepted")
+    );
+}
+
+fn sibling_width_feedback(fault: Option<&'static str>) -> Result<(), &'static str> {
+    let mut r = boot(
+        r#"component App
+  view
+    column
+      for item in [0] key=item
+        Outer()
+component Outer
+  state width = 320
+  action narrow
+    width = 120
+  view
+    column
+      for side in [0, 1] key=side
+        Inner(side=side, width=width, narrow=narrow)
+component Inner
+  props
+    side: number
+    width: number
+    narrow: action
+  state count = 0
+  action press
+    count = count + 1
+    narrow()
+  view
+    column
+      button "Narrow" press=press testId=`press-${side}`
+      list virtualized=true width=width height=100 estimated-item-height=20 testId=`list-${side}`
+        for item in [0] key=item
+          text `Wrapping text for the width measurement: ${count}`
+"#,
+    );
+    let list = view(&r, "list-1");
+    let root = r.roots()[0];
+    let layout = |r: &mut Runner| {
+        r.kernel_mut()
+            .compute_layout(root, exact_kernel::Offer::definite(400.0, 400.0))
+            .unwrap();
+        r.kernel().node(list).unwrap().frame.width
+    };
+    assert_eq!(layout(&mut r), 320.0);
+    let before = measurement(&r, "list-1", 320.0, None);
+    r.collection_feedback(before).unwrap();
+    let mut queued = measurement(&r, "list-1", 320.0, None);
+    queued.measurements[0].size = 99.0;
+    if let Some(point) = fault {
+        r.seed_instance(seed(point));
+    }
+    tap(&mut r, "press-0");
+    assert_eq!(layout(&mut r), 120.0);
+    let before = r.collection(list).unwrap();
+    r.collection_feedback(queued).unwrap();
+    if r.collection(list).unwrap() != before {
+        return Err("old-width feedback was accepted");
+    }
+    let resize = measurement(&r, "list-1", 120.0, None);
+    r.collection_feedback(resize).unwrap();
+    let mut fresh = measurement(&r, "list-1", 120.0, None);
+    fresh.measurements[0].size = 35.0;
+    r.collection_feedback(fresh).unwrap();
+    assert_eq!(r.collection(list).unwrap().rows[0].size, 35.0);
+    Ok(())
+}
+
+#[test]
+fn positional_tail_after_kept_roots_change_keeps_both_lookup_paths() {
+    let mut r = boot(
+        r#"component App
+  state size = 1
+  state alternate = false
+  action append
+    size = size + 1
+  action remove
+    size = size - 1
+  action switch
+    alternate = true
+  view
+    column
+      button "Append" press=append testId="append"
+      button "Remove" press=remove testId="remove"
+      button "Switch" press=switch testId="switch"
+      for item, i in range(size) key=i
+        Cell(item=item, alternate=alternate)
+component Cell
+  props
+    item: number
+    alternate: bool
+  state count = 0
+  action increment
+    count = count + 1
+  view
+    if alternate
+      button press=increment testId=`live-${item}`
+        text `${count}` testId=`count-${item}`
+    else
+      text "Before"
+"#,
+    );
+    tap(&mut r, "switch");
+    tap(&mut r, "append");
+    for (id, expected) in [("0", "1"), ("1", "1"), ("0", "2")] {
+        tap(&mut r, &format!("live-{id}"));
+        assert_eq!(text(&r, &format!("count-{id}")), expected);
+        assert_eq!(r.last_instance_work().rows_scanned, 2);
+    }
+
+    let before = r.kernel().export(None).unwrap();
+    let fault = seed("handoff");
+    r.seed_instance(fault.clone());
+    for edit in ["append", "remove"] {
+        assert!(r.dispatch(view(&r, edit), crate::Event::Press).is_err());
+        assert_eq!(r.kernel().export(None).unwrap(), before);
+    }
+    assert_eq!(fault.borrow().hits, 2);
+    fault.borrow_mut().skip = usize::MAX;
+
+    tap(&mut r, "live-1");
+    assert_eq!(text(&r, "count-1"), "2");
+    tap(&mut r, "remove");
+    tap(&mut r, "append");
+    tap(&mut r, "live-1");
+    assert_eq!(text(&r, "count-1"), "1");
+    assert_eq!(text(&r, "count-0"), "2");
 }

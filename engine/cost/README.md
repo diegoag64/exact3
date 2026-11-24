@@ -71,12 +71,17 @@ acknowledgement, with a second edit already committed.
 
 The interim row publication probe presses the first, middle and last entries at
 10 and 10,000 rows. The press bracket includes the runner's lexical frame
-lookup. The middle and last press laws remain awaited because
-`runner/src/instance/find.rs` compares preceding rows. Each position has a
-separate 1.25× bound and publishes the expected counter text.
+lookup. Each position has a 1.25× bound across sizes and publishes the expected
+counter text. The same bound applies to the largest and smallest press at each
+size.
 
 The key-sequence controls enter the reference's rebuild, which sorts keyed
 identities and is linearithmic. They do not claim constant reconciliation.
+Position-keyed tail edits visit no index entries and make no index comparisons
+when the kept roots are stable. A kept root replacement rebuilds the index in
+linearithmic time in the number of emitted roots and slot identities. Constant
+dispatch work for windowed lists is awaited. It currently scans up to the
+number of mounted wrappers.
 The 0.25 flat allowance admits small lookup costs and noise, without admitting a
 linear walk across three tenfolds. No intermediate size is omitted.
 

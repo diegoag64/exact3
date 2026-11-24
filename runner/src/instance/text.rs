@@ -53,7 +53,7 @@ pub(super) fn list_region<'a>(
                         }
                         frames.pop();
                     }
-                    Active::Rows { rows } => {
+                    Active::Rows { rows, .. } => {
                         for row in rows {
                             frames.push(row.frame.clone());
                             if let Some(r) =
@@ -233,7 +233,7 @@ fn collect(
                     inner.push(frame.scope());
                     collect(u, roots, &inner, inline, selectable, policy, out)?;
                 }
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for row in rows {
                         let mut inner = frames.to_vec();
                         inner.push(row.frame.clone());

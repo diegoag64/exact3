@@ -37,6 +37,36 @@ pub use reorder_api::*;
 use sizing::Sizing;
 pub(super) use traversal::{collections_json, invalidate_typography};
 
+fn inputs_changed(u: &Update<'_>, reads: &Reads, shift: u32, frames: &[Frame]) -> bool {
+    if u.changed_outside(reads, shift) {
+        return true;
+    }
+    if !reads.row_slots || !u.on_path {
+        return false;
+    }
+    let enclosing = frames
+        .iter()
+        .rev()
+        .find_map(|frame| frame.row.as_ref())
+        .map_or(0, RowWrites::id);
+    #[cfg(test)]
+    let unscoped = u.refusal_point("ignore collection write scope").is_err();
+    u.rows.writes.iter().any(|&(id, slot)| {
+        if !reads.bits.get(slot as usize) {
+            return false;
+        }
+        #[cfg(test)]
+        if unscoped {
+            return true;
+        }
+        frames
+            .iter()
+            .filter_map(|frame| frame.row.as_ref())
+            .any(|slots| RowWrites::id(slots) == id)
+            || u.rows.path.is_under(id, enclosing)
+    })
+}
+
 /// A collection's data update, through [`super::LISTS`] (LLP 1047.000 §9).
 pub(super) fn update_collection(
     c: &mut Collection,
@@ -46,12 +76,28 @@ pub(super) fn update_collection(
     smooth: bool,
     keep: Option<&Value>,
     sizing: [Option<&Value>; 2],
+    first_op: usize,
 ) -> Result<(), InstanceError> {
+    use exact_kernel::StyleId::{Height, MaxHeight, MaxWidth, MinHeight, MinWidth, Width};
+    let cross = match c.axis {
+        ListAxis::Vertical => [Width, MinWidth, MaxWidth],
+        ListAxis::Horizontal => [Height, MinHeight, MaxHeight],
+    };
+    let cross_changed = u.ops[first_op..].iter().any(|op| {
+        let (id, mask) = match op {
+            Op::SetStyle { id, patch } => (id, &patch.mask),
+            Op::ClearStyle { id, mask, .. } => (id, mask),
+            _ => return false,
+        };
+        *id == c.view && cross.iter().any(|&style| mask.has(style))
+    });
+    #[cfg(test)]
+    let cross_changed = cross_changed && u.refusal_point("ignore list width change").is_ok();
     c.smooth = smooth;
     c.follow_end(follow);
     c.resize(u, frames, sizing[0], sizing[1])?;
     let remount = c.keep_mounted(keep);
-    c.update_data(u, frames, false, remount)
+    c.update_data(u, frames, false, remount, cross_changed)
 }
 
 const BOOTSTRAP_ROWS: usize = 16;
@@ -357,22 +403,26 @@ impl Collection {
         frames: &[Frame],
         fresh: bool,
         remount: bool,
+        cross_changed: bool,
     ) -> Result<(), InstanceError> {
         let deps = &u.sites.data.deps;
         let index = self.region.0 as usize;
         let keys_stale = fresh || u.stale_outside(&deps.keys[index], 1);
         let data_changed = keys_stale || u.stale(&deps.subjects[index]);
         let body_changed = u.stale_outside(&deps.bodies[index], 1);
-        if !data_changed && !body_changed && !remount {
+        if !data_changed && !body_changed && !remount && !cross_changed {
             u.work.regions_skipped += 1;
             return Ok(());
         }
         // What an input actually changed, not the full evaluation's "all of
         // it", decides the protocol: ending a reorder preview, re-measuring
         // rows and the revision are the same in both modes.
-        let rows_changed =
-            u.changed_outside(&deps.keys[index], 1) || u.changed_outside(&deps.bodies[index], 1);
-        let changed = fresh || rows_changed || u.changed_outside(&deps.subjects[index], 0);
+        let rows_changed = inputs_changed(u, &deps.keys[index], 1, frames)
+            || inputs_changed(u, &deps.bodies[index], 1, frames);
+        let changed = fresh
+            || rows_changed
+            || cross_changed
+            || inputs_changed(u, &deps.subjects[index], 0, frames);
         // A grouped session's offsets move with its rows, at once (LLP 1094
         // D8): the layout moved by what they gave.
         let instant = changed
@@ -439,7 +489,7 @@ impl Collection {
             if fresh || shared || rekeyed {
                 self.data_generation += 1;
             }
-            if compare_previous && !rekeyed && !rows_changed {
+            if compare_previous && !rekeyed && !rows_changed && !cross_changed {
                 in_place = Some(
                     (0..items.len())
                         .filter(|&p| !crate::compare::same(&items[p], &self.items[p]))
@@ -1007,6 +1057,7 @@ impl Collection {
                 .push(super::repeated(self.region, &self.keys[position], ident));
         }
         Ok(Row {
+            allocated: [0; 2],
             dup,
             key: self.keys[position].clone(),
             frame,

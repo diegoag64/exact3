@@ -42,7 +42,7 @@ fn retire_children(u: &mut Update<'_>, children: &[Child]) {
             Child::Node(n) => retire_node(u, n),
             Child::Region(r) => match &r.active {
                 Active::Arm { roots, .. } => retire_children(u, roots),
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for row in rows {
                         retire_children(u, &row.roots);
                     }

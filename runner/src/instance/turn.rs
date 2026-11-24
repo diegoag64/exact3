@@ -13,7 +13,7 @@ pub(super) enum Step {
     Root,
     Node(ViewId, Option<Saved>),
     Region(RegionsId),
-    Row(Value, u32),
+    Row(Option<usize>, Value, u32),
     Arm,
 }
 
@@ -63,6 +63,7 @@ enum Entry {
     Last(usize, Option<Value>),
     Children(Box<[ViewId]>),
     Subject(Option<Value>),
+    RowLookup(Option<Rc<find::RowLookup>>),
     Frame(Box<Frame>),
     Bound(Option<Value>),
     Arm(Box<(Option<usize>, ArmFrame, Vec<Child>)>),
@@ -72,6 +73,8 @@ enum Entry {
     /// The old position of each present row (none: made by the commit),
     /// and the rows it removed with theirs.
     Rows(Vec<Option<usize>>, Vec<(usize, Row)>),
+    /// The end of the kept prefix and the previous tail.
+    Tail(usize, Vec<Row>),
 }
 
 /// The fields of a node a commit can change in place, saved when it is
@@ -144,6 +147,15 @@ impl Update<'_> {
         self.turn.is_some()
     }
 
+    pub(super) fn row_step(&self, row: &Row) -> Option<Step> {
+        self.recording().then(|| {
+            let position = row.frame.index;
+            #[cfg(test)]
+            let position = position.filter(|_| self.refusal_point("scan journal rows").is_ok());
+            Step::Row(position, row.key.clone(), row.dup)
+        })
+    }
+
     /// Visit a child struct under its address, `step` when recording.
     pub(super) fn within<R>(
         &mut self,
@@ -209,9 +221,9 @@ impl Update<'_> {
                     visit(u, roots, frame)
                 })
             }
-            Active::Rows { rows } => {
+            Active::Rows { rows, .. } => {
                 for row in rows {
-                    let step = u.recording().then(|| Step::Row(row.key.clone(), row.dup));
+                    let step = u.row_step(row);
                     let frame = row.frame.clone();
                     if let Some(found) = u.within(step, |u| visit(u, &mut row.roots, frame))? {
                         return Ok(Some(found));
@@ -288,6 +300,19 @@ impl Update<'_> {
         self.record(|| Entry::Subject(old));
     }
 
+    pub(super) fn rebuild_lookup(&mut self, index: &mut Option<Rc<find::RowLookup>>, rows: &[Row]) {
+        let new = find::RowLookup::new(
+            rows,
+            self.ids.next,
+            #[cfg(test)]
+            Some(&mut self.work),
+        );
+        let old = std::mem::replace(index, new);
+        if old.is_some() || index.is_some() {
+            self.record(|| Entry::RowLookup(old));
+        }
+    }
+
     pub(super) fn record_frame(&mut self, row: &mut Row, frame: Frame, item_taken: bool) {
         let mut old = std::mem::replace(&mut row.frame, frame);
         if item_taken && old.index == row.frame.index && old.key == row.frame.key {
@@ -296,9 +321,7 @@ impl Update<'_> {
         if item_taken {
             old.item = row.frame.item.clone();
         }
-        let step = self
-            .recording()
-            .then(|| Step::Row(row.key.clone(), row.dup));
+        let step = self.row_step(row);
         self.within(step, |u| u.record(|| Entry::Frame(Box::new(old))));
     }
 
@@ -309,6 +332,10 @@ impl Update<'_> {
 
     pub(super) fn record_arm(&mut self, arm: Option<usize>, frame: ArmFrame, roots: Vec<Child>) {
         self.record(|| Entry::Arm(Box::new((arm, frame, roots))));
+    }
+
+    pub(super) fn record_tail(&mut self, kept: usize, removed: Vec<Row>) {
+        self.record(|| Entry::Tail(kept, removed));
     }
 
     pub(super) fn record_rows(&mut self, from: Vec<Option<usize>>, removed: Vec<(usize, Row)>) {
@@ -323,7 +350,11 @@ enum Place<'a> {
     Row(&'a mut Row),
 }
 
-fn locate<'a>(mut here: &'a mut [Child], path: &[&Step]) -> Place<'a> {
+fn locate<'a>(
+    mut here: &'a mut [Child],
+    path: &[&Step],
+    #[cfg(test)] rows_compared: &mut usize,
+) -> Place<'a> {
     let mut i = 0;
     loop {
         let child = here.iter_mut().find(|c| match (c, path[i]) {
@@ -343,13 +374,20 @@ fn locate<'a>(mut here: &'a mut [Child], path: &[&Step]) -> Place<'a> {
                 i += 1;
                 here = match (&mut r.active, step) {
                     (Active::Arm { roots, .. }, Step::Arm) => roots,
-                    (Active::Rows { rows }, Step::Row(key, dup)) => {
-                        let row = rows
-                            .iter_mut()
-                            .find(|r| {
-                                r.dup == *dup && crate::compare::equal(&r.key, key) == Some(true)
-                            })
+                    (Active::Rows { rows, .. }, Step::Row(position, key, dup)) => {
+                        let mut matches = |r: &Row| {
+                            #[cfg(test)]
+                            {
+                                *rows_compared += 1;
+                            }
+                            r.dup == *dup && crate::compare::equal(&r.key, key) == Some(true)
+                        };
+                        // Undo can encounter the address after the old row order is restored.
+                        let position = position
+                            .filter(|&at| rows.get(at).is_some_and(&mut matches))
+                            .or_else(|| rows.iter().position(matches))
                             .expect("a recorded row is retained");
+                        let row = &mut rows[position];
                         if i == path.len() {
                             return Place::Row(row);
                         }
@@ -414,7 +452,12 @@ impl Tree {
     pub fn commit(&mut self, turn: &mut Turn) {
         for (at, entry) in turn.log.iter().filter(|_| turn.lists) {
             if let Entry::List(_) = entry {
-                if let Place::Node(n) = locate(&mut self.children, &path(&turn.log, *at)) {
+                if let Place::Node(n) = locate(
+                    &mut self.children,
+                    &path(&turn.log, *at),
+                    #[cfg(test)]
+                    &mut self.last_work.journal_rows_compared,
+                ) {
                     n.collection_mut().expect("a list").stood();
                 }
             }
@@ -443,7 +486,15 @@ impl Tree {
                         None => rows.remove(&slot),
                     };
                 }
-                entry => restore(locate(&mut self.children, &path), entry),
+                entry => restore(
+                    locate(
+                        &mut self.children,
+                        &path,
+                        #[cfg(test)]
+                        &mut 0,
+                    ),
+                    entry,
+                ),
             }
         }
         self.last_work = work.unwrap_or(self.last_work);
@@ -474,7 +525,12 @@ fn restore(place: Place<'_>, entry: Entry) {
             (Active::Arm { arm, frame, roots }, Entry::Arm(saved)) => {
                 (*arm, *frame, *roots) = *saved;
             }
-            (Active::Rows { rows }, Entry::Rows(from, removed)) => {
+            (Active::Rows { lookup, .. }, Entry::RowLookup(old)) => *lookup = old,
+            (Active::Rows { rows, .. }, Entry::Tail(kept, mut removed)) => {
+                rows.truncate(kept);
+                rows.append(&mut removed);
+            }
+            (Active::Rows { rows, .. }, Entry::Rows(from, removed)) => {
                 let mut old: Vec<Option<Row>> = Vec::new();
                 old.resize_with(from.iter().flatten().count() + removed.len(), || None);
                 for (row, from) in std::mem::take(rows).into_iter().zip(from) {

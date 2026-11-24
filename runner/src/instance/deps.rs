@@ -730,9 +730,9 @@ pub(super) struct RowPath {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RowScope {
-    pub(super) position: usize,
     pub(super) region: u32,
     pub(super) id: usize,
+    pub(super) position: usize,
     /// The nearest enclosing slot owner distinguishes repeated lists at this site. Zero is the root.
     pub(super) enclosing: usize,
 }
@@ -740,6 +740,17 @@ pub(super) struct RowScope {
 impl RowPath {
     pub(super) fn contains(&self, id: &usize) -> bool {
         self.scopes.iter().any(|scope| scope.id == *id)
+    }
+
+    /// Can the written scope occur under this instance's innermost scope?
+    pub(super) fn is_under(&self, mut id: usize, enclosing: usize) -> bool {
+        while id != enclosing {
+            let Some(scope) = self.scopes.iter().find(|scope| scope.id == id) else {
+                return false;
+            };
+            id = scope.enclosing;
+        }
+        true
     }
 }
 
@@ -757,9 +768,9 @@ impl RowWrites {
                 let id = Self::id(row);
                 if !self.path.contains(&id) {
                     self.path.scopes.push(RowScope {
-                        position: frame.index.unwrap_or(usize::MAX),
                         region: frame.region.unwrap_or(u32::MAX),
                         id,
+                        position: frame.index.unwrap_or(usize::MAX),
                         enclosing,
                     });
                 }

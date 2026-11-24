@@ -92,10 +92,11 @@ pub(super) fn positioned_press_laws() -> Vec<(String, f64, f64)> {
         "acknowledgement",
         "full scene walk",
     ];
-    let mut facts = Vec::new();
-    for position in ["first", "middle", "last"] {
-        let mut small_press = 0;
-        for n in [10, 10_000] {
+    let positions = ["first", "middle", "last"];
+    let sizes = [10, 10_000];
+    let mut presses = [[0; 3]; 2];
+    for (p, position) in positions.into_iter().enumerate() {
+        for (s, n) in sizes.into_iter().enumerate() {
             let row = match position {
                 "first" => 1,
                 "middle" => n / 2 + 1,
@@ -175,23 +176,29 @@ pub(super) fn positioned_press_laws() -> Vec<(String, f64, f64)> {
                     }
                 }
             }
-            if n == 10 {
-                small_press = minima[0].instructions;
-            }
+            presses[s][p] = minima[0].instructions;
             for (name, cost) in phases.iter().zip(&minima) {
                 println!(
                     "ROW_PHASE {position} {n} {name}: {} instructions, {} ns",
                     cost.instructions, cost.ns
                 );
             }
-            if n != 10 {
-                facts.push((
-                    format!("rows.interim.1.press-{position}.10-10000"),
-                    minima[0].instructions as f64 / small_press as f64,
-                    1.25,
-                ));
-            }
         }
+    }
+    let mut facts = Vec::new();
+    for (p, position) in positions.into_iter().enumerate() {
+        facts.push((
+            format!("rows.interim.1.press-{position}.10-10000"),
+            presses[1][p] as f64 / presses[0][p] as f64,
+            1.25,
+        ));
+    }
+    for (n, counts) in sizes.into_iter().zip(presses) {
+        facts.push((
+            format!("rows.interim.1.press-positions.{n}"),
+            counts.into_iter().max().unwrap() as f64 / counts.into_iter().min().unwrap() as f64,
+            1.25,
+        ));
     }
     facts
 }

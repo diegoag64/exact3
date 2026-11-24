@@ -1,4 +1,7 @@
-use super::exact_runner::{Answer, DataError, DataSource, Event, Runner, RunnerError, Store};
+use super::exact_runner::{
+    Answer, CollectionFeedback, DataError, DataSource, Event, RowMeasurement, Runner, RunnerError,
+    Store,
+};
 use exact_kernel::{CommitReceipt, Kernel, PropId};
 use exact_plan::Value;
 
@@ -85,6 +88,16 @@ fn row_program(edit: RowEdit, n: usize, amount: usize) -> String {
     } else {
         ""
     };
+    let move_rows = if edit == Nested {
+        format!("  action moveRows\n    rows = range({n}).map(i => {n} - 1 - i)\n")
+    } else {
+        String::new()
+    };
+    let collection = if matches!(edit, TwoOwners | Nested) {
+        "      list virtualized=true height=40 estimated-item-height=24 testId=`list-${group}-${item}`\n        for entry in range(32) key=entry\n          text `${entry}:${value}`\n"
+    } else {
+        ""
+    };
     let display = match edit {
         Call => "      text `${twice(value)}:${input}` testId=`value-${group}-${item}`\n",
         Match => "      match some(value)\n        case some(bound)\n          text `${bound}:${input}` testId=`value-${group}-${item}`\n        case none\n          text \"absent\"\n",
@@ -125,7 +138,7 @@ component Group
         "{route}{function}component App
   state rows = range({n})
   state unused = 0
-{state}  action bump
+{state}{move_rows}  action bump
     {assign}
   view
     column
@@ -149,7 +162,7 @@ component Counter
         text \"Increment\"
       button press=refuse testId=`refuse-${{group}}-${{item}}`
         text \"Refuse\"
-{display}      for probe in range(1 / guard) key=probe
+{display}{collection}      for probe in range(1 / guard) key=probe
         text \"Kept\"
 "
     )
@@ -170,6 +183,40 @@ fn text(r: &Runner<RowData>, id: &str) -> String {
         .str(PropId::Text)
         .unwrap()
         .into()
+}
+
+fn report(r: &Runner<RowData>, id: &str) -> CollectionFeedback {
+    let key = r.kernel().find_first_by_test_id(id).unwrap();
+    let view = r.kernel().node_by_key(key).unwrap().id;
+    let list = r.collection(view).unwrap();
+    assert!(!list.rows.is_empty() && list.rows.len() < list.count);
+    CollectionFeedback {
+        view,
+        revision: list.revision,
+        scroll_sequence: list.scroll_sequence + 1,
+        offset: 72.0,
+        port_main: 40.0,
+        port_cross: 320.0,
+        cross: 320.0,
+        padding: [0.0; 2],
+        focus_view: None,
+        interaction_view: None,
+        measurements: list
+            .rows
+            .iter()
+            .map(|row| RowMeasurement {
+                view: row.view,
+                epoch: row.epoch,
+                size: 24.0,
+            })
+            .collect(),
+    }
+}
+
+fn pending_report(r: &mut Runner<RowData>, id: &str) -> CollectionFeedback {
+    let feedback = report(r, id);
+    r.collection_feedback(feedback).unwrap();
+    report(r, id)
 }
 
 pub(super) fn row_case(
@@ -201,6 +248,12 @@ pub(super) fn row_case(
     let sibling = (position + 1) % size;
     setup(&mut selected);
     for r in [&mut selected, &mut full] {
+        let pending = matches!(edit, TwoOwners | Nested).then(|| {
+            (
+                pending_report(r, &format!("list-{group}-{position}")),
+                pending_report(r, &format!("list-{group}-{sibling}")),
+            )
+        });
         let initial = r.kernel().export(None).unwrap();
         match edit {
             Refusal => {
@@ -234,6 +287,29 @@ pub(super) fn row_case(
             _ => {}
         }
         row_press(r, &target).unwrap();
+        if edit == Nested {
+            r.act("moveRows", vec![]).unwrap();
+            assert_eq!(
+                text(r, &format!("value-{group}-{position}")),
+                format!("{amount}:0")
+            );
+            row_press(r, &target).unwrap();
+        }
+        if let Some((changed, untouched)) = pending {
+            let (view, sequence) = (changed.view, changed.scroll_sequence);
+            r.collection_feedback(changed).unwrap();
+            if r.collection(view).unwrap().scroll_sequence == sequence {
+                return Err("written collection accepted its stale measurement");
+            }
+            let (view, sequence) = (untouched.view, untouched.scroll_sequence);
+            r.collection_feedback(untouched).unwrap();
+            if r.collection(view).unwrap().scroll_sequence != sequence {
+                return Err("untouched collection refused its captured measurement");
+            }
+        }
+    }
+    if selected.collections() != full.collections() {
+        return Err("published collections differ");
     }
     if scene(&selected).unwrap() != scene(&full).unwrap() {
         return Err("published scene differs");
@@ -248,7 +324,10 @@ pub(super) fn row_case(
     };
     assert_eq!(
         text(&selected, &format!("value-{group}-{position}")),
-        format!("{}:{input}", amount * if edit == Call { 2 } else { 1 }),
+        format!(
+            "{}:{input}",
+            amount * if matches!(edit, Call | Nested) { 2 } else { 1 }
+        ),
     );
     assert_eq!(
         text(&selected, &format!("value-{group}-{sibling}")),
@@ -258,7 +337,7 @@ pub(super) fn row_case(
         assert_eq!(text(&selected, &format!("outer-{group}")), "1");
         assert_eq!(text(&selected, &format!("outer-{}", 1 - group)), "0");
     }
-    if edit == Local && selected.last_instance_work().rows_scanned != position + 2 {
+    if edit == Local && selected.last_instance_work().rows_scanned != 2 {
         return Err("retained visits exceed one");
     }
     Ok(())

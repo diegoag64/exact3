@@ -10,7 +10,10 @@ impl RegionInst {
             region,
             subject: None,
             active: match u.env.plan.region(region).kind {
-                RegionKind::Each => Active::Rows { rows: Vec::new() },
+                RegionKind::Each => Active::Rows {
+                    rows: Vec::new(),
+                    lookup: None,
+                },
                 _ => Active::Arm {
                     arm: None,
                     frame: ArmFrame::default(),
@@ -83,7 +86,7 @@ impl RegionInst {
                 };
                 Self::switch(u, self.region, arm, frame, roots, want, new_frame, frames)
             }
-            (RegionKind::Each, Active::Rows { rows }) => {
+            (RegionKind::Each, Active::Rows { rows, lookup }) => {
                 let body = &deps.bodies[index];
                 let keys_stale = fresh || u.stale_outside(&deps.keys[index], 1);
                 let subject = if subject_stale || keys_stale {
@@ -98,7 +101,11 @@ impl RegionInst {
                     (Some(_), None) => true,
                 };
                 if !rekey {
-                    return update_kept(u, self.region, rows, frames, body);
+                    let roots = update_kept(u, self.region, rows, lookup.as_deref(), frames, body)?;
+                    if roots {
+                        u.rebuild_lookup(lookup, rows);
+                    }
+                    return Ok(roots);
                 }
                 let subject = subject.expect("rekeyed");
                 let Value::List(items) = &subject else {
@@ -127,8 +134,8 @@ impl RegionInst {
                 // needed, including when the list grows or shrinks. Stay on
                 // the general path if indices could cease to be unique f64s.
                 if deps.index_keys[index] && items.len() as u64 <= 1 << 53 {
-                    let mut changed = items.len() != rows.len();
                     let kept = rows.len();
+                    let mut roots_changed = false;
                     let result = (|| {
                         for (position, item) in items.iter().enumerate() {
                             let mut frame = Frame {
@@ -142,7 +149,7 @@ impl RegionInst {
                                 ..Default::default()
                             };
                             if let Some(r) = rows.get_mut(position) {
-                                changed |= Self::update_item(u, r, frames, frame, body)?;
+                                roots_changed |= Self::update_item(u, r, frames, frame, body)?;
                             } else {
                                 let slots = new_row_slots(plan, arm, body, &mut slots_needed);
                                 frame.region = Some(self.region.0);
@@ -151,8 +158,10 @@ impl RegionInst {
                                 if let (Some(arm), Some(slots)) = (arm, slots.as_ref()) {
                                     init_owned(u, arm, slots, &inner)?;
                                 }
+                                let first = u.ids.next + 1;
                                 let roots = realize(u, None, arm, &inner)?;
                                 rows.push(Row {
+                                    allocated: [first, u.ids.next],
                                     key: Value::Number(position as f64),
                                     dup: 0,
                                     frame,
@@ -167,16 +176,23 @@ impl RegionInst {
                         rows.truncate(kept);
                         return Err(e);
                     }
-                    let removed: Vec<_> = (items.len()..).zip(rows.drain(items.len()..)).collect();
-                    for (_, gone) in &removed {
-                        destroy_all(u, &gone.roots);
+                    let size_changed = items.len() != kept;
+                    if size_changed {
+                        let removed = rows.split_off(items.len());
+                        for gone in &removed {
+                            destroy_all(u, &gone.roots);
+                        }
+                        u.record_tail(kept.min(items.len()), removed);
                     }
-                    if changed {
-                        let from = (0..kept.min(items.len())).map(Some);
-                        u.record_rows(
-                            from.chain((kept..items.len()).map(|_| None)).collect(),
-                            removed,
-                        );
+                    let changed = roots_changed || size_changed;
+                    // New rows' allocation ranges extend their order. Removed
+                    // positions cease to resolve. Only a root changed in a kept row
+                    // can break the allocation order and need an exact index.
+                    #[cfg(test)]
+                    let roots_changed = roots_changed
+                        || (changed && u.refusal_point("rebuild the tail index").is_err());
+                    if roots_changed || (rows.is_empty() && lookup.is_some()) {
+                        u.rebuild_lookup(lookup, rows);
                     }
                     u.record_subject(&mut self.subject, subject);
                     return Ok(changed);
@@ -220,6 +236,9 @@ impl RegionInst {
                     let mut roots = false;
                     for (r, (_, _, _, frame)) in rows.iter_mut().zip(keyed) {
                         roots |= Self::update_item(u, r, frames, frame, body)?;
+                    }
+                    if roots {
+                        u.rebuild_lookup(lookup, rows);
                     }
                     u.record_subject(&mut self.subject, subject);
                     return Ok(roots);
@@ -301,6 +320,7 @@ impl RegionInst {
                                 next.push((
                                     None,
                                     Row {
+                                        allocated: [0; 2],
                                         key,
                                         dup,
                                         frame,
@@ -330,6 +350,9 @@ impl RegionInst {
                 let from = next.iter().map(|(from, _)| *from).collect();
                 *rows = next.into_iter().map(|(_, row)| row).collect();
                 u.record_rows(from, removed);
+                if roots {
+                    u.rebuild_lookup(lookup, rows);
+                }
                 u.record_subject(&mut self.subject, subject);
                 Ok(roots)
             }
@@ -417,14 +440,14 @@ impl RegionInst {
     pub(super) fn first_root(&self) -> Option<ViewId> {
         match &self.active {
             Active::Arm { roots, .. } => first_root(roots),
-            Active::Rows { rows } => rows.iter().find_map(|r| first_root(&r.roots)),
+            Active::Rows { rows, .. } => rows.iter().find_map(|r| first_root(&r.roots)),
         }
     }
 
     pub(super) fn collect_roots(&self, out: &mut Vec<ViewId>) {
         match &self.active {
             Active::Arm { roots, .. } => push_roots(roots, out),
-            Active::Rows { rows } => {
+            Active::Rows { rows, .. } => {
                 for r in rows {
                     push_roots(&r.roots, out);
                 }
@@ -435,7 +458,7 @@ impl RegionInst {
     pub(super) fn destroy(&self, u: &mut Update<'_>) {
         match &self.active {
             Active::Arm { roots, .. } => destroy_all(u, roots),
-            Active::Rows { rows } => {
+            Active::Rows { rows, .. } => {
                 for r in rows {
                     destroy_all(u, &r.roots);
                 }
@@ -451,6 +474,7 @@ fn update_kept(
     u: &mut Update<'_>,
     region: RegionsId,
     rows: &mut [Row],
+    lookup: Option<&find::RowLookup>,
     frames: &[Frame],
     body: &Reads,
 ) -> Result<bool, InstanceError> {
@@ -492,16 +516,32 @@ fn update_kept(
                     .as_ref()
                     .is_some_and(|slots| RowWrites::id(slots) == scope.id)
             };
-            let row = if rows.get(scope.position).is_some_and(same) {
-                rows.get_mut(scope.position)
+            let position = if rows.first().is_some_and(|row| row.allocated[0] != 0) {
+                rows.get(scope.position)
+                    .filter(|row| same(row))
+                    .map(|_| scope.position)
+            } else if let Some(index) = lookup {
+                index.slot_position(scope.id)
             } else {
-                rows.iter_mut().find(|row| {
+                rows.first().filter(|row| same(row)).map(|_| 0)
+            };
+            #[cfg(test)]
+            let position = if u.refusal_point("scan moved rows").is_err() {
+                rows.iter().position(|row| {
                     u.work.rows_scanned += 1;
                     same(row)
                 })
+            } else {
+                position
             };
+            let row = position.and_then(|at| rows.get_mut(at));
             if let Some(row) = row {
                 roots |= update_row(u, row, frames, 0, body)?;
+            } else {
+                #[cfg(test)]
+                {
+                    u.work.row_scope_misses += 1;
+                }
             }
         }
     }

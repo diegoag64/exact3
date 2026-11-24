@@ -101,6 +101,7 @@ type UpdateList = fn(
     bool,
     Option<&Value>,
     [Option<&Value>; 2],
+    usize,
 ) -> Result<(), InstanceError>;
 type ListTypography = fn(&mut [Child], &mut Update<'_>, &[Frame]) -> Result<(), InstanceError>;
 
@@ -183,7 +184,10 @@ enum Active {
         roots: Vec<Child>,
     },
     /// `for`: rows by key, in current order.
-    Rows { rows: Vec<Row> },
+    Rows {
+        rows: Vec<Row>,
+        lookup: Option<Rc<find::RowLookup>>,
+    },
 }
 
 /// A conditional arm has a match binding and optional owned state, but no
@@ -212,6 +216,9 @@ struct Row {
     /// Which repeat of `key` this row is: 0 for the first; the data gave the
     /// rest the same key, and they are told apart by order (see [`ident`]).
     dup: u32,
+    // Views allocated together when an index-keyed row is created.
+    // Other rows use the ordered lookup and carry no allocation range.
+    allocated: [ViewId; 2],
     frame: Frame,
     roots: Vec<Child>,
     /// The row's own slots (LLP 1017 P4c): the `state` a child component
@@ -382,6 +389,14 @@ pub struct InstanceWork {
     /// Rows examined, visited or not: a `for`'s kept rows, a list's
     /// mounted rows, and the rows compared to find the event's view.
     pub rows_scanned: usize,
+    #[cfg(test)]
+    pub(crate) journal_rows_compared: usize,
+    #[cfg(test)]
+    pub(crate) row_scope_misses: usize,
+    #[cfg(test)]
+    pub(crate) row_index_entries: usize,
+    #[cfg(test)]
+    pub(crate) row_index_comparisons: usize,
     /// Derive bodies settlement evaluated (the rest kept their values).
     pub derives_evaluated: usize,
     /// Store bytes copied so a refusal could put the store back.
@@ -569,7 +584,16 @@ impl<'a> Update<'a> {
     /// a row body seen from its region), counting only enclosing frames.
     fn stale_outside(&self, reads: &Reads, shift: u32) -> bool {
         // A changed tuple sets every themed row again (LLP 1121 D7).
-        self.full || self.theme.retheme || self.changed_outside(reads, shift)
+        self.full
+            || self.theme.retheme
+            || self.changed_outside(reads, shift)
+            || (reads.row_slots
+                && self.on_path
+                && self
+                    .rows
+                    .writes
+                    .iter()
+                    .any(|(_, slot)| reads.bits.get(*slot as usize)))
     }
 
     /// Whether an input `reads` names actually changed, whatever
@@ -586,13 +610,6 @@ impl<'a> Update<'a> {
             // read is a field that changed (LLP 1017.003 D6).
             || (frames == 1 && shift == 0 && reads.fields & self.dirty_fields != 0)
             || (frames != 0 && (frames != 1 || shift != 0))
-            || (reads.row_slots
-                && self.on_path
-                && self
-                   .rows
-                   .writes
-                   .iter()
-                   .any(|(_, slot)| reads.bits.get(*slot as usize)))
     }
 
     /// Enter a row or arm scope whose frame value changed in the fields
@@ -787,7 +804,7 @@ fn update_row(
     u.work.rows_scanned += 1;
     let saved = u.enter(dirty, row.slots.as_ref());
     let result = if u.stale(body) {
-        let step = u.recording().then(|| Step::Row(row.key.clone(), row.dup));
+        let step = u.row_step(row);
         u.within(step, |u| {
             u.with_frame(frames, row.frame.clone(), |u, inner| {
                 update_all(u, &mut row.roots, inner)
@@ -1163,10 +1180,11 @@ impl NodeInst {
     fn update(&mut self, u: &mut Update<'_>, frames: &[Frame]) -> Result<(), InstanceError> {
         u.work.nodes_visited += 1;
         let before = self.tuple;
+        let first_op = u.ops.len();
         self.emit_bindings(u, frames, false)
             .map_err(|e| e.at_view(self.view, self.node))?;
         let saved = self.enter(u, before);
-        let updated = self.update_children(u, frames);
+        let updated = self.update_children(u, frames, first_op);
         u.theme = saved;
         updated.map_err(|e| e.at_view(self.view, self.node))
     }
@@ -1175,6 +1193,7 @@ impl NodeInst {
         &mut self,
         u: &mut Update<'_>,
         frames: &[Frame],
+        first_op: usize,
     ) -> Result<(), InstanceError> {
         let plan = u.env.plan;
         let follow = self.collection().is_some()
@@ -1221,6 +1240,7 @@ impl NodeInst {
                     smooth,
                     keep.as_ref(),
                     estimates,
+                    first_op,
                 )
             })?;
         } else if update_all(u, &mut self.children, frames)? {
@@ -1247,7 +1267,7 @@ pub(crate) fn invalid_face(view: ViewId, text: String, then: &str) -> String {
 /// The root of the instance tree: the plan's top-level sites.
 #[derive(Debug)]
 pub struct Tree {
-    has_collections: bool,
+    pub(crate) has_collections: bool,
     children: Vec<Child>,
     last_roots: Vec<ViewId>,
     /// The inputs the kernel shows, as of the last create or update.
@@ -1418,7 +1438,7 @@ impl RegionInst {
                 path.pop();
                 None
             }
-            Active::Rows { rows } => {
+            Active::Rows { rows, .. } => {
                 for r in rows {
                     path.push(InstanceStep::Row {
                         region: self.region,

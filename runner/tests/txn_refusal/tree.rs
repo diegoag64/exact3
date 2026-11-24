@@ -32,6 +32,7 @@ refusal_fields!(ArmFrame { bound, row, region });
 refusal_fields!(Row {
     key,
     dup,
+    allocated,
     frame,
     roots,
     slots
@@ -50,6 +51,10 @@ refusal_fields!(InstanceWork {
     regions_skipped,
     bindings_evaluated,
     rows_scanned,
+    journal_rows_compared,
+    row_scope_misses,
+    row_index_entries,
+    row_index_comparisons,
     derives_evaluated,
     store_bytes_copied,
     rows_rebound
@@ -69,17 +74,10 @@ const _: fn(&Active) = |value| match value {
     Active::Arm { arm, frame, roots } => {
         let _ = (arm, frame, roots);
     }
-    Active::Rows { rows } => {
-        let _ = rows;
-    }
+    Active::Rows { rows: _, lookup: _ } => (),
 };
 const _: fn(&Child) = |value| match value {
-    Child::Node(node) => {
-        let _ = node;
-    }
-    Child::Region(region) => {
-        let _ = region;
-    }
+    Child::Node(_) | Child::Region(_) => (),
 };
 const _: fn(&crate::vm::Frame) = |crate::vm::Frame {
                                       item,
@@ -123,7 +121,7 @@ fn refusal_slots(children: &[Child], out: &mut Vec<RowSlots>) {
                     out.extend(frame.row.iter().cloned());
                     refusal_slots(roots, out);
                 }
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for r in rows {
                         out.extend(r.slots.iter().chain(r.frame.row.iter()).cloned());
                         refusal_slots(&r.roots, out);
@@ -275,10 +273,10 @@ fn refusal_stable(input: &str, omit_work: bool) -> String {
                     }
                 }
             }
-            // Read counters advance with every observation, this one's included.
+            // Observations advance work. Independent trees have their own lookup addresses.
             fields.retain(|f| {
                 let read = f.starts_with("visits:") || f.starts_with("anchor_key_visits:");
-                !read && (!omit || !f.starts_with("rebuilds:"))
+                !read && !(omit && (f.starts_with("rebuilds:") || f.starts_with("lookup:")))
             });
             fields.sort();
         }

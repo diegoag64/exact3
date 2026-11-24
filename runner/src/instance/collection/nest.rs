@@ -125,7 +125,7 @@ fn inner_lists<'a>(
                     inner.push(frame.scope());
                     inner_lists(roots, &inner, site, sites, out);
                 }
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for row in rows {
                         let mut inner = frames.to_vec();
                         inner.push(row.frame.clone());
@@ -156,7 +156,7 @@ fn inner_pins(children: &[Child], sites: &InnerSites, out: &mut [Option<ViewId>;
             },
             Child::Region(region) => match &region.active {
                 Active::Arm { roots, .. } => inner_pins(roots, sites, out),
-                Active::Rows { rows } => {
+                Active::Rows { rows, .. } => {
                     for row in rows {
                         inner_pins(&row.roots, sites, out);
                     }
@@ -353,7 +353,7 @@ impl Tree {
                 }
                 Child::Region(region) => match &region.active {
                     Active::Arm { roots, .. } => stack.extend(roots.iter()),
-                    Active::Rows { rows } => {
+                    Active::Rows { rows, .. } => {
                         for row in rows {
                             stack.extend(row.roots.iter());
                         }
