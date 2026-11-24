@@ -1,6 +1,6 @@
 //! Drives the shared control sequences through real UIKit input.
 use crate::pool::Device;
-use exact_apple_tool::simulator::Simulator;
+use exact_apple_tool::simulator::{simctl, Simulator};
 use exact_apple_tool::{build, root, run, strings};
 use exact_session_host::lease::Holder;
 use serde_json::{json, Value};
@@ -700,13 +700,38 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
     let report = (|| {
         device.install(&release)?;
         device.install(&development)?;
-        xcode(xcode_command(
+        let test = xcode_command(
             developer,
             &project,
             &derived,
             &format!("id={}", device.id),
             "test-without-building",
-        )?)
+        )?;
+        let defaults = ["spawn", &device.id, "defaults"];
+        let keyboard = ["NSGlobalDomain", "AppleKeyboards"];
+        let previous = simctl(&[&defaults[..], &["read"], &keyboard].concat())?;
+        // Preferences cannot load its Keyboard pane on every simulator runtime.
+        // XCTest still selects the real input modes and drives their marked text.
+        let install = [
+            "-array",
+            "en_US@sw=QWERTY;hw=Automatic",
+            "ja_JP-Kana@sw=Kana;hw=Automatic",
+            "ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic",
+        ];
+        let report = simctl(&[&defaults[..], &["write"], &keyboard, &install].concat())
+            .map_err(|error| error.to_string())
+            .and_then(|_| xcode(test));
+        let restore = simctl(&[&defaults[..], &["write"], &keyboard, &[&previous]].concat());
+        match (report, restore) {
+            (Ok(output), Ok(_)) => Ok(output),
+            (Err(error), Ok(_)) => Err(error),
+            (Ok(_), Err(restore)) => {
+                Err(format!("restore simulator keyboard preferences: {restore}"))
+            }
+            (Err(error), Err(restore)) => Err(format!(
+                "{error}\nrestore simulator keyboard preferences: {restore}"
+            )),
+        }
     })();
     let returned = device.delete();
     let report = report?;

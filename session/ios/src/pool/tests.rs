@@ -2,6 +2,38 @@ use super::*;
 use serde_json::json;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
+#[test]
+fn a_slow_boot_gets_another_wait_on_the_same_device() {
+    use exact_apple_tool::Failure;
+
+    let mut attempts = 0;
+    let settled = bootstatus(|| {
+        attempts += 1;
+        if attempts == 1 {
+            Err(Failure::environment(
+                "simulator bootstatus exceeded its 90s deadline",
+            ))
+        } else {
+            Ok("boot completed".into())
+        }
+    });
+    assert_eq!(settled.unwrap(), "boot completed");
+    assert_eq!(attempts, 2);
+
+    let mut attempts = 0;
+    let failed = bootstatus(|| {
+        attempts += 1;
+        Err(Failure::Internal(
+            "bootstatus refused the simulator id".into(),
+        ))
+    });
+    assert!(failed
+        .unwrap_err()
+        .to_string()
+        .contains("refused the simulator id"));
+    assert_eq!(attempts, 1);
+}
+
 #[derive(Default)]
 struct World {
     devices: BTreeMap<String, Value>,

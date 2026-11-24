@@ -1,6 +1,10 @@
 use super::*;
 use exact_apple_tool::ledger::{self, Ledger};
 use serde::Deserialize;
+
+#[allow(dead_code)]
+#[path = "../ratchet_inputs/record.rs"]
+mod record;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Limit {
@@ -54,6 +58,7 @@ fn seeded_feature_byte_growth_is_refused() {
 #[test]
 #[ignore = "links the image product and its data-only control and reads every ledger group"]
 fn feature_bytes_follow_the_image_plan() -> Result<()> {
+    let recording = record::Mode::read(&["images-control", "images"])?;
     build::prebuild(false)?;
     let source = root().join("target/image-size-source");
     fs::create_dir_all(&source).unwrap();
@@ -91,6 +96,9 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
     let recorded: std::collections::BTreeMap<String, Ledger> =
         toml::from_str(include_str!("../../../ledger.toml")).unwrap();
     let mut errors = vec![];
+    let mut batch = recording
+        .map(|mode| record::Batch::open(&root(), mode, Some(record::IMAGE_LIMITS)))
+        .transpose()?;
     let mut products = std::collections::BTreeMap::new();
     for (name, path) in [
         ("images-control", source.join("app.contract")),
@@ -110,6 +118,8 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
                 let symbols = fs::read_to_string(symbols).map_err(|e| e.to_string())?;
                 if symbols.contains("SceneImageViewC5point6inside4with") {
                     errors.push(format!("{name}: linked the image-in-control hit override"));
+                } else if let Some(batch) = &mut batch {
+                    batch.product(name, &product, Vec::new())?;
                 }
                 errors.extend(failures(
                     name,
@@ -155,6 +165,11 @@ fn feature_bytes_follow_the_image_plan() -> Result<()> {
             control.executable_bytes,
             product.executable_bytes
         );
+    }
+    if let Some(batch) = batch {
+        if let Err(error) = batch.finish(None) {
+            errors.push(error.to_string());
+        }
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
     Ok(())

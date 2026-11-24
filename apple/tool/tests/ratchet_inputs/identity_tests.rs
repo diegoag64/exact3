@@ -510,3 +510,23 @@ fn device_release_distinguishes_locations_from_linked_code_and_data() {
         "{error}"
     );
 }
+
+#[test]
+fn paired_payload_failure_refuses_recording_even_with_growth_approval() {
+    use crate::{finish_device_checks, record::Mode};
+
+    let map = format!("{MAP_HEADER}{MAIN_ROW}{ANON_ROWS}");
+    let failure = compare_synthetic("recording-refused-pair", &map, &map, true).unwrap_err();
+    assert!(
+        failure.contains("bytes differ outside source locations"),
+        "{failure}"
+    );
+    let mode = Mode::parse(Some("Approved size change."), Some("hello"), &["hello"]).unwrap();
+    let error = finish_device_checks(vec![failure], vec!["section ceiling".into()], mode, |_| {
+        panic!("a failed paired payload comparison reached the recorder")
+    })
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("bytes differ outside source locations"));
+}

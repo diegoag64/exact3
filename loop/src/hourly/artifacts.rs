@@ -507,6 +507,8 @@ impl Plan {
                 "RUST_TEST_THREADS",
                 env.get("RUST_TEST_THREADS").cloned().unwrap_or_else(|| threads.to_string()),
             );
+            #[cfg(test)]
+            let program = |command, deadline| publisher_fixture_program(guard, command, deadline);
             let output = command_output(program(command, deadline))?;
             total.elapsed_ms += output.elapsed_ms;
             total.cpu_ms += output.cpu_ms;
@@ -529,6 +531,40 @@ impl Plan {
         }
         Ok(total)
     }
+}
+
+#[cfg(test)]
+fn publisher_fixture_program(
+    guard: &Guard,
+    command: Command,
+    deadline: Instant,
+) -> Result<Output, String> {
+    use super::regressions_tests::{sleeper_pid, PUBLISHER_STARTUP_LIMIT, PUBLISHER_TIMEOUT};
+
+    if std::env::var("EXACT_LOOP_DEADLINE_FIXTURE").as_deref() != Ok("publisher") {
+        return program(command, deadline);
+    }
+    let pid_file = guard.root.join("target/sleeper.pid");
+    let startup = Instant::now() + PUBLISHER_STARTUP_LIMIT;
+    let mut armed = None;
+    let output = run_until(
+        command,
+        || {
+            let now = Instant::now();
+            if now < startup && armed.is_none() && sleeper_pid(&pid_file).is_some() {
+                armed = Some(now + PUBLISHER_TIMEOUT);
+            }
+            now >= armed.unwrap_or(startup)
+        },
+        true,
+    )?;
+    if armed.is_none() {
+        return Err(format!(
+            "publisher did not publish the sleeper PID within {PUBLISHER_STARTUP_LIMIT:?}: {}",
+            output.log
+        ));
+    }
+    Ok(output)
 }
 
 const PRIVATE_CARGO: &str = r#"

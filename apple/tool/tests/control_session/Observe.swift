@@ -20,7 +20,6 @@ final class ControlSession: XCTestCase {
         let cases = try JSONDecoder().decode([ControlCase].self, from: XCTUnwrap(Data(base64Encoded: controlCases)))
         continueAfterFailure = false
         let layouts = Set(cases.compactMap(\.keyboard)).sorted()
-        if !layouts.isEmpty { installJapaneseKeyboards() }
         for flavor in ["release", "development"] {
             let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.\(flavor)")
             app.launch()
@@ -191,98 +190,22 @@ final class ControlSession: XCTestCase {
         print("CONTROL-CENSUS " + String(decoding: data, as: UTF8.self))
     }
 
-    func testSettingsTitleCannotStandInForARow() {
+    func testUnavailableKeyboardIsRefused() {
         continueAfterFailure = false
-        let settings = openSettings()
-        defer { settings.terminate() }
-        settingsRow("General", in: settings).tap()
-        settingsRow("Keyboard", in: settings).tap()
-        _ = settingsRow("Keyboards", in: settings)
-        let bar = settings.navigationBars.firstMatch
-        let title = bar.staticTexts.firstMatch
-        let missing = title.exists ? title.label : "Missing keyboard row"
-        let prefix = "Settings step \"\(missing)\" on iOS \(UIDevice.current.systemVersion)"
+        let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.release")
+        app.launch()
+        defer { app.terminate() }
+        let field = app.textFields["Blur field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+        field.tap()
+        selectKeyboard("english", in: app, field: field)
         let options = XCTExpectedFailure.Options()
         options.issueMatcher = { issue in
-            let header = issue.compactDescription.split(separator: "\n").first ?? ""
-            return header.contains(prefix)
-                && (header.contains("title: Keyboard") || header.contains("back: General"))
+            issue.compactDescription.contains("UIKit did not offer the unavailable keyboard")
         }
-        XCTExpectFailure("Navigation without the row reports the step and current navigation.", options: options) {
-            _ = settingsRow(missing, in: settings, scope: bar, timeout: 1)
+        XCTExpectFailure("A different active keyboard cannot satisfy the requested layout.", options: options) {
+            selectKeyboard("unavailable", in: app, field: field)
         }
-    }
-
-    private func openSettings() -> XCUIApplication {
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        settings.terminate()
-        settings.launch()
-        waitInSettings(settings.navigationBars["Settings"], step: "Settings root", in: settings)
-        return settings
-    }
-
-    private func settingsRow(
-        _ name: String, identifier: String? = nil, in settings: XCUIApplication,
-        scope: XCUIElement? = nil, timeout: TimeInterval = 60
-    ) -> XCUIElement {
-        let labels = [name, name + "…", name + "..."]
-        let types = [XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue]
-        let rows = (scope ?? settings).descendants(matching: .any).matching(NSPredicate(
-            format: "elementType IN %@ AND identifier != %@", types, "BackButton"
-        ))
-        let named = rows.matching(NSPredicate(
-            format: "label IN[c] %@ OR identifier == %@", labels, identifier ?? name
-        )).firstMatch
-        let containingLabel = rows.containing(NSPredicate(
-            format: "elementType == %@ AND label IN[c] %@",
-            NSNumber(value: XCUIElement.ElementType.staticText.rawValue), labels
-        )).firstMatch
-        var row: XCUIElement?
-        let appears = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            row = [named, containingLabel].first { $0.exists }
-            return row != nil
-        }, object: nil)
-        if XCTWaiter.wait(for: [appears], timeout: timeout) == .completed, let row {
-            return row
-        }
-        failSettingsStep(name, in: settings)
-        return named
-    }
-
-    private func waitInSettings(_ element: XCUIElement, step: String, in settings: XCUIApplication) {
-        if !element.waitForExistence(timeout: 60) {
-            failSettingsStep(step, in: settings)
-        }
-    }
-
-    private func failSettingsStep(_ step: String, in settings: XCUIApplication) {
-        let bar = settings.navigationBars.firstMatch
-        var navigation = "unavailable"
-        if bar.exists {
-            let title = [bar.label, bar.identifier].first { !$0.isEmpty } ?? "unavailable"
-            let back = bar.buttons["BackButton"].firstMatch
-            navigation = "title: \(title), back: \(back.exists ? back.label : "unavailable")"
-        }
-        XCTFail("Settings step \"\(step)\" on iOS \(UIDevice.current.systemVersion), \(navigation)\n\(settings.debugDescription)")
-    }
-
-    private func installJapaneseKeyboards() {
-        let settings = openSettings()
-        defer { settings.terminate() }
-        for name in ["General", "Keyboard", "Keyboards"] {
-            settingsRow(name, in: settings).tap()
-        }
-        settingsRow("Add New Keyboard", identifier: "AddNewKeyboard", in: settings).tap()
-        let search = settings.searchFields.firstMatch
-        waitInSettings(search, step: "Search for Japanese", in: settings)
-        search.tap()
-        search.typeText("Japanese")
-        settingsRow("Japanese", in: settings).tap()
-        for name in ["Kana", "Romaji"] {
-            let layout = settingsRow(name, in: settings)
-            if !layout.isSelected { layout.tap() }
-        }
-        settingsRow("Done", in: settings).tap()
     }
 
     private func selectKeyboard(_ mode: String, in app: XCUIApplication, field: XCUIElement) {
@@ -292,6 +215,7 @@ final class ControlSession: XCTestCase {
                 board.keys["か"].exists
                 ? "kana"
                 : board.keys["ー"].exists || board.buttons["改行"].exists
+                    || board.keys["あいう"].exists || board.buttons["あいう"].exists
                     ? "romaji"
                     : board.keys["q"].exists || board.keys["Q"].exists
                         ? "english"

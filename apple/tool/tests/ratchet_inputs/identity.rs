@@ -325,6 +325,28 @@ pub fn digest(bytes: &[u8]) -> Comparison<String> {
     ))
 }
 
+pub(super) fn measure(
+    product: &exact_apple_tool::build::Product,
+) -> Comparison<super::record_json::Measured> {
+    let bytes = fs::read(&product.executable)
+        .map_err(|error| format!("read measured executable: {error}"))?;
+    if bytes.len() as u64 != product.executable_bytes {
+        return Err("the measured executable changed; rebuild the device product".into());
+    }
+    let raw_digest = format!("{:x}", Sha256::digest(&bytes));
+    let image = Image::read(bytes)?;
+    Ok(super::record_json::Measured {
+        bytes: product.executable_bytes,
+        digest: format!("{:x}", Sha256::digest(&image.bytes)),
+        raw_digest,
+        sections: image
+            .sections
+            .into_iter()
+            .map(|(name, section)| (name, section.size))
+            .collect(),
+    })
+}
+
 pub(super) fn check_stored(
     app: &str,
     bytes: &[u8],
@@ -480,7 +502,3 @@ pub fn compare(control: Artifact<'_>, candidate: Artifact<'_>) -> Comparison<Str
         "same size and symbols; {allowed} bytes of source locations differ (__DATA_CONST,__const)"
     ))
 }
-
-#[cfg(all(test, target_os = "macos"))]
-#[path = "identity_tests.rs"]
-mod tests;

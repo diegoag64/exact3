@@ -1178,6 +1178,11 @@ fn hourly_timeout_reaps_the_sleeper_and_runs_the_next_row() {
             );
         }
     }
+    std::fs::remove_file(&pid_file).unwrap();
+    let early = run("publisher-early", false).unwrap();
+    assert!(!early.success && !pid_file.exists(), "{}", early.log);
+    assert!(early.log.contains("expected the sleeper to start before timeout"), "{}", early.log);
+    assert!(early.log.contains("publisher is starting"), "{}", early.log);
 }
 
 #[test]
@@ -1201,9 +1206,19 @@ fn hourly_limits_use_wall_readings_and_protect_cold_preparation() {
 #[test]
 #[ignore = "subprocess entry for the bounded hourly timeout fixture"]
 fn dispatch_sleeping_hourly_row() {
+    use super::Phase;
     use std::time::Duration;
 
-    let scenario = std::env::var("EXACT_LOOP_DEADLINE_FIXTURE").unwrap();
+    let fixture = std::env::var("EXACT_LOOP_DEADLINE_FIXTURE").unwrap();
+    let scenario = fixture.strip_suffix("-early").unwrap_or(&fixture);
+    let (phase, allowance) = match fixture.as_str() {
+        "run" => (Phase::Run, Duration::from_secs(1)),
+        "publisher" => (Phase::Run, PUBLISHER_TIMEOUT),
+        "publisher-early" => (Phase::Run, Duration::from_secs(5)),
+        "preparation" | "requirement" => (Phase::Preparation, Duration::from_secs(1)),
+        "unbounded" => (Phase::Run, Duration::from_secs(60)),
+        _ => panic!("unknown fixture scenario"),
+    };
     let root = std::env::current_dir().unwrap();
     let units = Units::load(&root, None).unwrap();
     let commands = super::commands_for(&units, super::Platform::Macos)
@@ -1218,11 +1233,12 @@ fn dispatch_sleeping_hourly_row() {
         (1, 1),
         |root, units, commands, start, class| {
             let mut layout = super::Dispatch::new(units, commands);
-            match scenario.as_str() {
-                "run" | "publisher" => layout.limits[1].run = Duration::from_secs(1),
-                "preparation" | "requirement" => layout.limits[1].prepare = Duration::from_secs(1),
-                "unbounded" => layout.limits[1].run = Duration::from_secs(60),
-                _ => panic!("unknown fixture scenario"),
+            match phase {
+                Phase::Run => layout.limits[1].run = allowance,
+                Phase::Preparation => layout.limits[1].prepare = allowance,
+            }
+            if scenario == "publisher" {
+                layout.limits[1].prepare = PUBLISHER_STARTUP_LIMIT;
             }
             super::dispatch(root, units, commands, start, (1, 1), class, layout)
         },
@@ -1245,14 +1261,15 @@ fn dispatch_sleeping_hourly_row() {
     if scenario == "run" {
         assert!(first.start_offset_seconds < waiting.start_offset_seconds);
     }
-    let (phase, offset, elapsed) = if matches!(scenario.as_str(), "run" | "publisher") {
-        (super::Phase::Run, waiting.start_offset_seconds, waiting.seconds)
-    } else {
-        (super::Phase::Preparation, waiting.build_start_offset_seconds, waiting.build_seconds)
+    let (offset, elapsed) = match phase {
+        Phase::Run => (waiting.start_offset_seconds, waiting.seconds),
+        Phase::Preparation => (waiting.build_start_offset_seconds, waiting.build_seconds),
     };
     assert_eq!(timeout.phase, phase);
-    assert_eq!(timeout.deadline_seconds, 1.0);
-    assert!((1.0..30.0).contains(&timeout.elapsed_seconds), "{scenario}: {timeout:?}");
+    let deadline = allowance.as_secs_f64();
+    assert_eq!(timeout.deadline_seconds, deadline);
+    let bound = PUBLISHER_STARTUP_LIMIT.as_secs_f64() + 2.0;
+    assert!((deadline..bound).contains(&timeout.elapsed_seconds), "{scenario}: {timeout:?}");
     assert!(
         offset + elapsed <= third.start_offset_seconds,
         "{scenario}: third row started before the waiting row finished"
@@ -1271,11 +1288,14 @@ fn dispatch_sleeping_hourly_row() {
         assert!(rest.is_empty());
     }
     assert!(!root.join("target/unexpected").exists());
-    assert_sleeper_exited(&root.join("target/sleeper.pid"), &scenario);
+    assert_sleeper_exited(&root.join("target/sleeper.pid"), scenario);
     println!("{scenario}: sleeper gone, third row passed after {:.3} s", record.makespan_seconds);
 }
 
-fn sleeper_pid(path: &std::path::Path) -> Option<libc::pid_t> {
+pub(super) const PUBLISHER_STARTUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const PUBLISHER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub(super) fn sleeper_pid(path: &std::path::Path) -> Option<libc::pid_t> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok().filter(|&pid| pid > 0)
 }
 
@@ -1315,10 +1335,14 @@ fn deadline_rows(repo: &Repo, scenario: &str) {
                 r#"
 #[test]
 fn wait_for_child() {
+    println!("publisher is starting");
+    // Exercise a slow test-process startup before there is a child to reap.
+    std::thread::sleep(std::time::Duration::from_millis(5500));
     let mut child = std::process::Command::new("sleep").arg("2147483647").spawn().unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    std::fs::write(root.join("target/sleeper.pid"), child.id().to_string()).unwrap();
+    std::fs::write(root.join("target/sleeper.tmp"), child.id().to_string()).unwrap();
     println!("waiting for child");
+    std::fs::rename(root.join("target/sleeper.tmp"), root.join("target/sleeper.pid")).unwrap();
     child.wait().unwrap();
 }
 "#,

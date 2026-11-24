@@ -1,9 +1,24 @@
+#[path = "ratchet_inputs/record.rs"]
+mod record;
+#[path = "ratchet_inputs/record_json.rs"]
+mod record_json;
+#[path = "ratchet_inputs/record_tests.rs"]
+mod record_tests;
 #[path = "../../../tools/browser/cargo.rs"]
 mod tools;
 use exact_apple_tool::{
     build::{self, Options},
     ratchets, root, Result,
 };
+
+const DEVICE_PRODUCTS: &[&str] = &[
+    "hello",
+    "reference",
+    "notes",
+    "images",
+    "list",
+    "navigation",
+];
 
 #[test]
 fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
@@ -79,6 +94,12 @@ fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
 #[test]
 #[ignore = "links the current device products and checks their measured bytes"]
 fn current_device_products_stay_within_their_ceilings() -> Result<()> {
+    let recording = record::Mode::read(DEVICE_PRODUCTS)?
+        .map(|mode| record::Batch::open(&root(), mode, Some(record::DEVICE_LIMITS)))
+        .transpose()?;
+    let rows = record_json::Records::open(&root())?;
+    let records: serde_json::Value =
+        serde_json::from_str(rows.original()).map_err(|error| error.to_string())?;
     let mut evidence = serde_json::json!({});
     for (name, reference) in [("hello", false), ("reference", true)] {
         let product = build::build(Options {
@@ -104,11 +125,9 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         )?)
         .unwrap();
     }
-    let records: serde_json::Value =
-        serde_json::from_str(include_str!("images/main-products.json"))
-            .map_err(|error| error.to_string())?;
     let control = device_control()?;
     let mut main_ledgers = std::collections::BTreeMap::new();
+    let mut paired_failures = Vec::new();
     let mut failures = Vec::new();
     let recorded: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
         toml::from_str(include_str!("../../ledger.toml")).unwrap();
@@ -129,16 +148,20 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
             "{app}: executable {} bytes, bundle {} bytes, Swift {swift} bytes{comparison}",
             product.executable_bytes, product.bundle_bytes
         );
-        match compare_recorded_product(app, &product, &records[app], control.as_ref()) {
+        let bytes = std::fs::read(&product.executable).map_err(|error| error.to_string())?;
+        match compare_recorded_product(app, &product, &bytes, &records[app], control.as_ref()) {
             Ok(Some(ledger)) => {
                 main_ledgers.insert(app.to_string(), ledger);
             }
             Ok(None) => {}
-            Err(error) => failures.push(error.to_string()),
+            Err(error) => paired_failures.push(error.to_string()),
+        }
+        if let Err(error) = identity::check_stored(app, &bytes, &records[app]) {
+            failures.push(error);
         }
     }
     if let Err(error) = unchanged_native_tab_bundle() {
-        failures.push(error.to_string());
+        paired_failures.push(error.to_string());
     }
     if let Err(error) = ratchets::check_against(&mut evidence, &main_ledgers) {
         failures.push(error.to_string());
@@ -149,11 +172,47 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         serde_json::to_vec_pretty(&evidence).unwrap(),
     )
     .map_err(|e| e.to_string())?;
+    finish_device_checks(paired_failures, failures, recording, |batch| {
+        record_device_products(batch, rows, &evidence)
+    })
+}
+
+fn finish_device_checks<T>(
+    paired_failures: Vec<String>,
+    mut failures: Vec<String>,
+    recording: Option<T>,
+    record: impl FnOnce(T) -> Result<()>,
+) -> Result<()> {
+    if let Some(mode) = recording {
+        if !paired_failures.is_empty() {
+            failures.push("recording refused until the paired device checks pass".into());
+        } else if let Err(error) = record(mode) {
+            failures.push(error.to_string());
+        }
+    }
+    failures.extend(paired_failures);
     if failures.is_empty() {
         Ok(())
     } else {
         Err(failures.join("\n").into())
     }
+}
+
+fn record_device_products(
+    mut batch: record::Batch,
+    mut rows: record_json::Records,
+    evidence: &serde_json::Value,
+) -> Result<()> {
+    for &name in DEVICE_PRODUCTS {
+        let product: build::Product = serde_json::from_value(evidence[name].clone())
+            .map_err(|error| format!("read the measured {name} product: {error}"))?;
+        if name == "reference" {
+            batch.product(name, &product, Vec::new())?;
+            continue;
+        }
+        rows.product(&mut batch, name, &product, identity::measure(&product)?)?;
+    }
+    batch.finish(Some(rows.finish()?))
 }
 
 fn unchanged_native_tab_bundle() -> Result<()> {
@@ -262,13 +321,13 @@ fn device_control() -> Result<Option<serde_json::Value>> {
 fn compare_recorded_product(
     app: &str,
     product: &build::Product,
+    bytes: &[u8],
     recorded: &serde_json::Value,
     control: Option<&serde_json::Value>,
 ) -> Result<Option<exact_apple_tool::ledger::Ledger>> {
     use sha2::{Digest, Sha256};
     use std::{fs, path::Path};
-    let bytes = fs::read(&product.executable).map_err(|error| error.to_string())?;
-    let digest = identity::digest(&bytes)?;
+    let digest = identity::digest(bytes)?;
     let product_map = product
         .bundle
         .parent()
@@ -339,7 +398,6 @@ fn compare_recorded_product(
             eprintln!("{app}: matches the recorded control and product digests (LC_UUID excluded)");
         }
     }
-    identity::check_stored(app, &bytes, recorded)?;
     Ok(control_ledger)
 }
 
@@ -356,8 +414,14 @@ fn a_recorded_device_difference_requires_both_digests() {
     assert!(!recorded_payload_matches(&recorded, "controL", "known"));
 }
 
-#[path = "ratchet_inputs/identity.rs"]
-mod identity;
+mod identity {
+    include!("ratchet_inputs/identity.rs");
+
+    #[cfg(target_os = "macos")]
+    mod tests {
+        include!("ratchet_inputs/identity_tests.rs");
+    }
+}
 
 /// Only the input and image catalogues provide the captured scroll and timer entries.
 const INPUT_ENTRIES: [&str; 6] = [

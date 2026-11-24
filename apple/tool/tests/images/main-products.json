@@ -226,9 +226,9 @@
     "unwind_info_bytes": 28344
   },
   "text-line-height": {
-    "executable_bytes": 4391176,
-    "sha256": "94315c2d787d2fc022aedf395b10f3ac324e32a50537e3b85f64565ec3e0cc95",
-    "content_sha256": "9d842bbc6cf31484841875a103a2401f0ddd99a5c9c4f63bb0c4d18396a53a7f",
-    "why": "The non-generic walk restores 12 interim bytes within the 4,391,176-byte executable. The engine host and shown input move panic source locations."
+    "executable_bytes": 4391712,
+    "sha256": "6a659500328bb55594f899db26367f66ed460e07e42a16d7e9aa4adc3c2bd71d",
+    "content_sha256": "3a212b67cc099ef284a6881d78212cc1d63721baca477fab0b36d9f91c98f791",
+    "why": "The stable carry prefix restores deadlines through the loader's open specialization, moving four bytes from executable alignment into linked Rust."
   }
 }

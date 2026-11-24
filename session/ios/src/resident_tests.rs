@@ -3,6 +3,7 @@ use exact_apple_tool::build;
 
 #[path = "app_calls_tests.rs"]
 mod app_calls;
+mod borrowed_simulator;
 #[path = "caltrain_tests.rs"]
 mod caltrain;
 
@@ -55,6 +56,9 @@ fn unpresentable_app_source_plan_is_refused_before_build() {
 #[test]
 #[ignore = "refuses a seeded endpoint after leasing a real simulator"]
 fn failed_launch_releases_device_and_lease() {
+    if let Ok(id) = std::env::var("EXACT_TEST_BOOTED_SIMULATOR") {
+        borrowed_simulator::borrowed_launch_refusal_and_release_preserve_foreign_apps(&id);
+    }
     let name = format!("failed-{}", std::process::id());
     let root = std::env::temp_dir().join(format!("ex-ios-{name}"));
     let app = stage_app(

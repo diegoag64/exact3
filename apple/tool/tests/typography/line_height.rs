@@ -198,6 +198,8 @@ fn byte_failures(p: &build::Product, recorded: &exact_apple_tool::ledger::Ledger
 #[test]
 #[ignore = "links the admitted line-height fixture and records every device byte"]
 fn line_height_device_bytes() -> Result<()> {
+    let name = "text-line-height";
+    let recording = crate::record::Mode::read(&[name])?;
     let dir = root().join("target/line-height-device");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     fs::write(dir.join("app.contract"), line_fixture()).map_err(|e| e.to_string())?;
@@ -220,8 +222,20 @@ fn line_height_device_bytes() -> Result<()> {
     let ledgers: std::collections::BTreeMap<String, exact_apple_tool::ledger::Ledger> =
         toml::from_str(include_str!("../../../ledger.toml")).unwrap();
     let recorded = ledgers
-        .get("text-line-height")
+        .get(name)
         .ok_or("record the measured text-line-height device groups in apple/ledger.toml")?;
+    if let Some(mode) = recording {
+        let root = root();
+        let mut batch = crate::record::Batch::open(&root, mode, None)?;
+        let mut rows = crate::record_json::Records::open(&root)?;
+        rows.product(
+            &mut batch,
+            name,
+            &product,
+            crate::identity::measure(&product)?,
+        )?;
+        return batch.finish(Some(rows.finish()?));
+    }
     let failures = byte_failures(&product, recorded);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let seed = byte_seed(&product, recorded);

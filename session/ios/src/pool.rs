@@ -91,13 +91,32 @@ fn take_with_hourly_wait<T>(
 trait Simctl {
     fn run(&self, args: &[&str]) -> Result<String, String>;
 }
+fn bootstatus(
+    mut wait: impl FnMut() -> exact_apple_tool::Result<String>,
+) -> exact_apple_tool::Result<String> {
+    use exact_apple_tool::Failure;
+
+    match wait() {
+        Err(Failure::Environment(first)) => {
+            // Each watch is bounded to 90 seconds. Keep the same device migrating.
+            eprintln!("{first}; continuing bootstatus on the same simulator");
+            wait().map_err(|second| {
+                Failure::environment(format!(
+                    "simulator boot did not finish in two waits: {first}; {second}"
+                ))
+            })
+        }
+        result => result,
+    }
+}
+
 struct Platform;
 impl Simctl for Platform {
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        if matches!(
-            args[0],
-            "list" | "create" | "boot" | "bootstatus" | "shutdown" | "delete"
-        ) {
+        if args[0] == "bootstatus" {
+            return bootstatus(|| simulator::simctl(args)).map_err(|error| error.to_string());
+        }
+        if matches!(args[0], "list" | "create" | "boot" | "shutdown" | "delete") {
             return simulator::simctl(args).map_err(|error| error.to_string());
         }
         exact_apple_tool::run(
@@ -625,6 +644,8 @@ pub(super) struct Device {
     claim: Claim,
     pids: Vec<i32>,
     closed: bool,
+    #[cfg(test)]
+    borrowed: bool,
 }
 impl Device {
     pub fn lease(
@@ -635,6 +656,12 @@ impl Device {
     ) -> Result<Self, String> {
         let pool = Pool::machine()?;
         let mut stage = stage;
+        #[cfg(test)]
+        if std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_some() {
+            let device =
+                simulator::Simulator::named("session-tests").map_err(|error| error.to_string())?;
+            return Self::borrow_booted(pool, holder, device.id.clone(), stage);
+        }
         let (row, claim) = take_with_hourly_wait(|| {
             pool.take(holder.clone(), app, now_ms(), disposable, &mut stage)
         })?;
@@ -645,9 +672,66 @@ impl Device {
             claim,
             pids: vec![],
             closed: false,
+            #[cfg(test)]
+            borrowed: false,
         })
     }
+
+    #[cfg(test)]
+    fn borrow_booted(
+        pool: Pool<Platform>,
+        holder: Holder,
+        id: String,
+        mut stage: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let pin = simulator::pin();
+        let devices = pool.devices()?;
+        if devices["devices"][pin.runtime]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|device| {
+                device["udid"] == id
+                    && device["name"]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with(PREFIX))
+            })
+        {
+            return Err(
+                "EXACT_TEST_BOOTED_SIMULATOR must name a device outside the session pool".into(),
+            );
+        }
+        let claim = pool
+            .registry
+            .claim(&format!("simulator:test:{id}"), holder, None)?;
+        stage("simulator bootstatus")?;
+        pool.sim.run(&["bootstatus", &id, "-b"])?;
+
+        let row = Row {
+            name: format!("{PREFIX}borrowed-{id}"),
+            id: id.clone(),
+            app: None,
+            alternate: None,
+            container: None,
+            idle: 0,
+            disposable: false,
+        };
+        Ok(Self {
+            id,
+            pool,
+            row,
+            claim,
+            pids: vec![],
+            closed: false,
+            borrowed: true,
+        })
+    }
+
     pub fn install(&mut self, product: &Product) -> Result<(), String> {
+        #[cfg(test)]
+        if self.borrowed {
+            return self.install_borrowed(product);
+        }
         if self.row.app.as_ref() != Some(&product.identifier)
             && self.row.alternate.as_ref() != Some(&product.identifier)
         {
@@ -659,6 +743,10 @@ impl Device {
             self.row.alternate = Some(product.identifier.clone());
             self.pool.save(&self.row)?;
         }
+        self.install_bundle(product)
+    }
+
+    fn install_bundle(&self, product: &Product) -> Result<(), String> {
         self.pool
             .sim
             .run(&[
@@ -668,6 +756,43 @@ impl Device {
             ])
             .map(|_| ())
     }
+
+    #[cfg(test)]
+    fn install_borrowed(&mut self, product: &Product) -> Result<(), String> {
+        let identifier = &product.identifier;
+        match self.pool.sim.run(&["get_app_container", &self.id, identifier, "app"]) {
+            Ok(_) => return Err(format!(
+                "bundle {identifier} is already installed on the borrowed simulator; choose a different session or app identifier"
+            )),
+            Err(error) if error.contains("No such file or directory") => {}
+            Err(error) => return Err(error),
+        }
+        if self.row.app.is_some() && self.row.alternate.is_some() {
+            return Err(
+                "the lease holds two bundle slots; retire the edit before installing".into(),
+            );
+        }
+        self.install_bundle(product)?;
+        let slot = if self.row.app.is_none() {
+            &mut self.row.app
+        } else {
+            &mut self.row.alternate
+        };
+        *slot = Some(identifier.clone());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn forget_borrowed_install(&mut self, identifier: &str) {
+        if self.borrowed {
+            for slot in [&mut self.row.app, &mut self.row.alternate] {
+                if slot.as_deref() == Some(identifier) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
     pub fn uninstall(&mut self, identifier: &str, pid: i32) -> Result<(), String> {
         if ![&self.row.app, &self.row.alternate]
             .into_iter()
@@ -678,6 +803,8 @@ impl Device {
             );
         }
         self.pool.sim.run(&["uninstall", &self.id, identifier])?;
+        #[cfg(test)]
+        self.forget_borrowed_install(identifier);
         self.pids.retain(|&p| p != pid);
         Ok(())
     }
@@ -691,6 +818,8 @@ impl Device {
                     .run(&["get_app_container", &self.id, identifier, "data"])
                 {
                     Err(absent) if absent.contains("No such file or directory") => {
+                        #[cfg(test)]
+                        self.forget_borrowed_install(identifier);
                         self.pids.retain(|&p| p != pid);
                         Ok(())
                     }
@@ -753,9 +882,25 @@ impl Device {
         self.pids.remove(index);
         Ok(())
     }
+    fn release_lease(&mut self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.borrowed {
+            for identifier in self
+                .row
+                .app
+                .clone()
+                .into_iter()
+                .chain(self.row.alternate.clone())
+            {
+                self.ensure_uninstalled(&identifier, 0)?;
+            }
+            return self.claim.release();
+        }
+        self.pool.release(&mut self.row, &mut self.claim, now_ms())
+    }
+
     pub fn delete(&mut self) -> Result<(), String> {
-        self.pool
-            .release(&mut self.row, &mut self.claim, now_ms())?;
+        self.release_lease()?;
         self.pids.clear(); // Uninstall ends the host; a future PID reuse carries no authority.
         self.closed = true;
         Ok(())
