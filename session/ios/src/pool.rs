@@ -644,7 +644,6 @@ pub(super) struct Device {
     claim: Claim,
     pids: Vec<i32>,
     closed: bool,
-    #[cfg(test)]
     borrowed: bool,
 }
 impl Device {
@@ -655,26 +654,44 @@ impl Device {
         stage: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Self, String> {
         let pool = Pool::machine()?;
-        let mut stage = stage;
         #[cfg(test)]
         if std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_some() {
             let device =
                 simulator::Simulator::named("session-tests").map_err(|error| error.to_string())?;
             return Self::borrow_booted(pool, holder, device.id.clone(), stage);
         }
+        let mut stage = stage;
         let (row, claim) = take_with_hourly_wait(|| {
             pool.take(holder.clone(), app, now_ms(), disposable, &mut stage)
         })?;
-        Ok(Self {
+        Ok(Self::leased(pool, row, claim))
+    }
+
+    pub(super) fn lease_isolated(
+        root: &Path,
+        holder: Holder,
+        app: &str,
+        stage: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let pool = Pool {
+            root: root.join("simulator"),
+            registry: Registry::at(root.join("simulator-leases")),
+            sim: Platform,
+        };
+        let (row, claim) = pool.take(holder, app, now_ms(), true, stage)?;
+        Ok(Self::leased(pool, row, claim))
+    }
+
+    fn leased(pool: Pool<Platform>, row: Row, claim: Claim) -> Self {
+        Self {
             id: row.id.clone(),
             pool,
             row,
             claim,
             pids: vec![],
             closed: false,
-            #[cfg(test)]
             borrowed: false,
-        })
+        }
     }
 
     #[cfg(test)]
@@ -728,7 +745,6 @@ impl Device {
     }
 
     pub fn install(&mut self, product: &Product) -> Result<(), String> {
-        #[cfg(test)]
         if self.borrowed {
             return self.install_borrowed(product);
         }
@@ -757,7 +773,6 @@ impl Device {
             .map(|_| ())
     }
 
-    #[cfg(test)]
     fn install_borrowed(&mut self, product: &Product) -> Result<(), String> {
         let identifier = &product.identifier;
         match self.pool.sim.run(&["get_app_container", &self.id, identifier, "app"]) {
@@ -782,7 +797,6 @@ impl Device {
         Ok(())
     }
 
-    #[cfg(test)]
     fn forget_borrowed_install(&mut self, identifier: &str) {
         if self.borrowed {
             for slot in [&mut self.row.app, &mut self.row.alternate] {
@@ -803,7 +817,6 @@ impl Device {
             );
         }
         self.pool.sim.run(&["uninstall", &self.id, identifier])?;
-        #[cfg(test)]
         self.forget_borrowed_install(identifier);
         self.pids.retain(|&p| p != pid);
         Ok(())
@@ -818,7 +831,6 @@ impl Device {
                     .run(&["get_app_container", &self.id, identifier, "data"])
                 {
                     Err(absent) if absent.contains("No such file or directory") => {
-                        #[cfg(test)]
                         self.forget_borrowed_install(identifier);
                         self.pids.retain(|&p| p != pid);
                         Ok(())
@@ -883,7 +895,6 @@ impl Device {
         Ok(())
     }
     fn release_lease(&mut self) -> Result<(), String> {
-        #[cfg(test)]
         if self.borrowed {
             for identifier in self
                 .row

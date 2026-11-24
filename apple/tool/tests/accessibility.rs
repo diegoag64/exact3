@@ -2,6 +2,8 @@
 //! equal a hand-built UIKit screen of the same content before and after each state change.
 #[path = "hourly/mod.rs"]
 mod hourly;
+#[path = "accessibility/status.rs"]
+mod status;
 use exact_apple_tool::{
     build::{self, Options},
     root, run,

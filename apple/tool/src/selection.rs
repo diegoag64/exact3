@@ -593,6 +593,10 @@ pub(crate) fn landmarks(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("LANDMARKS"))
 }
 
+pub(crate) fn status_announcements(plan: &exact_plan::Plan) -> bool {
+    accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))
+}
+
 fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
     let scene: serde_json::Value =
         serde_json::from_str(include_str!("../../../scene/tables/scene.json"))

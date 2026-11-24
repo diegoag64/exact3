@@ -2,6 +2,10 @@ import UIKit
 extension SessionView {
     func authored(_ id: UInt32) -> ExactSceneAuthored? { snapshot?.row(id, .authored) }
     func accessState(_ id: UInt32) -> UInt32 { authored(id)?.state ?? 0 }
+    private func accessHidden(_ id: UInt32) -> Bool { accessState(id) & SceneState.hidden != 0 }
+    private func accessExposed(_ id: UInt32, in scene: Snapshot) -> Bool {
+        scene.node(id) != nil && !scene.inert(id) && !(accessHidden(id) && !seeded("hidden-reachable"))
+    }
     func accessValue(_ id: UInt32) -> Float { Float(authored(id)?.value ?? 0) / 1_000_000 }
     func progressType(_ n: ExactSceneNode) -> UIView.Type? {
         guard n.kind == SceneKind.progress.rawValue else { return nil }
@@ -27,6 +31,9 @@ extension SessionView {
             if !spinner.isAnimating { spinner.startAnimating() }
         }
         view.accessibilityTraits = traits
+#if STATUS_ANNOUNCEMENTS
+        if role == .status && name.isEmpty { view.accessibilityLabel = snapshot.text(id) }
+#endif
 #if LANDMARKS
         if role != .region && view.accessibilityContainerType == .landmark {
             view.accessibilityContainerType = .none
@@ -59,8 +66,7 @@ extension SessionView {
     private func accessContent(_ ids: [UInt32], within root: UInt32?, forAutomation: Bool) -> [Any] {
         guard let snapshot = snapshot else { return [] }
         return ids.flatMap { id -> [Any] in
-            guard snapshot.node(id) != nil, !snapshot.inert(id) else { return [] }
-            if accessState(id) & SceneState.hidden != 0 && !seeded("hidden-reachable") { return [] }
+            guard accessExposed(id, in: snapshot) else { return [] }
             let role = snapshot.role(id), children = { self.accessContent(snapshot.children(id), within: root, forAutomation: forAutomation) }
             // UIKit owns the presented subtree. A sheet asks for its own contents.
             if nativeDialogOwnsAccessibility(id) { return id == root ? children() : [] }
@@ -108,6 +114,9 @@ extension SessionView {
                 guard let synthesized = accessObject(id) else { return [] }
                 let state = accessState(id)
                 synthesized.isAccessibilityElement = true; synthesized.accessibilityLabel = snapshot.name(id)
+#if STATUS_ANNOUNCEMENTS
+                if role == .status && synthesized.accessibilityLabel == "" { synthesized.accessibilityLabel = snapshot.text(id) }
+#endif
                 synthesized.accessibilityTraits = (role.access?.traits ?? role.traits).union(stateTraits(state))
                 if role.access?.percent == true, state & SceneState.valued != 0 {
                     synthesized.accessibilityValue = NumberFormatter.localizedString(from: NSNumber(value: accessValue(id)), number: .percent)
@@ -152,20 +161,82 @@ extension SessionView {
         announcements.append(["notification": "screenChanged", "label": (announced as? NSObject)?.accessibilityLabel ?? ""])
 #endif
     }
+#if STATUS_ANNOUNCEMENTS
+    func statusProjection(_ scene: Snapshot, _ revision: Revision, moved: [UInt32], entries: [UInt32]) -> () -> Void {
+        let inputs = revision.nodes.map(\.node) + revision.roles.map(\.node) + revision.texts.map(\.node)
+        let gates = revision.roles.filter { row in
+            (row.state & SceneState.hidden != 0) != accessHidden(row.node)
+                || SceneRole(rawValue: row.role)?.control != scene.role(row.node).control
+        }.map(\.node)
+        let removedGates = revision.removals.compactMap { row -> UInt32? in
+            guard let id = UInt32(exactly: row.key) else { return nil }
+            return row.table == SceneTable.authored.rawValue && (accessHidden(id) || scene.role(id).control) ? id : nil
+        }
+#if NAV_CHROME
+        let coverage = revision.covered.map(\.node) + revision.removals.compactMap {
+            $0.table == SceneTable.covered.rawValue ? UInt32(exactly: $0.key) : nil
+        }
+#else
+        let coverage: [UInt32] = []
+#endif
+        let roots = moved + entries + gates + removedGates + coverage
+        func candidates(_ affected: [UInt32]) -> [UInt32] {
+            var seen = Set<UInt32>()
+            return (inputs + affected).filter { seen.insert($0).inserted }
+        }
+        func status(_ id: UInt32) -> (UInt32, String)? {
+            guard let node = scene.node(id), scene.role(id) == .status else { return nil }
+            if !seeded("status-ignores-exposure") {
+                guard accessExposed(id, in: scene) else { return nil }
+                var parent = scene.parent(id)
+                while parent >= 0 {
+                    let ancestor = UInt32(parent)
+                    guard (!accessHidden(ancestor) || seeded("hidden-reachable")), !scene.role(ancestor).control else { return nil }
+                    parent = scene.parent(ancestor)
+                }
+            }
+            return (node.generation, scene.text(id))
+        }
+        let before = scene.subtree(roots)
+        let previous = candidates(before)
+        let prior = Dictionary(uniqueKeysWithValues: previous.compactMap { id in status(id).map { (id, $0) } })
+        return {
+            let repeatStatus = self.seeded("status-posts-every-revision")
+            let after = scene.subtree(roots)
+            let visits = repeatStatus ? scene.all : candidates(after)
+#if DEVELOPMENT
+            let observation = argument("--observe-status")
+            if let observation { NSLog("Exact status %@ work %ld %ld %ld %ld %ld", observation, inputs.count, before.count, previous.count, after.count, visits.count) }
+#endif
+            for id in visits {
+                guard let (generation, text) = status(id), !text.isEmpty,
+                      repeatStatus || prior[id]?.0 != generation || prior[id]?.1 != text else { continue }
+                let attributes: [NSAttributedString.Key: Any] = if #available(iOS 17, *) {
+                    [.accessibilitySpeechAnnouncementPriority: UIAccessibilityPriority.low]
+                } else {
+                    [.accessibilitySpeechQueueAnnouncement: true]
+                }
+                UIAccessibility.post(notification: .announcement, argument: NSAttributedString(string: text, attributes: attributes))
+#if DEVELOPMENT
+                if let observation { NSLog("Exact status %@ post %@", observation, text) }
+#endif
+            }
+        }
+    }
+#endif
 #if ACCESSIBILITY_HIDDEN
     func hiddenProjection(_ scene: Snapshot, _ revision: Revision) -> ((UInt32) -> Void, () -> Void) {
-        func ownHidden(_ id: UInt32) -> Bool { accessState(id) & SceneState.hidden != 0 }
-        let changed = revision.roles.filter { ($0.state & SceneState.hidden != 0) != ownHidden($0.node) }.map(\.node)
+        let changed = revision.roles.filter { ($0.state & SceneState.hidden != 0) != accessHidden($0.node) }.map(\.node)
             + revision.removals.compactMap {
                 guard $0.table == SceneTable.authored.rawValue, let id = UInt32(exactly: $0.key) else { return nil }
-                return ownHidden(id) ? id : nil
+                return accessHidden(id) ? id : nil
             }
         var resolved: [Int64: Bool] = [-1: false]
         var projected = Set<UInt32>()
         func concealed(_ id: Int64) -> Bool {
             if let known = resolved[id] { return known }
             worked("hidden-read", UInt32(id))
-            let hidden = ownHidden(UInt32(id)) || concealed(scene.parent(id))
+            let hidden = accessHidden(UInt32(id)) || concealed(scene.parent(id))
             resolved[id] = hidden
             return hidden
         }

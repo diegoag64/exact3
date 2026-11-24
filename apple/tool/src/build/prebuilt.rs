@@ -155,6 +155,7 @@ impl Recipe {
             "VIEWPORT",
             "DOCUMENT_HEAD",
             "LANDMARKS",
+            "STATUS_ANNOUNCEMENTS",
             "COLOUR_SCOPES",
             "IMAGES",
             "IMAGE_CONTROL_HIT",
@@ -173,6 +174,7 @@ impl Recipe {
                 || !matches!(
                     *flag,
                     "ACCESSIBILITY_HIDDEN"
+                        | "STATUS_ANNOUNCEMENTS"
                         | "IMAGE_REPORTS"
                         | "IMAGES"
                         | "IMAGE_CONTROL_HIT"

@@ -434,6 +434,7 @@ fn build_at(
     let mut native_hints = resident.is_some() || !standalone_drawers.is_empty();
     let mut document_head = resident.is_some();
     let mut landmarks = resident.is_some();
+    let mut status_announcements = false;
     let mut colour_scopes = resident.is_some();
     let mut image_control_hit = false;
     let mut scene_admission = resident.is_some();
@@ -501,6 +502,7 @@ fn build_at(
         }
         document_head |= crate::selection::native(&plan, "Head");
         landmarks |= crate::selection::landmarks(&plan);
+        status_announcements = crate::selection::status_announcements(&plan);
         colour_scopes |= crate::selection::colour_scopes(&plan);
         scene_admission = canvas || document_head || landmarks || colour_scopes;
         if colour_scopes {
@@ -1038,6 +1040,7 @@ fn build_at(
         args.extend(strings(&["-D", "FIELD_POLICY", "-D", "FIELD_INPUT"]));
         for (needed, flag) in [
             (accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
+            (status_announcements, "STATUS_ANNOUNCEMENTS"),
             (prompt_fields, "PROMPT_FIELDS"),
             (field_keys, "FIELD_KEYS"),
             (hover, "HOVER"),
@@ -1082,6 +1085,7 @@ fn build_at(
             (viewport, "VIEWPORT"),
             (document_head, "DOCUMENT_HEAD"),
             (landmarks, "LANDMARKS"),
+            (status_announcements, "STATUS_ANNOUNCEMENTS"),
             (colour_scopes, "COLOUR_SCOPES"),
             (navigation_acceptance, "NAVIGATION_ACCEPTANCE"),
             (appearance_acceptance, "APPEARANCE_ACCEPTANCE"),

@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn uikit_status_is_admitted_and_timer_is_still_refused() {
+    use exact_scene::{Authored, Host, Item, Kind, Node, Producer, Role, Tables};
+
+    let revision = |role: Role| {
+        let mut tables = Tables {
+            roots: vec![1],
+            items: vec![Item {
+                node: Node {
+                    node: 1,
+                    generation: 1,
+                    kind: Kind::Text as u32,
+                    ..Node::default()
+                },
+                children: vec![],
+            }],
+            ..Tables::default()
+        };
+        tables
+            .sides
+            .roles
+            .insert(1, (Authored::new(1, role as u32, 0, 0), String::new()));
+        Producer::new(1, 1).unwrap().next(tables).unwrap().unwrap()
+    };
+    assert_eq!(
+        revision(Role::Timer).presentable(Host::Uikit).unwrap_err(),
+        "uikit does not present timer (node 1); see scene/tables/scene.json"
+    );
+    revision(Role::Status).presentable(Host::Uikit).unwrap();
+}
+
+#[test]
+fn status_announcement_selection_reads_roles_in_the_plan() {
+    let plan = |text| contract::compile(&format!("component App\n  view\n    {text}\n")).unwrap();
+    let status = plan(r#"text "Loading item" role="status""#);
+    let ordinary = plan(r#"text "Loading item: role=status" role="region""#);
+    assert!(status_announcements(&status));
+    assert!(!status_announcements(&ordinary));
+}
+
+#[test]
 fn field_submit_is_selected_only_for_an_authored_field_handler() {
     let field = r#"component App
   state value = ""

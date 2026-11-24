@@ -101,6 +101,44 @@ fn listener_disconnected(kind: ErrorKind) -> bool {
 fn checked<T, E: ToString>(r: Result<T, E>) -> Result<T, String> {
     r.map_err(|e| e.to_string())
 }
+fn socket_path(session: &str) -> PathBuf {
+    PathBuf::from(format!(
+        "/tmp/ex3-ios-{session}-{}-{}.sock",
+        std::process::id(),
+        exact_session_host::lease::now_ms()
+    ))
+}
+/// An integration test's simulator, acquired before any publication is prepared.
+#[doc(hidden)]
+pub struct IsolatedSimulator(pool::Device);
+
+impl IsolatedSimulator {
+    pub fn create(
+        root: &Path,
+        session: &str,
+        app: &Path,
+        identifier: &str,
+    ) -> Result<Self, String> {
+        let holder = exact_session_host::lease::Holder::current(session, app)?;
+        pool::Device::lease_isolated(root, holder, identifier, |_| Ok(())).map(Self)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.0.id
+    }
+
+    pub fn launch(self, session: &str, app: &Path, root: &Path) -> Result<Ios, String> {
+        Ios::launch_with_device(
+            session,
+            app,
+            root,
+            exact_session::CarrierStarts::default(),
+            || socket_path(session),
+            |_, _, _| Ok(self.0),
+        )
+    }
+}
+
 impl Ios {
     pub fn launch_at(app: &Path, dir: &Path) -> Result<ResidentIos, String> {
         let parent = dir
@@ -120,13 +158,7 @@ impl Ios {
             root,
             false,
             exact_session::CarrierStarts::default(),
-            || {
-                PathBuf::from(format!(
-                    "/tmp/ex3-ios-{session}-{}-{}.sock",
-                    std::process::id(),
-                    exact_session_host::lease::now_ms()
-                ))
-            },
+            || socket_path(session),
         )
     }
     /// Admitted plans with app sources select the calling engine and the session carrier.
@@ -137,6 +169,29 @@ impl Ios {
         disposable_device: bool,
         starts_seen: exact_session::CarrierStarts,
         endpoint: impl FnOnce() -> PathBuf,
+    ) -> Result<Self, String> {
+        Self::launch_with_device(
+            session,
+            app,
+            root,
+            starts_seen,
+            endpoint,
+            |holder, identifier, stage| {
+                pool::Device::lease(holder, identifier, disposable_device, stage)
+            },
+        )
+    }
+    fn launch_with_device(
+        session: &str,
+        app: &Path,
+        root: &Path,
+        starts_seen: exact_session::CarrierStarts,
+        endpoint: impl FnOnce() -> PathBuf,
+        lease_device: impl FnOnce(
+            exact_session_host::lease::Holder,
+            &str,
+            &mut dyn FnMut(&str) -> Result<(), String>,
+        ) -> Result<pool::Device, String>,
     ) -> Result<Self, String> {
         exact_session_host::stage::advance(root, "bundle assembly")?;
         let worker = checked(Resident::preflight(session, app))?;
@@ -159,10 +214,9 @@ impl Ios {
         compiler_inputs.check(&out.join("source"))?;
         let setup = (|| {
             exact_session_host::stage::advance(root, "simulator lease")?;
-            let mut device =
-                pool::Device::lease(holder, &product.identifier, disposable_device, |name| {
-                    exact_session_host::stage::advance(root, name)
-                })?;
+            let mut device = lease_device(holder, &product.identifier, &mut |name| {
+                exact_session_host::stage::advance(root, name)
+            })?;
             exact_apple_tool::simulator::record_lease(&lease, session, Some(&device.id))?;
             let socket = endpoint();
             if socket.exists() {

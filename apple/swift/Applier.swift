@@ -651,6 +651,9 @@ final class SessionView: UIView {
         }
 #endif
 #endif
+#if STATUS_ANNOUNCEMENTS
+        var statusMoves: [UInt32] = []
+#endif
         for n in revision.nodes {
             let old = snapshot.node(n.node), children = Array(revision.children[Int(n.children_offset)..<Int(n.children_offset) + Int(n.children_count)])
 #if HOVER
@@ -665,6 +668,9 @@ final class SessionView: UIView {
             if let old = old, old.generation != n.generation { generations.append(n.node) }
             for child in children where snapshot.parent(child) != Int64(n.node) {
                 geometry.append(child)
+#if STATUS_ANNOUNCEMENTS
+                statusMoves.append(child)
+#endif
 #if COLOUR_SCOPES
                 reparented?.append(child)
 #endif
@@ -722,6 +728,14 @@ final class SessionView: UIView {
         } + revision.removals.compactMap { removal in
             removal.table == SceneTable.chrome.rawValue ? UInt32(truncatingIfNeeded: removal.key) : nil
         }
+#endif
+#if STATUS_ANNOUNCEMENTS
+#if NAVIGATION
+        let statusEntries = navChanged ? entryNodes.sorted() : []
+#else
+        let statusEntries: [UInt32] = []
+#endif
+        let postStatus = statusProjection(snapshot, revision, moved: statusMoves + movedRoots, entries: statusEntries)
 #endif
         if seeded("accepts-wrong-base") && revision.header.whole == 0 {
             _ = exact_snapshot_seed_base(snapshot.raw, revision.raw)
@@ -935,6 +949,9 @@ final class SessionView: UIView {
 #endif
 #if ALERTS
         dialogues.refresh(replaced: Set(generations))
+#endif
+#if STATUS_ANNOUNCEMENTS
+        postStatus()
 #endif
 #if ROUTED_PAINT && OBSERVATION && DEVELOPMENT && !RESIDENT
         observePaintCommit()

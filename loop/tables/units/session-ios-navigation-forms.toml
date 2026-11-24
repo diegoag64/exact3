@@ -1,0 +1,10 @@
+check = "cargo test -p exact-session-ios --test navigation_forms -- --ignored navigation_forms_host_conforms"
+hourly_seconds = 420
+exclusive = ["simulator", "browser"]
+prebuilt = ["cache:apple-resident", "cache:apple-simulator"]
+gate = false
+platform = "macos"
+package = "exact-session-ios"
+paths = ["apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/navigation-forms"]
+reason = "The resident iOS host and both Navigation and Forms publications run on an owned simulator and share the browser journey's loopback port."
+requires = ["xcrun --find simctl", "command -v bun"]
