@@ -125,13 +125,9 @@ impl Mirror {
             self.rows.clear();
         }
         let mut changes = 0;
-        for LookChange {
-            owner,
-            look,
-            change,
-        } in looks.changes(self.since)
-        {
-            let key = (owner.clone(), look);
+        for c in looks.changes(self.since) {
+            let (owner, change) = (c.owner(), c.change());
+            let key = (owner.clone(), c.look());
             let known = match change {
                 Change::Added => self.rows.insert(key),
                 Change::Changed => self.rows.contains(&key),

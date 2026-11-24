@@ -43,6 +43,14 @@ impl<L: Look> LookValue for Buffer<L> {
     }
 }
 
+/// A row's value and value before, as the look `L`.
+#[inline(always)]
+fn typed<'r, L: Look>(
+    (value, before): (&'r dyn Any, Option<&'r dyn Any>),
+) -> Option<(&'r L, Option<&'r L>)> {
+    Some((value.downcast_ref()?, before.and_then(|b| b.downcast_ref())))
+}
+
 impl Clone for Box<dyn LookValue> {
     fn clone(&self) -> Self {
         self.boxed()
@@ -51,11 +59,14 @@ impl Clone for Box<dyn LookValue> {
 pub(crate) type Declaration = (RowKey, Erased, Resolved);
 #[derive(Clone, Default)]
 pub(crate) struct Resolved {
-    slot: usize,
+    pub slot: usize,
     pub born: u64,
     added: bool,
     pub changed: bool,
-    spare: Option<Box<dyn LookValue>>,
+    pub spare: Option<Box<dyn LookValue>>,
+    /// Whether the value staged equals the row at `slot` of birth `born`, when it
+    /// was compared as it was staged.
+    pub same: Option<bool>,
 }
 
 /// A look's entity or keyed instance; instances never allocate entity indexes.
@@ -79,11 +90,93 @@ pub enum Change {
 }
 
 /// One row that a present added, changed or removed: its owner and its look's id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// It borrows the store it came from, and [`LookChange::value`] reads its row
+/// there, at the slot the present recorded, without a search. Where the row is
+/// stays inside the change: it cannot be copied out, built, or given another
+/// owner or look (`tests/look_change.md`).
+#[derive(Clone, Copy)]
 pub struct LookChange<'a> {
-    pub owner: &'a Owner,
-    pub look: u64,
-    pub change: Change,
+    owner: &'a Owner,
+    look: u64,
+    change: Change,
+    looks: &'a Looks,
+    slot: RowAt,
+}
+
+impl<'a> LookChange<'a> {
+    /// The row's owner.
+    #[inline]
+    pub fn owner(&self) -> &'a Owner {
+        self.owner
+    }
+
+    /// The row's look id.
+    #[inline]
+    pub fn look(&self) -> u64 {
+        self.look
+    }
+
+    /// Whether the row was added, changed or removed.
+    #[inline]
+    pub fn change(&self) -> Change {
+        self.change
+    }
+
+    /// The row's value now, and its value before when the latest present changed
+    /// it. `None` when `L` is not the change's look, or when a later present
+    /// removed the row (its removal follows in the log).
+    #[inline]
+    pub fn value<L: Look>(&self) -> Option<(&'a L, Option<&'a L>)> {
+        typed(self.erased(L::ID)?)
+    }
+
+    /// The row's value and value before, untyped, when `look` is the change's.
+    fn erased(&self, look: u64) -> Option<(&'a dyn Any, Option<&'a dyn Any>)> {
+        let row = self.row().filter(|_| look == self.look)?;
+        Some(self.looks.erased(row))
+    }
+
+    fn row(&self) -> Option<&'a Row> {
+        if self.slot.born == 0 {
+            return self.looks.rows.get(&(self.owner.clone(), self.look));
+        }
+        // While the store is borrowed nothing removes or inserts a row. A slot a
+        // present frees is filled no sooner than the next present, and by its end
+        // the log holds no change older than the present that freed it: a slot a
+        // change names holds its row, or nothing when a later present removed it.
+        let row = self.looks.rows.probe(self.slot.slot)?;
+        debug_assert_eq!(row.born, self.slot.born, "a change's slot holds its row");
+        Some(row)
+    }
+}
+
+/// The compile-fail cases of [`LookChange`], each beside its compiling twin.
+#[cfg(doctest)]
+#[doc = include_str!("tests/look_change.md")]
+pub struct LookChangeRefusals;
+
+impl std::fmt::Debug for LookChange<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (owner, look, change) = (self.owner, self.look, self.change);
+        f.debug_struct("LookChange")
+            .field("owner", owner)
+            .field("look", &look)
+            .field("change", &change)
+            .finish()
+    }
+}
+
+/// A row's slot in the look store and the epoch it was inserted at, which together
+/// name one row's life. A `born` of zero names none: the row is searched for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowAt {
+    slot: usize,
+    born: u64,
+}
+
+impl RowAt {
+    const NONE: RowAt = RowAt { slot: 0, born: 0 };
 }
 
 /// One entry of the log of what presents did.
@@ -92,6 +185,7 @@ struct Logged {
     serial: u64,
     key: RowKey,
     change: Change,
+    at: RowAt,
 }
 
 /// A row's key: its owner and its look's id.
@@ -220,12 +314,27 @@ impl Looks {
             owner,
             look: *look,
             change: Change::Added,
+            looks: self,
+            slot: RowAt::NONE,
         });
         added.chain(self.log[from..].iter().map(|e| LookChange {
             owner: &e.key.0,
             look: e.key.1,
             change: e.change,
+            looks: self,
+            slot: e.at,
         }))
+    }
+
+    /// A row's value, and its value before when the latest present changed it.
+    fn erased<'r>(&self, row: &'r Row) -> (&'r dyn Any, Option<&'r dyn Any>) {
+        let before = row.before(self.serial).map(LookValue::as_any);
+        (row.value.as_any(), before)
+    }
+
+    /// As [`Looks::row`], untyped.
+    fn searched(&self, owner: &Owner, look: u64) -> Option<(&dyn Any, Option<&dyn Any>)> {
+        Some(self.erased(self.rows.get(&(owner.clone(), look))?))
     }
 
     /// Applies an overlay row by row; an interrupted view starts its store over.
@@ -240,7 +349,7 @@ impl Looks {
         for (key, mut value, _) in new {
             self.prepare(self.serial);
             let slot = self.locate(&key);
-            let changed = slot.is_none_or(|slot| self.judge(slot, &*value).1);
+            let changed = slot.is_none_or(|slot| self.judge(slot, Some(&*value)).1);
             let mut resolved = self.prepare_row(&key, &*value, (slot, changed), None, false);
             self.record_declaration(&key, &resolved, delta, log_kept);
             self.reserve_publish();
@@ -262,10 +371,7 @@ impl Looks {
     /// A row's current value and its value before the latest present changed it.
     /// The previous value is absent for added or unchanged rows.
     pub fn row<L: Look>(&self, owner: &Owner) -> Option<(&L, Option<&L>)> {
-        let row = self.rows.get(&(owner.clone(), L::ID))?;
-        let before = row.before.as_ref().filter(|_| row.changed == self.serial);
-        let before = before.and_then(|before| before.as_any().downcast_ref());
-        Some((row.value.as_any().downcast_ref()?, before))
+        typed(self.searched(owner, L::ID)?)
     }
 
     /// An entity's look.
@@ -302,7 +408,9 @@ impl Looks {
         &self.breaks
     }
 
-    pub(crate) fn searches(&self) -> u64 {
+    /// Index steps the store has taken finding rows, in a development build.
+    #[doc(hidden)]
+    pub fn searches(&self) -> u64 {
         self.rows.searches()
     }
     pub(crate) fn locate(&self, key: &RowKey) -> Option<usize> {
@@ -327,9 +435,24 @@ impl Looks {
             self.locate(key)
         }
     }
-    pub(crate) fn judge(&self, slot: usize, value: &dyn LookValue) -> (Option<(u32, u32)>, bool) {
+    /// A row's scope, and whether `value` differs from it.
+    pub(crate) fn judge(
+        &self,
+        slot: usize,
+        value: Option<&dyn LookValue>,
+    ) -> (Option<(u32, u32)>, bool) {
         let row = self.rows.at(slot);
-        (row.scope, !row.value.same(value))
+        (row.scope, value.is_some_and(|value| !row.value.same(value)))
+    }
+    /// The value of the row a declaration's retained slot names; `None` when the
+    /// slot no longer names that row. `any` is a seeded fault: any row.
+    pub(crate) fn prejudged(&self, hint: &Resolved, any: bool) -> Option<&dyn LookValue> {
+        if hint.born == 0 {
+            return None;
+        }
+        let row = self.rows.probe(hint.slot);
+        let row = row.filter(|row| any || hint.born == row.born)?;
+        Some(&*row.value)
     }
     pub(crate) fn instance_scope(&self, owner: &Owner) -> Option<(u32, u32)> {
         self.instances.get(owner).map(|(scope, _)| *scope)
@@ -391,6 +514,7 @@ impl Looks {
             added: slot.is_none(),
             changed,
             spare,
+            same: None,
         }
     }
     pub(crate) fn publish(
@@ -475,7 +599,11 @@ impl Looks {
         };
         *count += 1;
         if let Some(change) = change {
-            self.record(key, change);
+            let at = RowAt {
+                slot: resolved.slot,
+                born: resolved.born,
+            };
+            self.record(key, change, at);
         }
     }
     pub(crate) fn remove(&mut self, key: &RowKey, scope: Option<(u32, u32)>, delta: &mut Delta) {
@@ -502,13 +630,14 @@ impl Looks {
             }
         }
         delta.removed += 1;
-        self.record(key, Change::Removed);
+        self.record(key, Change::Removed, RowAt::NONE);
     }
-    pub(crate) fn record(&mut self, key: &RowKey, change: Change) {
+    pub(crate) fn record(&mut self, key: &RowKey, change: Change, at: RowAt) {
         self.pending.push(Logged {
             serial: self.preparing,
             key: key.clone(),
             change,
+            at,
         });
     }
 

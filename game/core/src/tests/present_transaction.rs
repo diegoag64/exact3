@@ -386,7 +386,7 @@ fn deferred_removals_keep_the_declared_change_order() {
     let changes: Vec<_> = sim
         .looks
         .changes(since)
-        .map(|c| (c.owner.clone(), c.change))
+        .map(|c| (c.owner().clone(), c.change()))
         .collect();
     assert_eq!(
         changes,

@@ -371,10 +371,10 @@ fn the_listener(looks: &Looks, seed: Option<Fault>, inspected: &mut u64) -> Opti
     let mut found: Option<Entity> = None;
     for change in looks.changes(0) {
         *inspected += 1;
-        if change.look != Listener::ID || looks.row::<Listener>(change.owner).is_none() {
+        if change.look() != Listener::ID || looks.row::<Listener>(change.owner()).is_none() {
             continue;
         }
-        let Owner::Entity(entity) = change.owner else {
+        let Owner::Entity(entity) = change.owner() else {
             raise(refusal::listener_on_instance());
         };
         match found {
@@ -410,17 +410,18 @@ fn changed(
     let mut listener = over && seed != Some(Fault::ForgetListener);
     for change in looks.changes(since) {
         *inspected += 1;
-        let kind = match (change.look, change.change) {
+        let owner = change.owner();
+        let kind = match (change.look(), change.change()) {
             (Voice::ID, Change::Removed) if outlives => continue,
             (Voice::ID, Change::Removed) => AudioKind::Stop {
-                key: VoiceKey::of(change.owner),
+                key: VoiceKey::of(owner),
             },
             (Voice::ID, added_or_changed) => {
                 // A row a later present removed has no value: its removal follows.
-                let Some((voice, _)) = looks.row::<Voice>(change.owner) else {
+                let Some((voice, _)) = looks.row::<Voice>(owner) else {
                     continue;
                 };
-                let (key, voice) = (VoiceKey::of(change.owner), state(voice, change.owner, read));
+                let (key, voice) = (VoiceKey::of(owner), state(voice, owner, read));
                 match added_or_changed {
                     Change::Added => AudioKind::Start { key, voice },
                     _ => AudioKind::Change { key, voice },

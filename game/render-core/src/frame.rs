@@ -397,9 +397,11 @@ impl Renderer {
         if !(0.0..=1.0).contains(&phase) {
             crate::refusal::frame_phase(phase);
         }
-        let (id, (_, facts)) = (self.id(view), self.seat(sim, view));
+        let (id, (seat, facts)) = (self.id(view), self.seat(sim, view));
+        let arena = seat.arena;
         let math = self.view_math(id, &facts, phase);
-        let mut w = Writer::default();
+        let mut w = self.writer(arena);
+        let reserved = w.bytes.capacity();
         if self.fault(RenderFault::PrepareBeforeCheck) {
             self.gpu.prepare(
                 &mut w,
@@ -607,9 +609,28 @@ impl Renderer {
             settled: phase >= 1.0 || !moving,
             target: key,
         });
+        seat.arena = w.bytes.len();
+        if self.fault(RenderFault::ArenaShared) {
+            let arena = w.bytes.len();
+            self.seats.for_each_mut(|_, seat| seat.arena = arena);
+        }
+        self.counters.arenas_grown += u64::from(w.bytes.capacity() != reserved);
         Frame {
             commands: w.commands,
             bytes: w.bytes,
+        }
+    }
+
+    /// A writer whose byte arena holds `reserve`, what the view's last frame
+    /// wrote, so a steady frame never reallocates it.
+    fn writer(&self, reserve: usize) -> Writer {
+        let reserve = match self.fault(RenderFault::ArenaUnreserved) {
+            true => 0,
+            false => reserve,
+        };
+        Writer {
+            bytes: Vec::with_capacity(reserve),
+            ..Writer::default()
         }
     }
 
@@ -709,7 +730,7 @@ impl Renderer {
     /// texture of that size. A host submits it before it destroys the texture,
     /// and after the frames drawn to it. A view last drawn to it wants a frame.
     pub fn retire(&mut self, target: PresentTarget) -> Frame {
-        let mut w = Writer::default();
+        let mut w = self.writer(0);
         self.gpu.retire(&mut w, &target);
         let key = Gpu::key(&target).0;
         self.seats.for_each_mut(|_, seat| {

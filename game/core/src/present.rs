@@ -62,6 +62,28 @@ impl std::fmt::Display for PresentMismatch {
     }
 }
 
+/// A behaviour of this file broken on purpose, for its check to refuse (LLP
+/// 1177.010 W1). It can be injected in a development build only.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentSeed {
+    /// A staged value's destructor waits for the next present to run.
+    KeepStaged = 56,
+    /// A scope's keys are taken for its last ones, whatever it declared.
+    AssumeSameKeys,
+    /// A value is compared as it is staged with whatever row holds its old slot.
+    PrejudgeAnyRow,
+    /// A column only members read of their own rows is found changed by walking
+    /// all its marks, however few the members.
+    WalkEveryMark,
+    /// A run's pending cleanup is forgotten when its scope is prepared again.
+    ForgetPendingCleanup,
+    /// The members' rows test selects the member ten after each changed one.
+    WrongMembers,
+    /// The cleanup after a retried present leaves what an aborted one prepared.
+    KeepSpares,
+}
+
 /// What one scope declared the last time it ran.
 #[derive(Clone, Default)]
 struct Scope {
@@ -103,6 +125,8 @@ pub(crate) struct Scopes {
     pub unfinished: bool,
     sort: crate::data::SortScratch,
     targets: Vec<u32>,
+    /// A staged value has a destructor to run after publication.
+    drops: bool,
     tick: crate::Tick,
     outside: Dependencies,
     outside_staging: Dependencies,
@@ -147,6 +171,13 @@ pub(crate) struct Run {
     writer: Writer,
     key_peak: usize,
     key_used: usize,
+    /// A value it staged has a destructor, run after publication.
+    drops: bool,
+    /// Its first `declared` keys were its scope's when it last published, and this
+    /// run has declared the same keys in the same places so far.
+    published: bool,
+    same: bool,
+    declared: usize,
 }
 
 impl Run {
@@ -158,7 +189,17 @@ impl Run {
     }
 
     pub fn set<L: Look>(&mut self, owner: Owner, value: L) {
-        let stored = self.declare((owner, L::ID), || Box::new(Buffer::<L>(None)));
+        self.stage(owner, value, None);
+    }
+
+    /// Stages a value, and compares it with the row its declaration last named
+    /// while both are at hand, so the judge need not read either again.
+    fn stage<L: Look>(&mut self, owner: Owner, value: L, looks: Judge) {
+        self.drops |= std::mem::needs_drop::<L>();
+        let at = self.declare((owner, L::ID), || Box::new(Buffer::<L>(None)));
+        let (_, stored, resolved) = &mut self.rows[at];
+        let row = looks.and_then(|(looks, any)| looks.prejudged(resolved, any));
+        resolved.same = row.map(|row| row.as_any().downcast_ref::<L>() == Some(&value));
         if let Some(buffer) = (&mut **stored as &mut dyn std::any::Any).downcast_mut::<Buffer<L>>()
         {
             buffer.0 = Some(value);
@@ -167,7 +208,7 @@ impl Run {
         }
     }
 
-    fn declare(&mut self, key: RowKey, empty: fn() -> Erased) -> &mut Erased {
+    fn declare(&mut self, key: RowKey, empty: fn() -> Erased) -> usize {
         let at = self.rows[..self.used]
             .iter()
             .position(|(k, _, _)| *k == key)
@@ -175,11 +216,13 @@ impl Run {
         self.used += usize::from(at == self.used);
         if at == self.rows.len() {
             self.rows.push((key, empty(), Default::default()));
+            self.same = false;
         } else if self.rows[at].0 != key {
             self.rows[at].0 = key;
             self.rows[at].2.born = 0;
+            self.same = false;
         }
-        &mut self.rows[at].1
+        at
     }
 
     pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
@@ -197,7 +240,11 @@ impl Run {
                 scope: (0, self.scope.1),
                 key: self.writer.as_bytes().into(),
             });
-        Instance { owner, run: self }
+        Instance {
+            owner,
+            run: self,
+            looks: None,
+        }
     }
 }
 
@@ -205,12 +252,17 @@ impl Run {
 pub struct Instance<'a> {
     run: &'a mut Run,
     owner: Owner,
+    looks: Judge<'a>,
 }
+
+/// The look store a staged value is compared with, and whether that comparison
+/// is seeded to take any row at the old slot.
+type Judge<'a> = Option<(&'a Looks, bool)>;
 
 impl Instance<'_> {
     /// Sets a look on the instance.
     pub fn look<L: Look>(self, value: L) -> Self {
-        self.run.set(self.owner.clone(), value);
+        self.run.stage(self.owner.clone(), value, self.looks);
         self
     }
 }
@@ -218,12 +270,17 @@ impl Instance<'_> {
 /// What the world's scope declares: instances, and the resources it depends on.
 pub struct GlobalOut<'a> {
     run: &'a mut Run,
+    looks: Judge<'a>,
 }
 
 impl GlobalOut<'_> {
     /// A keyed instance, replaced when redeclared and removed when omitted.
     pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
-        self.run.instance(key)
+        let looks = self.looks;
+        Instance {
+            looks,
+            ..self.run.instance(key)
+        }
     }
 
     /// Reads a resource, recording a dependency that reruns this scope on writes.
@@ -256,7 +313,10 @@ impl std::ops::DerefMut for Out<'_> {
 impl Out<'_> {
     /// Sets a look on the scope's entity.
     pub fn look<L: Look>(&mut self, value: L) -> &mut Self {
-        self.global.run.set(Owner::Entity(self.entity), value);
+        let looks = self.global.looks;
+        self.global
+            .run
+            .stage(Owner::Entity(self.entity), value, looks);
         self
     }
 }
@@ -296,6 +356,7 @@ impl Present<'_> {
     fn finish_scope(&mut self, index: usize) {
         let (group, key) = self.scopes.staging[index].scope;
         let group = group as usize;
+        let retain = self.scopes.fault(PresentFault::RetainDeclarations);
         let run = &mut self.scopes.staging[index];
         let g = &mut self.scopes.groups[group];
         let entry = if key == u32::MAX {
@@ -313,6 +374,17 @@ impl Present<'_> {
         }
         if !run.keys.is_empty() || run.used == 0 {
             std::mem::swap(&mut old.rows, &mut run.keys);
+        }
+        run.published = run.live;
+        if !retain {
+            let (own, other) = match run.live {
+                true => (old.reads.own.len(), old.reads.other.len()),
+                false => (0, 0),
+            };
+            run.reads.clear();
+            run.reads.contract(own, other);
+            run.keys.clear();
+            contract(&mut run.keys, run.used);
         }
         let removed = !run.live;
         if removed {
@@ -337,28 +409,36 @@ impl Present<'_> {
 
     fn judge_publish(&mut self) {
         self.looks.prepare(self.looks.serial() + 1);
+        let retain = self.scopes.fault(PresentFault::RetainDeclarations);
         let judging = self.scopes.staging.ordered(
             &self.scopes.active,
             |run| run.used,
             |run, r| &run.rows[r].0,
-            self.scopes.fault(PresentFault::RetainDeclarations),
+            retain,
         );
         let mut previous: Option<(usize, usize)> = None;
         for &(i, r) in &judging {
             self.scopes.count(|c| c.judgments += 1);
             let run = &self.scopes.staging[i];
             let (key, value, resolved) = &run.rows[r];
-            let slot = self.looks.resolve(
-                key,
-                resolved,
-                self.scopes.fault(PresentFault::StaleLookSlot),
-                self.scopes.fault(PresentFault::SearchRetainedSlot),
-            );
+            let slot = match resolved.same {
+                Some(_) => Some(resolved.slot),
+                None => self.looks.resolve(
+                    key,
+                    resolved,
+                    self.scopes.fault(PresentFault::StaleLookSlot),
+                    self.scopes.fault(PresentFault::SearchRetainedSlot),
+                ),
+            };
             if self.scopes.fault(PresentFault::SecondLookup) {
                 std::hint::black_box(self.looks.locate(key));
             }
-            let (owner, changed) =
-                slot.map_or((None, true), |slot| self.looks.judge(slot, &**value));
+            let (owner, changed) = match (slot, resolved.same) {
+                (Some(slot), Some(same)) => (self.looks.judge(slot, None).0, !same),
+                (slot, _) => {
+                    slot.map_or((None, true), |slot| self.looks.judge(slot, Some(&**value)))
+                }
+            };
             let instance = matches!(key.0, Owner::Instance { .. });
             let owner = if instance {
                 self.looks.instance_scope(&key.0)
@@ -421,9 +501,13 @@ impl Present<'_> {
             }
             previous = Some((i, r));
         }
+        let mut departures = 0;
+        let retain = self.scopes.fault(PresentFault::RetainDeclarations);
+        let assume_same = self.scopes.seeded(PresentSeed::AssumeSameKeys);
         for &i in &self.scopes.active {
             let run = &mut self.scopes.staging[i];
             let mut delta = Delta::default();
+            departures += usize::from(!run.live);
             for r in 0..run.used {
                 let (key, _, resolved) = &run.rows[r];
                 self.looks.record_declaration(
@@ -438,10 +522,12 @@ impl Present<'_> {
             self.report.kept += delta.kept;
             let g = &mut self.scopes.groups[run.scope.0 as usize];
             let old = g.scope(run.scope.1).unwrap();
-            if !old
-                .rows
-                .iter()
-                .eq(run.rows[..run.used].iter().map(|(key, _, _)| key))
+            let same = run.same && run.used == run.declared || assume_same;
+            if !same
+                && !old
+                    .rows
+                    .iter()
+                    .eq(run.rows[..run.used].iter().map(|(key, _, _)| key))
             {
                 run.keys
                     .extend(run.rows[..run.used].iter().map(|(key, _, _)| key.clone()));
@@ -464,31 +550,22 @@ impl Present<'_> {
                 }
             }
             self.report.removed += delta.removed;
-        }
-        let retain = self.scopes.fault(PresentFault::RetainStorage);
-        let departures = self
-            .scopes
-            .active
-            .iter()
-            .filter(|i| !self.scopes.staging[**i].live)
-            .count();
-        for g in &mut self.scopes.groups {
-            g.scopes
-                .reserve_removals(departures.min(g.scopes.pages.len()));
-            g.users.contract(self.scopes.epoch, retain);
-        }
-        if !self.scopes.fault(PresentFault::RetainDeclarations) {
-            for &i in &self.scopes.active {
-                let run = &mut self.scopes.staging[i];
+            if !retain {
                 if run.key_peak > 4 * run.key_used.max(1) {
                     run.writer = Writer::default();
                     run.key_peak = 0;
                 }
                 contract(&mut run.rows, run.used);
                 contract(&mut run.keys, run.used);
-                run.reads
-                    .contract(run.reads.own.len(), run.reads.other.len());
+                let (own, other) = (run.reads.own.len(), run.reads.other.len());
+                run.reads.contract(own, other);
             }
+        }
+        let retain = self.scopes.fault(PresentFault::RetainStorage);
+        for g in &mut self.scopes.groups {
+            g.scopes
+                .reserve_removals(departures.min(g.scopes.pages.len()));
+            g.users.contract(self.scopes.epoch, retain);
         }
         self.scopes.staging.reserve_releases(departures);
         self.looks.reserve_publish();
@@ -572,6 +649,7 @@ impl Present<'_> {
         let old_rule = self.scopes.fault(PresentFault::AnyOwnerMark)
             || self.scopes.fault(PresentFault::GatherBySort);
         let unrelated = self.scopes.fault(PresentFault::GatherUnrelated);
+        let wrong = self.scopes.seeded(PresentSeed::WrongMembers);
         for (slot, column) in w.world.store.columns().iter().enumerate() {
             let [own, cross, whole] = g.columns[slot];
             if own + cross + whole == 0
@@ -588,6 +666,33 @@ impl Present<'_> {
                 continue;
             }
             self.scopes.count(|c| c.visited += 1);
+            // A column read only by members, of their own rows: when the members
+            // are on under a quarter of the world's pages, and the column has more
+            // marked pages than they are on, their rows are tested and the marks
+            // are not walked.
+            let pages = g.scopes.pages.len();
+            let since = self.scopes.since;
+            if cross + whole == 0
+                && member != Some(slot)
+                && !(old_rule || unrelated || self.scopes.seeded(PresentSeed::WalkEveryMark))
+                && pages * 4 < w.world.len().div_ceil(512)
+                && column.marked_pages(since.0).nth(pages).is_some()
+            {
+                for index in g
+                    .scopes
+                    .pages
+                    .iter()
+                    .flat_map(|page| page * 512..page * 512 + 512)
+                {
+                    if g.scopes.get(index).is_some_and(|s| s.reads.has(slot)) {
+                        self.scopes.count(|c| c.visited += 1);
+                        if column.row_marked(index, since) {
+                            targets.push(index + 10 * u32::from(wrong));
+                        }
+                    }
+                }
+                continue;
+            }
             let mut marked = column.marked(self.scopes.since.0).peekable();
             if whole > 0 && marked.peek().is_some() {
                 self.users(g, Dep::Column(slot), &mut targets);
@@ -748,6 +853,7 @@ impl Present<'_> {
             let stage = self.prepare(group, index, found.is_some());
             if let Some((value, entity)) = found {
                 let recorder = w.recorder.expect("present has a recorder");
+                let looks = self.prejudges().then_some((&*self.looks, self.any_row()));
                 let run = &mut self.scopes.staging[stage];
                 std::mem::swap(&mut *recorder.reads.borrow_mut(), &mut run.reads);
                 recorder.owner.set(Some(entity));
@@ -757,13 +863,14 @@ impl Present<'_> {
                     entity,
                     value,
                     &mut Out {
-                        global: GlobalOut { run },
+                        global: GlobalOut { run, looks },
                         entity,
                     },
                 );
                 drop(recording);
                 std::mem::swap(&mut *recorder.reads.borrow_mut(), &mut run.reads);
                 self.work.add(Count::LookRowsWritten, run.used as u64);
+                self.scopes.drops |= self.scopes.staging[stage].drops;
                 let (count, runs) = if always {
                     (Count::ScopesAlways, &mut self.report.scopes_always)
                 } else {
@@ -783,6 +890,14 @@ impl Present<'_> {
             }
         }
         self.scopes.targets = targets;
+    }
+
+    fn prejudges(&self) -> bool {
+        !self.scopes.fault(PresentFault::SearchRetainedSlot)
+    }
+
+    fn any_row(&self) -> bool {
+        self.scopes.seeded(PresentSeed::PrejudgeAnyRow)
     }
 
     /// Runs one scope per entity with `C`, replacing its declarations on each
@@ -819,16 +934,18 @@ impl Present<'_> {
             }
         }
         let stage = self.prepare(group, u32::MAX, true);
+        let looks = self.prejudges().then_some((&*self.looks, self.any_row()));
         let run = &mut self.scopes.staging[stage];
         let recorder = read.recorder.expect("present has a recorder");
         std::mem::swap(&mut *recorder.reads.borrow_mut(), &mut run.reads);
         recorder.owner.set(None);
         recorder.active.set(true);
         let recording = Recording(recorder);
-        scope(&mut GlobalOut { run });
+        scope(&mut GlobalOut { run, looks });
         drop(recording);
         std::mem::swap(&mut *recorder.reads.borrow_mut(), &mut run.reads);
         self.work.add(Count::LookRowsWritten, run.used as u64);
+        self.scopes.drops |= self.scopes.staging[stage].drops;
         self.work.add(Count::ScopesRerun, 1);
         self.report.scopes_rerun += 1;
     }
@@ -836,6 +953,7 @@ impl Present<'_> {
     fn prepare(&mut self, group: usize, key: u32, live: bool) -> usize {
         let fresh = self.scopes.fault(PresentFault::FreshRun)
             || self.scopes.fault(PresentFault::AllocateDeclarations);
+        let forget = self.scopes.seeded(PresentSeed::ForgetPendingCleanup);
         let g = &mut self.scopes.groups[group];
         let entry = if key == u32::MAX {
             &mut g.world
@@ -858,7 +976,11 @@ impl Present<'_> {
         }
         run.live = live;
         run.scope = (group as u32, key);
+        (run.same, run.declared, run.published) = (run.published, run.used, false);
         run.used = 0;
+        // A run that aborted keeps what it staged until a cleanup clears it.
+        run.drops &= !forget;
+        self.scopes.drops |= run.drops;
         run.key_used = 0;
         run.keys.clear();
         run.reads.clear();
@@ -913,6 +1035,7 @@ pub(crate) fn present(
         .map(|(_, dep)| dep);
     scopes.epoch += 1;
     scopes.active.clear();
+    scopes.drops = false;
     for g in &mut scopes.groups {
         g.called = false;
     }
@@ -1057,23 +1180,19 @@ pub(crate) fn present(
         );
         contract(&mut scopes.outside_epochs, scopes.outside.other.len());
     }
-    for at in 0..scopes.active.len() {
-        let i = scopes.active[at];
+    // What publication put in the staged buffers is dropped now, game code and all,
+    // with what an aborted preparation cloned and left in a row no run declares.
+    let drops = scopes.drops && !scopes.seeded(PresentSeed::KeepStaged);
+    let spares = !scopes.seeded(PresentSeed::KeepSpares);
+    for &i in scopes.active.iter().filter(|_| drops) {
         let run = &mut scopes.staging[i];
-        for (_, value, _) in &mut run.rows {
+        for (_, value, resolved) in run.rows.iter_mut().filter(|_| run.drops) {
             value.clear();
+            if spares {
+                drop(resolved.spare.take());
+            }
         }
-        if !scopes.fault(PresentFault::RetainDeclarations) {
-            let run = &mut scopes.staging[i];
-            run.reads.clear();
-            let current = scopes.groups[run.scope.0 as usize].scope(run.scope.1);
-            run.reads.contract(
-                current.map_or(0, |s| s.reads.own.len()),
-                current.map_or(0, |s| s.reads.other.len()),
-            );
-            run.keys.clear();
-            contract(&mut run.keys, run.used);
-        }
+        run.drops = false;
     }
     if !scopes.fault(PresentFault::RetainStorage) {
         let mut reserve = scopes.groups.iter().map(|g| g.scopes.pages.len()).sum();
@@ -1105,6 +1224,13 @@ impl Scopes {
         false
     }
 
+    fn seeded(&self, _seed: PresentSeed) -> bool {
+        #[cfg(debug_assertions)]
+        return self.faults.get() >> _seed as u32 & 1 != 0;
+        #[cfg(not(debug_assertions))]
+        false
+    }
+
     fn count(&self, _add: impl FnOnce(&mut PresentWork)) {
         #[cfg(debug_assertions)]
         {
@@ -1129,6 +1255,20 @@ impl Scopes {
     #[cfg(debug_assertions)]
     pub fn inject(&self, fault: PresentFault) {
         self.faults.set(self.faults.get() | (1 << fault as u32));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn seed(&self, seed: PresentSeed) {
+        self.faults.set(self.faults.get() | (1 << seed as u32));
+    }
+}
+
+#[cfg(debug_assertions)]
+impl crate::Sim {
+    /// Breaks a behaviour of `present` on purpose, for a check to refuse.
+    #[doc(hidden)]
+    pub fn seed_present(&self, seed: PresentSeed) {
+        self.scopes.seed(seed);
     }
 }
 
@@ -1168,8 +1308,7 @@ fn change_reads(columns: &mut [[u32; 3]], kinds: &mut [u32], reads: &Dependencie
             *count -= 1;
         }
     };
-    for (word, bits) in reads.own.iter().enumerate() {
-        let mut bits = *bits;
+    for (word, mut bits) in reads.words().enumerate() {
         while bits != 0 {
             change(&mut columns[word * 64 + bits.trailing_zeros() as usize][0]);
             bits &= bits - 1;

@@ -204,7 +204,7 @@ pub use outbox::{Cue, CueKey, CueKind, Delivery, Message, Outbound, Policy};
 pub use pose::{list, Transform, WorldPose};
 pub use present::{
     GlobalOut, Instance, Key, Out, Present, PresentFault, PresentMismatch, PresentReport,
-    PresentWork, Settings,
+    PresentSeed, PresentWork, Settings,
 };
 pub use read::Read;
 #[cfg(debug_assertions)]

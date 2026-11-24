@@ -2,33 +2,38 @@
   "nightly": {
     "total": 155329,
     "grow": [
-      {"bytes": 580, "for": "What the 2D crate's per-view options and its refused-sync handling left inside the allowance (506), and a control refusal's name carried as an argument (74)."}
+      {"bytes": 580, "for": "What the 2D crate's per-view options and its refused-sync handling left inside the allowance (506), and a control refusal's name carried as an argument (74)."},
+      {"bytes": 1196, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."}
     ]
   },
   "stable": {
     "total": 176271,
     "grow": [
-      {"bytes": 582, "for": "What the 2D crate's per-view options and its refused-sync handling left inside the allowance (506), and a control refusal's name carried as an argument (74)."}
+      {"bytes": 582, "for": "What the 2D crate's per-view options and its refused-sync handling left inside the allowance (506), and a control refusal's name carried as an argument (74)."},
+      {"bytes": 1167, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."}
     ]
   },
   "lantern-field": {
     "total": 211230,
     "grow": [
-      {"bytes": 3134, "for": "world-space SCORE text label in lantern-field"}
+      {"bytes": 3134, "for": "world-space SCORE text label in lantern-field"},
+      {"bytes": 1587, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."}
     ]
   },
   "lantern-field-stable": {
     "total": 248161,
     "grow": [
       {"bytes": 3186, "for": "world-space SCORE text label in lantern-field"},
-      {"bytes": 617, "for": "Collision's derived state and hierarchy links are written through the engine's door, so a scene cannot write them."}
+      {"bytes": 617, "for": "Collision's derived state and hierarchy links are written through the engine's door, so a scene cannot write them."},
+      {"bytes": 1408, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."}
     ]
   },
   "sounding-nightly": {
     "total": 197850,
     "grow": [
       {"bytes": 732, "for": "The audio thread's refusals are of fixed size, written through the shared encoder into storage reserved at start; the session's deliveries carry each reader's session, each entry's history and each load's mark; a page session keeps its own refusal table."},
-      {"bytes": 2899, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."}
+      {"bytes": 2899, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."},
+      {"bytes": 1982, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."}
     ]
   },
   "sounding-stable": {
@@ -36,7 +41,8 @@
     "grow": [
       {"bytes": 786, "for": "The audio thread's refusals are of fixed size, written through the shared encoder into storage reserved at start; the session's deliveries carry each reader's session, each entry's history and each load's mark; a page session keeps its own refusal table."},
       {"bytes": 2988, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."},
-      {"bytes": 566, "for": "What the text and scenario lanes left inside the allowance (291), and collision's derived state and hierarchy links written through the engine's door, so a scene cannot write them (275)."}
+      {"bytes": 566, "for": "What the text and scenario lanes left inside the allowance (291), and collision's derived state and hierarchy links written through the engine's door, so a scene cannot write them (275)."},
+      {"bytes": 1351, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."}
     ]
   }
 }

@@ -236,7 +236,7 @@ impl Scene {
             .sim
             .looks()
             .changes(serial)
-            .filter(|c| c.change == exact_game_core::Change::Changed)
+            .filter(|c| c.change() == exact_game_core::Change::Changed)
             .count() as u64;
         if let Some(n) = self.changing.filter(|_| serial != 0) {
             assert_eq!(changed, n, "every cube changes its look");
@@ -285,7 +285,7 @@ impl Scene {
                 self.sim
                     .looks()
                     .changes(serial)
-                    .filter(|c| c.change == exact_game_core::Change::Changed)
+                    .filter(|c| c.change() == exact_game_core::Change::Changed)
                     .count() as u64,
                 n
             );

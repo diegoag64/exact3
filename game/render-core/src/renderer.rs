@@ -6,7 +6,7 @@ use crate::gpu::Gpu;
 use crate::looks::Place;
 use crate::pixel::PixelHook;
 use crate::poses::{encode_into, Poses, Scope, ScopeKey, ViewKey, POSE_BYTES};
-use crate::producer::{Changes, Producer, Records, Registered, Registrar};
+use crate::producer::{Changes, LookRow, Producer, Records, Registered, Registrar};
 use crate::records::Store;
 use crate::shader::Shader;
 use exact_game_core::data::{KeyMap, KeySet, OrderedSet};
@@ -34,6 +34,8 @@ pub struct RenderCounters {
     pub producer_pose_probes: u64,
     /// Comparisons in the record key index, in development builds.
     pub record_key_comparisons: u64,
+    /// Uses of payloads and pose runs counted again, in development builds.
+    pub record_uses_counted: u64,
     /// Sparse pose-set visits during pose updates and finishes, in development builds.
     pub pose_set_visits: u64,
     /// Keyed operations on the pose membership ordered maps (each `get`, `get_mut`,
@@ -52,6 +54,9 @@ pub struct RenderCounters {
     /// Bytes frames wrote to buffers and textures: what syncs marked, what a frame
     /// that makes or grows a buffer writes whole, and each pass's uniforms.
     pub frame_bytes: u64,
+    /// Frames whose byte arena grew past what was reserved for it: what the
+    /// view's last frame wrote.
+    pub arenas_grown: u64,
     pub draws: u64,
     pub passes: u64,
 }
@@ -134,7 +139,19 @@ pub enum RenderFault {
     OmitMapWriteLookups,
     ExtraPoseLookup,
     PoseRunRepeatsFirst,
+    /// A changed look's value is searched for by its key.
+    SearchChangedLook,
+    /// A world record of an entity is found through the ordered key index.
+    RecordKeySearch,
+    /// A record that names the payload it named counts that use again.
+    RenameUnchanged,
     PixelOptionsAsleep,
+    /// A scope's keys are listed from the ordered map alone.
+    KeysFromMap,
+    /// A frame's byte arena starts empty, whatever the last frame wrote.
+    ArenaUnreserved,
+    /// A view's frame reserves what the last frame of any view wrote.
+    ArenaShared,
 }
 
 /// One producer, what it registered and its records.
@@ -164,6 +181,8 @@ pub(crate) struct Seat {
     pub epoch: u64,
     /// The last frame drawn for the view.
     pub stamp: Option<Stamp>,
+    /// The bytes the view's last frame wrote, reserved for its next.
+    pub arena: usize,
 }
 
 /// Turns one world's changed poses and looks into frames of device commands. It is
@@ -192,7 +211,6 @@ pub struct Renderer {
     /// Reused by synchronization and frame sorts after their largest call.
     pub(crate) sort: exact_game_core::data::SortScratch,
     breaks: Vec<u32>,
-    look_rows: Vec<(Owner, u64)>,
     /// Advances at each sync that changed what every view shows, and at a rebuild.
     pub(crate) epoch: u64,
     state: PoseMap,
@@ -224,7 +242,6 @@ impl Renderer {
             last_sync: 0,
             sort: exact_game_core::data::SortScratch::new(),
             breaks: Vec::new(),
-            look_rows: Vec::new(),
             epoch: 0,
             state: PoseMap::default(),
             moved_entities: Vec::new(),
@@ -334,6 +351,9 @@ impl Renderer {
     pub fn inject(&mut self, fault: RenderFault) {
         self.faults |= 1 << fault as u32;
         self.gpu.faults = self.faults;
+        for slot in &mut self.slots {
+            slot.store.faults = self.faults;
+        }
         self.poses.reallocate = self.fault(RenderFault::AllocatingPoseSets);
         self.poses.collide = self.fault(RenderFault::InstanceTakesEntitySlot);
         self.poses.dense_sets = self.fault(RenderFault::DensePoseSets);
@@ -629,37 +649,44 @@ impl Renderer {
         breaks: bool,
     ) {
         let over = since.is_none_or(|since| looks.starts_over(since));
-        let mut rows = std::mem::take(&mut self.look_rows);
-        rows.clear();
-        if over {
-            rows.extend(std::mem::take(known).iter().cloned());
+        let given = match over {
+            true => std::mem::take(known),
+            false => OrderedSet::new(),
+        };
+        let mut rows = Rows::new();
+        for (owner, look) in given.iter() {
+            rows.push(&self.producer_of, LookRow::Known(owner, *look));
         }
         for change in looks.changes(since.unwrap_or(0)) {
-            if change.look != Place::ID && !self.producer_of.contains_key(change.look) {
+            if change.look() != Place::ID && !self.producer_of.contains_key(change.look()) {
                 continue;
             }
-            let key = (change.owner.clone(), change.look);
-            match change.change {
-                Change::Added => drop(known.insert(key.clone())),
-                Change::Removed => drop(known.remove(&key)),
+            match change.change() {
+                Change::Added => drop(known.insert((change.owner().clone(), change.look()))),
+                Change::Removed => drop(known.remove(&(change.owner().clone(), change.look()))),
                 Change::Changed => {}
             }
-            rows.push(key);
+            rows.push(&self.producer_of, LookRow::Changed(change));
         }
         if over {
-            exact_game_core::data::shared_sort_by_with(&mut rows, &mut self.sort, Ord::cmp);
-            rows.dedup();
+            for rows in &mut rows.by {
+                let sort = &mut self.sort;
+                exact_game_core::data::shared_sort_by_with(rows, sort, |a, b| {
+                    a.order().cmp(&b.order())
+                });
+                rows.dedup_by(|a, b| a.key() == b.key());
+            }
         }
         // With no changed look, a producer is still synced when one of its owners moved.
-        if rows.is_empty()
+        if rows.by.iter().all(Vec::is_empty)
+            && rows.placed.is_empty()
             && self.slots.iter().all(|slot| slot.moved.is_empty())
             && !self.fault(RenderFault::ProbeEveryMover)
         {
-            self.look_rows = rows;
             self.reorder_scope(scope);
             return;
         }
-        self.look_rows = self.draw_looks(scope, looks, rows, breaks, false);
+        self.draw_looks(scope, looks, rows, breaks, false);
         self.reorder_scope(scope);
     }
 
@@ -674,23 +701,16 @@ impl Renderer {
     }
 
     /// Has each row's producer turn it into records, then places the instances.
-    fn draw_looks(
+    fn draw_looks<'a>(
         &mut self,
         scope: Scope,
-        looks: &Looks,
-        rows: Vec<(Owner, u64)>,
+        looks: &'a Looks,
+        rows: Rows<'a>,
         breaks: bool,
         gone: bool,
-    ) -> Vec<(Owner, u64)> {
-        let mut by = vec![Vec::new(); self.slots.len()];
-        let mut placed = Vec::new();
-        let mut rows = rows;
-        for (owner, look) in rows.drain(..) {
-            match self.producer_of.get(look) {
-                Some(&producer) => by[producer as usize].push((owner, look)),
-                None => placed.push(owner),
-            }
-        }
+    ) {
+        let Rows { mut by, mut placed } = rows;
+        by.resize_with(self.slots.len(), Vec::new);
         for owner in &placed {
             if let Some(slot) = self.poses.slot(&(scope, owner.clone())) {
                 let now = looks
@@ -713,13 +733,14 @@ impl Renderer {
         let scan = self.fault(RenderFault::PoseScan);
         let physical = self.fault(RenderFault::PhysicalPoseComparison);
         let probe_all = self.fault(RenderFault::ProbeEveryMover);
+        let search = self.fault(RenderFault::SearchChangedLook);
         // Bounded by the world's scope plus the renderer's attached views.
         let mut shared = KeySet::new();
         for (producer, (slot, rows)) in self.slots.iter_mut().zip(&by).enumerate() {
             let stale: Vec<_> = rows
                 .iter()
                 .filter(|_| physical)
-                .filter_map(|(owner, _)| match owner {
+                .filter_map(|row| match row.key().0 {
                     Owner::Entity(e) => Some((e.index, self.poses.pair(e.index).1)),
                     _ => None,
                 })
@@ -773,6 +794,7 @@ impl Renderer {
                 looks,
                 rows,
                 gone,
+                search,
                 moved: &moved,
                 pose: (slot.registered.wants_poses || slot.registered.pose_order.is_some())
                     .then_some(&pose as &dyn Fn(&Owner) -> Pose),
@@ -824,7 +846,6 @@ impl Renderer {
                 None => self.write_pose(slot, Pose::IDENTITY, true),
             }
         }
-        rows
     }
 
     /// What a host calls: steps the simulation `n` ticks, and after each of the
@@ -872,8 +893,11 @@ impl Renderer {
         let Some(seat) = seat.filter(|_| !self.fault(RenderFault::ForgetKeeps)) else {
             return;
         };
-        let rows = seat.known.iter().cloned().collect();
-        drop(self.draw_looks(Some(view), &Looks::default(), rows, false, true));
+        let mut rows = Rows::new();
+        for (owner, look) in seat.known.iter() {
+            rows.push(&self.producer_of, LookRow::Known(owner, *look));
+        }
+        self.draw_looks(Some(view), &Looks::default(), rows, false, true);
         // What a producer left of the view goes too.
         for (producer, slot) in self.slots.iter_mut().enumerate() {
             for key in slot.store.keys(Some(view)) {
@@ -909,6 +933,8 @@ impl Renderer {
         {
             counters.record_key_comparisons =
                 self.slots.iter().map(|s| s.store.key_comparisons()).sum();
+            let uses = self.slots.iter().map(|s| s.store.uses_counted.get());
+            counters.record_uses_counted = uses.sum();
             let (v, l, w, s) = self.poses.counters();
             (counters.pose_set_visits, counters.pose_set_lookups) = (v, l);
             (counters.pose_mirror_writes, counters.free_run_steps) = (w, s);
@@ -1067,6 +1093,34 @@ impl PoseMap {
                 users.push((producer, scope, owner, record, 1));
                 self.sub_count += 1;
             }
+        }
+    }
+}
+
+/// The rows a sync gives each producer, and the owners whose places changed.
+struct Rows<'a> {
+    by: Vec<Vec<LookRow<'a>>>,
+    placed: Vec<Owner>,
+}
+
+impl<'a> Rows<'a> {
+    /// Allocates nothing until a row is pushed.
+    fn new() -> Rows<'a> {
+        Rows {
+            by: Vec::new(),
+            placed: Vec::new(),
+        }
+    }
+    fn push(&mut self, producer_of: &KeyMap<u64, u32>, row: LookRow<'a>) {
+        match producer_of.get(row.key().1) {
+            Some(&producer) => {
+                let at = producer as usize;
+                if self.by.len() <= at {
+                    self.by.resize_with(at + 1, Vec::new);
+                }
+                self.by[at].push(row);
+            }
+            None => self.placed.push(row.key().0.clone()),
         }
     }
 }

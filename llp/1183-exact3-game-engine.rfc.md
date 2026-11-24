@@ -346,6 +346,8 @@ The margin of a half is **missed**. With one cube in a hundred turning, and with
 - **Sound in a browser.** The mixer runs on the audio thread from commands stamped with their tick; a held clock renders a script to the samples the offline mixer gives on both architectures.
 - **Words and pixel art.** A text writes the glyphs whose cell or position changed; a view can be drawn at a whole multiple of a virtual size with one rounding rule in the report and the shader.
 - **Scenarios** save and load, roll back and replay as steps, and one frozen drive runs natively and as wasm from the same bytes.
+- **Presentation that follows change, at its worst case.** A present records where each changed look's row is and a sync reads it there; a world record of an entity is found from the entity's index and written in place; a scope of few members is judged from its members' rows. With every one of 64,000 looks changing each tick, a frame fell from about 52 ms to about 19 (the renderer's sync from 36 ms to 4.4), and a steady frame of 1,000 looks reads 1.2 µs with its byte arena reserved at what the view's last frame wrote. A change borrows the store it came from and reads its own row, so pairing a row with another owner does not compile. The tick's own bar is still missed (about 10 ms against 7.5 at that size).
+- **Scenes, first part.** A game's content text is checked against the description its logic build exports, with no compiler: about 50 µs for the first game's file and 15 ms for 10,000 entities. LLP 1183.004 holds it.
 
 The engine is not on M2's scored lines; LLP 1177 §5 lists none for it. It is built beside M1 because it is optional by construction: nothing in exact3's gate, size ratchets or launch reads it unless an app names a game.
 

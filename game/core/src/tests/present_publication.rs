@@ -62,7 +62,7 @@ fn scene(w: &Read, p: &mut Present, control: &Rc<Control>) {
 fn changes(looks: &Looks, since: u64) -> Vec<(Owner, u64, Change)> {
     looks
         .changes(since)
-        .map(|c| (c.owner.clone(), c.look, c.change))
+        .map(|c| (c.owner().clone(), c.look(), c.change()))
         .collect()
 }
 fn panic_text(panic: Box<dyn std::any::Any + Send>) -> String {

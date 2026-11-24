@@ -13,7 +13,7 @@ use crate::view::ViewMath;
 use crate::RenderCounters;
 use exact_game_core::data::KeySet;
 use exact_game_core::math::Pose;
-use exact_game_core::{Look, Looks, Owner};
+use exact_game_core::{Look, LookChange, Looks, Owner};
 use exact_gpu_device::{Filter, VertexFormat};
 use std::ops::Range;
 
@@ -375,9 +375,10 @@ impl Registrar<'_> {
 /// Buffer rotation never changes the value returned by `pose`.
 pub struct Changes<'a> {
     pub(crate) looks: &'a Looks,
-    pub(crate) rows: &'a [(Owner, u64)],
+    pub(crate) rows: &'a [LookRow<'a>],
     /// Every row is gone: the view they were declared in is.
     pub(crate) gone: bool,
+    pub(crate) search: bool,
     pub(crate) moved: &'a [(Owner, Pose)],
     pub(crate) pose: Option<&'a dyn Fn(&Owner) -> Pose>,
 }
@@ -399,9 +400,42 @@ impl<'a> Changes<'a> {
     /// when the row is gone. A row may be yielded more than once, and after a
     /// restore every row the producer was given is yielded again.
     pub fn of<L: Look>(&self) -> impl Iterator<Item = (&'a Owner, Option<&'a L>)> + '_ {
-        let rows = self.rows.iter().filter(|(_, look)| *look == L::ID);
-        let value = |owner| self.looks.row::<L>(owner).filter(|_| !self.gone);
-        rows.map(move |(owner, _)| (owner, value(owner).map(|row| row.0)))
+        let rows = self.rows.iter().filter(|row| row.key().1 == L::ID);
+        let value =
+            |row: &'a LookRow<'a>| row.value(self.looks, self.search).filter(|_| !self.gone);
+        rows.map(move |row| (row.key().0, value(row)))
+    }
+}
+
+/// A row a producer is given: a change, which reads its own row, or a key it was
+/// given before. A store that starts over yields each of its rows as a change,
+/// which the key gives way to, so a key left over is a row gone.
+#[derive(Clone, Copy)]
+pub(crate) enum LookRow<'a> {
+    Changed(LookChange<'a>),
+    Known(&'a Owner, u64),
+}
+
+impl<'a> LookRow<'a> {
+    pub(crate) fn key(&self) -> (&'a Owner, u64) {
+        match *self {
+            LookRow::Changed(change) => (change.owner(), change.look()),
+            LookRow::Known(owner, look) => (owner, look),
+        }
+    }
+    /// Orders a change ahead of a key that names the same row.
+    pub(crate) fn order(&self) -> ((&'a Owner, u64), bool) {
+        (self.key(), matches!(self, LookRow::Known(..)))
+    }
+    /// `search` is the seed `SearchChangedLook`: a change found by its key.
+    fn value<L: Look>(&self, looks: &'a Looks, search: bool) -> Option<&'a L> {
+        match *self {
+            LookRow::Changed(c) if cfg!(debug_assertions) && search => {
+                Some(looks.row(c.owner())?.0)
+            }
+            LookRow::Changed(change) => Some(change.value::<L>()?.0),
+            LookRow::Known(..) => None,
+        }
     }
 }
 

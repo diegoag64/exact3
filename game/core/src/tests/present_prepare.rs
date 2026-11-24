@@ -18,7 +18,20 @@ struct Member;
 struct Amount(u32);
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Seen(u32);
-components! { saved: [Member], resources: [Amount], looks: [Seen], }
+#[derive(Clone, Debug, PartialEq)]
+struct Named(String);
+/// A look that holds a token: the token's other holders are the looks alive.
+#[derive(Clone, Debug, PartialEq)]
+struct Held(Rc<u32>);
+/// A look whose clone panics, as game code may.
+#[derive(Debug, PartialEq)]
+struct Brittle;
+impl Clone for Brittle {
+    fn clone(&self) -> Brittle {
+        panic!("a look whose clone panics");
+    }
+}
+components! { saved: [Member], resources: [Amount], looks: [Seen, Named, Held, Brittle], }
 struct Scene;
 impl Game for Scene {
     type Args = ();
@@ -598,4 +611,171 @@ fn a_declaration_cannot_reuse_another_rows_slot() {
 fn seeded_stale_slot_is_refused() {
     const PENDING: bool = false;
     assert_eq!(reused_look_slot(true), PENDING);
+}
+
+/// After a present, no staged value of a look with a destructor is left to drop.
+#[cfg(debug_assertions)]
+fn staged_dropped(seed: bool) -> bool {
+    let mut sim = harness();
+    if seed {
+        sim.scopes.seed(PresentSeed::KeepStaged);
+    }
+    for n in 0..3 {
+        drive(&mut sim, |w, p, _| {
+            p.each_always::<Member>(w, |_, _, out| {
+                out.look(Named(n.to_string()));
+            })
+        });
+    }
+    let staged = sim.scopes.staging.iter().flat_map(|run| &run.rows);
+    let mut held = staged.filter(|(_, value, _)| {
+        let value: &dyn std::any::Any = &**value;
+        value
+            .downcast_ref::<Buffer<Named>>()
+            .is_some_and(|b| b.0.is_some())
+    });
+    held.next().is_none()
+}
+#[cfg(debug_assertions)]
+#[test]
+fn staged_values_with_destructors_are_dropped_after_publication() {
+    assert!(staged_dropped(false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_staged_values_left_to_the_next_present_are_refused() {
+    assert!(!staged_dropped(true));
+}
+
+/// A scope that declares another look in its last one's place removes the last one.
+#[cfg(debug_assertions)]
+fn keys_in_place(seed: bool) -> bool {
+    let mut sim = harness();
+    if seed {
+        sim.scopes.seed(PresentSeed::AssumeSameKeys);
+    }
+    for n in 0..2 {
+        drive(&mut sim, |w, p, _| {
+            p.each_always::<Member>(w, |_, _, out| {
+                match n {
+                    0 => out.look(Seen(0)),
+                    _ => out.look(Named("x".into())),
+                };
+            })
+        });
+    }
+    let seen = (0..3).filter_map(|index| {
+        sim.looks.get::<Seen>(Entity {
+            index,
+            generation: 0,
+        })
+    });
+    sim.looks.len() == 3 && seen.count() == 0
+}
+#[cfg(debug_assertions)]
+#[test]
+fn a_scope_that_changes_a_key_in_place_removes_the_last() {
+    assert!(keys_in_place(false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_keys_taken_as_unchanged_are_refused() {
+    assert!(!keys_in_place(true));
+}
+
+/// A value compared as it is staged is compared with its own row: here its old
+/// slot holds another entity's equal look by then.
+#[cfg(debug_assertions)]
+fn prejudged_own_row(seed: bool) -> bool {
+    let mut sim = harness();
+    if seed {
+        sim.scopes.seed(PresentSeed::PrejudgeAnyRow);
+    }
+    // Entity 0's row goes, entity 1's takes its slot, then entity 0 declares again.
+    for declared in [&[0][..], &[], &[1], &[0, 1, 2]] {
+        drive(&mut sim, |w, p, _| {
+            p.each_always::<Member>(w, |e, _, out| {
+                if declared.contains(&e.index) {
+                    out.look(Seen(7));
+                }
+            })
+        });
+    }
+    let entity = |index| Entity {
+        index,
+        generation: 0,
+    };
+    let seen = |index| sim.looks.get::<Seen>(entity(index)).copied();
+    (seen(0), seen(1), seen(2)) == (Some(Seen(7)), Some(Seen(7)), Some(Seen(7)))
+}
+#[cfg(debug_assertions)]
+#[test]
+fn a_value_compared_as_staged_is_compared_with_its_own_row() {
+    assert!(prejudged_own_row(false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_comparison_with_whatever_holds_the_slot_is_refused() {
+    assert!(!prejudged_own_row(true));
+}
+
+/// A present that aborted after staging a look with a destructor, retried with
+/// scopes that declare none: the abort, the retry and one more present leave none
+/// of the staged looks alive. The abort is in the callback, before anything is
+/// prepared, or in preparation, after the first scope's insertion is cloned.
+#[cfg(debug_assertions)]
+fn retried_releases_staged(prepared: bool, seed: Option<PresentSeed>) -> bool {
+    let mut sim = harness();
+    if let Some(seed) = seed {
+        sim.scopes.seed(seed);
+    }
+    let token = Rc::new(0);
+    let once = |sim: &mut Harness, n: u32, held: Option<&Rc<u32>>| {
+        drive(sim, |w, p, _| {
+            p.each_always::<Member>(w, |e, _, out| {
+                out.look(Seen(n));
+                match (held, e.index) {
+                    (None, _) => {}
+                    (Some(token), 0) => {
+                        out.look(Held(token.clone()));
+                    }
+                    (Some(_), _) if prepared => {
+                        out.look(Brittle);
+                    }
+                    (Some(_), _) => panic!("a scope that panics before preparation"),
+                }
+            })
+        })
+    };
+    once(&mut sim, 0, None);
+    let aborted = catch_unwind(AssertUnwindSafe(|| once(&mut sim, 1, Some(&token))));
+    once(&mut sim, 2, None);
+    once(&mut sim, 3, None);
+    aborted.is_err() && Rc::strong_count(&token) == 1
+}
+#[cfg(debug_assertions)]
+#[test]
+fn a_retried_present_releases_what_the_aborted_one_staged() {
+    assert!(retried_releases_staged(false, None));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_cleanup_forgotten_when_a_scope_is_prepared_again_is_refused() {
+    assert!(!retried_releases_staged(
+        false,
+        Some(PresentSeed::ForgetPendingCleanup)
+    ));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn a_retried_present_releases_what_the_aborted_preparation_cloned() {
+    assert!(retried_releases_staged(true, None));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_prepared_spares_left_by_the_cleanup_are_refused() {
+    assert!(!retried_releases_staged(
+        true,
+        Some(PresentSeed::KeepSpares)
+    ));
 }

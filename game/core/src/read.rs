@@ -239,22 +239,41 @@ impl Dependency {
         }
     }
 }
+/// What one scope read: columns of its own entity, a bit each (the first 64 kept
+/// inline), and every other dependency.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Dependencies {
+    pub first: u64,
     pub own: Vec<u64>,
     pub other: Vec<Dependency>,
 }
 impl Dependencies {
     pub fn has(&self, slot: usize) -> bool {
-        self.own
-            .get(slot / 64)
-            .is_some_and(|w| w >> (slot % 64) & 1 != 0)
+        let word = match (slot / 64).checked_sub(1) {
+            None => Some(self.first),
+            Some(word) => self.own.get(word).copied(),
+        };
+        word.is_some_and(|w| w >> (slot % 64) & 1 != 0)
+    }
+    /// The own-column bits, a word for each 64 columns.
+    pub fn words(&self) -> impl Iterator<Item = u64> + '_ {
+        std::iter::once(self.first).chain(self.own.iter().copied())
+    }
+    fn mark(&mut self, slot: usize) {
+        let Some(word) = (slot / 64).checked_sub(1) else {
+            self.first |= 1 << slot;
+            return;
+        };
+        let len = self.own.len().max(word + 1);
+        self.own.resize(len, 0);
+        self.own[word] |= 1 << (slot % 64);
     }
     pub fn contract(&mut self, own: usize, other: usize) {
         exact_game_store::contract(&mut self.own, own);
         exact_game_store::contract(&mut self.other, other);
     }
     pub fn clear(&mut self) {
+        self.first = 0;
         self.own.clear();
         self.other.clear();
     }
@@ -275,10 +294,7 @@ impl Recorder<'_> {
             return;
         }
         if self.active.get() && self.owner.get() == Some(entity) {
-            let mut reads = self.reads.borrow_mut();
-            let len = reads.own.len().max(slot / 64 + 1);
-            reads.own.resize(len, 0);
-            reads.own[slot / 64] |= 1 << (slot % 64);
+            self.reads.borrow_mut().mark(slot);
         } else {
             self.record(Dependency::Row(slot, entity.index));
         }

@@ -12,6 +12,7 @@ use crate::mirror::Mirror;
 use crate::order::{Chunks, List, CHUNK};
 use crate::poses::{Poses, Scope, ScopeKey};
 use crate::producer::{Draw, PayloadId, PoseRange};
+use crate::renderer::RenderFault;
 use exact_game_core::data::{KeyMap, KeySet, OrderedMap};
 use exact_game_core::{math::Pose, Owner};
 use exact_gpu_device::VertexFormat;
@@ -209,13 +210,28 @@ struct Row {
     ordered_by_pose: bool,
     pending_view: bool,
     born: u64,
+    /// The next world record of the same entity index, or `NONE`.
+    next: u32,
 }
+
+const NONE: u32 = u32::MAX;
 
 /// A record's key: whose it is, its owner, and which part of the owner.
 pub(crate) type Key = (Scope, Owner, u32);
 
-/// One producer's records.
+/// A record's index, with its entity index when it is found from that.
+type Index = (Option<u32>, u32);
+
+/// One producer's records. What a frame reads is declared first.
 pub(crate) struct Store {
+    rows: Vec<Option<Row>>,
+    /// Each scope's records, in the order drawn.
+    /// Bounded by the world's scope plus the renderer's attached views.
+    lists: KeyMap<ScopeKey, List>,
+    chunks: Chunks,
+    pub records: Mirror,
+    pub order: Mirror,
+    pub payloads: Payloads,
     pub tie_by_slot: bool,
     pub track_poses: bool,
     pub owner_changes: Vec<(Scope, Owner, u32, Option<u32>, bool)>,
@@ -225,24 +241,32 @@ pub(crate) struct Store {
     pending_world: Vec<(u32, Pose)>,
     /// One reusable queue per attached view overlay.
     pub pending: KeyMap<ScopeKey, Vec<u32>>,
+    /// Records of instances and of views' overlays. A world record of an entity is
+    /// found from its entity index instead (`by_entity`, then `Row::next`).
     keys: OrderedMap<Key, u32>,
-    rows: Vec<Option<Row>>,
     free: KeySet<u32>,
     /// One more than the highest entity pose slot a record has named.
     entities: u32,
-    /// Each scope's records, in the order drawn.
-    /// Bounded by the world's scope plus the renderer's attached views.
-    lists: KeyMap<ScopeKey, List>,
-    chunks: Chunks,
-    pub records: Mirror,
-    pub order: Mirror,
-    pub payloads: Payloads,
+    #[cfg(debug_assertions)]
+    steps: std::cell::Cell<u64>,
+    #[cfg(debug_assertions)]
+    pub uses_counted: std::cell::Cell<u64>,
+    by_entity: Vec<u32>,
+    /// The renderer's seeded faults.
+    #[cfg(debug_assertions)]
+    pub faults: u64,
 }
 
 impl Store {
     /// A store whose payload records are `payload` bytes each.
     pub fn new(payload: usize) -> Store {
         Store {
+            rows: Vec::new(),
+            lists: KeyMap::new(),
+            chunks: Chunks::default(),
+            records: Mirror::new(&[0; RECORD_BYTES]),
+            order: Mirror::new(&[0; 4]),
+            payloads: Payloads::new(payload),
             tie_by_slot: false,
             track_poses: false,
             owner_changes: Vec::new(),
@@ -251,20 +275,89 @@ impl Store {
             pending_world: Vec::new(),
             pending: KeyMap::new(),
             keys: OrderedMap::new(),
-            rows: Vec::new(),
             free: KeySet::new(),
             entities: 0,
-            lists: KeyMap::new(),
-            chunks: Chunks::default(),
-            records: Mirror::new(&[0; RECORD_BYTES]),
-            order: Mirror::new(&[0; 4]),
-            payloads: Payloads::new(payload),
+            #[cfg(debug_assertions)]
+            steps: Default::default(),
+            #[cfg(debug_assertions)]
+            uses_counted: Default::default(),
+            by_entity: Vec::new(),
+            #[cfg(debug_assertions)]
+            faults: 0,
         }
     }
 
     #[cfg(debug_assertions)]
     pub fn key_comparisons(&self) -> u64 {
-        self.keys.comparisons()
+        self.keys.comparisons() + self.steps.get()
+    }
+
+    /// A world record of an entity is in its entity index's chain.
+    fn chained(&self, key: &Key) -> Option<u32> {
+        match (key.0, &key.1) {
+            (None, Owner::Entity(e)) if !self.seeded(RenderFault::RecordKeySearch) => Some(e.index),
+            _ => None,
+        }
+    }
+
+    /// Whether a fault was injected. A release build has none.
+    fn seeded(&self, _fault: RenderFault) -> bool {
+        #[cfg(debug_assertions)]
+        return self.faults >> _fault as u32 & 1 != 0;
+        #[cfg(not(debug_assertions))]
+        false
+    }
+
+    /// The index of a key's record.
+    fn find(&self, key: &Key) -> Option<u32> {
+        let Some(entity) = self.chained(key) else {
+            return self.keys.get(key).copied();
+        };
+        let mut at = *self.by_entity.get(entity as usize)?;
+        while at != NONE {
+            #[cfg(debug_assertions)]
+            self.steps.set(self.steps.get() + 1);
+            let row = self.rows[at as usize].as_ref().expect("a chained row");
+            if row.part == key.2 && row.owner == key.1 {
+                return Some(at);
+            }
+            at = row.next;
+        }
+        None
+    }
+
+    /// Indexes a new record; returns the next record of its chain.
+    fn link(keys: &mut OrderedMap<Key, u32>, by: &mut Vec<u32>, key: &Key, at: Index) -> u32 {
+        let (Some(entity), index) = at else {
+            keys.insert(key.clone(), at.1);
+            return NONE;
+        };
+        if by.len() <= entity as usize {
+            by.resize(entity as usize + 1, NONE);
+        }
+        std::mem::replace(&mut by[entity as usize], index)
+    }
+
+    /// Takes a record out of its index.
+    fn unlink(&mut self, key: &Key) -> Option<u32> {
+        let Some(entity) = self.chained(key) else {
+            return self.keys.remove(key);
+        };
+        let index = self.find(key)?;
+        let next = self.rows[index as usize].as_ref()?.next;
+        let mut at = self.by_entity[entity as usize];
+        if at == index {
+            self.by_entity[entity as usize] = next;
+            return Some(index);
+        }
+        loop {
+            let row = self.rows[at as usize].as_mut().expect("a chained row");
+            if row.next == index {
+                row.next = next;
+                return Some(index);
+            }
+            at = row.next;
+        }
     }
 
     /// How many records a scope has.
@@ -307,14 +400,37 @@ impl Store {
     }
 
     pub fn get(&self, key: &Key) -> Option<Record> {
-        let index = self.keys.get(key)?;
-        Some(self.rows[*index as usize].as_ref()?.record)
+        let index = self.find(key)?;
+        Some(self.rows[index as usize].as_ref()?.record)
     }
 
-    /// The keys of a scope's records.
+    /// The keys of a scope's records, in key order. Inlined, so a caller that
+    /// names a view links no walk of the world's chains.
+    #[inline(always)]
     pub fn keys(&self, scope: Scope) -> Vec<Key> {
-        let keys = self.keys.keys().filter(|key| key.0 == scope);
-        keys.cloned().collect()
+        let mut keys = match scope {
+            None => self.chained_keys(),
+            Some(_) => Vec::new(),
+        };
+        keys.extend(self.keys.keys().filter(|key| key.0 == scope).cloned());
+        keys
+    }
+
+    /// The world's records of entities, chained from their entity indexes: they
+    /// come before its instances.
+    fn chained_keys(&self) -> Vec<Key> {
+        let mut keys = Vec::new();
+        let chained = !self.seeded(RenderFault::KeysFromMap);
+        for &head in self.by_entity.iter().filter(|_| chained) {
+            let (from, mut at) = (keys.len(), head);
+            while at != NONE {
+                let row = self.rows[at as usize].as_ref().expect("a chained row");
+                let key = (None, row.owner.clone(), row.part);
+                keys.insert(from + keys[from..].partition_point(|k| *k < key), key);
+                at = row.next;
+            }
+        }
+        keys
     }
 
     /// Counts one record more, or one fewer, that names what a record names: its
@@ -323,6 +439,8 @@ impl Store {
         let payload = record.payload.and_then(|id| self.payloads.named(id));
         let run = record.poses.and_then(|run| poses.named(run));
         let sk = ScopeKey(scope);
+        #[cfg(debug_assertions)]
+        self.uses_counted.set(self.uses_counted.get() + 1);
         for named in payload.into_iter().chain(run) {
             if named.get(sk).is_none() {
                 named.set(sk, 0);
@@ -340,9 +458,14 @@ impl Store {
     pub fn set(&mut self, key: Key, draw: &Draw, poses: &mut Poses, to_end: bool) -> u64 {
         let mut marked = 0;
         let row = |index: &u32| self.rows[*index as usize].as_ref().expect("a keyed row");
-        let was = self.keys.get(&key).map(|index| (*index, row(index).record));
-        if let Some((_, record)) = &was {
-            self.name(record, poses, key.0, false);
+        let was = self.find(&key).map(|index| (index, row(&index).record));
+        let chained = self.chained(&key);
+        // A record that names what it named counts no use more or fewer.
+        let renames = was
+            .is_none_or(|(_, record)| (record.payload, record.poses) != (draw.payload, draw.poses))
+            || self.seeded(RenderFault::RenameUnchanged);
+        if let Some((_, record)) = was.filter(|_| renames) {
+            self.name(&record, poses, key.0, false);
         }
         let sk = ScopeKey(key.0);
         if self.lists.get(sk).is_none() {
@@ -352,14 +475,15 @@ impl Store {
             .lists
             .get_mut(sk)
             .expect("the scope list just inserted");
-        let (index, pose, placed) = match was {
+        let (index, pose, placed, next) = match was {
             Some((index, record)) => {
                 let placed = record.sort == draw.sort;
                 if !placed {
                     let entry = entry(record.sort, &key, index, self.tie_by_slot);
                     marked += list.remove(entry, &mut self.chunks, &mut self.order, to_end);
                 }
-                (index, record.pose, placed)
+                let next = self.rows[index as usize].as_ref().map_or(NONE, |r| r.next);
+                (index, record.pose, placed, next)
             }
             None => {
                 let index = self.free.pop_first().unwrap_or(self.rows.len() as u32);
@@ -373,12 +497,13 @@ impl Store {
                 if index as usize == self.rows.len() {
                     self.rows.push(None);
                 }
-                self.keys.insert(key.clone(), index);
+                let at = (chained, index);
+                let next = Self::link(&mut self.keys, &mut self.by_entity, &key, at);
                 if self.track_poses {
                     self.owner_changes
                         .push((key.0, key.1.clone(), pose, None, true));
                 }
-                (index, pose, false)
+                (index, pose, false, next)
             }
         };
         let ordered = draw.ordered_by_pose && self.pose_order.is_some();
@@ -402,7 +527,9 @@ impl Store {
             let entry = entry(draw.sort, &key, index, self.tie_by_slot);
             marked += list.insert(entry, &mut self.chunks, &mut self.order, to_end);
         }
-        self.name(&record, poses, key.0, true);
+        if renames {
+            self.name(&record, poses, key.0, true);
+        }
         let (scope, owner) = (key.0, key.1);
         self.rows[index as usize] = Some(Row {
             scope,
@@ -412,6 +539,7 @@ impl Store {
             ordered_by_pose: ordered,
             pending_view: false,
             born: self.serial,
+            next,
         });
         marked
     }
@@ -533,7 +661,7 @@ impl Store {
 
     /// Removes a key's record. Returns it and the bytes marked.
     pub fn remove(&mut self, key: &Key, poses: &mut Poses, to_end: bool) -> Option<(Record, u64)> {
-        let index = self.keys.remove(key)?;
+        let index = self.unlink(key)?;
         let row = self.rows[index as usize].take().expect("a keyed row");
         if self.track_poses {
             self.owner_changes
