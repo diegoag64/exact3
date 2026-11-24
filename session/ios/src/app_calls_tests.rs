@@ -38,14 +38,44 @@ fn answer(title: &str) -> Reply {
 }
 
 #[test]
-#[ignore = "checks resident app calls against UIKit on one pooled simulator"]
+#[ignore = "checks app calls, checkpoints and relaunch against UIKit on one simulator"]
 fn resident_app_calls() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    let mut device = Simulator::named_for_automation(&format!("app-calls-{}", std::process::id()))
+        .expect("start SpringBoard for app calls");
+    let cases: &[(&str, fn(&str))] = &[
+        ("checkpoint_reuses_answers", checkpoint_reuses_answers),
+        (
+            "idle_carrier_presents_without_input",
+            idle_carrier_presents_without_input,
+        ),
+        (
+            "relaunch_refuses_replies_to_reused_tickets",
+            relaunch_refuses_replies_to_reused_tickets,
+        ),
+        ("resident_app_calls", check_resident_app_calls),
+    ];
+    let mut refused = Vec::new();
+    for &(name, check) in cases {
+        let started = Instant::now();
+        eprintln!("{name} on simulator {}", device.id);
+        if catch_unwind(AssertUnwindSafe(|| check(&device.id))).is_err() {
+            refused.push(name);
+        }
+        eprintln!("{name}: {:.3}s", started.elapsed().as_secs_f64());
+    }
+    device.delete().expect("delete the app-call simulator");
+    assert!(refused.is_empty(), "app-call cases failed: {refused:?}");
+}
+
+fn check_resident_app_calls(device: &str) {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     type Case = fn(&mut Ios, &caltrain::Scratch);
 
     let fixture = caltrain::Scratch::at(fixture_root());
-    let (scratch, mut host) = launch(&fixture.0.join("app"));
+    let (scratch, mut host) = launch(&fixture.0.join("app"), device);
     let cases: &[(&str, Case)] = &[
         ("ordered answers", ordered_answers),
         ("inline, late and aborted replies", refuse_inline_and_late),
@@ -150,6 +180,7 @@ impl CallsSession {
         scratch: &caltrain::Scratch,
         fixture: &caltrain::Scratch,
         name: &'static str,
+        device: &str,
         setting: (&'static str, std::ffi::OsString),
         prepare: impl Fn(&mut carrier::Carrier) + Send + Sync + 'static,
     ) -> Self {
@@ -157,10 +188,11 @@ impl CallsSession {
         let dir = scratch.0.join("session");
         let endpoint = scratch.0.join("host.sock");
         let starts_seen = scratch.1.clone();
+        let device = device.to_owned();
         let hosts = Hosts::default().carrier_with_staged_style(
             "ios",
             std::sync::Arc::new(move |app, dir| {
-                let mut host = Ios::launch_on(name, app, dir, true, starts_seen.clone(), || {
+                let mut host = launch_on(name, app, dir, &device, starts_seen.clone(), || {
                     endpoint.clone()
                 })?;
                 let built = exact_session::built_carrier()(app)?;
@@ -216,9 +248,7 @@ impl Drop for CallsSession {
     }
 }
 
-#[test]
-#[ignore = "waits for a late carrier answer on a pooled simulator"]
-fn idle_carrier_presents_without_input() {
+fn idle_carrier_presents_without_input(device: &str) {
     use carrier::WakeSeed;
     use std::sync::{atomic::Ordering::Relaxed, mpsc, Arc};
 
@@ -236,6 +266,7 @@ fn idle_carrier_presents_without_input() {
         &scratch,
         &fixture,
         "idle",
+        device,
         ("EXACT_TEST_GREET_DELAY_MS", "3000".into()),
         move |carrier| carrier.idle = Some(watch.clone()),
     );
@@ -370,9 +401,7 @@ fn idle_carrier_presents_without_input() {
     );
 }
 
-#[test]
-#[ignore = "reopens recorded replies on a pooled simulator"]
-fn checkpoint_reuses_answers() {
+fn checkpoint_reuses_answers(device: &str) {
     use replay::CheckpointSeed;
     use std::sync::{atomic::Ordering::Relaxed, Arc};
 
@@ -385,6 +414,7 @@ fn checkpoint_reuses_answers() {
         &scratch,
         &fixture,
         "checkpoint",
+        device,
         ("EXACT_TEST_GREET_COUNT", count.clone().into_os_string()),
         move |carrier| carrier.probe = Some(watch.clone()),
     );
@@ -559,15 +589,33 @@ fn checkpoint_reuses_answers() {
     eprintln!("altered carrier answer refused: {}", error.message);
 }
 
-fn launch(target: &Path) -> (caltrain::Scratch, Ios) {
+fn launch(target: &Path, device: &str) -> (caltrain::Scratch, Ios) {
     let scratch = caltrain::Scratch::new();
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/call-fixture");
     // The staged data crate stays at the depth from which its runner path resolves.
     exact_session::copy_app(&app, target).unwrap();
-    let host = scratch
-        .launch_from("app-calls", target)
-        .expect("launch the app-call fixture");
+    let host = launch_fixture(&scratch, "app-calls", target, device);
     (scratch, host)
+}
+
+fn launch_fixture(scratch: &caltrain::Scratch, name: &str, app: &Path, device: &str) -> Ios {
+    launch_on(name, app, &scratch.0, device, scratch.1.clone(), || {
+        scratch.0.join("host.sock")
+    })
+    .expect("launch the app-call fixture")
+}
+
+fn launch_on(
+    name: &str,
+    app: &Path,
+    root: &Path,
+    device: &str,
+    starts: exact_session::CarrierStarts,
+    endpoint: impl FnOnce() -> PathBuf,
+) -> Result<Ios, String> {
+    Ios::launch_with_device(name, app, root, starts, endpoint, |holder, _, _| {
+        pool::Device::borrow_ready(holder, device)
+    })
 }
 
 fn refuse_inline_and_late(host: &mut Ios, _scratch: &caltrain::Scratch) {
@@ -1144,9 +1192,7 @@ fn adopt_pending_follow_up(host: &mut Ios, scratch: &caltrain::Scratch) {
     assert_eq!(scratch.1.count(), starts);
 }
 
-#[test]
-#[ignore = "checks HTTP and app-call replies across constructions on one pooled simulator"]
-fn relaunch_refuses_replies_to_reused_tickets() {
+fn relaunch_refuses_replies_to_reused_tickets(device: &str) {
     let fixture = staged_fixture("reply-relaunch");
     let app = fixture.0.join("app");
     fs::write(
@@ -1155,7 +1201,7 @@ fn relaunch_refuses_replies_to_reused_tickets() {
     )
     .unwrap();
     let scratch = caltrain::Scratch::new();
-    let mut host = scratch.launch_from("reply-relaunch", &app).unwrap();
+    let mut host = launch_fixture(&scratch, "reply-relaunch", &app, device);
 
     let http_work = |host: &mut Ios| {
         let Answered::Requests(work) = host.exchange(&Record::Requests).unwrap() else {
@@ -1200,6 +1246,7 @@ fn relaunch_refuses_replies_to_reused_tickets() {
         Ok(Answered::Relaunched)
     ));
     assert_ne!(host.pid, old_pid);
+    assert_eq!(host.device.as_ref().unwrap().id, device);
     let (http, call) = open(&mut host);
     assert_eq!(old_http.generation, old_call.generation);
     assert_eq!(http.generation, call.generation);

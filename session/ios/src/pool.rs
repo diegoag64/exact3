@@ -653,14 +653,17 @@ impl Device {
         disposable: bool,
         stage: impl FnMut(&str) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let pool = Pool::machine()?;
+        let mut stage = stage;
         #[cfg(test)]
         if std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_some() {
             let device =
                 simulator::Simulator::named("session-tests").map_err(|error| error.to_string())?;
-            return Self::borrow_booted(pool, holder, device.id.clone(), stage);
+            let borrowed = Self::borrow_ready(holder, &device.id)?;
+            stage("simulator bootstatus")?;
+            borrowed.pool.sim.run(&["bootstatus", &device.id, "-b"])?;
+            return Ok(borrowed);
         }
-        let mut stage = stage;
+        let pool = Pool::machine()?;
         let (row, claim) = take_with_hourly_wait(|| {
             pool.take(holder.clone(), app, now_ms(), disposable, &mut stage)
         })?;
@@ -695,12 +698,8 @@ impl Device {
     }
 
     #[cfg(test)]
-    fn borrow_booted(
-        pool: Pool<Platform>,
-        holder: Holder,
-        id: String,
-        mut stage: impl FnMut(&str) -> Result<(), String>,
-    ) -> Result<Self, String> {
+    pub(super) fn borrow_ready(holder: Holder, id: &str) -> Result<Self, String> {
+        let pool = Pool::machine()?;
         let pin = simulator::pin();
         let devices = pool.devices()?;
         if devices["devices"][pin.runtime]
@@ -714,19 +713,14 @@ impl Device {
                         .is_some_and(|name| name.starts_with(PREFIX))
             })
         {
-            return Err(
-                "EXACT_TEST_BOOTED_SIMULATOR must name a device outside the session pool".into(),
-            );
+            return Err("a borrowed simulator must be outside the session pool".into());
         }
         let claim = pool
             .registry
             .claim(&format!("simulator:test:{id}"), holder, None)?;
-        stage("simulator bootstatus")?;
-        pool.sim.run(&["bootstatus", &id, "-b"])?;
-
         let row = Row {
             name: format!("{PREFIX}borrowed-{id}"),
-            id: id.clone(),
+            id: id.into(),
             app: None,
             alternate: None,
             container: None,
@@ -734,7 +728,7 @@ impl Device {
             disposable: false,
         };
         Ok(Self {
-            id,
+            id: id.into(),
             pool,
             row,
             claim,
