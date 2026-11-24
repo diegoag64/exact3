@@ -1,5 +1,283 @@
 use super::*;
 
+const COMPOSITION: &str = r#"routes nav
+  home "/"
+
+component App
+  state value = ""
+  state inputs = 0
+  state submitted = ""
+  state returns = 0
+  action edit(v: string)
+    inputs = inputs + 1
+    value = v
+  action assign
+    value = "Assigned"
+  action submit
+    returns = returns + 1
+    submitted = value
+  view
+    main display="flex" navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` width="100%" height="100%"
+          input value=value input=edit submit=submit aria-label="Edit"
+          button press=assign aria-label="Assign" width=96 height=44
+            text "Assign"
+          text `Model: ${value} (${inputs})` width=240 height=32
+          text `Submit: ${submitted} (${returns})` width=240 height=32
+"#;
+
+fn composition_products(
+    device: &mut Simulator,
+    fixture: &str,
+    name: &str,
+    mut check: impl FnMut(&mut Simulator, &Product, bool) -> Result<()>,
+) -> Result<()> {
+    let source = source_with(fixture, name, "", false, false);
+    for development in [true, false] {
+        let product = build::build_app_from(
+            Options {
+                simulator: true,
+                development,
+                reference: false,
+            },
+            name,
+            &source,
+        )?;
+        check(device, &product, development)?;
+    }
+    Ok(())
+}
+
+fn composition_device(name: &str, check: impl FnOnce(&mut Simulator) -> Result<()>) -> Result<()> {
+    prepare_native()?;
+    let mut device = Simulator::named(&format!("{name}-{}", std::process::id()))?;
+    let result = check(&mut device);
+    let deleted = device.delete();
+    result.and(deleted)
+}
+
+#[test]
+#[ignore = "orders a UIKit composition, a held assignment and a newer editor observation"]
+fn postponed_assignment_follows_the_buffered_candidate() -> Result<()> {
+    composition_device("field-composition", check_postponed_assignment)
+}
+
+fn check_postponed_assignment(device: &mut Simulator) -> Result<()> {
+    let mut failures = Vec::new();
+    composition_products(
+        device,
+        COMPOSITION,
+        "phase-field-composition",
+        |device, product, development| {
+            for (newer, seed) in [(false, ""), (true, ""), (false, "field-drops-postponed")] {
+                if !development && !seed.is_empty() {
+                    continue;
+                }
+                let mut steps = vec![
+                    json!({"compose-undelivered":"か", "deliver-marked":"yes", "probe-field-writes":"yes"}),
+                    json!({"compose-undelivered":"き"}),
+                    json!({"press":"Assign"}),
+                ];
+                if newer {
+                    steps.push(json!({"compose-undelivered":"く", "deliver-marked":"yes"}));
+                }
+                steps.push(json!({"unmark":"yes"}));
+                let record = walk_capturing(device, product, "/", &steps, seed, |_| false)?;
+                let states = record["walk"].as_array().unwrap();
+                assert_eq!(states[1]["edit"]["text"], "か", "{record}");
+                assert!(shown_label(&states[1], "Model: か (1)"), "{record}");
+                assert_eq!(states[2]["edit"]["text"], "き", "{record}");
+                assert_eq!(states[3]["edit"]["text"], "き", "{record}");
+                assert_eq!(states[3]["edit"]["marked"], true, "{record}");
+                assert!(shown_label(&states[3], "Model: Assigned (1)"), "{record}");
+                let (before, end) = (&states[states.len() - 2], states.last().unwrap());
+                let writes =
+                    end["fieldWrites"].as_u64().unwrap() - before["fieldWrites"].as_u64().unwrap();
+                let (text, model) = if newer {
+                    ("く", "Model: く (2)")
+                } else {
+                    ("Assigned", "Model: Assigned (1)")
+                };
+                let agrees = end["edit"]["marked"] == false
+                    && end["edit"]["text"] == text
+                    && shown_label(end, model)
+                    && writes == u64::from(!newer);
+                eprintln!("development={development} newer={newer} seed={seed:?}: editor {}, writes {writes}", end["edit"]["text"]);
+                if !seed.is_empty() {
+                    assert!(
+                        !agrees
+                            && end["edit"]["text"] == "き"
+                            && writes == 0
+                            && shown_label(end, model),
+                        "{end}"
+                    );
+                } else if !agrees {
+                    failures.push(format!("development={development} newer={newer}: expected {text}, {model} and {} writes, saw {end}", u64::from(!newer)));
+                }
+            }
+            Ok(())
+        },
+    )?;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "delivers UIKit Return in the same callback turn as unmark"]
+fn return_between_unmark_and_settlement_delivers_once() -> Result<()> {
+    composition_device("field-composition-return", check_composition_return)
+}
+
+fn check_composition_return(device: &mut Simulator) -> Result<()> {
+    let mut failures = Vec::new();
+    composition_products(
+        device,
+        COMPOSITION,
+        "phase-field-composition-return",
+        |device, product, development| {
+            let steps = [
+                json!({"compose-undelivered":"か", "deliver-marked":"yes"}),
+                json!({"press":"Assign"}),
+                json!({"unmark":"yes", "keyboard-return":"Edit"}),
+            ];
+            let variants: &[&str] = if development {
+                &["", "field-replays-composition-on-return"]
+            } else {
+                &[""]
+            };
+            for &seed in variants {
+                let record = walk_capturing(device, product, "/", &steps, seed, |_| false)?;
+                let states = record["walk"].as_array().unwrap();
+                assert_eq!(states[1]["edit"]["marked"], true, "{record}");
+                assert!(shown_label(&states[1], "Model: か (1)"), "{record}");
+                assert_eq!(states[2]["edit"]["text"], "か", "{record}");
+                assert_eq!(states[2]["edit"]["marked"], true, "{record}");
+                assert!(shown_label(&states[2], "Model: Assigned (1)"), "{record}");
+                let end = &states[3];
+                assert_eq!(states[2]["keepsUIKitReturn"], false, "{record}");
+                assert_eq!(end["edit"]["marked"], false, "{record}");
+                // UIKit calls Return in the unmark turn. Submit reads the assignment already committed by the app.
+                let agrees = end["edit"]["text"] == "Assigned"
+                    && shown_label(end, "Model: Assigned (1)")
+                    && shown_label(end, "Submit: Assigned (1)");
+                eprintln!(
+                    "development={development} seed={seed:?}: editor {}, {}",
+                    end["edit"]["text"], end["labels"]
+                );
+                if !seed.is_empty() {
+                    assert!(
+                        !agrees
+                            && end["edit"]["text"] == "か"
+                            && shown_label(end, "Model: か (2)")
+                            && shown_label(end, "Submit: か (1)"),
+                        "{record}"
+                    );
+                } else if !agrees {
+                    failures.push(format!("development={development}: expected one input, one submit and Assigned in the editor, saw {end}"));
+                }
+            }
+            Ok(())
+        },
+    )?;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "replays the last UIKit composition notification on a change-only editor"]
+fn committing_a_superseded_marked_draft_keeps_the_assignment() -> Result<()> {
+    composition_device("field-draft-commit", check_draft_commit)
+}
+
+fn check_draft_commit(device: &mut Simulator) -> Result<()> {
+    let fixture = r#"routes nav
+  home "/"
+
+component App
+  state value = ""
+  state changes = 0
+  action change(v: string)
+    changes = changes + 1
+    value = v
+  action assign
+    value = "Assigned"
+  view
+    main display="flex" navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` width="100%" height="100%"
+          input value=value change=change aria-label="Edit"
+          input aria-label="Other"
+          button press=assign aria-label="Assign" width=96 height=44
+            text "Assign"
+          text `Model: ${value} (${changes})` width=240 height=32
+"#;
+    let mut failures = Vec::new();
+    composition_products(
+        device,
+        fixture,
+        "phase-field-draft-commit",
+        |device, product, development| {
+            for (newer, seed) in [
+                (false, ""),
+                (true, ""),
+                (false, "field-repeats-composition-end"),
+            ] {
+                if !development && !seed.is_empty() {
+                    continue;
+                }
+                let mut steps = vec![
+                    json!({"compose-undelivered":"か", "deliver-marked":"yes"}),
+                    json!({"press":"Assign"}),
+                ];
+                if newer {
+                    steps.push(json!({"compose-undelivered":"く", "deliver-marked":"yes"}));
+                }
+                steps.extend([json!({"commit-marked":"yes"}), json!({"focus":"Other"})]);
+                let record = walk_capturing(device, product, "/", &steps, seed, |_| false)?;
+                let states = record["walk"].as_array().unwrap();
+                assert_eq!(states[1]["edit"]["text"], "か", "{record}");
+                assert_eq!(states[1]["edit"]["marked"], true, "{record}");
+                assert!(shown_label(&states[1], "Model: (0)"), "{record}");
+                assert_eq!(states[2]["edit"]["text"], "か", "{record}");
+                assert_eq!(states[2]["edit"]["marked"], true, "{record}");
+                assert!(shown_label(&states[2], "Model: Assigned (0)"), "{record}");
+                let [.., marked, commit, blur] = states.as_slice() else {
+                    unreachable!()
+                };
+                let (candidate, text, model) = if newer {
+                    ("く", "く", "Model: く (1)")
+                } else {
+                    ("か", "Assigned", "Model: Assigned (0)")
+                };
+                assert_eq!(marked["committedBuffer"], candidate, "{record}");
+                assert_eq!(commit["edit"]["marked"], false, "{record}");
+                assert_eq!(blur["edit"]["focused"], false, "{record}");
+                let agrees = commit["edit"]["text"] == text
+                    && blur["edit"]["text"] == text
+                    && shown_label(blur, model);
+                eprintln!(
+                    "development={development} newer={newer} seed={seed:?}: commit {}, blur {}, {}",
+                    commit["edit"]["text"], blur["edit"]["text"], blur["labels"]
+                );
+                if !seed.is_empty() {
+                    assert!(
+                        !agrees
+                            && commit["edit"]["text"] == "か"
+                            && shown_label(blur, "Model: か (1)"),
+                        "{record}"
+                    );
+                } else if !agrees {
+                    failures.push(format!("development={development} newer={newer}: expected {text} at commit and blur and {model}, saw {commit} and {blur}"));
+                }
+            }
+            Ok(())
+        },
+    )?;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
 #[test]
 #[ignore = "runs Return, edit, revert and blur through both UIKit builds"]
 fn a_change_only_field_keeps_its_return_value_as_the_next_baseline() -> Result<()> {
@@ -130,6 +408,9 @@ fn marked_field_edits_retire_when_their_posts_drain() -> Result<()> {
 }
 
 pub(super) fn marked_edit_walks(device: &mut Simulator) -> Result<()> {
+    check_postponed_assignment(device)?;
+    check_composition_return(device)?;
+    check_draft_commit(device)?;
     let source = source_with(
         include_str!("field_lifetime.contract"),
         "marked-edits",
@@ -184,14 +465,22 @@ pub(super) fn marked_edit_walks(device: &mut Simulator) -> Result<()> {
                 assert_eq!(states[edits + 2]["edit"]["marked"], false);
                 if development {
                     let answers = assignment["work"]["field-answer"].as_u64().unwrap_or(0);
+                    if variant.is_empty() {
+                        assert_eq!(assignment["work"]["field-read"], 1, "{edits} marked edits");
+                        assert_eq!(
+                            states[edits + 2]["work"]["field-write"],
+                            1,
+                            "{edits} marked edits"
+                        );
+                    }
                     let elapsed: f64 = states[1..=edits]
                         .iter()
                         .map(|state| state["milliseconds"].as_f64().unwrap())
                         .sum();
                     eprintln!("{edits} marked edits seed={variant:?}: {answers} entries for assignment, {elapsed:.2} ms across edits");
-                    if variant.is_empty() && answers != 1 {
+                    if variant.is_empty() && answers != 0 {
                         findings.push(format!(
-                            "{edits} marked edits visit {answers} entries for one assignment"
+                            "{edits} marked edits leave {answers} queue questions on a postponed assignment"
                         ));
                     } else if variant == seed {
                         assert!(answers > 1, "the seed revisits the answer");

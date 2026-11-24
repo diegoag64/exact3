@@ -50,7 +50,9 @@ extension SessionView {
               let shown = snapshot.shown(ExactSceneTarget(revision: snapshot.header.revision,
                                                          node: id, generation: node.generation)) else { return true }
         let observed = objc_getAssociatedObject(field, SubmitObservation.key) as? String
-        let last = dirtyFields[id] == nil ? fieldValues[id] ?? observed : observed ?? fieldValues[id]
+        let pending = dirtyFields[id] != nil ||
+            (composingFields[id] != nil && !seeded("field-replays-composition-on-return"))
+        let last = pending ? observed ?? fieldValues[id] : fieldValues[id] ?? observed
         let value = field.text ?? ""
         guard node.flags & (SceneFlag.fieldInput | SceneFlag.fieldChange) == 0 ||
               (last ?? "").utf8.elementsEqual(value.utf8) || deliverText(shown, value) else { return false }

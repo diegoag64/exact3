@@ -542,8 +542,8 @@ fn field_turns_touch_only_changed_values() -> Result<()> {
                 }
                 if development {
                     // A changed publication and idle settlement each read at most once per field.
-                    // A marked field can stay dirty through two publication attempts in this walk.
-                    let read_limit = [0, 0, 0, 1, 1, 2, 0, 1, 0, 5, 2, 0, 1, 0, 0];
+                    // The postponed assignment reads its marked buffer once.
+                    let read_limit = [0, 0, 0, 1, 1, 2, 1, 1, 0, 5, 2, 0, 1, 0, 0];
                     let write_limit = [0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0];
                     let settle_limit = [0, 0, 0, 0, 1, 1, 2, 1, 0, 4, 1, 0, 1, 0, 0];
                     for (key, measured, limit) in [

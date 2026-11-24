@@ -1111,9 +1111,9 @@ fn control_mismatches(steps: &[Value]) -> impl Iterator<Item = (usize, &Value)> 
 #[test]
 fn control_census_reports_every_disagreement_even_after_an_editor_only_difference() {
     let steps = [
-        json!({"kind":"focus", "host":{"t":"A"}, "expectedHost":{"t":"A"}, "app":"A", "expectedApp":"A"}),
-        json!({"kind":"type", "host":{"t":"A"}, "expectedHost":{"t":"B"}, "app":"A", "expectedApp":"A"}),
-        json!({"kind":"blur", "host":{"t":"B"}, "expectedHost":{"t":"B"}, "app":"regression", "expectedApp":"B"}),
+        json!({"kind":"type", "host":{"t":"B"}, "expectedHost":{"t":"B"}, "app":"Read | t=A | n=0 | t_change_n=0 | t_change_v=", "expectedApp":"Read | t=A | n=0 | t_change_n=0 | t_change_v="}),
+        json!({"kind":"turn", "host":{"t":"B"}, "expectedHost":{"t":"X"}, "app":"Read | t=X | n=0 | t_change_n=0 | t_change_v=", "expectedApp":"Read | t=X | n=0 | t_change_n=0 | t_change_v="}),
+        json!({"kind":"blur", "host":{"t":"B"}, "expectedHost":{"t":"X"}, "app":"Read | t=B | n=0 | t_change_n=1 | t_change_v=B", "expectedApp":"Read | t=X | n=0 | t_change_n=0 | t_change_v="}),
     ];
     assert_eq!(
         control_mismatches(&steps)
@@ -1123,33 +1123,34 @@ fn control_census_reports_every_disagreement_even_after_an_editor_only_differenc
     );
 }
 
-fn field_work_exceeds_bound(
-    counts: [u64; 4],
-    queue_questions: u64,
-    marked: bool,
-    seeded_floor: Option<u64>,
-) -> bool {
-    match seeded_floor {
-        Some(floor) => counts[0] < floor || (marked && queue_questions < floor),
-        None => counts != [0; 4] || (marked && queue_questions != 0),
-    }
+fn field_work_exceeds_bound(counts: [u64; 4], queue_questions: u64, marked: bool) -> bool {
+    counts != [0; 4] || (marked && queue_questions != 0)
 }
 
 #[test]
 fn marked_field_bound_refuses_queue_questions_without_other_work() {
-    assert!(field_work_exceeds_bound([0; 4], 1, true, None));
-    assert!(!field_work_exceeds_bound([0; 4], 0, true, None));
-    assert!(!field_work_exceeds_bound([0; 4], 1, false, None));
-    for floor in [8, 64] {
-        let counts = [floor, 0, 0, 0];
-        assert!(field_work_exceeds_bound(
-            counts,
-            floor - 1,
-            true,
-            Some(floor)
-        ));
-        assert!(!field_work_exceeds_bound(counts, floor, true, Some(floor)));
-    }
+    assert!(field_work_exceeds_bound([0; 4], 1, true));
+    assert!(!field_work_exceeds_bound([0; 4], 0, true));
+    assert!(!field_work_exceeds_bound([0; 4], 1, false));
+    assert!(field_work_exceeds_bound([8, 0, 0, 0], 8, true));
+    assert!(field_work_exceeds_bound([64, 0, 0, 0], 64, true));
+}
+
+fn retained_field_seed_grows(small: [u64; 2], large: [u64; 2]) -> bool {
+    small
+        .into_iter()
+        .zip(large)
+        .all(|(small, large)| large > small)
+}
+
+#[test]
+fn retained_field_seed_refuses_size_independent_work() {
+    let flat = [64, 64];
+    assert!(field_work_exceeds_bound([flat[0], 0, 0, 0], flat[1], true));
+    assert!(!retained_field_seed_grows(flat, flat));
+    assert!(!retained_field_seed_grows([16, 16], [128, 16]));
+    assert!(!retained_field_seed_grows([16, 16], [16, 128]));
+    assert!(retained_field_seed_grows([16, 16], [128, 128]));
 }
 
 #[test]
@@ -1172,7 +1173,7 @@ fn unrelated_turns_skip_pending_fields() {
     fs::copy(repo.join("apps/hello/app.json"), source.join("app.json")).unwrap();
     build::prebuild(true).unwrap();
     let steps = [
-        json!({"compose-undelivered":"marked", "press":"Replace"}),
+        json!({"probe-field-writes":"yes", "compose-undelivered":"marked", "press":"Replace"}),
         json!({"press":"Other"}),
         json!({"unmark":"yes"}),
         json!({"edits":"a", "buffer-before-ack":"ab"}),
@@ -1181,7 +1182,8 @@ fn unrelated_turns_skip_pending_fields() {
     ];
     let mut failures = Vec::new();
     for tabs in [false, true] {
-        for count in [8, 64] {
+        let mut seed_work = [[None; 2]; 2];
+        for (size, count) in [8, 64].into_iter().enumerate() {
             let mut text = "routes nav\n  tab home \"/\"\n".to_owned();
             if tabs {
                 text.push_str("  tab away \"/away\"\n");
@@ -1283,12 +1285,14 @@ fn unrelated_turns_skip_pending_fields() {
                     let prefix = format!(
                         "{count} fields tabs={tabs} development={development} seed={seed:?}"
                     );
+                    assert_eq!(walk[1]["retainedFields"], count, "{prefix}");
                     if seed == "field-drops-postponed" {
                         assert_eq!(walk[2]["edit"]["marked"], true, "{walk:?}");
                         assert_eq!(walk[3]["edit"]["marked"], false, "{walk:?}");
                         assert_eq!(walk[3]["edit"]["text"], walk[2]["edit"]["text"]);
                         assert_ne!(walk[3]["edit"]["text"], "App");
                         assert!(shown(3, "Model: App"));
+                        assert_eq!(walk[3]["fieldWrites"], walk[2]["fieldWrites"]);
                         eprintln!("{prefix}: deferred write seed refused at composition end");
                         continue;
                     }
@@ -1313,6 +1317,17 @@ fn unrelated_turns_skip_pending_fields() {
                             "{prefix}: the deferred write or newer edit disagrees: {values:?}"
                         ));
                     }
+                    let before = walk[2]["fieldWrites"].as_u64().unwrap();
+                    let after = walk[3]["fieldWrites"].as_u64().unwrap();
+                    if before != walk[1]["fieldWrites"].as_u64().unwrap() || after != before + 1 {
+                        failures.push(format!(
+                            "{prefix}: UIKit observed {before} writes before unmark and {after} after"
+                        ));
+                    }
+                    eprintln!(
+                        "{prefix}: {} UIKit writes at unmark",
+                        after.saturating_sub(before)
+                    );
                     if development && seed.is_empty() {
                         let writes = &walk[3]["work"]["field-write"];
                         eprintln!(
@@ -1324,7 +1339,7 @@ fn unrelated_turns_skip_pending_fields() {
                                 .push(format!("{prefix}: the deferred write ran {writes} times"));
                         }
                     }
-                    for index in [2, 5] {
+                    for (checkpoint, index) in [2, 5].into_iter().enumerate() {
                         if !development {
                             continue;
                         }
@@ -1341,20 +1356,28 @@ fn unrelated_turns_skip_pending_fields() {
                         let turns = read_count("input-turn");
                         let attempts = read_count("publication-attempt");
                         eprintln!("{prefix} checkpoint {index}: reads, input reads, writes, settlements {counts:?}; queue questions {queue_questions}; turns {turns}; attempts {attempts}; {} ms", walk[index]["milliseconds"]);
-                        if turns != 1
-                            || !(1..=4).contains(&attempts)
-                            || field_work_exceeds_bound(
-                                counts,
-                                queue_questions,
-                                index == 2,
-                                (!seed.is_empty()).then_some(count as u64),
-                            )
-                        {
+                        let excess = field_work_exceeds_bound(counts, queue_questions, index == 2);
+                        let agrees = if seed.is_empty() {
+                            !excess
+                        } else {
+                            seed_work[size][checkpoint] = Some([counts[0], queue_questions]);
+                            excess && counts[0] >= count as u64 && queue_questions >= count as u64
+                        };
+                        if turns != 1 || !(1..=4).contains(&attempts) || !agrees {
                             failures.push(format!("{prefix} checkpoint {index}: refuses work {counts:?}, {queue_questions} queue questions, {turns} turns, {attempts} publication attempts"));
+                        } else if !seed.is_empty() {
+                            eprintln!("{prefix} checkpoint {index}: retained-field seed refused");
                         }
                     }
                 }
                 device.delete().unwrap();
+            }
+        }
+        let [small, large] = seed_work;
+        for (index, (small, large)) in [2, 5].into_iter().zip(small.into_iter().zip(large)) {
+            if !matches!((small, large), (Some(small), Some(large)) if retained_field_seed_grows(small, large))
+            {
+                failures.push(format!("tabs={tabs} checkpoint {index}: retained-field seed must grow in reads and queue questions: 8 fields {small:?}, 64 fields {large:?}"));
             }
         }
     }

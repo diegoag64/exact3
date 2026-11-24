@@ -1,5 +1,11 @@
 import UIKit
 
+struct FieldComposition {
+    var candidate: String?
+    var atAssignment: String?
+    var settlementText: String? { atAssignment ?? candidate }
+}
+
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
 struct FieldChangeDraft {
     let original: String?
@@ -167,13 +173,14 @@ extension SessionView: UITextFieldDelegate {
         let id = UInt32(clamping: field.tag)
         guard composingFields[id] != nil, views[id] === field, field.markedTextRange == nil else { return }
         // Let UIKit finish sending the candidate before applying a held write.
+        let writesDuringSelection = seeded("field-writes-during-selection")
         let finish = { [weak self] in
             guard let self, self.views[id] === field, field.markedTextRange == nil,
-                  let delivered = self.composingFields.removeValue(forKey: id) else { return }
-            if self.dirtyFields[id] == nil { self.dirtyFields[id] = .some(delivered) }
+                  let composition = self.composingFields.removeValue(forKey: id) else { return }
+            if self.dirtyFields[id] == nil { self.dirtyFields[id] = .some(writesDuringSelection ? nil : composition.settlementText) }
             self.settleFields()
         }
-        if seeded("field-writes-during-selection") { finish(); return }
+        if writesDuringSelection { finish(); return }
         DispatchQueue.main.async { finish() }
     }
     // FieldSubmit supplies the UITextField overload when the plan selects it.
@@ -227,14 +234,14 @@ extension SessionView: UITextFieldDelegate {
             let value = snapshot.text(id), previous = fieldValues[id]
             if previous?.utf8.elementsEqual(value.utf8) != true && !(previous != nil && seeded("field-skips-bound-change")) {
                 fieldValues[id] = value
-                var held = dirtyFields[id] != nil
+                let held = dirtyFields[id] != nil
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
-                held = held || changeDrafts[id]?.owner != nil
+                changeDrafts[id] = nil
 #endif
                 if field.markedTextRange != nil {
-                    if (composingFields[id] ?? nil) != value && !seeded("field-drops-postponed") {
-                        if composingFields[id] == nil { composingFields[id] = .some(nil) }
-                        dirtyFields[id] = .some(nil)
+                    if composingFields[id]?.candidate?.utf8.elementsEqual(value.utf8) != true &&
+                        !seeded("field-drops-postponed") {
+                        composingFields[id, default: FieldComposition()].atAssignment = readField(id, field)
                     }
                 } else if held { dirtyFields[id] = .some(nil) }
                 else { writeField(id, field, readField(id, field), value) }
@@ -267,6 +274,14 @@ extension SessionView: UITextFieldDelegate {
         if allowed && n.flags & SceneFlag.fieldPolicy != 0 &&
             n.flags & SceneFlag.fieldInput == 0 {
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
+            if n.flags & SceneFlag.fieldChange != 0, let atAssignment = composingFields[id]?.atAssignment {
+                if atAssignment.utf8.elementsEqual(readField(id, field).utf8) {
+                    if field.markedTextRange == nil { textFieldDidChangeSelection(field) }
+                    if !seeded("field-repeats-composition-end") { return }
+                } else {
+                    composingFields[id] = nil
+                }
+            }
             if n.flags & SceneFlag.fieldChange != 0 && !field.isEditing &&
                 !seeded("field-awaits-inactive-blur"), let owner = snapshot.shown(target) {
                 let value = readField(id, field)
@@ -286,8 +301,8 @@ extension SessionView: UITextFieldDelegate {
         let delivered = field.text ?? ""
         let marked = field.markedTextRange != nil
         if marked || composingFields[id] != nil {
-            let repeated = (composingFields[id] ?? nil)?.utf8.elementsEqual(delivered.utf8) == true
-            if !repeated { composingFields[id] = delivered }
+            let repeated = composingFields[id]?.settlementText?.utf8.elementsEqual(delivered.utf8) == true
+            if !repeated { composingFields[id] = FieldComposition(candidate: delivered) }
             if !marked { textFieldDidChangeSelection(field) }
             if repeated && !seeded("field-repeats-composition-end") { return }
         }

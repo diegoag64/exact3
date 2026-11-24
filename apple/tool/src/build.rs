@@ -1300,6 +1300,11 @@ fn build_at(
             args.extend(strings(&["-Xlinker", argument]));
         }
     }
+    if simulator && navigation && field && resident.is_none() {
+        // The simulator field observer needs a generic stub for its optional delegate call.
+        // Small selector stubs share that stub's binding.
+        args.extend(strings(&["-Xlinker", "-objc_stubs_small"]));
+    }
     args.extend(strings(&[
         "-Xlinker",
         "-dead_strip",

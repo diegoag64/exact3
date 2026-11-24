@@ -59,7 +59,7 @@ final class SessionView: UIView {
 #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
     var changeDrafts: [UInt32: FieldChangeDraft] = [:]
 #endif
-    var composingFields: [UInt32: String?] = [:]
+    var composingFields: [UInt32: FieldComposition] = [:]
 #if FIELD_KEYS
     var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]
 #endif

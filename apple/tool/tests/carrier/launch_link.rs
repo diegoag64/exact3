@@ -55,15 +55,52 @@ fn command_bytes(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes[20..24].try_into().unwrap())
 }
 
+fn message_send_binding_error(path: &Path) -> Result<Option<String>> {
+    let fixups = run(
+        "xcrun",
+        &strings(&["dyld_info", "-fixups", path.to_str().unwrap()]),
+    )?;
+    let slots = fixups
+        .lines()
+        .filter(|line| {
+            let mut columns = line.split_whitespace();
+            columns.next() == Some("__DATA_CONST")
+                && columns.next() == Some("__got")
+                && columns.last() == Some("libobjc/_objc_msgSend")
+        })
+        .count();
+    Ok((slots != 1).then(|| format!("expected one _objc_msgSend GOT slot, found {slots}")))
+}
+
+fn refuse_duplicate_message_send_binding(out: &Path) -> Result<()> {
+    // This arm64 simulator Mach-O binds _objc_msgSend in two distinct __got slots.
+    let fixture = root().join("apple/tool/tests/carrier/duplicate-message-send.macho.zip");
+    run(
+        "/usr/bin/unzip",
+        &strings(&["-o", fixture.to_str().unwrap(), "-d", out.to_str().unwrap()]),
+    )?;
+    let seed = out.join("duplicate-message-send.macho");
+    let error =
+        message_send_binding_error(&seed)?.expect("duplicate _objc_msgSend bind must be refused");
+    assert_eq!(error, "expected one _objc_msgSend GOT slot, found 2");
+    eprintln!("selector seed refused: {error}");
+    Ok(())
+}
+
 #[test]
 #[ignore = "links device and simulator products; runs with the hourly carrier byte checks"]
 fn launch_link_products() -> Result<()> {
     let _build_lock = super::byte_build_lock();
     let out = root().join("target/launch-link");
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    refuse_duplicate_message_send_binding(&out)?;
     let mut failures = Vec::new();
     let mut readings = Vec::new();
-    for simulator in [false, true] {
+    let simulator_only = std::env::var_os("EXACT_TEST_LAUNCH_LINK_SIMULATOR_ONLY").is_some();
+    for simulator in [false, true]
+        .into_iter()
+        .filter(|simulator| *simulator || !simulator_only)
+    {
         crate::hourly::catalogue(simulator)?;
         for app in ["hello", "notes"] {
             let options = Options {
@@ -138,6 +175,17 @@ fn launch_link_products() -> Result<()> {
             fs::write(&manifest_path, manifest.to_string()).map_err(|e| e.to_string())?;
             let explicit = build::build_app_from(options, app, &fixture.join("app.contract"))?;
             let explicit_bytes = fs::read(&explicit.executable).map_err(|e| e.to_string())?;
+            if simulator && app == "notes" {
+                for (selection, path) in [
+                    ("default", linked_path.as_path()),
+                    ("opt-out", plain_path.as_path()),
+                    ("explicit true", explicit.executable.as_path()),
+                ] {
+                    if let Some(error) = message_send_binding_error(path)? {
+                        failures.push(format!("{name} {selection}: {error}"));
+                    }
+                }
+            }
             if explicit_bytes != linked_bytes {
                 let offset = linked_bytes
                     .iter()
