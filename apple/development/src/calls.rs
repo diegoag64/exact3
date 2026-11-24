@@ -5,7 +5,7 @@ use crate::calls_wire::{
 };
 #[cfg(exact_apple_canvas)]
 use exact_apple_session::canvas::Interim as CallEngine;
-use exact_engine_api::{Call, Calls as _, Reply};
+use exact_engine_api::{Call, Calls as _, Reply, Turn};
 use exact_engine_interim::Calling;
 #[cfg(exact_apple_canvas)]
 type Source = exact_apple_session::canvas::InputSource;
@@ -70,7 +70,7 @@ impl AppCalls {
         &mut self,
         s: &mut Session,
         request: &AppCallRequest,
-    ) -> Result<AppCallExchange, String> {
+    ) -> Result<AppCallExchange<Turn>, String> {
         let engine = &mut s.engine()?.engine;
         let mut result = AppCallExchange::default();
         match request {

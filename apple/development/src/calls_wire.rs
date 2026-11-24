@@ -1,5 +1,6 @@
 //! The framed request and reply between a resident simulator and its session's carrier.
-use exact_engine_api::{Call, CapabilityInfo, Reply, Ticket, Turn, Verdict};
+use exact_engine_api::{Call, CapabilityInfo, Cause, Read, Reply, Ticket, Verdict, Write};
+use exact_scene::Target;
 use serde::{Deserialize, Serialize};
 
 /// A separate listener round trip takes released work or delivers one typed reply.
@@ -22,14 +23,26 @@ pub enum AppCallRequest {
 }
 
 /// Metadata crosses the socket. The resident keeps the capabilities that can deliver.
-#[derive(Default, Deserialize, Serialize)]
-pub struct AppCallExchange {
+#[derive(Deserialize, Serialize)]
+pub struct AppCallExchange<T = AppCallTurn> {
     pub released: Vec<Call<CapabilityInfo>>,
     pub cancelled: Vec<Ticket>,
     pub verdict: Option<Verdict>,
     pub work: AppCallWork,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub inspection: Option<AppCallInspection>,
+    pub inspection: Option<AppCallInspection<T>>,
+}
+
+impl<T> Default for AppCallExchange<T> {
+    fn default() -> Self {
+        Self {
+            released: Vec::new(),
+            cancelled: Vec::new(),
+            verdict: None,
+            work: AppCallWork::default(),
+            inspection: None,
+        }
+    }
 }
 
 #[derive(Default, Debug, Deserialize, Serialize)]
@@ -40,9 +53,50 @@ pub struct AppCallWork {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub struct AppCallInspection {
+pub struct AppCallInspection<T = AppCallTurn> {
     pub calls: Vec<AppCallRecord>,
-    pub turns: Vec<Turn>,
+    pub turns: Vec<T>,
+}
+
+/// A turn recorded by the resident, whose build can select additional inputs.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct AppCallTurn {
+    pub index: u64,
+    pub cause: AppCallCause,
+    pub reads: Vec<Read>,
+    pub writes: Vec<Write>,
+    pub verdict: Verdict,
+    pub released: Vec<Ticket>,
+    pub cancelled: Vec<Ticket>,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum AppCallCause {
+    Engine(Cause),
+    Native(NativeCause),
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub enum NativeCause {
+    Event(NativeInput),
+}
+
+// Read the event kind as recorded by the resident. The reader may have a
+// different selection of native kinds.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub enum NativeInput {
+    Native {
+        target: Target,
+        kind: String,
+        request: u64,
+        value: String,
+    },
+    Submit {
+        target: Target,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]

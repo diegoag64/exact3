@@ -1,6 +1,6 @@
 use super::*;
-use exact_apple_tool::calls_wire::AppCallRequest;
-use exact_engine_api::{Cause, Turn, Verdict};
+use exact_apple_tool::calls_wire::{AppCallCause, AppCallRequest, AppCallTurn};
+use exact_engine_api::{Cause, Verdict};
 
 pub(super) struct Scratch(pub(super) PathBuf, pub(super) exact_session::CarrierStarts);
 
@@ -139,14 +139,14 @@ fn run_caltrain_home(check_coverage: bool) {
     let opening = turns
         .iter()
         .find(|t| {
-            matches!(&t.cause, Cause::Open(url) if url == "/")
+            matches!(&t.cause, AppCallCause::Engine(Cause::Open(url)) if url == "/")
                 && t.released.contains(&location.ticket)
         })
         .expect("Open releases defaultLocation");
     assert!(!opening.released.contains(&nearest.ticket));
     let location_answer = turns
         .iter()
-        .find(|t| t.cause == Cause::Deliver(location.ticket))
+        .find(|t| t.cause == AppCallCause::Engine(Cause::Deliver(location.ticket)))
         .expect("defaultLocation needs a separate delivery turn");
     assert!(location_answer.index > opening.index);
     assert_eq!(
@@ -156,7 +156,7 @@ fn run_caltrain_home(check_coverage: bool) {
     assert!(location_answer.released.contains(&nearest.ticket));
     assert!(turns.iter().any(|t| {
         t.index > location_answer.index
-            && t.cause == Cause::Deliver(nearest.ticket)
+            && t.cause == AppCallCause::Engine(Cause::Deliver(nearest.ticket))
             && t.writes.iter().any(|w| w.slot == "nearby")
     }));
     let board = texts(&mut host, "board-north");
@@ -352,11 +352,11 @@ fn caltrain_census_refuses_a_different_departures_focus_write() {
     );
 }
 
-fn surface_turn(verdict: Verdict) -> Turn {
+fn surface_turn(verdict: Verdict) -> AppCallTurn {
     use exact_engine_api::{Event, Write};
-    Turn {
+    AppCallTurn {
         index: 0,
-        cause: Cause::Event(Event::Press { node: 1 }),
+        cause: AppCallCause::Engine(Cause::Event(Event::Press { node: 1 })),
         reads: vec![],
         writes: [("material", r#""ink""#), ("focus", r#""departure""#)]
             .into_iter()
@@ -393,7 +393,7 @@ struct StackReading {
     pixels: u64,
 }
 
-fn committed_focus(turns: &[Turn], card: &str) -> bool {
+fn committed_focus(turns: &[AppCallTurn], card: &str) -> bool {
     let Some(departure) = card.strip_prefix("card-").filter(|id| !id.is_empty()) else {
         return false;
     };
@@ -408,7 +408,7 @@ fn committed_focus(turns: &[Turn], card: &str) -> bool {
         })
 }
 
-fn census_findings(census: Census, turns: &[Turn]) -> (Vec<&'static str>, Vec<String>) {
+fn census_findings(census: Census, turns: &[AppCallTurn]) -> (Vec<&'static str>, Vec<String>) {
     let (mut remaining, mut failures) = (Vec::new(), Vec::new());
     match census.station {
         Observation::Observed(true) => {}
@@ -506,7 +506,7 @@ fn caltrain_census_observers_own_distinct_projects() {
     );
 }
 
-fn observe_caltrain(host: &mut Ios) -> Result<(Census, Vec<Turn>), String> {
+fn observe_caltrain(host: &mut Ios) -> Result<(Census, Vec<AppCallTurn>), String> {
     use crate::control_session_tests::{xcode, xcode_command};
     use exact_apple_tool::{root, run, strings};
 
@@ -545,7 +545,7 @@ fn observe_caltrain(host: &mut Ios) -> Result<(Census, Vec<Turn>), String> {
         "id={}",
         host.device_id().ok_or("Caltrain has no simulator")?
     );
-    let read_turns = |host: &mut Ios| -> Result<Vec<Turn>, String> {
+    let read_turns = |host: &mut Ios| -> Result<Vec<AppCallTurn>, String> {
         let response = host
             .call_exchange(AppCallRequest::Inspect)
             .map_err(|error| error.message)?;
@@ -584,7 +584,7 @@ fn observe_caltrain(host: &mut Ios) -> Result<(Census, Vec<Turn>), String> {
 fn witness_focus_tap(
     witness: &Path,
     finished: impl Fn() -> bool,
-    mut read_turns: impl FnMut() -> Result<Vec<Turn>, String>,
+    mut read_turns: impl FnMut() -> Result<Vec<AppCallTurn>, String>,
 ) -> Result<(), String> {
     let request = witness.join("request");
     let pause = Duration::from_millis(50);
@@ -633,7 +633,7 @@ fn press(host: &mut Ios, id: &str) {
     );
 }
 
-fn departure(turns: &[exact_engine_api::Turn], target: &str) -> String {
+fn departure(turns: &[AppCallTurn], target: &str) -> String {
     let write = turns
         .iter()
         .flat_map(|turn| &turn.writes)

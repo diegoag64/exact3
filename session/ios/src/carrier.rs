@@ -113,6 +113,93 @@ enum CallResponse {
     },
 }
 
+fn app_call_name(request: &AppCallRequest) -> &'static str {
+    match request {
+        AppCallRequest::Take => "take",
+        AppCallRequest::Deliver { .. } => "deliver",
+        AppCallRequest::Inspect => "inspect",
+    }
+}
+
+fn decode_call_response(name: &str, line: &[u8]) -> std::io::Result<CallResponse> {
+    serde_json::from_slice(line).map_err(|error| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("invalid app-call response for {name}: {error}"),
+        )
+    })
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn inspection() -> Value {
+        json!({
+            "seq": 1,
+            "at": {"applied": 146, "presented": 146},
+            "appCalls": {
+                "released": [], "cancelled": [], "verdict": null,
+                "work": {"keys": 0, "turns": 0, "ticket_visits": 0},
+                "inspection": {"calls": [], "turns": [{
+                    "index": 493,
+                    "cause": {"Event": {"Native": {
+                        "value": "", "kind": "Focus", "request": 0,
+                        "target": {"generation": 1, "node": 322, "revision": 18}
+                    }}},
+                    "reads": [],
+                    "writes": [{"slot": "searchFocused", "value": "true", "source": null}],
+                    "verdict": "Accepted", "released": [], "cancelled": [],
+                    "url": "/stations"
+                }]}
+            }
+        })
+    }
+
+    #[test]
+    fn inspect_decodes_native_turns() {
+        let focus = inspection();
+        let mut submit = focus.clone();
+        let turn = &mut submit["appCalls"]["inspection"]["turns"][0];
+        let target = turn["cause"]["Event"]["Native"]["target"].clone();
+        turn["cause"] = json!({"Event": {"Submit": {"target": target}}});
+        turn["writes"] = json!([]);
+
+        for reply in [focus, submit] {
+            let bytes = serde_json::to_vec(&reply).unwrap();
+            let response =
+                decode_call_response(app_call_name(&AppCallRequest::Inspect), &bytes).unwrap();
+            let CallResponse::Batch { batch, .. } = response else {
+                panic!("inspect returned a refusal");
+            };
+            let turns = batch.inspection.unwrap().turns;
+            assert_eq!(
+                serde_json::to_value(turns).unwrap(),
+                reply["appCalls"]["inspection"]["turns"]
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_inspect_response_names_the_call() {
+        let mut reply = inspection();
+        reply["appCalls"]["inspection"]["turns"][0]["cause"]["Event"]["Native"]["target"]["node"] =
+            json!("not a node");
+        let bytes = serde_json::to_vec(&reply).unwrap();
+        let error = decode_call_response(app_call_name(&AppCallRequest::Inspect), &bytes)
+            .err()
+            .expect("inspect accepted a malformed native target");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            error
+                .to_string()
+                .contains("invalid app-call response for inspect:"),
+            "the reply refusal must name the inspect call: {error}"
+        );
+    }
+}
+
 impl Ios {
     pub(super) fn set_carrier_wake(&mut self, wake: Option<HostWake>) {
         let carrier = self.carrier.as_mut().expect("hosted app carrier");
@@ -187,11 +274,12 @@ impl Ios {
         wire.push(b'\n');
         let deliver = matches!(request, AppCallRequest::Deliver { .. });
         let inspect = matches!(request, AppCallRequest::Inspect);
+        let name = app_call_name(&request);
         self.call_cursor.pending = Some(request);
         let mut rejected = false;
         let mut attempt = |host: &mut Self| {
             rejected = false;
-            match host.read_call(&wire, seq)? {
+            match host.read_call(&wire, seq, name)? {
                 CallResponse::Batch {
                     seq: received,
                     at,
@@ -206,9 +294,9 @@ impl Ios {
                     rejected = true;
                     Err(refused(error))
                 }
-                CallResponse::Batch { .. } => Err(refused(
-                    "invalid app-call response: it does not answer the pending exchange",
-                )),
+                CallResponse::Batch { .. } => Err(refused(format!(
+                    "invalid app-call response for {name}: it does not answer the pending exchange",
+                ))),
             }
         };
         let answer = attempt(self).or_else(|error| {
@@ -228,7 +316,12 @@ impl Ios {
         Ok(batch)
     }
 
-    fn read_call(&mut self, wire: &[u8], seq: u64) -> Result<CallResponse, Box<Diagnostic>> {
+    fn read_call(
+        &mut self,
+        wire: &[u8],
+        seq: u64,
+        name: &str,
+    ) -> Result<CallResponse, Box<Diagnostic>> {
         use std::io::{self, ErrorKind};
         let stream = self
             .stream
@@ -242,15 +335,10 @@ impl Ios {
                 if line.last() != Some(&b'\n') {
                     return Err(io::Error::new(
                         ErrorKind::UnexpectedEof,
-                        "app-call response was cut off",
+                        format!("app-call response for {name} was cut off"),
                     ));
                 }
-                let response = serde_json::from_slice(&line).map_err(|error| {
-                    io::Error::new(
-                        ErrorKind::InvalidData,
-                        format!("invalid app-call response: {error}"),
-                    )
-                })?;
+                let response = decode_call_response(name, &line)?;
                 if !matches!(&response, CallResponse::Batch { seq: received, .. } if *received < seq)
                 {
                     return Ok(response);

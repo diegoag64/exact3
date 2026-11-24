@@ -1,5 +1,5 @@
 use super::*;
-use exact_apple_tool::calls_wire::{AppCallExchange, AppCallRequest};
+use exact_apple_tool::calls_wire::{AppCallCause, AppCallExchange, AppCallRequest, AppCallTurn};
 use exact_engine_api::{Cause, Reply, Verdict};
 use serde_json::json;
 
@@ -648,7 +648,7 @@ fn refuse_inline_and_late(host: &mut Ios, _scratch: &caltrain::Scratch) {
     assert!(!inspection
         .turns
         .iter()
-        .any(|turn| turn.cause == Cause::Deliver(call.capability.ticket)));
+        .any(|turn| turn.cause == AppCallCause::Engine(Cause::Deliver(call.capability.ticket))));
 }
 
 fn restart_carrier(host: &mut Ios, _scratch: &caltrain::Scratch) {
@@ -868,7 +868,7 @@ fn recovered_delivery(host: &mut Ios, seed: &str) {
         inspect
             .turns
             .iter()
-            .filter(|turn| matches!(turn.cause, Cause::Deliver(_)))
+            .filter(|turn| matches!(turn.cause, AppCallCause::Engine(Cause::Deliver(_))))
             .count(),
         2,
         "{inspect:?}"
@@ -927,7 +927,10 @@ fn failed_notice_settles_calls(host: &mut Ios, _scratch: &caltrain::Scratch) {
         failure.contains("failed 1 outstanding app call"),
         "{failure}"
     );
-    assert!(failure.contains("invalid app-call response"), "{failure}");
+    assert!(
+        failure.contains("invalid app-call response for deliver"),
+        "{failure}"
+    );
     assert_eq!(repeated, failure);
     assert_eq!(host.at, before);
     assert_eq!(host.journal.len(), journal);
@@ -949,7 +952,7 @@ fn refuse_malformed_responses(host: &mut Ios, _scratch: &caltrain::Scratch) {
     let both = json!({
         "seq": 1,
         "error": "an ambiguous envelope",
-        "appCalls": AppCallExchange::default(),
+        "appCalls": AppCallExchange::<AppCallTurn>::default(),
         "at": {"applied": 999, "presented": 999},
     });
     let mut outcomes = vec![];
@@ -981,7 +984,7 @@ fn refuse_malformed_responses(host: &mut Ios, _scratch: &caltrain::Scratch) {
     }
     assert!(
         outcomes.iter().all(
-            |r| matches!(r, Ok(Some(message)) if message.contains("invalid app-call response"))
+            |r| matches!(r, Ok(Some(message)) if message.contains("invalid app-call response for take"))
         ),
         "{outcomes:?}"
     );
