@@ -1238,6 +1238,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-scene-focus"
+version = "0.1.0"
+dependencies = [
+ "exact-kernel",
+]
+
+[[package]]
 name = "exact-scene-images"
 version = "0.1.0"
 dependencies = [

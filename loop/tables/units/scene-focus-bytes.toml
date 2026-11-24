@@ -1,0 +1,7 @@
+check = "cargo test -p exact-scene-focus --test product_bytes -- --ignored --nocapture"
+
+gate = false
+
+paths = ["scene/focus"]
+
+reason = "The fixture builds and executes five stripped binaries to measure the optional focus reader."

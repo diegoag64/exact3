@@ -68,6 +68,7 @@ members = [
     "route",
     "runner",
     "scene",
+    "scene/focus",
     "scene/images",
     "session",
     "session/api",

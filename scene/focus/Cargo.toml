@@ -1,0 +1,9 @@
+[package]
+name = "exact-scene-focus"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+exact-kernel = { path = "../../kernel" }

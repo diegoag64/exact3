@@ -1975,3 +1975,13 @@ seeded = "cargo test --manifest-path game/web/fixture/Cargo.toml seeded_wrong_ti
 interface = "game/web/src/lib.rs"
 ceiling = 1086
 grow = []
+
+[[piece]]
+path = "scene/focus"
+interface = "scene/focus/src/lib.rs"
+check = "cargo test -p exact-scene-focus"
+seeded = "cargo test -p exact-scene-focus seeded_"
+ceiling = 320
+grow = [
+  [141, "Add scoped rank traversal, composite queries and resumable focus addresses and positions."],
+]
