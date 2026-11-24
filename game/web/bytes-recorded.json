@@ -36,23 +36,11 @@
     ]
   },
   "sounding-nightly": {
-    "total": 197850,
-    "grow": [
-      {"bytes": 732, "for": "The audio thread's refusals are of fixed size, written through the shared encoder into storage reserved at start; the session's deliveries carry each reader's session, each entry's history and each load's mark; a page session keeps its own refusal table."},
-      {"bytes": 2899, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."},
-      {"bytes": 1982, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."},
-      {"bytes": 1340, "for": "One session under both shells: the live clock the worker no longer computes (633 on drift nightly: the live and clock exports and Clock::reading), a load's identity read alone and checked (232), and the session's guard around every call into the game with the target's pixels handed back to the page (the rest)."},
-      {"bytes": 663, "for": "Content is initialised apart from the world and can be supplied by digest: a save's decoder knows the content input (tag 6), a load refuses a supplied game with no source before a world is built, and a registration lists initialisers. A game that supplies none links no source, queue or resolver."}
-    ]
+    "total": 204417,
+    "grow": []
   },
   "sounding-stable": {
-    "total": 229607,
-    "grow": [
-      {"bytes": 786, "for": "The audio thread's refusals are of fixed size, written through the shared encoder into storage reserved at start; the session's deliveries carry each reader's session, each entry's history and each load's mark; a page session keeps its own refusal table."},
-      {"bytes": 2988, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."},
-      {"bytes": 566, "for": "What the text and scenario lanes left inside the allowance (291), and collision's derived state and hierarchy links written through the engine's door, so a scene cannot write them (275)."},
-      {"bytes": 1351, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."},
-      {"bytes": 1747, "for": "One session under both shells: the live clock the worker no longer computes (633 on drift nightly: the live and clock exports and Clock::reading), a load's identity read alone and checked (232), and the session's guard around every call into the game with the target's pixels handed back to the page (the rest)."}
-    ]
+    "total": 235516,
+    "grow": []
   }
 }

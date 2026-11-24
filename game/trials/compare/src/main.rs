@@ -2,6 +2,7 @@
 //!
 //! - `cubes <n>`, `forest <trees> <day|night|fell>`, `checkpoint <entities>`: one
 //!   cell's readings (release build).
+//! - `arithmetic <n>`: packed cube arithmetic, checked against the simulation.
 //! - `count cubes <n>`, `count forest <trees> <kind>`: its counted work
 //!   (development build).
 //! - `count-once <n>`: one settled cubes tick's rows, pages, bytes and holds.

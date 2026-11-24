@@ -41,14 +41,19 @@ unary! {
     ln = logf;
     /// The base-2 logarithm.
     log2 = log2f;
-    /// The square root.
-    sqrt = sqrtf;
     /// The largest integer at most `x`.
     floor = floorf;
     /// The smallest integer at least `x`.
     ceil = ceilf;
     /// The nearest integer, halves away from zero.
     round = roundf;
+}
+
+/// The correctly rounded square root, preserving signed zero; negative inputs
+/// return NaN. Uses the IEEE instruction shared by the supported architectures.
+#[inline]
+pub fn sqrt(x: f32) -> f32 {
+    x.sqrt()
 }
 
 /// The angle in radians of the point `(x, y)` from the positive x axis.

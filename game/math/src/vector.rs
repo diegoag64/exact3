@@ -6,6 +6,12 @@ use exact_game_data::{
 };
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
+// Mask the result after dividing so invalid lengths need no control-flow edge.
+#[inline]
+fn direction_mask(length: f32) -> u32 {
+    0u32.wrapping_sub(((length > 0.0) & length.is_finite()) as u32)
+}
+
 /// Declares a record of same-typed fields with its canonical encoding, in field order.
 macro_rules! record {
     ($(#[$doc:meta])* $name:ident { $($field:ident),+ }: $of:ty) => {
@@ -71,13 +77,11 @@ macro_rules! vector {
                 sqrt(self.length_squared())
             }
             /// The vector at length one, or zero when it has no direction.
+            #[inline]
             pub fn normalize_or_zero(self) -> Self {
                 let length = self.length();
-                if length > 0.0 && length.is_finite() {
-                    self / length
-                } else {
-                    Self::ZERO
-                }
+                let mask = direction_mask(length);
+                Self { $($field: f32::from_bits((self.$field / length).to_bits() & mask)),+ }
             }
             pub const ZERO: Self = Self::splat(0.0);
             pub const ONE: Self = Self::splat(1.0);
@@ -229,18 +233,16 @@ impl Quat {
     }
 
     /// The rotation at length one. The identity when it has no length.
+    #[inline]
     pub fn normalize(self) -> Self {
         let length = self.length();
-        if length > 0.0 && length.is_finite() {
-            let k = 1.0 / length;
-            Self {
-                x: self.x * k,
-                y: self.y * k,
-                z: self.z * k,
-                w: self.w * k,
-            }
-        } else {
-            Self::IDENTITY
+        let k = 1.0 / length;
+        let mask = direction_mask(length);
+        Self {
+            x: f32::from_bits((self.x * k).to_bits() & mask),
+            y: f32::from_bits((self.y * k).to_bits() & mask),
+            z: f32::from_bits((self.z * k).to_bits() & mask),
+            w: f32::from_bits(((self.w * k).to_bits() & mask) | (1.0f32.to_bits() & !mask)),
         }
     }
 
@@ -256,6 +258,7 @@ impl Quat {
     }
 
     /// The vector turned by this rotation.
+    #[inline]
     pub fn rotate(self, v: Vec3) -> Vec3 {
         let q = Vec3::new(self.x, self.y, self.z);
         let t = q.cross(v) * 2.0;
@@ -294,6 +297,7 @@ impl Quat {
 impl Mul for Quat {
     type Output = Self;
     /// The rotation that applies `o`, then `self`.
+    #[inline]
     fn mul(self, o: Self) -> Self {
         Self {
             x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
@@ -347,6 +351,7 @@ impl Pose {
     };
 
     /// A point of this pose's space, in its parent's.
+    #[inline]
     pub fn transform(self, point: Vec3) -> Vec3 {
         self.rotation.rotate(point * self.scale) + self.translation
     }
@@ -355,6 +360,7 @@ impl Pose {
     /// parent's space, is `local`. It is exact when this scale is the same on
     /// every axis or `local` does not rotate; otherwise the product shears, which
     /// no pose holds.
+    #[inline]
     pub fn compose(self, local: Pose) -> Pose {
         Pose {
             translation: self.transform(local.translation),

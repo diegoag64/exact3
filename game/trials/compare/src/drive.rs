@@ -311,40 +311,123 @@ pub fn profile(n: u32, ticks: usize) {
     line("tick", [nanos(&d.ticks(ticks))]);
 }
 
-/// The same cube arithmetic over packed columns, without store bookkeeping.
-/// The resulting transforms must encode exactly as the simulation's do.
+/// One cube turn over two packed columns, with no storage work in the loop.
+#[inline(never)]
+pub fn packed_turn(
+    steps: &[exact_game_core::math::Quat],
+    poses: &mut [exact_game_core::math::Pose],
+) {
+    assert_eq!(steps.len(), poses.len());
+    for (step, pose) in steps.iter().zip(poses) {
+        pose.rotation = (*step * pose.rotation).normalize();
+    }
+}
+
+/// Times packed turns, then checks every transform in a separate simulation pass.
 pub fn arithmetic(n: u32) {
     use crate::cubes::Spin;
+    use exact_game_core::Transform;
+
+    let mut driver = Driver::start(Cell::cubes(n), false);
+    let (mut steps, mut poses) = (Vec::new(), Vec::new());
+    driver
+        .sim
+        .world()
+        .query::<(&Spin, &Transform)>()
+        .for_each(|(s, t)| {
+            steps.push(s.step);
+            poses.push(t.0);
+        });
+    let mut verified = poses.clone();
+    let mut times = Vec::with_capacity(MEASURED);
+    for tick in 0..WARM + MEASURED {
+        let start = Instant::now();
+        packed_turn(
+            std::hint::black_box(&steps),
+            std::hint::black_box(&mut poses),
+        );
+        let ns = start.elapsed().as_nanos() as u64;
+        if tick >= WARM {
+            times.push(ns);
+        }
+    }
+    verify_packed_ticks(&mut driver, &mut verified, |_, poses| {
+        packed_turn(&steps, poses);
+    });
+    verify_packed(&driver, &poses);
+    line("arithmetic", times);
+    line("verified", [n]);
+}
+
+fn verify_packed_ticks(
+    driver: &mut Driver,
+    poses: &mut [exact_game_core::math::Pose],
+    mut turn: impl FnMut(usize, &mut [exact_game_core::math::Pose]),
+) {
+    for tick in 1..=WARM + MEASURED {
+        turn(tick, poses);
+        driver.tick();
+        if tick % 100 == 0 || tick == WARM + MEASURED {
+            verify_packed(driver, poses);
+        }
+    }
+}
+
+fn verify_packed(driver: &Driver, poses: &[exact_game_core::math::Pose]) {
+    use crate::cubes::Spin;
     use exact_game_core::{data::encode, Transform};
-    let mut d = Driver::start(Cell::cubes(n), false);
-    let (spins, mut poses): (Vec<Spin>, Vec<Transform>) = d
+
+    let mut rows = poses.iter();
+    driver
+        .sim
+        .world()
+        .query::<(&Spin, &Transform)>()
+        .for_each(|(_, t)| {
+            let packed = rows.next().expect("one packed pose per cube");
+            assert_eq!(encode(packed), encode(&t.0), "packed transform differs");
+        });
+    assert!(rows.next().is_none(), "every packed pose was checked");
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+#[should_panic(expected = "packed transform differs")]
+fn seeded_packed_transform_is_refused() {
+    use crate::cubes::Spin;
+    use exact_game_core::Transform;
+
+    let driver = Driver::start(Cell::cubes(1), false);
+    let mut poses = Vec::new();
+    driver
+        .sim
+        .world()
+        .query::<(&Spin, &Transform)>()
+        .for_each(|(_, t)| poses.push(t.0));
+    verify_packed(&driver, &poses);
+    poses[0].translation.x = f32::from_bits(poses[0].translation.x.to_bits() ^ 1);
+    verify_packed(&driver, &poses);
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+#[should_panic(expected = "packed transform differs")]
+fn seeded_transient_packed_transform_is_refused() {
+    use crate::cubes::Spin;
+    use exact_game_core::Transform;
+
+    let mut driver = Driver::start(Cell::cubes(1), false);
+    let (step, pose) = driver
         .sim
         .world()
         .query::<(&Spin, &Transform)>()
         .iter()
-        .map(|(_, (spin, pose))| (*spin, *pose))
-        .unzip();
-    let mut measured = Vec::with_capacity(MEASURED);
-    for tick in 0..WARM + MEASURED {
-        let start = Instant::now();
-        for (spin, pose) in spins.iter().zip(&mut poses) {
-            pose.0.rotation = (spin.step * pose.0.rotation).normalize();
+        .map(|(_, (s, t))| (s.step, t.0))
+        .next()
+        .expect("one cube");
+    verify_packed_ticks(&mut driver, &mut [pose], |tick, poses| {
+        packed_turn(&[step], poses);
+        if tick == 100 || tick == 101 {
+            poses[0].translation.x = f32::from_bits(poses[0].translation.x.to_bits() ^ 1);
         }
-        std::hint::black_box(&poses);
-        let ns = start.elapsed().as_nanos() as u64;
-        if tick >= WARM {
-            measured.push(ns);
-        }
-    }
-    d.sim.step((WARM + MEASURED) as u64);
-    let mut i = 0;
-    d.sim
-        .world()
-        .query::<(&Spin, &Transform)>()
-        .for_each(|(_, pose)| {
-            assert_eq!(encode(pose), encode(&poses[i]));
-            i += 1;
-        });
-    assert_eq!(i, poses.len());
-    line("arithmetic", measured);
+    });
 }

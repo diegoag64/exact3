@@ -9,6 +9,11 @@ license.workspace = true
 exact-game-data.workspace = true
 libm.workspace = true
 
+# The test oracle uses software on every architecture. This feature is absent
+# from normal delivery builds.
+[dev-dependencies]
+libm = { workspace = true, features = ["force-soft-floats"] }
+
 # Miri runs no inline assembly, which `libm` uses for a square root and a rounding
 # on some targets. Under Miri alone, `libm` computes those in software too.
 [target.'cfg(miri)'.dependencies]
