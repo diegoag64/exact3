@@ -44,6 +44,12 @@ macro_rules! counts {
 }
 
 counts! {
+    /// Persistent directory nodes released after a restore.
+    paged_retired = PagedRetired;
+    /// Paged resource leaves rehashed.
+    paged_hashes = PagedHashes;
+    /// Persistent directory entries visited by a paged write or hash.
+    paged_spine = PagedSpine;
     /// Scratch values cleared on first use in a tick.
     scratch_clears = ScratchClears;
     /// Rows a write reached: a first mutable dereference, an insert or a remove.

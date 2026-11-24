@@ -1,0 +1,230 @@
+//! Tile queries use the collision crate's one shape test.
+use crate::{Layer, ONE_WAY, SOLID};
+use exact_game_collide::{self as collide, Cast, Hit, Placed, Shape, Touch};
+use exact_game_core::data::OrderedMap;
+use exact_game_core::{
+    math::{Pose, Vec2, Vec3},
+    Entity,
+};
+
+/// The collision contact and the cell whose box it touched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileHit {
+    pub cell: [i32; 2],
+    pub touch: Touch,
+}
+fn placed(center: Vec3, half: Vec3) -> Placed {
+    Placed::new(
+        &Shape::Box { half },
+        Vec3::ZERO,
+        &Pose {
+            translation: center,
+            ..Pose::IDENTITY
+        },
+    )
+    .expect("E0403")
+}
+fn tile(cell: [i32; 2]) -> Placed {
+    placed(
+        Vec3::new(cell[0] as f32 + 0.5, cell[1] as f32 + 0.5, 0.0),
+        Vec3::new(0.5, 0.5, 1024.0),
+    )
+}
+const MAX_CELLS: u64 = 65_536;
+fn motion_check(motion: Vec3) {
+    assert!(
+        [motion.x, motion.y, motion.z]
+            .into_iter()
+            .all(f32::is_finite),
+        "tile motion must be finite; supply finite components"
+    );
+}
+fn blocks(flags: u8, bottom: f64, y: i32, down: bool) -> bool {
+    flags & (SOLID | ONE_WAY) != 0
+        && (flags & ONE_WAY == 0 || (down && bottom >= f64::from(y) + 1.0 - 0.00001))
+}
+/// Each row intersects the translated box during one interval; only columns touched in that interval are visited.
+fn candidates(
+    layer: &Layer,
+    shape: &Placed,
+    motion: [f64; 2],
+    full: bool,
+    fringe_first: bool,
+    mut visit: impl FnMut([i32; 2], u8),
+) -> (u64, u64) {
+    let (lo, hi) = shape.bounds();
+    let (lo, hi) = ([lo.x, lo.y], [hi.x, hi.y]);
+    let low = [lo[0] + motion[0].min(0.0), lo[1] + motion[1].min(0.0)];
+    let high = [hi[0] + motion[0].max(0.0), hi[1] + motion[1].max(0.0)];
+    let fringe = if fringe_first { 1.0 } else { 0.0 };
+    assert!(
+        low.into_iter()
+            .chain(high)
+            .all(|v| v.is_finite() && v.abs() + fringe < 4_194_304.0),
+        "E0404: keep swept bounds within 4194304 cells of the origin"
+    );
+    // Validate caller bounds before adding the collision test's touching fringe.
+    let (lo, hi) = (lo.map(|v| v - 1.0), hi.map(|v| v + 1.0));
+    let (low, high) = (low.map(|v| v - 1.0), high.map(|v| v + 1.0));
+    assert!(
+        low.into_iter()
+            .chain(high)
+            .all(|v| v > f64::from(i32::MIN) + 1.0 && v < f64::from(i32::MAX)),
+        "E0404: shorten the query to keep candidate coordinates in the integer range"
+    );
+    let mut cached = OrderedMap::new();
+    let (mut cells, mut chunks) = (0, 0);
+    for y in low[1].ceil() as i32 - 1..=high[1].floor() as i32 {
+        let (mut enter, mut exit) = (0.0f64, 1.0f64);
+        if motion[1] != 0.0 && !full {
+            let a = (f64::from(y) - hi[1]) / motion[1];
+            let b = (f64::from(y) + 1.0 - lo[1]) / motion[1];
+            enter = enter.max(a.min(b));
+            exit = exit.min(a.max(b));
+        }
+        if enter > exit {
+            continue;
+        }
+        let a = motion[0] * enter;
+        let b = motion[0] * exit;
+        let left = (lo[0] + a.min(b)).ceil() as i32 - 1;
+        let right = (hi[0] + a.max(b)).floor() as i32;
+        for x in left..=right {
+            cells += 1;
+            assert!(
+                cells <= MAX_CELLS,
+                "tile query exceeds 65536 cells; shorten the query"
+            );
+            let (key, at) = Layer::locate([x, y]);
+            if !cached.contains_key(&key) {
+                cached.insert(key, layer.chunks.get(&key));
+                chunks += 1;
+            }
+            let flags = cached.get(&key).unwrap().map_or(0, |rows| rows[at].flags);
+            visit([x, y], flags);
+        }
+    }
+    (cells, chunks)
+}
+impl Layer {
+    /// Tests a box against collidable tile boxes, including touching boundaries.
+    pub fn overlap(&self, center: Vec2, half: Vec2) -> bool {
+        self.overlap_checked(center, half, false)
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_overlap_fringe(&self, center: Vec2, half: Vec2) -> bool {
+        self.overlap_checked(center, half, true)
+    }
+    fn overlap_checked(&self, center: Vec2, half: Vec2, fringe_first: bool) -> bool {
+        let shape = placed(
+            Vec3::new(center.x, center.y, 0.0),
+            Vec3::new(half.x, half.y, 0.0),
+        );
+        let mut found = false;
+        candidates(self, &shape, [0.0; 2], false, fringe_first, |at, flags| {
+            found |= blocks(flags, shape.bounds().0.y, at[1], true)
+                && collide::overlaps(&shape, &tile(at));
+        });
+        found
+    }
+    /// The first cell a ray touches, by distance then cell coordinate.
+    pub fn ray(&self, origin: Vec2, direction: Vec2, max: f32) -> Option<TileHit> {
+        let origin = Vec3::new(origin.x, origin.y, 0.0);
+        let direction = Vec3::new(direction.x, direction.y, 0.0);
+        let d = collide::ray_direction(origin, direction, max);
+        let shape = placed(origin, Vec3::ZERO);
+        let mut first = None;
+        candidates(
+            self,
+            &shape,
+            [d[0] * f64::from(max), d[1] * f64::from(max)],
+            false,
+            false,
+            |at, flags| {
+                if blocks(flags, f64::from(origin.y), at[1], direction.y < 0.0) {
+                    if let Some(touch) = collide::ray(origin, direction, max, &tile(at)) {
+                        keep_first(&mut first, TileHit { cell: at, touch });
+                    }
+                }
+            },
+        );
+        first
+    }
+    /// Sweeps an axis-aligned box. One-way cells block only downward crossings from above.
+    pub fn sweep_box(&self, center: Vec2, half: Vec2, motion: Vec2) -> Option<TileHit> {
+        let shape = placed(
+            Vec3::new(center.x, center.y, 0.0),
+            Vec3::new(half.x, half.y, 0.0),
+        );
+        self.first(&shape, Vec3::new(motion.x, motion.y, 0.0))
+    }
+    fn first(&self, shape: &Placed, motion: Vec3) -> Option<TileHit> {
+        let mut first: Option<TileHit> = None;
+        self.sweep(shape, motion, |hit| {
+            keep_first(&mut first, hit);
+        });
+        first
+    }
+    pub fn sweep(&self, shape: &Placed, motion: Vec3, mut hit: impl FnMut(TileHit)) {
+        motion_check(motion);
+        candidates(
+            self,
+            shape,
+            [f64::from(motion.x), f64::from(motion.y)],
+            false,
+            false,
+            |at, flags| {
+                if blocks(flags, shape.bounds().0.y, at[1], motion.y < 0.0) {
+                    if let Some(touch) = collide::sweep(shape, motion, &tile(at)) {
+                        hit(TileHit { cell: at, touch });
+                    }
+                }
+            },
+        );
+    }
+    #[cfg(debug_assertions)]
+    pub fn sweep_work(&self, center: Vec2, half: Vec2, motion: Vec2, full: bool) -> (u64, u64) {
+        let shape = placed(
+            Vec3::new(center.x, center.y, 0.0),
+            Vec3::new(half.x, half.y, 0.0),
+        );
+        candidates(
+            self,
+            &shape,
+            [f64::from(motion.x), f64::from(motion.y)],
+            full,
+            false,
+            |_, _| {},
+        )
+    }
+}
+fn keep_first(first: &mut Option<TileHit>, hit: TileHit) {
+    if first.is_none_or(|old| {
+        hit.touch
+            .distance
+            .total_cmp(&old.touch.distance)
+            .then(hit.cell.cmp(&old.cell))
+            .is_lt()
+    }) {
+        *first = Some(hit);
+    }
+}
+/// A layer presented to the kinematic character as one entity's additional obstacles.
+pub struct Obstacles<'a> {
+    pub layer: &'a Layer,
+    pub entity: Entity,
+    pub on: u32,
+}
+impl exact_game_physics_kinematic::Obstacles for Obstacles<'_> {
+    fn append_hits(&self, cast: &Cast, hits: &mut Vec<Hit>) {
+        if !cast.filter.allows(self.entity, self.on, false) {
+            return;
+        }
+        let shape = Placed::new(&cast.shape, Vec3::ZERO, &cast.pose).expect("E0403");
+        self.layer.sweep(&shape, cast.motion, |hit| {
+            let mut contact = Hit::of(self.entity, &hit.touch);
+            contact.cell = Some(hit.cell);
+            hits.push(contact)
+        });
+    }
+}

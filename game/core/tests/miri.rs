@@ -213,3 +213,21 @@ fn a_component_that_is_not_copy_is_cloned_for_a_fork_and_dropped_once() {
 
 #[path = "lending.rs"]
 mod lending;
+
+#[test]
+fn small_paged_map_splits_removes_and_preserves_forks() {
+    let mut map = exact_game_core::PagedMap::<u32, u32>::new();
+    for i in 0..34 {
+        map.insert(i, i);
+    }
+    let old = map.clone();
+    for i in (0..34).rev() {
+        assert_eq!(map.remove(&i), Some(i));
+    }
+    assert!(map.is_empty());
+    assert_eq!(old.iter().count(), 34);
+    map.insert(7, 9);
+    let checkpoint = map.clone();
+    map.remove(&7);
+    assert_eq!(checkpoint.get(&7), Some(&9));
+}

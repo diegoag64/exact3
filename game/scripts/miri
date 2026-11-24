@@ -20,3 +20,16 @@ MIRIFLAGS="$strict" cargo "+$toolchain" miri test -p exact-game-store --doc
 MIRIFLAGS="$strict" cargo "+$toolchain" miri test -p exact-game-core --test miri
 MIRIFLAGS="$strict -Zmiri-ignore-leaks" cargo "+$toolchain" miri test -p exact-game-store --test poison
 MIRIFLAGS="$strict -Zmiri-ignore-leaks" cargo "+$toolchain" miri test -p exact-game-core --test poison
+
+refusal="$(mktemp -t paged-miri)"
+trap 'rm -f "$refusal"' EXIT HUP INT TERM
+for seed in seeded_write_invalidates_a_shared_reader seeded_cursor_invalidates_a_shared_reader; do
+    if MIRIFLAGS="$strict" cargo "+$toolchain" miri test -p exact-game-store --test paged_sound "$seed" -- --exact --ignored >"$refusal" 2>&1; then
+        cat "$refusal"
+        echo "FAIL $seed: Miri accepted the sharing fault" >&2
+        exit 1
+    fi
+    cat "$refusal"
+    rg -q 'error: Undefined Behavior' "$refusal" && rg -q 'paged_sound.rs:' "$refusal" || exit 1
+    echo "PASS expected undefined behavior: $seed"
+done

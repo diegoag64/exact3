@@ -225,6 +225,13 @@ pub fn ray(origin: Vec3, direction: Vec3, max: f32, b: &Placed) -> Option<Touch>
     cast(origin, d, max, b, STEPS).map(|f| f.touch())
 }
 
+/// Validates a ray through the collision rules and returns its unit direction in wide coordinates.
+/// Refuses nonfinite origins, zero or nonfinite directions, and negative or nonfinite lengths.
+pub fn ray_direction(origin: Vec3, direction: Vec3, max: f32) -> [f64; 3] {
+    let d = check_ray(origin, direction, max);
+    [d.x, d.y, d.z]
+}
+
 /// A ray's direction at length one, after refusing a ray that is not one.
 #[track_caller]
 pub(crate) fn check_ray(origin: Vec3, direction: Vec3, max: f32) -> W {

@@ -711,3 +711,62 @@ pub fn check_candidate_cost_at_two_sizes() {
 ```
 
 What goes wrong: the repeated-batch seed is refused because its visited cells exceed the fixed 48 plus two per dot.
+
+## 16. Paged state and tiles
+
+`PagedVec<T>` and `PagedMap<K, V>` hold plain `Data + Copy` values; keys also implement `Ord`. Reads borrow a value, and vector writers mark on mutable dereference. Clones retain page references. `get`, `insert`, `remove` and key-ordered `iter` are the map interface. A vector's `push` into a shared partial tail copies that tail; at a page boundary it copies no existing page.
+
+For a resource containing paged fields, implement both `PagedResource::paged_hash` and `paged_difference`, covering every saved field, and call `Registration::paged` after registering its list. `PagedDifference::vector` and the map's `first_difference` carry enclosing field tags. `Sim::first_difference` compares retained paged roots; the free `first_difference` compares external saves. Both name the index or key, comparing a common prefix before reporting a missing value. A paged registration suppresses the whole-resource warning.
+
+`==` and `changes` answer from canonical saved contents, so a tick may use both. Vector equality includes NaNs and length; maps compare pairs independently of their physical slots. Changes visit exactly differing or missing indexes or keys in ascending order, omitting write-backs and moved unchanged keys. Shared subtrees cost one probe; unshared equal vectors compare every row once. A different cached hash proves inequality; an equal hash still requires comparison. A map whose mutation unwinds refuses further operations; open a checkpoint. Removing a key reuses its physical slot and retires an empty tail page. A map's contents are its entries as a save writes them, the key as it was inserted and its value: where `K`'s order reads less of a key than its encoding holds, replacing a stored key by one the order calls equal is a difference, and an `insert` over a stored key writes the value and keeps the key. What is not content must not reach a tick's state: a development build's work counters measure what one process shared and copied, and two borrowed rows' addresses say which pages a history shares; neither survives a load.
+
+For sequential work, `read_page(start)` borrows a dense slice to the page's end. `write_page(start)` lends a guard for that span: its first mutable dereference copies the page if shared and marks the span once. Neither guard allows a structural change while it lives.
+
+Tile queries cross cells along the motion, cache each chunk, and refuse after 65,536 candidate cells; shorten the query on refusal. Rays use collision ray semantics. `solid_at` excludes one-way platforms; `platform_at` asks whether one is present. Overlap blocks a platform only from above. Hits sort by distance, entity, then cell; a collider precedes tiles of the same entity.
+
+A tile layer has sparse 8 by 8 chunks in signed cell coordinates, with y increasing upward. Text lists its top row first. Tile ids are one-based atlas cells; zero is invisible. Flags are `SOLID`, `ONE_WAY`, `FLIP_X` and `FLIP_Y`. `set`, `get`, `fill` and `rectangle` read or write saved cells. Empty cells are implicit. The vector and text examples below run in the guide's check.
+
+```rust
+pub fn paged_values() -> PagedVec<u32> {
+    let mut values: PagedVec<u32> = (0..262_144).collect();
+    let checkpoint = values.clone();
+    *values.get_mut(17).unwrap() = 9;
+    assert_eq!(checkpoint.get(17), Some(&17));
+    values
+}
+
+pub fn tile_level() -> exact_game_tiles::Layer {
+    use exact_game_tiles::{Cell, Layer, SOLID};
+    let legend = [
+        ('.', Cell::EMPTY),
+        (
+            '#',
+            Cell {
+                tile: 1,
+                flags: SOLID,
+            },
+        ),
+    ];
+    Layer::from_text([0, 0], "....\n.##.\n####", &legend).unwrap()
+}
+
+pub fn tile_registration() -> Registration {
+    Registration::new()
+        .list(exact_game_tiles::list())
+        .paged::<exact_game_tiles::Layer>()
+}
+
+pub fn tile_picture(read: &Read, present: &mut Present) {
+    present.global(|out| {
+        let layer = out.resource::<exact_game_tiles::Layer>(read);
+        out.instance("ground")
+            .look(exact_game_tiles::TileLayer::new(&layer));
+    });
+}
+```
+
+Insert the layer during setup. Declare its `TileLayer` look from `present`, then add `Tiles::new(atlas)` to the renderer. The producer retains page marks and rebuilds only changed chunks. Layer and `Order` use the sprite ordering rules. Keep `Tiles::report_index()` before moving the producer into the renderer, then call `chunk_report(&report.seen, &index)` for chunk rectangles and tile counts.
+
+`solid_at`, `overlap`, `ray` and `sweep_box` answer in cell/world units. Their contacts use the collision crate's normal, distance, point, depth and exactness, with the cell coordinate alongside. `Obstacles { layer, entity, on }` lets `kinematic::walk_against` use the same character solver for tiles and world colliders. One-way tiles accept downward crossings from above. Collision coordinates must remain within 4,194,304 cells of the origin so adjacent cell edges stay distinct in the collision interface.
+
+Text errors identify a bad legend, ragged rows, an unknown cell spelling or coordinate overflow; correct that input before installing the layer. Numeric tile refusals name these fixes: `E0401` orders rectangle bounds, `E0402` removes unknown flags, `E0403` supplies a valid collision shape, `E0404` reduces collision coordinates, `E0405` supplies a finite ray and positive direction length, and `E0406` splits a layer whose draw-part ids are exhausted.

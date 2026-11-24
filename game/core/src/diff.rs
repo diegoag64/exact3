@@ -1,6 +1,4 @@
-//! Where two saves first differ (LLP 1183.001 A18): the section, and within a
-//! component the entity and the field, with both values rendered from the header's
-//! shapes.
+//! First differences in saved or retained state (LLP 1183.001 A18).
 
 use crate::data::{Data, DecodeError, Reader, Shape};
 use crate::input::Pending;
@@ -102,12 +100,10 @@ impl Difference {
     }
 }
 
-/// The first row two saved columns differ in: its index, the path to the field,
-/// and both values.
+/// A differing row: index, field path and both values.
 type Row = (u32, Vec<u32>, String, String);
 
-/// A saved column's runs of rows, and a reader at its first row, as
-/// [`exact_game_store::Column::encode`] wrote them.
+/// A column's encoded runs and a reader at its first row.
 fn runs(bytes: &[u8]) -> Result<(Vec<(u32, u32)>, Reader<'_>), DecodeError> {
     let mut r = Reader::new(bytes);
     let mut runs = Vec::new();
@@ -174,7 +170,12 @@ fn generation(bytes: &[u8], index: u32) -> Result<u32, DecodeError> {
     Ok(0)
 }
 
-fn compare(a: &[u8], b: &[u8], deep: bool) -> Result<Option<Difference>, LoadError> {
+fn compare(
+    a: &[u8],
+    b: &[u8],
+    deep: bool,
+    retained: Option<&dyn Fn(u64) -> Option<Difference>>,
+) -> Result<Option<Difference>, LoadError> {
     let (pa, pb) = (Parsed::read(a)?, Parsed::read(b)?);
     let differ = |section: Section, x: &dyn std::fmt::Debug, y: &dyn std::fmt::Debug| {
         Ok(Some(Difference::at(
@@ -215,7 +216,8 @@ fn compare(a: &[u8], b: &[u8], deep: bool) -> Result<Option<Difference>, LoadErr
             return Ok(Some(Difference::at(section, "differs", "differs")));
         }
         let mut path = Vec::new();
-        let found = shape.first_difference(&mut Reader::new(x), &mut Reader::new(y), &mut path)?;
+        let found =
+            resource_difference(shape, &mut Reader::new(x), &mut Reader::new(y), &mut path)?;
         let (x, y) = found.unwrap_or(("these bytes".into(), "other bytes".into()));
         Ok::<_, LoadError>(Some(Difference {
             field: path,
@@ -275,6 +277,9 @@ fn compare(a: &[u8], b: &[u8], deep: bool) -> Result<Option<Difference>, LoadErr
             }
             continue;
         }
+        if let Some(found) = retained.and_then(|diff| diff(entry.id)) {
+            return Ok(Some(found));
+        }
         let shape = Shape::Option(Box::new(entry.shape().clone()));
         if let Some(found) = shaped(Section::Resource(entry.id), &shape, x, y)? {
             return Ok(Some(found));
@@ -312,16 +317,138 @@ fn compare(a: &[u8], b: &[u8], deep: bool) -> Result<Option<Difference>, LoadErr
 
 /// Where two saves first differ, or `None` when they hold the same state.
 ///
-/// Sections are compared in the order causes come before effects: the identity,
-/// the schema, the tick and seed, the arguments, the allocator, each component and
-/// resource in id order, then pending input, messages, cues, the emitted digest
-/// and capabilities.
+/// Compares identity, schema, clock, arguments, allocator, components and resources
+/// in id order, then inputs, messages, cues, emitted digest and capabilities.
 pub fn first_difference(a: &[u8], b: &[u8]) -> Result<Option<Difference>, LoadError> {
-    compare(a, b, true)
+    compare(a, b, true, None)
 }
 
 /// As [`first_difference`], stopping at the section (a seeded fault).
 #[doc(hidden)]
 pub fn first_difference_shallow(a: &[u8], b: &[u8]) -> Result<Option<Difference>, LoadError> {
-    compare(a, b, false)
+    compare(a, b, false, None)
+}
+
+impl crate::Sim {
+    /// Compares retained paged resources without serializing them; external saves use `first_difference`.
+    pub fn first_difference(&self, other: &Self) -> Result<Option<Difference>, LoadError> {
+        self.whole();
+        other.whole();
+        let paged = &self.world.schema.registration.paged;
+        let retained = |id| {
+            let (_, _, diff, _) = paged.iter().find(|(key, ..)| *key == id)?;
+            let slot = self
+                .world
+                .schema
+                .resources
+                .iter()
+                .position(|r| r.id == id)?;
+            let other_slot = other
+                .world
+                .schema
+                .resources
+                .iter()
+                .position(|r| r.id == id)?;
+            let found = self.world.resources.retained_difference(
+                &other.world.resources,
+                slot,
+                other_slot,
+                *diff,
+            )?;
+            Some(Difference {
+                section: Section::Resource(id),
+                entity: None,
+                field: found.field,
+                a: found.a,
+                b: found.b,
+            })
+        };
+        compare(
+            &self.save_retained::<true>(paged),
+            &other.save_retained::<true>(paged),
+            true,
+            Some(&retained),
+        )
+    }
+}
+
+fn resource_difference(
+    shape: &Shape,
+    a: &mut Reader,
+    b: &mut Reader,
+    path: &mut Vec<u32>,
+) -> Result<Option<(String, String)>, DecodeError> {
+    match shape {
+        Shape::Option(item) => match (a.bool()?, b.bool()?) {
+            (true, true) => resource_difference(item, a, b, path),
+            (false, false) => Ok(None),
+            (x, y) => Ok(Some((
+                if x { "some" } else { "none" }.into(),
+                if y { "some" } else { "none" }.into(),
+            ))),
+        },
+        Shape::Record(record) if record.id == crate::paged::MAP_ID => {
+            let Shape::Seq(item) = &record.fields[0].shape else {
+                unreachable!()
+            };
+            let Shape::Record(entry) = &**item else {
+                unreachable!()
+            };
+            let (n, m) = (a.count()?, b.count()?);
+            for i in 0..n.max(m) {
+                let key = |r: &mut Reader| -> Result<String, DecodeError> {
+                    let mut text = String::new();
+                    entry.fields[0].shape.render(r, &mut text)?;
+                    Ok(text)
+                };
+                let x = (i < n).then(|| key(a)).transpose()?;
+                let y = (i < m).then(|| key(b)).transpose()?;
+                if x != y {
+                    return Ok(Some((
+                        format!("key {}", x.as_deref().unwrap_or("absent")),
+                        format!("key {}", y.as_deref().unwrap_or("absent")),
+                    )));
+                }
+                path.extend([0, i as u32, 1]);
+                if let Some((left, right)) =
+                    resource_difference(&entry.fields[1].shape, a, b, path)?
+                {
+                    return Ok(Some((
+                        format!("key {}: {left}", x.unwrap()),
+                        format!("key {}: {right}", y.unwrap()),
+                    )));
+                }
+                path.truncate(path.len() - 3);
+            }
+            Ok(None)
+        }
+        Shape::Seq(item) => {
+            let (n, m) = (a.count()?, b.count()?);
+            for i in 0..n.max(m) {
+                path.push(i as u32);
+                if i >= n || i >= m {
+                    return Ok(Some((
+                        if i < n { "present" } else { "absent" }.into(),
+                        if i < m { "present" } else { "absent" }.into(),
+                    )));
+                }
+                if let Some(found) = resource_difference(item, a, b, path)? {
+                    return Ok(Some(found));
+                }
+                path.pop();
+            }
+            Ok(None)
+        }
+        Shape::Record(record) => {
+            for field in &record.fields {
+                path.push(field.tag);
+                if let Some(found) = resource_difference(&field.shape, a, b, path)? {
+                    return Ok(Some(found));
+                }
+                path.pop();
+            }
+            Ok(None)
+        }
+        _ => shape.first_difference(a, b, path),
+    }
 }

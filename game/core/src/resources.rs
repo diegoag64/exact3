@@ -1,7 +1,4 @@
-//! Resources: one value of a type a world, saved and hashed with it.
-//!
-//! A resource is held by reference, so a checkpoint shares it; the first write
-//! after a checkpoint copies it. A write marks it with the world's revision.
+//! Saved resources share references across checkpoints and copy on their first marking write.
 
 use crate::data::{Hasher, Writer};
 #[cfg(debug_assertions)]
@@ -55,6 +52,7 @@ struct Slot {
     mark: Cell<u64>,
     hash: Cell<Option<u64>>,
     content: bool,
+    paged_hash: Option<crate::paged::PagedHash>,
     name: &'static str,
     /// The line that made the last write.
     #[cfg(debug_assertions)]
@@ -62,10 +60,8 @@ struct Slot {
 }
 
 impl Slot {
-    /// Puts a value in the slot and returns the one it held. The slot is marked
-    /// and its cached hash cleared before the caller can drop that value, so a
-    /// `Drop` that panics leaves no hash of a value that is gone. `first` drops
-    /// it before either (a seeded fault).
+    /// Marks and clears the hash before returning the replaced value for dropping.
+    /// The `first` seed drops before invalidation, leaving stale state after an unwind.
     #[must_use]
     fn replace(&self, value: Value, revision: Revision, first: bool) -> Value {
         let held = self.value.replace(value).filter(|_| !first);
@@ -91,6 +87,12 @@ impl Resources {
             .enumerate()
             .map(|(i, entry)| Slot {
                 content: schema.content.contains(&i),
+                paged_hash: schema
+                    .registration
+                    .paged
+                    .iter()
+                    .find(|(id, ..)| *id == entry.id)
+                    .map(|(_, hash, ..)| *hash),
                 name: entry.name,
                 ..Slot::default()
             })
@@ -225,9 +227,7 @@ impl Resources {
         }
     }
 
-    /// Makes the resources what a capture holds, and returns the values it
-    /// replaced, for the caller to drop once everything else is in place. Each
-    /// one that changed is marked.
+    /// Installs and marks a capture; returns replaced values to drop after the complete restore.
     #[must_use]
     pub fn restore(&mut self, capture: &ResourceCapture, revision: Revision) -> Vec<Value> {
         let mut replaced = Vec::new();
@@ -261,6 +261,28 @@ impl Resources {
         }
     }
 
+    pub fn retained_difference(
+        &self,
+        other: &Self,
+        slot: usize,
+        other_slot: usize,
+        diff: crate::paged::PagedDiff,
+    ) -> Option<crate::PagedDifference> {
+        let (a, b) = (
+            self.slots[slot].value.borrow(),
+            other.slots[other_slot].value.borrow(),
+        );
+        match (a.as_ref(), b.as_ref()) {
+            (None, None) => None,
+            (Some(a), Some(b)) if Rc::ptr_eq(a, b) => None,
+            (Some(a), Some(b)) => diff(&**a, &**b),
+            _ => Some(crate::PagedDifference {
+                field: vec![],
+                a: if a.is_some() { "present" } else { "absent" }.into(),
+                b: if b.is_some() { "present" } else { "absent" }.into(),
+            }),
+        }
+    }
     /// The digest computed when content was set.
     pub fn content_digest(&self, slot: usize) -> u64 {
         self.slots[slot]
@@ -283,6 +305,11 @@ impl Resources {
         false
     }
 
+    #[cfg(debug_assertions)]
+    pub fn is_paged(&self, slot: usize) -> bool {
+        self.slots[slot].paged_hash.is_some()
+    }
+
     /// The hash of the resource in a slot, cached until it is written.
     pub fn hash(&self, slot: usize, scratch: &mut Writer, cached: bool, store: &Store) -> u64 {
         let cell = &self.slots[slot].hash;
@@ -296,6 +323,13 @@ impl Resources {
         }
         if let Some(hash) = cell.get().filter(|_| cached && !rehash) {
             return hash;
+        }
+        if let Some(hash) = self.slots[slot].paged_hash {
+            if let Some(value) = self.slots[slot].value.borrow().as_ref() {
+                let digest = hash(&**value, cached);
+                cell.set(Some(digest));
+                return digest;
+            }
         }
         scratch.clear();
         self.encode(slot, scratch);

@@ -215,6 +215,22 @@ pub struct Walked {
 /// the world), or when its character is not one; and on a motion that is not
 /// finite. When the collide crate or this one is not registered.
 pub fn walk(w: &mut World, e: Entity, motion: Vec3) -> Walked {
+    walk_with::<false>(w, e, motion, None)
+}
+/// Appends contacts from saved geometry such as a tile layer; order is fixed by the character.
+pub trait Obstacles {
+    fn append_hits(&self, cast: &Cast, hits: &mut Vec<Hit>);
+}
+/// Walks against world colliders and additional obstacles through the same character sweep.
+pub fn walk_against(w: &mut World, e: Entity, motion: Vec3, obstacles: &dyn Obstacles) -> Walked {
+    walk_with::<true>(w, e, motion, Some(obstacles))
+}
+fn walk_with<const EXTRA: bool>(
+    w: &mut World,
+    e: Entity,
+    motion: Vec3,
+    obstacles: Option<&dyn Obstacles>,
+) -> Walked {
     let c = *w
         .get::<Character>(e)
         .unwrap_or_else(|| crate::refusal::missing_character(e.index, e.generation));
@@ -237,7 +253,8 @@ pub fn walk(w: &mut World, e: Entity, motion: Vec3) -> Walked {
         std::mem::take(&mut me.sort),
     );
     w.propagate();
-    let mover = Mover::new(collide::of(w), c, e, seeds, hits, sort);
+    let mut mover = Mover::<EXTRA>::new(collide::of(w), c, e, seeds, hits, sort);
+    mover.obstacles = obstacles;
     let (end, walked) = mover.walk(start, motion);
     let (hits, sort) = mover.hits.into_inner();
     let me = w.capability_mut::<Kinematic>();
@@ -248,8 +265,9 @@ pub fn walk(w: &mut World, e: Entity, motion: Vec3) -> Walked {
     walked
 }
 
-struct Mover<'a> {
+struct Mover<'a, const EXTRA: bool> {
     view: Colliders<'a>,
+    obstacles: Option<&'a dyn Obstacles>,
     c: Character,
     /// The capsule grown by its skin, which every sweep moves.
     shape: Shape,
@@ -298,7 +316,7 @@ fn toward(x: f32, to: f32) -> f32 {
     }
 }
 
-impl<'a> Mover<'a> {
+impl<'a, const EXTRA: bool> Mover<'a, EXTRA> {
     fn new(
         view: Colliders<'a>,
         c: Character,
@@ -306,7 +324,7 @@ impl<'a> Mover<'a> {
         seeds: u32,
         hits: Vec<Hit>,
         sort: SortScratch,
-    ) -> Mover<'a> {
+    ) -> Mover<'a, EXTRA> {
         let half_height = c.height * 0.5 - c.radius;
         let body = Shape::Capsule {
             radius: c.radius,
@@ -321,6 +339,7 @@ impl<'a> Mover<'a> {
         };
         Mover {
             view,
+            obstacles: None,
             c,
             shape,
             body,
@@ -383,6 +402,11 @@ impl<'a> Mover<'a> {
         let mut hits = self.hits.borrow_mut();
         self.view
             .sweep_all_each(slice::from_ref(&cast), slice::from_mut(&mut hits.0));
+        if let Some(obstacles) = self.obstacles.filter(|_| EXTRA) {
+            obstacles.append_hits(&cast, &mut hits.0);
+            let (hits, sort) = &mut *hits;
+            exact_game_core::data::shared_sort_by_with(hits, sort, Hit::order);
+        }
     }
 
     /// The first thing the capsule's skin meets as it moves by `motion` from
@@ -474,9 +498,17 @@ impl<'a> Mover<'a> {
             max: skin * 2.0,
             filter: self.filter,
         };
-        self.view
-            .raycast(&ray)
-            .is_some_and(|top| top.distance > 0.0 && self.walkable(top.normal))
+        let top = if EXTRA && self.obstacles.is_some() {
+            self.sweep_all(
+                ray.origin,
+                ray.direction * ray.max,
+                Shape::Box { half: Vec3::ZERO },
+            );
+            self.hits.borrow().0.first().copied()
+        } else {
+            self.view.raycast(&ray)
+        };
+        top.is_some_and(|top| top.distance > 0.0 && self.walkable(top.normal))
     }
 
     /// What holds it up: what supports it within a skin past its skin along its

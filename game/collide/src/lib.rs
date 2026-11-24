@@ -94,7 +94,7 @@ mod wide;
 mod world;
 
 pub use contact::{Contact, Contacts, Phase};
-pub use pair::{overlaps, ray, sweep, Touch};
+pub use pair::{overlaps, ray, ray_direction, sweep, Touch};
 #[doc(hidden)]
 pub use pair::{sweep_traced, STEPS};
 #[doc(hidden)]

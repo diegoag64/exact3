@@ -538,8 +538,47 @@ pub fn check_candidate_cost_at_two_sizes() {
 }
 // guide:cost:end
 
+// guide:paged
+pub fn paged_values() -> PagedVec<u32> {
+    let mut values: PagedVec<u32> = (0..262_144).collect();
+    let checkpoint = values.clone();
+    *values.get_mut(17).unwrap() = 9;
+    assert_eq!(checkpoint.get(17), Some(&17));
+    values
+}
+
+pub fn tile_level() -> exact_game_tiles::Layer {
+    use exact_game_tiles::{Cell, Layer, SOLID};
+    let legend = [
+        ('.', Cell::EMPTY),
+        (
+            '#',
+            Cell {
+                tile: 1,
+                flags: SOLID,
+            },
+        ),
+    ];
+    Layer::from_text([0, 0], "....\n.##.\n####", &legend).unwrap()
+}
+
+pub fn tile_registration() -> Registration {
+    Registration::new()
+        .list(exact_game_tiles::list())
+        .paged::<exact_game_tiles::Layer>()
+}
+
+pub fn tile_picture(read: &Read, present: &mut Present) {
+    present.global(|out| {
+        let layer = out.resource::<exact_game_tiles::Layer>(read);
+        out.instance("ground")
+            .look(exact_game_tiles::TileLayer::new(&layer));
+    });
+}
+// guide:paged:end
+
 /// The section names whose examples the guide check keeps synchronized.
-pub const SECTIONS: [&str; 16] = [
+pub const SECTIONS: [&str; 17] = [
     "shape",
     "state",
     "determinism",
@@ -556,6 +595,7 @@ pub const SECTIONS: [&str; 16] = [
     "page",
     "window",
     "cost",
+    "paged",
 ];
 
 /// Checks that each named source region occurs unchanged in the guide.
@@ -700,3 +740,13 @@ mod tests {
 }
 #[cfg(test)]
 mod lending_tests;
+
+#[cfg(test)]
+mod paged_example {
+    #[test]
+    fn guide_pages_and_tile_text_run() {
+        assert_eq!(super::paged_values().get(17), Some(&9));
+        assert!(super::tile_level().solid_at([0, 0]));
+        super::tile_registration();
+    }
+}

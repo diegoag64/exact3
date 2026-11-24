@@ -1,0 +1,224 @@
+//! One retained snapshot per layer; only differing chunks rebuild atlas records.
+use crate::{Layer, CHUNK, FLIP_X, FLIP_Y};
+use exact_game_2d::{Atlas, Order, Sprite, Sprites};
+use exact_game_core::{data::OrderedMap, math::Vec2, Owner};
+use exact_game_render_core::{
+    Changes, Pass, Producer, Records, Registrar, Reported, Role, Seen, ViewMath,
+};
+
+/// A saved layer's picture. Atlas ids are one-based in cells; zero draws nothing.
+#[derive(Clone, PartialEq)]
+pub struct TileLayer {
+    pub cells: Layer,
+    pub layer: i16,
+    pub order: Order,
+}
+impl TileLayer {
+    pub fn new(cells: &Layer) -> Self {
+        Self {
+            cells: cells.clone(),
+            layer: 0,
+            order: Order::Key(0),
+        }
+    }
+}
+struct Cached {
+    look: TileLayer,
+    slots: OrderedMap<[i32; 2], u32>,
+    next: u32,
+}
+/// Draws changed chunks through the 2D atlas producer. An unused game links none of it.
+/// Retained association between drawn payloads and chunk coordinates.
+#[derive(Clone, Default)]
+pub struct ReportIndex(
+    std::rc::Rc<std::cell::RefCell<OrderedMap<exact_game_render_core::PayloadId, [i32; 2]>>>,
+);
+pub struct Tiles {
+    sprites: Sprites,
+    reports: ReportIndex,
+    layers: OrderedMap<Owner, Cached>,
+    #[cfg(debug_assertions)]
+    work: std::rc::Rc<std::cell::Cell<u64>>,
+    #[cfg(debug_assertions)]
+    rebuild_all: bool,
+    #[cfg(debug_assertions)]
+    forget_removed: bool,
+}
+impl Tiles {
+    pub fn new(atlas: Atlas) -> Self {
+        Self {
+            sprites: Sprites::new(atlas),
+            reports: ReportIndex::default(),
+            layers: OrderedMap::new(),
+            #[cfg(debug_assertions)]
+            work: Default::default(),
+            #[cfg(debug_assertions)]
+            rebuild_all: false,
+            #[cfg(debug_assertions)]
+            forget_removed: false,
+        }
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_forget_removed(&mut self) {
+        self.forget_removed = true;
+    }
+    pub fn report_index(&self) -> ReportIndex {
+        self.reports.clone()
+    }
+    /// Chunk rebuild count, shared with a test after the renderer takes the producer.
+    #[cfg(debug_assertions)]
+    pub fn counter(&self) -> std::rc::Rc<std::cell::Cell<u64>> {
+        self.work.clone()
+    }
+    #[cfg(debug_assertions)]
+    pub fn seed_rebuild_all(&mut self) {
+        self.rebuild_all = true;
+    }
+}
+impl Producer for Tiles {
+    fn register(&mut self, out: &mut Registrar<'_>) {
+        self.sprites.register_for::<TileLayer>(out, "tiles");
+    }
+    fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+        for (owner, layer) in changes.of::<TileLayer>() {
+            let before = self.layers.remove(owner);
+            let Some(layer) = layer else {
+                if let Some(before) = before {
+                    for base in before.slots.values() {
+                        for part in *base..*base + 64 {
+                            if let Some(payload) = out.record(owner, part).and_then(|r| r.payload) {
+                                self.reports.0.borrow_mut().remove(&payload);
+                            }
+                            self.sprites
+                                .sprite_part(out, owner, part, None, Vec2::ZERO, 0.0, 0);
+                        }
+                    }
+                }
+                continue;
+            };
+            let mut changed = Vec::new();
+            let rebuild = before
+                .as_ref()
+                .is_none_or(|b| b.look.layer != layer.layer || b.look.order != layer.order);
+            #[cfg(debug_assertions)]
+            let rebuild = rebuild || self.rebuild_all;
+            if rebuild {
+                changed.extend(layer.cells.chunks.iter().map(|(key, _)| *key));
+                #[cfg(debug_assertions)]
+                let forget = self.forget_removed;
+                #[cfg(not(debug_assertions))]
+                let forget = false;
+                if let Some(old) = before.as_ref().filter(|_| !forget) {
+                    changed.extend(
+                        old.slots
+                            .keys()
+                            .filter(|key| layer.cells.chunks.get(key).is_none())
+                            .copied(),
+                    );
+                }
+            } else {
+                layer
+                    .cells
+                    .chunks
+                    .changes(&before.as_ref().unwrap().look.cells.chunks, |key| {
+                        changed.push(key)
+                    });
+            }
+            let mut cache = before.unwrap_or_else(|| Cached {
+                look: layer.clone(),
+                slots: OrderedMap::new(),
+                next: 0,
+            });
+            for key in changed {
+                let base = match cache.slots.get(&key) {
+                    Some(base) => *base,
+                    None => {
+                        let base = cache.next;
+                        cache.next = base.checked_add(64).expect("E0406");
+                        cache.slots.insert(key, base);
+                        base
+                    }
+                };
+                #[cfg(debug_assertions)]
+                self.work.set(self.work.get() + 1);
+                let cells = layer.cells.chunks.get(&key);
+                for i in 0..64 {
+                    let cell = cells.map_or(crate::Cell::EMPTY, |cells| cells[i]);
+                    let sprite = (cell.tile != 0).then(|| {
+                        Sprite::cell(cell.tile - 1, Vec2::splat(1.0))
+                            .layer(layer.layer)
+                            .order(layer.order)
+                            .flip([cell.flags & FLIP_X != 0, cell.flags & FLIP_Y != 0])
+                    });
+                    let offset = Vec2::new(
+                        (key[0] * CHUNK) as f32 + (i % 8) as f32 + 0.5,
+                        (key[1] * CHUNK) as f32 + (i / 8) as f32 + 0.5,
+                    );
+                    if let Some(payload) =
+                        out.record(owner, base + i as u32).and_then(|r| r.payload)
+                    {
+                        self.reports.0.borrow_mut().remove(&payload);
+                    }
+                    let payload = self.sprites.sprite_part(
+                        out,
+                        owner,
+                        base + i as u32,
+                        sprite.as_ref(),
+                        offset,
+                        changes.pose(owner).translation.y,
+                        0,
+                    );
+                    if let Some(payload) = payload {
+                        self.reports.0.borrow_mut().insert(payload, key);
+                    }
+                }
+            }
+            cache.look = layer.clone();
+            self.layers.insert(owner.clone(), cache);
+        }
+    }
+    fn draw(&self, role: Role, pass: &mut Pass<'_>) {
+        self.sprites.draw(role, pass);
+    }
+    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
+        self.sprites.report(view, out);
+    }
+}
+/// A visible chunk's screen rectangle and tile count, grouped from the renderer's look report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChunkReport {
+    pub owner: Owner,
+    pub chunk: [i32; 2],
+    pub rect: [f32; 4],
+    pub tiles: u32,
+}
+pub fn chunk_report(seen: &[Seen], index: &ReportIndex) -> Vec<ChunkReport> {
+    let mut chunks: Vec<ChunkReport> = Vec::new();
+    for seen in seen.iter().filter(|s| s.producer == "tiles") {
+        let Some(chunk) = seen
+            .record
+            .payload
+            .and_then(|p| index.0.borrow().get(&p).copied())
+        else {
+            continue;
+        };
+        if let Some(row) = chunks
+            .iter_mut()
+            .find(|row| row.owner == seen.owner && row.chunk == chunk)
+        {
+            row.tiles += 1;
+            row.rect[0] = row.rect[0].min(seen.placed.rect[0]);
+            row.rect[1] = row.rect[1].min(seen.placed.rect[1]);
+            row.rect[2] = row.rect[2].max(seen.placed.rect[2]);
+            row.rect[3] = row.rect[3].max(seen.placed.rect[3]);
+        } else {
+            chunks.push(ChunkReport {
+                owner: seen.owner.clone(),
+                chunk,
+                rect: seen.placed.rect,
+                tiles: 1,
+            });
+        }
+    }
+    chunks
+}

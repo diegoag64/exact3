@@ -68,6 +68,13 @@ impl Filter {
         }
     }
 
+    /// Applies this query's identity, layer and sensor rules to additional geometry.
+    pub fn allows(&self, entity: Entity, layers: u32, sensor: bool) -> bool {
+        self.except != Some(entity)
+            && (self.unlayered || layers & self.layers != 0)
+            && (!sensor || self.sensors)
+    }
+
     fn spatial(&self, seeds: u32) -> spatial::Filter {
         let layers = match has(seeds, Seed::LayersIgnored) {
             true => u32::MAX,
@@ -114,6 +121,8 @@ pub struct Cast {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Hit {
+    /// A tile coordinate, or none for a collider.
+    pub cell: Option<[i32; 2]>,
     pub entity: Entity,
     pub distance: f32,
     pub point: Vec3,
@@ -128,6 +137,7 @@ impl Hit {
     /// A hit whose distance is exact.
     pub fn new(entity: Entity, distance: f32, point: Vec3, normal: Vec3, depth: f32) -> Hit {
         Hit {
+            cell: None,
             entity,
             distance,
             point,
@@ -145,11 +155,12 @@ impl Hit {
         }
     }
 
-    /// The order of hits: by distance, then by entity.
-    fn order(&self, other: &Hit) -> Ordering {
+    /// Orders by distance, entity, then cell coordinates; a collider precedes tiles of the same entity.
+    pub fn order(&self, other: &Hit) -> Ordering {
         self.distance
             .total_cmp(&other.distance)
             .then(self.entity.cmp(&other.entity))
+            .then(self.cell.cmp(&other.cell))
     }
 }
 

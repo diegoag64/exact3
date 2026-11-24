@@ -886,3 +886,9 @@ pub use staging::{contract, Staging};
 
 mod prepared;
 pub use prepared::PreparedMap;
+
+mod paged;
+pub use paged::{PagedFault, PagedMut, PagedPage, PagedVec};
+
+mod paged_difference;
+pub use paged_difference::{paged_text, PagedDifference};

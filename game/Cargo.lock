@@ -519,6 +519,7 @@ dependencies = [
  "exact-game-scenario",
  "exact-game-spatial",
  "exact-game-steer",
+ "exact-game-tiles",
  "exact-game-web",
 ]
 
@@ -667,6 +668,22 @@ name = "exact-game-store"
 version = "0.1.0"
 dependencies = [
  "exact-game-data",
+]
+
+[[package]]
+name = "exact-game-tiles"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-physics-kinematic",
+ "exact-game-render-core",
+ "exact-game-scenario",
+ "exact-game-spatial",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
+ "pollster",
 ]
 
 [[package]]

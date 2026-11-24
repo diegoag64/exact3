@@ -457,6 +457,7 @@ pub struct Registration {
     pub(crate) page_rows: usize,
     pub(crate) pause: Option<&'static str>,
     pub(crate) content: Vec<u64>,
+    pub(crate) paged: Vec<crate::paged::PagedOps>,
     pub(crate) content_ops: Option<ContentOps>,
     #[cfg(debug_assertions)]
     pub(crate) content_fault: Option<ContentFault>,
@@ -492,6 +493,7 @@ impl Registration {
             capabilities: Vec::new(),
             pause: None,
             content: Vec::new(),
+            paged: Vec::new(),
             content_ops: None,
             #[cfg(debug_assertions)]
             content_fault: None,
@@ -781,6 +783,9 @@ impl Schema {
                 id: resources[pair[0]].id,
                 why: "is declared twice",
             });
+        }
+        if let Some((_, _, _, check)) = registration.paged.first() {
+            check(&registration)?;
         }
         Ok(Schema {
             registration,

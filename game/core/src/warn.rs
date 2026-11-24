@@ -77,6 +77,9 @@ pub(crate) fn after_tick(sim: &mut Sim, tick: Tick) {
         let Some(at) = world.resources.written_at(slot).filter(|_| consecutive) else {
             continue;
         };
+        if world.resources.is_paged(slot) {
+            continue;
+        }
         let bytes = &mut sim.tools.resource_bytes;
         bytes.clear();
         world.resources.encode(slot, bytes);
@@ -91,8 +94,8 @@ pub(crate) fn after_tick(sim: &mut Sim, tick: Tick) {
                 || {
                     format!(
                         "the resource `{name}` is {} KiB, and ticks {} and {} both wrote it, the \
-                 second at {at}. It is hashed and copied whole. A paged container is coming \
-                 to the core; meanwhile split what changes into small resources or components",
+                 second at {at}. It is hashed and copied whole. Use PagedVec or PagedMap \
+                 and declare the resource with Registration::paged",
                         size / 1024,
                         tick.0 - 1,
                         tick.0

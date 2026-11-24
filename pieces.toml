@@ -1913,6 +1913,15 @@ interface = "game/scene-text/src/lib.rs"
 ceiling = 3300
 grow = []
 
+# Tile layers as chunks in a paged map: queries, one-way platforms, and a producer that rebuilds what changed.
+[[piece]]
+path = "game/tiles"
+check = "cargo test --manifest-path game/tiles/Cargo.toml"
+seeded = "cargo test --manifest-path game/tiles/Cargo.toml seeded_"
+interface = "game/tiles/src/lib.rs"
+ceiling = 1100
+grow = []
+
 # Pure steering: behaviours, blends and schooling over the spatial index.
 [[piece]]
 path = "game/steer"

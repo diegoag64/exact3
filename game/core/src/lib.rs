@@ -349,3 +349,9 @@ mod release_tool_contract {
 
 /// Copies other component rows during `World::for_each_with`.
 pub use exact_game_store::OtherRows;
+
+mod paged;
+mod paged_index;
+#[cfg(debug_assertions)]
+pub use paged::MapFault;
+pub use paged::{PagedDifference, PagedMap, PagedMut, PagedPage, PagedResource, PagedVec};

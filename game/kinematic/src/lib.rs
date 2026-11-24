@@ -22,7 +22,7 @@ mod character;
 mod refusal;
 pub mod touching;
 
-pub use character::{walk, Character, Walked};
+pub use character::{walk, walk_against, Character, Obstacles, Walked};
 pub use touching::{Pair, Touching};
 
 use exact_game_core::data::{DecodeError, Reader as DataReader, SortScratch, Writer};

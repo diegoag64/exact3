@@ -383,6 +383,13 @@ impl Sim {
     /// The world as bytes that another process, architecture or release can load.
     #[track_caller]
     pub fn save(&self) -> Vec<u8> {
+        self.save_retained::<false>(&[])
+    }
+    #[track_caller]
+    pub(crate) fn save_retained<const OMIT: bool>(
+        &self,
+        omit_paged: &[crate::paged::PagedOps],
+    ) -> Vec<u8> {
         self.whole();
         let at = Location::caller();
         let (world, schema, w) = (&self.world, &self.world.schema, &mut Writer::new());
@@ -429,7 +436,15 @@ impl Sim {
         for slot in &schema.resources_by_id {
             w.section(|w| {
                 if !schema.content.contains(slot) || world.resources.bytes_in_save() {
-                    world.resources.encode(*slot, w);
+                    if OMIT
+                        && omit_paged
+                            .iter()
+                            .any(|(id, ..)| *id == schema.resources[*slot].id)
+                    {
+                        w.bool(false);
+                    } else {
+                        world.resources.encode(*slot, w);
+                    }
                 }
             });
         }

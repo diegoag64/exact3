@@ -867,8 +867,35 @@ impl SyncState<'_> {
         extras: Option<&dyn Extras>,
         y: f32,
     ) {
+        self.sprite_part(
+            out,
+            owner,
+            PART_SPRITE,
+            sprite,
+            Vec2::ZERO,
+            y,
+            extra,
+            extras,
+        );
+    }
+
+    /// Writes an atlas sprite for a producer's stable part at a local offset.
+    /// The producer owns the part namespace and removes every part it retires.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sprite_part(
+        &mut self,
+        out: &mut Records<'_>,
+        owner: &Owner,
+        part: u32,
+        sprite: Option<&Sprite>,
+        offset: Vec2,
+        y: f32,
+        extra: u32,
+        extras: Option<&dyn Extras>,
+    ) -> Option<PayloadId> {
         let Some(s) = sprite else {
-            return Self::remove_part(out, owner, PART_SPRITE);
+            Self::remove_part(out, owner, part);
+            return None;
         };
         if !self.fault(Fault2d::SkipRefusals) {
             opaque_alpha("Sprite tint", s.blend, s.tint[3]);
@@ -889,19 +916,20 @@ impl SyncState<'_> {
         let bytes = encode_payload(
             [s.size.x, s.size.y, pivot.x, pivot.y],
             uv,
-            [0.0, 0.0],
+            [offset.x, offset.y],
             u32::from_le_bytes(sample),
             extra_word,
         );
-        let held = out.record(owner, PART_SPRITE).and_then(|r| r.payload);
+        let held = out.record(owner, part).and_then(|r| r.payload);
         let payload = Self::upsert(out, held, &bytes);
         let sort = self.sort_key(s.blend, s.layer, s.order, y);
         let words = [
             u32::from_le_bytes(s.tint),
             pack_word1(KIND_SPRITE, s.blend, s.order, 0, s.layer),
         ];
-        self.set_part(out, owner, PART_SPRITE, sort, payload, words);
+        self.set_part(out, owner, part, sort, payload, words);
         self.note_y(s.order, owner);
+        Some(payload)
     }
 
     fn upsert(out: &mut Records<'_>, held: Option<PayloadId>, bytes: &[u8; PAYLOAD]) -> PayloadId {
@@ -976,9 +1004,43 @@ impl SyncState<'_> {
 }
 
 impl Sprites {
-    fn register_inner(&mut self, r: &mut Registrar<'_>) {
-        r.name("sprites");
-        r.look::<Sprite>();
+    /// Writes an atlas sprite for a producer's stable part at a local offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sprite_part(
+        &mut self,
+        out: &mut Records<'_>,
+        owner: &Owner,
+        part: u32,
+        sprite: Option<&Sprite>,
+        offset: Vec2,
+        y: f32,
+        extra: u32,
+    ) -> Option<PayloadId> {
+        let faults = self.faults();
+        SyncState {
+            atlas: &self.atlas,
+            faults,
+            debug: &mut self.debug,
+        }
+        .sprite_part(
+            out,
+            owner,
+            part,
+            sprite,
+            offset,
+            y,
+            extra,
+            self.extras.as_deref(),
+        )
+    }
+    /// Registers the shared atlas pipeline for another producer's look type.
+    pub fn register_for<L: exact_game_core::Look>(
+        &mut self,
+        r: &mut Registrar<'_>,
+        name: &'static str,
+    ) {
+        r.name(name);
+        r.look::<L>();
         if self.fault(Fault2d::FullResort) || self.fault(Fault2d::OwnerPoseNotifications) {
             r.poses();
         } else if self.fault(Fault2d::OrderByEntityIndex) {
@@ -1071,7 +1133,7 @@ fn sync_parts(
 
 impl Producer for Sprites {
     fn register(&mut self, r: &mut Registrar<'_>) {
-        self.register_inner(r);
+        self.register_for::<Sprite>(r, "sprites");
     }
 
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {

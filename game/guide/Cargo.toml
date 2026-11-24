@@ -8,6 +8,7 @@ license.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+exact-game-tiles.workspace = true
 exact-game-2d.workspace = true
 exact-game-audio.workspace = true
 exact-game-camera.workspace = true

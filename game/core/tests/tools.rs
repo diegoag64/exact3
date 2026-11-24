@@ -653,7 +653,13 @@ fn one(warnings: &[Warning], kind: WarningKind, count: u64, mark: &str, parts: &
 fn a_large_resource_written_every_tick_is_named_and_a_small_one_is_not() {
     let warnings = warnings_of(Habit::BigResource, false, &[]);
     // Named at the second tick in a row, and counted at each one after.
-    let parts = ["`Ledger`", "68 KiB", "paged", "split"];
+    let parts = [
+        "`Ledger`",
+        "68 KiB",
+        "PagedVec",
+        "PagedMap",
+        "Registration::paged",
+    ];
     one(
         &warnings,
         WarningKind::ResourceWhole,
