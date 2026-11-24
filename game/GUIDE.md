@@ -92,7 +92,6 @@ pub struct Dot;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
 pub struct GuideClock {
     ticks: u64,
-    candidates: u64,
 }
 
 components! {
@@ -244,14 +243,16 @@ The one thing to know is that a game reads named player actions and axes; a host
 
 Build one `Bindings` table per control scheme. `pressed` and `released` are edges, `held` is a level, and `axis` returns two components. Use `pressed` for fast taps. `Player(0)` is merely the first player; bind every participating player.
 
-Accepted keyboard names are `KeyA`–`KeyZ`, `Digit0`–`Digit9`, `Numpad0`–`Numpad9`, `F1`–`F24`, and: `AltLeft AltRight ArrowDown ArrowLeft ArrowRight ArrowUp Backquote Backslash Backspace BracketLeft BracketRight CapsLock Comma ControlLeft ControlRight Delete End Enter Equal Escape Home Insert IntlBackslash MetaLeft MetaRight Minus NumpadAdd NumpadDecimal NumpadDivide NumpadEnter NumpadEqual NumpadMultiply NumpadSubtract PageDown PageUp Period Quote Semicolon ShiftLeft ShiftRight Slash Space Tab`.
-
-Pointer buttons are `MouseLeft MouseRight MouseMiddle MouseBack MouseForward`. Pad buttons are `GamepadSouth GamepadEast GamepadWest GamepadNorth GamepadL1 GamepadR1 GamepadL2 GamepadR2 GamepadSelect GamepadStart GamepadL3 GamepadR3 GamepadUp GamepadDown GamepadLeft GamepadRight GamepadHome`. Pad axes are `GamepadLeftStick GamepadRightStick GamepadTriggers GamepadLeftX GamepadLeftY GamepadRightX GamepadRightY GamepadLeftTrigger GamepadRightTrigger`. These names come from `game/input/src/control.rs`; keyboard names are W3C `KeyboardEvent.code` values.
+Keyboard names are W3C `KeyboardEvent.code` values. Pointer buttons use `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseBack`, and `MouseForward`; standard-layout pad buttons and axes use `Gamepad*`. `Control::ALL` is the complete table, so tools and documentation print the engine's accepted names rather than keeping another list.
 
 `.pause("paused")` names a boolean field of `Args`. While true, ticks do not run; held releases still land, output waits, and no tick backlog accumulates.
 
 ```rust
-use exact_game_input::{AxisConfig, Bindings};
+use exact_game_input::{AxisConfig, Bindings, Control};
+
+pub fn control_names() -> impl Iterator<Item = &'static str> {
+    Control::ALL.split_whitespace()
+}
 
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
@@ -274,7 +275,7 @@ fn apply_input(world: &mut World, input: &Input, entity: Entity, wobble: u64) {
 }
 ```
 
-What goes wrong: an unknown control is refused as “unknown physical control `NAME`; use a standard control name”.
+What goes wrong: an unknown control names the nearest accepted forms, for example “unknown physical control `KeySpace`; use one of `Space`, …”.
 
 ## 5. What is seen
 
@@ -393,7 +394,7 @@ Scratch is never saved, hashed, captured or available to presentation. `clear` m
 
 In development, `sim.prove_scratch(n)` compares every tick with a reference made by saving and loading, rebuilding derived and capability state, then resetting scratch to `Default`. This costs a save/load, a second tick and two hashes per checked tick, so a development scenario can leave it on at that cost. `Settings { prove_scratch: true, ..Settings::default() }` does this during advance; a scenario opts in with `.prove_scratch()`. A mismatch names the first tick and every scratch type used there; when several were used the report does not isolate the culprit. These controls are absent from delivery builds.
 
-A game may count returned candidates, as this one does. It cannot read spatial's internal `Work` because that requires the capability's private engine key.
+In a development build, keep the read handle and call `view.work()` before and after a query to read a snapshot of rows, cells, runs, entries, selections and growths. It exposes no reset or mutation authority and is absent from delivery builds.
 
 ```rust
 #[derive(Default)]
@@ -429,8 +430,6 @@ fn count_nearby(world: &mut World, args: &GuideArgs, entity: Entity) {
             .resize_with(scratch.found.len().max(batches), Vec::new);
         let found = &mut scratch.found[..batches];
         spatial::of(world).within_each(&scratch.requests, found);
-        world.resource_mut::<GuideClock>().candidates =
-            found.iter().map(|batch| batch.len() as u64).sum();
     });
 }
 ```
@@ -592,9 +591,7 @@ What goes wrong: restoring past output that already left is refused as “a chec
 
 The one thing to know is that a scenario is data: a frozen start, ordered drives, and read-only observations.
 
-Start from arguments, a save, or a capsule. Drives press, release, hold, point, message, advance, wait, or checkpoint-and-restore. Expectations inspect world conditions, cues, messages, looks, budgets, or pinned world/output digests. A wait is bounded and reports the last observed value. Retain seeded failures and show the scenario or direct check rejects each. State cost laws as counted ceilings and test at sizes at least eightfold apart.
-
-A scenario cannot currently perform a durable save/load operation, record a capsule, or run two architectures. Use direct `Sim::save/load`, `Recorder/Replay`, and the target runners for those.
+Start from arguments, a save, or a capsule. Drives press, release, hold, point, message, advance, wait, save/load, rollback/resimulation, or record/replay. Expectations inspect world conditions, cues, messages, looks, budgets, or pinned world/output digests. A wait is bounded and reports the last observed value. Retain seeded failures and show the scenario rejects each. `scenario.drive()` encodes a new-world start, fixed input steps and pin ticks; `drive::<G>` is the common native and wasm entry. State cost laws as counted ceilings and test at sizes at least eightfold apart.
 
 ```rust
 use exact_game_scenario::{
@@ -603,7 +600,7 @@ use exact_game_scenario::{
 
 fn ticked(read: &Read) -> ConditionValue {
     let ticks = read.resource::<GuideClock>().ticks;
-    ConditionValue::new(ticks == 2, ticks.to_string())
+    ConditionValue::new(ticks == 3, ticks.to_string())
 }
 
 pub fn scenario() -> Scenario {
@@ -611,7 +608,9 @@ pub fn scenario() -> Scenario {
         .player(PlayerStart::new(Player(0), &["move", "chime"]));
     let scenario = Scenario::new("the guide game ticks", start)
         .step(Step::advance(2))
-        .expect(Expect::world(Condition::new("two ticks", ticked)))
+        .step(Step::save_load())
+        .step(Step::rollback(1))
+        .expect(Expect::world(Condition::new("three ticks", ticked)))
         .expect(Expect::budget(Budget {
             kind: BudgetKind::RowsWritten,
             at_most: 32,
@@ -683,23 +682,27 @@ First inspect scenario budgets and core counters for rows written, rows propagat
 2. A look rewritten every tick makes presentation and uploads dirty. Save its cause once and use a track or a scope dependency.
 3. Allocation every tick obscures and enlarges work. Use `World::with_scratch` for game buffers and `school_each_buffered` for schools. Spatial cells retain empty run capacity and reuse it for new layer masks. Cell slots and run vectors keep their peak capacities until the index is rebuilt or dropped; a shrinking world does not give them back. New occupancy peaks can still allocate. The allocation law warms the whole digest script, restores and replays it, and checks the maximum over its warm ticks.
 
-The executable law below checks one spatial batch at 8 and 64 dots. Its retained seed repeats the batch once per dot.
+The executable law below checks visited cells for one spatial batch at 8 and 64 dots. Its retained seed repeats the batch once per dot.
 
 ```rust
-pub fn assert_candidate_cost(args: GuideArgs) {
+#[cfg(debug_assertions)]
+pub fn assert_spatial_cost(args: GuideArgs) {
     let mut sim = Sim::new::<GuideGame>(args, 7, Identity::default()).unwrap();
+    let before = sim.edit(|world| spatial::of(world).work());
     sim.step(1);
-    let count = sim.world().resource::<GuideClock>().candidates;
+    let after = sim.edit(|world| spatial::of(world).work());
+    let cells = after.cells - before.cells;
+    let bound = 48 + u64::from(args.dots) * 2;
     assert!(
-        count <= u64::from(args.dots),
-        "candidate visits {count} exceed the one-batch bound {}",
-        args.dots
+        cells <= bound,
+        "visited cells {cells} exceed the one-batch bound {bound}"
     );
 }
 
+#[cfg(debug_assertions)]
 pub fn check_candidate_cost_at_two_sizes() {
     for dots in [8, 64] {
-        assert_candidate_cost(GuideArgs {
+        assert_spatial_cost(GuideArgs {
             dots,
             ..GuideArgs::default()
         });
@@ -707,4 +710,4 @@ pub fn check_candidate_cost_at_two_sizes() {
 }
 ```
 
-What goes wrong: the repeated-batch seed is refused with “candidate visits 64 exceed the one-batch bound 8”.
+What goes wrong: the repeated-batch seed is refused because its visited cells exceed the fixed 48 plus two per dot.

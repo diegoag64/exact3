@@ -116,11 +116,11 @@ export function assertNoNames(wasm, names, held = namesHeld) {
 export const AUDIO_LIST = 'exact-game-audio::exact_game_audio';
 /** The page's sound glue is written under `SOUND`, which the build sets: a silent game's bundles drop it. */
 export const soundGate = (source, sounds) => source.replace(/\bSOUND\b/g, String(sounds));
-/** What a check build alone holds: a test's rollback, which would leave a delivery holding confirmation. */
-export const CHECK_ONLY = { exports: ['sound_hold', 'sound_rewind', 'sound_confirm'], messages: ['rollback'] };
+/** What only check and architecture builds hold. */
+export const CHECK_ONLY = { exports: ['sound_hold', 'sound_rewind', 'sound_confirm', 'exact_scenario_drive_alloc', 'exact_scenario_drive', 'exact_scenario_drive_free_bytes', 'exact_scenario_drive_free_words'], messages: ['rollback'] };
 export function assertNoCheckOnly(exports, code) {
   const found = [...CHECK_ONLY.exports.filter(n => exports.includes(n) || code.includes(n)), ...CHECK_ONLY.messages.filter(m => new RegExp(`['"\`]${m}['"\`]|\\b${m}:`).test(code))];
-  assert.deepEqual(found, [], `a delivery holds what a check build alone may: ${found.join(', ')}; fix: export a test's rollback with exact_game_web_sound::rollback! in a check build, and its message in the check's protocol`);
+  assert.deepEqual(found, [], `a delivery holds what a check build alone may: ${found.join(', ')}; fix: export test and architecture hooks only in their check builds`);
 }
 /** A page's protocol: the messages no capability owns, and those whose `@capability` in messages.json it has. */
 export const protocolOf = (table, capabilities = []) => Object.fromEntries(Object.entries(table)
@@ -160,7 +160,7 @@ export const refusalSources = [
   ['game/data/src/refusal.rs', 3], ['game/web/src/refusal.rs', 60], ['game/2d/src/refusal.rs', 33],
   ['game/render-core/src/refusal.rs', 55], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 11],
-  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/input/src/refusal.rs', 2], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
+  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
 ];
 export function refusalTable(source, expected = 14) {
   const rows = [...source.matchAll(/(\w+)\(([^)]*)\) = "(E\d{4})": "((?:[^"\\\n]|\\.)+)";/g)];

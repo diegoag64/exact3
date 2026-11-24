@@ -820,4 +820,5 @@ test('a delivery holds no check-only export or message: a test\'s rollback is a 
   assert.throws(() => assertNoCheckOnly(['make', 'sound_hold'], ''), /holds what a check build alone may: sound_hold/);
   assert.throws(() => assertNoCheckOnly(['make'], `{sound:{id:"integer"},rollback:{id:"integer"}}`), /rollback/);
   assert.throws(() => assertNoCheckOnly(['make'], `e.sound_confirm(t)`), /sound_confirm/);
+  assert.throws(() => assertNoCheckOnly(['make', 'exact_scenario_drive'], ''), /exact_scenario_drive/);
 });

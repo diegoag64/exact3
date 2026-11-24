@@ -49,79 +49,144 @@ macro_rules! named_enum {
         }
     };
 }
-named_enum! {
-    /// Standard-layout gamepad buttons (W3C Gamepad API mapping).
-    pub enum GamepadButton {
-        South = "GamepadSouth", East = "GamepadEast", West = "GamepadWest", North = "GamepadNorth",
-        L1 = "GamepadL1", R1 = "GamepadR1", L2 = "GamepadL2", R2 = "GamepadR2",
-        Select = "GamepadSelect", Start = "GamepadStart", L3 = "GamepadL3", R3 = "GamepadR3",
-        Up = "GamepadUp", Down = "GamepadDown", Left = "GamepadLeft", Right = "GamepadRight",
-        Home = "GamepadHome",
-    }
-}
-named_enum! {
-    /// Standard-layout scalar gamepad axes (`+x` right, `+y` up).
-    pub enum GamepadAxis {
-        LeftX = "GamepadLeftX", LeftY = "GamepadLeftY",
-        RightX = "GamepadRightX", RightY = "GamepadRightY",
-        LeftTrigger = "GamepadLeftTrigger", RightTrigger = "GamepadRightTrigger",
-    }
-}
-named_enum! {
-    /// Bindable gamepad axis sources: 2D sticks, combined triggers, or one axis.
-    pub enum AxisSource : GamepadAxis {
-        LeftStick = "GamepadLeftStick" => [LeftX, LeftY], RightStick = "GamepadRightStick" => [RightX, RightY],
-        Triggers = "GamepadTriggers" => [LeftTrigger, RightTrigger],
-        LeftX = "GamepadLeftX" => [LeftX], LeftY = "GamepadLeftY" => [LeftY],
-        RightX = "GamepadRightX" => [RightX], RightY = "GamepadRightY" => [RightY],
-        LeftTrigger = "GamepadLeftTrigger" => [LeftTrigger], RightTrigger = "GamepadRightTrigger" => [RightTrigger],
-    }
-}
-named_enum! {
-    /// Standard pointer buttons.
-    pub enum PointerButton {
-        Left = "MouseLeft", Right = "MouseRight", Middle = "MouseMiddle",
-        Back = "MouseBack", Forward = "MouseForward",
-    }
-}
-/// One physical digital control: a key code, a gamepad button, or a pointer button.
-/// Keyboard controls use W3C `KeyboardEvent.code` values such as `KeyW` and `Space`;
-/// pointer buttons use `MouseLeft`, `MouseMiddle`, `MouseRight`, `MouseBack`, or `MouseForward`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Control {
-    Key(String),
-    GamepadButton(GamepadButton),
-    PointerButton(PointerButton),
-}
-impl Control {
-    pub fn kind(&self) -> DeviceKind {
-        match self {
-            Self::Key(_) => DeviceKind::Keyboard,
-            Self::GamepadButton(_) => DeviceKind::Gamepad,
-            Self::PointerButton(_) => DeviceKind::Pointer,
+macro_rules! controls {
+    (
+        keys: [$($key:literal),+ $(,)?],
+        buttons: [$($button:ident = $button_name:literal),+ $(,)?],
+        pointers: [$($pointer:ident = $pointer_name:literal),+ $(,)?],
+        axes: [$($axis:ident = $axis_name:literal),+ $(,)?],
+        sources: [$($source:ident = $source_name:literal => [$($part:ident),+]);+ $(;)?]
+    ) => {
+        named_enum! { /// Standard-layout gamepad buttons (W3C Gamepad API mapping).
+            pub enum GamepadButton { $($button = $button_name),+ } }
+        named_enum! { /// Standard pointer buttons.
+            pub enum PointerButton { $($pointer = $pointer_name),+ } }
+        named_enum! { /// Standard-layout scalar gamepad axes (`+x` right, `+y` up).
+            pub enum GamepadAxis { $($axis = $axis_name),+ } }
+        named_enum! { /// Bindable gamepad axis sources.
+            pub enum AxisSource : GamepadAxis {
+                $($source = $source_name => [$($part),+]),+
+            }
         }
-    }
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Key(c) => c,
-            Self::GamepadButton(b) => b.as_str(),
-            Self::PointerButton(b) => b.as_str(),
+        /// One physical digital control: a key, gamepad button, or pointer button.
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Control {
+            Key(String),
+            GamepadButton(GamepadButton),
+            PointerButton(PointerButton),
         }
-    }
-    pub fn parse(name: &str) -> Result<Self, BindingError> {
-        GamepadButton::parse(name)
-            .map(Self::GamepadButton)
-            .or_else(|| PointerButton::parse(name).map(Self::PointerButton))
-            .or_else(|| is_known_key_code(name).then(|| Self::Key(name.into())))
-            .ok_or_else(|| BindingError::UnknownControl(name.into()))
-    }
-    pub(crate) fn channel(&self) -> &str {
-        match self {
-            Self::GamepadButton(GamepadButton::L2) => GamepadAxis::LeftTrigger.as_str(),
-            Self::GamepadButton(GamepadButton::R2) => GamepadAxis::RightTrigger.as_str(),
-            _ => self.as_str(),
+        impl Control {
+            /// Every accepted binding source name, generated from the acceptance table.
+            pub const ALL: &'static str = concat!(
+                $($key, " ",)+ $($button_name, " ",)+ $($pointer_name, " ",)+
+                $($source_name, " ",)+
+            );
+            pub fn kind(&self) -> DeviceKind {
+                match self {
+                    Self::Key(_) => DeviceKind::Keyboard,
+                    Self::GamepadButton(_) => DeviceKind::Gamepad,
+                    Self::PointerButton(_) => DeviceKind::Pointer,
+                }
+            }
+            pub fn as_str(&self) -> &str {
+                match self {
+                    Self::Key(c) => c,
+                    Self::GamepadButton(b) => b.as_str(),
+                    Self::PointerButton(b) => b.as_str(),
+                }
+            }
+            pub fn parse(name: &str) -> Result<Self, BindingError> {
+                GamepadButton::parse(name)
+                    .map(Self::GamepadButton)
+                    .or_else(|| PointerButton::parse(name).map(Self::PointerButton))
+                    .or_else(|| is_known_key_code(name).then(|| Self::Key(name.into())))
+                    .ok_or_else(|| BindingError::UnknownControl(name.into()))
+            }
+            pub(crate) fn channel(&self) -> &str {
+                match self {
+                    Self::GamepadButton(GamepadButton::L2) => GamepadAxis::LeftTrigger.as_str(),
+                    Self::GamepadButton(GamepadButton::R2) => GamepadAxis::RightTrigger.as_str(),
+                    _ => self.as_str(),
+                }
+            }
         }
+        pub(crate) fn is_known_key_code(name: &str) -> bool {
+            matches!(name, $($key)|+)
+        }
+        #[cfg(test)]
+        pub(crate) fn is_known_control(name: &str) -> bool {
+            is_known_key_code(name) || GamepadButton::parse(name).is_some()
+                || PointerButton::parse(name).is_some() || AxisSource::parse(name).is_some()
+        }
+    };
+}
+
+controls! {
+    keys: [
+        "KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK", "KeyL", "KeyM",
+        "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX", "KeyY", "KeyZ",
+        "Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9",
+        "Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4", "Numpad5", "Numpad6", "Numpad7", "Numpad8", "Numpad9",
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+        "AltLeft", "AltRight", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowUp", "Backquote", "Backslash", "Backspace", "BracketLeft", "BracketRight", "CapsLock", "Comma", "ControlLeft", "ControlRight", "Delete", "End", "Enter", "Equal", "Escape", "Home", "Insert", "IntlBackslash", "MetaLeft", "MetaRight", "Minus", "NumpadAdd", "NumpadDecimal", "NumpadDivide", "NumpadEnter", "NumpadEqual", "NumpadMultiply", "NumpadSubtract", "PageDown", "PageUp", "Period", "Quote", "Semicolon", "ShiftLeft", "ShiftRight", "Slash", "Space", "Tab",
+    ],
+    buttons: [South = "GamepadSouth", East = "GamepadEast", West = "GamepadWest", North = "GamepadNorth", L1 = "GamepadL1", R1 = "GamepadR1", L2 = "GamepadL2", R2 = "GamepadR2", Select = "GamepadSelect", Start = "GamepadStart", L3 = "GamepadL3", R3 = "GamepadR3", Up = "GamepadUp", Down = "GamepadDown", Left = "GamepadLeft", Right = "GamepadRight", Home = "GamepadHome"],
+    pointers: [Left = "MouseLeft", Right = "MouseRight", Middle = "MouseMiddle", Back = "MouseBack", Forward = "MouseForward"],
+    axes: [LeftX = "GamepadLeftX", LeftY = "GamepadLeftY", RightX = "GamepadRightX", RightY = "GamepadRightY", LeftTrigger = "GamepadLeftTrigger", RightTrigger = "GamepadRightTrigger"],
+    sources: [LeftStick = "GamepadLeftStick" => [LeftX, LeftY]; RightStick = "GamepadRightStick" => [RightX, RightY]; Triggers = "GamepadTriggers" => [LeftTrigger, RightTrigger]; LeftX = "GamepadLeftX" => [LeftX]; LeftY = "GamepadLeftY" => [LeftY]; RightX = "GamepadRightX" => [RightX]; RightY = "GamepadRightY" => [RightY]; LeftTrigger = "GamepadLeftTrigger" => [LeftTrigger]; RightTrigger = "GamepadRightTrigger" => [RightTrigger]]
+}
+
+#[cfg(not(any(
+    exact_delivery_refusals,
+    exact_input_delivery_refusals,
+    all(target_arch = "wasm32", not(debug_assertions))
+)))]
+pub(crate) const MAX_CONTROL_NAME: usize = 128;
+
+#[cfg(not(any(
+    exact_delivery_refusals,
+    exact_input_delivery_refusals,
+    all(target_arch = "wasm32", not(debug_assertions))
+)))]
+pub(crate) fn nearest_controls(given: &str) -> Vec<&'static str> {
+    let distance = |candidate: &str| {
+        let bytes = given.as_bytes();
+        let key = bytes
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"Key"))
+            && bytes[3..].eq_ignore_ascii_case(candidate.as_bytes());
+        let arrow = candidate.as_bytes().starts_with(b"Arrow")
+            && candidate.as_bytes()[5..].eq_ignore_ascii_case(bytes);
+        if key || arrow {
+            return 0;
+        }
+        let mut previous = [0usize; MAX_CONTROL_NAME + 1];
+        let mut next = [0usize; MAX_CONTROL_NAME + 1];
+        for (column, value) in previous[..=candidate.len()].iter_mut().enumerate() {
+            *value = column;
+        }
+        for (row, left) in given.bytes().enumerate() {
+            next[0] = row + 1;
+            for (column, right) in candidate.bytes().enumerate() {
+                next[column + 1] = (next[column] + 1)
+                    .min(previous[column + 1] + 1)
+                    .min(previous[column] + usize::from(left != right));
+            }
+            std::mem::swap(&mut previous, &mut next);
+        }
+        previous[candidate.len()]
+    };
+    let mut nearest = Vec::<(usize, &'static str)>::new();
+    for candidate in Control::ALL.split_whitespace() {
+        let score = distance(candidate);
+        let at = nearest
+            .iter()
+            .position(|&(old, name)| (score, candidate) < (old, name))
+            .unwrap_or(nearest.len());
+        nearest.insert(at, (score, candidate));
+        nearest.truncate(3);
     }
+    nearest.into_iter().map(|(_, name)| name).collect()
 }
 /// Four physical keyboard keys `[up, down, left, right]` forming one 2D axis.
 pub type CompositeKeys = [String; 4];
@@ -139,23 +204,4 @@ pub enum RawEvent {
 pub struct Prompt {
     pub kind: DeviceKind,
     pub control: String,
-}
-const KNOWN_KEYS: &str = "AltLeft AltRight ArrowDown ArrowLeft ArrowRight ArrowUp Backquote \
-    Backslash Backspace BracketLeft BracketRight CapsLock Comma ControlLeft ControlRight Delete \
-    End Enter Equal Escape Home Insert IntlBackslash MetaLeft MetaRight Minus NumpadAdd \
-    NumpadDecimal NumpadDivide NumpadEnter NumpadEqual NumpadMultiply NumpadSubtract PageDown \
-    PageUp Period Quote Semicolon ShiftLeft ShiftRight Slash Space Tab";
-pub(crate) fn is_known_key_code(c: &str) -> bool {
-    let one = |p, f: fn(&u8) -> bool| {
-        c.strip_prefix(p)
-            .is_some_and(|r| r.len() == 1 && f(&r.as_bytes()[0]))
-    };
-    let f = c.strip_prefix('F').is_some_and(|r| {
-        !r.starts_with('0') && r.parse::<u8>().is_ok_and(|n| (1..=24).contains(&n))
-    });
-    one("Key", u8::is_ascii_uppercase)
-        || one("Digit", u8::is_ascii_digit)
-        || one("Numpad", u8::is_ascii_digit)
-        || f
-        || KNOWN_KEYS.split(' ').any(|k| k == c)
 }

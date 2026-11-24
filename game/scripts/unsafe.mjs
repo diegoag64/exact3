@@ -31,7 +31,10 @@ export const rules = {
       'audio/web/src/exports.rs: #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn $name($($arg: $ty),*) -> $out',
     ],
     'exact-game-lantern-field': [
-      'fixtures/lantern-field/src/lib.rs: #[cfg(target_arch = "wasm32")] #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn lantern_field_hash() -> u64',
+      'fixtures/lantern-field/src/lib.rs: #[cfg(all(target_arch = "wasm32", exact_architecture))] #[no_mangle] #[allow(unsafe_code)] pub extern "C" fn exact_scenario_drive_alloc(len: u32) -> u32',
+      'fixtures/lantern-field/src/lib.rs: #[cfg(all(target_arch = "wasm32", exact_architecture))] #[no_mangle] #[allow(unsafe_code)] pub unsafe extern "C" fn exact_scenario_drive(ptr: u32, len: u32) -> u64',
+      'fixtures/lantern-field/src/lib.rs: #[cfg(all(target_arch = "wasm32", exact_architecture))] #[no_mangle] #[allow(unsafe_code)] pub unsafe extern "C" fn exact_scenario_drive_free_bytes(ptr: u32, len: u32)',
+      'fixtures/lantern-field/src/lib.rs: #[cfg(all(target_arch = "wasm32", exact_architecture))] #[no_mangle] #[allow(unsafe_code)] pub unsafe extern "C" fn exact_scenario_drive_free_words(ptr: u32, len: u32)',
     ],
   },
   // Macros whose expansion may hold `unsafe` or an unsafe attribute: the web exports,

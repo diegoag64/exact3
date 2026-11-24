@@ -245,6 +245,73 @@ fn a_future_keep_is_refused() {
     wrong_keep(|_| {}, 2);
 }
 
+#[derive(Clone)]
+struct Target(Entity);
+impl Rig for Target {
+    fn step(&mut self, w: &Read, _: &RigTick) -> Shot {
+        Shot::new(
+            camera(w.require::<Transform>(self.0).0.translation.x),
+            false,
+            true,
+        )
+    }
+    fn cut(&mut self) {}
+    fn clone_rig(&self) -> Box<dyn Rig> {
+        Box::new(self.clone())
+    }
+}
+struct Branch;
+impl Game for Branch {
+    type Args = ();
+    fn registration() -> Registration {
+        Registration::new().list(list())
+    }
+    fn setup(_: &mut World, _: &()) {}
+    fn tick(_: &mut World, _: &Input, _: &()) {}
+    fn view(w: &Read, v: &mut ViewTick) {
+        let target = w.query::<&Transform>().iter().next().unwrap().0;
+        v.rig(|| Target(target));
+    }
+}
+fn abandoned_branch_transfer(configure: impl Fn(&mut View)) {
+    let transform = |x| {
+        let mut pose = Pose::IDENTITY;
+        pose.translation.x = x;
+        Transform(pose)
+    };
+    let mut sim = Sim::new::<Branch>((), 1, Identity::default()).unwrap();
+    let mut view = View::new(
+        ViewId(7),
+        Size {
+            width: 100.,
+            height: 100.,
+        },
+        1.,
+    );
+    sim.hold_confirmation();
+    let start = sim.checkpoint();
+    let abandoned = sim.edit(|w| w.spawn(transform(10.)));
+    sim.view(&mut view, &Settings::default());
+    configure(&mut view);
+    let kept = view.keep();
+    sim.restore(&start).unwrap();
+    let replacement = sim.edit(|w| w.spawn(transform(20.)));
+    assert_eq!(
+        replacement, abandoned,
+        "the restored allocator reuses the exact entity id"
+    );
+    let loaded = Sim::load::<Branch>(&sim.save()).unwrap();
+    let result = kept.transfer(&sim, &loaded);
+    assert!(matches!(
+        result,
+        Err("boundary mismatch: keep the view at the source simulation's current boundary")
+    ));
+}
+#[test]
+fn a_keep_from_an_abandoned_branch_is_refused_across_a_load() {
+    abandoned_branch_transfer(|_| {});
+}
+
 struct Prepared;
 impl Game for Prepared {
     type Args = Control;

@@ -5,6 +5,7 @@
 //! reaches `exact_game_core::InputEvent`.
 
 #![forbid(unsafe_code)]
+#![allow(unexpected_cfgs)]
 
 mod bindings;
 mod control;

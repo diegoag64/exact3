@@ -1,4 +1,6 @@
-use exact_game_core::{data, Identity, Insets, Player, Rect, Settings, Size, View, ViewId};
+use exact_game_core::{
+    data, Identity, Insets, Player, Pointer, PointerPhase, Rect, Settings, Size, View, ViewId,
+};
 use exact_game_data::{shared_sort_by, Data};
 use exact_game_input::Bindings;
 use exact_game_replay::Capsule;
@@ -67,6 +69,16 @@ impl ViewStart {
             );
         }
         view
+    }
+    pub(crate) fn pointer(&self, phase: PointerPhase, point: [f32; 2]) -> Pointer {
+        let unit = |value| exact_game_core::math::round(value * 64.0) as i32;
+        Pointer {
+            position: [unit(point[0]), unit(point[1])],
+            view_size: [unit(self.size[0]) as u32, unit(self.size[1]) as u32],
+            view: self.id,
+            phase,
+            ray: None,
+        }
     }
 }
 /// The person's presentation settings, encoded with the rest of a start.

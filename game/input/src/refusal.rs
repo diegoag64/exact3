@@ -26,7 +26,7 @@ fn raise(code: &'static str, arguments: Vec<Argument>) -> ! {
 #[rustfmt::skip]
 macro_rules! refusals {
     ($( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
-        $( #[cfg_attr(debug_assertions, track_caller)] pub(crate) fn $name($($arg: $ty),*) -> ! {
+        $( #[allow(dead_code)] #[cfg_attr(debug_assertions, track_caller)] pub(crate) fn $name($($arg: $ty),*) -> ! {
             let _ = ($(&$arg),*);
             #[cfg(not(any(exact_delivery_refusals, exact_input_delivery_refusals, all(target_arch = "wasm32", not(debug_assertions)))))]
             panic!($message);
@@ -40,4 +40,5 @@ macro_rules! refusals {
 refusals! {
     raw_out_of_order(at: u64, last: u64) = "E0400": "raw: hub tick {at} precedes {last}; use a tick at or after {last}";
     lost_out_of_order(at: u64, last: u64) = "E0401": "lost: hub tick {at} precedes {last}; use a tick at or after {last}";
+    unknown_control(name: String) = "E0402": "unknown physical control `{name}`; use a listed control name";
 }

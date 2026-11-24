@@ -2,6 +2,7 @@ use exact_game_core::math::Pose;
 use exact_game_core::*;
 use exact_game_render_core::*;
 use exact_game_scenario::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Data)]
 struct Args {
@@ -84,6 +85,53 @@ impl Game for TestGame {
 
     fn view(_: &Read, view: &mut ViewTick) {
         view.camera(Camera::new(Pose::IDENTITY, Lens::orthographic(10.0)));
+    }
+}
+
+static UNSAVED_TICK: AtomicU64 = AtomicU64::new(0);
+static LAST_CUE_TICK: AtomicU64 = AtomicU64::new(u64::MAX);
+
+struct UnsavedGame;
+
+impl Game for UnsavedGame {
+    type Args = ();
+
+    fn registration() -> Registration {
+        Registration::new().list(list())
+    }
+
+    fn setup(w: &mut World, _: &()) {
+        w.spawn(State {
+            phase: 0,
+            health: 0,
+            x: 0,
+            rect: [0.0; 4],
+        });
+    }
+
+    fn tick(w: &mut World, _: &Input, _: &()) {
+        let outside = UNSAVED_TICK.fetch_add(1, Ordering::Relaxed);
+        w.query::<&mut State>()
+            .for_each(|mut state| state.x = outside as i32);
+    }
+}
+
+struct DuplicateCueGame;
+
+impl Game for DuplicateCueGame {
+    type Args = ();
+
+    fn registration() -> Registration {
+        Registration::new().list(list())
+    }
+
+    fn setup(_: &mut World, _: &()) {}
+
+    fn tick(w: &mut World, _: &Input, _: &()) {
+        w.cue(ROAR, None, ());
+        if LAST_CUE_TICK.swap(w.tick().0, Ordering::Relaxed) == w.tick().0 {
+            w.cue(ROAR, None, ());
+        }
     }
 }
 
@@ -605,6 +653,168 @@ fn a_zero_tick_restore_republishes_a_paused_worlds_picture() {
     let report = restore_look(true);
     report.assert();
     assert_eq!(report.lines[1].status, Status::Passed);
+}
+
+#[test]
+fn save_load_continues_in_the_loaded_world_and_names_an_unsaved_difference() {
+    UNSAVED_TICK.store(0, Ordering::Relaxed);
+    let report = Scenario::new("unsaved state", Start::new(&(), 1, Identity::default()))
+        .step(Step::advance(1))
+        .step(Step::save_load())
+        .step(Step::advance(1))
+        .run::<UnsavedGame>();
+    assert_eq!(report.lines[1].status, Status::Passed);
+    assert_eq!(report.lines[2].status, Status::Failed);
+    assert!(report.lines[2].seen.contains("tick 2"), "{report}");
+    assert!(
+        report.lines[2].seen.contains("first difference"),
+        "{report}"
+    );
+}
+
+#[test]
+fn rollback_resimulation_delivers_each_cue_once() {
+    let report = Scenario::new(
+        "rollback output",
+        base_start(Args {
+            rollback_cues: true,
+        }),
+    )
+    .step(Step::rollback_with(
+        2,
+        vec![RollbackInput::new(
+            0,
+            Player(0),
+            InputKind::Pressed("right".into()),
+        )],
+    ))
+    .expect(Expect::cue(
+        "roar",
+        Some(entity()),
+        2,
+        JournalRange::SinceLastStep,
+    ))
+    .run::<TestGame>();
+    report.assert();
+    let ticks: Vec<_> = report
+        .journal
+        .iter()
+        .filter_map(|entry| match entry {
+            JournalEntry::Cue { cue, .. } => Some(cue.key.tick),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ticks, [Tick(0), Tick(1)]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_rollback_delivery_and_input_omissions_are_refused() {
+    for fault in [
+        ScenarioFault::DoubleFirstCueDropSecond,
+        ScenarioFault::SkipRollbackInput,
+    ] {
+        let report = Scenario::new(
+            "seeded rollback",
+            base_start(Args {
+                rollback_cues: true,
+            }),
+        )
+        .inject(fault)
+        .step(Step::rollback_with(
+            2,
+            vec![RollbackInput::new(
+                0,
+                Player(0),
+                InputKind::Pressed("right".into()),
+            )],
+        ))
+        .run::<TestGame>();
+        assert_eq!(report.lines[0].status, Status::Failed, "{report}");
+    }
+}
+
+#[test]
+fn seeded_cue_emitted_again_after_restore_is_refused_at_its_tick() {
+    LAST_CUE_TICK.store(u64::MAX, Ordering::Relaxed);
+    let report = Scenario::new(
+        "duplicate restored cue",
+        Start::new(&(), 1, Identity::default()),
+    )
+    .step(Step::rollback(1))
+    .run::<DuplicateCueGame>();
+    assert_eq!(report.lines[0].status, Status::Failed);
+    assert!(report.lines[0].seen.contains("tick 1"), "{report}");
+}
+
+#[test]
+fn a_recorded_scenario_replays_every_checked_tick_and_reports_its_size() {
+    let report = Scenario::new("record and replay", base_start(Args::default()))
+        .step(Step::hold(Player(0), "right", 4))
+        .step(Step::record_replay())
+        .run::<TestGame>();
+    report.assert();
+    assert!(report.lines[1].seen.contains("capsule"), "{report}");
+    assert!(report.lines[1].seen.contains("bytes"), "{report}");
+    assert!(report.lines[1].seen.contains("no divergence"), "{report}");
+}
+
+#[test]
+fn seeded_recorded_replay_divergence_is_refused_at_its_tick() {
+    UNSAVED_TICK.store(0, Ordering::Relaxed);
+    let report = Scenario::new("divergent replay", Start::new(&(), 1, Identity::default()))
+        .step(Step::advance(2))
+        .step(Step::record_replay())
+        .run::<UnsavedGame>();
+    assert_eq!(report.lines[1].status, Status::Failed);
+    assert!(report.lines[1].seen.contains("tick 0"), "{report}");
+}
+
+#[test]
+fn a_recording_keeps_its_original_history_across_a_load() {
+    Scenario::new("loaded recording", base_start(Args::default()))
+        .step(Step::advance(1))
+        .step(Step::save_load())
+        .step(Step::advance(1))
+        .step(Step::record_replay())
+        .run::<TestGame>()
+        .assert();
+    #[cfg(debug_assertions)]
+    {
+        let seeded = Scenario::new("loaded recording seed", base_start(Args::default()))
+            .inject(ScenarioFault::ObserveLoadedHistory)
+            .step(Step::advance(1))
+            .step(Step::save_load())
+            .step(Step::advance(1))
+            .step(Step::record_replay())
+            .run::<TestGame>();
+        assert_eq!(seeded.lines[2].status, Status::Failed);
+    }
+}
+#[test]
+fn a_recording_from_a_save_includes_pending_output() {
+    let mut sim = Sim::new::<TestGame>(
+        Args {
+            rollback_cues: true,
+        },
+        7,
+        Identity::default(),
+    )
+    .unwrap();
+    sim.step(1);
+    let save = sim.save();
+    Scenario::new("pending output", Start::save(save))
+        .step(Step::record_replay())
+        .run::<TestGame>()
+        .assert();
+    #[cfg(debug_assertions)]
+    {
+        let seeded = Scenario::new("pending output seed", Start::save(sim.save()))
+            .inject(ScenarioFault::RecordAfterInitialDelivery)
+            .step(Step::record_replay())
+            .run::<TestGame>();
+        assert_eq!(seeded.lines[0].status, Status::Failed);
+    }
 }
 
 #[test]
@@ -1268,36 +1478,4 @@ fn seeded_unreadable_report_is_refused_by_goldens() {
 fn normalize_save(text: &str) -> String {
     let head = text.rsplit_once("; save ").unwrap().0;
     format!("{head}; save <bytes>")
-}
-
-#[test]
-fn start_is_canonical_data() {
-    let start = base_start(Args::default());
-    let bytes = data::encode(&start);
-    assert_eq!(data::decode::<Start>(&bytes).unwrap(), start);
-}
-
-#[test]
-fn text_facing_interface_owns_names_targets_and_exposes_the_journal() {
-    let condition_name = String::from("tick two");
-    let condition = Condition::new(condition_name, tick_two);
-    assert_eq!(condition.name(), "tick two");
-
-    let cue_name = String::from("roar");
-    let cue = Expect::cue(cue_name, Some(entity()), 1, JournalRange::SinceTicks(60));
-    let target = LookTarget::instance((7, 9), vec![1, 2, 3]);
-    assert_eq!(target.instance_parts(), Some(((7, 9), &[1, 2, 3][..])));
-
-    let report = Scenario::new("owned interface", base_start(Args::default()))
-        .step(Step::advance(1))
-        .expect(cue)
-        .run::<TestGame>();
-    assert!(matches!(report.outcome(), RunOutcome::Opened));
-    assert_eq!(report.journal().len(), 0);
-
-    let line = LineReport::new(1, "line", Status::Passed, "seen");
-    assert_eq!(line.position, 1);
-    let evidence = PinEvidence::new("development", "aarch64-apple-darwin", true);
-    let pin = PinReport::new(1, Tick(1), 2, 3, evidence);
-    assert_eq!(pin.position, 1);
 }

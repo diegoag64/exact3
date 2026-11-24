@@ -676,23 +676,75 @@ pub fn start(args: Args, seed: u64) -> Sim {
 
 /// The pinned 600-tick architecture digest.
 pub fn architecture_hash() -> u64 {
-    let mut sim = start(
-        Args {
-            moths: 200,
-            ..Args::default()
-        },
-        0x1a17_3f13,
-    );
-    sim.step(600);
-    sim.hash()
+    architecture_hashes()
+        .last()
+        .expect("one architecture pin")
+        .world
 }
 
-#[cfg(target_arch = "wasm32")]
+/// The architecture scenario's encoded start, input script and pins.
+pub fn architecture_drive() -> Vec<u8> {
+    scenarios()
+        .remove(5)
+        .drive()
+        .expect("portable drive")
+        .encode()
+}
+
+/// Every hash produced by the target-neutral architecture drive.
+pub fn architecture_hashes() -> Vec<exact_game_scenario::DriveHash> {
+    exact_game_scenario::drive::<LanternField>(&architecture_drive()).expect("architecture drive")
+}
+
+#[cfg(all(target_arch = "wasm32", exact_architecture))]
 #[no_mangle]
-// Exported by name to the wasm host; `no_mangle` is an unsafe attribute.
 #[allow(unsafe_code)]
-pub extern "C" fn lantern_field_hash() -> u64 {
-    architecture_hash()
+pub extern "C" fn exact_scenario_drive_alloc(len: u32) -> u32 {
+    let bytes = vec![0u8; len as usize].into_boxed_slice();
+    Box::into_raw(bytes) as *mut u8 as u32
+}
+
+#[cfg(all(target_arch = "wasm32", exact_architecture))]
+#[no_mangle]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn exact_scenario_drive(ptr: u32, len: u32) -> u64 {
+    // The architecture host obtained `ptr` from `exact_scenario_drive_alloc`
+    // for exactly `len` bytes and does not change that allocation during this call.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    let hashes = exact_game_scenario::drive::<LanternField>(bytes).expect("portable drive");
+    let mut words = Vec::with_capacity(hashes.len() * 3);
+    for hash in hashes {
+        words.extend([hash.tick.0, hash.world, hash.emitted]);
+    }
+    let words = words.into_boxed_slice();
+    let descriptor = (words.len() as u64) << 32 | Box::into_raw(words) as *mut u64 as u32 as u64;
+    descriptor
+}
+
+#[cfg(all(target_arch = "wasm32", exact_architecture))]
+#[no_mangle]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn exact_scenario_drive_free_bytes(ptr: u32, len: u32) {
+    // The pair is the live allocation returned by `exact_scenario_drive_alloc`.
+    drop(unsafe {
+        Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            ptr as *mut u8,
+            len as usize,
+        ))
+    });
+}
+
+#[cfg(all(target_arch = "wasm32", exact_architecture))]
+#[no_mangle]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn exact_scenario_drive_free_words(ptr: u32, len: u32) {
+    // The pair is the live word allocation returned by `exact_scenario_drive`.
+    drop(unsafe {
+        Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+            ptr as *mut u64,
+            len as usize,
+        ))
+    });
 }
 
 /// The six required drives. Their pins are filled by the acceptance tests.
@@ -788,11 +840,14 @@ pub fn scenarios_seeded(seeded: Seeded) -> Vec<exact_game_scenario::Scenario> {
             .expect(pin(1_729_997_067_170_340_443, 2_920_199_273_777_635_149)),
         Scenario::new("save and load mid-round", start())
             .step(Step::advance(240))
-            .step(Step::checkpoint_restore(180))
+            .step(Step::save_load())
+            .step(Step::advance(180))
             .expect(pin(13_462_911_186_372_690_974, 0)),
         Scenario::new("recorded capsule replays", start())
             .step(Step::hold(Player(0), "right", 90))
-            .step(Step::advance(210))
+            .step(Step::rollback(30))
+            .step(Step::advance(180))
+            .step(Step::record_replay())
             .expect(pin(3_025_870_744_101_066_039, 0)),
         Scenario::new("architectures agree", start())
             .step(Step::advance(600))

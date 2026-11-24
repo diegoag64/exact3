@@ -134,7 +134,8 @@ impl<'a> View<'a> {
         if requests.is_empty() {
             return;
         }
-        let separate = self.index.seeded(Seed::FallbackPerRequest);
+        let separate =
+            self.index.seeded(Seed::FallbackPerRequest) || self.index.seeded(Seed::RepeatQueryWork);
         for group in requests.chunks(if separate { 1 } else { requests.len() }) {
             for (key, cell) in self.index.cells.iter() {
                 self.index.count(|c| {
@@ -162,7 +163,9 @@ impl<'a> View<'a> {
         fallback: &mut Vec<Fallback>,
     ) {
         let mut budget = self.occupied();
-        if self.index.seeded(Seed::QueryScansAll) {
+        if self.index.seeded(Seed::RepeatQueryWork) {
+            fallback.extend((0..512).map(|_| (r, Some(range), None)));
+        } else if self.index.seeded(Seed::QueryScansAll) {
             fallback.push((r, None, None));
         } else if !self.keys(r, range, None, &mut budget, jobs) {
             fallback.push((r, Some(range), None));

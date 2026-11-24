@@ -208,3 +208,25 @@ fn seeded_a_query_that_scans_every_entity_is_refused() {
         "within at 64000 entities",
     );
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_game_reads_a_snapshot_without_the_engine_key() {
+    for n in [1_000, 8_000] {
+        let width = (n as f64).sqrt() as u32 * 8 / 5;
+        let mut sim =
+            Sim::new::<Lattices>(Lattice { entities: n, width }, 1, Identity::default()).unwrap();
+        sim.edit(|world| {
+            let centre = place(n / 2, width, 0);
+            let view = spatial::of(world);
+            let before = view.work();
+            let _ = view.within(centre, 2.0 * CELL, Filter::ALL);
+            let after = view.work();
+            assert!(after.cells > before.cells, "{n}: {before:?} -> {after:?}");
+            assert!(
+                after.entries >= before.entries,
+                "{n}: {before:?} -> {after:?}"
+            );
+        });
+    }
+}

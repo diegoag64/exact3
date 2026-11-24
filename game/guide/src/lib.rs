@@ -74,7 +74,6 @@ pub struct Dot;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
 pub struct GuideClock {
     ticks: u64,
-    candidates: u64,
 }
 
 components! {
@@ -209,7 +208,11 @@ fn guide_tick(world: &mut World, input: &Input, args: &GuideArgs) {
 // guide:determinism:end
 
 // guide:input
-use exact_game_input::{AxisConfig, Bindings};
+use exact_game_input::{AxisConfig, Bindings, Control};
+
+pub fn control_names() -> impl Iterator<Item = &'static str> {
+    Control::ALL.split_whitespace()
+}
 
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
@@ -343,8 +346,6 @@ fn count_nearby(world: &mut World, args: &GuideArgs, entity: Entity) {
             .resize_with(scratch.found.len().max(batches), Vec::new);
         let found = &mut scratch.found[..batches];
         spatial::of(world).within_each(&scratch.requests, found);
-        world.resource_mut::<GuideClock>().candidates =
-            found.iter().map(|batch| batch.len() as u64).sum();
     });
 }
 // guide:spatial:end
@@ -461,7 +462,7 @@ use exact_game_scenario::{
 
 fn ticked(read: &Read) -> ConditionValue {
     let ticks = read.resource::<GuideClock>().ticks;
-    ConditionValue::new(ticks == 2, ticks.to_string())
+    ConditionValue::new(ticks == 3, ticks.to_string())
 }
 
 pub fn scenario() -> Scenario {
@@ -469,7 +470,9 @@ pub fn scenario() -> Scenario {
         .player(PlayerStart::new(Player(0), &["move", "chime"]));
     let scenario = Scenario::new("the guide game ticks", start)
         .step(Step::advance(2))
-        .expect(Expect::world(Condition::new("two ticks", ticked)))
+        .step(Step::save_load())
+        .step(Step::rollback(1))
+        .expect(Expect::world(Condition::new("three ticks", ticked)))
         .expect(Expect::budget(Budget {
             kind: BudgetKind::RowsWritten,
             at_most: 32,
@@ -510,20 +513,24 @@ pub fn window() -> Options<GuideGame> {
 // guide:window:end
 
 // guide:cost
-pub fn assert_candidate_cost(args: GuideArgs) {
+#[cfg(debug_assertions)]
+pub fn assert_spatial_cost(args: GuideArgs) {
     let mut sim = Sim::new::<GuideGame>(args, 7, Identity::default()).unwrap();
+    let before = sim.edit(|world| spatial::of(world).work());
     sim.step(1);
-    let count = sim.world().resource::<GuideClock>().candidates;
+    let after = sim.edit(|world| spatial::of(world).work());
+    let cells = after.cells - before.cells;
+    let bound = 48 + u64::from(args.dots) * 2;
     assert!(
-        count <= u64::from(args.dots),
-        "candidate visits {count} exceed the one-batch bound {}",
-        args.dots
+        cells <= bound,
+        "visited cells {cells} exceed the one-batch bound {bound}"
     );
 }
 
+#[cfg(debug_assertions)]
 pub fn check_candidate_cost_at_two_sizes() {
     for dots in [8, 64] {
-        assert_candidate_cost(GuideArgs {
+        assert_spatial_cost(GuideArgs {
             dots,
             ..GuideArgs::default()
         });
@@ -575,8 +582,7 @@ pub fn check_examples(guide: &str, source: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        bindings, check_candidate_cost_at_two_sizes, check_examples, exercise_state_boundaries,
-        scenario, GuideArgs, SECTIONS,
+        bindings, check_examples, exercise_state_boundaries, scenario, GuideArgs, SECTIONS,
     };
     use exact_game_core::{
         data, Delivery, Identity, InputEvent, InputKind, Player, Policy, Settings, Sim, Size, Tick,
@@ -621,7 +627,8 @@ mod tests {
             .prove_scratch()
             .run::<super::GuideGame>()
             .assert();
-        check_candidate_cost_at_two_sizes();
+        #[cfg(debug_assertions)]
+        super::check_candidate_cost_at_two_sizes();
 
         let mut sim =
             Sim::new::<super::GuideGame>(GuideArgs::default(), 11, Identity::default()).unwrap();
@@ -674,10 +681,11 @@ mod tests {
         assert_eq!(drawn.report.tick, Tick(30));
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     fn seeded_repeated_spatial_batches_break_the_cost_law() {
         let result = std::panic::catch_unwind(|| {
-            super::assert_candidate_cost(GuideArgs {
+            super::assert_spatial_cost(GuideArgs {
                 wasteful_query: true,
                 ..GuideArgs::default()
             });
@@ -687,7 +695,7 @@ mod tests {
             .downcast::<String>()
             .map(|message| *message)
             .unwrap_or_default();
-        assert!(message.contains("candidate visits 64 exceed the one-batch bound 8"));
+        assert!(message.contains("visited cells"));
     }
 }
 #[cfg(test)]

@@ -1,5 +1,11 @@
 //! Plain-data bindings table by player, with validation and a canonical text form.
 use crate::control::{is_known_key_code, AxisSource, CompositeKeys, Control, DeviceKind};
+#[cfg(not(any(
+    exact_delivery_refusals,
+    exact_input_delivery_refusals,
+    all(target_arch = "wasm32", not(debug_assertions))
+)))]
+use crate::control::{nearest_controls, MAX_CONTROL_NAME};
 use exact_game_core::data::shared_sort_by;
 use exact_game_core::Player;
 use std::fmt::{self, Write as _};
@@ -52,7 +58,7 @@ pub enum BindingError {
 impl fmt::Display for BindingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownControl(c) => write!(f, "unknown physical control `{c}`; use a standard control name"),
+            Self::UnknownControl(c) => format_unknown_control(f, c, false),
             Self::Ambiguous(p, a, b) => write!(f, "ambiguous binding for p{}: {a} vs {b}; remove one overlapping binding", p.0),
             Self::InvalidAxis(why) => write!(f, "invalid axis: {why}"),
             Self::InvalidTarget(t) => write!(f, "invalid target `{t}`; use nonempty ASCII graphic characters except #, with no spaces or newlines"),
@@ -61,6 +67,71 @@ impl fmt::Display for BindingError {
     }
 }
 impl std::error::Error for BindingError {}
+
+#[cfg(all(test, debug_assertions))]
+pub(crate) struct SeededUnknownControl(String);
+
+#[cfg(all(test, debug_assertions))]
+impl BindingError {
+    pub(crate) fn seeded_without_suggestion(self) -> SeededUnknownControl {
+        let Self::UnknownControl(name) = self else {
+            panic!("seed only applies to an unknown control")
+        };
+        SeededUnknownControl(name)
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+impl fmt::Display for SeededUnknownControl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        format_unknown_control(f, &self.0, true)
+    }
+}
+
+fn format_unknown_control(
+    f: &mut fmt::Formatter<'_>,
+    name: &str,
+    _suppress_suggestion: bool,
+) -> fmt::Result {
+    #[cfg(any(
+        exact_delivery_refusals,
+        exact_input_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    ))]
+    {
+        let _ = f;
+        crate::refusal::unknown_control(name.to_owned());
+    }
+    #[cfg(not(any(
+        exact_delivery_refusals,
+        exact_input_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    )))]
+    {
+        if name.is_empty() {
+            return f.write_str("unknown physical control is empty; use a listed control name");
+        }
+        if name.len() > MAX_CONTROL_NAME {
+            return write!(
+                f,
+                "unknown physical control name is {} bytes; use at most {MAX_CONTROL_NAME} bytes",
+                name.len()
+            );
+        }
+        if _suppress_suggestion {
+            return write!(
+                f,
+                "unknown physical control `{name}`; use a listed control name"
+            );
+        }
+        let nearest = nearest_controls(name);
+        write!(
+            f,
+            "unknown physical control `{name}`; use one of `{}`, `{}`, `{}`",
+            nearest[0], nearest[1], nearest[2]
+        )
+    }
+}
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingsFault {

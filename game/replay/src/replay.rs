@@ -1,6 +1,6 @@
 use crate::{
     capsule::{error, schema, shapes},
-    fault, Capsule, Error,
+    fault, Capsule, Error, Recorder,
 };
 use exact_game_core::{
     Checkpoint, Delivery, Game, Identity, LoadError, Outbound, Policy, Sim, Tick,
@@ -13,6 +13,24 @@ pub const CHECKPOINT_INTERVAL: u64 = 64;
 pub(crate) struct OpenOptions {
     #[cfg(test)]
     pub fault: crate::Fault,
+}
+
+/// Runs a capsule's recorded input without trusting its recorded hashes and
+/// records the observed run. A divergence search can compare the two capsules.
+pub fn replay_recording<G: Game>(capsule: &Capsule, identity: Identity) -> Result<Capsule, Error> {
+    let mut replay = Replay::open::<G>(capsule, identity)?;
+    let mut recorder = Recorder::start(&replay.sim, 1);
+    while replay.sim.tick() < capsule.end_tick() {
+        let record = capsule.record(replay.sim.tick());
+        for frame in record.frames {
+            for event in frame.events() {
+                replay.sim.input(event.clone()).map_err(error)?;
+            }
+        }
+        replay.sim.step(1);
+        recorder.observe(&replay.sim)?;
+    }
+    Ok(recorder.finish())
 }
 
 /// Playback owns its mutations. A backward seek opens a new history; a new

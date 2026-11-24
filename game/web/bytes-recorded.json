@@ -1,28 +1,26 @@
 {
   "nightly": {
     "total": 155329,
-    "grow": []
+    "grow": [
+      {"bytes": 580, "for": "What the 2D crate's per-view options and its refused-sync handling left inside the allowance (506), and a control refusal's name carried as an argument (74)."}
+    ]
   },
   "stable": {
     "total": 176271,
-    "grow": []
+    "grow": [
+      {"bytes": 582, "for": "What the 2D crate's per-view options and its refused-sync handling left inside the allowance (506), and a control refusal's name carried as an argument (74)."}
+    ]
   },
   "lantern-field": {
     "total": 211230,
     "grow": [
-      {
-        "bytes": 3134,
-        "for": "world-space SCORE text label in lantern-field"
-      }
+      {"bytes": 3134, "for": "world-space SCORE text label in lantern-field"}
     ]
   },
   "lantern-field-stable": {
     "total": 248161,
     "grow": [
-      {
-        "bytes": 3186,
-        "for": "world-space SCORE text label in lantern-field"
-      }
+      {"bytes": 3186, "for": "world-space SCORE text label in lantern-field"}
     ]
   },
   "sounding-nightly": {

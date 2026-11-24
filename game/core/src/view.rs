@@ -285,6 +285,35 @@ pub struct KeptView {
     tick: Option<Tick>,
     lifetime: Option<Lifetime>,
     cut: bool,
+    #[cfg(all(test, debug_assertions))]
+    unchecked_transfer: bool,
+}
+
+impl KeptView {
+    /// Rebinds a view sidecar across two histories at the same saved boundary.
+    /// It refuses a sidecar from another source boundary or unequal saves.
+    pub fn transfer(mut self, from: &Sim, to: &Sim) -> Result<Self, &'static str> {
+        if self.lifetime.as_ref() != Some(from.lifetime()) {
+            return Err("history mismatch: transfer a keep from the source simulation");
+        }
+        #[cfg(all(test, debug_assertions))]
+        let unchecked = self.unchecked_transfer;
+        #[cfg(not(all(test, debug_assertions)))]
+        let unchecked = false;
+        if !unchecked
+            && (self.generation.as_ref() != Some(&from.presentation)
+                || self.configured != Some(from.tick()))
+        {
+            return Err(
+                "boundary mismatch: keep the view at the source simulation's current boundary",
+            );
+        }
+        if from.save() != to.save() {
+            return Err("state mismatch: transfer between equal saved boundaries");
+        }
+        self.lifetime = Some(to.lifetime().clone());
+        Ok(self)
+    }
 }
 
 /// Which view of a world a `View` is. Its host gives it: the engine counts
@@ -370,7 +399,14 @@ impl View {
 
     /// Keeps an independent rig copy and its configuration, step and publication ticks.
     pub fn keep(&self) -> KeptView {
-        self.kept.clone()
+        let kept = self.kept.clone();
+        #[cfg(all(test, debug_assertions))]
+        let kept = {
+            let mut kept = kept;
+            kept.unchecked_transfer = self.fault == Some(tests::Fault::UncheckedTransfer);
+            kept
+        };
+        kept
     }
     /// Restores a sidecar for this view and history, no later than the world's tick.
     /// Refuses a different view, history or future tick before changing this view.

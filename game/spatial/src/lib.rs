@@ -366,18 +366,24 @@ pub struct Work {
 /// key: history is available to instrumentation and never through a tick's view.
 /// `crowded` and `crowded_cell` are read from the cells when asked, so no
 /// refresh pays for them.
+#[cfg(debug_assertions)]
 pub fn work(w: &World, _: &EngineKey) -> Work {
     let index = &w.capability::<Spatial>().index;
     let mut work = index.work.get();
-    if cfg!(debug_assertions) {
-        (work.crowded, work.crowded_cell) = index.crowded();
-    }
+    (work.crowded, work.crowded_cell) = index.crowded();
     work
+}
+#[cfg(not(debug_assertions))]
+pub fn work(_: &World, _: &EngineKey) -> Work {
+    Work::default()
 }
 
 /// Clears instrumentation counts; requires the engine key a tick is not given.
 pub fn reset_work(w: &World, _: &EngineKey) {
+    #[cfg(debug_assertions)]
     w.capability::<Spatial>().index.work.set(Work::default());
+    #[cfg(not(debug_assertions))]
+    let _ = w;
 }
 
 /// A behaviour broken on purpose, for a check to refuse (LLP 1177.010 W1). It
@@ -393,6 +399,8 @@ pub enum Seed {
     RebuildEveryRefresh,
     /// A query tests every entry, not the cells it reaches.
     QueryScansAll,
+    /// A query repeats its cell walk 512 times.
+    RepeatQueryWork,
     /// A restore forgets the index, which is then built whole.
     RebuildOnRestore,
     /// The checkpoint holds the index and the revision it read, and a restore and

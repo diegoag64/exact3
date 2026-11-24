@@ -271,6 +271,15 @@ impl<'a> View<'a> {
         crate::Reader(self.world)
     }
 
+    /// A read-only snapshot of counted index work. Development builds only;
+    /// delivery builds carry neither this accessor nor active counters.
+    #[cfg(debug_assertions)]
+    pub fn work(&self) -> crate::Work {
+        let mut work = self.index.work.get();
+        (work.crowded, work.crowded_cell) = self.index.crowded();
+        work
+    }
+
     /// The box the index holds for an entity, if it holds one.
     pub fn bounds(&self, entity: Entity) -> Option<Aabb> {
         let entry = self.index.entry(entity.index)?;

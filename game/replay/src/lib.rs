@@ -12,7 +12,7 @@ mod search;
 mod text;
 pub use capsule::{Capsule, Error, Frame, Header, Record, HASH_INTERVAL_CEILING};
 pub use recorder::Recorder;
-pub use replay::{Replay, CHECKPOINT_INTERVAL};
+pub use replay::{replay_recording, Replay, CHECKPOINT_INTERVAL};
 pub use rollback::{Rollback, RollbackReport};
 pub use search::{first_divergence, first_divergence_against, Divergence, Probe};
 

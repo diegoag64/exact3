@@ -5,15 +5,19 @@
 //! the preceding drive. Every line receives a verdict.
 #![forbid(unsafe_code)]
 
+mod drive;
 mod report;
 mod run;
 mod start;
 
+pub use drive::{drive, Drive, DriveHash, DriveInput, DrivePin};
 pub use report::{
     JournalEntry, LineReport, PinEvidence, PinReport, Report, RunOutcome, Status, Summary,
 };
+#[cfg(debug_assertions)]
+pub use run::ScenarioFault;
 pub use run::{
     Budget, BudgetKind, Condition, ConditionValue, Expect, JournalRange, Line, Look, LookTarget,
-    Pin, Scenario, Step,
+    Pin, RollbackInput, Scenario, Step,
 };
 pub use start::{Anchor, Origin, PersonSettings, PlayerStart, Start, ViewStart};

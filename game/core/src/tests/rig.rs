@@ -21,6 +21,7 @@ pub enum Fault {
     UnstampedPutBack,
     OverCut,
     UncheckedLens,
+    UncheckedTransfer,
 }
 
 fn check(fault: Option<Fault>, behavior: Fault) {
@@ -194,6 +195,10 @@ mod fixes {
         for k in 0..3 {
             refused(Fault::UncheckedKeep, |f| wrong_keep(f, k));
         }
+    }
+    #[test]
+    fn seeded_abandoned_branch_transfer_is_refused() {
+        refused(Fault::UncheckedTransfer, |f| abandoned_branch_transfer(f));
     }
     #[test]
     fn seeded_first_install_cut_is_refused() {

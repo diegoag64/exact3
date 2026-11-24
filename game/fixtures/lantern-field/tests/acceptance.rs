@@ -1,12 +1,17 @@
-use exact_game_core::{data, Identity, InputEvent, InputKind, Player, Tick, Transform};
+use exact_game_core::{data, InputEvent, InputKind, Player, Tick, Transform};
+#[cfg(debug_assertions)]
+use exact_game_core::{Settings, Size, View, ViewId};
+#[cfg(debug_assertions)]
+use exact_game_lantern_field::sprites;
 #[cfg(debug_assertions)]
 use exact_game_lantern_field::Round;
 use exact_game_lantern_field::{
     bindings, scenarios, scenarios_seeded, start, Args, Keeper, LanternField, Seeded,
 };
-use exact_game_replay::{Recorder, Replay};
 use exact_game_scenario::Status;
 use exact_game_web::Session;
+#[cfg(debug_assertions)]
+use exact_gpu_device::{encode, Handle, PresentTarget, SurfaceId};
 
 #[test]
 fn acceptance_scenarios_pass_and_each_seed_is_refused() {
@@ -35,40 +40,6 @@ fn acceptance_scenarios_pass_and_each_seed_is_refused() {
             report.lines
         );
     }
-}
-
-#[test]
-fn save_and_load_continue_to_the_uninterrupted_hash() {
-    let mut uninterrupted = start(Args::default(), 77);
-    uninterrupted.step(240);
-    let save = uninterrupted.save();
-    let mut loaded = exact_game_core::Sim::load::<LanternField>(&save).unwrap();
-    uninterrupted.step(10_800);
-    loaded.step(10_800);
-    assert_eq!(uninterrupted.hash(), loaded.hash());
-    assert_eq!(uninterrupted.emitted_digest(), loaded.emitted_digest());
-}
-
-#[test]
-fn a_recorded_capsule_replays_to_the_same_hash() {
-    let identity = Identity::default();
-    let mut sim = start(Args::default(), 91);
-    let mut recorder = Recorder::start(&sim, 30);
-    sim.input(InputEvent {
-        at: Tick(10),
-        player: Player(0),
-        kind: InputKind::Pressed("ring".into()),
-    })
-    .unwrap();
-    for _ in 0..180 {
-        sim.step(1);
-        recorder.observe(&sim).unwrap();
-    }
-    let expected = sim.hash();
-    let capsule = recorder.finish();
-    let mut replay = Replay::open::<LanternField>(&capsule, identity).unwrap();
-    replay.step_to(Tick(180)).unwrap();
-    assert_eq!(replay.sim().hash(), expected);
 }
 
 #[test]
@@ -135,21 +106,154 @@ fn tick_cost_is_bounded_at_two_field_sizes() {
             },
             12,
         );
-        sim.step(2);
-        let world = sim.world();
-        let round = *world.resource::<Round>();
-        assert!(cost_holds(&round), "{round:?}");
-
-        let mut seeded_full_scan = round;
-        seeded_full_scan.spatial_entries = 400 * 400;
+        sim.step(1);
+        let before = sim.edit(|world| exact_game_spatial::of(world).work());
+        sim.step(1);
+        let (round, after) = sim.edit(|world| {
+            let view = exact_game_spatial::of(world);
+            (*view.reader().resource::<Round>(), view.work())
+        });
+        let visited_cells = after.cells - before.cells;
         assert!(
-            !cost_holds(&seeded_full_scan),
-            "the retained full-swarm scan must be refused"
+            cost_holds(&round, visited_cells),
+            "{round:?}, {before:?} -> {after:?}"
+        );
+
+        sim.edit(|world| {
+            exact_game_spatial::inject(world, exact_game_spatial::Seed::RepeatQueryWork)
+        });
+        let seeded_before = sim.edit(|world| exact_game_spatial::of(world).work());
+        sim.step(1);
+        let seeded_after = sim.edit(|world| exact_game_spatial::of(world).work());
+        assert!(
+            !cost_holds(&round, seeded_after.cells - seeded_before.cells),
+            "the retained excess index walk must be refused"
         );
     }
 }
 
 #[cfg(debug_assertions)]
-fn cost_holds(round: &Round) -> bool {
-    round.steering_calls == 2_400 && round.spatial_entries <= 25_600
+fn cost_holds(round: &Round, visited_cells: u64) -> bool {
+    round.steering_calls == 2_400 && visited_cells <= 25_600
+}
+
+#[cfg(debug_assertions)]
+fn camera_pictures(boundary: u8, drop_earlier: bool) -> Vec<u64> {
+    let args = Args {
+        moths: 200,
+        ..Args::default()
+    };
+    let mut sim = start(args, 17);
+    sim.hold_confirmation();
+    sim.input(InputEvent {
+        at: Tick(0),
+        player: Player(0),
+        kind: InputKind::Pressed("right".into()),
+    })
+    .unwrap();
+    let mut view = View::new(
+        ViewId(1),
+        Size {
+            width: 640.,
+            height: 360.,
+        },
+        1.,
+    );
+    let mut renderer = exact_game_render_core::Renderer::new(Default::default(), 0, 1);
+    renderer.add(sprites());
+    renderer.advance(&mut sim, &mut [&mut view], 5, &Settings::default());
+    if boundary == 1 {
+        let kept = view.keep();
+        let previous = sim;
+        sim = exact_game_core::Sim::load::<LanternField>(&previous.save()).unwrap();
+        sim.hold_confirmation();
+        view = View::new(
+            ViewId(1),
+            Size {
+                width: 640.,
+                height: 360.,
+            },
+            1.,
+        );
+        if !drop_earlier {
+            let kept = kept.transfer(&previous, &sim).unwrap();
+            view.put_back(&sim, kept).unwrap();
+        }
+        renderer.advance(&mut sim, &mut [&mut view], 0, &Settings::default());
+    } else if boundary == 2 {
+        renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+    } else if boundary == 3 {
+        let checkpoint = sim.checkpoint();
+        let kept = view.keep();
+        renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+        sim.restore(&checkpoint).unwrap();
+        if !drop_earlier {
+            view.put_back(&sim, kept).unwrap();
+        }
+        renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+    }
+    let mut pictures = Vec::new();
+    for offset in 0..4 {
+        for phase in [0.25, 0.5, 1.0] {
+            let mut sample = exact_game_core::Sim::load::<LanternField>(&sim.save()).unwrap();
+            let kept = view.keep().transfer(&sim, &sample).unwrap();
+            let mut sample_view = View::new(
+                ViewId(1),
+                Size {
+                    width: 640.,
+                    height: 360.,
+                },
+                1.,
+            );
+            sample_view.put_back(&sample, kept).unwrap();
+            let mut picture = exact_game_render_core::Renderer::new(Default::default(), 0, 1);
+            picture.add(sprites());
+            picture.advance(
+                &mut sample,
+                &mut [&mut sample_view],
+                0,
+                &Settings::default(),
+            );
+            let frame = picture.frame(
+                &sample,
+                &sample_view,
+                phase,
+                PresentTarget::Surface {
+                    surface: SurfaceId(0),
+                    texture: Handle::new(0, 1),
+                },
+            );
+            pictures.push(
+                encode(&frame)
+                    .into_iter()
+                    .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+                    }),
+            );
+        }
+        if offset != 3 {
+            renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+        }
+    }
+    pictures
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn rollback_and_load_keep_the_follow_rigs_picture() {
+    for (boundary, uninterrupted) in [(1, 0), (3, 2)] {
+        let expected = camera_pictures(uninterrupted, false);
+        assert_eq!(camera_pictures(boundary, false), expected);
+        assert_ne!(camera_pictures(boundary, true), expected);
+    }
+}
+
+#[test]
+fn portable_drive_keeps_a_hash_with_the_unsigned_bit_set() {
+    let mut drive = scenarios().remove(5).drive().unwrap();
+    drive.seed = 0;
+    let hashes = exact_game_scenario::drive::<LanternField>(&drive.encode()).unwrap();
+    assert_eq!(hashes[0].world, 17_367_309_047_509_132_386);
+    assert_eq!(hashes[0].emitted, 9_506_111_669_070_498_546);
+    assert_eq!(hashes[0].world >> 63, 1);
 }

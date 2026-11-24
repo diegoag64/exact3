@@ -2,11 +2,13 @@ use crate::report::{joined, JournalEntry, LineReport, PinEvidence, PinReport, Re
 use crate::start::{Origin, Start, ViewStart};
 use exact_game_core::{
     data, first_difference, Delivery, Entity, Game, Inbound, InputEvent, InputKind, Outbound,
-    Owner, Player, Pointer, PointerPhase, Policy, Read, Sim, Tick, View,
+    Owner, Player, PointerPhase, Policy, Read, Registration, Sim, Tick, View,
 };
 use exact_game_render_core::{Renderer, Seen};
-use exact_game_replay::{Capsule, Replay};
+use exact_game_replay::{first_divergence, replay_recording, Capsule, Recorder, Replay};
 use std::fmt;
+mod replay;
+mod rollback;
 /// A condition's answer and the value useful when a wait misses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConditionValue {
@@ -173,6 +175,22 @@ pub struct Pin {
     /// A save of the expected state, used only to explain a moved world pin.
     pub state: Option<Vec<u8>>,
 }
+/// One input admitted at an offset within a rollback/resimulation step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RollbackInput {
+    pub after: u64,
+    pub player: Player,
+    pub kind: InputKind,
+}
+impl RollbackInput {
+    pub fn new(after: u64, player: Player, kind: InputKind) -> Self {
+        Self {
+            after,
+            player,
+            kind,
+        }
+    }
+}
 /// A drive. It never contains an assertion.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -206,10 +224,29 @@ pub enum Step {
         condition: Condition,
         at_most: u64,
     },
-    /// Runs a speculative range, restores it, then runs the same range for real.
     CheckpointRestore {
         ticks: u64,
     },
+    Rollback {
+        ticks: u64,
+        inputs: Vec<RollbackInput>,
+    },
+    SaveLoad,
+    RecordReplay,
+}
+/// Retained mutations used by the scenario acceptance checks.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScenarioFault {
+    ObserveLoadedHistory,
+    DropKeptView,
+    RecordAfterInitialDelivery,
+    DoubleFirstCueDropSecond,
+    SkipRollbackInput,
+    AdvanceReplacementOnSecondLoad,
+    IgnoreLoadedWaitOutcome,
+    VaguePauseRefusal,
 }
 /// An observation. Evaluation never advances the simulation.
 #[derive(Clone)]
@@ -279,6 +316,21 @@ impl Step {
     pub fn checkpoint_restore(ticks: u64) -> Self {
         Self::CheckpointRestore { ticks }
     }
+    pub fn rollback(ticks: u64) -> Self {
+        Self::Rollback {
+            ticks,
+            inputs: Vec::new(),
+        }
+    }
+    pub fn rollback_with(ticks: u64, inputs: Vec<RollbackInput>) -> Self {
+        Self::Rollback { ticks, inputs }
+    }
+    pub fn save_load() -> Self {
+        Self::SaveLoad
+    }
+    pub fn record_replay() -> Self {
+        Self::RecordReplay
+    }
 }
 impl Expect {
     pub fn world(condition: Condition) -> Self {
@@ -319,11 +371,13 @@ impl Expect {
 /// A frozen world start and the lines run against it.
 pub struct Scenario {
     name: String,
-    start: Option<Start>,
-    lines: Vec<Line>,
+    pub(crate) start: Option<Start>,
+    pub(crate) lines: Vec<Line>,
     renderer: fn() -> Renderer,
     #[cfg(debug_assertions)]
     prove_scratch: bool,
+    #[cfg(debug_assertions)]
+    fault: Option<ScenarioFault>,
 }
 impl Scenario {
     pub fn named(name: &str) -> Self {
@@ -334,6 +388,8 @@ impl Scenario {
             renderer: || Renderer::new(Default::default(), 0, 1),
             #[cfg(debug_assertions)]
             prove_scratch: false,
+            #[cfg(debug_assertions)]
+            fault: None,
         }
     }
     pub fn new(name: &str, mut start: Start) -> Self {
@@ -354,6 +410,13 @@ impl Scenario {
         self.prove_scratch = true;
         self
     }
+    /// Injects one retained acceptance mutation.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn inject(mut self, fault: ScenarioFault) -> Self {
+        self.fault = Some(fault);
+        self
+    }
     pub fn step(mut self, step: Step) -> Self {
         self.lines.push(Line::Step(step));
         self
@@ -366,7 +429,6 @@ impl Scenario {
         self.lines.push(line);
         self
     }
-    /// Runs one simulation with no host and reports every line.
     pub fn run<G: Game>(&self) -> Report {
         Runner::open::<G>(self)
             .map_or_else(|why| self.open_refused(why), |runner| runner.run::<G>(self))
@@ -422,6 +484,12 @@ impl Step {
             Self::CheckpointRestore { ticks } => {
                 format!("checkpoint, run {ticks}, restore, run {ticks}")
             }
+            Self::Rollback { ticks, inputs } => format!(
+                "checkpoint, run {ticks} with {} dated inputs, restore, run {ticks}",
+                inputs.len()
+            ),
+            Self::SaveLoad => "save and load".to_owned(),
+            Self::RecordReplay => "record and replay".to_owned(),
         }
     }
 }
@@ -478,6 +546,9 @@ impl Sample {
 
 struct Runner {
     sim: Sim,
+    reference: Option<Sim>,
+    recorder: Option<Recorder>,
+    registration: Registration,
     views: Vec<View>,
     specs: Vec<ViewStart>,
     settings: exact_game_core::Settings,
@@ -487,6 +558,8 @@ struct Runner {
     journal: Vec<JournalEntry>,
     journal_start: usize,
     samples: Vec<Sample>,
+    #[cfg(debug_assertions)]
+    fault: Option<ScenarioFault>,
 }
 
 impl Runner {
@@ -521,6 +594,11 @@ impl Runner {
             }
         };
         sim.hold_confirmation();
+        let recorder = scenario
+            .lines
+            .iter()
+            .any(|line| matches!(line, Line::Step(Step::RecordReplay)))
+            .then(|| Recorder::start(&sim, 1));
         let mut delivery = Delivery::new(sim.lifetime());
         let delivered = sim
             .deliver(&mut delivery, Policy::Live)
@@ -536,10 +614,22 @@ impl Runner {
             .map(|outbound| journal_entry(&cue_names, outbound))
             .collect::<Vec<_>>();
         let journal_start = journal.len();
+        #[cfg(debug_assertions)]
+        let recorder = if scenario.fault == Some(ScenarioFault::RecordAfterInitialDelivery) {
+            recorder.map(|old| {
+                drop(old);
+                Recorder::start(&sim, 1)
+            })
+        } else {
+            recorder
+        };
         let views: Vec<View> = start.views.iter().map(ViewStart::make).collect();
         let renderer = (scenario.renderer)();
         Ok(Self {
             sim,
+            reference: None,
+            recorder,
+            registration: G::registration(),
             views,
             specs: start.views.clone(),
             settings: {
@@ -557,6 +647,8 @@ impl Runner {
             journal,
             journal_start,
             samples: Vec::new(),
+            #[cfg(debug_assertions)]
+            fault: scenario.fault,
         })
     }
 
@@ -593,7 +685,7 @@ impl Runner {
                 continue;
             }
             let (status, seen) = match line {
-                Line::Step(step) => self.drive(step),
+                Line::Step(step) => self.drive::<G>(step),
                 Line::Expect(expect) => self.observe::<G>(expect, position, &mut report),
             };
             if matches!(status, Status::Failed | Status::Refused) {
@@ -726,10 +818,28 @@ impl Runner {
             .advance(&mut self.sim, &mut views, 0, &self.settings);
     }
 
-    fn drive(&mut self, step: &Step) -> (Status, String) {
+    fn drive<G: Game>(&mut self, step: &Step) -> (Status, String) {
         self.journal_start = self.journal.len();
         self.samples.clear();
         let before = self.sim.tick();
+        if matches!(step, Step::SaveLoad) {
+            return match self.save_load::<G>() {
+                Ok(bytes) => (
+                    Status::Passed,
+                    format!("loaded {bytes} save bytes at tick {}", self.sim.tick().0),
+                ),
+                Err(error) => (Status::Failed, error),
+            };
+        }
+        if matches!(step, Step::RecordReplay) {
+            return match self.record_replay::<G>() {
+                Ok(bytes) => (
+                    Status::Passed,
+                    format!("capsule {bytes} bytes; no divergence; messages and cues agree"),
+                ),
+                Err(error) => (Status::Failed, error),
+            };
+        }
         let result = match step {
             Step::Press { player, action } => self
                 .action(*player, action, true)
@@ -767,7 +877,9 @@ impl Runner {
                 .and_then(|_| self.ticks(1, true).map(|_| ())),
             Step::Advance(ticks) => self.ticks(*ticks, true).map(|_| ()),
             Step::Wait { condition, at_most } => return self.wait(condition, *at_most),
-            Step::CheckpointRestore { ticks } => self.rollback(*ticks),
+            Step::CheckpointRestore { ticks } => self.rollback(*ticks, &[]),
+            Step::Rollback { ticks, inputs } => self.rollback(*ticks, inputs),
+            Step::SaveLoad | Step::RecordReplay => unreachable!("handled above"),
         };
         let collected = self.collect();
         match result {
@@ -784,6 +896,14 @@ impl Runner {
         let mut elapsed = 0;
         loop {
             let value = condition.evaluate(&self.sim.world());
+            #[cfg(debug_assertions)]
+            let value = if self.fault == Some(ScenarioFault::IgnoreLoadedWaitOutcome)
+                && self.reference.is_some()
+            {
+                ConditionValue::new(false, value.seen)
+            } else {
+                value
+            };
             if value.holds {
                 let _ = self.collect();
                 return (
@@ -819,19 +939,55 @@ impl Runner {
             }
         }
     }
-
-    fn rollback(&mut self, ticks: u64) -> Result<(), String> {
-        let checkpoint = self.sim.checkpoint();
-        let speculative = self.ticks(ticks, false);
-        self.sim
-            .restore(&checkpoint)
+    fn save_load<G: Game>(&mut self) -> Result<usize, String> {
+        self.collect()?;
+        let save = self.sim.save();
+        let mut loaded = Sim::load::<G>(&save).map_err(|error| error.to_string())?;
+        loaded.hold_confirmation();
+        let difference =
+            first_difference(&save, &loaded.save()).map_err(|error| error.to_string())?;
+        if let Some(difference) = difference {
+            return Err(format!(
+                "save/load diverged at tick {}: first difference: {}",
+                loaded.tick().0,
+                difference.describe(&self.registration)
+            ));
+        }
+        let kept: Vec<_> = self.views.iter().map(View::keep).collect();
+        let previous = std::mem::replace(&mut self.sim, loaded);
+        let mut views: Vec<View> = self.specs.iter().map(ViewStart::make).collect();
+        for ((view, kept), old) in views.iter_mut().zip(kept).zip(&self.views) {
+            if view.id() != old.id() {
+                return Err("view transfer changed a view id".into());
+            }
+            #[cfg(debug_assertions)]
+            if self.fault == Some(ScenarioFault::DropKeptView) {
+                continue;
+            }
+            let kept = kept.transfer(&previous, &self.sim).map_err(str::to_owned)?;
+            view.put_back(&self.sim, kept).map_err(str::to_owned)?;
+        }
+        self.views = views;
+        #[cfg(debug_assertions)]
+        let replace_original = self.fault == Some(ScenarioFault::AdvanceReplacementOnSecondLoad)
+            && self.reference.is_some();
+        #[cfg(not(debug_assertions))]
+        let replace_original = false;
+        if self.reference.is_none() || replace_original {
+            self.reference = Some(previous);
+        }
+        #[cfg(debug_assertions)]
+        if replace_original {
+            self.reference.as_mut().unwrap().step(1);
+        }
+        self.delivery = Delivery::new(self.sim.lifetime());
+        let _ = self
+            .sim
+            .deliver(&mut self.delivery, Policy::Live)
             .map_err(|error| error.to_string())?;
         self.refresh_picture();
-        self.samples.clear();
-        speculative?;
-        self.ticks(ticks, true).map(|_| ())
+        Ok(save.len())
     }
-
     fn action(&mut self, player: Player, action: &str, down: bool) -> Result<(), String> {
         let kind = if down {
             InputKind::Pressed(action.to_owned())
@@ -853,81 +1009,118 @@ impl Runner {
             .iter()
             .find(|known| known.id == view)
             .ok_or_else(|| format!("view {view} is absent"))?;
-        let point_to_64 = |value: f32| exact_game_core::math::round(value * 64.0) as i32;
-        let size_to_64 = |value: f32| exact_game_core::math::round(value * 64.0) as u32;
-        self.input(
-            player,
-            InputKind::Pointer(Pointer {
-                position: [point_to_64(point[0]), point_to_64(point[1])],
-                view_size: [size_to_64(spec.size[0]), size_to_64(spec.size[1])],
-                view,
-                phase,
-                ray: None,
-            }),
-        )?;
+        self.input(player, InputKind::Pointer(spec.pointer(phase, point)))?;
         self.ticks(1, true).map(|_| ())
     }
-
     fn input(&mut self, player: Player, kind: InputKind) -> Result<(), String> {
+        let event = InputEvent {
+            at: self.sim.tick(),
+            player,
+            kind,
+        };
         self.sim
-            .input(InputEvent {
-                at: self.sim.tick(),
-                player,
-                kind,
-            })
-            .map_err(|error| error.to_string())
+            .input(event.clone())
+            .map_err(|error| error.to_string())?;
+        if let Some(reference) = &mut self.reference {
+            reference.input(event).map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
-
     fn ticks(&mut self, ticks: u64, committed: bool) -> Result<u64, String> {
         let mut ran = 0;
         for _ in 0..ticks {
-            self.sim.reset_counters();
-            let before = self.renderer.counters().bytes_uploaded;
-            let tick_before = self.sim.tick();
-            let advance = 1;
-            #[cfg(debug_assertions)]
-            let advance = if self.settings.prove_scratch {
-                self.sim
-                    .prove_scratch(1)
-                    .map_err(|error| error.to_string())?;
-                0
-            } else {
-                advance
-            };
-            let mut views: Vec<&mut View> = self.views.iter_mut().collect();
-            self.renderer
-                .advance(&mut self.sim, &mut views, advance, &self.settings);
-            let tick_after = self.sim.tick();
-            let advanced = tick_after.0.saturating_sub(tick_before.0);
-            if advanced == 0 {
-                return Err(if self.sim.is_paused() {
-                    format!(
-                        "world is paused at tick {}; resume it by setting the game's declared pause argument to false before advancing",
-                        tick_after.0
-                    )
-                } else {
-                    format!(
-                        "world did not advance from tick {}; correct the game clock before advancing",
-                        tick_before.0
-                    )
-                });
-            }
-            if committed {
-                self.sim
-                    .confirm(Tick(tick_after.0 - 1))
-                    .map_err(|error| error.to_string())?;
-            }
-            let counters = self.sim.counters();
-            self.samples.push(Sample {
-                tick: self.sim.tick(),
-                rows_written: counters.rows_written(),
-                rows_propagated: counters.rows_propagated(),
-                pages_copied: counters.pages_copied(),
-                bytes_uploaded: self.renderer.counters().bytes_uploaded - before,
-            });
-            ran += advanced;
+            ran += self.advance_one(committed, committed)?;
         }
         Ok(ran)
+    }
+    fn advance_one(&mut self, committed: bool, follow_reference: bool) -> Result<u64, String> {
+        self.sim.reset_counters();
+        let uploaded_before = self.renderer.counters().bytes_uploaded;
+        let tick_before = self.sim.tick();
+        let advance = 1;
+        #[cfg(debug_assertions)]
+        let advance = if self.settings.prove_scratch {
+            self.sim
+                .prove_scratch(1)
+                .map_err(|error| error.to_string())?;
+            0
+        } else {
+            advance
+        };
+        let mut views: Vec<&mut View> = self.views.iter_mut().collect();
+        self.renderer
+            .advance(&mut self.sim, &mut views, advance, &self.settings);
+        let tick_after = self.sim.tick();
+        let advanced = tick_after.0.saturating_sub(tick_before.0);
+        if advanced == 0 {
+            return Err(if self.sim.is_paused() {
+                #[cfg(debug_assertions)]
+                if self.fault == Some(ScenarioFault::VaguePauseRefusal) {
+                    return Err("world is paused".into());
+                }
+                format!(
+                    "world is paused at tick {}; resume it by setting the game's declared pause argument to false before advancing",
+                    tick_after.0
+                )
+            } else {
+                format!(
+                    "world did not advance from tick {}; correct the game clock before advancing",
+                    tick_before.0
+                )
+            });
+        }
+        if follow_reference {
+            if let Some(reference) = &mut self.reference {
+                reference.step(1);
+            }
+        }
+        if committed {
+            let through = Tick(tick_after.0 - 1);
+            self.sim.confirm(through).map_err(|e| e.to_string())?;
+            if let Some(reference) = &mut self.reference {
+                reference.confirm(through).map_err(|e| e.to_string())?;
+            }
+        }
+        if follow_reference {
+            if let Some(reference) = &self.reference {
+                if self.sim.hash() != reference.hash()
+                    || self.sim.emitted_digest() != reference.emitted_digest()
+                {
+                    let difference = first_difference(&reference.save(), &self.sim.save())
+                        .map_err(|error| error.to_string())?
+                        .map(|difference| difference.describe(&self.registration))
+                        .unwrap_or_else(|| "emitted output differs".to_owned());
+                    return Err(format!(
+                        "save/load diverged at tick {}: first difference: {difference}",
+                        tick_after.0
+                    ));
+                }
+            }
+        }
+        if committed {
+            if let Some(recorder) = &mut self.recorder {
+                #[cfg(debug_assertions)]
+                let recorded = if self.fault == Some(ScenarioFault::ObserveLoadedHistory) {
+                    &self.sim
+                } else {
+                    self.reference.as_ref().unwrap_or(&self.sim)
+                };
+                #[cfg(not(debug_assertions))]
+                let recorded = self.reference.as_ref().unwrap_or(&self.sim);
+                recorder
+                    .observe(recorded)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        let counters = self.sim.counters();
+        self.samples.push(Sample {
+            tick: self.sim.tick(),
+            rows_written: counters.rows_written(),
+            rows_propagated: counters.rows_propagated(),
+            pages_copied: counters.pages_copied(),
+            bytes_uploaded: self.renderer.counters().bytes_uploaded - uploaded_before,
+        });
+        Ok(advanced)
     }
 
     fn collect(&mut self) -> Result<(), String> {

@@ -1,0 +1,84 @@
+#!/bin/sh
+set -eu
+
+status_line() {
+  if [ "$2" = yes ]; then
+    printf 'architecture-status ran-and-agreed=x86_64,wasm32 did-not-run=none'
+  else
+    printf 'architecture-status ran-and-agreed=%s,wasm32 did-not-run=x86_64' "$1"
+  fi
+}
+status_valid() {
+  case "$1" in
+    'architecture-status ran-and-agreed='*,wasm32' did-not-run='*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+x86_ran() {
+  case "$1" in
+    'architecture-status ran-and-agreed=x86_64,wasm32 '*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+if [ "${1:-}" = --status-test ]; then
+  omitted=$(status_line arm64 no)
+  complete=$(status_line x86_64 yes)
+  [ "$omitted" = 'architecture-status ran-and-agreed=arm64,wasm32 did-not-run=x86_64' ]
+  [ "$complete" = 'architecture-status ran-and-agreed=x86_64,wasm32 did-not-run=none' ]
+  status_valid "$omitted" && status_valid "$complete"
+  ! x86_ran "$omitted" && x86_ran "$complete"
+  ! status_valid 'architecture-status ran-and-agreed=arm64 did-not-run=x86_64'
+  echo 'architecture-status-test passed; seeded missing wasm32 leg was refused'
+  exit 0
+fi
+
+require=
+if [ "${1:-}" = --require ]; then
+  [ "${2:-}" = x86_64 ] || {
+    echo 'usage: game/scripts/architectures [--require x86_64] <package> <drive-example>' >&2
+    exit 2
+  }
+  require=x86_64
+  shift 2
+fi
+if [ "$#" -ne 2 ]; then
+  echo "usage: game/scripts/architectures [--require x86_64] <package> <drive-example>" >&2
+  exit 2
+fi
+package=$1
+drive=$2
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+crate=$(printf '%s' "$package" | tr - _)
+temporary=$(mktemp -d "${TMPDIR:-/tmp}/exact-architectures.XXXXXX")
+trap 'rm -rf "$temporary"' EXIT HUP INT TERM
+encoded="$temporary/drive.bin"
+CARGO_BUILD_JOBS=4 cargo run --quiet --release --manifest-path "$root/Cargo.toml" -p "$package" --example "$drive" -- write "$encoded"
+native=$(CARGO_BUILD_JOBS=4 cargo run --quiet --release --manifest-path "$root/Cargo.toml" -p "$package" --example "$drive" -- run "$encoded")
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg exact_architecture" CARGO_BUILD_JOBS=4 cargo build --quiet --release --manifest-path "$root/Cargo.toml" -p "$package" --target wasm32-unknown-unknown
+wasm=$(bun "$root/scripts/architectures.mjs" "$root/target/wasm32-unknown-unknown/release/$crate.wasm" "$encoded")
+
+native_arch=$(uname -m)
+ran_x86=no
+if [ "$native_arch" != x86_64 ]; then
+  echo "x86-64: unavailable on this machine; not a pass" >&2
+else
+  ran_x86=yes
+fi
+if [ "$native" != "$wasm" ]; then
+  first=$(printf '%s\n' "$native" | awk -v wasm="$wasm" '
+    BEGIN { count = split(wasm, other, "\n") }
+    $0 != other[FNR] { print $1; exit }
+    END { if (FNR != count) print "after-last-pin" }
+  ' | head -1)
+  echo "architecture hashes first differ at tick $first" >&2
+  echo "native:\n$native" >&2
+  echo "wasm32:\n$wasm" >&2
+  exit 1
+fi
+printf '%s\n' "$native"
+summary=$(status_line "$native_arch" "$ran_x86")
+printf '%s\n' "$summary"
+if [ "$require" = x86_64 ] && ! x86_ran "$summary"; then
+  exit 1
+fi

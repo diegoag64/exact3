@@ -9,7 +9,9 @@ use crate::{Extent, Layers, Offset, Seed, Work};
 use exact_game_core::engine::{self, EngineKey};
 use exact_game_core::math::{Pose, Quat, Vec3};
 use exact_game_core::{Entity, Revision, World, WorldMatrix, WorldPose};
-use std::cell::{Cell, RefCell};
+#[cfg(debug_assertions)]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// A cell's coordinates: a point `p` is in the cell `floor(p / size)` on each axis.
@@ -72,6 +74,7 @@ pub(crate) struct Index {
     pub scratch: RefCell<Scratch>,
     /// Whether the grid registers [`Offset`], which is read only then.
     pub offsets: bool,
+    #[cfg(debug_assertions)]
     pub work: Cell<Work>,
     #[cfg(debug_assertions)]
     pub seeds: u64,
@@ -94,6 +97,7 @@ impl Index {
             marked: Vec::new(),
             scratch: RefCell::default(),
             offsets,
+            #[cfg(debug_assertions)]
             work: Cell::default(),
             #[cfg(debug_assertions)]
             seeds: 0,
@@ -230,6 +234,7 @@ impl Index {
     /// The most entries one cell holds, and the least cell that holds as many;
     /// under its seed, the last cell. Read by walking every cell, for
     /// instrumentation alone.
+    #[cfg(debug_assertions)]
     pub fn crowded(&self) -> (u64, Option<Key>) {
         let last = self.seeded(Seed::CrowdedLast);
         let held = self.cells.iter().map(|(k, c)| (c.len() as u64, *k));
@@ -527,6 +532,12 @@ impl Index {
             && self.finds(&self.coarse, None);
         entries && cells && found && alike(&self.coarse, &other.coarse) && self.axes == other.axes
     }
+}
+
+#[cfg(all(test, not(debug_assertions), target_pointer_width = "64"))]
+#[test]
+fn release_index_has_no_work_counter_storage() {
+    assert_eq!(std::mem::size_of::<Index>(), 744);
 }
 
 /// What [`Index::place`] does to each set an entry is in.
