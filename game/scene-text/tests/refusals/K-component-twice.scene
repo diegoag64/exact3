@@ -1,0 +1,4 @@
+scene s
+  entity a
+    Named { label: "a" }
+    Named { label: "b" }

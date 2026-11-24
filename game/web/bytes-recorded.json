@@ -20,7 +20,8 @@
   "lantern-field-stable": {
     "total": 248161,
     "grow": [
-      {"bytes": 3186, "for": "world-space SCORE text label in lantern-field"}
+      {"bytes": 3186, "for": "world-space SCORE text label in lantern-field"},
+      {"bytes": 617, "for": "Collision's derived state and hierarchy links are written through the engine's door, so a scene cannot write them."}
     ]
   },
   "sounding-nightly": {
@@ -34,7 +35,8 @@
     "total": 229607,
     "grow": [
       {"bytes": 786, "for": "The audio thread's refusals are of fixed size, written through the shared encoder into storage reserved at start; the session's deliveries carry each reader's session, each entry's history and each load's mark; a page session keeps its own refusal table."},
-      {"bytes": 2988, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."}
+      {"bytes": 2988, "for": "The load path for a save that may name content by digest, and scratch a world keeps between ticks, as every page gained them."},
+      {"bytes": 566, "for": "What the text and scenario lanes left inside the allowance (291), and collision's derived state and hierarchy links written through the engine's door, so a scene cannot write them (275)."}
     ]
   }
 }

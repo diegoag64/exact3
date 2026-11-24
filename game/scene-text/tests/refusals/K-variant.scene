@@ -1,0 +1,3 @@
+scene s
+  entity a
+    Probe { target: none, tags: [], maybe: none, choice: Wrod { text: "a" } }

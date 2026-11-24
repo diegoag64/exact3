@@ -9,6 +9,7 @@ use syn::{bracketed, parenthesized, Error, Ident, Member, Path, Result, Token};
 #[derive(Default)]
 struct Sections {
     saved: Vec<Path>,
+    engine_saved: Vec<Path>,
     derived: Vec<Path>,
     engine: Vec<Path>,
     looks: Vec<Path>,
@@ -81,14 +82,15 @@ impl Parse for Sections {
                     .collect();
                 let into = match section.to_string().as_str() {
                     "saved" => &mut out.saved,
+                    "engine_saved" => &mut out.engine_saved,
                     "derived" => &mut out.derived,
                     "engine" => &mut out.engine,
                     "looks" => &mut out.looks,
                     "resources" => &mut out.resources,
                     "cues" => &mut out.cues,
                     _ => {
-                        let message =
-                            "expected `saved`, `derived`, `engine`, `looks`, `resources` or `cues`";
+                        let message = "expected `saved`, `engine_saved`, `derived`, `engine`, \
+                                       `looks`, `resources` or `cues`";
                         return Err(Error::new(section.span(), message));
                     }
                 };
@@ -113,6 +115,8 @@ fn written(path: &Path) -> String {
 pub fn expand(input: TokenStream) -> Result<TokenStream> {
     let sections: Sections = syn::parse2(input)?;
     let core = quote!(::exact_game_core);
+    // What only a tool reads is not in a delivery build (LLP 1183.004 K31).
+    let tools = quote!(#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]);
     let (mut impls, mut columns, mut looks, mut resources) = (vec![], vec![], vec![], vec![]);
     let component = |ty: &Path, name: &TokenStream, index: usize, class: TokenStream| {
         let index = index as u32;
@@ -126,18 +130,31 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
             }
         }
     };
-    for ty in &sections.saved {
+    // A saved component the engine writes is saved and hashed as any other, and
+    // only the key of the capability that registers the list writes it.
+    let saved = sections
+        .saved
+        .iter()
+        .map(|ty| (ty, quote!(ByGame), quote!(Game)));
+    let engine_saved = sections.engine_saved.iter();
+    for (ty, writer, by) in
+        saved.chain(engine_saved.map(|ty| (ty, quote!(ByEngine), quote!(Engine))))
+    {
         let name = quote!(<#ty as #core::data::Named>::NAME);
+        let short = written(ty);
         impls.push(component(ty, &name, columns.len(), quote!(Saved)));
         impls.push(quote! {
             impl #core::Stored for #ty {}
             impl #core::Saved for #ty {}
-            impl #core::WrittenBy for #ty { type Writer = #core::ByGame; }
+            impl #core::WrittenBy for #ty { type Writer = #core::#writer; }
         });
         columns.push(quote! {
             #core::ColumnEntry {
                 id: <#ty as #core::Component>::ID,
                 name: #core::data::shown(#name),
+                #tools short: #short,
+                #tools writer: #core::By::#by,
+                #tools about: Some(<#ty as #core::data::Data>::about),
                 class: #core::Class::Saved,
                 kind: |rows| {
                     use #core::RowsOwned as _;
@@ -149,8 +166,12 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
         });
     }
     // An engine-owned component is a derived one that a game cannot write.
-    let derived = sections.derived.iter().map(|ty| (ty, quote!(ByGame)));
-    for (ty, writer) in derived.chain(sections.engine.iter().map(|ty| (ty, quote!(ByEngine)))) {
+    let derived = sections
+        .derived
+        .iter()
+        .map(|ty| (ty, quote!(ByGame), quote!(Game)));
+    let engine = sections.engine.iter();
+    for (ty, writer, by) in derived.chain(engine.map(|ty| (ty, quote!(ByEngine), quote!(Engine)))) {
         let name = written(ty);
         let name = quote!(#name);
         impls.push(component(ty, &name, columns.len(), quote!(Derived)));
@@ -163,6 +184,9 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
             #core::ColumnEntry {
                 id: <#ty as #core::Component>::ID,
                 name: #core::data::shown(#name),
+                #tools short: #name,
+                #tools writer: #core::By::#by,
+                #tools about: None,
                 class: #core::Class::Derived,
                 kind: |rows| {
                     use #core::RowsOwned as _;
@@ -229,6 +253,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream> {
             static LIST: #core::List = #core::List {
                 id: LIST_ID,
                 name: #core::data::shown(LIST_NAME),
+                #tools path: module_path!(),
                 columns: &[#(#columns),*],
                 looks: &[#(#looks),*],
                 resources: &[#(#resources),*],

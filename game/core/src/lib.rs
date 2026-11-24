@@ -148,6 +148,7 @@
 // The derive and the list macro name this crate by its path.
 extern crate self as exact_game_core;
 
+pub mod authoring;
 mod chance;
 mod diff;
 pub mod engine;
@@ -210,9 +211,9 @@ pub use read::Read;
 #[doc(hidden)]
 pub use registry::ContentFault;
 pub use registry::{
-    ByEngine, ByGame, Capability, Cleared, ColumnEntry, Cost, Derived, GameBundle, GameQuery, List,
-    Look, LookEntry, Rebuild, Registration, Resource, ResourceEntry, Saved, SimError, Writable,
-    WrittenBy,
+    By, ByEngine, ByGame, Capability, Cleared, ColumnEntry, Cost, Derived, GameBundle, GameQuery,
+    List, Look, LookEntry, Rebuild, Registration, Resource, ResourceEntry, Saved, SimError,
+    Writable, WrittenBy,
 };
 pub use resources::{AnyResource, Res, ResMut};
 pub use save::{LoadError, SaveHeader};

@@ -97,6 +97,12 @@ export function assertNoRefusalSentences(wasm, markers = deliveryRefusalMarkers)
   const found = markers.filter(([, text]) => wasm.includes(Buffer.from(text))).map(([name]) => name);
   assert.deepEqual(found, [], `delivery wasm retains refusal sentences: ${found.join(', ')}`);
 }
+/** What a delivery's wasm, its names not yet stripped, may not hold of the authoring description (LLP 1183.004 K14), as a symbol's segments name it: the export's module, the notes `about` gives tools, the description's type; and the Rust path of a type a game lists for tools. An `Authored` list a delivery walks is in neither module. */
+export const DESCRIPTIVE = ['9described', '5about', '11Description', '::authored::'];
+export function assertNothingDescriptive(wasm, descriptive = DESCRIPTIVE) {
+  const found = descriptive.filter(s => wasm.includes(Buffer.from(s)));
+  assert.deepEqual(found, [], `a delivery holds the authoring description: ${found.join(', ')}; fix: call \`authoring::describe\` from a native program alone, and walk an \`Authored\` list in a delivery with a \`Listing\` that takes no name or shape`);
+}
 // Names a delivery still holds until their owners change: shapes written by hand in
 // exact-game-math and exact-game-store, core's sentence that names `Args`, looks a
 // producer declares by `type_name`, and steer's `"mover WorldPose"` refusal argument.
@@ -321,7 +327,7 @@ export async function build(argv = process.argv) {
     else shippedJsLines += lines;
   }
   const jsLines = shippedJsLines + buildJsLines;
-  // Rust 946 (the 940 base plus six content-class and header-refusal declarations), shipped JavaScript 402 (never grows for a silent game) and build script 443;
+  // Rust 946 (the 940 base plus six content-class and header-refusal declarations), shipped JavaScript 402 (never grows for a silent game) and build script 450 (seven of them refuse a delivery holding the authoring description);
   // sound adds what only a game that sounds links or fetches: Rust 685 (the session's
   // deliveries, with each reader its session's, each entry its history's, a mark for each
   // load and the loss a late reader reads; the sound's part, the sounding fixture, its
@@ -329,7 +335,7 @@ export async function build(argv = process.argv) {
   // parts, their gates, and a session's refusal table), and build 90 (the sounding game,
   // its sounds' names, the mixer module, the hook and check-only checks, and that a silent
   // game links no delivery queue and bundles no sound glue).
-  const ceilings = [946 + 685, 402 + 175, 443 + 90];
+  const ceilings = [946 + 685, 402 + 175, 450 + 90];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   // Development, tests and native builds stay on the pinned stable compiler.
@@ -362,6 +368,7 @@ export async function build(argv = process.argv) {
   // The optimizer is absent because -Oz increased this wasm's gzip reading from
   // 174,519 to 175,729 bytes even though it reduced the raw file.
   const named = await readFile(namedPath);
+  if (!development) assertNothingDescriptive(named);
   const stripped = stripNames(named), module = await WebAssembly.compile(stripped);
   const seedName = argv.includes('--seed-name') ? argv[argv.indexOf('--seed-name') + 1] : '';
   if (argv.includes('--seed-name')) assert(seedName, '--seed-name requires a sidecar name');

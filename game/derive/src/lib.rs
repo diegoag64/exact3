@@ -14,6 +14,8 @@ use proc_macro::TokenStream;
 /// - Field tags are small stable integers: declaration order, or `#[data(tag = n)]`.
 /// - `#[data(default)]` lets a field be absent from a save written before it existed.
 /// - `#[data(name = "…")]` on the type sets the name its id is the hash of.
+/// - `#[data(unit = "ticks")]` or `"srgb8"` on a field is its unit in the authoring
+///   description (LLP 1183.004 K12), and nowhere in a save or a hash.
 /// - A field is inline, `Shared<T>`, or a growing `Vec` or `String` marked
 ///   `#[data(owned)]`. Anything else is refused, with the field named.
 /// - A type whose fields are all inline must be `Copy`: its pages are copied as bytes.

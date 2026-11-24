@@ -20,6 +20,7 @@ use exact_game_steer::{
 };
 use exact_game_web::{Renderer, WebGame};
 
+pub mod authored;
 mod refusal;
 
 const HZ: u32 = 60;
@@ -77,7 +78,9 @@ pub struct Keeper {
 /// One lantern's fuel and the time the keeper has stood beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct Lantern {
+    #[data(unit = "ticks")]
     pub fuel: u16,
+    #[data(unit = "ticks")]
     pub beside: u16,
 }
 
@@ -85,15 +88,20 @@ pub struct Lantern {
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct Moth {
     pub velocity: Vec2,
+    #[data(unit = "ticks")]
     pub scatter: u16,
 }
 
 /// The round and its counted cost readings.
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct Round {
+    #[data(unit = "ticks")]
     pub ticks_left: u32,
+    #[data(unit = "ticks")]
     pub score_ticks: u64,
+    #[data(unit = "ticks")]
     pub bell_cooldown: u16,
+    #[data(unit = "ticks")]
     pub bell_at: Tick,
     pub ended: bool,
     pub final_sent: bool,

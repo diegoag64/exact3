@@ -1,0 +1,3 @@
+prefab tag(Label)
+  entity
+    Placed { pose: { translation: $ta } }

@@ -232,11 +232,20 @@ pub trait WrittenBy: Stored {
     type Writer;
 }
 
+/// Who writes a column, as its list declares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// The game: `saved:` and `derived:`.
+    Game,
+    /// The engine, through a capability's key: `engine_saved:` and `engine:`.
+    Engine,
+}
+
 /// A component a game writes: saved, or derived and kept by the game.
 #[doc(hidden)]
 pub enum ByGame {}
 
-/// A component the engine writes: derived, and written by its capability alone.
+/// A component the engine writes, through its capability's key alone.
 #[doc(hidden)]
 pub enum ByEngine {}
 
@@ -354,6 +363,15 @@ impl Cleared<'_> {
 pub struct ColumnEntry {
     pub id: u64,
     pub name: &'static str,
+    /// The Rust type's name, which a scene writes (LLP 1183.004 K14). This,
+    /// the writer and `about` are a tool's, and not in a delivery build.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub short: &'static str,
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub writer: By,
+    /// A saved component's defaults, units and capacities; none for a derived one.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub about: Option<fn() -> crate::data::About>,
     pub class: Class,
     /// The column's kind, for pages of this many rows.
     pub kind: fn(usize) -> Kind,
@@ -393,6 +411,10 @@ impl ResourceEntry {
 pub struct List {
     pub id: ListId,
     pub name: &'static str,
+    /// The module that declares it, as Rust writes it: `exact_game_collide`; a
+    /// tool's, and not in a delivery build.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub path: &'static str,
     pub columns: &'static [ColumnEntry],
     pub looks: &'static [LookEntry],
     pub resources: &'static [ResourceEntry],

@@ -1,0 +1,3 @@
+scene s
+  entity a
+    Timed { wait: 1t tint: #000000 }

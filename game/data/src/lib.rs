@@ -11,12 +11,14 @@
 
 #![forbid(unsafe_code)]
 
+mod about;
 mod codec;
 mod fixed;
 mod index;
 pub mod refusal;
 mod shape;
 mod slots;
+pub use about::{About, Fields, Form, Told};
 pub use codec::{fnv1a, CodecFault, DecodeError, Hasher, Reader, Sip, Wire, Writer};
 pub use fixed::{Seq, Shared, Str};
 #[rustfmt::skip]
@@ -37,6 +39,10 @@ pub trait Data: Sized {
     #[inline]
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
         Self::decode(r).map(drop)
+    }
+    /// What a tool needs beyond the shape: defaults, units, capacities.
+    fn about() -> About {
+        About::Plain
     }
 }
 
@@ -177,6 +183,9 @@ impl<T: Data, const N: usize> Data for [T; N] {
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
         repeat(r, N, T::skip)
     }
+    fn about() -> About {
+        About::Items(T::about)
+    }
 }
 
 impl<T: SavedField, const N: usize> SavedField for [T; N] {
@@ -203,6 +212,9 @@ impl<T: Data> Data for Option<T> {
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
         slots::items(r, |r| r.bool().map(usize::from), T::skip)
     }
+    fn about() -> About {
+        About::Items(T::about)
+    }
 }
 
 impl<T: SavedField> SavedField for Option<T> {
@@ -228,6 +240,9 @@ impl<T: Data> Data for Vec<T> {
     }
     fn skip(r: &mut Reader) -> Result<(), DecodeError> {
         slots::items(r, |r| r.count(), T::skip)
+    }
+    fn about() -> About {
+        About::Items(T::about)
     }
 }
 

@@ -1,7 +1,9 @@
 //! Vectors, a rotation and a pose, as plain records of `f32`.
 
 use crate::{sin_cos, sqrt, Lerp};
-use exact_game_data::{Data, DecodeError, Field, Reader, Record, SavedField, Shape, Writer};
+use exact_game_data::{
+    About, Data, DecodeError, Field, Fields, Form, Reader, Record, SavedField, Shape, Told, Writer,
+};
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 /// Declares a record of same-typed fields with its canonical encoding, in field order.
@@ -31,6 +33,10 @@ macro_rules! record {
                     name: stringify!($name),
                     fields: names.into_iter().enumerate().map(field).collect(),
                 })
+            }
+            /// Written by position: `(1, 2, 0)`.
+            fn about() -> About {
+                About::Record(stringify!($name), Fields { form: Form::Positional, fields: &[] })
             }
         }
 
@@ -448,6 +454,33 @@ impl Data for Pose {
                 field(2, "scale", Vec3::shape()),
             ],
         })
+    }
+    /// `rotation` and `scale` default to the identity's, not to the zero quaternion.
+    fn about() -> About {
+        static FIELDS: [Told; 3] = [
+            Told {
+                default: None,
+                unit: "",
+                about: Vec3::about,
+            },
+            Told {
+                default: Some(|w| Quat::IDENTITY.encode(w)),
+                unit: "",
+                about: Quat::about,
+            },
+            Told {
+                default: Some(|w| Vec3::ONE.encode(w)),
+                unit: "",
+                about: Vec3::about,
+            },
+        ];
+        About::Record(
+            "Pose",
+            Fields {
+                form: Form::Named,
+                fields: &FIELDS,
+            },
+        )
     }
 }
 

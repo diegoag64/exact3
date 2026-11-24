@@ -184,7 +184,8 @@ impl Collider {
 pub struct Derived;
 
 components! {
-    saved: [Collider, Derived],
+    saved: [Collider],
+    engine_saved: [Derived],
 }
 
 /// Adds the spatial index with its grid, this crate's components and its
@@ -371,7 +372,8 @@ pub fn search_steps(w: &mut World, _: &EngineKey, steps: u32) {
 /// Takes an entity's collider off, with the extent and layers it gave.
 pub fn remove(w: &mut World, e: Entity) -> Option<Collider> {
     let collider = w.remove::<Collider>(e)?;
-    if w.remove::<Derived>(e).is_some() {
+    let key = w.capability::<Collide>().key;
+    if engine::remove::<Derived>(w, &key, e).is_some() {
         w.remove::<Extent>(e);
         w.remove::<Layers>(e);
     }
@@ -481,7 +483,7 @@ pub fn refresh(w: &mut World) {
     read.dedup();
     for &e in &read {
         work.bump(|c| c.rows += 1);
-        derive(w, e, &mut owners, seeds, &work);
+        derive(w, &key, e, &mut owners, seeds, &work);
     }
     let me = w.capability_mut::<Collide>();
     (me.read, me.owners) = (read, owners);
@@ -493,7 +495,14 @@ pub fn refresh(w: &mut World) {
 /// with the mark that they are the crate's; or, where it has no collider or no
 /// world pose, takes off those the mark says are the crate's. And notes it at
 /// its index while it has a collider or the mark.
-fn derive(w: &mut World, e: Entity, owners: &mut Vec<Option<Entity>>, seeds: u32, work: &WorkCell) {
+fn derive(
+    w: &mut World,
+    key: &EngineKey,
+    e: Entity,
+    owners: &mut Vec<Option<Entity>>,
+    seeds: u32,
+    work: &WorkCell,
+) {
     let index = e.index as usize;
     if owners.len() <= index {
         owners.resize(index + 1, None);
@@ -521,7 +530,7 @@ fn derive(w: &mut World, e: Entity, owners: &mut Vec<Option<Entity>>, seeds: u32
         if w.remove::<Layers>(e).is_some() {
             work.bump(|c| c.layers += 1);
         }
-        w.remove::<Derived>(e);
+        engine::remove::<Derived>(w, key, e);
         return;
     };
     owners[index] = Some(e);
@@ -552,7 +561,7 @@ fn derive(w: &mut World, e: Entity, owners: &mut Vec<Option<Entity>>, seeds: u32
         work.bump(|c| c.extents += 1);
     }
     if !ours {
-        w.insert(e, Derived);
+        engine::insert(w, key, e, Derived);
     }
 }
 

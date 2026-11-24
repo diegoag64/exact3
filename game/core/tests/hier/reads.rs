@@ -365,6 +365,7 @@ fn seeded_a_capability_that_keeps_history_where_a_tick_reads_it_is_refused() {
 /// (`data`, `math`, the store's types) do not depend on it, so no function of
 /// theirs takes a world.
 const FREE_FUNCTIONS: &[(&str, bool)] = &[
+    ("authoring::describe", false),
     ("engine::get_mut", true),
     ("engine::insert", true),
     ("engine::marks", true),

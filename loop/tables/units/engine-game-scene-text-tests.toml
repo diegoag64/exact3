@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene-text --lib --test acceptance --test values --test names --test refusals --test delivery"
+measured_ms = 451
+budget_ms = 1000
+readings_ms = [451, 440, 437, 436, 438]
+
+gate = true
+
+paths = ["game/scene-text", "game/core", "game/data", "game/derive", "game/fixtures/lantern-field"]
+
+reason = "The scene checker's acceptance cases, value and name laws and refusal fixtures block changes to the checker, to the authoring description and to the first game's content. Its fuzz, limits and cost laws run hourly with the whole game workspace."

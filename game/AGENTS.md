@@ -31,6 +31,7 @@ Start with [`GUIDE.md`](GUIDE.md) when writing a game. It takes an author from t
 | `exact-game-bench` | `bench` | The two measurements of LLP 1183 §8. |
 | `exact-game-compare` | `trials/compare` | A comparison trial over fixed simulations and cost laws. |
 | `exact-game-web` | `web` | The Wasm host boundary, bounded refusal reports and browser fixture. |
+| `exact-game-scene-text` | `scene-text` | The checker of scenes, prefabs and tables (LLP 1183.004 K13): it reads the authoring description a build exports (`exact_game_core::authoring`) and a game's `content/*.scene`, and reports every refusal; `scene-check <description> <content dir>`. A native tool: nothing under `game/` that a game links may depend on it (`scene-text/tests/linked.rs`). |
 | `exact-game-native` | `native` | The native host: `Host` (one `Sim`, its `Renderer` and views, driven by plain calls), the `Clock`, a world thread that ticks, draws and presents serially, a window whose thread only forwards, and held runs of a script with no window. |
 
 No cargo features, no `build.rs`, no other dependency but the device's commands (`../gpu/device`), and in the render core's tests the executor that draws them (`../gpu/wgpu`). A capability is its own crate.
@@ -55,6 +56,7 @@ The native host alone depends on the executor (`../gpu/wgpu`) and a window libra
 - `cargo test --manifest-path game/Cargo.toml -p exact-game-steer`: steering's acceptance checks (1 to 9) and seeded failures; `--example steer_digest` and `--example steer_digest_wasm --target wasm32-unknown-unknown` print and export the 600-tick digest.
 - `game/scripts/miri`: the store's tests and the core's `miri.rs` and `poison.rs` under Miri, with strict provenance; the two `poison.rs` files with the leak check off. Run it after a change to `store`.
 - `cargo run --release --manifest-path game/Cargo.toml -p exact-game-bench`, and `game/scripts/bench-wasm`: the measurements.
+- `cargo test --manifest-path game/Cargo.toml -p exact-game-scene-text`: the scene checker's acceptance check; `tests/refusals/` keeps each refusal's record. `cargo run --manifest-path game/Cargo.toml -p exact-game-lantern-field --example schema -- --description <path>` writes Lantern Field's description, and `cargo run --manifest-path game/Cargo.toml -p exact-game-scene-text --bin scene-check -- <path> game/fixtures/lantern-field/content` checks its scene.
 
 ## Determinism (LLP 1183 §1)
 
@@ -67,6 +69,8 @@ The native host alone depends on the executor (`../gpu/wgpu`) and a window libra
 ## Rules of the pieces
 
 - A component is in one crate's `components!` list, in one class: saved, derived or a look. A look is written only in `present`; its cause is saved.
+- A saved component the engine writes is listed under `engine_saved:` (the hierarchy's `Links`, collision's `Derived`): saved and hashed as any other, written only through the key of the capability that registers its list, and refused in a scene.
+- A field's unit (`#[data(unit = "ticks")]` or `"srgb8"`), its default's bytes, each capacity and whether a record is written by position reach tools through `Data::about`, never a save or a hash. A game declares its prefabs' parameter records and its tables' row types once, as an `authoring::Authored` list beside its `components!`, never in its registration: the native export reads their names and shapes from it, and a delivery build walks none of it.
 - `tick` writes through `&mut World`. `present` and `view` are given a `Read`, which cannot write and reaches no capability: a capability publishes what presentation reads as derived components, and a scope reruns when a saved or a derived component of its entity changed. Between ticks a test or a tool writes through `Sim::edit`.
 - A presentation closure is a function of its reads through `Read` and of what `present` read before it. Reads made without a running scope belong to every scope; a changed one reruns the whole present. Guards and iterators record where acquired. Values carried between closures through a cell are not followed; development `Settings::prove_present` catches them by comparing a full presentation after each present.
 - A loop over a query is `for_each` or `for_each_entity`; `iter` yields the same rows.

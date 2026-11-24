@@ -1,0 +1,6 @@
+scene a
+  entity
+scene b
+  use a i
+  entity
+    Aim { at: @i }

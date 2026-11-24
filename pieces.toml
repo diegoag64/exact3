@@ -1904,6 +1904,15 @@ interface = "game/scenario/src/lib.rs"
 ceiling = 1850
 grow = []
 
+# The scene checker: a game's content text checked against its authoring description, natively.
+[[piece]]
+path = "game/scene-text"
+check = "cargo test --manifest-path game/scene-text/Cargo.toml"
+seeded = "cargo test --manifest-path game/scene-text/Cargo.toml seeded_"
+interface = "game/scene-text/src/lib.rs"
+ceiling = 3300
+grow = []
+
 # Pure steering: behaviours, blends and schooling over the spatial index.
 [[piece]]
 path = "game/steer"

@@ -633,6 +633,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-scene-text"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-lantern-field",
+ "exact-game-physics-kinematic",
+ "exact-game-replay",
+ "exact-game-spatial",
+]
+
+[[package]]
 name = "exact-game-spatial"
 version = "0.1.0"
 dependencies = [

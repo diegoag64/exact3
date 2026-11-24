@@ -12,6 +12,7 @@ struct Attrs {
     tag: Option<u32>,
     default: bool,
     owned: bool,
+    unit: Option<String>,
 }
 
 fn attrs(attrs: &[syn::Attribute]) -> Result<Attrs> {
@@ -26,8 +27,16 @@ fn attrs(attrs: &[syn::Attribute]) -> Result<Attrs> {
                 out.default = true;
             } else if meta.path.is_ident("owned") {
                 out.owned = true;
+            } else if meta.path.is_ident("unit") {
+                let unit = meta.value()?.parse::<LitStr>()?;
+                if !["ticks", "srgb8"].contains(&unit.value().as_str()) {
+                    return Err(Error::new(unit.span(), "a unit is `ticks` or `srgb8`"));
+                }
+                out.unit = Some(unit.value());
             } else {
-                return Err(meta.error("expected `name = \"…\"`, `tag = n`, `default` or `owned`"));
+                return Err(meta.error(
+                    "expected `name = \"…\"`, `tag = n`, `default`, `owned` or `unit = \"…\"`",
+                ));
             }
             Ok(())
         })?;
@@ -45,6 +54,7 @@ struct Field {
     tag: u32,
     default: bool,
     owned: bool,
+    unit: String,
 }
 
 /// The last segment of a type's path: `Vec` for `std::vec::Vec<u8>`.
@@ -97,9 +107,31 @@ fn fields(fields: &Fields, variant: bool) -> Result<Vec<Field>> {
             tag,
             default: a.default,
             owned: a.owned,
+            unit: a.unit.unwrap_or_default(),
         });
     }
     Ok(out)
+}
+
+/// What a tool is told of a struct's or a variant's fields ([`About`]): each
+/// default's encoder, each unit, and the form the fields are declared in.
+fn told(fields: &[Field], form: &Fields) -> TokenStream {
+    let told = fields.iter().map(|f| {
+        let (ty, unit) = (&f.ty, &f.unit);
+        let default = match f.default {
+            true => quote!(Some(|w: &mut __d::Writer| {
+                __d::Data::encode(&<#ty as ::core::default::Default>::default(), w)
+            })),
+            false => quote!(None),
+        };
+        quote!(__d::Told { default: #default, unit: #unit, about: <#ty as __d::Data>::about })
+    });
+    let form = match form {
+        Fields::Named(_) => quote!(__d::Form::Named),
+        Fields::Unnamed(_) => quote!(__d::Form::Positional),
+        Fields::Unit => quote!(__d::Form::Unit),
+    };
+    quote!(__d::Fields { form: #form, fields: &[#(#told),*] })
 }
 
 /// The fields' slots, the inline test and the checks, shared by structs and variants.
@@ -142,17 +174,22 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
         inline: Vec::new(),
         checks: Vec::new(),
     };
+    let short = ty.to_string();
     let Shell {
         encode,
         decode,
         shape,
         skip,
         table,
+        about,
     } = match &input.data {
         Data::Struct(data) => {
             let fields = fields(&data.fields, false)?;
             parts(&fields, &mut p);
-            record(&fields, &p.slots)
+            let told = told(&fields, &data.fields);
+            let mut shell = record(&fields, &p.slots);
+            shell.about = quote!(__d::About::Record(#short, #told));
+            shell
         }
         Data::Enum(data) => {
             let mut variants = Vec::new();
@@ -164,7 +201,11 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
                 }
                 variants.push((&v.ident, tag, fields(&v.fields, true)?));
             }
-            choice(&variants, &mut p)
+            let pairs = data.variants.iter().zip(&variants);
+            let told = pairs.map(|(v, (_, _, f))| told(f, &v.fields));
+            let mut shell = choice(&variants, &mut p);
+            shell.about = quote!(__d::About::Enum(#short, &[#(#told),*]));
+            shell
         }
         Data::Union(_) => return Err(Error::new(Span::call_site(), "a union has no encoding")),
     };
@@ -179,6 +220,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
             use __d::NotCopy as _;
             const ID: u64 = __d::fnv1a(#name.as_bytes());
             #table
+            static ABOUT: __d::About = #about;
             #[allow(unused_variables)]
             impl __d::Data for #ty {
                 fn encode(&self, w: &mut __d::Writer) {
@@ -192,6 +234,9 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
                 }
                 fn skip(r: &mut __d::Reader) -> ::core::result::Result<(), __d::DecodeError> {
                     #skip
+                }
+                fn about() -> __d::About {
+                    ABOUT
                 }
             }
             impl __d::Named for #ty {
@@ -220,6 +265,8 @@ struct Shell {
     shape: TokenStream,
     skip: TokenStream,
     table: TokenStream,
+    /// Filled in by the caller, which knows how the fields are written.
+    about: TokenStream,
 }
 
 /// A struct: its fields in order, with no tags on the wire. A save whose header
@@ -249,6 +296,7 @@ fn record(fields: &[Field], slots: &[TokenStream]) -> Shell {
         },
         skip: quote!(__d::step(r, ID, SLOTS)),
         table: quote!(static SLOTS: &[__d::Slot] = &[#(#slots),*];),
+        about: TokenStream::new(),
     }
 }
 
@@ -291,5 +339,6 @@ fn choice(variants: &[(&Ident, u32, Vec<Field>)], p: &mut Parts) -> Shell {
         shape,
         skip: quote!(__d::step_variant(r, ID, ALTS)),
         table: quote!(static ALTS: &[__d::Alt] = &[#(#alts),*];),
+        about: TokenStream::new(),
     }
 }

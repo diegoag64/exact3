@@ -21,6 +21,7 @@ pub struct Transform(pub Pose);
 pub struct WorldPose(pub Pose);
 
 components! {
-    saved: [Transform, Links],
+    saved: [Transform],
+    engine_saved: [Links],
     engine: [WorldPose, WorldMatrix, InHierarchy],
 }

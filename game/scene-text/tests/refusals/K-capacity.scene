@@ -1,0 +1,5 @@
+scene s
+  entity a
+    Probe {
+      target: none, tags: ["abc"], maybe: none, choice: Off,
+    }

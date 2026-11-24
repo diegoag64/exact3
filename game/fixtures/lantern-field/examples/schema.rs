@@ -81,7 +81,20 @@ fn sidecar(reg: &Registration, more: &[Shape]) -> Names {
     names
 }
 
+/// With `--description <path>`, also writes the authoring description there
+/// (LLP 1183.004 K14), beside the names this prints.
 fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, path] = &argv[..] {
+        assert_eq!(
+            flag, "--description",
+            "usage: schema [--description <path>]"
+        );
+        use exact_game_lantern_field::authored::Authored;
+        let description = exact_game_core::authoring::describe::<LanternField, Authored>()
+            .unwrap_or_else(|refused| panic!("{refused}"));
+        std::fs::write(path, description.export()).expect("the description is written");
+    }
     let (args, input) = (Args::shape(), InputEvent::shape());
     println!("export const input = {};", shape(&input));
     println!("export const argumentsShape = {};", shape(&args));
