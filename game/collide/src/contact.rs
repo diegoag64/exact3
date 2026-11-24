@@ -13,8 +13,11 @@ pub enum Phase {
 /// A pair of entities, the lower first, that began or stopped touching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Contact {
+    /// The lesser entity handle; this does not mean self or subject.
     pub low: Entity,
+    /// The greater entity handle; this does not mean other or object.
     pub high: Entity,
+    /// Whether this ordered pair began or ended contact.
     pub phase: Phase,
 }
 

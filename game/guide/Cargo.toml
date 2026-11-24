@@ -17,6 +17,7 @@ exact-game-collide.workspace = true
 exact-game-core.workspace = true
 exact-game-input.workspace = true
 exact-game-native.workspace = true
+exact-game-native-sound = { path = "../native/sound" }
 exact-game-physics-kinematic.workspace = true
 exact-game-render-core.workspace = true
 exact-game-replay.workspace = true
@@ -24,3 +25,4 @@ exact-game-scenario.workspace = true
 exact-game-spatial.workspace = true
 exact-game-steer.workspace = true
 exact-game-web.workspace = true
+exact-game-web-sound = { path = "../web/sound" }

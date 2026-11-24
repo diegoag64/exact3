@@ -109,7 +109,8 @@ const EASE: f32 = 1.0 / 64.0;
 /// it makes no move.
 const BACK: usize = 4;
 
-/// A capsule standing on the world's up axis (`y`) at its entity's translation:
+/// A capsule standing on the world's up axis (`y`), centred at its entity's
+/// translation (its bottom is `translation.y - height / 2`):
 /// its radius and its whole height (at least twice the radius); the steepest
 /// slope it walks, in radians from level (below a right angle); the tallest step
 /// it climbs; how far below it stays on ground it walks down onto; the gap it

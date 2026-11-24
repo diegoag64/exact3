@@ -33,7 +33,7 @@ impl Game for GuideGame {
 // guide:shape:end
 
 // guide:state
-use exact_game_audio::{self as audio, SoundId, Voice};
+use exact_game_audio::{self as audio, Audio, Samples, SoundId, Source, Voice};
 use exact_game_clips::{self as clips, Clip, Key, Kind, Library, Mode, Playing};
 use exact_game_collide::{self as collide, Collider, Shape as ColliderShape};
 use exact_game_core::math::{Pose, Vec2, Vec3};
@@ -102,6 +102,8 @@ fn guide_registration() -> Registration {
         .list(exact_game_audio::list())
         .list(exact_game_clips::list())
         .computed::<Library, GuideArgs>(|_| animation_library())
+        .list(exact_game_tiles::list())
+        .paged::<exact_game_tiles::Layer>()
         .list(exact_game_render_core::list());
     kinematic::register::<GuideLimits>(collide::register::<GuideGrid>(registration))
 }
@@ -124,6 +126,7 @@ fn guide_setup(world: &mut World, args: &GuideArgs) {
     );
     let bob = world.resource::<Library>().id("bob").unwrap();
     world.insert_resource(GuideClock::default());
+    world.insert_resource(tile_level());
     touching::begin(world);
     world.spawn((
         Actor {
@@ -154,6 +157,13 @@ fn guide_setup(world: &mut World, args: &GuideArgs) {
                 .touches(ACTOR_LAYER),
         ));
     }
+}
+
+pub fn sounds() -> Audio {
+    Audio::new().sound(
+        "guide.hum",
+        Source::Samples(Samples::mono(48_000, vec![0, 6_000, 0])),
+    )
 }
 
 pub fn two_pass_update(world: &mut World) {
@@ -200,17 +210,13 @@ fn guide_tick(world: &mut World, input: &Input, args: &GuideArgs) {
     apply_input(world, input, entity, wobble);
     count_nearby(world, args, entity);
     move_and_contact(world, entity);
-    let _crossed = clips::advance(world);
+    let (_crossed_top, _height) = advance_animation(world, entity);
     send_outputs(world, input, entity);
 }
 // guide:determinism:end
 
 // guide:input
-use exact_game_input::{AxisConfig, Bindings, Control};
-
-pub fn control_names() -> impl Iterator<Item = &'static str> {
-    Control::ALL.split_whitespace()
-}
+use exact_game_input::{AxisConfig, Bindings};
 
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
@@ -228,8 +234,25 @@ pub fn bindings() -> Bindings {
 
 fn apply_input(world: &mut World, input: &Input, entity: Entity, wobble: u64) {
     let [x, y] = input.player(Player(0)).axis("move");
+    let _pointer = pointer_in_points(input);
     let jitter = if wobble & 1 == 0 { -0.01 } else { 0.01 };
     world.require_mut::<Actor>(entity).velocity = Vec2::new(x + jitter, y);
+}
+
+pub fn pointer_in_points(input: &Input) -> Option<(u32, PointerPhase, Vec2, Vec2)> {
+    input
+        .player(Player(0))
+        .pointers()
+        .last()
+        .map(|pointer| pointer_values(pointer, 64.0))
+}
+
+fn pointer_values(pointer: &Pointer, units: f32) -> (u32, PointerPhase, Vec2, Vec2) {
+    let [x, y] = pointer.position;
+    let [width, height] = pointer.view_size;
+    let point = Vec2::new(x as f32 / units, y as f32 / units);
+    let size = Vec2::new(width as f32 / units, height as f32 / units);
+    (pointer.view, pointer.phase, point, size)
 }
 // guide:input:end
 
@@ -240,11 +263,51 @@ use exact_game_2d::{
 use exact_game_render_core::Place;
 
 pub fn sprites() -> Sprites {
-    Sprites::new(Atlas::flat(1, 1, &[[120, 210, 255, 255]]))
+    Sprites::new(guide_atlas())
         .shapes()
         .numbers()
         .text()
         .pixel_art(pixel_art())
+}
+
+pub fn guide_atlas() -> Atlas {
+    Atlas::flat(
+        1,
+        2,
+        &[
+            [120, 210, 255, 255],
+            [255, 210, 90, 255],
+            [90, 140, 210, 255],
+            [20, 24, 32, 255],
+        ],
+    )
+}
+
+pub fn shape_examples() -> [DrawShape; 6] {
+    [
+        DrawShape::circle(0.2, [255; 4]),
+        DrawShape::ring(0.2, 0.03, [255; 4]),
+        DrawShape::arc(0.2, 0.03, 0.0, 1.5, [255; 4]),
+        DrawShape::rounded_box(Vec2::splat(0.2), 0.04, [255; 4]),
+        DrawShape::line(Vec2::new(0.3, 0.1), 0.03, [255; 4]),
+        DrawShape::capsule(Vec2::new(0.3, 0.1), 0.03, [255; 4]),
+    ]
+}
+
+pub fn text_and_number_options() -> (Text, [Number; 2]) {
+    let text = Text::new("READY\nSET", 0.3, [255; 4])
+        .alignment(Alignment::Center)
+        .line_gap(0.05)
+        .layer(3)
+        .order(Order::Y)
+        .blend(Blend::Alpha);
+    let decimal = Number::new(1234, 0.3, [255; 4])
+        .digits(6)
+        .zero_pad(true)
+        .decimals(2)
+        .percent(true);
+    let clock = Number::new(125, 0.3, [255; 4]).minutes_seconds(true);
+    (text, [decimal, clock])
 }
 
 pub fn pixel_art() -> PixelArt {
@@ -282,6 +345,7 @@ fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
             .look(Text::new("TICKS", 0.3, [255; 4]).alignment(Alignment::End))
             .look(Place(at(-1.1, 1.0)));
     });
+    tile_picture(read, present);
 }
 // guide:seen:end
 
@@ -307,6 +371,9 @@ fn guide_view(read: &Read, view: &mut ViewTick) {
     if read.tick() == Tick(1) {
         view.cut_camera();
     }
+    view.instance("view-label")
+        .look(Text::new("VIEW", 0.2, [255; 4]).layer(-10))
+        .look(Place(at(-2.7, 1.5)));
 }
 // guide:cameras:end
 
@@ -355,11 +422,14 @@ fn move_and_contact(world: &mut World, entity: Entity) {
     let _walked = kinematic::walk(world, entity, motion);
     let changes = touching::update(world);
     for contact in changes.iter() {
+        let _pair = (contact.low, contact.high);
         if contact.phase == collide::Phase::Began {
             world.require_mut::<Actor>(entity).voice_started = world.tick();
         }
     }
-    let _still_touching = world.resource::<touching::Touching>().pairs();
+    for pair in world.resource::<touching::Touching>().pairs() {
+        let _pair = (pair.low, pair.high);
+    }
 }
 // guide:contact:end
 
@@ -402,7 +472,51 @@ fn animation_library() -> Library {
         .marker(15, "top")
         .finish()
         .unwrap();
-    Library::new(vec![bob], vec![]).unwrap()
+    let dip = Clip::build("dip", 30).marker(1, "start").finish().unwrap();
+    Library::new(vec![bob, dip], vec![]).unwrap()
+}
+
+fn advance_animation(world: &mut World, entity: Entity) -> (bool, f32) {
+    let crossed = clips::advance(world);
+    let library = world.resource::<Library>();
+    let crossed_top = crossed
+        .iter()
+        .any(|crossed| library.clip(crossed.clip).markers()[crossed.marker as usize].name == "top");
+    let height = world
+        .require::<Playing>(entity)
+        .sample(&library, 0.0)
+        .get::<f32>("height")
+        .unwrap();
+    (crossed_top, height)
+}
+
+pub fn crossfade_marker_order(world: &mut World, entity: Entity) {
+    let (bob, dip) = {
+        let library = world.resource::<Library>();
+        (library.id("bob").unwrap(), library.id("dip").unwrap())
+    };
+    let mut from = Playing::new(bob, Mode::Loop);
+    from.seek(14 * clips::ONE as u32);
+    from.set_rate(2 * clips::ONE);
+    world.insert(entity, from);
+    let mut to = Playing::new(dip, Mode::Loop);
+    to.set_rate(2 * clips::ONE);
+    clips::fade(world, entity, to, 4, Curve::Linear);
+    let crossed = clips::advance(world);
+    let library = world.resource::<Library>();
+    let names: Vec<_> = crossed
+        .iter()
+        .map(|crossed| {
+            library.clip(crossed.clip).markers()[crossed.marker as usize]
+                .name
+                .clone()
+        })
+        .collect();
+    assert_marker_order(&names);
+}
+
+fn assert_marker_order(names: &[String]) {
+    assert_eq!(names, ["top", "start"]);
 }
 
 pub fn presentation_track(start: Tick) -> Track<f32> {
@@ -421,7 +535,7 @@ pub fn presentation_track(start: Tick) -> Track<f32> {
 fn send_outputs(world: &mut World, input: &Input, entity: Entity) {
     if input.player(Player(0)).pressed("chime") {
         world.emit("score", world.tick().0);
-        world.cue(CHIME, Some(entity), ());
+        world.cue(CHIME, None, ());
         audio::play(world, HUM).at(entity);
     }
 }
@@ -455,22 +569,40 @@ pub fn exercise_state_boundaries() {
 
 // guide:testing
 use exact_game_scenario::{
-    Budget, BudgetKind, Condition, ConditionValue, Expect, PlayerStart, Scenario, Start, Step,
+    Budget, BudgetKind, Condition, ConditionValue, Expect, JournalRange, PlayerStart, Scenario,
+    Start, Step, ViewStart,
 };
 
 fn ticked(read: &Read) -> ConditionValue {
     let ticks = read.resource::<GuideClock>().ticks;
-    ConditionValue::new(ticks == 3, ticks.to_string())
+    ConditionValue::new(ticks == 6, ticks.to_string())
 }
 
 pub fn scenario() -> Scenario {
     let start = Start::new(&GuideArgs::default(), 7, Identity::default())
-        .player(PlayerStart::new(Player(0), &["move", "chime"]));
+        .player(PlayerStart::new(Player(0), &["move", "chime"]))
+        .view(ViewStart::new(0, 640.0, 360.0, 1.0));
     let scenario = Scenario::new("the guide game ticks", start)
+        .step(Step::press(Player(0), "chime"))
+        .step(Step::pointer(
+            Player(0),
+            0,
+            PointerPhase::Down,
+            [120.0, 80.0],
+        ))
         .step(Step::advance(2))
+        .expect(Expect::cue(
+            "guide.chime",
+            None,
+            1,
+            JournalRange::SinceTicks(4),
+        ))
+        .expect(Expect::message("score", 1, JournalRange::SinceTicks(4)))
+        .step(Step::release(Player(0), "chime"))
         .step(Step::save_load())
         .step(Step::rollback(1))
-        .expect(Expect::world(Condition::new("three ticks", ticked)))
+        .step(Step::record_replay())
+        .expect(Expect::world(Condition::new("six ticks", ticked)))
         .expect(Expect::budget(Budget {
             kind: BudgetKind::RowsWritten,
             at_most: 32,
@@ -482,6 +614,7 @@ pub fn scenario() -> Scenario {
 // guide:testing:end
 
 // guide:page
+use exact_game_tiles::Tiles;
 use exact_game_web::{Renderer, WebGame};
 
 /// The game's identity, which a save carries and a load checks: the number of its
@@ -493,6 +626,7 @@ pub const IDENTITY: Identity = Identity {
 
 impl WebGame for GuideGame {
     fn producers(renderer: &mut Renderer) {
+        renderer.add(Tiles::new(guide_atlas()));
         renderer.add(sprites());
     }
     fn identity() -> Identity {
@@ -500,7 +634,10 @@ impl WebGame for GuideGame {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 exact_game_web::export!(GuideGame);
+#[cfg(target_arch = "wasm32")]
+exact_game_web_sound::export!(sounds());
 // guide:page:end
 
 // guide:window
@@ -509,7 +646,10 @@ use exact_game_native::Options;
 /// `fn main() -> std::process::ExitCode { exact_game_native::run(window()) }`
 pub fn window() -> Options<GuideGame> {
     let start = exact_game_native::Start::new(IDENTITY, GuideArgs::default());
-    let start = start.seed(11).producers(|r| r.add(sprites()));
+    let start = start
+        .seed(11)
+        .producers(<GuideGame as WebGame>::producers)
+        .consumer(|run, reader| exact_game_native_sound::consumer(&sounds(), run, reader));
     Options {
         title: "Guide",
         start,
@@ -546,6 +686,7 @@ pub fn check_candidate_cost_at_two_sizes() {
 // guide:cost:end
 
 // guide:paged
+use exact_game_tiles::{Cell, Layer, Obstacles, TileLayer, ONE_WAY, SOLID};
 pub fn paged_values() -> PagedVec<u32> {
     let mut values: PagedVec<u32> = (0..262_144).collect();
     let checkpoint = values.clone();
@@ -554,8 +695,7 @@ pub fn paged_values() -> PagedVec<u32> {
     values
 }
 
-pub fn tile_level() -> exact_game_tiles::Layer {
-    use exact_game_tiles::{Cell, Layer, SOLID};
+pub fn tile_level() -> Layer {
     let legend = [
         ('.', Cell::EMPTY),
         (
@@ -565,23 +705,45 @@ pub fn tile_level() -> exact_game_tiles::Layer {
                 flags: SOLID,
             },
         ),
+        (
+            '=',
+            Cell {
+                tile: 2,
+                flags: ONE_WAY,
+            },
+        ),
     ];
-    Layer::from_text([0, 0], "....\n.##.\n####", &legend).unwrap()
+    Layer::from_text([0, 0], "....\n.==.\n####", &legend).unwrap()
 }
 
 pub fn tile_registration() -> Registration {
     Registration::new()
         .list(exact_game_tiles::list())
-        .paged::<exact_game_tiles::Layer>()
+        .paged::<Layer>()
 }
 
 pub fn tile_picture(read: &Read, present: &mut Present) {
     present.global(|out| {
-        let layer = out.resource::<exact_game_tiles::Layer>(read);
-        out.instance("ground")
-            .look(exact_game_tiles::TileLayer::new(&layer));
+        let layer = out.resource::<Layer>(read);
+        out.instance("ground").look(TileLayer::new(&layer));
     });
 }
+
+pub fn walk_on_tiles(
+    world: &mut World,
+    character: Entity,
+    tile_entity: Entity,
+    motion: Vec3,
+) -> kinematic::Walked {
+    let layer = world.resource::<Layer>().clone();
+    let obstacles = Obstacles {
+        layer: &layer,
+        entity: tile_entity,
+        on: 1,
+    };
+    kinematic::walk_against(world, character, motion, &obstacles)
+}
+
 // guide:paged:end
 
 /// The section names whose examples the guide check keeps synchronized.
@@ -632,8 +794,8 @@ mod tests {
         bindings, check_examples, exercise_state_boundaries, scenario, GuideArgs, SECTIONS,
     };
     use exact_game_core::{
-        data, Delivery, Identity, InputEvent, InputKind, Player, Policy, Settings, Sim, Size, Tick,
-        View, ViewId,
+        data, Delivery, Identity, InputEvent, InputKind, Player, Pointer, PointerPhase, Policy,
+        Settings, Sim, Size, Tick, View, ViewId,
     };
 
     const GUIDE: &str = include_str!("../../GUIDE.md");
@@ -642,10 +804,13 @@ mod tests {
     #[test]
     fn every_guide_example_is_compiled_and_current() {
         check_examples(GUIDE, SOURCE).unwrap();
-        assert!(GUIDE.lines().count() <= 900, "GUIDE.md exceeds 900 lines");
         assert!(
-            SOURCE.lines().count() <= 900,
-            "guide source exceeds 900 lines"
+            GUIDE.lines().count() <= 1_050,
+            "GUIDE.md exceeds 1,050 lines"
+        );
+        assert!(
+            SOURCE.lines().count() <= 1_000,
+            "guide source exceeds 1,000 lines"
         );
     }
 
@@ -710,6 +875,12 @@ mod tests {
         );
         sim.view(&mut view, &Settings::default());
         assert_eq!(super::presentation_track(Tick(0)).at(Tick(12), 0.0), 1.0);
+        assert_eq!(super::guide_atlas().cells(), 4);
+        assert_eq!(super::shape_examples().len(), 6);
+        let (text, numbers) = super::text_and_number_options();
+        assert_eq!(text.string(), "READY\nSET");
+        assert!(numbers[0].zero_pad && numbers[1].minutes_seconds);
+        assert_eq!(super::sounds().sounds().count(), 1);
 
         let mut session = exact_game_web::Session::new(1, 1);
         session.bytes = data::encode(&GuideArgs::default());
@@ -726,6 +897,47 @@ mod tests {
         };
         let (_, drawn) = exact_game_native::held::run(&super::window(), &held).unwrap();
         assert_eq!(drawn.report.tick, Tick(30));
+        assert!(drawn.sound.is_some());
+    }
+
+    #[test]
+    fn seeded_pointer_divided_by_32_is_refused() {
+        let pointer = Pointer {
+            position: [7_680, 5_120],
+            view_size: [40_960, 23_040],
+            view: 3,
+            phase: PointerPhase::Down,
+            ray: None,
+        };
+        let check = |(view, phase, point, size)| {
+            assert_eq!((view, phase), (3, PointerPhase::Down));
+            assert_eq!(point, super::Vec2::new(120.0, 80.0));
+            assert_eq!(size, super::Vec2::new(640.0, 360.0));
+        };
+        check(super::pointer_values(&pointer, 64.0));
+        assert!(std::panic::catch_unwind(|| check(super::pointer_values(&pointer, 32.0))).is_err());
+    }
+
+    #[test]
+    fn seeded_wrong_sample_and_marker_order_are_refused() {
+        let check = |(crossed, height): (bool, f32)| {
+            assert!(crossed);
+            assert_eq!(height.to_bits(), (16.0f32 / 30.0).to_bits());
+        };
+        let mut sim =
+            Sim::new::<super::GuideGame>(GuideArgs::default(), 11, Identity::default()).unwrap();
+        let sampled = sim.edit(|world| {
+            let entity = super::actor(world);
+            world
+                .require_mut::<super::Playing>(entity)
+                .seek(15 * super::clips::ONE as u32);
+            super::advance_animation(world, entity)
+        });
+        check(sampled);
+        sim.edit(|world| super::crossfade_marker_order(world, super::actor(world)));
+        assert!(std::panic::catch_unwind(|| check((true, 0.25))).is_err());
+        let old = vec!["start".into(), "top".into()];
+        assert!(std::panic::catch_unwind(|| super::assert_marker_order(&old)).is_err());
     }
 
     #[cfg(debug_assertions)]
@@ -750,10 +962,39 @@ mod lending_tests;
 
 #[cfg(test)]
 mod paged_example {
+    use exact_game_core::{Identity, Sim, Transform};
+
+    fn walked_y(remove_platform: bool) -> f32 {
+        let mut sim =
+            Sim::new::<super::GuideGame>(super::GuideArgs::default(), 11, Identity::default())
+                .unwrap();
+        sim.edit(|world| {
+            if remove_platform {
+                world
+                    .resource_mut::<super::Layer>()
+                    .set([1, 1], super::Cell::EMPTY);
+            }
+            let character = super::actor(world);
+            *world.require_mut::<Transform>(character) = Transform(super::at(1.5, 3.0));
+            let tile_entity = world.spawn(());
+            super::walk_on_tiles(
+                world,
+                character,
+                tile_entity,
+                super::Vec3::new(0.0, -3.0, 0.0),
+            );
+            world.require::<Transform>(character).0.translation.y
+        })
+    }
+
     #[test]
-    fn guide_pages_and_tile_text_run() {
+    fn seeded_walk_through_one_way_is_refused() {
         assert_eq!(super::paged_values().get(17), Some(&9));
         assert!(super::tile_level().solid_at([0, 0]));
+        assert!(super::tile_level().platform_at([1, 1]));
         super::tile_registration();
+        let check = |y| assert!(y > 2.0, "the walk passed through the one-way cell");
+        check(walked_y(false));
+        assert!(std::panic::catch_unwind(|| check(walked_y(true))).is_err());
     }
 }

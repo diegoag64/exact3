@@ -50,8 +50,11 @@ pub struct Playing {
 /// A marker a run crossed: the entity, the clip and the marker's index in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Crossed {
+    /// The entity whose saved run crossed the marker.
     pub entity: Entity,
+    /// The run's clip, resolved through [`Library::clip`].
     pub clip: ClipId,
+    /// The index in [`Clip::markers`](crate::Clip::markers).
     pub marker: u32,
 }
 
@@ -330,7 +333,9 @@ pub(crate) fn walk(w: &World, entity: Entity, rooted: Option<&str>, moved: Vec3)
 }
 
 /// Moves every [`Playing`] in the world one tick, as [`advance_into`] does, and
-/// returns the markers crossed in a vector of its own.
+/// returns the crossed markers grouped by entity and then by run, in travel order
+/// within each run. A crossfade's source run precedes its destination run, and an
+/// entity's ordinary runs precede its blend-space run.
 pub fn advance(w: &World) -> Vec<Crossed> {
     let mut out = Vec::new();
     advance_into(w, &mut out);
@@ -339,8 +344,9 @@ pub fn advance(w: &World) -> Vec<Crossed> {
 
 /// Moves every [`Playing`] in the world one tick, in entity order, with the crossfade
 /// each has ([`crate::Fading`]); then every [`crate::Blending`]. Appends the markers
-/// each crossed to `out`, in entity order and, within an entity, in travel order: a
-/// fade's first run's before its second's, and a run's before a blend's. A run whose
+/// each crossed to `out`, grouped by entity and then by run, in travel order within a
+/// run: a fade's source run before its destination, and ordinary runs before a blend.
+/// A run whose
 /// state does not change is not written, so a world whose runs are finished or at
 /// rate zero is not marked. A root channel moves its entity's `Transform` by the
 /// change over the tick, weighted in a blend, turned by its rotation, as a continuous

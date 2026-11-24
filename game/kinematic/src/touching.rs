@@ -55,7 +55,9 @@ pub const MOST: usize = (64 * 1024 - 4) / 16;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Data)]
 #[data(name = "exact.kinematic.pair")]
 pub struct Pair {
+    /// The lesser entity handle; this does not mean self or subject.
     pub low: Entity,
+    /// The greater entity handle; this does not mean other or object.
     pub high: Entity,
 }
 

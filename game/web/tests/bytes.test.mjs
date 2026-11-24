@@ -49,6 +49,20 @@ import {
   assertHeard,
 } from '../build.mjs';
 
+test('build help spellings print usage without building', async () => {
+  for (const args of [['--help'], ['-h'], ['--game', 'missing', '--help'], ['-h', '--check']]) {
+    const child = Bun.spawn(['bun', 'game/web/build.mjs', ...args], { stdout: 'pipe', stderr: 'pipe' });
+    const [code, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    assert.equal(code, 0, err);
+    assert.match(out, /^usage: bun game\/web\/build\.mjs /);
+    assert.doesNotMatch(out, /"build":"plain exports"/);
+  }
+});
+
 describe('delivery byte table', () => {
   test('refuses zero or two session call drivers', () => {
     assert.doesNotThrow(() => assertOneCallDriver(['<exact_game_session::Session>::call_driver']));

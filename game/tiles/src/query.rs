@@ -209,10 +209,15 @@ fn keep_first(first: &mut Option<TileHit>, hit: TileHit) {
         *first = Some(hit);
     }
 }
-/// A layer presented to the kinematic character as one entity's additional obstacles.
+/// A layer presented to the kinematic character as one entity's additional
+/// obstacles. Clone a world resource before calling `walk_against`, so this can
+/// borrow the snapshot while that call mutably borrows the world.
 pub struct Obstacles<'a> {
+    /// The cheap shared-page snapshot to query.
     pub layer: &'a Layer,
+    /// The entity reported as the owner of tile contacts.
     pub entity: Entity,
+    /// The collision layer presented to the character's filter.
     pub on: u32,
 }
 impl exact_game_physics_kinematic::Obstacles for Obstacles<'_> {

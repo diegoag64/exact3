@@ -1,5 +1,6 @@
 use super::*;
-/// A right-anchored counter drawn from the built-in 5x7 font.
+/// A right-anchored counter drawn from the built-in 5x7 font. Its glyph baseline
+/// differs from [`Text`](crate::Text) at the same size and world position.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Number {

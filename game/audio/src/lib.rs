@@ -47,7 +47,8 @@ use exact_game_core::data::fnv1a;
 use exact_game_core::math::{round, Vec3};
 use exact_game_core::{components, CueKind, Data, Entity, Track, Transform, World};
 
-/// A registered sound: the hash of its name, as a component's id is.
+/// A registered sound: the hash of its name, as a component's id is. The id has
+/// no waveform by itself; [`Audio::sound`] maps the same name to a [`Source`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Data)]
 pub struct SoundId(pub u64);
 

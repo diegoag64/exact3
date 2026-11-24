@@ -8,7 +8,7 @@ Every Rust block below is the exact text between a named marker in `game/guide/s
 
 The one thing to know is that a game has one saved simulation and any number of read-only presentations of it.
 
-`Args` is host- or scenario-supplied data. `registration` fixes the schema, tick rate, capabilities, and pause field before a world exists. `setup` writes the initial world once. `tick` receives `World`, `Input`, and `Args`; its authority is saved state plus deterministic caches rebuilt from saved state. It may write saved components and resources. `present` receives only `Read` and declares looks; it cannot change the simulation. `view` also receives `Read`, but configures one attached viewer's camera and overlay. What a person sees must be declared in `present`; it is never inferred from a component.
+`Args` is host- or scenario-supplied data. `registration` fixes the schema, tick rate, capabilities, and pause field before a world exists. `setup` writes the initial world once. `tick` receives `World`, `Input`, and `Args`; its authority is saved state plus deterministic caches rebuilt from saved state. It may write saved components and resources. `present` receives only `Read` and declares looks; it cannot change the simulation. `view` also receives `Read`, but configures one attached viewer's camera and a retained set of world-space looks seen by that view alone. What a person sees must be declared in `present` or that view set; it is never inferred from a component.
 
 ```rust
 use exact_game_core::*;
@@ -51,7 +51,7 @@ A saved component belongs to an entity; a resource is one saved value for the wo
 A borrow or query guard remains live until it is dropped. For a `Copy` component, `for_each_with::<C>` lends each callback one writer and `OtherRows<C>`: `get(entity)` copies another row, and `iter()` walks the other rows for a search. Earlier writes in the loop are visible immediately. Pass that reader into a function to read while holding the writer. Stale generations and missing rows return `None`; the current row is refused with “read it through the writer”. This does not permit an arbitrary `get_mut` guard across a function taking `&World` to read that same component. Pass the lending reader instead; read the same row through the writer. Non-`Copy` components keep guarded access: collect ids or values, end that query, then write in a second pass.
 
 ```rust
-use exact_game_audio::{self as audio, SoundId, Voice};
+use exact_game_audio::{self as audio, Audio, Samples, SoundId, Source, Voice};
 use exact_game_clips::{self as clips, Clip, Key, Kind, Library, Mode, Playing};
 use exact_game_collide::{self as collide, Collider, Shape as ColliderShape};
 use exact_game_core::math::{Pose, Vec2, Vec3};
@@ -120,6 +120,8 @@ fn guide_registration() -> Registration {
         .list(exact_game_audio::list())
         .list(exact_game_clips::list())
         .computed::<Library, GuideArgs>(|_| animation_library())
+        .list(exact_game_tiles::list())
+        .paged::<exact_game_tiles::Layer>()
         .list(exact_game_render_core::list());
     kinematic::register::<GuideLimits>(collide::register::<GuideGrid>(registration))
 }
@@ -142,6 +144,7 @@ fn guide_setup(world: &mut World, args: &GuideArgs) {
     );
     let bob = world.resource::<Library>().id("bob").unwrap();
     world.insert_resource(GuideClock::default());
+    world.insert_resource(tile_level());
     touching::begin(world);
     world.spawn((
         Actor {
@@ -172,6 +175,13 @@ fn guide_setup(world: &mut World, args: &GuideArgs) {
                 .touches(ACTOR_LAYER),
         ));
     }
+}
+
+pub fn sounds() -> Audio {
+    Audio::new().sound(
+        "guide.hum",
+        Source::Samples(Samples::mono(48_000, vec![0, 6_000, 0])),
+    )
 }
 
 pub fn two_pass_update(world: &mut World) {
@@ -228,7 +238,7 @@ fn guide_tick(world: &mut World, input: &Input, args: &GuideArgs) {
     apply_input(world, input, entity, wobble);
     count_nearby(world, args, entity);
     move_and_contact(world, entity);
-    let _crossed = clips::advance(world);
+    let (_crossed_top, _height) = advance_animation(world, entity);
     send_outputs(world, input, entity);
 }
 ```
@@ -243,14 +253,12 @@ Build one `Bindings` table per control scheme. `pressed` and `released` are edge
 
 Keyboard names are W3C `KeyboardEvent.code` values. Pointer buttons use `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseBack`, and `MouseForward`; standard-layout pad buttons and axes use `Gamepad*`. `Control::ALL` is the complete table, so tools and documentation print the engine's accepted names rather than keeping another list.
 
+Read raw contacts beside actions and axes with `input.player(player).pointers()`. It yields this tick's events in order. Each has `Down`, `Move`, `Up`, or `Cancel`; a `view` id; position and view size in integer sixty-fourths of a point; and an optional quantized world ray. Divide the two integer coordinates by 64 for points, as `pointer_in_points` does below. The coordinates use the named view and do not change with pixel scale.
+
 `.pause("paused")` names a boolean field of `Args`. While true, ticks do not run; held releases still land, output waits, and no tick backlog accumulates.
 
 ```rust
-use exact_game_input::{AxisConfig, Bindings, Control};
-
-pub fn control_names() -> impl Iterator<Item = &'static str> {
-    Control::ALL.split_whitespace()
-}
+use exact_game_input::{AxisConfig, Bindings};
 
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
@@ -268,8 +276,25 @@ pub fn bindings() -> Bindings {
 
 fn apply_input(world: &mut World, input: &Input, entity: Entity, wobble: u64) {
     let [x, y] = input.player(Player(0)).axis("move");
+    let _pointer = pointer_in_points(input);
     let jitter = if wobble & 1 == 0 { -0.01 } else { 0.01 };
     world.require_mut::<Actor>(entity).velocity = Vec2::new(x + jitter, y);
+}
+
+pub fn pointer_in_points(input: &Input) -> Option<(u32, PointerPhase, Vec2, Vec2)> {
+    input
+        .player(Player(0))
+        .pointers()
+        .last()
+        .map(|pointer| pointer_values(pointer, 64.0))
+}
+
+fn pointer_values(pointer: &Pointer, units: f32) -> (u32, PointerPhase, Vec2, Vec2) {
+    let [x, y] = pointer.position;
+    let [width, height] = pointer.view_size;
+    let point = Vec2::new(x as f32 / units, y as f32 / units);
+    let size = Vec2::new(width as f32 / units, height as f32 / units);
+    (pointer.view, pointer.phase, point, size)
 }
 ```
 
@@ -279,7 +304,7 @@ What goes wrong: an unknown control names the nearest accepted forms, for exampl
 
 The one thing to know is that `present` declares the complete appearance from saved causes.
 
-A sprite chooses region, size, tint, layer, order, blend, pivot, and flips. A shape chooses kind, fill, outline, layer, order, and blend. A number chooses value and digit styling. `Text` draws short world labels from a baked glyph set. Draw order is blend class, layer, order mode, order value, then a stable owner/part tie-break. Use `Blend::Alpha` for translucent colour.
+A sprite chooses region, size, tint, layer, order, blend, pivot, and flips. `Atlas::new(size, grid, rgba)` divides an image into uniform cells; `Atlas::flat` below makes four cells in two columns. Shapes have `circle`, `ring`, `arc`, `rounded_box`, `line`, and `capsule` constructors, plus fill, outline, layer, order, and blend. `Text` adds alignment, line gap, glyph set and the same drawing styles. `Number` adds digit count, zero padding, decimals, percent and minutes-seconds formats. Draw order inside one producer is blend class, layer, order mode, order value, then a stable owner/part tie-break. Use `Blend::Alpha` for translucent colour.
 
 The built-in text set is monospaced 5x7 printable ASCII. Lines break only at `\n`; start, centre, and end alignment are about the look's anchor. A missing character uses the set's replacement cell and appears in the look report. `Text` holds at most 128 UTF-8 bytes inline. It does no shaping, reordering, or localization. Put longer reading text or another script in an app node pinned to the world.
 
@@ -291,7 +316,9 @@ Pixel-art grids are attached by `ViewId` and are off by default. `PixelArt::new(
 
 Write a `Track` once when its cause happens instead of rewriting a look every tick. Today the only built-in look fields that directly take tracks are `audio::Voice.gain` and `audio::Voice.pitch`; `gain_track` and `pitch_track` set them. Built-in `Sprite`, `Shape`, and `Number` have no tracked fields. A custom look may hold tracks, but its producer must evaluate them. Declare its track fields with `tracks: [Flash(alpha, scale), Glow(0)]` instead of `looks:`. The macro generates the development-only `Look::until` as their latest finite deadline; it returns `None` for an empty field list or an end beyond the tick range. Name every field: tracks before a semicolon and ordinary fields after it, for example `tracks: [Flash(alpha, scale; tint)]`. An omitted field fails compilation by name; track types are checked in both profiles. Full type paths match, and a type listed in both sections is emitted once. Ordinary `looks: [Still]` declarations retain their empty implementation and `None` deadline.
 
-`each::<C>` reruns for an owner when its declared component changes. `out.resource` declares a resource dependency. `each_always` and `global` always rerun. Reads made outside a scope are not dependencies. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.
+`each::<C>` reruns for an owner when its supplied row, membership, settings, or a recorded read changes. `out.resource` records a resource read. `global` likewise reruns when one of its recorded reads or the settings changes. Only `each_always` reruns every present. A read made while no scope is running belongs to the whole present, so a change reruns every scope. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.
+
+`Text` and `Number` use different built-in glyph metrics: equal `size` and world `y` do not put them on one visual baseline. Place them separately when composing a label and value.
 
 ```rust
 use exact_game_2d::{
@@ -300,11 +327,51 @@ use exact_game_2d::{
 use exact_game_render_core::Place;
 
 pub fn sprites() -> Sprites {
-    Sprites::new(Atlas::flat(1, 1, &[[120, 210, 255, 255]]))
+    Sprites::new(guide_atlas())
         .shapes()
         .numbers()
         .text()
         .pixel_art(pixel_art())
+}
+
+pub fn guide_atlas() -> Atlas {
+    Atlas::flat(
+        1,
+        2,
+        &[
+            [120, 210, 255, 255],
+            [255, 210, 90, 255],
+            [90, 140, 210, 255],
+            [20, 24, 32, 255],
+        ],
+    )
+}
+
+pub fn shape_examples() -> [DrawShape; 6] {
+    [
+        DrawShape::circle(0.2, [255; 4]),
+        DrawShape::ring(0.2, 0.03, [255; 4]),
+        DrawShape::arc(0.2, 0.03, 0.0, 1.5, [255; 4]),
+        DrawShape::rounded_box(Vec2::splat(0.2), 0.04, [255; 4]),
+        DrawShape::line(Vec2::new(0.3, 0.1), 0.03, [255; 4]),
+        DrawShape::capsule(Vec2::new(0.3, 0.1), 0.03, [255; 4]),
+    ]
+}
+
+pub fn text_and_number_options() -> (Text, [Number; 2]) {
+    let text = Text::new("READY\nSET", 0.3, [255; 4])
+        .alignment(Alignment::Center)
+        .line_gap(0.05)
+        .layer(3)
+        .order(Order::Y)
+        .blend(Blend::Alpha);
+    let decimal = Number::new(1234, 0.3, [255; 4])
+        .digits(6)
+        .zero_pad(true)
+        .decimals(2)
+        .percent(true);
+    let clock = Number::new(125, 0.3, [255; 4]).minutes_seconds(true);
+    (text, [decimal, clock])
 }
 
 pub fn pixel_art() -> PixelArt {
@@ -342,6 +409,7 @@ fn guide_present(read: &Read, present: &mut Present, _: &Settings) {
             .look(Text::new("TICKS", 0.3, [255; 4]).alignment(Alignment::End))
             .look(Place(at(-1.1, 1.0)));
     });
+    tile_picture(read, present);
 }
 ```
 
@@ -352,6 +420,8 @@ What goes wrong: opaque translucent colour says “Shape fill has alpha below 25
 The one thing to know is that camera motion belongs to a view, not to saved game state.
 
 Call `view.camera` for a hand-set camera for this run. Install a stateful rig with `view.rig`; a `Follow` rig can add offset, dead zone, smoothing, look-ahead, and bounds. `cut_camera` marks the current change as a cut so interpolation does not sweep through it. Each viewer owns its rig and camera history independently.
+
+`view.look` and `view.instance` replace that view's retained overlay, demonstrated by `view-label` below. “Overlay” means view-specific looks drawn through the same camera, not screen-space or always-on-top drawing. For a HUD today, attach `PixelArt` to the view and put HUD looks on a layer whose parallax is `0`, or place the view instances relative to a saved camera target. There is no general camera-independent HUD transform.
 
 ```rust
 use exact_game_camera::Follow;
@@ -375,6 +445,9 @@ fn guide_view(read: &Read, view: &mut ViewTick) {
     if read.tick() == Tick(1) {
         view.cut_camera();
     }
+    view.instance("view-label")
+        .look(Text::new("VIEW", 0.2, [255; 4]).layer(-10))
+        .look(Place(at(-2.7, 1.5)));
 }
 ```
 
@@ -440,6 +513,8 @@ The one thing to know is that colliders describe space, while the kinematic tier
 
 Give an entity `Transform` and `Collider`. A sensor does not block; its `on` and `touches` masks decide trigger eligibility. `walk` continuously moves a root `Character` by this tick's motion and returns grounding, hit, and penetration facts. Call `touching::begin` once in setup and `touching::update` once per tick. The saved `Touching` list means “overlapped at the last update”; returned contacts say `Began` or `Ended`.
 
+`Contact` has `low`, `high`, and `phase`; saved `touching::Pair` has `low` and `high`. The entities are ordered, not “self” and “other”. A `Character` capsule is centred at its entity's translation: its bottom is `translation.y - height / 2`; `skin` is the gap the walk keeps from surfaces.
+
 For direct tests use batched `raycast_each`, `overlap_each`, `overlapping_each`, and `sweep_each`; filters choose layers, exclusions, and sensor treatment.
 
 ```rust
@@ -449,11 +524,14 @@ fn move_and_contact(world: &mut World, entity: Entity) {
     let _walked = kinematic::walk(world, entity, motion);
     let changes = touching::update(world);
     for contact in changes.iter() {
+        let _pair = (contact.low, contact.high);
         if contact.phase == collide::Phase::Began {
             world.require_mut::<Actor>(entity).voice_started = world.tick();
         }
     }
-    let _still_touching = world.resource::<touching::Touching>().pairs();
+    for pair in world.resource::<touching::Touching>().pairs() {
+        let _pair = (pair.low, pair.high);
+    }
 }
 ```
 
@@ -499,7 +577,7 @@ What goes wrong: an invalid arrival radius says “arrive: `slow_radius` (…) m
 
 The one thing to know is to put animation in saved time only when a tick needs its result.
 
-A tick-known clip lives in the content resource `Library`, is identified by name hash, and advances through saved `Playing`; its library digest belongs in each save's content identity. Channels hold keys, markers report crossed moments, and an optional root channel moves the entity. A presentation-only clip is art: keep it outside `Library` and sample it with `sample` or `Cursor`. `Track` and `Spring` evaluate in closed form without per-tick integration, and `Track::retarget` starts exactly between ticks.
+A tick-known clip lives in the content resource `Library`, is identified by name hash, and advances through saved `Playing`; its library digest belongs in each save's content identity. `advance` groups crossed markers by entity and then by run, with travel order only within a run. In a crossfade the source run's markers precede the destination's, and an entity's ordinary runs precede its blend-space run. Resolve `clip` through the library and index `clip.markers()` with `marker`; sample a run and call `Sampled::get::<T>(channel)` for a channel value, as `advance_animation` does. An optional root channel moves the entity. A presentation-only clip is art: keep it outside `Library` and sample it with `sample` or `Cursor`. `Track` and `Spring` evaluate in closed form without per-tick integration, and `Track::retarget` starts exactly between ticks.
 
 ```rust
 fn animation_library() -> Library {
@@ -512,7 +590,51 @@ fn animation_library() -> Library {
         .marker(15, "top")
         .finish()
         .unwrap();
-    Library::new(vec![bob], vec![]).unwrap()
+    let dip = Clip::build("dip", 30).marker(1, "start").finish().unwrap();
+    Library::new(vec![bob, dip], vec![]).unwrap()
+}
+
+fn advance_animation(world: &mut World, entity: Entity) -> (bool, f32) {
+    let crossed = clips::advance(world);
+    let library = world.resource::<Library>();
+    let crossed_top = crossed
+        .iter()
+        .any(|crossed| library.clip(crossed.clip).markers()[crossed.marker as usize].name == "top");
+    let height = world
+        .require::<Playing>(entity)
+        .sample(&library, 0.0)
+        .get::<f32>("height")
+        .unwrap();
+    (crossed_top, height)
+}
+
+pub fn crossfade_marker_order(world: &mut World, entity: Entity) {
+    let (bob, dip) = {
+        let library = world.resource::<Library>();
+        (library.id("bob").unwrap(), library.id("dip").unwrap())
+    };
+    let mut from = Playing::new(bob, Mode::Loop);
+    from.seek(14 * clips::ONE as u32);
+    from.set_rate(2 * clips::ONE);
+    world.insert(entity, from);
+    let mut to = Playing::new(dip, Mode::Loop);
+    to.set_rate(2 * clips::ONE);
+    clips::fade(world, entity, to, 4, Curve::Linear);
+    let crossed = clips::advance(world);
+    let library = world.resource::<Library>();
+    let names: Vec<_> = crossed
+        .iter()
+        .map(|crossed| {
+            library.clip(crossed.clip).markers()[crossed.marker as usize]
+                .name
+                .clone()
+        })
+        .collect();
+    assert_marker_order(&names);
+}
+
+fn assert_marker_order(names: &[String]) {
+    assert_eq!(names, ["top", "start"]);
 }
 
 pub fn presentation_track(start: Tick) -> Track<f32> {
@@ -535,13 +657,13 @@ The one thing to know is that output leaves only after confirmation and is deliv
 
 `emit(topic, value)` makes a durable typed message. `cue(kind, source, value)` describes an ephemeral event. Speculative ticks retain both; `confirm` makes them eligible, and one `Delivery` cursor consumes each once under its policy. Continuing effects belong in looks, not repeated cues.
 
-Sound follows that split. `audio::play` emits the `exact.audio.play` cue for a one-shot. A continuing sound is a `Voice` look; a `Listener` look places the listener.
+Sound follows that split. `SoundId::named` only hashes a name; `Audio::sound` maps that same name to `Samples`, an `Oscillator`, or `Noise`. `audio::play` emits the `exact.audio.play` cue for a one-shot. A continuing sound is a `Voice` look; a `Listener` look places the listener. A plain hostless scenario observes outputs but plays nothing. Sections [14](#14-a-page) and [15](#15-a-window) connect the bank to the two hosts.
 
 ```rust
 fn send_outputs(world: &mut World, input: &Input, entity: Entity) {
     if input.player(Player(0)).pressed("chime") {
         world.emit("score", world.tick().0);
-        world.cue(CHIME, Some(entity), ());
+        world.cue(CHIME, None, ());
         audio::play(world, HUM).at(entity);
     }
 }
@@ -589,26 +711,46 @@ What goes wrong: restoring past output that already left is refused as “a chec
 
 The one thing to know is that a scenario is data: a frozen start, ordered drives, and read-only observations.
 
-Start from arguments, a save, or a capsule. Drives press, release, hold, point, message, advance, wait, save/load, rollback/resimulation, or record/replay. Expectations inspect world conditions, cues, messages, looks, budgets, or pinned world/output digests. A wait is bounded and reports the last observed value. Retain seeded failures and show the scenario rejects each. `scenario.drive()` encodes a new-world start, fixed input steps and pin ticks; `drive::<G>` is the common native and wasm entry. State cost laws as counted ceilings and test at sizes at least eightfold apart.
+Start from arguments, a save, or a capsule. The example presses and releases an action, points into view 0, saves and loads, rolls back and resimulates, and records and replays. Expectations inspect world conditions and what left ticks: cues, messages, looks, budgets, or pinned world/output digests. A wait is bounded and reports the last observed value. Retain seeded failures and show the scenario rejects each. `scenario.drive()` encodes a new-world start, fixed input steps and pin ticks; `drive::<G>` is the common native and wasm entry. State cost laws as counted ceilings and test at sizes at least eightfold apart.
+
+To run one encoded drive natively and as wasm, give `game/scripts/architectures` a package and its write/run example: `game/scripts/architectures exact-game-lantern-field architecture_hash`. The example `game/fixtures/lantern-field/examples/architecture_hash.rs` only writes or runs the encoded drive. Put the four `exact_scenario_drive_*` exports in the game's `src/lib.rs`, following `game/fixtures/lantern-field/src/lib.rs`, under `cfg(all(target_arch = "wasm32", exact_architecture))`; the script builds and loads that package's cdylib. Declare `cfg(exact_architecture)` under the package's `[lints.rust]` check-cfg list.
 
 ```rust
 use exact_game_scenario::{
-    Budget, BudgetKind, Condition, ConditionValue, Expect, PlayerStart, Scenario, Start, Step,
+    Budget, BudgetKind, Condition, ConditionValue, Expect, JournalRange, PlayerStart, Scenario,
+    Start, Step, ViewStart,
 };
 
 fn ticked(read: &Read) -> ConditionValue {
     let ticks = read.resource::<GuideClock>().ticks;
-    ConditionValue::new(ticks == 3, ticks.to_string())
+    ConditionValue::new(ticks == 6, ticks.to_string())
 }
 
 pub fn scenario() -> Scenario {
     let start = Start::new(&GuideArgs::default(), 7, Identity::default())
-        .player(PlayerStart::new(Player(0), &["move", "chime"]));
+        .player(PlayerStart::new(Player(0), &["move", "chime"]))
+        .view(ViewStart::new(0, 640.0, 360.0, 1.0));
     let scenario = Scenario::new("the guide game ticks", start)
+        .step(Step::press(Player(0), "chime"))
+        .step(Step::pointer(
+            Player(0),
+            0,
+            PointerPhase::Down,
+            [120.0, 80.0],
+        ))
         .step(Step::advance(2))
+        .expect(Expect::cue(
+            "guide.chime",
+            None,
+            1,
+            JournalRange::SinceTicks(4),
+        ))
+        .expect(Expect::message("score", 1, JournalRange::SinceTicks(4)))
+        .step(Step::release(Player(0), "chime"))
         .step(Step::save_load())
         .step(Step::rollback(1))
-        .expect(Expect::world(Condition::new("three ticks", ticked)))
+        .step(Step::record_replay())
+        .expect(Expect::world(Condition::new("six ticks", ticked)))
         .expect(Expect::budget(Budget {
             kind: BudgetKind::RowsWritten,
             at_most: 32,
@@ -623,13 +765,24 @@ What goes wrong: constructing with `Scenario::named` but no start is refused as 
 
 ## 14. A page
 
-The one thing to know is that `export!` supplies the wasm ABI, while the JavaScript shell owns the browser clock, device, surface, and raw event mapping.
+The one thing to know is that `export!` supplies the wasm ABI, while the JavaScript shell owns the browser clock, device, surface, and raw event mapping. Adding a game is manual today:
 
-Implement `WebGame::producers` and `WebGame::identity`, which has no default (the window's start gives the same identity), then invoke `exact_game_web::export!(Game)` once. The current shell does not read `Bindings`. Its keyboard table is `ArrowRight/KeyD → right`, `ArrowLeft/KeyA → left`, and `Space → gust`; pointer events are forwarded as raw `Pointer` input. Keep that table synchronized manually with the actions your tick reads.
+1. Make the library both Rust-linkable and a wasm dynamic library with `[lib] crate-type = ["lib", "cdylib"]`. Put `exact-game-native` and `exact-game-native-sound` under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`; leave wasm-safe dependencies ordinary. Gate the window entry with `not(target_arch = "wasm32")`, and gate `exact_game_web::export!(Game)` with `target_arch = "wasm32"`. A sounding game also depends on `exact-game-web-sound`, defines one `Audio` bank, and invokes `exact_game_web_sound::export!(sounds())` under the same wasm gate.
+2. Implement `WebGame::producers` and `WebGame::identity`; the window's `Start` receives that identity too. The code below exports both the world and its sound bank.
+3. Add the package to `game/Cargo.toml`'s workspace members. Add `examples/schema.rs`. It prints JavaScript declarations named `input`, `argumentsShape`, `tickRate`, and `seed`, then prints `export const names = {...};` last. The names object maps every list, column, look, resource, record and variant id to its sidecar name. `game/fixtures/lantern-field/examples/schema.rs` is the model.
+4. If the game exports sound, add `examples/sounds.rs`. It prints one JSON object mapping every bus and sound id, formatted as `0x` plus sixteen hex digits, to its name. `game/web/sounding/examples/sounds.rs` is the model.
+5. Add the check-only cdylib example that `--check` builds. A silent game needs `refusal_probes`, with the `[[example]]` path and `crate-type = ["cdylib"]` shown by `game/web/fixture/Cargo.toml` and its implementation at `game/web/fixture/tests/probes/lib.rs`. A sounding game needs the `rollback` example shown by `game/web/sounding/Cargo.toml` and `examples/rollback.rs`.
+6. Add the write/run architecture example and the four library exports described in section 13.
+7. Add the game to `GAMES` in `game/web/build.mjs`. Its entry has `pkg`, `wasm`, `dist`, `ceiling`, `title`, `shaders`, optional `args`, and three functions: `recordKind(toolchain)` returns its `bytes-recorded.json` key, `namesHeld(toolchain)` returns the delivery-name allowance, and `allowances(toolchain)` returns its ordered-map, sort and float-body allowances. Update the build's source-line ceiling by exactly the row and branches added.
+8. Add `web/index.html`, which imports `open` from `./host.mjs`, opens its canvas, and reports failure. A new game cannot select its HTML through a `GAMES` field today because the build body reads custom HTML only in its hard-coded `lantern-field` branch; add an analogous branch that reads this file. It cannot select its key table through a `GAMES` field either because that branch is also the only rewrite of `host.mjs`'s `keys`; add the replacement there. A game's `Bindings` reach only the native window.
+9. Run the delivery once. Its missing-row refusal names the exact `recordKind` key and Brotli reading to add to `game/web/bytes-recorded.json`; add that row with `grow: []`, then run it again. Never copy a reading from another game.
 
-A page opened with a live clock advances from `performance.now()`. Switch to `game.clock("held")` before deterministic `advance(n)`. Build delivery with `bun game/web/build.mjs --check`. It uses `nightly-2026-08-21`, rebuilds `std` for size, and uses immediate-abort panics. The nightly Brotli record is 154,255 bytes and the hard ceiling is 163,840; the build prints the measured raw, gzip, and Brotli bytes and refuses a moved record.
+Check the pieces in order: `cargo test --manifest-path game/Cargo.toml -p PACKAGE`; `cargo run --manifest-path game/Cargo.toml -p PACKAGE --example schema`; the analogous `--example sounds` when sounding; `game/scripts/architectures PACKAGE architecture_hash`; `bun game/web/build.mjs --game NAME --development --bytes`; then `bun game/web/build.mjs --game NAME --check --bytes`. Append `--serve` to the development command to open it locally. The last command uses the pinned nightly, prints raw, gzip and Brotli bytes, builds the check-only example, and checks the recorded row and ceiling. `bun game/web/build.mjs --help` prints all public flags without building.
+
+A page opened with a live clock advances from `performance.now()`. Switch to `game.clock("held")` before deterministic `advance(n)`.
 
 ```rust
+use exact_game_tiles::Tiles;
 use exact_game_web::{Renderer, WebGame};
 
 /// The game's identity, which a save carries and a load checks: the number of its
@@ -641,6 +794,7 @@ pub const IDENTITY: Identity = Identity {
 
 impl WebGame for GuideGame {
     fn producers(renderer: &mut Renderer) {
+        renderer.add(Tiles::new(guide_atlas()));
         renderer.add(sprites());
     }
     fn identity() -> Identity {
@@ -648,7 +802,10 @@ impl WebGame for GuideGame {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 exact_game_web::export!(GuideGame);
+#[cfg(target_arch = "wasm32")]
+exact_game_web_sound::export!(sounds());
 ```
 
 What goes wrong: explicit advance under the live clock says “clock live; fix: hold it before explicit advance”.
@@ -659,6 +816,8 @@ The one thing to know is that the native host runs the same world as the page, a
 
 `exact_game_native::run` takes the game's `Options` (its start, made from the game's `Identity` and its arguments, with its seed and the producers that draw it; its `Bindings`; its view's size in points) and reads the command line. A save carries the identity, and a load of another game's save is refused. With no flags it opens a window. The window's thread only forwards events; a world thread owns the world and the device, ticks, draws and presents in turn, and rests, submitting nothing, while nothing changes. Keys reach the world through the game's `Bindings` by their W3C names, and a pointer arrives in sixty-fourths of a point of the view.
 
+To hear registered sounds, define the same `Audio` bank the page exports and install `exact_game_native_sound::consumer` on `Start`, as below. The live window opens the system's default output after the first turn; a held run opens no device and records the rendered samples' digest.
+
 `--held --ticks N` opens no window and runs no clock. `--input FILE` gives it a script, one step a line: `30 key KeyD down`, `40 pointer 100 80 down` (pixels of the view, negative outside it), `45 focus lost`, `50 size 400x300 2` (points at a scale), `55 args <hex>` (the game's arguments in the core's encoding, which is how a paused game resumes), `60 draw 0.5`. `--hash`, `--screenshot PNG`, `--report JSON` and `--save FILE` give what it ran to; a save is written with `FILE.devices` beside it, the keys and buttons held, and `--load FILE` starts from both, so a key held across the save is released as it would have been. `--offscreen --seconds T` runs the live clock on an offscreen target and prints the frames' timings.
 
 ```rust
@@ -667,7 +826,10 @@ use exact_game_native::Options;
 /// `fn main() -> std::process::ExitCode { exact_game_native::run(window()) }`
 pub fn window() -> Options<GuideGame> {
     let start = exact_game_native::Start::new(IDENTITY, GuideArgs::default());
-    let start = start.seed(11).producers(|r| r.add(sprites()));
+    let start = start
+        .seed(11)
+        .producers(<GuideGame as WebGame>::producers)
+        .consumer(|run, reader| exact_game_native_sound::consumer(&sounds(), run, reader));
     Options {
         title: "Guide",
         start,
@@ -719,7 +881,7 @@ pub fn check_candidate_cost_at_two_sizes() {
 
 What goes wrong: the repeated-batch seed is refused because its visited cells exceed the fixed 48 plus two per dot.
 
-## 16. Paged state and tiles
+## 17. Paged state and tiles
 
 `PagedVec<T>` and `PagedMap<K, V>` hold plain `Data + Copy` values; keys also implement `Ord`. Reads borrow a value, and vector writers mark on mutable dereference. Clones retain page references. `get`, `insert`, `remove` and key-ordered `iter` are the map interface. A vector's `push` into a shared partial tail copies that tail; at a page boundary it copies no existing page.
 
@@ -734,6 +896,7 @@ Tile queries cross cells along the motion, cache each chunk, and refuse after 65
 A tile layer has sparse 8 by 8 chunks in signed cell coordinates, with y increasing upward. Text lists its top row first. Tile ids are one-based atlas cells; zero is invisible. Flags are `SOLID`, `ONE_WAY`, `FLIP_X` and `FLIP_Y`. `set`, `get`, `fill` and `rectangle` read or write saved cells. Empty cells are implicit. The vector and text examples below run in the guide's check.
 
 ```rust
+use exact_game_tiles::{Cell, Layer, Obstacles, TileLayer, ONE_WAY, SOLID};
 pub fn paged_values() -> PagedVec<u32> {
     let mut values: PagedVec<u32> = (0..262_144).collect();
     let checkpoint = values.clone();
@@ -742,8 +905,7 @@ pub fn paged_values() -> PagedVec<u32> {
     values
 }
 
-pub fn tile_level() -> exact_game_tiles::Layer {
-    use exact_game_tiles::{Cell, Layer, SOLID};
+pub fn tile_level() -> Layer {
     let legend = [
         ('.', Cell::EMPTY),
         (
@@ -753,27 +915,49 @@ pub fn tile_level() -> exact_game_tiles::Layer {
                 flags: SOLID,
             },
         ),
+        (
+            '=',
+            Cell {
+                tile: 2,
+                flags: ONE_WAY,
+            },
+        ),
     ];
-    Layer::from_text([0, 0], "....\n.##.\n####", &legend).unwrap()
+    Layer::from_text([0, 0], "....\n.==.\n####", &legend).unwrap()
 }
 
 pub fn tile_registration() -> Registration {
     Registration::new()
         .list(exact_game_tiles::list())
-        .paged::<exact_game_tiles::Layer>()
+        .paged::<Layer>()
 }
 
 pub fn tile_picture(read: &Read, present: &mut Present) {
     present.global(|out| {
-        let layer = out.resource::<exact_game_tiles::Layer>(read);
-        out.instance("ground")
-            .look(exact_game_tiles::TileLayer::new(&layer));
+        let layer = out.resource::<Layer>(read);
+        out.instance("ground").look(TileLayer::new(&layer));
     });
 }
+
+pub fn walk_on_tiles(
+    world: &mut World,
+    character: Entity,
+    tile_entity: Entity,
+    motion: Vec3,
+) -> kinematic::Walked {
+    let layer = world.resource::<Layer>().clone();
+    let obstacles = Obstacles {
+        layer: &layer,
+        entity: tile_entity,
+        on: 1,
+    };
+    kinematic::walk_against(world, character, motion, &obstacles)
+}
+
 ```
 
-Insert the layer during setup. Declare its `TileLayer` look from `present`, then add `Tiles::new(atlas)` to the renderer. The producer retains page marks and rebuilds only changed chunks. Layer and `Order` use the sprite ordering rules. Keep `Tiles::report_index()` before moving the producer into the renderer, then call `chunk_report(&report.seen, &index)` for chunk rectangles and tile counts.
+Insert the layer during setup. Declare its `TileLayer` look from `present`, then add `Tiles::new(atlas)` to the renderer. The producer retains page marks and rebuilds only changed chunks. `TileLayer.layer` and `order` sort tiles within the tile producer; they do not interleave tiles with a separate `Sprites` producer. Producers draw in renderer-add order, with depth still applying, so use distinct world `z` values for cross-producer front/back placement today. Keep `Tiles::report_index()` before moving the producer into the renderer, then call `chunk_report(&report.seen, &index)` for chunk rectangles and tile counts. Tile pixels are opaque today; alpha-zero atlas pixels are not a cutout.
 
-`solid_at`, `overlap`, `ray` and `sweep_box` answer in cell/world units. Their contacts use the collision crate's normal, distance, point, depth and exactness, with the cell coordinate alongside. `Obstacles { layer, entity, on }` lets `kinematic::walk_against` use the same character solver for tiles and world colliders. One-way tiles accept downward crossings from above. Collision coordinates must remain within 4,194,304 cells of the origin so adjacent cell edges stay distinct in the collision interface.
+`solid_at`, `overlap`, `ray` and `sweep_box` answer in cell/world units. Their contacts use the collision crate's normal, distance, point, depth and exactness, with the cell coordinate alongside. `Obstacles { layer, entity, on }` lets `kinematic::walk_against` use the same character solver for tiles and world colliders; `ONE_WAY` accepts downward crossings from above. Because `walk_against` needs `&mut World`, clone the `Layer` resource first, then let `Obstacles` borrow that cheap shared-page snapshot, as `walk_on_tiles` does. Collision coordinates must remain within 4,194,304 cells of the origin so adjacent cell edges stay distinct in the collision interface.
 
 Text errors identify a bad legend, ragged rows, an unknown cell spelling or coordinate overflow; correct that input before installing the layer. Numeric tile refusals name these fixes: `E0401` orders rectangle bounds, `E0402` removes unknown flags, `E0403` supplies a valid collision shape, `E0404` reduces collision coordinates, `E0405` supplies a finite ray and positive direction length, and `E0406` splits a layer whose draw-part ids are exhausted.

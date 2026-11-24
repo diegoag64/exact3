@@ -6,11 +6,16 @@ use exact_game_render_core::{
     Changes, Pass, Producer, Records, Registrar, Reported, Role, Seen, ViewMath,
 };
 
-/// A saved layer's picture. Atlas ids are one-based in cells; zero draws nothing.
+/// A saved layer's opaque picture. Atlas ids are one-based in cells; zero draws
+/// nothing. Atlas alpha is not a cutout. Layer and order sort only among this
+/// tile producer's records, not against records of another producer.
 #[derive(Clone, PartialEq)]
 pub struct TileLayer {
+    /// A cheap shared-page snapshot of the saved cells.
     pub cells: Layer,
+    /// The draw layer inside this producer.
     pub layer: i16,
+    /// The draw order inside this producer.
     pub order: Order,
 }
 impl TileLayer {

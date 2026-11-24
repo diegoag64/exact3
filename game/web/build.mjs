@@ -532,6 +532,9 @@ export async function build(argv = process.argv) {
   return { game, dist };
 }
 if (import.meta.main) {
-  const { game, dist } = await build();
-  if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);
+  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log('usage: bun game/web/build.mjs [--game drift|lantern-field|sounding] [--development] [--toolchain stable|nightly] [--check] [--bytes] [--serve]');
+  else {
+    const { game, dist } = await build();
+    if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);
+  }
 }

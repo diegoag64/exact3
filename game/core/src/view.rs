@@ -590,8 +590,9 @@ pub struct ViewReport {
     pub kept: u64,
 }
 
-/// What `view` reads and writes: one view's facts, and its overlay. What it
-/// declares replaces what the last run declared.
+/// What `view` reads and writes: one view's facts, and its retained overlay. What
+/// it declares replaces what the last run declared. Overlay looks are exclusive
+/// to this view but use its world camera; they are not a screen-space or always-on-top layer.
 pub struct ViewTick<'a> {
     view: &'a mut View,
     run: Run,
