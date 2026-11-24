@@ -307,7 +307,11 @@ fn an_invalid_host_block_answer_leaves_the_page_publication_intact() {
     ));
     assert_eq!(live.publication_serial(), serial);
     assert_eq!(frame(&live, 4), block);
-    assert_eq!(frame(&live, 2), page, "page frame after the refused block");
+    assert_eq!(
+        frame(&live, 2),
+        page,
+        "\npage frame after the refused block"
+    );
 }
 
 fn native_shape(shape: usize) -> (Vec<Op>, u32, Vec<u32>) {
