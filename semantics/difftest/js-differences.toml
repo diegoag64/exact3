@@ -12,17 +12,3 @@ cases = [
   "corpus/edge/row-init-nonfinite.contract: growing",
   "corpus/shell/refused-answer.contract: an answer that creates an invalid row key is refused and the app goes on",
 ]
-
-[[law]]
-name = "runner-resets-the-input-budget-after-a-change-receipt"
-rule = "One input allows 4,096 successful due fires, including the change task that starts the replies. The runner is in repair: it resets that count across the task's receipt yield. The runner observer interrupts before dispatch, after 4,096 replies. The web reports its fire limit and the press reads 4,095 replies."
-runner = "outcome interrupted"
-js = "outcome refused"
-cases = [
-  "corpus/timers/input-budget.contract: a press shares one firing budget across a change task and its replies",
-]
-changes = [
-  ['== tap "inspect"', 'outcome interrupted', 'outcome refused'],
-  ['== tap "inspect"', 'slot replies n40b0000000000000', 'slot replies n40affe0000000000'],
-  ['== tap "inspect"', 'slot seen n0000000000000000', 'slot seen n40affe0000000000'],
-]

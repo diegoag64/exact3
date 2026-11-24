@@ -2,10 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 4168040,
-    "sha256": "beb31b27abce5a566b3f7b5a9ec220c8dd895ba51124c365723907566a49604d",
-    "content_sha256": "815011ce396020b1a8b5f15578a90787654d7a94726481672c3e475b07e92e9e",
-    "control_content_sha256": "815011ce396020b1a8b5f15578a90787654d7a94726481672c3e475b07e92e9e",
-    "why": "ac7a5953e shares the turn collector and skips encoding on quiet turns. a0cd9ee11 reads scroll bounds without building row snapshots. The dc7c39ee4 scroll certificate and accessibility publication shifts return 4 text bytes. Numbered-subscription request offsets add 8 linked text bytes on main. The stable carry prefix keeps the lane executable identical to that control with the UUID excluded.",
+    "sha256": "869597059a571c3f76e9c3a503e36af8dc2f476c1fa4ececfbcff957aed53d7c",
+    "content_sha256": "38a4f257ea0bd95751b3da51e0dca8a57cac0b4b7dadfbaafc2253036e97657e",
+    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9312,
@@ -38,16 +37,15 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 270,
       "__TEXT,__swift5_types": 32,
-      "__TEXT,__text": 3613424,
-      "__TEXT,__unwind_info": 22800
+      "__TEXT,__text": 3613476,
+      "__TEXT,__unwind_info": 22792
     }
   },
   "notes": {
     "executable_bytes": 4626896,
-    "sha256": "a8e4f8a557ca234ada9769033f9d4a58568272a5520893cb0589bf9024cb22fa",
-    "content_sha256": "8ba7eef13cc77f0cba3398e41f52591ee57cf0e42a5d425fda8d403430c19c21",
-    "control_content_sha256": "3773dc9ce56d96fdc293e18ba2c05d257606da2c73c8dadf134d21ae9d3511a1",
-    "why": "Pending field edits preserve newer typing across blur and retire when marked posts settle. The focus and settlement repair adds 68 Swift bytes within the same executable and bundle sizes. The fresh interim path keeps deadline restoration on the carried path. The loader's open path adds 4 linked text bytes.",
+    "sha256": "3e68116305811669e860bda0886391e67263b51c9889ccf9ec479913493a4376",
+    "content_sha256": "d828e06b4cd8c0aeee19da7b79e60476ac142e948acf6babafa49cb9ee42b25f",
+    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
     "sections": {
       "__DATA,__bss": 1000,
       "__DATA,__data": 10864,
@@ -66,7 +64,7 @@
       "__DATA_CONST,__objc_protolist": 72,
       "__TEXT,__const": 256832,
       "__TEXT,__constg_swiftt": 1176,
-      "__TEXT,__cstring": 38745,
+      "__TEXT,__cstring": 38721,
       "__TEXT,__eh_frame": 29380,
       "__TEXT,__gcc_except_tab": 3468,
       "__TEXT,__objc_classname": 885,
@@ -83,16 +81,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1688,
       "__TEXT,__swift5_types": 96,
-      "__TEXT,__text": 3994596,
-      "__TEXT,__unwind_info": 25576
+      "__TEXT,__text": 3996100,
+      "__TEXT,__unwind_info": 25584
     }
   },
   "images": {
     "executable_bytes": 4613272,
-    "sha256": "52b86e760b5ad4033348946ce0f76da8e3ee57a012d8ec4222287c5580fd6474",
-    "content_sha256": "a904357795903af6c89ec9c140ade20d5f6a5a1ee936b104cd09e51c6750ff1b",
-    "control_content_sha256": "a904357795903af6c89ec9c140ade20d5f6a5a1ee936b104cd09e51c6750ff1b",
-    "why": "dc7c39ee4 keeps quiet image-only scrolls off the scene walk and releases one 16 KB executable page. ac7a5953e shares the turn collector. a0cd9ee11 reads retained bounds and shifts 64 bytes into constants. Numbered-subscription request offsets add 24 linked text bytes on main. The carry prefix and preserved image-report source positions keep the lane executable identical to that control with the UUID excluded.",
+    "sha256": "ab0db0c7ebac36e24ce73943b775185a557007c5b2ef7f5de12a66713cf29210",
+    "content_sha256": "8bb206a62939344dac7f3a8b47ce9155acdc11cd45baa6c7f956663e8f86823d",
+    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -109,9 +106,9 @@
       "__DATA_CONST,__objc_classlist": 144,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 56,
-      "__TEXT,__const": 259980,
+      "__TEXT,__const": 260044,
       "__TEXT,__constg_swiftt": 1312,
-      "__TEXT,__cstring": 38522,
+      "__TEXT,__cstring": 38498,
       "__TEXT,__eh_frame": 28836,
       "__TEXT,__gcc_except_tab": 3460,
       "__TEXT,__objc_classname": 837,
@@ -128,16 +125,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1412,
       "__TEXT,__swift5_types": 104,
-      "__TEXT,__text": 3999700,
-      "__TEXT,__unwind_info": 26656
+      "__TEXT,__text": 4001064,
+      "__TEXT,__unwind_info": 26648
     }
   },
   "list": {
     "executable_bytes": 4770944,
-    "sha256": "fc9b5990c265a39da2f6c07dc97aabb67e06b7e34770800b25d91ea4e72ad6f3",
-    "content_sha256": "5cb81d30de4c9672790bdecf484be68543aa98a109bb09ce52d651ad0542e88c",
-    "control_content_sha256": "ab3f35ff263f70f09886f0ac1766ec7bf0c98226d872346178854c26c87dbf64",
-    "why": "Pending field edits preserve newer typing across blur and retire when marked posts settle. The focus and settlement repair adds 80 Swift bytes within the same executable and bundle sizes. The fresh interim path keeps deadline restoration on the carried path. The loader's open path adds 4 linked text bytes.",
+    "sha256": "e243839ad6f320ea0934c13c835e9cfd419ea511884cbc74769ef20602d2fe71",
+    "content_sha256": "5b34d70836d90c911e1094f8a78bb3d03831278dca4cae76ea0050fdb0f04da5",
+    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
     "sections": {
       "__DATA,__bss": 232,
       "__DATA,__data": 10928,
@@ -149,14 +145,14 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 129424,
+      "__DATA_CONST,__const": 129400,
       "__DATA_CONST,__got": 2680,
       "__DATA_CONST,__objc_classlist": 120,
       "__DATA_CONST,__objc_imageinfo": 8,
       "__DATA_CONST,__objc_protolist": 72,
       "__TEXT,__const": 256268,
       "__TEXT,__constg_swiftt": 1100,
-      "__TEXT,__cstring": 39191,
+      "__TEXT,__cstring": 39155,
       "__TEXT,__eh_frame": 27708,
       "__TEXT,__gcc_except_tab": 3468,
       "__TEXT,__objc_classname": 853,
@@ -173,16 +169,15 @@
       "__TEXT,__swift5_reflstr": 90,
       "__TEXT,__swift5_typeref": 1042,
       "__TEXT,__swift5_types": 84,
-      "__TEXT,__text": 4154300,
-      "__TEXT,__unwind_info": 25448
+      "__TEXT,__text": 4154676,
+      "__TEXT,__unwind_info": 25472
     }
   },
   "navigation": {
     "executable_bytes": 4911024,
-    "sha256": "28a560af24c81f16745426afa92210ca6322f3a06534c63ae4c8c6fd9b7279b6",
-    "content_sha256": "70ccdd6438a3538fb0212538775871a0a3c22ce06945f3bc7cf11f5b5bd84fdd",
-    "control_content_sha256": "70ccdd6438a3538fb0212538775871a0a3c22ce06945f3bc7cf11f5b5bd84fdd",
-    "why": "14a7a8a8c stamps capture privacy and shares the slot-value writer. dc7c39ee4 keeps quiet scrolls off the scene walk and republishes reader changes. ac7a5953e shares the turn collector and releases one 16 KB page. a0cd9ee11 reads retained scroll bounds. adc92ce14 uses QuartzCore layer properties for eligible boxes and adds 3,360 text bytes and 64 executable bytes. Numbered-subscription request offsets add 12 linked text bytes on main. The carry prefix and preserved image-report source positions keep the lane executable identical to that control with the UUID excluded.",
+    "sha256": "547536ff305c202e5ac9baeafa61e4495fa4b32da526db1dd897d99aaeff9107",
+    "content_sha256": "5ad763aadb16e0473b79cbb2e3e9d9cf23d32a60e119a052bf7b5aadbe94c8ea",
+    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 11848,
@@ -215,8 +210,8 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2095,
       "__TEXT,__swift5_types": 136,
-      "__TEXT,__text": 4265992,
-      "__TEXT,__unwind_info": 28344
+      "__TEXT,__text": 4266060,
+      "__TEXT,__unwind_info": 28352
     },
     "control_linked_text_bytes": 4265572,
     "linked_text_bytes": 4265980,

@@ -1301,7 +1301,8 @@ time (the answer landed first). A `queue` mutation's armed `next` runs
 before a `then` due at or after its time and before a timer due after it
 (LLP 1092 D3; the runner's `advance`). A refusal stops the advance there,
 with the clock at the refusing timer's due time. -/
-def advance (p : Program) (o : Oracle) (c : Config) (t : F64) : Config × Outcome :=
+def advance (p : Program) (o : Oracle) (c : Config) (t : F64)
+    (remaining : Option Nat := none) : Config × Outcome :=
   let due (c : Config) : Option (Timer × Nat) :=
     (c.timers.zipIdx).foldl (fun best (tm, i) =>
       if tm.next ≤ t then
@@ -1311,14 +1312,14 @@ def advance (p : Program) (o : Oracle) (c : Config) (t : F64) : Config × Outcom
       else best) Option.none
   let pick (c : Config) : Option Clock := clockPick p c t ((due c).map (·.1.next))
   let finish (c : Config) : Config × Outcome := ({ c with now := if t > c.now then t else c.now }, .ok)
-  -- At most `timerFireLimit` fires per advance (the runner's
-  -- `TIMER_FIRE_LIMIT`), `then`s and queued sends counted; one more due is
-  -- a refusal.
+  -- A clock advance has the full limit. A segment serving an input has
+  -- the remaining allowance, including `then`s and queued sends.
   let rec go : Nat → Config → Config × Outcome
     | 0, c =>
       match pick c, due c with
       | .none, .none => finish c
-      | _, _ => (c, .refused (.refused "too many timer fires"))
+      | _, _ => (if remaining.isSome then (finish c).1 else c,
+          .refused (.refused "too many timer fires"))
     | n + 1, c =>
       match pick c with
       | .some (.next m w) =>
@@ -1335,12 +1336,12 @@ def advance (p : Program) (o : Oracle) (c : Config) (t : F64) : Config × Outcom
       match due c with
       | .none => finish c
       | .some (tm, i) =>
-        if tm.change && n + 1 < timerFireLimit then (c, .ok) else
+        if tm.change && n + 1 < remaining.getD timerFireLimit then (c, .ok) else
         let timers := c.timers.set i tm.fired
         let c := { c with timers, now := if tm.change && tm.next < c.now then c.now else tm.next }
         match runAction p o c tm.action [] [] with
         | (c, .ok) => if tm.change then (c, .ok) else go n c
         | (c, out) => (c, out)
-  if t < c.now then (c, .ok) else go timerFireLimit c
+  if t < c.now then (c, .ok) else go (remaining.getD timerFireLimit) c
 
 end Contract

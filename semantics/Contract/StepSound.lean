@@ -583,18 +583,21 @@ theorem thenAction_exists {p : Program} (hp : WellTyped p) {a : String} (ha : a 
   obtain ⟨ad, had, -⟩ := hp.thenActions m hm a hma
   exact ⟨ad, had⟩
 
-theorem advance_go_sound {p : Program} (hp : WellTyped p) {o due pick finish}
+theorem advance_go_sound {p : Program} (hp : WellTyped p) {o due pick finish limit}
     (hdue : ∀ c tm i, due c = Option.some (tm, i) → tm ∈ c.timers)
     (hpick : ∀ c m w a, pick c = Option.some (.andThen m w a) → a ∈ thenActions p ∧ c.armed ≠ [])
     (hpickN : ∀ c m w, pick c = Option.some (.next m w) → isQueue p m = true ∧ c.nexts ≠ [])
     (hfinish : ∀ c, ConfigOK p c → ConfigOK p (finish c).1 ∧ (finish c).2 = .ok) :
-    ∀ n c, ConfigOK p c → ConfigOK p (advance.go p o due pick finish n c).1 ∧
-      OutcomeOK (advance.go p o due pick finish n c).2
+    ∀ n c, ConfigOK p c → ConfigOK p (advance.go p o limit due pick finish n c).1 ∧
+      OutcomeOK (advance.go p o limit due pick finish n c).2
   | 0, c, hc => by
     rw [advance.go]
     split
     · obtain ⟨h1, h2⟩ := hfinish c hc; rw [h2]; exact ⟨h1, trivial⟩
-    · exact ⟨hc, Legitimate.refused _⟩
+    · refine ⟨?_, Legitimate.refused _⟩
+      split
+      · exact (hfinish c hc).1
+      · exact hc
   | n + 1, c, hc => by
     rw [advance.go]
     split
@@ -652,8 +655,8 @@ theorem advance_go_sound {p : Program} (hp : WellTyped p) {o due pick finish}
     | refused => exact ⟨hc₂, hout₂⟩
 
 /-- **Moving the clock is safe.** -/
-theorem advance_sound {p : Program} (hp : WellTyped p) {o c t c' out}
-    (hc : ConfigOK p c) (h : advance p o c t = (c', out)) : ConfigOK p c' ∧ OutcomeOK out := by
+theorem advance_sound {p : Program} (hp : WellTyped p) {o c t limit c' out}
+    (hc : ConfigOK p c) (h : advance p o c t limit = (c', out)) : ConfigOK p c' ∧ OutcomeOK out := by
   simp only [advance] at h
   split at h
   · simp only [Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨hc, trivial⟩
@@ -807,7 +810,7 @@ theorem reachable_configOK {p : Program} (hp : WellTyped p) {c : Config} (h : Re
     cases ev with
     | dispatch target event payload site =>
       exact (dispatch_sound (o := o) (target := target) (event := event) (payload := payload) (site := site) hp ih rfl).1
-    | advance t => exact (advance_sound (o := o) (t := t) hp ih rfl).1
+    | advance t limit => exact (advance_sound (o := o) (t := t) (limit := limit) hp ih rfl).1
 
 /-- **Every step is safe.** From a well-typed configuration, an event
 (`dispatch` or `advance`, whatever the oracle answers) lands in a
@@ -817,6 +820,6 @@ theorem step_sound {p : Program} (hp : WellTyped p) {c : Config} (hc : ConfigOK 
     (ev : Event) : ConfigOK p (ev.step p o c).1 ∧ OutcomeOK (ev.step p o c).2 := by
   cases ev with
   | dispatch target event payload site => exact dispatch_sound hp hc rfl
-  | advance t => exact advance_sound hp hc rfl
+  | advance t limit => exact advance_sound (limit := limit) hp hc rfl
 
 end Contract

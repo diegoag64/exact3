@@ -399,31 +399,26 @@ theorem dont_go_wrong {p : Program} (hcheck : check p = true) :
   exact ⟨hc, fun o ev => step_sound hp hc o ev⟩
 
 private theorem advanceInput_sound {p : Program} {advance due}
-    (hadvance : ∀ s, Reachable p s →
-      Reachable p (advance s).1.1 ∧ OutcomeOK (advance s).1.2)
-    (fuel committed : Nat) {c : Config} (h : Reachable p c) {first : Outcome} (hf : OutcomeOK first) :
-    Reachable p (Observe.advanceInput advance due fuel committed c first).1.1 ∧
-      OutcomeOK (Observe.advanceInput advance due fuel committed c first).1.2 := by
-  have limit : ∀ out, OutcomeOK out →
-      OutcomeOK (Observe.firstRefusal out (.refused (.refused "too many timer fires"))) := by
-    intro out ho
-    cases out with
-    | ok => exact .refused _
-    | refused _ => exact ho
-  induction fuel generalizing c first committed with
-  | zero => exact ⟨h, limit _ hf⟩
+    (hadvance : ∀ remaining s, Reachable p s →
+      Reachable p (advance remaining s).1.1 ∧ OutcomeOK (advance remaining s).1.2)
+    (fuel remaining : Nat) {c : Config} (h : Reachable p c) {first : Outcome} (hf : OutcomeOK first) :
+    Reachable p (Observe.advanceInput advance due fuel remaining c first).1.1 ∧
+      OutcomeOK (Observe.advanceInput advance due fuel remaining c first).1.2 := by
+  induction fuel generalizing c first remaining with
+  | zero => exact ⟨h, hf⟩
   | succ n ih =>
-    obtain ⟨hn, ho⟩ := hadvance c h
+    obtain ⟨hn, ho⟩ := hadvance remaining c h
     simp only [Observe.advanceInput]
-    generalize advance c = result at hn ho ⊢
+    generalize advance remaining c = result at hn ho ⊢
     obtain ⟨⟨next, out⟩, ran⟩ := result
     dsimp only at hn ho ⊢
-    have hf' : OutcomeOK (Observe.firstRefusal first out) := by
-      cases first <;> assumption
+    have hf' : OutcomeOK (Observe.inputOutcome first out) := by
+      unfold Observe.inputOutcome
+      split
+      · exact ho
+      · cases first <;> assumption
     split
-    · split
-      · exact ⟨hn, limit _ hf'⟩
-      · exact ih _ hn hf'
+    · exact ih _ hn hf'
     · exact ⟨hn, hf'⟩
 
 /-- An observed event (`Observe.step`, the runner's `dispatch_at`) advances
@@ -449,15 +444,15 @@ theorem observe_step_sound {p : Program} (hcheck : check p = true) {c : Config}
     · rename_i n _
       split
       · exact one (.dispatch target event payload) h
-      have ha : ∀ s, Reachable p s →
-          Reachable p (Observe.advanceTrace p o s c.now (some n.navigation.path)).1.1 ∧
-            OutcomeOK (Observe.advanceTrace p o s c.now (some n.navigation.path)).1.2 := by
-        intro s hs
-        rw [Observe.advanceTrace_result]
-        exact one (.advance c.now) hs
+      have ha : ∀ remaining s, Reachable p s →
+          Reachable p (Observe.advanceTrace p o s c.now (some n.navigation.path) (some remaining)).1.1 ∧
+            OutcomeOK (Observe.advanceTrace p o s c.now (some n.navigation.path) (some remaining)).1.2 := by
+        intro remaining s hs
+        rw [Observe.advanceTrace_result p o s c.now (some n.navigation.path) (some remaining)]
+        exact one (.advance c.now (some remaining)) hs
       have hd : Reachable p (Observe.dueBeforeInput p o c n.navigation.path).1.1 ∧
           OutcomeOK (Observe.dueBeforeInput p o c n.navigation.path).1.2 :=
-        advanceInput_sound ha timerFireLimit 0 h (first := .ok) trivial
+        advanceInput_sound ha (timerFireLimit + 1) timerFireLimit h (first := .ok) trivial
       dsimp only
       split
       · exact ⟨hd.1, .refused _⟩

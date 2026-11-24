@@ -1,6 +1,6 @@
 use exact_kernel::{Kernel, ViewId};
 use exact_plan::Value;
-use exact_runner::{Advanced, Event, Runner, RunnerError};
+use exact_runner::{Advanced, DataError, DataSource, Event, Runner, RunnerError, TIMER_FIRE_LIMIT};
 
 fn boot(source: &str) -> Runner<()> {
     Runner::boot(
@@ -216,9 +216,416 @@ const INPUT: &str = r#"component App
         button "Tap" testId="tap" press=tapped
 "#;
 
-fn view(r: &Runner<()>, test_id: &str) -> ViewId {
+fn view(r: &Runner<impl DataSource>, test_id: &str) -> ViewId {
     let key = r.kernel().find_first_by_test_id(test_id).unwrap();
     r.kernel().node_by_key(key).unwrap().id
+}
+
+const REPLY_CYCLE: &str = include_str!("../fixtures/held_reply_cycle.contract");
+
+struct ReplyNow;
+
+impl DataSource for ReplyNow {
+    fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+        assert_eq!((source, args), ("reply", [Value::Bool(true)].as_slice()));
+        Ok(Value::Bool(true))
+    }
+}
+
+fn cycle() -> Runner<ReplyNow> {
+    cycle_plan(contract::compile(REPLY_CYCLE).unwrap())
+}
+
+fn cycle_plan(plan: exact_plan::Plan) -> Runner<ReplyNow> {
+    Runner::boot(
+        plan,
+        ReplyNow,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap()
+}
+
+fn is_fire_limit(step: &Advanced) -> bool {
+    matches!(step.error, Some(RunnerError::TimerFireLimit { limit }) if limit == TIMER_FIRE_LIMIT)
+}
+
+fn resume_before_arrival(advance: fn(&mut Runner<ReplyNow>, f64) -> Advanced, max_resumes: usize) {
+    let mut readings = Vec::new();
+    for at in [1., 100.] {
+        let mut r = cycle();
+        let go = view(&r, "go");
+        let first = r.dispatch_at(go, Event::Press, at);
+        assert!(first.needs_apply && first.error.is_none());
+        assert_eq!(first.receipts.len(), 1);
+        let started = std::time::Instant::now();
+        let mut receipts = 1;
+        let mut limited = false;
+        for _ in 0..max_resumes {
+            let step = advance(&mut r, 0.);
+            receipts += step.receipts.len();
+            limited |= is_fire_limit(&step);
+            if r.slot("hits") == Some(&Value::Number(1.)) {
+                break;
+            }
+        }
+        let hits = r.slot("hits").unwrap().clone();
+        let fires = r.slot("fires").unwrap().clone();
+        eprintln!(
+            "arrival {at}: fires={fires:?}, hits={hits:?} in {:?}",
+            started.elapsed()
+        );
+        readings.push((at, limited, receipts, hits, fires));
+    }
+    let expected = [1., 100.].map(|at| {
+        (
+            at,
+            true,
+            TIMER_FIRE_LIMIT + 1,
+            Value::Number(1.),
+            Value::Number(TIMER_FIRE_LIMIT as f64),
+        )
+    });
+    assert_eq!(
+        readings, expected,
+        "(arrival, limit reported, receipts, hits, due fires)"
+    );
+}
+
+#[test]
+fn full_advances_before_arrival_spend_the_held_allowance() {
+    resume_before_arrival(Runner::advance_timed, 2);
+}
+
+#[test]
+fn single_advances_before_arrival_spend_the_held_allowance() {
+    resume_before_arrival(Runner::advance_one_timed, 10_000);
+}
+
+#[test]
+fn the_last_permitted_fire_gets_its_own_single_advance() {
+    let mut r = cycle();
+    let go = view(&r, "go");
+    assert_eq!(r.dispatch_at(go, Event::Press, 0.).receipts.len(), 1);
+    for fire in 2..=TIMER_FIRE_LIMIT {
+        let step = r.advance_one_timed(0.);
+        assert_eq!(step.receipts.len(), 1, "fire {fire}: {:?}", step.error);
+        assert!(step.needs_apply && step.error.is_none(), "fire {fire}");
+        assert_eq!(r.slot("hits"), Some(&Value::Number(0.)));
+    }
+    let step = r.advance_one_timed(0.);
+    assert!(is_fire_limit(&step));
+    assert_eq!(step.receipts.len(), 1);
+    assert_eq!(r.slot("hits"), Some(&Value::Number(1.)));
+}
+
+#[test]
+fn land_then_keeps_the_arrival_behind_an_ordinary_timer() {
+    let mut r = boot(
+        r#"component App
+  state open = false
+  state ready = false
+  state seen = false
+  action openGate
+    open = true
+  action prepare
+    ready = true
+  action changed
+    let value = open
+  action go
+    seen = ready
+  task gated when open key=0
+    change(changed)
+  task first mount
+    after(1, openGate)
+  task second mount
+    after(1, prepare)
+  view
+    button "Go" press=go testId="go"
+"#,
+    );
+    let go = view(&r, "go");
+    assert_eq!(r.advance_one_timed(1.).receipts.len(), 1);
+    let first = r.dispatch_at(go, Event::Press, 1.);
+    assert!(first.needs_apply && first.error.is_none());
+    assert_eq!(first.receipts.len(), 1);
+    let resumed = r.land_then();
+    assert!(resumed.error.is_none(), "{resumed:?}");
+    assert_eq!(r.slot("seen"), Some(&Value::Bool(true)));
+    assert_eq!(resumed.receipts.len(), 2);
+}
+
+#[test]
+fn a_visible_wake_can_arm_a_then_before_the_arrival() {
+    use exact_plan::{builder::PlanBuilder, generated::ActionsId};
+
+    let plan = contract::compile(
+        r#"component App
+  state ready = false
+  state seen = false
+  mutation pulled as shape bool then prepare
+  action onWake
+    send pulled = reply(true)
+  action prepare
+    ready = true
+  action go
+    seen = ready
+  view
+    button "Go" press=go testId="go"
+"#,
+    )
+    .unwrap();
+    let on_wake = plan
+        .actions
+        .iter()
+        .position(|action| plan.str(action.name) == "onWake")
+        .unwrap();
+    let mut builder = PlanBuilder::from_plan(plan);
+    builder.module_event(
+        ("fixture", "fixture"),
+        "pull",
+        ActionsId(on_wake as u32),
+        "wake",
+        1,
+        1000,
+    );
+    let mut r = cycle_plan(builder.finish().unwrap());
+    let go = view(&r, "go");
+    r.raise_wake("fixture", "pull", "[]", exact_runner::WakeHow::default())
+        .unwrap();
+    let step = r.dispatch_at(go, Event::Press, 0.);
+    assert!(step.error.is_none(), "{step:?}");
+    assert_eq!(
+        r.slot("seen"),
+        Some(&Value::Bool(true)),
+        "ready={:?}, due={:?}",
+        r.slot("ready"),
+        r.timer_due_ms()
+    );
+    assert_eq!(step.receipts.len(), 3);
+}
+
+#[test]
+fn a_limited_press_and_its_continuation_inherit_its_arrival_time() {
+    let mut r = cycle();
+    let go = view(&r, "go");
+    r.act(
+        "finishAfter",
+        vec![Value::Number((TIMER_FIRE_LIMIT + 1) as f64)],
+    )
+    .unwrap();
+    assert!(r.dispatch_at(go, Event::Press, 1.).needs_apply);
+    let step = r.advance_timed(1.);
+    assert!(is_fire_limit(&step));
+    assert_eq!(step.receipts.last().unwrap().at_ms, 1.);
+    assert_eq!(r.slot("pressAt"), Some(&Value::Number(1.)));
+    assert_eq!(r.slot("afterPress"), Some(&Value::Bool(false)));
+    assert_eq!(r.timer_due_ms(), Some(0.));
+    assert_eq!(r.advance_one_timed(1.).receipts.len(), 1);
+    assert_eq!(r.slot("afterPress"), Some(&Value::Bool(false)));
+    assert_eq!(r.timer_due_ms(), Some(1.));
+    assert_eq!(r.advance_one_timed(1.).receipts[0].at_ms, 1.);
+    assert_eq!(r.slot("afterPress"), Some(&Value::Bool(true)));
+}
+
+#[test]
+fn a_batch_before_a_change_yield_spends_one_fire_per_authored_receipt() {
+    let source = REPLY_CYCLE.replace(
+        "  task start key=0\n    change(start)",
+        "  state open = false\n  action bump\n    fires = fires + 1\n  action openGate\n    open = true\n    fires = fires + 1\n  task start when open key=0\n    change(start)\n  task firstTick mount\n    after(1, bump)\n  task secondTick mount\n    after(2, openGate)",
+    );
+    let mut r = cycle_plan(contract::compile(&source).unwrap());
+    let go = view(&r, "go");
+    let first = r.dispatch_at(go, Event::Press, 100.);
+    assert!(first.needs_apply && first.error.is_none());
+    assert_eq!(first.receipts.len(), 2);
+    for fire in 3..=TIMER_FIRE_LIMIT {
+        let step = r.advance_one_timed(2.);
+        assert_eq!(step.receipts.len(), 1, "fire {fire}: {:?}", step.error);
+        assert!(step.needs_apply && step.error.is_none(), "fire {fire}");
+        assert_eq!(r.slot("fires"), Some(&Value::Number(fire as f64)));
+    }
+    let step = r.advance_one_timed(2.);
+    assert!(
+        is_fire_limit(&step),
+        "after {TIMER_FIRE_LIMIT} fires: {step:?}"
+    );
+    assert_eq!(step.receipts.len(), 1);
+    assert_eq!(
+        r.slot("fires"),
+        Some(&Value::Number(TIMER_FIRE_LIMIT as f64))
+    );
+    assert_eq!(r.slot("hits"), Some(&Value::Number(1.)));
+}
+
+#[test]
+fn a_held_press_spends_one_due_budget_in_both_advance_modes() {
+    let run = |advance: fn(&mut Runner<ReplyNow>, f64) -> Advanced| {
+        let started = std::time::Instant::now();
+        let mut r = cycle();
+        let go = view(&r, "go");
+        let (receipts, trace) = r.trace_commits(|r| {
+            let mut step = r.dispatch_at(go, Event::Press, 0.0);
+            assert!(step.needs_apply && step.error.is_none());
+            assert_eq!(step.receipts.len(), 1);
+            let mut receipts = 1;
+            for _ in 0..TIMER_FIRE_LIMIT {
+                assert_eq!(r.slot("hits"), Some(&Value::Number(0.0)));
+                step = advance(r, 0.0);
+                receipts += step.receipts.len();
+                if !step.needs_apply || step.error.is_some() {
+                    break;
+                }
+            }
+            assert!(
+                matches!(step.error, Some(RunnerError::TimerFireLimit { limit }) if limit == TIMER_FIRE_LIMIT),
+                "after {receipts} receipts: {:?}, hits={:?}", step.error, r.slot("hits")
+            );
+            receipts
+        });
+        assert_eq!(receipts, TIMER_FIRE_LIMIT + 1);
+        assert_eq!(
+            r.slot("fires"),
+            Some(&Value::Number(TIMER_FIRE_LIMIT as f64))
+        );
+        assert_eq!(r.slot("hits"), Some(&Value::Number(1.0)));
+        assert_eq!(r.slot("afterPress"), Some(&Value::Bool(false)));
+        let ran: Vec<_> = trace
+            .into_iter()
+            .filter(|line| line.starts_with("ran "))
+            .collect();
+        assert_eq!(ran.len(), receipts);
+        assert_eq!(ran[0], "ran task start ok");
+        for (index, line) in ran[1..TIMER_FIRE_LIMIT].iter().enumerate() {
+            assert_eq!(
+                line,
+                if index % 2 == 0 {
+                    "ran then again ok"
+                } else {
+                    "ran then back ok"
+                }
+            );
+        }
+        assert_eq!(ran[TIMER_FIRE_LIMIT], "ran handler go ok");
+        eprintln!(
+            "held press: {} due receipts, one press in {:?}",
+            receipts - 1,
+            started.elapsed()
+        );
+        ran
+    };
+    assert_eq!(run(Runner::advance_one_timed), run(Runner::advance_timed));
+}
+
+#[test]
+fn a_later_held_press_gets_its_own_due_budget() {
+    let mut r = cycle();
+    let go = view(&r, "go");
+    assert!(r.dispatch_at(go, Event::Press, 0.0).needs_apply);
+    let first = r.dispatch_at(go, Event::Press, 0.0);
+    assert!(matches!(
+        first.error,
+        Some(RunnerError::TimerFireLimit { .. })
+    ));
+    assert_eq!(r.slot("hits"), Some(&Value::Number(1.0)));
+    assert_eq!(r.slot("afterPress"), Some(&Value::Bool(false)));
+    let second = r.advance_timed(0.0);
+    assert!(matches!(
+        second.error,
+        Some(RunnerError::TimerFireLimit { .. })
+    ));
+    assert_eq!(second.receipts.len(), TIMER_FIRE_LIMIT + 1);
+    assert_eq!(
+        r.slot("fires"),
+        Some(&Value::Number((2 * TIMER_FIRE_LIMIT - 1) as f64))
+    );
+    assert_eq!(r.slot("hits"), Some(&Value::Number(2.0)));
+    assert_eq!(r.slot("afterPress"), Some(&Value::Bool(true)));
+}
+
+#[test]
+fn a_held_press_accepts_due_work_that_settles_at_the_budget() {
+    let mut r = cycle();
+    let go = view(&r, "go");
+    r.act("finishAfter", vec![Value::Number(TIMER_FIRE_LIMIT as f64)])
+        .unwrap();
+    let mut step = r.dispatch_at(go, Event::Press, 0.0);
+    let mut receipts = step.receipts.len();
+    for _ in 0..TIMER_FIRE_LIMIT {
+        assert!(step.error.is_none(), "{:?}", step.error);
+        if r.slot("hits") == Some(&Value::Number(1.0)) {
+            break;
+        }
+        assert!(step.needs_apply);
+        step = r.advance_one_timed(0.0);
+        receipts += step.receipts.len();
+    }
+    assert!(step.error.is_none(), "{:?}", step.error);
+    assert_eq!(receipts, TIMER_FIRE_LIMIT + 1);
+    assert_eq!(
+        r.slot("fires"),
+        Some(&Value::Number(TIMER_FIRE_LIMIT as f64))
+    );
+    assert_eq!(r.slot("hits"), Some(&Value::Number(1.0)));
+    assert_eq!(r.slot("afterPress"), Some(&Value::Bool(false)));
+}
+
+#[test]
+fn dropping_the_runner_aborts_its_held_arrival() {
+    let mut r = cycle();
+    let go = view(&r, "go");
+    let (committed, outcome) = std::sync::mpsc::channel();
+    let first = r.dispatch_at_with_receipt(go, Event::Press, 0.0, move |stood| {
+        committed.send(stood).unwrap();
+    });
+    assert!(first.needs_apply);
+    for _ in 1..8 {
+        assert_eq!(r.advance_one_timed(0.0).receipts.len(), 1);
+    }
+    assert_eq!(r.slot("hits"), Some(&Value::Number(0.0)));
+    drop(r);
+    assert_eq!(
+        outcome.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+}
+
+#[test]
+fn ordinary_change_receipts_precede_a_handled_press_and_an_inert_tap_leaves_them_due() {
+    for tasks in [1, 8] {
+        let started = std::time::Instant::now();
+        let mut source = String::from("component App\n  state due = 0\n  state hits = 0\n  action fire\n    due = due + 1\n  action go\n    hits = hits + 1\n");
+        for index in 0..tasks {
+            source.push_str(&format!("  task task{index} key=0\n    change(fire)\n"));
+        }
+        source.push_str("  view\n    column\n      text \"Inert\" testId=\"inert\"\n      button \"Go\" press=go testId=\"go\"\n");
+        let mut r = boot(&source);
+        let inert = view(&r, "inert");
+        assert!(matches!(
+            r.dispatch(inert, Event::Press),
+            Err(RunnerError::NoHandler { .. })
+        ));
+        assert_eq!(r.timer_due_ms(), Some(0.0));
+        assert_eq!(r.slot("due"), Some(&Value::Number(0.0)));
+        let go = view(&r, "go");
+        let mut step = r.dispatch_at(go, Event::Press, 0.0);
+        for index in 0..tasks {
+            assert!(step.needs_apply && step.error.is_none());
+            assert_eq!(step.receipts.len(), 1);
+            assert_eq!(r.slot("due"), Some(&Value::Number((index + 1) as f64)));
+            assert_eq!(r.slot("hits"), Some(&Value::Number(0.0)));
+            step = r.advance_one_timed(0.0);
+        }
+        assert!(step.error.is_none());
+        assert_eq!(step.receipts.len(), 1);
+        assert_eq!(r.slot("hits"), Some(&Value::Number(1.0)));
+        assert_eq!(r.timer_due_ms(), None);
+        eprintln!(
+            "{tasks} change receipts and one press in {:?}",
+            started.elapsed()
+        );
+    }
 }
 
 /// The host's part after a batch that needs applying: apply it (here,

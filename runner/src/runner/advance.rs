@@ -29,12 +29,20 @@ pub(super) struct Clock {
     /// When the commit running started, or the input or reply it serves
     /// arrived
     started: f64,
-    /// An input or reply is running: its commits keep its arrival
-    arrived: bool,
+    /// An input or reply is running: its commits keep its arrival.
+    arrived: Arrival,
     /// Answers waiting on their own timers (`data_timers.rs`)
     data: data_timers::DataTimers,
     /// Inputs waiting on the work due by their arrival (`inputs.rs`)
     held: std::collections::VecDeque<inputs::Held>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Arrival {
+    #[default]
+    None,
+    Current,
+    Held,
 }
 
 impl<D: DataSource> Runner<D> {
@@ -121,7 +129,13 @@ impl<D: DataSource> Runner<D> {
     /// On a live clock, move the clock to a fresh sample; a sample that is no
     /// clock time (not finite, or past [`MAX_CLOCK_MS`]) moves nothing.
     pub(super) fn sample(&mut self) {
-        if let Some(t) = self.clock.sample.as_mut().map(|sample| sample()) {
+        if let Some(sample) = self
+            .clock
+            .sample
+            .as_mut()
+            .filter(|_| self.clock.arrived != Arrival::Held)
+        {
+            let t = sample();
             if t.is_finite() && t <= MAX_CLOCK_MS {
                 self.now_ms = self.now_ms.max(t);
             }
@@ -140,7 +154,7 @@ impl<D: DataSource> Runner<D> {
         if self.clock.admitting {
             self.clock.instant = Some(self.now_ms);
         }
-        if !self.clock.arrived {
+        if self.clock.arrived == Arrival::None {
             self.clock.started = self.now_ms;
         }
     }
@@ -149,7 +163,10 @@ impl<D: DataSource> Runner<D> {
     /// its arrival's place (D2), and its handler's arguments observe it.
     pub(super) fn arrived<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         self.start_commit();
-        let arrived = std::mem::replace(&mut self.clock.arrived, true);
+        let arrived = self.clock.arrived;
+        if arrived == Arrival::None {
+            self.clock.arrived = Arrival::Current;
+        }
         let result = run(self);
         self.clock.arrived = arrived;
         result
@@ -309,9 +326,9 @@ impl<D: DataSource> Runner<D> {
         self.advance_within(self.seek_cutoff(now_ms), true, true, false)
     }
 
-    /// The `then` of every answer already landed and due change actions, each
-    /// its own commit, with the clock where it is and no elapsed timer fired:
-    /// how an agent's input ends
+    /// Settle a held arrival first. Otherwise, run landed answers' `then`s
+    /// and due change actions at the current clock without elapsed timers.
+    /// This is how an agent's input ends
     /// (LLP 1012 §2), so the next operation sees what the input settled —
     /// a wall-clock host runs them at once by itself (`timer_due_ms`).
     pub fn land_then(&mut self) -> Advanced {
@@ -372,10 +389,11 @@ impl<D: DataSource> Runner<D> {
         one: bool,
     ) -> Advanced {
         if self.clock.held.is_empty() {
-            return self.advance_due(now_ms, until_request, timers, one);
+            return self.advance_due(now_ms, until_request, timers, one, None);
         }
-        let mut a = self.run_held(now_ms, until_request, timers, one);
-        if a.error.is_some() || a.stopped_on_request || a.needs_apply {
+        let mut a = self.run_held(now_ms, until_request, one);
+        if a.error.is_some() || a.stopped_on_request || a.needs_apply || !self.clock.held.is_empty()
+        {
             return a;
         }
         // An input's receipt is applied before a change action it made due.
@@ -383,7 +401,7 @@ impl<D: DataSource> Runner<D> {
             a.needs_apply = true;
             return a;
         }
-        let rest = self.advance_due(now_ms, until_request, timers, one);
+        let rest = self.advance_due(now_ms, until_request, timers, one, None);
         a.receipts.extend(rest.receipts);
         a.now_ms = rest.now_ms;
         a.error = rest.error;
@@ -398,51 +416,49 @@ impl<D: DataSource> Runner<D> {
             .any(|(i, t)| self.plan.timers[i].change && t.next_ms <= now_ms)
     }
 
-    /// [`Self::advance_within`] with no input held.
+    /// Run the scheduled segments, sharing the fire allowance when serving a held input.
     fn advance_due(
         &mut self,
         now_ms: f64,
         until_request: bool,
         timers: bool,
         one: bool,
+        mut remaining: Option<&mut u16>,
     ) -> Advanced {
         let unseen = self.wake_stops_timers();
         let deadline = self
             .wake_deadline()
             .filter(|d| now_ms.is_finite() && *d <= now_ms);
-        let Some(deadline) = deadline else {
-            let mut a = self.advance_steps(now_ms, until_request, timers && !unseen, one);
-            if a.error.is_none() && !a.stopped_on_request && !a.needs_apply {
-                let at_ms = self.now_ms;
-                let (woke, error) = self.step_wakes();
-                a.receipts
-                    .extend(woke.into_iter().map(|receipt| Timed { at_ms, receipt }));
-                a.error = error;
-            }
-            return a;
-        };
+        let cutoff = deadline.map_or(now_ms, |at| at.max(self.now_ms));
         let mut a = self.advance_steps(
-            deadline.max(self.now_ms),
+            cutoff,
             until_request,
             timers && !unseen,
             one,
+            remaining.as_deref_mut(),
         );
         if a.error.is_some() || a.stopped_on_request || a.needs_apply {
             return a;
         }
         let at_ms = self.now_ms;
-        let (expired, error) = self.expire_wake();
+        let (receipts, error) = if deadline.is_some() {
+            self.expire_wake()
+        } else {
+            self.step_wakes()
+        };
+        let wake_changed_due =
+            remaining.is_some() && (!receipts.is_empty() || (unseen && !self.wake_stops_timers()));
         a.receipts
-            .extend(expired.into_iter().map(|receipt| Timed { at_ms, receipt }));
-        if error.is_some() {
-            a.error = error;
+            .extend(receipts.into_iter().map(|receipt| Timed { at_ms, receipt }));
+        a.error = error;
+        if a.error.is_some() || (deadline.is_none() && !wake_changed_due) {
             return a;
         }
         if !a.receipts.is_empty() && (one || self.change_due_by(now_ms)) {
             a.needs_apply = true;
             return a;
         }
-        let rest = self.advance_within(now_ms, until_request, timers, one);
+        let rest = self.advance_due(now_ms, until_request, timers, one, remaining);
         a.receipts.extend(rest.receipts);
         a.now_ms = rest.now_ms;
         a.error = rest.error;
@@ -457,6 +473,7 @@ impl<D: DataSource> Runner<D> {
         until_request: bool,
         timers: bool,
         one: bool,
+        mut remaining: Option<&mut u16>,
     ) -> Advanced {
         let live = self.clock.sample.is_some();
         // A host that presents frames fires frame tasks at `frame`; else
@@ -464,33 +481,15 @@ impl<D: DataSource> Runner<D> {
         let frames = !self.clock.presenting;
         let mut receipts = Vec::new();
         if !now_ms.is_finite() {
-            return Advanced {
-                receipts,
-                now_ms: self.now_ms,
-                error: Some(RunnerError::NonFiniteClock),
-                stopped_on_request: false,
-                needs_apply: false,
-            };
+            return stopped_advance(self.now_ms, receipts, Some(RunnerError::NonFiniteClock));
         }
         // A live clock's cutoff may be behind what its last callback
         // observed: the work due by the cutoff still runs (D2).
         if now_ms < self.now_ms && !live {
-            return Advanced {
-                receipts,
-                now_ms: self.now_ms,
-                error: None,
-                stopped_on_request: false,
-                needs_apply: false,
-            };
+            return stopped_advance(self.now_ms, receipts, None);
         }
         if now_ms > MAX_CLOCK_MS {
-            return Advanced {
-                receipts,
-                now_ms: self.now_ms,
-                error: Some(RunnerError::ClockOutOfRange),
-                stopped_on_request: false,
-                needs_apply: false,
-            };
+            return stopped_advance(self.now_ms, receipts, Some(RunnerError::ClockOutOfRange));
         }
         let mut landed = now_ms;
         let mut stopped_on_request = false;
@@ -616,233 +615,91 @@ impl<D: DataSource> Runner<D> {
                 }
                 continue;
             }
-            if let Some(at) = answer {
-                if receipts.len() == TIMER_FIRE_LIMIT {
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: Some(RunnerError::TimerFireLimit {
-                            limit: TIMER_FIRE_LIMIT,
-                        }),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    };
+            let mut ticket = self.next_ticket;
+            let mut change = false;
+            let mut authored = true;
+            let call_full = remaining.is_none() && receipts.len() == TIMER_FIRE_LIMIT;
+            let at_limit = remaining.as_deref().map_or(call_full, |&left| left == 0);
+            let result = if let Some(at) = answer {
+                authored = false;
+                if call_full {
+                    return fire_limit(self.now_ms, receipts);
                 }
                 self.now_ms = self.now_ms.max(at);
-                let ticket = self.next_ticket;
-                // The transport's first at one time, then `exactMIDI`'s (LLP 1125 D6).
-                let answered = if self.transport.answer_due <= at {
+                // The transport's first at one time, then MIDI's (LLP 1125 D6).
+                if self.transport.answer_due <= at {
                     self.transport.answer_due = f64::INFINITY;
                     let readers = self.transport.readers.clone();
                     self.scheduled(at, |r| r.commit_again(readers, "transport"))
                 } else {
                     self.scheduled(at, |r| r.midi_answered())
-                };
-                match answered {
-                    Ok(receipt) => receipts.push(Timed {
-                        at_ms: self.now_ms,
-                        receipt,
-                    }),
-                    Err(e) => {
-                        return Advanced {
-                            receipts,
-                            now_ms: self.now_ms,
-                            error: Some(e),
-                            stopped_on_request: false,
-                            needs_apply: false,
-                        }
-                    }
                 }
-                if until_request && self.next_ticket != ticket {
-                    landed = self.now_ms;
-                    stopped_on_request = true;
-                    break;
-                }
-                continue;
-            }
-            if let Some((m, at)) = next {
+            } else if let Some((m, at)) = next {
                 self.trace_branch("advance/head");
                 if then_at.is_some() {
                     self.trace_branch("advance/head-before-then");
                 }
-                if receipts.len() == TIMER_FIRE_LIMIT {
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: Some(RunnerError::TimerFireLimit {
-                            limit: TIMER_FIRE_LIMIT,
-                        }),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    };
+                if at_limit {
+                    return fire_limit(self.now_ms, receipts);
                 }
                 self.now_ms = self.now_ms.max(at);
-                let ticket = self.next_ticket;
                 let result = self.scheduled(at, |r| {
                     let result = r.run_next(m);
                     r.record_ran("queue", r.plan.mutations[m].name, &result);
                     result
                 });
-                match result {
-                    Ok(receipt) => receipts.push(Timed {
-                        at_ms: self.now_ms,
-                        receipt,
-                    }),
-                    Err(e) => {
-                        self.queues.stopped_on_next = true;
-                        return Advanced {
-                            receipts,
-                            now_ms: self.now_ms,
-                            error: Some(e),
-                            stopped_on_request: false,
-                            needs_apply: false,
-                        };
-                    }
+                if result.is_err() {
+                    self.queues.stopped_on_next = true;
                 }
-                if until_request && self.next_ticket != ticket {
-                    landed = self.now_ms;
-                    stopped_on_request = true;
-                    break;
-                }
-                continue;
-            }
-            if let Some((m, at)) = then {
+                result
+            } else if let Some((m, at)) = then {
                 self.trace_branch("advance/then");
                 if self.due_next(now_ms).is_some_and(|(_, head)| head == at) {
                     self.trace_branch("advance/tie-then");
                 }
-                if receipts.len() == TIMER_FIRE_LIMIT {
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: Some(RunnerError::TimerFireLimit {
-                            limit: TIMER_FIRE_LIMIT,
-                        }),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    };
+                if at_limit {
+                    return fire_limit(self.now_ms, receipts);
                 }
                 self.now_ms = self.now_ms.max(at);
                 self.then_due[m] = f64::INFINITY;
                 let action = self.plan.mutations[m].then.expect("armed only with a then");
-                let ticket = self.next_ticket;
-                // A `then` runs under its answer's origin (LLP 1133.002 D12),
-                // invocation (LLP 1133.023 D7) and causes (LLP 1133.035 D16
-                // item 6).
+                // A `then` keeps its answer's origin, invocation and causes.
                 let (origin, id, causes) = self.then_origin(m);
                 let result = self.as_invocation_caused(origin, id, causes, |r| {
                     r.scheduled(at, |r| r.traced_action("then", action, Vec::new(), &[]))
                 });
-                match result {
-                    Ok(receipt) => receipts.push(Timed {
-                        at_ms: self.now_ms,
-                        receipt,
-                    }),
-                    Err(e) => {
-                        let what = format!(
-                            "{} then {}",
-                            self.plan.str(self.plan.mutations[m].name),
-                            self.plan.str(self.plan.action(action).name)
-                        );
-                        let failed = Err(e);
-                        self.log_outcome(&what, &failed);
-                        return Advanced {
-                            receipts,
-                            now_ms: self.now_ms,
-                            error: failed.err(),
-                            stopped_on_request: false,
-                            needs_apply: false,
-                        };
-                    }
+                if result.is_err() {
+                    let what = format!(
+                        "{} then {}",
+                        self.plan.str(self.plan.mutations[m].name),
+                        self.plan.str(self.plan.action(action).name)
+                    );
+                    self.log_outcome(&what, &result);
                 }
-                if until_request && self.next_ticket != ticket {
-                    landed = self.now_ms;
-                    stopped_on_request = true;
-                    break;
-                }
-                continue;
-            }
-            // A drop's hold ends at its deadline (LLP 1094 D8), before a
-            // timer due at the same time: the drop came first.
-            if let Some(at) = self
+                result
+            } else if let Some(at) = self
                 .reorder_deadline()
                 .filter(|at| timers && *at <= now_ms && ready(*at))
             {
+                authored = false;
                 self.now_ms = self.now_ms.max(at);
-                // Its commit takes no checkpoint, so it samples for itself
+                // The drop arrived first. Its commit samples its own clock.
                 self.sample();
                 let result = self.reorder_timeout();
                 self.sample();
-                match result {
-                    Ok(receipt) => receipts.push(Timed {
-                        at_ms: self.now_ms,
-                        receipt,
-                    }),
-                    Err(e) => {
-                        return Advanced {
-                            receipts,
-                            now_ms: self.now_ms,
-                            error: Some(e),
-                            stopped_on_request: false,
-                            needs_apply: false,
-                        }
-                    }
-                }
-                continue;
-            }
-            // A resource a turn over its budget refused is asked again at its
-            // time (`overrun.rs`), before a timer due then: its ask came first.
-            if let Some((t, at)) = reask {
-                if receipts.len() == TIMER_FIRE_LIMIT {
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: Some(RunnerError::TimerFireLimit {
-                            limit: TIMER_FIRE_LIMIT,
-                        }),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    };
+                ticket = self.next_ticket;
+                result
+            } else if let Some((t, at)) = reask {
+                authored = false;
+                if call_full {
+                    return fire_limit(self.now_ms, receipts);
                 }
                 self.now_ms = self.now_ms.max(at);
-                let ticket = self.next_ticket;
-                match self.scheduled(at, |r| r.reask(t)) {
-                    Ok(receipt) => receipts.push(Timed {
-                        at_ms: self.now_ms,
-                        receipt,
-                    }),
-                    Err(e) => {
-                        return Advanced {
-                            receipts,
-                            now_ms: self.now_ms,
-                            error: Some(e),
-                            stopped_on_request: false,
-                            needs_apply: false,
-                        }
-                    }
-                }
-                if until_request && self.next_ticket != ticket {
-                    landed = self.now_ms;
-                    stopped_on_request = true;
-                    break;
-                }
-                continue;
-            }
-            if let Some(at) = ended {
-                // An end that runs `ended=` is a timer's commit: past the limit it
-                // stays due, as a task's timer does.
-                if self.transport.ended_action(&self.plan).is_some()
-                    && receipts.len() == TIMER_FIRE_LIMIT
-                {
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: Some(RunnerError::TimerFireLimit {
-                            limit: TIMER_FIRE_LIMIT,
-                        }),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    };
+                self.scheduled(at, |r| r.reask(t))
+            } else if let Some(at) = ended {
+                // An end that runs `ended=` stays due when the budget is exhausted.
+                if self.transport.ended_action(&self.plan).is_some() && at_limit {
+                    return fire_limit(self.now_ms, receipts);
                 }
                 self.now_ms = if live {
                     self.now_ms.max(at)
@@ -852,37 +709,17 @@ impl<D: DataSource> Runner<D> {
                 let Some(action) = self.transport_end() else {
                     continue;
                 };
-                let ticket = self.next_ticket;
-                match self.scheduled(at, |r| r.run_action(action, Vec::new(), &[])) {
-                    Ok(receipt) => receipts.push(Timed {
-                        at_ms: self.now_ms,
-                        receipt,
-                    }),
-                    Err(e) => {
-                        let what =
-                            format!("ended ({})", self.plan.str(self.plan.action(action).name));
-                        let failed = Err(e);
-                        self.log_outcome(&what, &failed);
-                        return Advanced {
-                            receipts,
-                            now_ms: self.now_ms,
-                            error: failed.err(),
-                            stopped_on_request: false,
-                            needs_apply: false,
-                        };
-                    }
+                ticket = self.next_ticket;
+                let result = self.scheduled(at, |r| r.run_action(action, Vec::new(), &[]));
+                if result.is_err() {
+                    let what = format!("ended ({})", self.plan.str(self.plan.action(action).name));
+                    self.log_outcome(&what, &result);
                 }
-                if until_request && self.next_ticket != ticket {
-                    landed = self.now_ms;
-                    stopped_on_request = true;
-                    break;
-                }
-                continue;
-            }
-            if let Some(at) =
+                result
+            } else if let Some(at) =
                 data_at.filter(|at| before_wake(*at) && due.is_none_or(|(_, timer)| *at < timer))
             {
-                // No commit: the host settles the continuation it hands out.
+                // The host settles the continuation it hands out.
                 self.now_ms = if live { self.now_ms.max(at) } else { at };
                 if self.release_data_timers(at) && until_request {
                     landed = self.now_ms;
@@ -890,81 +727,70 @@ impl<D: DataSource> Runner<D> {
                     break;
                 }
                 continue;
-            }
-            let Some((i, at)) = due else {
-                // Nothing else is due by the transport's own wake: no action,
-                // no commit, no receipt.
-                if let Some(at) = wake {
-                    self.now_ms = if live {
-                        self.now_ms.max(at)
-                    } else {
-                        self.seek_cutoff(at)
+            } else if let Some((i, at)) = due {
+                // A change action reads the layout after the preceding receipts.
+                if self.plan.timers[i].change && !receipts.is_empty() {
+                    return Advanced {
+                        receipts,
+                        now_ms: self.now_ms,
+                        error: None,
+                        stopped_on_request: false,
+                        needs_apply: true,
                     };
-                    self.sample();
-                    self.transport_wake(self.now_ms);
-                    continue;
                 }
-                break;
-            };
-            // A change action may read the host's layout or issue commands.
-            // Return the preceding receipts before running it, and its own
-            // receipt before any following change action.
-            if self.plan.timers[i].change && !receipts.is_empty() {
-                return Advanced {
-                    receipts,
-                    now_ms: self.now_ms,
-                    error: None,
-                    stopped_on_request: false,
-                    needs_apply: true,
-                };
-            }
-            if receipts.len() == TIMER_FIRE_LIMIT {
-                return Advanced {
-                    receipts,
-                    now_ms: self.now_ms,
-                    error: Some(RunnerError::TimerFireLimit {
-                        limit: TIMER_FIRE_LIMIT,
-                    }),
-                    stopped_on_request: false,
-                    needs_apply: false,
-                };
-            }
-            let nominal = self.timers[i].next_ms;
-            let ticket = self.next_ticket;
-            let action = self.plan.timers[i].action;
-            let result = self.fire_timer(i, nominal, at, if live { now_ms } else { at }, false);
-            match result {
-                Ok(receipt) => receipts.push(Timed {
-                    at_ms: self.now_ms,
-                    receipt,
-                }),
-                Err(e) => {
+                if at_limit {
+                    return fire_limit(self.now_ms, receipts);
+                }
+                let nominal = self.timers[i].next_ms;
+                let action = self.plan.timers[i].action;
+                let result = self.fire_timer(i, nominal, at, if live { now_ms } else { at }, false);
+                if result.is_err() {
                     let what = format!(
                         "timer {} ({})",
                         i,
                         self.plan.str(self.plan.action(action).name)
                     );
-                    let failed = Err(e);
-                    self.log_outcome(&what, &failed);
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: failed.err(),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    };
+                    self.log_outcome(&what, &result);
+                }
+                change = self.plan.timers[i].change;
+                result
+            } else if let Some(at) = wake {
+                // The transport's own wake has no action or receipt.
+                self.now_ms = if live {
+                    self.now_ms.max(at)
+                } else {
+                    self.seek_cutoff(at)
+                };
+                self.sample();
+                self.transport_wake(self.now_ms);
+                continue;
+            } else {
+                break;
+            };
+            let receipt = match result {
+                Ok(receipt) => receipt,
+                Err(error) => return stopped_advance(self.now_ms, receipts, Some(error)),
+            };
+            if authored {
+                if let Some(left) = remaining.as_deref_mut() {
+                    *left -= 1;
                 }
             }
-            if self.plan.timers[i].change {
+            receipts.push(Timed {
+                at_ms: self.now_ms,
+                receipt,
+            });
+            let requested = until_request && self.next_ticket != ticket;
+            if change {
                 return Advanced {
                     receipts,
                     now_ms: self.now_ms,
                     error: None,
-                    stopped_on_request: until_request && self.next_ticket != ticket,
+                    stopped_on_request: requested,
                     needs_apply: true,
                 };
             }
-            if until_request && self.next_ticket != ticket {
+            if requested {
                 landed = self.now_ms;
                 stopped_on_request = true;
                 break;
@@ -983,15 +809,7 @@ impl<D: DataSource> Runner<D> {
                     at_ms: self.now_ms,
                     receipt,
                 }),
-                Err(error) => {
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: Some(error),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    }
-                }
+                Err(error) => return stopped_advance(self.now_ms, receipts, Some(error)),
             }
         }
         if !stopped_on_request {
@@ -1001,15 +819,7 @@ impl<D: DataSource> Runner<D> {
                     at_ms: self.now_ms,
                     receipt,
                 })),
-                Err(error) => {
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: Some(error),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    }
-                }
+                Err(error) => return stopped_advance(self.now_ms, receipts, Some(error)),
             }
             stopped_on_request = until_request && self.next_ticket != ticket;
         }
@@ -1021,15 +831,7 @@ impl<D: DataSource> Runner<D> {
                     at_ms: self.now_ms,
                     receipt,
                 })),
-                Err(error) => {
-                    return Advanced {
-                        receipts,
-                        now_ms: self.now_ms,
-                        error: Some(error),
-                        stopped_on_request: false,
-                        needs_apply: false,
-                    }
-                }
+                Err(error) => return stopped_advance(self.now_ms, receipts, Some(error)),
             }
         }
         if !receipts.is_empty() {
@@ -1096,6 +898,30 @@ pub fn next_continuation(
 /// A continuation wins an equal-time tie with a waiting head.
 pub fn head_precedes(head: f64, continuation: Option<f64>) -> bool {
     continuation.is_none_or(|at| head < at)
+}
+
+#[cold]
+#[inline(never)]
+fn fire_limit(now_ms: f64, receipts: Vec<Timed>) -> Advanced {
+    stopped_advance(
+        now_ms,
+        receipts,
+        Some(RunnerError::TimerFireLimit {
+            limit: TIMER_FIRE_LIMIT,
+        }),
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn stopped_advance(now_ms: f64, receipts: Vec<Timed>, error: Option<RunnerError>) -> Advanced {
+    Advanced {
+        receipts,
+        now_ms,
+        error,
+        stopped_on_request: false,
+        needs_apply: false,
+    }
 }
 
 #[cfg(test)]

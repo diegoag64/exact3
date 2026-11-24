@@ -125,6 +125,142 @@ fn change_action_holds_the_arriving_input() {
     assert_eq!(runner.timer_due_ms(), None);
 }
 
+struct ReplyNow<C>(std::marker::PhantomData<C>);
+
+impl<C> DataSource for ReplyNow<C> {
+    fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+        assert_eq!((source, args), ("reply", [Value::Bool(true)].as_slice()));
+        Ok(Value::Bool(true))
+    }
+}
+
+impl<C> TicketHistory for ReplyNow<C> {
+    fn finished_ticket(&mut self, _: Ticket, _: Verdict) {}
+    fn ticket_verdict(&self, _: Ticket) -> Option<Verdict> {
+        None
+    }
+    #[cfg(exact_app_calls)]
+    fn keep_finished_tickets(&self) -> bool {
+        false
+    }
+    #[cfg(exact_app_calls)]
+    fn visit_ticket(&self) {}
+}
+
+impl<C: ClockStorage> Answering for ReplyNow<C> {
+    const CALLS: bool = false;
+    type Clock = C;
+    fn fresh() -> Self {
+        Self(std::marker::PhantomData)
+    }
+    fn issued(&mut self, _: &RequestOut, _: &Capability) -> bool {
+        unreachable!("the fixture answers synchronously")
+    }
+    fn released(&mut self) -> Vec<Call<Capability>> {
+        vec![]
+    }
+    fn land(&mut self, _: &Plan, _: Ticket, _: Reply) -> Result<Outcome, String> {
+        unreachable!("the fixture answers synchronously")
+    }
+    fn wrote(_: &mut Runner<Self>, _: &mut Vec<Write>) {}
+}
+
+fn resume_held_press<C: ClockStorage>(development: bool, arrival: f64) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../runner/tests/fixtures/held_reply_cycle.contract");
+    let mut engine = if development {
+        Calling::<ReplyNow<C>>::from_app(&fixture, 7)
+    } else {
+        let plan = contract::compile_path(&fixture).unwrap().encode();
+        Calling::<ReplyNow<C>>::new(
+            &plan,
+            7,
+            Box::new(PlatformMeasure),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+    }
+    .unwrap();
+    engine.open("/").unwrap();
+    let runner = engine.runner.as_mut().unwrap();
+    let target = node(runner, "go");
+    // Ordinary posted presses use direct dispatch. Start the timed arrival at
+    // the runner seam and let the host-facing clock finish its held input.
+    let first = runner.dispatch_at(target, Raw::Press, arrival);
+    assert!(first.needs_apply && first.error.is_none());
+    assert_eq!(first.receipts.len(), 1);
+    let before = engine.retained_turn_count();
+    let queued = if C::SELECTED {
+        let arm = engine.armed_deadline().unwrap();
+        engine.post_deadline(arm, 0.0)
+    } else {
+        engine.post(Event::Clock { by_ms: Some(0.0) })
+    };
+    assert_eq!(queued, Verdict::Queued);
+    let started = std::time::Instant::now();
+    let verdict = engine.run();
+    let runner = engine.runner.as_ref().unwrap();
+    let limit = exact_runner::TIMER_FIRE_LIMIT;
+    assert_eq!(
+        verdict,
+        Verdict::CommitRefused,
+        "arrival {arrival}, {} steps, fires={:?}, hits={:?}",
+        engine.retained_turn_count() - before,
+        runner.slot("fires"),
+        runner.slot("hits")
+    );
+    let last = engine.turns(0).pop().unwrap();
+    assert_eq!(last.verdict, verdict);
+    if development {
+        assert_eq!(
+            engine.detail(last.index).unwrap().refusal,
+            Some(format!("TimerFireLimit {{ limit: {limit} }}"))
+        );
+    }
+    assert_eq!(runner.slot("fires"), Some(&Value::Number(limit as f64)));
+    assert_eq!(runner.slot("hits"), Some(&Value::Number(1.0)));
+    assert_eq!(runner.slot("pressAt"), Some(&Value::Number(arrival)));
+    assert_eq!(runner.slot("afterPress"), Some(&Value::Bool(false)));
+    assert_eq!(engine.retained_turn_count() - before, limit);
+    assert_eq!(engine.run(), Verdict::Idle);
+    assert_eq!(engine.post(Event::Press { node: target }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine.runner.as_ref().unwrap().slot("hits"),
+        Some(&Value::Number(2.0))
+    );
+    eprintln!(
+        "{} {} clock at arrival {arrival}: {limit} steps, one held press and one posted press in {:?}",
+        if development {
+            "development"
+        } else {
+            "release"
+        },
+        if C::SELECTED { "captured" } else { "posted" },
+        started.elapsed()
+    );
+}
+
+#[test]
+fn interim_stops_a_posted_clock_at_a_held_arrivals_due_fire_limit() {
+    resume_held_press::<Clockless>(true, 1.);
+}
+
+#[test]
+fn interim_stops_a_posted_clock_at_a_held_arrivals_due_fire_limit_in_release() {
+    resume_held_press::<Clockless>(false, 100.);
+}
+
+#[test]
+fn interim_stops_a_captured_clock_at_a_held_arrivals_due_fire_limit() {
+    resume_held_press::<ClockArm>(true, 1.);
+}
+
+#[test]
+fn interim_stops_a_captured_clock_at_a_held_arrivals_due_fire_limit_in_release() {
+    resume_held_press::<ClockArm>(false, 100.);
+}
+
 struct TimerAnswer;
 
 impl DataSource for TimerAnswer {

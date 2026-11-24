@@ -114,7 +114,7 @@ def dispatchTrace (p : Program) (o : Oracle) (c : Config) (target : String) (eve
 
 /-- `advance` with each attempted commit, in scheduling order. -/
 def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64)
-    (site : Option TabId := none) : (Config × Outcome) × List Ran :=
+    (site : Option TabId := none) (remaining : Option Nat := none) : (Config × Outcome) × List Ran :=
   let due (c : Config) : Option (Timer × Nat) :=
     (c.timers.zipIdx).foldl (fun best (tm, i) =>
       if tm.next ≤ t then
@@ -127,14 +127,12 @@ def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64)
     ({ c with now := if t > c.now then t else c.now }, .ok)
   let ran (kind action : String) (out : Outcome) (c : Config) : Ran :=
     ⟨kind, action, out, site.all fun path => (findSite path c.view).isSome⟩
-  -- At most `timerFireLimit` fires per advance (the runner's
-  -- `TIMER_FIRE_LIMIT`), `then`s and queued sends counted; one more due is
-  -- a refusal.
   let rec go : Nat → Config → (Config × Outcome) × List Ran
     | 0, c =>
       match pick c, due c with
       | .none, .none => (finish c, [])
-      | _, _ => ((c, .refused (.refused "too many timer fires")), [])
+      | _, _ => ((if remaining.isSome then (finish c).1 else c,
+          .refused (.refused "too many timer fires")), [])
     | n + 1, c =>
           match pick c with
       | .some (.next m w) =>
@@ -155,7 +153,7 @@ def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64)
       match due c with
       | .none => (finish c, [])
       | .some (tm, i) =>
-        if tm.change && n + 1 < timerFireLimit then ((c, .ok), []) else
+        if tm.change && n + 1 < remaining.getD timerFireLimit then ((c, .ok), []) else
         let timers := c.timers.set i tm.fired
         let c := { c with timers, now := if tm.change && tm.next < c.now then c.now else tm.next }
         match runAction p o c tm.action [] [] with
@@ -163,10 +161,12 @@ def advanceTrace (p : Program) (o : Oracle) (c : Config) (t : F64)
           let result := if tm.change then ((c, .ok), []) else go n c
           (result.1, ran "task" tm.action .ok c :: result.2)
         | (c, out) => ((c, out), [ran "task" tm.action out c])
-  if t < c.now then ((c, .ok), []) else go timerFireLimit c
+  if t < c.now then ((c, .ok), []) else go (remaining.getD timerFireLimit) c
 
-private theorem advanceTrace_go_result {p o due pick finish ran} (n : Nat) (c : Config) :
-    (advanceTrace.go p o due pick finish ran n c).1 = advance.go p o due pick finish n c := by
+private theorem advanceTrace_go_result {p o remaining due pick finish ran}
+    (n : Nat) (c : Config) :
+    (advanceTrace.go p o remaining due pick finish ran n c).1 =
+      advance.go p o remaining due pick finish n c := by
   induction n generalizing c with
   | zero =>
     cases hp : pick c <;> cases hd : due c <;> simp [advanceTrace.go, advance.go, hp, hd]
@@ -187,7 +187,8 @@ private theorem advanceTrace_go_result {p o due pick finish ran} (n : Nat) (c : 
           · simp_all
 
 theorem advanceTrace_result (p : Program) (o : Oracle) (c : Config) (t : F64)
-    (site : Option TabId) : (advanceTrace p o c t site).1 = advance p o c t := by
+    (site : Option TabId) (remaining : Option Nat := none) :
+    (advanceTrace p o c t site remaining).1 = advance p o c t remaining := by
   unfold advanceTrace advance
   split
   · rfl
@@ -277,15 +278,20 @@ def Event.label : Event → String
   | .clock ms => "clock +" ++ Number.jsToString ms
   | .other t e _ => e ++ " " ++ quote t
 
-def firstRefusal (first next : Outcome) : Outcome :=
-  match first with
-  | .ok => next
-  | .refused _ => first
+def fireLimited : Outcome → Bool
+  | .ok => false
+  | .refused e => e == .refused "too many timer fires"
+
+def inputOutcome (first next : Outcome) : Outcome :=
+  if fireLimited next then next else
+    match first with
+    | .ok => next
+    | .refused _ => first
 
 def resumeInput (out : Outcome) (due : Unit → Bool) : Bool :=
   match out with
   | .ok => due ()
-  | .refused e => e != .refused "too many timer fires"
+  | .refused _ => !fireLimited out
 
 def Ran.committed (r : Ran) : Bool :=
   match r.out with
@@ -294,21 +300,16 @@ def Ran.committed (r : Ran) : Bool :=
 
 /-- Continue at the input's arrival after a yield or recoverable refusal.
 A clock seek alone still stops at the first refusal or change-task boundary. -/
-def advanceInput (advance : α → (α × Outcome) × List Ran) (due : α → Bool) :
+def advanceInput (advance : Nat → α → (α × Outcome) × List Ran) (due : α → Bool) :
     Nat → Nat → α → Outcome → (α × Outcome) × List Ran
-  | 0, _, c, first =>
-    ((c, firstRefusal first (.refused (.refused "too many timer fires"))), [])
-  | n + 1, committed, c, first =>
-    let ((next, out), ran) := advance c
-    let first := firstRefusal first out
-    -- Count successful due fires at this arrival, including queued sends and continuations.
-    let committed := committed + ran.countP Ran.committed
+  | 0, _, c, first => ((c, first), [])
+  | n + 1, remaining, c, first =>
+    let ((next, out), ran) := advance remaining c
+    let first := inputOutcome first out
     if resumeInput out (fun _ => due next) then
-      if committed >= timerFireLimit then
-        ((next, firstRefusal first (.refused (.refused "too many timer fires"))), ran)
-      else
-        let (result, more) := advanceInput advance due n committed next first
-        (result, ran ++ more)
+      let remaining := remaining - ran.countP Ran.committed
+      let (result, more) := advanceInput advance due n remaining next first
+      (result, ran ++ more)
     else ((next, first), ran)
 
 def inputDue (cutoff : F64) (timers : List Timer) (armed nexts : List (String × F64)) : Bool :=
@@ -324,8 +325,8 @@ def typed (c : Config) (target : String) : String :=
 
 def dueBeforeInput (p : Program) (o : Oracle) (c : Config) (site : TabId) :
     (Config × Outcome) × List Ran :=
-  advanceInput (fun s => advanceTrace p o s c.now (some site))
-    (fun s => inputDue c.now s.timers s.armed s.nexts) timerFireLimit 0 c .ok
+  advanceInput (fun remaining s => advanceTrace p o s c.now (some site) (some remaining))
+    (fun s => inputDue c.now s.timers s.armed s.nexts) (timerFireLimit + 1) timerFireLimit c .ok
 
 /-- Host delivery keeps the arrival's live site through the due commits. -/
 def dispatchAtWith (deliver : Config → Option TabId → (Config × Outcome) × List Ran)

@@ -523,7 +523,6 @@ const REKEYING_TASK: &str = r#"component App
 "#;
 
 #[test]
-#[ignore = "awaits a runner limit that survives change-task receipt yields"]
 fn the_runner_dispatches_a_press_after_the_due_fire_limit() {
     use exact_runner::{Event, RunnerError, TIMER_FIRE_LIMIT};
 
@@ -542,7 +541,7 @@ fn the_runner_dispatches_a_press_after_the_due_fire_limit() {
     let view = runner_target(&runner, "go");
     let mut step = runner.dispatch_at(view, Event::Press, 0.0);
     let mut commits = step.receipts.len();
-    for _ in 1..TIMER_FIRE_LIMIT {
+    for _ in 0..TIMER_FIRE_LIMIT {
         if !step.needs_apply {
             break;
         }
@@ -563,6 +562,7 @@ const DUE_RECEIPTS: &str = r#"component App
   state count = 0
   state ready = false
   state seen = true
+  state onTime = false
   action bump
     count = count + 1
   action refuse
@@ -571,12 +571,13 @@ const DUE_RECEIPTS: &str = r#"component App
     ready = true
   action go
     seen = ready
+    onTime = performanceNow() == 4097
   task ticks mount
     every(1, bump)
   task first mount
     after(1, refuse)
   task second mount
-    after(4096, refuse)
+    after(4095, refuse)
   task final mount
     after(4097, finish)
   view
@@ -587,27 +588,34 @@ const DUE_RECEIPTS: &str = r#"component App
 #[ignore = "needs Lean (semantics/README.md)"]
 fn a_held_press_counts_due_receipts_across_refusals() {
     use exact_plan::Value;
-    use exact_runner::{Event, TIMER_FIRE_LIMIT};
+    use exact_runner::{Event, RunnerError, TIMER_FIRE_LIMIT};
 
     let plan = contract::compile(DUE_RECEIPTS).unwrap();
     let oracle = Oracle::new(&plan, 0);
     let mut runner = observe::boot(plan, oracle).unwrap();
     let view = runner_target(&runner, "go");
     let (step, trace) = runner.trace_commits(|r| r.dispatch_at(view, Event::Press, 4097.0));
-    assert!(step.error.is_some() && !step.needs_apply, "{step:?}");
+    assert!(
+        matches!(step.error, Some(RunnerError::TimerFireLimit { limit }) if limit == TIMER_FIRE_LIMIT)
+            && !step.needs_apply,
+        "{step:?}"
+    );
     assert_eq!(step.receipts.len(), TIMER_FIRE_LIMIT + 1);
     assert_eq!(runner.slot("count"), Some(&Value::Number(4096.0)));
     assert_eq!(runner.slot("seen"), Some(&Value::Bool(false)));
+    assert_eq!(runner.slot("onTime"), Some(&Value::Bool(true)));
+    assert_eq!(runner.timer_due_ms(), Some(4097.0));
     let trace: Vec<_> = trace
         .iter()
         .filter(|line| line.starts_with("ran "))
         .collect();
     assert_eq!(trace[0], "ran task bump ok");
     assert_eq!(trace[1], "ran task refuse refused");
-    assert!(trace[2..=TIMER_FIRE_LIMIT]
+    assert!(trace[2..TIMER_FIRE_LIMIT]
         .iter()
         .all(|line| *line == "ran task bump ok"));
-    assert_eq!(trace[TIMER_FIRE_LIMIT + 1], "ran task refuse refused");
+    assert_eq!(trace[TIMER_FIRE_LIMIT], "ran task refuse refused");
+    assert_eq!(trace[TIMER_FIRE_LIMIT + 1], "ran task bump ok");
     assert_eq!(trace[TIMER_FIRE_LIMIT + 2], "ran handler go ok");
 
     crate::leanrun::build().unwrap();
@@ -636,6 +644,10 @@ def main : IO Unit := do
     assert_eq!(lean_trace.len(), trace.len());
     assert_eq!(lean_trace, trace);
     assert!(lines.iter().any(|line| line == "slot seen false"));
+    assert!(lines.iter().any(|line| line == "slot onTime true"));
+    assert!(lines
+        .iter()
+        .any(|line| line == "# refused: too many timer fires"));
     assert_eq!(
         lines
             .iter()
@@ -679,7 +691,7 @@ fn the_runner_releases_a_press_behind_rearming_replies() {
         matches!(last.error, Some(RunnerError::TimerFireLimit { .. })),
         "{last:?}"
     );
-    assert_eq!(last.receipts.len(), TIMER_FIRE_LIMIT + 1);
+    assert_eq!(last.receipts.len(), TIMER_FIRE_LIMIT);
     assert_eq!(runner.slot("seen"), Some(&exact_plan::Value::Bool(true)));
 }
 
@@ -715,23 +727,24 @@ fn a_resumed_press_leaves_its_new_continuation_for_landing() {
 }
 
 #[test]
-fn a_reply_cycle_cannot_hang_the_differential_observer() {
+fn a_reply_cycle_reports_its_limit_and_dispatches_the_press() {
     use exact_runner::TIMER_FIRE_LIMIT;
 
     let plan = contract::compile(REARMING_REPLIES).unwrap();
     let oracle = Oracle::new(&plan, 0);
     let (mut driver, _) = observe::Driver::new(plan, oracle);
     let step = driver.step(&script::Event::Tap("go".into()));
-    assert!(step.iter().any(|line| line == "outcome interrupted"));
+    assert!(step.iter().any(|line| line == "outcome refused"));
+    assert!(step.iter().any(|line| line.starts_with("# TimerFireLimit")));
     assert_eq!(
         step.iter()
             .filter(|line| line.starts_with("ran then "))
             .count(),
-        TIMER_FIRE_LIMIT,
+        TIMER_FIRE_LIMIT - 1,
     );
-    assert!(step.iter().all(|line| line != "ran handler go ok"));
-    assert!(!driver.live());
-    assert!(driver.step(&script::Event::Land).is_empty());
+    assert!(step.iter().any(|line| line == "ran handler go ok"));
+    assert!(step.iter().any(|line| line == "slot seen true"));
+    assert!(driver.live());
 }
 
 #[test]

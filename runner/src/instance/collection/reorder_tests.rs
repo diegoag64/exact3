@@ -109,6 +109,57 @@ fn fixture_with(source: &str, offset: f64, item: usize) -> (Runner<Rows>, NodeKe
 }
 
 #[test]
+fn a_reorder_timeout_does_not_spend_an_arrivals_due_fire_allowance() {
+    let source = SOURCE
+        .replace("send changed = move(item, before)", "send changed = unchanged()")
+        .replace("virtualized=true", "virtualized=true reorderGroup=\"cards\"")
+        .replace(
+            "  view",
+            "  state count = 0\n  state seen = -1\n  action bump\n    count = count + 1\n  action go\n    seen = count\n  task ticks mount\n    every(1, bump)\n  view",
+        );
+    let (head, body) = source.split_once("  view\n").unwrap();
+    let body = body
+        .lines()
+        .map(|line| format!("  {line}\n"))
+        .collect::<String>();
+    let source =
+        format!("{head}  view\n    column\n      button \"Go\" press=go testId=\"go\"\n{body}");
+    let (mut r, grip) = fixture_with(&source, 207., 10);
+    let binding = r.reorder_binding(grip).unwrap();
+    let geometry = r.reorder_geometry(binding.list).unwrap();
+    let token = r
+        .begin_group_reorder(binding, geometry.clone(), false)
+        .unwrap()
+        .unwrap()
+        .token;
+    assert!(matches!(
+        r.preview_reorder(token, geometry.clone(), 300.).unwrap(),
+        ReorderProgress::Accepted { .. }
+    ));
+    r.drop_reorder(token, geometry).unwrap().unwrap();
+    assert_eq!(
+        r.reorder_frame(token).unwrap().phase,
+        crate::ReorderPhase::Holding
+    );
+    let key = r.kernel().find_first_by_test_id("go").unwrap();
+    let go = r.kernel().node_by_key(key).unwrap().id;
+    let limit = crate::TIMER_FIRE_LIMIT;
+    let step = r.dispatch_at(go, crate::Event::Press, limit as f64);
+    assert_eq!(
+        r.slot("seen"),
+        Some(&Value::Number(limit as f64)),
+        "{:?}",
+        step.error
+    );
+    assert!(step.error.is_none());
+    assert_eq!(step.receipts.len(), limit + 2);
+    assert_eq!(
+        r.reorder_frame(token).unwrap().ending,
+        Some(crate::ReorderEnding::Timeout)
+    );
+}
+
+#[test]
 fn dropped_top_row_anchors_its_visible_successor() {
     let (mut r, grip) = fixture(200.);
     let b = r.reorder_binding(grip).unwrap();
