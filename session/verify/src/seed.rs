@@ -8,6 +8,17 @@ use exact_scene::Tables;
 
 pub struct Panics(pub Interim);
 
+impl Panics {
+    fn check_refusal(&self, verdict: Verdict) -> Verdict {
+        let turn = self.0.turns(0).last().map(|t| t.index);
+        let refusal = turn.and_then(|t| self.0.detail(t)).and_then(|d| d.refusal.clone());
+        match refusal.filter(|r| r.contains("the location table refuses")) {
+            Some(why) => panic!("router URL is refused: {why}"),
+            None => verdict,
+        }
+    }
+}
+
 impl Engine for Panics {
     type Capability = Capability;
     fn info(capability: &Capability) -> CapabilityInfo {
@@ -18,12 +29,7 @@ impl Engine for Panics {
     }
     fn run(&mut self) -> Verdict {
         let verdict = self.0.run();
-        let turn = self.0.turns(0).last().map(|t| t.index);
-        let refusal = turn.and_then(|t| self.0.detail(t)).and_then(|d| d.refusal.clone());
-        match refusal.filter(|r| r.contains("the location table refuses")) {
-            Some(why) => panic!("router URL is refused: {why}"),
-            None => verdict,
-        }
+        self.check_refusal(verdict)
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
         self.0.sync(question)
@@ -61,6 +67,15 @@ impl Engine for Panics {
 }
 
 impl exact_session::Carries for Panics {
+    fn replay_event(
+        &mut self,
+        event: Event,
+        arrival: Option<exact_engine_api::Arrival>,
+    ) -> Verdict {
+        let verdict = self.0.replay_event(event, arrival);
+        self.check_refusal(verdict)
+    }
+
     fn replay_clock_step(&mut self, firing: &ClockFiring) -> Verdict {
         self.0.replay_clock_step(firing)
     }

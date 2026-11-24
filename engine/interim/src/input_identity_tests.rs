@@ -4,6 +4,17 @@ use exact_engine_api::reply_authority::Comparison;
 type TestEngine = Interim<CapturedInputs<true, true>>;
 
 fn boot(session: u64, retained: usize) -> (TestEngine, u64, u32, Node) {
+    boot_with(session, retained, TestEngine::from_captured_app)
+}
+
+fn boot_with<S: Answering>(
+    session: u64,
+    retained: usize,
+    make: impl FnOnce(&Path, u64) -> Result<Interim<S>, String>,
+) -> (Interim<S>, u64, u32, Node)
+where
+    Interim<S>: Engine,
+{
     let app = tempfile::tempdir().unwrap();
     let source = app.path().join("app.contract");
     let mut contract = r#"component App
@@ -15,13 +26,14 @@ fn boot(session: u64, retained: usize) -> (TestEngine, u64, u32, Node) {
   view
     column
       button "Add" press=add testId="add"
+      button "Other" press=add testId="other"
 "#
     .to_owned();
     for _ in 0..retained {
         contract.push_str("      text \"retained\"\n");
     }
     std::fs::write(&source, contract).unwrap();
-    let mut engine = TestEngine::from_captured_app(&source, session).unwrap();
+    let mut engine = make(&source, session).unwrap();
     engine.open("/").unwrap();
     let revision = engine.take_revision().unwrap().unwrap();
     let h = revision.header;
@@ -241,7 +253,7 @@ fn captured_input_checks_at_most_one_owner_and_four_fields_per_door() {
 
 #[test]
 fn captured_wake_reserves_an_unambiguous_fifo_slot_with_one_queue_scan() {
-    use super::input::{QueueSeed, WAKE_TAG};
+    use super::input::QueueSeed;
     for queued in [1, 8] {
         for seed in [
             None,
@@ -252,7 +264,7 @@ fn captured_wake_reserves_an_unambiguous_fifo_slot_with_one_queue_scan() {
             assert_eq!(e.live_clock(Box::new(|| 0.)), Verdict::Accepted);
             e.replies.as_deref_mut().unwrap().queue_seed = seed;
             let raw = Event::Clock {
-                by_ms: Some(f64::from_bits(WAKE_TAG)),
+                by_ms: Some(f64::from_bits(super::input::WAKE_TAG)),
             };
             for _ in 0..queued {
                 assert_eq!(e.post(raw.clone()), Verdict::Queued);
@@ -263,11 +275,8 @@ fn captured_wake_reserves_an_unambiguous_fifo_slot_with_one_queue_scan() {
             let elapsed = start.elapsed();
             assert_eq!(e.post(raw), Verdict::AppRefused);
 
-            let borrowed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                e.posted().clear();
-            }));
             assert!(
-                borrowed.is_err(),
+                matches!(e.take_posted(), Err(Verdict::OutOfOrder)),
                 "a wake reservation protects its queued event"
             );
             let visits = e.replies.as_ref().unwrap().queue_visits;
@@ -294,7 +303,7 @@ fn captured_wake_reserves_an_unambiguous_fifo_slot_with_one_queue_scan() {
                 }
             );
             assert_eq!(e.run(), Verdict::Idle);
-            assert!(e.posted().is_empty());
+            assert!(e.posted_is_empty());
             assert_eq!(e.state(&["count".into()]).unwrap(), ["1"]);
             println!("queue={queued} seed={seed:?} visits={visits} first={verdict:?} {elapsed:?}");
         }
@@ -314,28 +323,26 @@ fn captured_shown_transfer(retained: usize, move_captured: bool) -> Result<(), V
         Verdict::Queued
     );
     let before = second.turns(0);
-    let transferred = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        second.posted().append(if move_captured {
-            &mut first.at.queue
-        } else {
-            first.posted()
-        });
-    }));
-    if transferred.is_ok() {
+    let mut transfer = first.take_posted().unwrap();
+    if move_captured {
+        let event = transfer.events.pop_front().unwrap();
+        assert_eq!(second.post(event), Verdict::Queued);
         let verdict = second.run();
-        if verdict != Verdict::Idle {
-            assert_eq!(second.state(&["count".into()]).unwrap(), ["1"]);
-            return Err(verdict);
-        }
+        assert_eq!(second.state(&["count".into()]).unwrap(), ["1"]);
+        return Err(verdict);
     }
+    let Err((Verdict::StaleGeneration, transfer)) = second.restore_posted(transfer) else {
+        panic!("another construction must refuse the transfer");
+    };
+    assert!(first.restore_posted(transfer).is_ok());
     assert_eq!(second.turns(0), before);
     assert_eq!(second.state(&["count".into()]).unwrap(), ["0"]);
     assert_eq!(first.run(), Verdict::Accepted);
     assert_eq!(first.state(&["count".into()]).unwrap(), ["1"]);
-    assert!(first.posted().is_empty());
+    assert!(first.posted_is_empty());
 
     second.shown_identity();
-    second.posted().push_back(Event::Shown {
+    second.at.queue.push_back(Event::Shown {
         revision,
         generation,
         input: Box::new(Event::Press { node }),
@@ -454,6 +461,7 @@ fn clock_wake_records_callback_samples_without_visiting_retained_nodes() {
         assert_eq!(tape.cutoff_ms, 10.);
         assert_eq!(tape.samples, [25., 26.]);
         assert_eq!(firing.now_ms, 26.);
+        assert_eq!(firing.arrival.map(Arrival::ms), Some(25.));
         assert_eq!(fresh.replay_clock_step(firing), Verdict::Accepted);
         assert_eq!(fresh.turns(1), clock);
         assert_eq!(fresh.runner.as_ref().unwrap().now_ms(), 26.);
@@ -521,7 +529,9 @@ fn companion_admission_reads_three_fields_and_one_target() {
             let [fields, owners] = engine.replies.as_ref().unwrap().input_cost.get();
             assert_eq!(verdict, Verdict::Accepted);
             assert_eq!(engine.state(&["count".into()]).unwrap(), ["1"]);
-            println!("companion: {retained} retained, {fields} fields, {owners} clock owners, {resolutions} target reads, {elapsed:?}");
+            println!(
+                "companion: {retained} retained, {fields} fields, {owners} clock owners, {resolutions} target reads, {elapsed:?}"
+            );
             assert_eq!(fields, 3);
             assert_eq!(owners, 0);
             assert_eq!(resolutions <= 1, !seeded);
@@ -557,4 +567,586 @@ fn a_compiled_shown_only_engine_keeps_the_hostless_seek() {
     let mut seed = open();
     seed.input = Shown::host_input::<true>();
     assert_eq!(seek(seed), (Verdict::AppRefused, vec!["0".into()]));
+}
+
+#[derive(Clone, Copy)]
+enum TransferSeed {
+    Reorder,
+    DropLast,
+    Restamp,
+    ScanTwice,
+}
+
+fn posted_trace(
+    queued: usize,
+    read: bool,
+    seed: Option<TransferSeed>,
+) -> Result<(Vec<Turn>, usize), &'static str> {
+    let (mut engine, revision, generation, node) = boot(7, 8);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    assert_eq!(
+        engine.live_clock(Box::new(move || {
+            count.set(count.get() + 1);
+            0.
+        })),
+        Verdict::Accepted
+    );
+    let shown = engine.shown_identity();
+    let press = Event::Press { node };
+    assert_eq!(
+        engine.post_shown_at(shown, revision, generation, press.clone(), 1.),
+        Verdict::Queued
+    );
+    assert_eq!(engine.post_at(Event::Back, 0.), Verdict::AppRefused);
+    assert_eq!(
+        engine.post_at(Event::Back, f64::INFINITY),
+        Verdict::AppRefused
+    );
+    assert_eq!(engine.post_at(Event::Back, f64::NAN), Verdict::AppRefused);
+    assert_eq!(engine.post_at(Event::Back, f64::MAX), Verdict::AppRefused);
+    for time in 2..=queued {
+        assert_eq!(engine.post_at(press.clone(), time as f64), Verdict::Queued);
+    }
+    if read {
+        assert_eq!(engine.posted_len(), queued);
+        assert!(!engine.posted_is_empty());
+        assert!(!engine.posted_field_edit(exact_scene::Target::new(revision, node, generation)));
+    }
+
+    let start = std::time::Instant::now();
+    let mut carrier = engine.take_posted().unwrap();
+    let moved = carrier.len();
+    assert!(engine.posted_is_empty());
+    assert_eq!(moved, queued);
+    assert_eq!(carrier.stamps.entries[0].shown, Some(shown));
+    let newer = usize::from(queued < QUEUE_BOUND);
+    if newer != 0 {
+        assert_eq!(
+            engine.post_at(press.clone(), (queued + 1) as f64),
+            Verdict::Queued
+        );
+    }
+    match seed {
+        Some(TransferSeed::Reorder) => {
+            carrier.events.rotate_left(1);
+            carrier.stamps.entries.rotate_left(1);
+        }
+        Some(TransferSeed::DropLast) => {
+            carrier.events.pop_back();
+            carrier.stamps.entries.pop_back();
+        }
+        Some(TransferSeed::ScanTwice) => engine.seed_second_transfer_scan = true,
+        Some(TransferSeed::Restamp) => {
+            carrier.stamps.entries[0].arrival = Arrival::try_from((queued + 1) as f64).unwrap();
+        }
+        None => {}
+    }
+    assert!(engine.restore_posted(carrier).is_ok());
+    if engine.transfer_visits > queued {
+        return Err("return visits a carried record more than once");
+    }
+    assert_eq!(calls.get(), 0, "queue operations make no clock reads");
+    while engine.run() == Verdict::Accepted {}
+
+    let turns = engine.turns(1);
+    if turns.len() != queued + newer {
+        return Err("the transfer lost a record");
+    }
+    if turns[0].cause
+        != Cause::Event(Event::Shown {
+            revision,
+            generation,
+            input: Box::new(press.clone()),
+        })
+        || turns[1..]
+            .iter()
+            .any(|turn| turn.cause != Cause::Event(press.clone()))
+    {
+        return Err("posted content or order changed");
+    }
+    if turns
+        .iter()
+        .map(|turn| turn.arrival.map(Arrival::ms))
+        .ne((1..=queued + newer).map(|ms| Some(ms as f64)))
+    {
+        return Err("the transfer changed an arrival");
+    }
+    eprintln!(
+        "queued={queued} moved={moved} return_visits={} turns={} clock_reads={} {:?}",
+        engine.transfer_visits,
+        turns.len(),
+        calls.get(),
+        start.elapsed()
+    );
+    Ok((turns, calls.get()))
+}
+
+#[test]
+fn posted_transfer_keeps_arrival_and_a_read_leaves_the_turns_alone() {
+    for queued in [2, 16] {
+        assert_eq!(
+            posted_trace(queued, true, None),
+            posted_trace(queued, false, None)
+        );
+        assert!(posted_trace(queued, false, None).is_ok());
+    }
+}
+
+#[test]
+fn the_transfer_check_refuses_reordering_loss_and_restamping() {
+    for (seed, reason) in [
+        (TransferSeed::Reorder, "posted content or order changed"),
+        (TransferSeed::DropLast, "the transfer lost a record"),
+        (TransferSeed::Restamp, "the transfer changed an arrival"),
+        (
+            TransferSeed::ScanTwice,
+            "return visits a carried record more than once",
+        ),
+    ] {
+        assert_eq!(posted_trace(8, true, Some(seed)), Err(reason));
+        eprintln!("refused transfer seed: {reason}");
+    }
+}
+
+#[test]
+fn a_refused_return_preserves_both_fifos_and_a_refused_post_preserves_time() {
+    let (mut engine, _, _, node) = boot(7, 8);
+    let press = Event::Press { node };
+    assert_eq!(engine.post_at(press.clone(), 1.), Verdict::Queued);
+    let carried = engine.take_posted().unwrap();
+    for _ in 0..QUEUE_BOUND {
+        assert_eq!(engine.post_at(press.clone(), 2.), Verdict::Queued);
+    }
+    assert_eq!(engine.post_at(press.clone(), 100.), Verdict::QueueFull);
+    let Err((Verdict::QueueFull, carried)) = engine.restore_posted(carried) else {
+        panic!("the queue has no room for the carrier's input");
+    };
+    assert_eq!(engine.posted_len(), QUEUE_BOUND);
+    assert_eq!(carried.stamps.entries[0].arrival.ms(), 1.);
+    drop(engine.take_posted().unwrap());
+    assert_eq!(engine.post_at(press, 3.), Verdict::Queued);
+    assert!(engine.restore_posted(carried).is_ok());
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.run(), Verdict::Idle);
+    let turns = engine.turns(1);
+    assert_eq!(
+        turns
+            .iter()
+            .map(|turn| turn.arrival.map(Arrival::ms))
+            .collect::<Vec<_>>(),
+        [Some(1.), Some(3.)]
+    );
+}
+
+fn legacy_shown_trace(seeded: bool) -> Result<(), Verdict> {
+    let (mut engine, revision, generation, node) = boot(7, 0);
+    let identity = engine.shown_identity();
+    let press = Event::Press { node };
+    assert_eq!(
+        engine.post_shown_at(identity, revision, generation, press.clone(), 1.),
+        Verdict::Queued
+    );
+    assert_eq!(engine.post_at(press, 2.), Verdict::Queued);
+    assert_eq!(engine.posted_len(), 2);
+    if seeded {
+        engine.replies.as_mut().unwrap().posted_stamps.entries[0].shown = None;
+    }
+    let verdict = engine.run();
+    if verdict != Verdict::Accepted {
+        return Err(verdict);
+    }
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&["count".into()]).unwrap(), ["2"]);
+    assert_eq!(
+        engine
+            .turns(1)
+            .iter()
+            .map(|t| t.arrival.map(Arrival::ms))
+            .collect::<Vec<_>>(),
+        [Some(1.), Some(2.)]
+    );
+    Ok(())
+}
+
+#[test]
+fn typed_posted_read_keeps_arrivals_and_shown_identity() {
+    assert_eq!(legacy_shown_trace(false), Ok(()));
+    assert_eq!(legacy_shown_trace(true), Err(Verdict::WrongSession));
+}
+
+#[test]
+fn legacy_posted_ordinary_read_keeps_arrivals() {
+    let (mut engine, _, _, node) = boot(7, 0);
+    for at in [1., 2.] {
+        assert_eq!(engine.post_at(Event::Press { node }, at), Verdict::Queued);
+    }
+    assert_eq!(engine.posted().iter().count(), 2);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine
+            .turns(1)
+            .iter()
+            .map(|t| t.arrival.map(Arrival::ms))
+            .collect::<Vec<_>>(),
+        [Some(1.), Some(2.)]
+    );
+}
+
+#[test]
+fn legacy_posted_length_change_restamps_awaiting_image_carriers() {
+    let (mut engine, _, _, node) = boot(7, 0);
+    let press = Event::Press { node };
+    assert_eq!(engine.post_at(press.clone(), 1.), Verdict::Queued);
+    assert_eq!(engine.post_at(press.clone(), 2.), Verdict::Queued);
+    let mut carried = std::mem::take(engine.posted());
+    carried.pop_front();
+    *engine.posted() = carried;
+    assert_eq!(engine.run(), Verdict::Accepted);
+    engine.posted().push_back(press);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine
+            .turns(1)
+            .iter()
+            .map(|t| t.arrival.map(Arrival::ms))
+            .collect::<Vec<_>>(),
+        [Some(2.), Some(2.)]
+    );
+}
+
+fn return_before_wake(
+    resident: usize,
+    seeded: bool,
+    sample: impl FnMut() -> f64 + 'static,
+) -> (Verdict, String, Verdict, String) {
+    let (mut engine, _, _, node) = boot(7, 0);
+    assert_eq!(engine.live_clock(Box::new(sample)), Verdict::Accepted);
+    assert_eq!(
+        engine.post(Event::Clock {
+            by_ms: Some(f64::from_bits(super::input::WAKE_TAG))
+        }),
+        Verdict::Queued
+    );
+    let carried = engine.take_posted().unwrap();
+    let arm = engine.armed_deadline().unwrap();
+    assert_eq!(engine.post_deadline(arm, 10.), Verdict::Queued);
+    for _ in 1..resident {
+        assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    }
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.posted().len())).is_err()
+    );
+    let start = std::time::Instant::now();
+    if seeded {
+        engine.replies.as_mut().unwrap().queue_seed = Some(super::input::QueueSeed::ReuseRawTag);
+    }
+    assert!(engine.restore_posted(carried).is_ok());
+    let visits = engine.replies.as_ref().unwrap().queue_visits;
+    assert_eq!(engine.transfer_visits, 1);
+    assert_eq!(visits, if seeded { 0 } else { resident + 1 });
+    eprintln!(
+        "resident={resident} return_visits=1 wake_visits={visits} {:?}",
+        start.elapsed()
+    );
+    let first = engine.run();
+    let after_first = engine.state(&["count".into()]).unwrap().remove(0);
+    let second = engine.run();
+    let after_second = engine.state(&["count".into()]).unwrap().remove(0);
+    for _ in 1..resident {
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+    assert_eq!(
+        engine.state(&["count".into()]).unwrap(),
+        [resident.to_string()]
+    );
+    (first, after_first, second, after_second)
+}
+
+#[test]
+fn returning_raw_clock_does_not_spend_a_newer_captured_wake() {
+    for resident in [1, 8] {
+        assert_eq!(
+            return_before_wake(resident, false, || 10.),
+            (
+                Verdict::AppRefused,
+                "0".into(),
+                Verdict::Accepted,
+                "1".into()
+            )
+        );
+    }
+    assert_eq!(
+        return_before_wake(1, true, || 10.),
+        (
+            Verdict::Accepted,
+            "1".into(),
+            Verdict::AppRefused,
+            "1".into()
+        )
+    );
+    let start = std::time::Instant::now();
+    assert_eq!(
+        return_before_wake(1, false, move || 10.
+            + start.elapsed().as_secs_f64() * 1_000.),
+        (
+            Verdict::AppRefused,
+            "0".into(),
+            Verdict::Accepted,
+            "1".into()
+        )
+    );
+}
+
+fn legacy_drain_trace<S: Answering>(
+    (mut engine, _, _, node): (Interim<S>, u64, u32, Node),
+    queued: usize,
+    seeded: bool,
+) -> Result<(), &'static str>
+where
+    Interim<S>: Engine,
+{
+    // Use the compatibility deque to exercise lengths above the admission bound.
+    engine
+        .posted()
+        .extend((0..queued).map(|_| Event::Press { node }));
+    if queued >= QUEUE_BOUND {
+        assert_eq!(engine.post(Event::Press { node }), Verdict::QueueFull);
+    }
+    engine.seed_legacy_rescan = seeded;
+    let start = std::time::Instant::now();
+    let mut runs = 0;
+    while !engine.posted().is_empty() {
+        assert_eq!(engine.run(), Verdict::Accepted);
+        runs += 1;
+    }
+    assert_eq!(runs, queued);
+    assert_eq!(
+        engine.state(&["count".into()]).unwrap(),
+        [queued.to_string()]
+    );
+    eprintln!(
+        "{queued} queued: {} visits, clock={}, shown={}, seed={seeded}, {:?}",
+        engine.legacy_visits,
+        S::Clock::SELECTED,
+        S::CAPTURES_SHOWN,
+        start.elapsed()
+    );
+    let visits = queued * (1 + usize::from(engine.uses_posted_stamps()));
+    if engine.legacy_visits > visits {
+        return Err("drain may restamp once and visits each dispatched record once");
+    }
+    assert_eq!(engine.legacy_visits, visits);
+    Ok(())
+}
+
+#[test]
+fn legacy_posted_drain_visits_each_event_once() {
+    for queued in [8, 64, 512] {
+        type ClockOnly = Interim<CapturedInputs<true, false>>;
+        type ShownOnly = Interim<CapturedInputs<false, true>>;
+        assert_eq!(legacy_drain_trace(boot(7, 0), queued, false), Ok(()));
+        assert_eq!(
+            legacy_drain_trace(boot_with(7, 0, Interim::new), queued, false),
+            Ok(())
+        );
+        assert_eq!(
+            legacy_drain_trace(boot_with(7, 0, ClockOnly::from_captured_app), queued, false),
+            Ok(())
+        );
+        assert_eq!(
+            legacy_drain_trace(boot_with(7, 0, ShownOnly::from_captured_app), queued, false),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        legacy_drain_trace(boot(7, 0), 8, true),
+        Err("drain may restamp once and visits each dispatched record once")
+    );
+}
+
+#[test]
+fn replay_does_not_use_a_later_dispatch_time_as_the_arrival_floor() {
+    let (mut live, _, _, node) = boot(7, 0);
+    let (mut replay, ..) = boot(7, 0);
+    let clock = Event::Clock { by_ms: Some(10.) };
+    assert_eq!(live.post_at(clock, 1.), Verdict::Queued);
+    assert_eq!(live.post_at(Event::Press { node }, 2.), Verdict::Queued);
+    assert_eq!(live.run(), Verdict::Accepted);
+    assert_eq!(live.run(), Verdict::Accepted);
+    for turn in live.turns(1) {
+        let Cause::Event(event) = turn.cause else {
+            panic!("an ordinary journal event")
+        };
+        assert_eq!(replay.replay_event(event, turn.arrival), Verdict::Accepted);
+    }
+    assert_eq!(live.turns(1), replay.turns(1));
+    let floor = |engine: &TestEngine| {
+        engine
+            .replies
+            .as_ref()
+            .unwrap()
+            .clock
+            .arm()
+            .unwrap()
+            .arrival
+            .map(Arrival::ms)
+    };
+    assert_eq!(live.runner.as_ref().unwrap().now_ms(), 10.);
+    assert_eq!(replay.runner.as_ref().unwrap().now_ms(), 10.);
+    assert_eq!(floor(&live), Some(2.));
+    assert_eq!(floor(&replay), floor(&live));
+}
+
+#[test]
+fn replay_refuses_to_dispatch_an_already_queued_record() {
+    let (mut engine, _, _, node) = boot(7, 0);
+    assert_eq!(engine.post_at(Event::Press { node }, 3.), Verdict::Queued);
+    let turns = engine.turns(0);
+    assert_eq!(engine.replay_event(Event::Back, None), Verdict::OutOfOrder);
+    assert_eq!(engine.posted_len(), 1);
+    assert_eq!(engine.turns(0), turns);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.turns(1)[0].arrival.map(Arrival::ms), Some(3.));
+}
+
+#[test]
+fn legacy_accessor_refuses_replacement_of_a_captured_press() {
+    let (mut engine, revision, generation, node) = boot(7, 0);
+    let Answered::Node(Some(other)) = engine
+        .sync(Question::Find {
+            test_id: "other".into(),
+        })
+        .unwrap()
+    else {
+        panic!("the second button is mounted");
+    };
+    let other_generation = engine.raw_field_generation(other).unwrap();
+    let identity = engine.shown_identity();
+    let press = Event::Press { node };
+    assert_eq!(
+        engine.post_shown_at(identity, revision, generation, press.clone(), 1.),
+        Verdict::Queued
+    );
+    let borrow = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.posted()[0] = Event::Shown {
+            revision,
+            generation: other_generation,
+            input: Box::new(Event::Press { node: other }),
+        };
+    }));
+    assert!(
+        borrow.is_err(),
+        "a captured shown input forbids the legacy borrow"
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine.turns(1)[0].cause,
+        Cause::Event(Event::Shown {
+            revision,
+            generation,
+            input: Box::new(press)
+        })
+    );
+}
+
+#[test]
+fn dropped_input_leaves_the_same_arrival_floor_after_replay() {
+    let (mut live, revision, generation, node) = boot(7, 0);
+    let (mut reopened, _, _, _) = boot(7, 0);
+    let identity = live.shown_identity();
+    let press = Event::Press { node };
+    assert_eq!(
+        live.post_shown_at(identity, revision, generation + 1, press.clone(), 10.),
+        Verdict::Queued
+    );
+    assert_eq!(live.run(), Verdict::Dropped);
+    assert!(live.turns(1).is_empty());
+    assert_eq!(live.post_at(press.clone(), 5.), reopened.post_at(press, 5.));
+    assert_eq!(live.run(), reopened.run());
+    assert_eq!(live.turns(1), reopened.turns(1));
+}
+
+#[test]
+fn carried_raw_text_uses_the_same_generation_check_as_the_engine() {
+    let (mut engine, revision, generation, node) = boot(7, 0);
+    assert_eq!(
+        engine.post(Event::Text {
+            node,
+            text: "draft".into()
+        }),
+        Verdict::Queued
+    );
+    let targets = [
+        exact_scene::Target::new(revision, node, generation),
+        exact_scene::Target::new(revision, node, generation + 1),
+        exact_scene::Target::new(revision, node + 1, generation),
+    ];
+    let resident = targets.map(|target| engine.posted_field_edit(target));
+    assert_eq!(resident, [true, false, false]);
+    let carried = engine.take_posted().unwrap();
+    assert_eq!(
+        targets.map(|target| carried.posted_field_edit(target)),
+        resident
+    );
+}
+
+fn untouched_return<S: Answering>(
+    (mut engine, _, _, node): (Interim<S>, u64, u32, Node),
+    queued: usize,
+    seeded: bool,
+) -> Result<(), usize>
+where
+    Interim<S>: Engine,
+{
+    engine.seed_second_transfer_scan = seeded;
+    if queued <= QUEUE_BOUND {
+        for _ in 0..queued {
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+        }
+    } else {
+        engine
+            .posted()
+            .extend((0..queued).map(|_| Event::Press { node }));
+    }
+    let carried = engine.take_posted().unwrap();
+    let start = std::time::Instant::now();
+    assert!(
+        engine.restore_posted(carried).is_ok(),
+        "return {queued} carried inputs to an empty FIFO"
+    );
+    eprintln!(
+        "{queued} carried: {} visits, {:?}",
+        engine.transfer_visits,
+        start.elapsed()
+    );
+    assert_eq!(engine.posted_len(), queued);
+    if engine.transfer_visits != 0 {
+        return Err(engine.transfer_visits);
+    }
+    Ok(())
+}
+
+#[test]
+fn returning_an_untouched_fifo_visits_no_carried_records() {
+    type ClockOnly = Interim<CapturedInputs<true, false>>;
+    type ShownOnly = Interim<CapturedInputs<false, true>>;
+    for queued in [8, 64, 512] {
+        assert_eq!(untouched_return(boot(7, 0), queued, false), Ok(()));
+        assert_eq!(
+            untouched_return(boot_with(7, 0, Interim::new), queued, false),
+            Ok(())
+        );
+        assert_eq!(
+            untouched_return(boot_with(7, 0, ClockOnly::from_captured_app), queued, false),
+            Ok(())
+        );
+        assert_eq!(
+            untouched_return(boot_with(7, 0, ShownOnly::from_captured_app), queued, false),
+            Ok(())
+        );
+    }
+    assert_eq!(untouched_return(boot(7, 0), 8, true), Err(16));
 }

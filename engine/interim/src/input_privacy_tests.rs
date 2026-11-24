@@ -156,6 +156,8 @@ fn sample(input: Input, timing: Timing, forget_privacy: bool) -> Vec<(u64, Surfa
         _ => engine.post_shown(shown, editor.revision, editor.generation, text),
     };
     assert_eq!(queued, Verdict::Queued, "{input:?}");
+    let carried = engine.take_posted().unwrap();
+    assert!(engine.restore_posted(carried).is_ok());
     if forget_privacy {
         engine.forget_shown_privacy();
     }
@@ -564,4 +566,148 @@ fn captured_field_reads_one_node_and_one_hint() {
             assert_eq!(meets_bound, seed == Seed::None);
         }
     }
+}
+
+#[test]
+fn legacy_posted_refuses_a_secure_edit_without_changing_it() {
+    for (captured, forget) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut engine, shown, target) = subject(Input::Text, 0);
+        let event = Event::Text {
+            node: target.node,
+            text: SECRET.into(),
+        };
+        let posted = if captured {
+            engine.post_shown(shown, target.revision, target.generation, event)
+        } else {
+            engine.post(event)
+        };
+        assert_eq!(posted, Verdict::Queued);
+        if forget {
+            engine.forget_shown_privacy();
+        }
+        let carried = engine.take_posted().unwrap();
+        assert_eq!(carried.len(), 1);
+        assert!(carried.posted_field_edit(target));
+        assert!(!carried.posted_field_edit(Target::new(
+            target.revision,
+            target.node + 1,
+            target.generation
+        )));
+        assert!(engine.restore_posted(carried).is_ok());
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.posted().len()));
+        assert_eq!(
+            read.is_err(),
+            captured || !forget,
+            "the legacy queue cannot expose a captured or secure edit"
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        let turn = serde_json::to_string(&engine.turns(1)).unwrap();
+        assert_eq!(turn.contains(SECRET), forget);
+        assert_eq!(
+            engine.state(&["saved".into()]).unwrap(),
+            [format!("\"{SECRET}\"")]
+        );
+    }
+}
+
+#[test]
+fn legacy_accessor_refuses_replacing_a_captured_press_with_password_text() {
+    let (mut engine, shown, target) = subject(Input::Text, 0);
+    let button = find_target(&mut engine, "reveal");
+    assert_eq!(
+        engine.post_shown(
+            shown,
+            button.revision,
+            button.generation,
+            Event::Press { node: button.node }
+        ),
+        Verdict::Queued
+    );
+    let borrow = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.posted()[0] = Event::Shown {
+            revision: target.revision,
+            generation: target.generation,
+            input: Box::new(Event::Text {
+                node: target.node,
+                text: SECRET.into(),
+            }),
+        };
+    }));
+    assert!(borrow.is_err());
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine.state(&["saved".into(), "revealed".into()]).unwrap(),
+        ["\"initial\"", "true"]
+    );
+}
+
+#[test]
+fn transfer_across_field_policy_installation_preserves_a_secure_edit() {
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    std::fs::write(
+        &source,
+        r#"component App
+  state saved = "initial"
+  action save(value: string)
+    saved = value
+  action press
+    saved = "pressed"
+  view
+    column
+      input type="password" value=saved input=save key=save testId="editor" aria-label="Editor"
+      button "Press" press=press testId="press"
+"#,
+    )
+    .unwrap();
+    let mut engine = Interim::new(&source, TARGET).unwrap();
+    engine.open("/").unwrap();
+    let Answered::Node(Some(press)) = engine
+        .sync(Question::Find {
+            test_id: "press".into(),
+        })
+        .unwrap()
+    else {
+        panic!("button is mounted");
+    };
+    assert_eq!(engine.post(Event::Press { node: press }), Verdict::Queued);
+    let carried = engine.take_posted().unwrap();
+    assert!(carried.stamps.entries.is_empty());
+    engine.install_field_policy();
+    let revision = engine.take_revision().unwrap().unwrap();
+    let header = revision.header;
+    let Answered::Node(Some(node)) = engine
+        .sync(Question::Find {
+            test_id: "editor".into(),
+        })
+        .unwrap()
+    else {
+        panic!("password field is mounted");
+    };
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(
+            header.session,
+            header.revision,
+            header.generation
+        )),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        engine.post(Event::Text {
+            node,
+            text: SECRET.into()
+        }),
+        Verdict::Queued
+    );
+    assert!(engine.restore_posted(carried).is_ok());
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(engine.state(&["saved".into()]).unwrap(), ["\"pressed\""]);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(
+        engine.state(&["saved".into()]).unwrap(),
+        [format!("\"{SECRET}\"")]
+    );
+    assert!(turn_cells(&engine, 1)
+        .iter()
+        .all(|(_, surface, record)| !leaks(*surface, record)));
 }

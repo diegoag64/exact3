@@ -70,14 +70,26 @@ impl<S: Answering> Interim<S> {
         {
             return true;
         }
-        matches_edit(self.at.queue.iter(), self.scene.session(), target, || {
-            // Trusted text addresses a wire node directly. Use its live generation
-            // when it still has one. A removed wire node can still have an edit waiting.
-            self.runner
-                .as_ref()
-                .and_then(|runner| runner.kernel().arena().key_of(target.node))
-                .is_none_or(|key| key.generation == target.generation)
+        self.posted_field_edit(target)
+    }
+
+    /// Whether an edit for this field is in the posted FIFO.
+    pub fn posted_field_edit(&self, target: Target) -> bool {
+        let session = self.scene.session();
+        matches_edit(self.at.queue.iter(), session, target, || {
+            self.raw_field_generation(target.node)
+                .is_none_or(|generation| generation == target.generation)
         })
+    }
+
+    pub(super) fn raw_field_generation(&self, node: Node) -> Option<u32> {
+        // Removed wire nodes can still have an edit awaiting dispatch.
+        self.runner
+            .as_ref()?
+            .kernel()
+            .arena()
+            .key_of(node)
+            .map(|key| key.generation)
     }
 
     /// The companion publisher made its current scene available, or found no change.
@@ -91,15 +103,18 @@ impl<S: Answering> Interim<S> {
 }
 
 #[inline(always)]
-fn matches_edit<'a>(
+pub(super) fn matches_edit<'a>(
     events: impl Iterator<Item = &'a Event>,
     session: u64,
     target: Target,
     raw_generation: impl Fn() -> bool,
 ) -> bool {
+    let mut raw_matches = None;
     for event in events {
         let matches = match event {
-            Event::Text { node, .. } => *node == target.node && raw_generation(),
+            Event::Text { node, .. } => {
+                *node == target.node && *raw_matches.get_or_insert_with(&raw_generation)
+            }
             Event::Shown {
                 generation, input, ..
             } => {

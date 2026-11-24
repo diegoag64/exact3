@@ -165,10 +165,14 @@ impl Engine for Seeded {
             }
             event => event,
         };
-        let verdict = self.0.post(event);
-        if self.1 == Seed::RunsNewestFirst {
-            self.0.posted().rotate_right(1);
+        if self.1 != Seed::RunsNewestFirst {
+            return self.0.post(event);
         }
+        let earlier = self.0.take_posted().unwrap();
+        let verdict = self.0.post(event);
+        let newest = self.0.take_posted().unwrap();
+        assert!(self.0.restore_posted(earlier).is_ok());
+        assert!(self.0.restore_posted(newest).is_ok());
         verdict
     }
     fn run(&mut self) -> Verdict {

@@ -166,7 +166,7 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline(always)]
-    pub(super) fn record_turn(&mut self, turn: Turn<Firing<S>>) {
+    pub(super) fn record_turn(&mut self, turn: RetainedTurn<S>) {
         self.retire_after_commit(turn.verdict == Verdict::Accepted);
         self.turns.push(turn);
     }
@@ -199,6 +199,7 @@ impl<S: Answering> Interim<S> {
             released: vec![],
             cancelled: vec![],
             url: at.url.clone(),
+            arrival: Default::default(),
         };
         self.record_turn(turn);
         verdict

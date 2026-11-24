@@ -160,7 +160,7 @@ fn the_queue_bound_keeps_sixteen_posted_events() {
         assert_eq!(engine.post(Event::Back), Verdict::Queued);
     }
     assert_eq!(engine.post(Event::Back), Verdict::QueueFull);
-    assert_eq!(engine.posted().len(), QUEUE_BOUND);
+    assert_eq!(engine.posted_len(), QUEUE_BOUND);
 }
 
 /// Extend the shared slice's edit steps with reads of the running node's colour.

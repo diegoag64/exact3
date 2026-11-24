@@ -128,6 +128,7 @@ impl Shell {
                     released: vec![],
                     cancelled: vec![],
                     url: self.url.clone(),
+                    arrival: None,
                 });
                 verdict
             }

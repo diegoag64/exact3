@@ -700,6 +700,14 @@ pub fn revision() -> Revision {
 }
 
 impl exact_session::Carries for Stub {
+    fn replay_event(
+        &mut self,
+        event: Event,
+        arrival: Option<exact_engine_api::Arrival>,
+    ) -> Verdict {
+        self.0.replay_event(event, arrival)
+    }
+
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
         self.0.replay_clock_step(firing)
     }

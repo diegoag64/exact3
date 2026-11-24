@@ -1219,7 +1219,7 @@ exact reopen 1.28d22cfba3fbec81
 
 Its record:
   error[session.not-reproduced] finding: Replaying the checkpoint gave other turn records
-    turn 0 replays as Some(Turn { index: 0, cause: Open("/"), reads: [], writes: [Write { slot: "nav", value: "[\"home\",[[\"home\",[[0,\"home\",\"/\",\"home\",[],\"\"]]]],1]", source: None }, Write { slot: "greeting", value: "\"hello\"", source: None }], verdict: Accepted, released: [1], cancelled: [], url: "/" }), not Some(Turn { index: 0, cause: Open("/"), reads: [], writes: [Write { slot: "nav", value: "[\"home\",[[\"home\",[[0,\"home\",\"/\",\"home\",[],\"\"]]]],1]", source: None }, Write { slot: "greeting", value: "\"hi\"", source: None }], verdict: Accepted, released: [1], cancelled: [], url: "/" }); the app or the engine changed since
+    turn 0 replays as Some(Turn { index: 0, cause: Open("/"), reads: [], writes: [Write { slot: "nav", value: "[\"home\",[[\"home\",[[0,\"home\",\"/\",\"home\",[],\"\"]]]],1]", source: None }, Write { slot: "greeting", value: "\"hello\"", source: None }], verdict: Accepted, released: [1], cancelled: [], url: "/", arrival: None }), not Some(Turn { index: 0, cause: Open("/"), reads: [], writes: [Write { slot: "nav", value: "[\"home\",[[\"home\",[[0,\"home\",\"/\",\"home\",[],\"\"]]]],1]", source: None }, Write { slot: "greeting", value: "\"hi\"", source: None }], verdict: Accepted, released: [1], cancelled: [], url: "/", arrival: None }); the app or the engine changed since
     lost      Nothing ran.
     fix       Read the rule for session.not-reproduced: exact explain session.not-reproduced [a step to complete]
     doc       diag/REFERENCE.md#session.not-reproduced

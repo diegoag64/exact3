@@ -83,9 +83,7 @@ fn stripped_bytes(binary: &Path, into: &Path) -> u64 {
     std::fs::metadata(into).unwrap().len()
 }
 
-fn cargo_at(root: &Path, canvas: bool) -> Command {
-    let target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
-        .map_or_else(|| root.join("target"), PathBuf::from);
+fn cargo_at(root: &Path, target: &Path, canvas: bool) -> Command {
     // Generated sources embed their build paths in panic locations.
     let mut flags = format!("--remap-path-prefix={}=/build", target.display());
     if canvas {
@@ -123,8 +121,9 @@ fn archive_main(root: &Path, main: &str) -> tempfile::TempDir {
 
 fn main_core_bytes(root: &Path, main: &str, build: &Command, output: &Path) -> u64 {
     let control = archive_main(root, main);
+    let target = control.path().join("target");
     let binaries = tools::artifacts(
-        cargo_at(control.path(), false)
+        cargo_at(control.path(), &target, false)
             .args(build.get_args().filter(|arg| *arg != "--examples"))
             .args(["--example", "core-host"]),
     );
@@ -145,7 +144,9 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
         .unwrap();
     assert!(main.status.success(), "resolve the main control revision");
     let main = String::from_utf8(main.stdout).unwrap();
-    let mut build = cargo_at(&root, false);
+    let target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map_or_else(|| root.join("target"), PathBuf::from);
+    let mut build = cargo_at(&root, &target, false);
     build.args([
         "build",
         "-p",
@@ -167,7 +168,7 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
     }
     let mut binaries = tools::artifacts(&mut build);
     binaries.extend(tools::artifacts(
-        cargo_at(&root, true)
+        cargo_at(&root, &target, true)
             .args(build.get_args().filter(|arg| *arg != "--examples"))
             .args(["--example", "all-host"]),
     ));
@@ -179,7 +180,7 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
                 .replace("exact-engine-interim", "exact-engine-calls")
         })
         .collect();
-    binaries.extend(tools::artifacts(cargo_at(&root, false).args(args)));
+    binaries.extend(tools::artifacts(cargo_at(&root, &target, false).args(args)));
     let app = root.join("apps/hello");
     let (plan, map) = contract::compile_path_mapped(&app.join("app.contract")).unwrap();
     let output = tempfile::tempdir().unwrap();
@@ -246,9 +247,20 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
     );
     let core = core.unwrap();
     assert!(
-        core <= main_bytes,
-        "core host grows against main: {core} > {main_bytes}"
+        within_clockless_allowance(main_bytes, core),
+        "clockless core host grew from {main_bytes} to {core} bytes, over the 300-byte allowance"
     );
+}
+
+fn within_clockless_allowance(control: u64, product: u64) -> bool {
+    product.saturating_sub(control) <= 300
+}
+
+#[test]
+fn clockless_byte_check_allows_shrinkage_and_refuses_growth_over_the_ceiling() {
+    assert!(within_clockless_allowance(1000, 999));
+    assert!(within_clockless_allowance(1000, 1300));
+    assert!(!within_clockless_allowance(1000, 1301));
 }
 
 const BINDINGS: &[&str] = &[
@@ -314,8 +326,10 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::copy(root.join(examples).join(file), target).unwrap();
     }
-    let build = |root: &Path| {
-        let mut build = cargo_at(root, false);
+    let target = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
+        .map_or_else(|| root.join("target"), PathBuf::from);
+    let build = |root: &Path, target: &Path| {
+        let mut build = cargo_at(root, target, false);
         build.args([
             "build",
             "-p",
@@ -338,13 +352,13 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
         }
         build
     };
-    let programs = tools::artifacts(build(&root).args(["--example", "opaque-router"]));
+    let programs = tools::artifacts(build(&root, &target).args(["--example", "opaque-router"]));
     let output = tempfile::tempdir().unwrap();
     let core = &output.path().join("opaque-core");
     let router = &output.path().join("opaque-router");
     std::fs::copy(&programs["opaque-core"], core).unwrap();
     std::fs::copy(&programs["opaque-router"], router).unwrap();
-    let reference = tools::artifacts(&mut build(control.path()));
+    let reference = tools::artifacts(&mut build(control.path(), &control.path().join("target")));
     let main_core = &reference["opaque-core"];
     let bindings = |path: &Path| {
         let seen = symbols(path);

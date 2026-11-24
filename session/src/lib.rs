@@ -55,7 +55,7 @@ pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>,
 pub use exact_session_api as api;
 
 use api::{send, Code, Op, Refused, Reply, Request};
-use exact_engine_api::{Call, Calls, Engine, Verdict};
+use exact_engine_api::{Arrival, Call, Calls, Engine, Event, Verdict};
 use exact_engine_calls::{AppSources, CapturedAppSources};
 use exact_engine_interim::{Answering, Calling, CapturedInputs, Interim};
 use exact_scene::{Side, Tables, TextColour};
@@ -134,6 +134,8 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
+    /// Execute an ordinary journaled event and restore its original recording.
+    fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict;
     /// Replay a captured wake already admitted by the journal's original engine.
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict;
     /// Save an admitted reply before its body moves to the runner.
@@ -149,6 +151,10 @@ impl<S: Answering> Carries for Interim<S>
 where
     Interim<S>: Engine<Capability = exact_engine_interim::Capability>,
 {
+    fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict {
+        Interim::replay_event(self, event, arrival)
+    }
+
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
         Interim::replay_clock_step(self, firing)
     }
@@ -178,6 +184,10 @@ impl<const CLOCK: bool, const SHOWN: bool> SessionCalls for CapturedAppSources<C
 }
 
 impl<S: SessionCalls> Carries for Calling<S> {
+    fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict {
+        Interim::replay_event(self, event, arrival)
+    }
+
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
         Interim::replay_clock_step(self, firing)
     }

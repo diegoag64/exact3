@@ -25,6 +25,9 @@ pub struct Recorded {
     /// The checkpoint the turn ends at.
     pub checkpoint: String,
     pub input: Input,
+    /// The session clock reading carried by the posted input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<exact_engine_api::Arrival>,
     pub handler: Handler,
     pub writes: Vec<Written>,
     pub issued: Vec<Issued>,
@@ -223,6 +226,9 @@ impl Display for Recorded {
         }
         writeln!(f, "turn {} at {}", self.turn, self.checkpoint)?;
         writeln!(f, "  input {}\n  handler {}", self.input, self.handler)?;
+        if let Some(arrival) = self.arrival {
+            writeln!(f, "  arrival {} ms", arrival.ms())?;
+        }
         for w in &self.writes {
             writeln!(f, "  write {w}")?;
         }

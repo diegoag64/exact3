@@ -3,7 +3,9 @@
 mod support;
 
 use exact_engine_slice::Report;
-use support::{app, interim, Scratch};
+use exact_session::client::Client;
+use std::path::Path;
+use support::{copy_app, proxy, Scratch, Seed};
 
 /// Each step's name, whether it holds, and the observations that failed.
 fn outcomes(report: &Report) -> Vec<(String, bool, Vec<String>)> {
@@ -15,12 +17,30 @@ fn outcomes(report: &Report) -> Vec<(String, bool, Vec<String>)> {
         .collect()
 }
 
+fn session(scratch: &Scratch, app: &Path, seed: Option<Seed>) -> Client {
+    let backend = scratch.0.join("s");
+    let backend = scratch.start_with("s", exact_session::interim_for(app, &backend));
+    let front = if let Some(seed) = seed {
+        let front = scratch.0.join("front");
+        proxy(&front, &backend, seed);
+        front
+    } else {
+        backend
+    };
+    Client::connect(&front).unwrap()
+}
+
 #[test]
 fn notes_slice() {
-    let direct = exact_engine_slice::run(&mut interim(), &app()).expect("slice.toml reads");
     let scratch = Scratch::new("slice");
-    let mut client = scratch.session();
-    let report = exact_engine_slice::run(&mut client, &app()).expect("slice.toml reads");
+    let direct_app = scratch.0.join("direct");
+    let served_app = scratch.0.join("served");
+    copy_app(&direct_app);
+    copy_app(&served_app);
+    let mut interim = exact_session::interim(&direct_app).expect("the notes app compiles");
+    let direct = exact_engine_slice::run(&mut interim, &direct_app).expect("slice.toml reads");
+    let mut client = session(&scratch, &served_app, None);
+    let report = exact_engine_slice::run(&mut client, &served_app).expect("slice.toml reads");
     support::print(&report);
     let failures = report.failures();
     assert!(failures.is_empty(), "{failures:#?}");
@@ -35,8 +55,10 @@ fn notes_slice() {
 #[test]
 fn seeded_the_transport_delivers_two_requests_out_of_order() {
     let scratch = Scratch::new("reorder");
-    let mut client = scratch.through(support::Seed::Reorders);
-    let report = exact_engine_slice::run(&mut client, &app()).expect("slice.toml reads");
+    let app = scratch.0.join("served");
+    copy_app(&app);
+    let mut client = session(&scratch, &app, Some(Seed::Reorders));
+    let report = exact_engine_slice::run(&mut client, &app).expect("slice.toml reads");
     let wrong: Vec<_> = report.0.iter().filter(|o| o.wrong().is_some()).collect();
     assert_eq!(
         wrong

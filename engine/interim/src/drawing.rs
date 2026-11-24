@@ -486,7 +486,9 @@ impl<S: Answering> Engine for Drawing<S> {
                     .pop_posted::<false>(&mut false)
                     .expect("queued native input")
                 {
-                    Ok(event) => self.core.turn(Cause::Event(event), |_| Verdict::Dropped),
+                    Ok((event, arrival)) => self.core.with_posted_arrival(arrival, |engine| {
+                        engine.turn(Cause::Event(event), |_| Verdict::Dropped)
+                    }),
                     Err(verdict) => verdict,
                 };
             }
@@ -515,18 +517,17 @@ impl<S: Answering> Engine for Drawing<S> {
                     )
                     .expect("queued revision input")
                 {
-                    Ok(Event::Shown { .. }) => Verdict::Dropped,
-                    Ok(event) => {
+                    Ok((Event::Shown { .. }, _)) => Verdict::Dropped,
+                    Ok((event, arrival)) => self.core.with_posted_arrival(arrival, |engine| {
                         #[cfg(exact_native)]
                         if secure {
-                            return self
-                                .core
+                            return engine
                                 .private_turn(Cause::Event(record::mask_capture(event)), |_| {
                                     Verdict::Dropped
                                 });
                         }
-                        self.core.turn(Cause::Event(event), |_| Verdict::Dropped)
-                    }
+                        engine.turn(Cause::Event(event), |_| Verdict::Dropped)
+                    }),
                     Err(verdict) => verdict,
                 };
             };

@@ -111,6 +111,7 @@ impl<E: Engine, C: CountTurns<E>> Engine for Loaded<E, C> {
                 released: vec![],
                 cancelled: vec![],
                 url: self.engine.url(),
+                arrival: None,
             };
             self.refused.push((at, turn));
             return queued;

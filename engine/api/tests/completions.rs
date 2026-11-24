@@ -71,9 +71,10 @@ fn closed_clock(firing: exact_engine_api::ClockFiring) {
         now_ms,
         step,
         live,
+        arrival,
     } = firing;
     if let Some(exact_engine_api::LiveClockStep { cutoff_ms, samples }) = live {
-        let _ = (cutoff_ms, samples);
+        let _ = (cutoff_ms, samples, arrival);
     }
     let exact_engine_api::ArmedDeadline {
         time,

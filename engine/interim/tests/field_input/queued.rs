@@ -187,7 +187,7 @@ fn clearing_raw_input_clears_the_query() {
         Target::new(field.revision, field.node, field.generation + 1),
         false,
     );
-    engine.posted().clear();
+    drop(engine.take_posted().unwrap());
     check(&engine, field, false);
     assert_eq!(engine.run(), Verdict::Idle);
     assert_eq!(engine.post(raw()), Verdict::Queued);

@@ -2,13 +2,14 @@ use super::*;
 #[cfg(exact_native)]
 use exact_scene::Target;
 
-// Each set bit marks a FIFO position admitted under this construction.
+// Capturing the construction retires the legacy shown receiver.
 #[doc(hidden)]
 #[derive(Default)]
-pub struct ShownQueue(
-    Option<u32>,
-    #[cfg(all(test, exact_native))] crate::native_tests::Seed,
-);
+pub struct ShownQueue {
+    pub(super) queued: Option<usize>,
+    #[cfg(all(test, exact_native))]
+    seed: crate::native_tests::Seed,
+}
 
 #[cfg(exact_native)]
 const _: () = assert!(QUEUE_BOUND <= u16::BITS as usize);
@@ -23,7 +24,7 @@ impl<S: Answering> Interim<S> {
         book.clock
             .shown_mut()
             .expect("selected shown receiver")
-            .0
+            .queued
             .get_or_insert(0);
         ShownIdentity {
             construction: book.epoch.construction(session),
@@ -47,28 +48,16 @@ impl<S: Answering> Interim<S> {
                 .replies
                 .as_ref()
                 .and_then(|book| book.clock.shown())
-                .is_some_and(|q| q.0.is_some())
+                .is_some_and(|q| q.queued.is_some())
     }
 
     #[inline(always)]
-    pub(super) fn transfer_shown(&self) {
-        let empty = self
-            .replies
-            .as_ref()
-            .and_then(|book| book.clock.shown())
-            .and_then(|q| q.0)
-            .unwrap_or(0)
-            == 0;
-        #[cfg(exact_native)]
-        let empty = empty && self.input_slots.secure_positions == 0;
-        assert!(
-            empty,
-            "run captured shown inputs before moving the host queue"
-        );
-    }
-
-    #[inline(always)]
-    pub(super) fn enqueue(&mut self, event: Event) -> Verdict {
+    pub(super) fn enqueue_input(
+        &mut self,
+        event: Event,
+        shown: Option<ShownIdentity>,
+        time: InputTime,
+    ) -> Verdict {
         #[cfg(exact_native)]
         if let Event::Native {
             kind: exact_scene::NativeEvent::Key,
@@ -87,27 +76,74 @@ impl<S: Answering> Interim<S> {
                 return Verdict::AppRefused;
             }
         }
-        if self.at.queue.len() >= QUEUE_BOUND {
+        if self.posted_len() >= QUEUE_BOUND {
             return Verdict::QueueFull;
         }
-        #[cfg(exact_native)]
-        if self
-            .input_slots
-            .capture
-            .is_some_and(|capture| capture(self, record::Capture::Input(&event)))
-        {
-            self.input_slots.secure_positions |= 1 << self.at.queue.len();
-        }
-        self.at.queue.push_back(event);
+        let sample = match time {
+            InputTime::Host(at_ms) => self.admit_arrival(at_ms),
+            InputTime::Recorded(None) => self.admit_arrival(None),
+            InputTime::Recorded(Some(at))
+                if S::Clock::SELECTED && (0. ..=exact_runner::MAX_CLOCK_MS).contains(&at.ms()) =>
+            {
+                Ok(Stamp::<S>::from_sample(at))
+            }
+            InputTime::Recorded(Some(_)) => Err(Verdict::AppRefused),
+        };
+        let arrival = match sample {
+            Ok(arrival) => arrival,
+            Err(verdict) => return verdict,
+        };
+        self.push_posted(event, arrival, shown);
         Verdict::Queued
     }
 
-    fn queue_shown(
+    #[inline(always)]
+    pub(super) fn push_posted(
+        &mut self,
+        event: Event,
+        arrival: Stamp<S>,
+        shown: Option<ShownIdentity>,
+    ) {
+        #[cfg(not(exact_native))]
+        let secure = false;
+        #[cfg(exact_native)]
+        let secure = self
+            .input_slots
+            .capture
+            .is_some_and(|capture| capture(self, record::Capture::Input(&event)));
+        if self.uses_posted_stamps() {
+            self.sync_posted_stamps();
+            let book = self.replies.get_or_insert_with(Default::default);
+            let stamps = &mut book.posted_stamps;
+            stamps.entries.push_back(posted::InputStamp::new(
+                arrival,
+                Shown::<S>::from_shown(shown),
+                secure,
+            ));
+            #[cfg(exact_native)]
+            {
+                stamps.secure += usize::from(secure);
+            }
+            if S::CAPTURES_SHOWN && shown.is_some() {
+                *book
+                    .clock
+                    .shown_mut()
+                    .unwrap()
+                    .queued
+                    .as_mut()
+                    .expect("captured shown input") += 1;
+            }
+        }
+        self.at.queue.push_back(event);
+    }
+
+    pub(super) fn queue_shown(
         &mut self,
         identity: ShownIdentity,
         revision: u64,
         generation: u32,
         input: Event,
+        at_ms: Option<f64>,
     ) -> Verdict {
         if let Err(verdict) = self.check_shown(identity) {
             return verdict;
@@ -116,51 +152,84 @@ impl<S: Answering> Interim<S> {
         if self.input_slots.submit.is_none() && matches!(&input, Event::Submit { .. }) {
             return Verdict::AppRefused;
         }
-        let index = self.at.queue.len();
-        let verdict = self.enqueue(Event::Shown {
-            revision,
-            generation,
-            input: Box::new(input),
-        });
-        if verdict == Verdict::Queued {
-            let queue = self
-                .replies
-                .as_mut()
-                .and_then(|book| book.clock.shown_mut())
-                .unwrap();
-            *queue.0.as_mut().unwrap() |= 1 << index;
-        }
-        verdict
+        self.enqueue_input(
+            Event::Shown {
+                revision,
+                generation,
+                input: Box::new(input),
+            },
+            Some(identity),
+            InputTime::Host(at_ms),
+        )
     }
 
     #[inline(always)]
     pub(super) fn pop_posted<const DISPATCH: bool>(
         &mut self,
         #[cfg(exact_native)] shown_secure: &mut bool,
-    ) -> Option<Result<Event, Verdict>> {
+    ) -> Option<Result<(Event, Stamp<S>), Verdict>> {
+        self.sync_posted_stamps();
         let event = self.at.queue.pop_front()?;
+        #[cfg(test)]
+        {
+            self.legacy_visits += 1;
+        }
+        let stamp: posted::InputStamp<Stamp<S>, Shown<S>> = if self.uses_posted_stamps() {
+            let book = self.replies.as_mut().expect("an admitted stamp");
+            let stamps = &mut book.posted_stamps;
+            let stamp = stamps
+                .entries
+                .pop_front()
+                .expect("a stamp for the queued event");
+            #[cfg(exact_native)]
+            {
+                stamps.secure -= usize::from(stamp.secure);
+            }
+            if stamp.shown.identity().is_some() {
+                *book
+                    .clock
+                    .shown_mut()
+                    .unwrap()
+                    .queued
+                    .as_mut()
+                    .expect("captured shown input") -= 1;
+            }
+            stamp
+        } else {
+            Default::default()
+        };
         #[cfg(exact_native)]
         {
-            *shown_secure = self.input_slots.secure_positions & 1 != 0;
-            self.input_slots.secure_positions >>= 1;
+            *shown_secure = stamp.secure;
         }
-        if let Some(queued) = self
-            .replies
-            .as_mut()
-            .and_then(|book| book.clock.shown_mut())
-            .and_then(|queue| queue.0.as_mut())
-        {
-            let captured = *queued & 1 != 0;
-            *queued >>= 1;
-            if !captured && requires_capture(&event) {
-                return Some(Err(Verdict::WrongSession));
-            }
+        let (arrival, shown) = (stamp.arrival, stamp.shown);
+        if shown.identity().is_some() {
             #[cfg(exact_native)]
-            if DISPATCH && captured {
-                return Some(self.admit_core_shown_native(event));
+            if DISPATCH {
+                return Some(self.with_native_posted_arrival(event, arrival));
             }
+        } else if requires_capture(&event)
+            && self
+                .replies
+                .as_ref()
+                .and_then(|book| book.clock.shown())
+                .is_some_and(|q| q.queued.is_some())
+        {
+            return Some(Err(Verdict::WrongSession));
         }
-        Some(Ok(event))
+        Some(Ok((event, arrival)))
+    }
+
+    #[cfg(exact_native)]
+    fn with_native_posted_arrival(
+        &mut self,
+        event: Event,
+        arrival: Stamp<S>,
+    ) -> Result<(Event, Stamp<S>), Verdict> {
+        let before = self.turns.len();
+        let result = self.admit_core_shown_native(event);
+        self.record_arrival_from(before, arrival);
+        result.map(|event| (event, arrival))
     }
 
     pub(super) fn construction(
@@ -192,7 +261,7 @@ macro_rules! shown_inputs {
         fn post_shown(
             &mut self, identity: ShownIdentity, revision: u64, generation: u32, input: Event,
         ) -> Verdict {
-            self.queue_shown(identity, revision, generation, input)
+            self.queue_shown(identity, revision, generation, input, None)
         }
     } };
 }
@@ -266,7 +335,7 @@ impl<S: Answering> Interim<S> {
     #[inline(always)]
     fn check_shown(&self, identity: ShownIdentity) -> Result<(), Verdict> {
         let book = self.construction(&identity.construction)?;
-        if book.clock.shown().is_some_and(|q| q.0.is_some()) {
+        if book.clock.shown().is_some_and(|q| q.queued.is_some()) {
             Ok(())
         } else {
             Err(Verdict::StaleGeneration)
@@ -343,7 +412,7 @@ impl<S: CapturesShown> Interim<S> {
         if let Err(verdict) = self.check_shown(identity) {
             return verdict;
         }
-        if !self.at.queue.is_empty() {
+        if !self.posted_is_empty() {
             return Verdict::OutOfOrder;
         }
         if target.revision == 0 || self.runner.is_none() {
@@ -400,34 +469,40 @@ impl<S: Answering> Interim<S> {
                 .replies
                 .as_ref()
                 .and_then(|book| book.clock.shown())
-                .and_then(|q| q.0)
-                .is_none()
+                .is_none_or(|q| q.queued.is_none())
             || !matches!(self.at.queue.front(), Some(Event::Shown { input, .. }) if matches!(**input, Event::Submit { .. }))
         {
             return None;
         }
-        let Some(Ok(Event::Shown {
+        let (event, arrival) = match self.pop_posted::<false>(&mut false) {
+            Some(Ok(record)) => record,
+            Some(Err(verdict)) => return Some(verdict),
+            None => unreachable!("the queue contains a Submit"),
+        };
+        let Event::Shown {
             revision,
             generation,
             input,
-        })) = self.pop_posted::<false>(&mut false)
+        } = event
         else {
-            return Some(Verdict::WrongSession);
+            unreachable!("the head is a shown Submit");
         };
         let Event::Submit { target } = *input else {
             unreachable!()
         };
-        let verdict = self
-            .input_slots
-            .submit
-            .map_or(Verdict::AppRefused, |receive| {
-                receive(input_slots::field_submit::Input::Companion(
-                    self,
-                    Target::new(revision, target.node, generation),
-                    &target,
-                    Some(companion),
-                ))
-            });
+        let verdict = self.with_posted_arrival(arrival, |engine| {
+            engine
+                .input_slots
+                .submit
+                .map_or(Verdict::AppRefused, |receive| {
+                    receive(input_slots::field_submit::Input::Companion(
+                        engine,
+                        Target::new(revision, target.node, generation),
+                        &target,
+                        Some(companion),
+                    ))
+                })
+        });
         Some(verdict)
     }
 
@@ -533,7 +608,7 @@ impl<S: Answering> Interim<S> {
         self.replies
             .as_ref()
             .and_then(|book| book.clock.shown())
-            .map_or_else(Default::default, |queue| queue.1)
+            .map_or_else(Default::default, |queue| queue.seed)
     }
 
     pub(super) fn seed_native(&mut self, seed: crate::native_tests::Seed) {
@@ -541,10 +616,14 @@ impl<S: Answering> Interim<S> {
             .as_mut()
             .and_then(|book| book.clock.shown_mut())
             .expect("the fixture has captured shown input")
-            .1 = seed;
+            .seed = seed;
     }
 
     pub(super) fn forget_shown_privacy(&mut self) {
-        self.input_slots.secure_positions = 0;
+        let stamps = &mut self.replies.as_mut().unwrap().posted_stamps;
+        for stamp in &mut stamps.entries {
+            stamp.secure = false;
+        }
+        stamps.secure = 0;
     }
 }

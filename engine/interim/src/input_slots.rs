@@ -38,7 +38,6 @@ pub(super) struct InputSlots<S: Answering> {
     pub(super) fields: Option<Box<dyn field_edit_queue::FieldProgress>>,
     pub(super) capture: Option<Capture<S>>,
     pub(super) companion_secure: bool,
-    pub(super) secure_positions: u16,
     #[cfg(test)]
     pub(super) reader_fallback: [usize; 2],
     #[cfg(test)]
@@ -61,7 +60,6 @@ impl<S: Answering> Default for InputSlots<S> {
             fields: None,
             capture: None,
             companion_secure: false,
-            secure_positions: 0,
             #[cfg(test)]
             reader_fallback: [0; 2],
             #[cfg(test)]

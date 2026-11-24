@@ -10,8 +10,8 @@ use crate::Carries;
 #[path = "selection.rs"]
 mod selection;
 use exact_engine_api::{
-    Answered, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket, Verdict,
-    Viewport, Work,
+    Answered, Arrival, CallFailure, CapabilityInfo, Cause, Engine, Event, Question, Reply, Ticket,
+    Verdict, Viewport, Work,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -41,12 +41,27 @@ pub(crate) struct Asked {
 #[derive(Clone, Debug)]
 enum Entry {
     Open(String),
-    Event(Event),
+    Event(Event, Option<Arrival>),
     Clock(Box<exact_engine_api::ClockFiring>),
     /// `None`: the turn was a delivery the session did not make, so it cannot replay it.
     Deliver(Ticket, Option<Reply>),
     /// An edit the engine recorded as a turn; the session replays its own between turns.
     Edit,
+}
+impl Entry {
+    fn digest(&self, prefix: u64) -> u64 {
+        // Checkpoint identity depends on the replay input, independent of its ingress reading.
+        let input = match self {
+            Self::Event(event, _) => format!("Event({event:?})"),
+            Self::Clock(firing) => {
+                let (arm, now_ms, step, live) =
+                    (&firing.arm, firing.now_ms, firing.step, &firing.live);
+                format!("Clock(ClockFiring {{ arm: {arm:?}, now_ms: {now_ms:?}, step: {step:?}, live: {live:?} }})")
+            }
+            entry => format!("{entry:?}"),
+        };
+        crate::digest(prefix, input.as_bytes())
+    }
 }
 /// Every capability the engine released, with its work, and the work not yet answered or
 /// cancelled.
@@ -164,6 +179,8 @@ pub(crate) struct State<E: Engine> {
     source_shifts: Vec<(usize, crate::authored::Shift)>,
     #[cfg(test)]
     ignore_cursor: bool,
+    #[cfg(test)]
+    run_refused_input: bool,
     /// `digests[n]`: of the journal's first `n` entries, how many moved the session, and
     /// their digest. Replay sees refused commits too. A refused input that spent a
     /// timer advances the checkpoint with the firing (LLP 1172.005 E12).
@@ -226,6 +243,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             source_shifts: vec![],
             #[cfg(test)]
             ignore_cursor: false,
+            #[cfg(test)]
+            run_refused_input: false,
             digests,
             books,
             #[cfg(test)]
@@ -352,10 +371,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Op::Screen => Answer::Screen(self.engine.screen()),
             Op::Show(target) => return Ok(Answer::Shown(self.show(target))),
             Op::Post(event) => Answer::Verdict(self.engine.post(event)),
-            Op::Input(event) => Answer::Verdict(match self.engine.post(event) {
-                Verdict::Queued => self.engine.run(),
-                refused => refused,
-            }),
+            Op::Input(event) => {
+                let posted = self.engine.post(event);
+                let queued = posted == Verdict::Queued;
+                #[cfg(test)]
+                let queued = queued || self.run_refused_input;
+                Answer::Verdict(if queued { self.engine.run() } else { posted })
+            }
             Op::Resize(viewport) => Answer::Verdict(self.engine.resize(viewport)),
             Op::Refuse(shown) => Answer::Verdict(self.engine.refuse(shown)),
             Op::Acknowledge(shown) => Answer::Verdict(self.engine.acknowledge(shown)),
@@ -550,7 +572,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 && matches!(&turn.cause, Cause::Event(event) if !matches!(event, Event::Clock { .. }));
             let entry = match turn.cause {
                 Cause::Open(url) => Entry::Open(url),
-                Cause::Event(event) => Entry::Event(event),
+                Cause::Event(event) => Entry::Event(event, turn.arrival),
                 Cause::ClockFired(firing) => Entry::Clock(firing),
                 Cause::Deliver(ticket) => Entry::Deliver(ticket, reply.take()),
                 Cause::Edit(_) => Entry::Edit,
@@ -558,10 +580,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             let (moved, at) = self.digests[self.journal.len()];
             self.digests.push(match unchanged {
                 true => (moved, at),
-                false => (
-                    moved + 1,
-                    crate::digest(at, format!("{entry:?}").as_bytes()),
-                ),
+                false => (moved + 1, entry.digest(at)),
             });
             self.journal.push(entry);
             self.revisions.push(self.seen);
@@ -1101,9 +1120,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Entry::Open(url) => {
                     let _ = engine.open(url);
                 }
-                Entry::Event(event) => {
-                    engine.post(event.clone());
-                    engine.run();
+                Entry::Event(event, arrival) => {
+                    engine.replay_event(event.clone(), *arrival);
                 }
                 Entry::Clock(firing) => {
                     let verdict = engine.replay_clock_step(firing);

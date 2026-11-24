@@ -6,7 +6,9 @@
 use exact_apple_inputs as _;
 use exact_apple_session as _;
 use exact_engine_api::{Metrics, Platform};
-use exact_engine_interim::{Interim, Linked, Links, DEFAULT_VIEWPORT};
+use exact_engine_interim::{
+    checked_router, Interim, Linked, RouterSelection, SelectedRouter, DEFAULT_VIEWPORT,
+};
 use exact_session_verify::api::{Evidence, Fact, Outcome, Receipt};
 use exact_session_verify::{verify, Built, Options};
 use std::ffi::c_void;
@@ -65,8 +67,13 @@ fn device(plan: &[u8], session: u64) -> Result<Interim, String> {
 
 /// The seed: a host whose selection gives the runner its own router, unchecked.
 fn unchecked(plan: &[u8], session: u64) -> Result<Interim, String> {
+    // The checked selection's other parts, over the factory the runner links for itself.
+    fn own(selection: &RouterSelection) -> SelectedRouter {
+        let factory = exact_runner::RunnerLinks::ALL.router.expect("the runner links a router");
+        SelectedRouter { factory, ..checked_router(selection) }
+    }
     let mut linked = selected(plan)?;
-    linked.0.router = linked.0.router.and(Links::ALL.router);
+    linked.0.router = linked.0.router.map(|_| own as _);
     built(plan, session, linked)
 }
 

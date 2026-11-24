@@ -8,7 +8,10 @@ mod input;
 #[cfg(test)]
 mod input_identity_tests;
 pub use input::{ScrollRouterValue, Selected};
+mod posted;
 mod record;
+pub use posted::PostedTransfer;
+use posted::{ArrivalStamp, InputTime, RetainedTurn, Shown, ShownStamp, Stamp};
 pub use record::{Declaration, Detail, Place};
 mod why;
 pub use why::Exclusion;
@@ -146,9 +149,6 @@ impl<S: Answering> Calling<S> {
     fn interim(&mut self) -> &mut Interim<S> {
         &mut self.0
     }
-    fn input_event(&mut self, event: Event, within: bool) -> Verdict {
-        self.0.input_event(event, within)
-    }
     pub fn scrollable(&self) -> Vec<Node> {
         self.0.scrollable()
     }
@@ -199,7 +199,15 @@ pub struct Interim<S: Answering = Declared> {
     viewport: Viewport,
     runner: Option<Runner<S>>,
     at: Ledger,
-    turns: Vec<Turn<Firing<S>>>,
+    turns: Vec<RetainedTurn<S>>,
+    #[cfg(test)]
+    transfer_visits: usize,
+    #[cfg(test)]
+    legacy_visits: usize,
+    #[cfg(test)]
+    seed_legacy_rescan: bool,
+    #[cfg(test)]
+    seed_second_transfer_scan: bool,
     encoded_slots: slots::EncodedSlots,
     #[cfg(any(debug_assertions, exact_slot_tests))]
     slot_work: slots::Work,
@@ -433,6 +441,14 @@ impl<S: Answering> Interim<S> {
             runner: None,
             at: Ledger::default(),
             turns: Vec::new(),
+            #[cfg(test)]
+            transfer_visits: 0,
+            #[cfg(test)]
+            legacy_visits: 0,
+            #[cfg(test)]
+            seed_legacy_rescan: false,
+            #[cfg(test)]
+            seed_second_transfer_scan: false,
             encoded_slots: Default::default(),
             #[cfg(any(debug_assertions, exact_slot_tests))]
             slot_work: Default::default(),
@@ -472,21 +488,6 @@ impl<S: Answering> Interim<S> {
             ..presented_stack::facts(&self.at, facts)
         };
         self.scene.walk(runner.kernel(), &facts).map(Some)
-    }
-    /// Borrow the ordinary host queue for transfer after dispatching captured inputs.
-    #[inline]
-    pub fn posted(&mut self) -> &mut VecDeque<Event> {
-        if S::Clock::SELECTED {
-            assert!(
-                self.replies
-                    .as_ref()
-                    .and_then(|book| book.clock.arm())
-                    .is_none_or(|arm| !arm.has_wakes()),
-                "run captured deadline inputs before moving the host queue"
-            );
-        }
-        self.transfer_shown();
-        &mut self.at.queue
     }
     fn slots(&self) -> Vec<(String, String)> {
         self.plan
@@ -573,6 +574,7 @@ impl<S: Answering> Interim<S> {
             released,
             cancelled,
             url: self.at.url.clone(),
+            arrival: Default::default(),
         });
         verdict
     }
@@ -680,18 +682,25 @@ fn committed<T>(cause: &mut Option<String>, result: Result<T, RunnerError>) -> V
         }
     }
 }
-macro_rules! engine {
-    ($($head:tt)*) => { $($head)* {
-    type Capability = Capability;
-    fn info(capability: &Capability) -> CapabilityInfo {
-        capability.info()
+impl<S: Answering> Interim<S> {
+    fn posted_turns(&self, from: u64) -> Vec<Turn> {
+        self.turns
+            .iter()
+            .skip(from as usize)
+            .cloned()
+            .map(|turn| turn.map_record(ClockRecord::into_firing, Stamp::<S>::export))
+            .collect()
     }
-    fn post(&mut self, event: Event) -> Verdict {
+
+    fn post_input(&mut self, event: Event, time: InputTime) -> Verdict {
         #[cfg(exact_native)]
         if matches!(&event, Event::Submit { .. }) {
-            return self.input_slots.submit.map_or(Verdict::AppRefused, |receive| {
-                receive(input_slots::field_submit::Input::Raw)
-            });
+            return self
+                .input_slots
+                .submit
+                .map_or(Verdict::AppRefused, |receive| {
+                    receive(input_slots::field_submit::Input::Raw)
+                });
         }
         if self.refuses_raw_shown(&event) {
             return Verdict::WrongSession;
@@ -699,12 +708,12 @@ macro_rules! engine {
         if self.refuses_raw_clock(&event) {
             return Verdict::AppRefused;
         }
-        self.enqueue(event)
+        self.enqueue_input(event, None, time)
     }
-    fn run(&mut self) -> Verdict {
+    fn run_posted(&mut self, input: impl FnOnce(&mut Self, Event, bool) -> Verdict) -> Verdict {
         #[cfg(exact_native)]
         let mut shown_secure = false;
-        let event = match self.pop_posted::<true>(
+        let (event, arrival) = match self.pop_posted::<true>(
             #[cfg(exact_native)]
             &mut shown_secure,
         ) {
@@ -712,19 +721,43 @@ macro_rules! engine {
             Some(Err(verdict)) => return verdict,
             None => return Verdict::Idle,
         };
+        self.with_posted_arrival(arrival, |engine| {
+            engine.dispatch_posted(
+                event,
+                input,
+                #[cfg(exact_native)]
+                shown_secure,
+            )
+        })
+    }
+
+    fn dispatch_posted(
+        &mut self,
+        event: Event,
+        input: impl FnOnce(&mut Self, Event, bool) -> Verdict,
+        #[cfg(exact_native)] shown_secure: bool,
+    ) -> Verdict {
         if matches!(event, Event::Clock { .. } | Event::Scroll { .. }) {
-            return self.input_event(event, false);
+            return input(self, event, false);
         }
         #[cfg(exact_native)]
         if matches!(&event, Event::Native { kind, .. } if input_slots::reader(*kind)) {
             return self.run_reader(event, shown_secure);
         }
         let (cause, event) = match event {
-            Event::Shown { revision, generation, input } => {
+            Event::Shown {
+                revision,
+                generation,
+                input,
+            } => {
                 let Some(runner) = &self.runner else {
                     return Verdict::Dropped;
                 };
-                let recorded = Event::Shown { revision, generation, input: input.clone() };
+                let recorded = Event::Shown {
+                    revision,
+                    generation,
+                    input: input.clone(),
+                };
                 match layout::shown(self, runner, revision, generation, *input) {
                     Ok(event) => (recorded, event),
                     Err(verdict) => return verdict,
@@ -757,7 +790,10 @@ macro_rules! engine {
                     let Some(runner) = &me.runner else {
                         return Verdict::Dropped;
                     };
-                    match me.scene.observed(record, &value, runner.kernel(), &me.at.scene_facts()) {
+                    match me
+                        .scene
+                        .observed(record, &value, runner.kernel(), &me.at.scene_facts())
+                    {
                         Ok(Some(e)) => {
                             #[cfg(exact_native)]
                             if matches!(&e, Event::Text { .. }) {
@@ -772,13 +808,21 @@ macro_rules! engine {
                 e => e,
             };
             #[cfg(exact_native)]
-            if let Event::Native {target,kind,request,value}=event {return me.native_event(target,kind,request,value);}
+            if let Event::Native {
+                target,
+                kind,
+                request,
+                value,
+            } = event
+            {
+                return me.native_event(target, kind, request, value);
+            }
             let Some(runner) = me.runner.as_mut() else {
                 return Verdict::Ended;
             };
             match event {
                 #[cfg(exact_native)]
-                Event::Native {..} => unreachable!("native input enters its optional door"),
+                Event::Native { .. } => unreachable!("native input enters its optional door"),
                 Event::Press { node } => {
                     committed(&mut me.at.refusal, runner.dispatch(node, Raw::Press))
                 }
@@ -787,7 +831,7 @@ macro_rules! engine {
                     committed(&mut me.at.refusal, runner.dispatch(node, raw))
                 }
                 Event::Back => committed(&mut me.at.refusal, runner.host_back(me.at.top)),
-                e @ (Event::Scroll { .. } | Event::Clock { .. }) => me.input_event(e, true),
+                e @ (Event::Scroll { .. } | Event::Clock { .. }) => input(me, e, true),
                 Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
                 #[cfg(exact_native)]
                 Event::Submit { .. } => Verdict::AppRefused,
@@ -804,6 +848,19 @@ macro_rules! engine {
             fields.applied(node, generation);
         }
         verdict
+    }
+}
+macro_rules! engine {
+    ($input:path; $($head:tt)*) => { $($head)* {
+    type Capability = Capability;
+    fn info(capability: &Capability) -> CapabilityInfo {
+        capability.info()
+    }
+    fn post(&mut self, event: Event) -> Verdict {
+        self.post_input(event, InputTime::Host(None))
+    }
+    fn run(&mut self) -> Verdict {
+        self.run_posted($input)
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
         while self.run() != Verdict::Idle {}
@@ -966,22 +1023,17 @@ macro_rules! engine {
         self.at.url.clone()
     }
     fn turns(&self, from: u64) -> Vec<Turn> {
-        self.turns
-            .iter()
-            .skip(from as usize)
-            .cloned()
-            .map(|turn| turn.map_firing(ClockRecord::into_firing))
-            .collect()
+        self.posted_turns(from)
     }
 } };
 }
-engine!(impl Engine for Interim);
-engine!(impl<S: Answering> Engine for Calling<S>);
-engine!(impl<const CLOCK: bool, const SHOWN: bool> Engine for Interim<CapturedInputs<CLOCK, SHOWN>> where CapturedInputs<CLOCK, SHOWN>: Answering);
+engine!(Interim::input_event; impl Engine for Interim);
+engine!(Interim::input_event; impl<S: Answering> Engine for Calling<S>);
+engine!(Interim::input_event; impl<const CLOCK: bool, const SHOWN: bool> Engine for Interim<CapturedInputs<CLOCK, SHOWN>> where CapturedInputs<CLOCK, SHOWN>: Answering);
 #[cfg(exact_native)]
 mod viewport;
 
-engine!(impl<const INPUTS: bool> Engine for Selected<INPUTS>);
+engine!(Selected::<INPUTS>::dispatch_input; impl<const INPUTS: bool> Engine for Selected<INPUTS>);
 
 mod image_access;
 mod observe;
@@ -1050,3 +1102,6 @@ mod slot_tests;
 mod slots;
 
 mod field_edit_queue;
+
+#[cfg(test)]
+mod posted_sequence_tests;

@@ -1130,6 +1130,7 @@ fn refused_captured_step_spends_one_timer_and_keeps_the_next() {
     assert_eq!((pending.now_ms, pending.at_ms), (10., 20.));
     assert_eq!(clock_input(&mut state, old, 20.), Verdict::OwnerGone);
     assert_eq!(state.engine.turns(0), turns);
+    assert_eq!(state.engine.post_at(Event::Back, 15.), Verdict::AppRefused);
     let checkpoint = state.checkpoint();
     assert!(matches!(
         state.handle(Op::Reopen(checkpoint)),
@@ -1137,6 +1138,7 @@ fn refused_captured_step_spends_one_timer_and_keeps_the_next() {
     ));
     assert_eq!(state.engine.turns(0), turns);
     assert_eq!(state.engine.deadline(), Some(pending));
+    assert_eq!(state.engine.post_at(Event::Back, 15.), Verdict::AppRefused);
     let second = state.engine.armed_deadline().unwrap();
     assert_eq!(clock_input(&mut state, second, 20.), Verdict::Accepted);
     assert_eq!(clock_input(&mut state, second, 20.), Verdict::OwnerGone);
@@ -1186,15 +1188,11 @@ fn serialized_raw_clock(bypass_post: bool) -> Result<(), Verdict> {
     let before = state.checkpoint();
     let turns = state.engine.turns(0);
     let clock = Event::Clock { by_ms: Some(10.) };
-    let verdict = if bypass_post {
-        state.engine.posted().push_back(clock);
-        wired_verdict(&mut state, Op::Run)
-    } else {
-        wired_verdict(&mut state, Op::Input(clock))
-    };
+    state.run_refused_input = bypass_post;
+    let verdict = wired_verdict(&mut state, Op::Input(clock));
     if verdict != Verdict::AppRefused {
         assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["1"]);
-        assert_eq!(state.engine.posted().len(), 1);
+        assert_eq!(state.engine.posted_len(), 0);
         return Err(verdict);
     }
     assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["0"]);
@@ -1289,4 +1287,132 @@ fn shown_press_accepts_an_earlier_live_generation_and_refuses_future_without_a_t
         assert_eq!(state.checkpoint(), before);
     }
     assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
+}
+
+#[test]
+fn a_dropped_shown_input_does_not_advance_the_checkpoint_floor() {
+    use exact_engine_api::ShownInputs;
+
+    let (_app, mut state) = clock_app("dropped-arrival");
+    let Answer::Revision(Ok(Some(revision))) = state.handle(Op::TakeRevision).unwrap() else {
+        panic!("a scene has been published");
+    };
+    let h = revision.header;
+    let node = revision.nodes.first().unwrap();
+    let press = Event::Press { node: node.node };
+    assert_eq!(
+        wired_verdict(
+            &mut state,
+            Op::Acknowledge(Acknowledgement::new(h.session, h.revision, h.generation))
+        ),
+        Verdict::Accepted
+    );
+    let identity = state.engine.shown_identity();
+    assert_eq!(
+        state.engine.post_shown_at(
+            identity,
+            h.revision,
+            node.generation + 1,
+            press.clone(),
+            10.
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(wired_verdict(&mut state, Op::Run), Verdict::Dropped);
+    let checkpoint = state.checkpoint();
+    let live = state.engine.post_at(press.clone(), 5.);
+    if live == Verdict::Queued {
+        assert_eq!(wired_verdict(&mut state, Op::Run), Verdict::Accepted);
+    }
+    let live_turns = state.engine.turns(1);
+    assert!(state.handle(Op::Reopen(checkpoint)).is_ok());
+    let reopened = state.engine.post_at(press, 5.);
+    assert_eq!(live, reopened);
+    assert_eq!(reopened, Verdict::Queued);
+    assert_eq!(wired_verdict(&mut state, Op::Run), Verdict::Accepted);
+    assert_eq!(state.engine.turns(1), live_turns);
+}
+
+#[test]
+fn posted_arrival_is_written_to_the_session_record() {
+    let (_app, mut state) = clock_app("posted-arrival");
+    let Answer::Answered(Answered::Node(Some(node))) = state
+        .handle(Op::Sync(Question::Find {
+            test_id: "x".into(),
+        }))
+        .unwrap()
+    else {
+        panic!("the press target is mounted");
+    };
+    assert_eq!(
+        state.engine.post_at(Event::Press { node }, 3.),
+        Verdict::Queued
+    );
+    assert_eq!(wired_verdict(&mut state, Op::Run), Verdict::Accepted);
+    let Answer::Record(records) = state.handle(Op::Record(crate::api::Range::Last)).unwrap() else {
+        panic!("a session record was requested");
+    };
+    assert!(records[0].to_string().contains("arrival 3 ms"));
+    let checkpoint = state.checkpoint();
+    let press = Event::Press { node };
+    assert_eq!(state.engine.post_at(press.clone(), 2.), Verdict::AppRefused);
+    assert_eq!(
+        wired_verdict(&mut state, Op::Input(press.clone())),
+        Verdict::Accepted
+    );
+    let live = state.engine.turns(1);
+    assert!(state.handle(Op::Reopen(checkpoint)).is_ok());
+    assert_eq!(state.engine.post_at(press.clone(), 2.), Verdict::AppRefused);
+    assert_eq!(
+        wired_verdict(&mut state, Op::Input(press)),
+        Verdict::Accepted
+    );
+    assert_eq!(state.engine.turns(1), live);
+    let Answer::Turns(turns) = state.handle(Op::Turns(1)).unwrap() else {
+        panic!("the session returns its recorded turns");
+    };
+    assert_eq!(turns[0].arrival.map(Arrival::ms), Some(3.));
+    assert_eq!(turns, live);
+    assert_eq!(turns[1].arrival.map(Arrival::ms), Some(3.));
+    let mut json = serde_json::to_value(&records[0]).unwrap();
+    assert_eq!(json["arrival"], 3.);
+    json.as_object_mut().unwrap().remove("arrival");
+    let old: crate::api::Recorded = serde_json::from_value(json).unwrap();
+    assert!(serde_json::to_value(old).unwrap().get("arrival").is_none());
+    let mut json = serde_json::to_value(&turns[0]).unwrap();
+    assert_eq!(json.as_object_mut().unwrap().remove("arrival").unwrap(), 3.);
+    let old: exact_engine_api::Turn = serde_json::from_value(json).unwrap();
+    assert!(old.arrival.is_none());
+    state.journal[1] = Entry::Event(Event::Press { node }, old.arrival);
+    let (mut restored, ..) = state.replay(2, state.between.len(), true).unwrap();
+    assert_eq!(restored.turns(1), [old]);
+    assert_eq!(restored.post_at(Event::Back, 2.), Verdict::Queued);
+}
+
+#[test]
+fn first_turns_request_reads_and_absorbs_the_factory_open() {
+    let dir =
+        EditApp(std::env::temp_dir().join(format!("session-first-turns-{}", std::process::id())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let crate::Started::New(handle) = crate::start(&dir.0, || {
+        let mut engine = make()?;
+        engine.open("/").unwrap();
+        Ok(engine)
+    })
+    .unwrap() else {
+        panic!("the session is new");
+    };
+    let client = crate::client::Client::connect(&dir.0).unwrap();
+    let answer = client.call(Op::Turns(0));
+    let checkpoint = client.checkpoint();
+    if answer.is_ok() {
+        crate::close(&dir.0).unwrap();
+    }
+    handle.join();
+    let Answer::Turns(turns) = answer.unwrap() else {
+        panic!("the first request returns the opening turn");
+    };
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].cause, Cause::Open("/".into()));
+    assert_eq!(crate::api::parse_checkpoint(&checkpoint).unwrap().0, 1);
 }

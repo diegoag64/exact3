@@ -1,0 +1,522 @@
+use super::*;
+
+pub(super) type Stamp<S> = <<S as Answering>::Clock as ClockStorage>::Arrival;
+pub(super) type Shown<S> = <<S as Answering>::Clock as ClockStorage>::Shown;
+pub(super) type RetainedTurn<S> = Turn<Firing<S>, <Stamp<S> as ArrivalStamp>::Record>;
+
+#[derive(Clone, Copy)]
+pub(super) enum InputTime {
+    Host(Option<f64>),
+    Recorded(Option<Arrival>),
+}
+
+#[doc(hidden)]
+pub trait ArrivalStamp: Copy {
+    type Record: Default + Clone;
+    fn from_sample(sample: Arrival) -> Self;
+    fn record(self) -> Self::Record;
+    fn export(record: Self::Record) -> Option<Arrival>;
+}
+
+impl ArrivalStamp for () {
+    type Record = ();
+    fn from_sample(_: Arrival) -> Self {}
+    fn record(self) -> Self::Record {}
+    fn export(_: Self::Record) -> Option<Arrival> {
+        None
+    }
+}
+
+impl ArrivalStamp for Arrival {
+    type Record = Option<Self>;
+    fn from_sample(sample: Arrival) -> Self {
+        sample
+    }
+    fn record(self) -> Self::Record {
+        Some(self)
+    }
+    fn export(record: Self::Record) -> Option<Arrival> {
+        record
+    }
+}
+
+#[doc(hidden)]
+pub trait ShownStamp: Copy {
+    fn from_shown(shown: Option<ShownIdentity>) -> Self;
+    fn identity(self) -> Option<ShownIdentity>;
+}
+
+impl ShownStamp for () {
+    fn from_shown(shown: Option<ShownIdentity>) -> Self {
+        debug_assert!(shown.is_none());
+    }
+    fn identity(self) -> Option<ShownIdentity> {
+        None
+    }
+}
+
+impl ShownStamp for Option<ShownIdentity> {
+    fn from_shown(shown: Option<ShownIdentity>) -> Self {
+        shown
+    }
+    fn identity(self) -> Option<ShownIdentity> {
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct InputStamp<A, I> {
+    pub(super) arrival: A,
+    pub(super) shown: I,
+    #[cfg(exact_native)]
+    pub(super) secure: bool,
+}
+
+impl<A: ArrivalStamp, I: ShownStamp> Default for InputStamp<A, I> {
+    fn default() -> Self {
+        Self::new(
+            A::from_sample(Arrival::try_from(0.).expect("zero is a valid reading")),
+            I::from_shown(None),
+            false,
+        )
+    }
+}
+
+impl<A, I> InputStamp<A, I> {
+    pub(super) fn new(arrival: A, shown: I, _secure: bool) -> Self {
+        Self {
+            arrival,
+            shown,
+            #[cfg(exact_native)]
+            secure: _secure,
+        }
+    }
+}
+
+pub(super) struct QueueStamps<A, I> {
+    pub(super) entries: VecDeque<InputStamp<A, I>>,
+    #[cfg(exact_native)]
+    pub(super) secure: usize,
+}
+
+impl<A, I> Default for QueueStamps<A, I> {
+    fn default() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            #[cfg(exact_native)]
+            secure: 0,
+        }
+    }
+}
+
+impl<A, I> QueueStamps<A, I> {
+    fn append(&mut self, later: &mut Self) {
+        self.entries.append(&mut later.entries);
+        #[cfg(exact_native)]
+        {
+            self.secure += std::mem::take(&mut later.secure);
+        }
+    }
+}
+
+/// A FIFO carried outside its engine. Return it to the same construction.
+///
+/// ```compile_fail,E0432
+/// use exact_engine_api::{Arrival, Event, PostedInput};
+/// let _ = PostedInput::from_ingress(Event::Back, Arrival::try_from(3.).unwrap(), (), false);
+/// ```
+///
+/// ```compile_fail,E0599
+/// use exact_engine_interim::Interim;
+/// fn rewrite(engine: &mut Interim) {
+///     engine.take_posted().unwrap().records_mut().clear();
+/// }
+/// ```
+pub struct PostedTransfer<A, I> {
+    pub(super) events: VecDeque<Event>,
+    pub(super) stamps: QueueStamps<A, I>,
+    origin: Construction,
+    raw_generations: Vec<(Node, u32)>,
+    shown: usize,
+}
+
+impl<A, I> PostedTransfer<A, I> {
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// Check for a field edit without exposing the event or its payload.
+    /// Raw edits use the live wire generation at take. Shown edits name their own generation.
+    pub fn posted_field_edit(&self, target: exact_scene::Target) -> bool {
+        field_edit_queue::matches_edit(self.events.iter(), self.origin.session, target, || {
+            self.raw_generations
+                .iter()
+                .find(|(node, _)| *node == target.node)
+                .is_none_or(|(_, generation)| *generation == target.generation)
+        })
+    }
+}
+
+impl<S: Answering> Interim<S> {
+    pub fn posted_len(&self) -> usize {
+        self.at.queue.len()
+    }
+
+    pub fn posted_is_empty(&self) -> bool {
+        self.at.queue.is_empty()
+    }
+
+    /// Take the queue without dispatching or reading the clock.
+    /// Run captured deadline inputs before moving the ordinary host queue.
+    pub fn take_posted(&mut self) -> Result<PostedTransfer<Stamp<S>, Shown<S>>, Verdict> {
+        if self.has_posted_wake() {
+            return Err(Verdict::OutOfOrder);
+        }
+        self.sync_posted_stamps();
+        let raw_generations = self
+            .at
+            .queue
+            .iter()
+            .filter_map(|event| {
+                if let Event::Text { node, .. } = event {
+                    self.raw_field_generation(*node)
+                        .map(|generation| (*node, generation))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let session = self.scene.session();
+        let book = self.replies.get_or_insert_with(Default::default);
+        let origin = book.epoch.construction(session);
+        let shown = book
+            .clock
+            .shown_mut()
+            .and_then(|queue| queue.queued.as_mut())
+            .map_or(0, std::mem::take);
+        Ok(PostedTransfer {
+            events: std::mem::take(&mut self.at.queue),
+            stamps: std::mem::take(&mut book.posted_stamps),
+            origin,
+            raw_generations,
+            shown,
+        })
+    }
+
+    /// Return the carrier's FIFO before newer arrivals. A refusal returns the complete queue.
+    ///
+    /// ```compile_fail,E0308
+    /// use exact_engine_api::Event;
+    /// use exact_engine_interim::Interim;
+    /// use std::collections::VecDeque;
+    /// fn restore(engine: &mut Interim, events: VecDeque<Event>) {
+    ///     let _ = engine.restore_posted(events);
+    /// }
+    /// ```
+    pub fn restore_posted(
+        &mut self,
+        mut transfer: PostedTransfer<Stamp<S>, Shown<S>>,
+    ) -> Result<(), (Verdict, PostedTransfer<Stamp<S>, Shown<S>>)> {
+        // The legacy borrow can build a larger FIFO. Moving it back to an empty
+        // engine adds no inputs to it. Combining two FIFOs is still bounded.
+        if !self.posted_is_empty() && self.posted_len().saturating_add(transfer.len()) > QUEUE_BOUND
+        {
+            return Err((Verdict::QueueFull, transfer));
+        }
+        if let Err(verdict) = self.construction(&transfer.origin) {
+            return Err((verdict, transfer));
+        }
+        // All captured identities were checked at ingress. Only a wake admitted
+        // after the take can require looking through the carrier's raw clocks.
+        let scan = self.has_posted_wake();
+        #[cfg(test)]
+        let scan = scan || self.seed_second_transfer_scan;
+        let raw_tags = if scan {
+            self.carried_wake_tags(&transfer)
+        } else {
+            0
+        };
+
+        if self.uses_posted_stamps() && transfer.stamps.entries.is_empty() && !transfer.is_empty() {
+            // The field policy can be installed while a clockless carrier holds
+            // an ordinary queue. Only its previously unstamped prefix is missing.
+            transfer
+                .stamps
+                .entries
+                .resize(transfer.len(), Default::default());
+        }
+        self.sync_posted_stamps();
+        let book = self
+            .replies
+            .as_mut()
+            .expect("the transfer came from this book");
+        #[cfg(test)]
+        let raw_tags = if book.queue_seed == Some(input::QueueSeed::ReuseRawTag) {
+            0
+        } else {
+            raw_tags
+        };
+        if S::Clock::SELECTED && raw_tags != 0 {
+            if let Some(clock) = book.clock.arm_mut() {
+                clock.disambiguate_wakes(
+                    raw_tags,
+                    &mut self.at.queue,
+                    #[cfg(test)]
+                    &mut book.queue_visits,
+                );
+            }
+        }
+        if transfer.shown != 0 {
+            *book
+                .clock
+                .shown_mut()
+                .unwrap()
+                .queued
+                .as_mut()
+                .expect("the carrier came from this shown queue") += transfer.shown;
+        }
+        transfer.stamps.append(&mut book.posted_stamps);
+        book.posted_stamps = transfer.stamps;
+        transfer.events.append(&mut self.at.queue);
+        self.at.queue = transfer.events;
+        Ok(())
+    }
+
+    fn carried_wake_tags(&mut self, transfer: &PostedTransfer<Stamp<S>, Shown<S>>) -> u32 {
+        let carried = transfer.events.iter();
+        #[cfg(test)]
+        let carried = carried.clone().chain(
+            self.seed_second_transfer_scan
+                .then_some(carried)
+                .into_iter()
+                .flatten(),
+        );
+        carried.fold(0, |tags, event| {
+            #[cfg(test)]
+            {
+                self.transfer_visits += 1;
+            }
+            tags | input::wake_tag(event)
+        })
+    }
+
+    #[inline(always)]
+    pub(super) fn has_posted_wake(&self) -> bool {
+        S::Clock::SELECTED
+            && self
+                .replies
+                .as_ref()
+                .and_then(|book| book.clock.arm())
+                .is_some_and(ClockArm::has_wakes)
+    }
+
+    /// Borrow the event deque for compatibility. A length change restamps on typed access.
+    pub fn posted(&mut self) -> &mut VecDeque<Event> {
+        assert!(
+            !self.has_posted_wake(),
+            "run captured deadline inputs before moving the host queue"
+        );
+        #[cfg(exact_native)]
+        let fields = self.input_slots.capture.is_some();
+        #[cfg(not(exact_native))]
+        let fields = false;
+        if S::CAPTURES_SHOWN || fields {
+            let clear = self.replies.as_ref().is_none_or(|book| {
+                let clear = book
+                    .clock
+                    .shown()
+                    .and_then(|queue| queue.queued)
+                    .unwrap_or(0)
+                    == 0;
+                #[cfg(exact_native)]
+                let clear = clear && book.posted_stamps.secure == 0;
+                clear
+            });
+            assert!(
+                clear,
+                "run captured shown inputs before moving the host queue"
+            );
+        }
+        &mut self.at.queue
+    }
+
+    #[inline(always)]
+    pub(super) fn uses_posted_stamps(&self) -> bool {
+        #[cfg(exact_native)]
+        let captures_secure = self.input_slots.capture.is_some();
+        #[cfg(not(exact_native))]
+        let captures_secure = false;
+        S::Clock::SELECTED || S::CAPTURES_SHOWN || captures_secure
+    }
+
+    #[inline(always)]
+    pub(super) fn sync_posted_stamps(&mut self) {
+        if self.uses_posted_stamps() {
+            let len = self.at.queue.len();
+            let same = self
+                .replies
+                .as_ref()
+                .map_or(0, |book| book.posted_stamps.entries.len())
+                == len;
+            #[cfg(test)]
+            let same = same && !self.seed_legacy_rescan;
+            if !same {
+                self.restamp_posted(len);
+            }
+        }
+    }
+
+    #[cold]
+    fn restamp_posted(&mut self, len: usize) {
+        let arrival = self
+            .admit_arrival(None)
+            .expect("an existing clock reading is valid");
+        let stamps = &mut self
+            .replies
+            .get_or_insert_with(Default::default)
+            .posted_stamps;
+        #[cfg(exact_native)]
+        assert_eq!(
+            stamps.secure, 0,
+            "the legacy queue cannot borrow secure edits"
+        );
+        stamps.entries.clear();
+        stamps.entries.resize(
+            len,
+            InputStamp::new(arrival, Shown::<S>::from_shown(None), false),
+        );
+        #[cfg(test)]
+        {
+            self.legacy_visits += len;
+        }
+    }
+
+    /// Replay a journaled event through ordinary dispatch and restore its recorded arrival.
+    #[doc(hidden)]
+    pub fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict {
+        if !self.posted_is_empty() {
+            return Verdict::OutOfOrder;
+        }
+        let posted = self.post_input(event, InputTime::Recorded(arrival));
+        if posted != Verdict::Queued {
+            return posted;
+        }
+        let from = self.turns.len();
+        let previous = self.recorded_arrival();
+        let verdict = self.run_posted(Self::input_event);
+        if S::Clock::SELECTED && arrival.is_none() {
+            if let Some(clock) = self.replies.as_mut().and_then(|book| book.clock.arm_mut()) {
+                clock.arrival = previous;
+            }
+            for turn in &mut self.turns[from..] {
+                turn.arrival = Default::default();
+            }
+        }
+        verdict
+    }
+
+    pub(super) fn replay_arrival_from(&mut self, from: usize, arrival: Arrival) {
+        self.record_arrival_from(from, Stamp::<S>::from_sample(arrival));
+    }
+
+    /// Post a new event with the host's reading on the selected session clock.
+    pub fn post_at(&mut self, event: Event, at_ms: f64) -> Verdict {
+        self.post_input(event, InputTime::Host(Some(at_ms)))
+    }
+
+    /// Post a shown input with the host's reading on the selected session clock.
+    pub fn post_shown_at(
+        &mut self,
+        identity: ShownIdentity,
+        revision: u64,
+        generation: u32,
+        event: Event,
+        at_ms: f64,
+    ) -> Verdict
+    where
+        S: CapturesShown,
+    {
+        self.queue_shown(identity, revision, generation, event, Some(at_ms))
+    }
+
+    #[inline(always)]
+    pub(super) fn admit_arrival(&self, supplied: Option<f64>) -> Result<Stamp<S>, Verdict> {
+        if !S::Clock::SELECTED && supplied.is_some() {
+            return Err(Verdict::AppRefused);
+        }
+        let recent = if S::Clock::SELECTED {
+            let now = self.runner.as_ref().map_or(0., Runner::now_ms);
+            let pending = if self.posted_is_empty() {
+                0.
+            } else {
+                self.replies
+                    .as_ref()
+                    .and_then(|book| book.posted_stamps.entries.back())
+                    .and_then(|stamp| Stamp::<S>::export(stamp.arrival.record()))
+                    .map_or(0., Arrival::ms)
+            };
+            now.max(pending)
+                .max(self.recorded_arrival().map_or(0., Arrival::ms))
+        } else {
+            0.
+        };
+        let ms = supplied.unwrap_or(recent);
+        let arrival = Arrival::try_from(ms).map_err(|_| Verdict::AppRefused)?;
+        if ms < recent || ms > exact_runner::MAX_CLOCK_MS {
+            return Err(Verdict::AppRefused);
+        }
+        Ok(Stamp::<S>::from_sample(arrival))
+    }
+
+    #[inline(always)]
+    fn recorded_arrival(&self) -> Option<Arrival> {
+        self.replies
+            .as_ref()
+            .and_then(|book| book.clock.arm())
+            .and_then(|clock| clock.arrival)
+    }
+
+    #[inline(always)]
+    fn remember_arrival(&mut self, arrival: Stamp<S>) {
+        if S::Clock::SELECTED {
+            let book = self.replies.get_or_insert_with(Default::default);
+            let clock = book.clock.arm_mut().expect("selected arrival clock");
+            let arrival = Stamp::<S>::export(arrival.record()).expect("selected arrival clock");
+            if clock
+                .arrival
+                .is_none_or(|previous| previous.ms() <= arrival.ms())
+            {
+                clock.arrival = Some(arrival);
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn with_posted_arrival(
+        &mut self,
+        arrival: Stamp<S>,
+        run: impl FnOnce(&mut Self) -> Verdict,
+    ) -> Verdict {
+        let from = self.turns.len();
+        let verdict = run(self);
+        self.record_arrival_from(from, arrival);
+        verdict
+    }
+
+    #[inline(always)]
+    pub(super) fn record_arrival_from(&mut self, from: usize, arrival: Stamp<S>) {
+        if S::Clock::SELECTED && from < self.turns.len() {
+            self.remember_arrival(arrival);
+            for turn in &mut self.turns[from..] {
+                turn.arrival = arrival.record();
+                if let Cause::ClockFired(firing) = &mut turn.cause {
+                    firing.firing_mut().arrival = Stamp::<S>::export(turn.arrival.clone());
+                }
+            }
+        }
+    }
+}

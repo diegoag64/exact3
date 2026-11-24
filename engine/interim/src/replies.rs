@@ -14,10 +14,10 @@ impl Capability {
     }
 }
 
-#[derive(Default)]
 pub(super) struct ReplyBook<C: ClockStorage> {
     pub(super) epoch: ReplyEpoch,
     pub(super) clock: C,
+    pub(super) posted_stamps: posted::QueueStamps<C::Arrival, C::Shown>,
     #[cfg(test)]
     pub(super) omit: Option<reply_authority::Comparison>,
     #[cfg(test)]
@@ -30,6 +30,28 @@ pub(super) struct ReplyBook<C: ClockStorage> {
     pub(super) queue_visits: usize,
     last_owner: u64,
     owners: BTreeMap<Ticket, u64>,
+}
+
+impl<C: ClockStorage> Default for ReplyBook<C> {
+    fn default() -> Self {
+        Self {
+            epoch: Default::default(),
+            clock: Default::default(),
+            posted_stamps: Default::default(),
+            #[cfg(test)]
+            omit: None,
+            #[cfg(test)]
+            input_cost: Default::default(),
+            #[cfg(test)]
+            read_owner_twice: false,
+            #[cfg(test)]
+            queue_seed: None,
+            #[cfg(test)]
+            queue_visits: 0,
+            last_owner: 0,
+            owners: BTreeMap::new(),
+        }
+    }
 }
 
 impl<C: ClockStorage> ReplyBook<C> {

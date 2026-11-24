@@ -539,9 +539,9 @@ impl<const INPUTS: bool> Selected<INPUTS> {
         assert_eq!(INPUTS, ENABLED);
         Interim::from_plan_inputs::<false>(plan, session, host, viewport, links).map(Self)
     }
-    pub(super) fn input_event(&mut self, event: Event, within: bool) -> Verdict {
+    pub(super) fn dispatch_input(engine: &mut Interim, event: Event, within: bool) -> Verdict {
         if INPUTS {
-            self.0.input(event, within)
+            engine.input(event, within)
         } else {
             Verdict::AppRefused
         }
@@ -660,12 +660,15 @@ pub struct ClockArm {
     selected: bool,
     wakes: Option<Box<WakeSlots>>,
     live: Option<Samples>,
+    pub(super) arrival: Option<Arrival>,
 }
 
 /// The plain engine has no deadline arm storage or settlement work.
 pub trait ClockStorage: Default {
     const SELECTED: bool;
     type Firing: ClockRecord;
+    type Arrival: crate::posted::ArrivalStamp;
+    type Shown: crate::posted::ShownStamp;
     fn arm(&self) -> Option<&ClockArm>;
     fn arm_mut(&mut self) -> Option<&mut ClockArm>;
     fn shown(&self) -> Option<&ShownQueue>;
@@ -715,6 +718,8 @@ macro_rules! uncaptured_clock {
         impl ClockStorage for $storage {
             const SELECTED: bool = false;
             type Firing = $firing;
+            type Arrival = ();
+            type Shown = ();
             fn arm(&self) -> Option<&ClockArm> {
                 None
             }
@@ -737,6 +742,8 @@ uncaptured_clock!((), Box<ClockFiring>);
 impl ClockStorage for ClockArm {
     const SELECTED: bool = true;
     type Firing = Box<ClockFiring>;
+    type Arrival = Arrival;
+    type Shown = ();
     fn arm(&self) -> Option<&ClockArm> {
         Some(self)
     }
@@ -754,6 +761,8 @@ impl ClockStorage for ClockArm {
 impl ClockStorage for ShownQueue {
     const SELECTED: bool = false;
     type Firing = std::convert::Infallible;
+    type Arrival = ();
+    type Shown = Option<ShownIdentity>;
     fn arm(&self) -> Option<&ClockArm> {
         None
     }
@@ -778,6 +787,8 @@ pub struct ClockAndShown {
 impl ClockStorage for ClockAndShown {
     const SELECTED: bool = true;
     type Firing = Box<ClockFiring>;
+    type Arrival = Arrival;
+    type Shown = Option<ShownIdentity>;
     fn arm(&self) -> Option<&ClockArm> {
         Some(&self.clock)
     }
@@ -802,6 +813,13 @@ fn wake_slot(by_ms: Option<f64>) -> Option<usize> {
     (slot < QUEUE_BOUND as u64).then_some(slot as usize)
 }
 
+pub(super) fn wake_tag(event: &Event) -> u32 {
+    match event {
+        Event::Clock { by_ms } => wake_slot(*by_ms).map_or(0, |slot| 1 << slot),
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum QueueSeed {
@@ -815,6 +833,54 @@ impl ClockArm {
         self.wakes
             .as_deref()
             .is_some_and(|slots| slots.iter().any(Option::is_some))
+    }
+
+    /// The carrier's raw tags precede resident wakes once the queues join.
+    /// Rekey any collision before returning the older events.
+    pub(super) fn disambiguate_wakes(
+        &mut self,
+        carried_tags: u32,
+        queue: &mut VecDeque<Event>,
+        #[cfg(test)] visits: &mut usize,
+    ) {
+        let Some(wakes) = self.wakes.as_deref_mut() else {
+            return;
+        };
+        let mut overlaps = wakes.iter().enumerate().fold(0, |mask, (slot, wake)| {
+            mask | (u32::from(wake.is_some()) << slot)
+        }) & carried_tags;
+        if overlaps == 0 {
+            return;
+        }
+        let mut used = queue.iter().fold(carried_tags, |mask, event| {
+            #[cfg(test)]
+            {
+                *visits += 1;
+            }
+            mask | wake_tag(event)
+        });
+        for event in queue {
+            #[cfg(test)]
+            {
+                *visits += 1;
+            }
+            let tag = wake_tag(event);
+            if tag & overlaps == 0 {
+                continue;
+            }
+            // The two queues fit together. Each overlap leaves one free slot.
+            let next = used.trailing_ones() as usize;
+            let old = tag.trailing_zeros() as usize;
+            wakes[next] = wakes[old].take();
+            *event = Event::Clock {
+                by_ms: Some(f64::from_bits(WAKE_TAG | next as u64)),
+            };
+            used |= 1 << next;
+            overlaps &= !tag;
+            if overlaps == 0 {
+                break;
+            }
+        }
     }
 
     fn take_wake(&mut self, by_ms: Option<f64>) -> Option<(ArmedDeadline, f64)> {
@@ -958,11 +1024,11 @@ impl<S: Answering> Interim<S> {
                 return verdict;
             }
         }
-        if self.at.queue.len() >= QUEUE_BOUND {
+        if self.posted_len() >= QUEUE_BOUND {
             return Verdict::QueueFull;
         }
-        let book = self.replies.as_deref_mut().expect("selected deadline book");
         let queued = self.at.queue.iter();
+        let book = self.replies.as_deref_mut().expect("selected deadline book");
         #[cfg(test)]
         let queued = queued.clone().chain(
             (book.queue_seed == Some(QueueSeed::ScanTwice))
@@ -978,10 +1044,7 @@ impl<S: Answering> Interim<S> {
                     return used;
                 }
             }
-            match event {
-                Event::Clock { by_ms } => wake_slot(*by_ms).map_or(used, |slot| used | (1 << slot)),
-                _ => used,
-            }
+            used | wake_tag(event)
         });
         let slot = used.trailing_ones() as usize;
         let clock = book
@@ -989,9 +1052,16 @@ impl<S: Answering> Interim<S> {
             .arm_mut()
             .expect("captured deadlines are selected");
         clock.wakes.get_or_insert_with(Default::default)[slot] = Some((arm, now_ms));
-        self.enqueue(Event::Clock {
-            by_ms: Some(f64::from_bits(WAKE_TAG | slot as u64)),
-        })
+        let arrival = Arrival::try_from(now_ms).expect("an admitted wake has a finite reading");
+        let arrival = Stamp::<S>::from_sample(arrival);
+        self.push_posted(
+            Event::Clock {
+                by_ms: Some(f64::from_bits(WAKE_TAG | slot as u64)),
+            },
+            arrival,
+            None,
+        );
+        Verdict::Queued
     }
 
     fn admit_wake(&self, arm: &ArmedDeadline, end: f64) -> Result<(), Verdict> {
@@ -1048,6 +1118,7 @@ impl<S: Answering> Interim<S> {
                 now_ms: cutoff_ms,
                 step: Some(step),
                 live: None,
+                arrival: None,
             })
             .expect("a selected deadline records its firing");
             let verdict = me.clock_step(Cause::ClockFired(firing), cutoff_ms);
@@ -1097,6 +1168,13 @@ impl<S: Answering> Interim<S> {
         let Some(step) = firing.step else {
             return Verdict::AppRefused;
         };
+        if firing
+            .arrival
+            .is_some_and(|at| !(0. ..=MAX_CLOCK_MS).contains(&at.ms()))
+        {
+            return Verdict::AppRefused;
+        }
+        let from = self.turns.len();
         let run = |me: &mut Self| {
             let runner = me.runner.as_ref().expect("an open runner");
             let scheduled = runner.timer_due_ms().filter(|due| *due <= cutoff);
@@ -1108,7 +1186,11 @@ impl<S: Answering> Interim<S> {
             me.clock_step(Cause::ClockFired(record), cutoff)
         };
         let Some(live) = &firing.live else {
-            return run(self);
+            let verdict = run(self);
+            if let Some(arrival) = firing.arrival {
+                self.replay_arrival_from(from, arrival);
+            }
+            return verdict;
         };
 
         let observations = Rc::new(RefCell::new(live.samples.clone().into_iter()));
@@ -1132,6 +1214,9 @@ impl<S: Answering> Interim<S> {
             && runner.now_ms() == firing.now_ms;
         runner.set_live_clock(None);
         if reproduced {
+            if let Some(arrival) = firing.arrival {
+                self.replay_arrival_from(from, arrival);
+            }
             verdict
         } else {
             Verdict::StaleGeneration

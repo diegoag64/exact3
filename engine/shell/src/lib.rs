@@ -798,6 +798,7 @@ impl Shell {
             released,
             cancelled,
             url: self.url.clone(),
+            arrival: None,
         });
         self.last_refusal = result.as_ref().err().cloned();
         #[cfg(test)]
@@ -906,6 +907,7 @@ impl Engine for Shell {
                 released: vec![],
                 cancelled: vec![],
                 url: self.url.clone(),
+                arrival: None,
             });
             return verdict;
         }
