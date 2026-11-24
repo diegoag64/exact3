@@ -212,12 +212,14 @@ fn recording_a_new_digest_retires_the_old_control_pair() -> Result<()> {
     let scratch = Scratch::new("unpaired");
     let path = scratch.0.join("apple/tool/tests/images/main-products.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let baseline = include_str!("../images/main-products.json");
-    fs::write(&path, baseline).unwrap();
-    let baseline: Value = serde_json::from_str(baseline).unwrap();
+    // The shipped row loses its pair at the first recording, so the fixture carries its own.
+    let mut baseline: Value =
+        serde_json::from_str(include_str!("../images/main-products.json")).unwrap();
     let name = "hello";
+    let pair = "paired control";
+    baseline[name]["control_content_sha256"] = pair.into();
+    fs::write(&path, serde_json::to_string_pretty(&baseline).unwrap()).unwrap();
     let prior = &baseline[name];
-    let pair = prior["control_content_sha256"].as_str().unwrap();
     let old_digest = prior["content_sha256"].as_str().unwrap();
     assert!(crate::recorded_payload_matches(prior, pair, old_digest));
     let reading = record_json::Measured {
