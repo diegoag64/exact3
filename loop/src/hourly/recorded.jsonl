@@ -496,3 +496,5 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-native","seconds":5.023,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-web -p exact-game-web-sound -p exact-game-web-sounding -p exact-game-audio-web","seconds":0.266,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene-text --lib --test acceptance --test values --test names --test refusals --test delivery","seconds":0.451,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"prepare: cargo build -p exact-cli --bin exact\ncheck: cd apps/navigation-forms || exit; status=0; ../../target/debug/exact test --json || status=$?; ../../target/debug/exact verify --json || status=$?; exit \"$status\"","seconds":0.094,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"bun test web/tests/navigation-forms-browser.test.mjs","build_prepare":"bun install --frozen-lockfile && CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli --bin exact","seconds":75,"build_seconds":0,"evidence":"apportioned"}

@@ -74,6 +74,8 @@ grow = [
   [3, "The image report, shown input and Canvas fixture checks own their shared build directory."],
   [1, "The native host's and the GPU layer's rows add writers that each build in their own workspace's build directory."],
   [1, "The scene checker's rows and the core, data and derive rows add writers that each build in their own workspace's build directory."],
+  [1, "The navigation-forms unit builds the Exact CLI in the shared build directory."],
+  [1, "The navigation and forms browser journey prepares the static publisher in the shared build directory."],
 ]
 
 [measured_seconds]

@@ -1,0 +1,10 @@
+check = "bun test web/tests/navigation-forms-browser.test.mjs"
+build_prepare = "bun install --frozen-lockfile && CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli --bin exact"
+
+gate = false
+hourly_seconds = 75
+exclusive = ["browser", "build-directory"]
+builds = "Preparation builds the static publisher and installs the pinned browser launcher dependency."
+requires = ["command -v bun"]
+paths = ["apps/navigation-forms", "web", "cli/src/static_web.rs", "tools/browser", "package.json", "bun.lock"]
+reason = "Chrome drives both publications through tab and editor navigation, delayed requests, typed writes and the outside accessibility tree."

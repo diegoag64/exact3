@@ -1,0 +1,14 @@
+prepare = "cargo build -p exact-cli --bin exact"
+check = "cd apps/navigation-forms || exit; status=0; ../../target/debug/exact test --json || status=$?; ../../target/debug/exact verify --json || status=$?; exit \"$status\""
+measured_ms = 94
+budget_ms = 200
+readings_ms = [94, 88, 88, 82, 82]
+
+builds = "The authored tests and hostless verifier run the built Exact CLI."
+exclusive = ["build-directory"]
+
+gate = true
+
+paths = ["apps/navigation-forms"]
+
+reason = "The host-heavy workload runs its authored tests and hostless verification through the CLI."
