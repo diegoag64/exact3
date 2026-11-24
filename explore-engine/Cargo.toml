@@ -1,0 +1,23 @@
+[package]
+name = "exact-explore-engine"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-engine-api = { path = "../engine/api" }
+exact-engine-interim = { path = "../engine/interim" }
+exact-engine-calls = { path = "../engine/calls" }
+exact-explore-runner = { path = "../explore-runner" }
+exact-model = { path = "../model" }
+exact-plan = { path = "../plan" }
+exact-scene = { path = "../scene" }
+contract-syntax = { path = "../contract/syntax" }
+contract-lower = { path = "../contract/lower" }
+contract-types = { path = "../contract/types" }
+contract-analyze = { path = "../contract/analyze" }
+
+[dev-dependencies]
+exact-explore = { path = "../explore" }
+toml = "0.8"

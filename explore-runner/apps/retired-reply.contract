@@ -52,9 +52,19 @@ component App
       text `${p0}/${p1}/${p2}/${valid}`
       if visible
         Sender(start=a0(false))
+        SecondSender(start=a1(false), reject=a1(true))
 
 component Sender
   props
     start: action
   view
     button "Ask" press=start testId="ask"
+
+component SecondSender
+  props
+    start: action
+    reject: action
+  view
+    column
+      button "Ask again" press=start testId="ask-again"
+      button "ask-again-refusing" press=reject testId="ask-again-refusing"

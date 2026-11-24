@@ -970,6 +970,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-explore-engine"
+version = "0.1.0"
+dependencies = [
+ "contract-analyze",
+ "contract-lower",
+ "contract-syntax",
+ "contract-types",
+ "exact-engine-api",
+ "exact-engine-calls",
+ "exact-engine-interim",
+ "exact-explore",
+ "exact-explore-runner",
+ "exact-model",
+ "exact-plan",
+ "exact-scene",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "exact-explore-runner"
 version = "0.1.0"
 dependencies = [

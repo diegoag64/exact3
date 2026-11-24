@@ -1,0 +1,363 @@
+# Schedules and controls follow the fixture setup unless setup is false.
+[[finding]]
+name = "trapped-reply-reports-accepted"
+class = "engine-defect"
+reason = "A trapped one-shot spends the capability and rolls back its commit, but the door reports Accepted."
+fixtures = [1, 2, 3, 6, 8, 9]
+difference = "verdict/CommitRefused/Accepted"
+law = "CommitVerdict"
+schedule = '''
+refuse
+deliver 1 0 value 1
+'''
+alternatives = [
+  "refuse\ndeliver 1 0 value -1\n",
+  "refuse\ndeliver 1 0 failed 503\n",
+  "refuse\ndeliver 2 0 value 1\n",
+  "refuse\ndeliver 2 0 value -1\n",
+  "refuse\ndeliver 2 0 failed 503\n",
+]
+control = '''
+deliver 1 0 value 1
+'''
+
+[[finding]]
+name = "timer-drop-uses-owner-refusal"
+class = "interface-coarser-than-model"
+reason = "A previously captured wake for a retired arm returns OwnerGone under the clock contract."
+fixtures = [5]
+difference = "verdict/Cancelled/OwnerGone"
+law = "Cancellation"
+schedule = '''
+drop 1
+deliver 1 0 value 1
+'''
+alternatives = [
+  "drop 1\ndeliver 1 0 value -1\n",
+  "drop 1\ndeliver 1 0 failed 503\n",
+]
+control = '''
+deliver 1 0 value 1
+'''
+
+[[finding]]
+name = "spent-timer-uses-owner-refusal"
+class = "interface-coarser-than-model"
+reason = "A previously captured wake for a retired arm returns OwnerGone under the clock contract."
+fixtures = [5]
+difference = "verdict/Consumed/OwnerGone"
+law = "OneShot"
+schedule = '''
+deliver 1 0 value 1
+deliver 1 0 value 1
+'''
+alternatives = [
+  "deliver 1 0 value 1\ndeliver 1 0 value -1\n",
+  "deliver 1 0 value 1\ndeliver 1 0 failed 503\n",
+  "deliver 1 0 value -1\ndeliver 1 0 value 1\n",
+  "deliver 1 0 value -1\ndeliver 1 0 value -1\n",
+  "deliver 1 0 value -1\ndeliver 1 0 failed 503\n",
+  "deliver 1 0 failed 503\ndeliver 1 0 value 1\n",
+  "deliver 1 0 failed 503\ndeliver 1 0 value -1\n",
+  "deliver 1 0 failed 503\ndeliver 1 0 failed 503\n",
+]
+control = '''
+deliver 1 0 value 1
+'''
+
+[[finding]]
+name = "inactive-timer-uses-owner-refusal"
+class = "interface-coarser-than-model"
+reason = "A previously captured wake for a retired arm returns OwnerGone under the clock contract."
+fixtures = [5]
+difference = "verdict/OwnerInactive/OwnerGone"
+law = "RetiredOwner"
+schedule = '''
+life 3 Inactive
+deliver 1 0 value 1
+'''
+alternatives = [
+  "life 1 Inactive\ndeliver 1 0 value 1\n",
+  "life 1 Inactive\ndeliver 1 0 value -1\n",
+  "life 1 Inactive\ndeliver 1 0 failed 503\n",
+  "life 2 Inactive\ndeliver 1 0 value 1\n",
+  "life 2 Inactive\ndeliver 1 0 value -1\n",
+  "life 2 Inactive\ndeliver 1 0 failed 503\n",
+  "life 3 Inactive\ndeliver 1 0 value -1\n",
+  "life 3 Inactive\ndeliver 1 0 failed 503\n",
+]
+control = '''
+retire 3
+deliver 1 0 value 1
+'''
+
+[[finding]]
+name = "retired-sender-leaves-root-call"
+class = "fixture-does-not-express"
+reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+fixtures = [1]
+law = "RetiredOwner"
+schedule = '''
+retire 3
+deliver 1 0 value 1
+'''
+control = '''
+deliver 1 0 value 1
+'''
+
+[[finding]]
+name = "retired-sender-leaves-second-root-call"
+class = "fixture-does-not-express"
+reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+fixtures = [3]
+law = "RetiredOwner"
+schedule = '''
+retire 3
+deliver 2 0 value -1
+'''
+control = '''
+deliver 2 0 value -1
+'''
+
+[[finding]]
+name = "inactive-sender-leaves-root-call"
+class = "fixture-does-not-express"
+reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+fixtures = [1]
+law = "RetiredOwner"
+schedule = '''
+life 3 Inactive
+deliver 1 0 value 1
+'''
+control = '''
+deliver 1 0 value 1
+'''
+
+[[finding]]
+name = "reactivated-sender-keeps-old-root-call"
+class = "fixture-does-not-express"
+reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+fixtures = [1]
+law = "Cancellation"
+schedule = '''
+life 3 Inactive
+life 3 Active
+deliver 1 0 value -1
+'''
+control = '''
+life 3 Active
+deliver 1 0 value -1
+'''
+
+[[finding]]
+name = "replacement-timer-invalidates-previous-arm"
+class = "fixture-does-not-express"
+reason = "The authored task or mutation replaces the old instance instead of keeping independent work in one slot."
+fixtures = [5]
+law = "RefusedCheckpoint"
+schedule = '''
+call post 3 0
+drain
+deliver 1 0 value 1
+'''
+control = '''
+call post 3 0
+drain
+deliver 2 0 value 1
+'''
+
+[[finding]]
+name = "cold-restore-loses-acknowledged-slot"
+class = "boundary-gap"
+reason = "A carrier can reopen the URL, but it has no entry to import kept slots or durable operations."
+fixtures = [8]
+law = "DurableOnceOrUnknown"
+schedule = '''
+deliver 1 0 failed 503
+end
+restore
+'''
+control = '''
+deliver 1 0 failed 503
+end
+'''
+
+[[finding]]
+name = "cold-restore-loses-primary-durable-work"
+class = "boundary-gap"
+reason = "A carrier can reopen the URL, but it has no entry to import kept slots or durable operations."
+fixtures = [6, 9]
+difference = "verdict/AppRefused/Accepted"
+law = "DurableOnceOrUnknown"
+schedule = '''
+end
+restore
+'''
+control = '''
+end
+'''
+
+[[finding]]
+name = "cold-restore-loses-secondary-durable-work"
+class = "boundary-gap"
+reason = "A carrier that opens with a pending durable read has no checkpoint import to recover it after relaunch."
+fixtures = [9]
+setup = false
+difference = "verdict/AppRefused/Accepted"
+law = "DurableOnceOrUnknown"
+schedule = '''
+create 0 Visit 1
+create 1 Component 2
+create 2 Argument 3
+call post 3 1
+drain
+end
+restore
+'''
+control = '''
+end
+restore
+'''
+
+[[finding]]
+name = "replacement-mutation-releases-one-live-call"
+class = "fixture-does-not-express"
+reason = "The authored task or mutation replaces the old instance instead of keeping independent work in one slot."
+fixtures = [1]
+law = "TicketVerdict"
+schedule = '''
+call post 3 0
+drain
+drop 1
+'''
+control = '''
+call post 3 0
+drain
+deliver 2 0 value 1
+'''
+
+[[finding]]
+name = "replacement-timer-disarms-previous-task"
+class = "fixture-does-not-express"
+reason = "The authored task or mutation replaces the old instance instead of keeping independent work in one slot."
+fixtures = [5]
+law = "TicketVerdict"
+schedule = '''
+call post 3 0
+drain
+drop 1
+'''
+control = '''
+call post 3 0
+drain
+deliver 2 0 value 1
+'''
+
+[[finding]]
+name = "refetch-replaces-occupied-secondary"
+class = "fixture-does-not-express"
+reason = "Two authored sends to the same secondary mutation replace its pending reply."
+fixtures = [2]
+law = "RefusedCheckpoint"
+schedule = '''
+call post 3 1
+call post 3 1
+drain
+drain
+deliver 1 0 failed 503
+deliver 2 0 value -1
+'''
+alternatives = [
+  "call post 3 1\ncall post 3 1\ndrain\ndrain\ndeliver 1 0 failed 503\ndeliver 2 0 failed 503\n",
+]
+control = '''
+call post 3 1
+call post 3 1
+drain
+drain
+deliver 1 0 failed 503
+'''
+
+[[finding]]
+name = "retired-sender-leaves-replacement-root-call"
+class = "fixture-does-not-express"
+reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+fixtures = [1]
+law = "RetiredOwner"
+schedule = '''
+call post 3 0
+drain
+retire 3
+deliver 2 0 value -1
+'''
+control = '''
+call post 3 0
+drain
+deliver 2 0 value -1
+'''
+
+[[finding]]
+name = "retired-sender-accepts-negative-reply"
+class = "fixture-does-not-express"
+reason = "Hiding the sender only removes its view and leaves the root-owned mutation alive."
+fixtures = [1]
+law = "RetiredOwner"
+schedule = '''
+retire 3
+deliver 1 0 value -1
+'''
+control = '''
+deliver 1 0 value -1
+'''
+
+[[finding]]
+name = "cold-restore-loses-acknowledged-answer"
+class = "boundary-gap"
+reason = "A carrier can reopen the URL, but it has no entry to import kept slots or durable operations."
+fixtures = [8]
+law = "DurableOnceOrUnknown"
+schedule = '''
+deliver 1 0 value -1
+end
+restore
+'''
+control = '''
+deliver 1 0 value -1
+end
+'''
+
+[[finding]]
+name = "session-suspend-resume"
+class = "boundary-gap"
+reason = "An app host cannot pause and resume delivery when it enters and leaves the background."
+fixtures = []
+
+[[finding]]
+name = "owner-pause"
+class = "boundary-gap"
+reason = "A presenter has no input to pause work while keeping an owner in a hidden view."
+fixtures = []
+
+[[finding]]
+name = "armed-timer-reload"
+class = "boundary-gap"
+reason = "A development host cannot replace code and retire the old wake while keeping session state."
+fixtures = []
+
+[[finding]]
+name = "durable-work-reload"
+class = "boundary-gap"
+reason = "An updating host cannot install code while preserving a pending durable operation."
+fixtures = []
+
+[[finding]]
+name = "durable-checkpoint-import"
+class = "boundary-gap"
+reason = "A relaunching host has no input to import a saved checkpoint and reconnect pending operations."
+fixtures = []
+
+[[finding]]
+name = "ordered-stream-message"
+class = "boundary-gap"
+reason = "A stream carrier has no numbered message delivery input."
+fixtures = []

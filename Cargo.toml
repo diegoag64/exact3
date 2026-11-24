@@ -43,6 +43,7 @@ members = [
     "engine/worker",
     "engine/wire",
     "explore",
+    "explore-engine",
     "explore-runner",
     "filesystem",
     "forma",

@@ -47,6 +47,7 @@ component App
   view
     column
       text `${p0}/${p1}/${p2}/${valid}`
+      text `timer:${serial}`
       if visible
         Sender(start=a0(false))
 
