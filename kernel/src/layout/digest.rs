@@ -35,7 +35,9 @@ impl LayoutTree {
         let _ = write!(
             out,
             "offers {offers:?} deferred {deferred:?} buttons {} hoists {} {:?} pass {}",
-            self.button_records.len(),
+            self.button_work
+                .as_ref()
+                .map_or(0, |work| work.record_count()),
             self.hoists_stale,
             self.absolute,
             self.pass

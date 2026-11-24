@@ -453,6 +453,7 @@ impl Kernel {
             self.layout = Some(Box::new(LayoutTree::rebuild(&mut self.arena)));
         }
         self.measure_symbols(true);
+        self.queue_button_edits();
     }
 
     /// The published epoch: bumps on every commit that changed something.

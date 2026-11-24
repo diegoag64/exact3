@@ -5,6 +5,8 @@ pub use taffy::tree::{SizeCacheCounts, SizeCachePolicy};
 #[cfg(test)]
 mod cost_probe;
 #[cfg(test)]
+mod row_edit_tests;
+#[cfg(test)]
 mod shapes_tests;
 
 impl super::LayoutTree {
@@ -230,5 +232,42 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct LayoutProbes {
+    pub(super) mirrored: usize,
+    pub(super) cleared: usize,
+    pub(super) button_probes: usize,
+    pub(super) button_slots: usize,
+    pub(super) button_matches: usize,
+    pub(super) button_clears: usize,
+    pub(super) skip_button_clear: bool,
+    pub(super) clear_all_buttons: bool,
+    pub(super) forget_touched_button: bool,
+    pub(super) button_width_writes: usize,
+    pub(super) never_retry_declined: bool,
+    pub(super) always_retry_declined: bool,
+    pub(super) skip_button_width_write: bool,
+    pub(super) ignore_published_text_pending: bool,
+}
+
+#[cfg(test)]
+impl super::LayoutTree {
+    pub(super) fn clean_nodes(&self) -> Vec<taffy::NodeId> {
+        self.slots
+            .keys()
+            .copied()
+            .filter(|&node| self.taffy.dirty(node) == Ok(false))
+            .collect()
+    }
+
+    pub(super) fn count_clears(&mut self, clean: Vec<taffy::NodeId>) {
+        self.probes.cleared = clean
+            .into_iter()
+            .filter(|&node| self.taffy.dirty(node) == Ok(true))
+            .count();
     }
 }

@@ -14,11 +14,13 @@ impl LayoutTree {
             .filter(|s| !arena.in_paragraph(*s))
             .collect();
         for slot in &slots {
-            let node = tree.new_leaf(
-                taffy_style(arena, *slot),
+            let node = LayoutMirror::new_leaf(
+                &mut tree,
+                arena,
                 *slot,
                 arena.node_type(*slot).is_measured_leaf(),
-            );
+            )
+            .expect("layout mirror");
             arena.set_taffy(*slot, Some(node));
             if arena.has_alert_prefix(*slot) {
                 tree.new_alert_prefix(*slot, arena.grouped_alert(*slot));
@@ -36,6 +38,10 @@ impl LayoutTree {
             }
         }
         tree.tables.find(arena, &slots);
+        #[cfg(test)]
+        {
+            tree.probes.mirrored = slots.len();
+        }
         tree
     }
 

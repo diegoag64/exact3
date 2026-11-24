@@ -821,6 +821,19 @@ fn unresolved_host_still_publishes_resolved_button_padding() {
         k.button_face_style(2).unwrap().button.padding_top,
         Dimension::Points(30.0)
     );
+    k.apply(0, 2, &[prop(3, PropId::Text, "Another title")])
+        .unwrap();
+    layout(&mut k);
+    assert_eq!(
+        k.button_face_style(2).unwrap().button.padding_top,
+        Dimension::Points(30.0)
+    );
+    patch(&mut k, 1, &[(StyleId::Width, "250")]);
+    layout(&mut k);
+    assert_eq!(
+        k.button_face_style(2).unwrap().button.padding_top,
+        Dimension::Points(25.0)
+    );
 }
 
 #[test]

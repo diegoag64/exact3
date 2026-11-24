@@ -152,7 +152,18 @@ pub(super) fn publish(
             let Some(node) = arena.taffy(slot) else {
                 continue;
             };
-            let l = tree.layout(node);
+            // A face child that leaves its own block no longer has a layout
+            // box. Its engine handle can still hold the last block's layout.
+            let l = if slot != root
+                && tree.taffy.parent(node).is_none()
+                && arena
+                    .parent(slot)
+                    .is_some_and(|p| !arena.node_type(p).lays_out_children())
+            {
+                Default::default()
+            } else {
+                tree.layout(node)
+            };
             if let Some(content) = tree.field_content_rect(arena, slot, node) {
                 arena.field_content.insert(slot, content);
             } else {
@@ -339,11 +350,7 @@ pub fn compute(
     let (flow_passes, flow_comparisons) =
         tree.settle_flow(root, root_slot, offer, arena, measurer)?;
     crate::fragment::settle(arena, tree, measurer, root_slot, offer)?;
-    for (&node, record) in &tree.button_records {
-        if let Some(&slot) = tree.slots.get(&node) {
-            arena.button_bases.insert(slot, record.parent_width);
-        }
-    }
+    tree.publish_button_widths(arena);
     let refitted = fit::settle(arena, tree);
     let mut receipt = publish(arena, tree, measurer, root_slot);
     for key in refitted {

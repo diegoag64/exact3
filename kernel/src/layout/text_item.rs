@@ -25,16 +25,17 @@ pub(super) fn compute(
     }
     // The grid algorithm sizes and places the anonymous item; the arena
     // still owns one paragraph, with no authored child box.
-    let mut tree = taffy::TaffyTree::<()>::new();
+    let mut tree = taffy::TaffyTree::<super::MeasureContext>::new();
     tree.disable_rounding();
     tree.set_calc_resolver(crate::style::resolve_calc);
     let item = tree.new_leaf(taffy::Style::default()).unwrap();
     let root = tree.new_with_children(style.clone(), &[item]).unwrap();
     // Its output keeps the grid's own overflow, which holds the item where
     // the grid placed it, so a scrolling ancestor reaches its lines.
-    let output = tree.compute_boundary_with_measure(root, inputs, |input, _, _, style| {
+    let leaf: &mut super::LeafMeasure<'_> = &mut |input, _, _, style| {
         taffy::compute_leaf_layout(input, style, crate::style::resolve_calc, &mut measure)
-    });
+    };
+    let output = tree.compute_boundary_with_measure(root, inputs, leaf);
     use taffy::util::ResolveOrZero;
     let padding = style
         .padding
