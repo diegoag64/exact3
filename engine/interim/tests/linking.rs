@@ -35,6 +35,8 @@ const ABSENT: &[&str] = &[
     "exact_logic_abi4draw",
     "exact_engine_carrier7drawing",
     "exact_engine_interim7drawing",
+    "InputBindings",
+    "covered_entries",
 ];
 /// What the copied runner still reaches from every construction. The check requires these to
 /// be present, so that the change which removes one fails here and moves it to `ABSENT`.
@@ -98,7 +100,7 @@ fn cargo_at(root: &Path, canvas: bool) -> Command {
     cargo
 }
 
-fn main_core_bytes(root: &Path, main: &str, build: &Command, output: &Path) -> u64 {
+fn archive_main(root: &Path, main: &str) -> tempfile::TempDir {
     let control = tempfile::tempdir_in(root.join("target")).unwrap();
     let mut archive = Command::new("git")
         .current_dir(root)
@@ -116,6 +118,11 @@ fn main_core_bytes(root: &Path, main: &str, build: &Command, output: &Path) -> u
         archive.wait().unwrap().success() && unpack.success(),
         "archive main"
     );
+    control
+}
+
+fn main_core_bytes(root: &Path, main: &str, build: &Command, output: &Path) -> u64 {
+    let control = archive_main(root, main);
     let binaries = tools::artifacts(
         cargo_at(control.path(), false)
             .args(build.get_args().filter(|arg| *arg != "--examples"))
@@ -237,9 +244,167 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
         "main {} core-host: {main_bytes} stripped bytes",
         main.trim()
     );
-    assert_eq!(
-        core.unwrap(),
-        main_bytes,
-        "cfg-off core host size differs from main"
+    let core = core.unwrap();
+    assert!(
+        core <= main_bytes,
+        "core host grows against main: {core} > {main_bytes}"
     );
+}
+
+const BINDINGS: &[&str] = &[
+    "InputBindings",
+    "precedes",
+    "covered_entries",
+    "select_input_bindings",
+    "refresh_bindings",
+    "admission_records_publish",
+    "LiveCoverage7covered",
+    "LiveCoverage7permits",
+];
+
+fn section_bytes(binary: &Path) -> u64 {
+    let mac = std::env::consts::OS == "macos";
+    let mut dump = if mac {
+        let mut dump = Command::new("xcrun");
+        dump.args(["llvm-objdump", "--macho", "--section-headers"]);
+        dump
+    } else {
+        let mut dump = Command::new("objdump");
+        dump.arg("-h");
+        dump
+    };
+    let output = dump.arg(binary).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let total = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next()?.parse::<usize>().ok()?;
+            fields.next()?;
+            u64::from_str_radix(fields.next()?, 16).ok()
+        })
+        .sum();
+    assert!(total > 0, "no section sizes for {}", binary.display());
+    total
+}
+
+#[test]
+#[ignore = "builds and measures matched optimized host binaries"]
+fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let main = Command::new("git")
+        .current_dir(&root)
+        .args(["rev-parse", "--verify", "main"])
+        .output()
+        .unwrap();
+    assert!(main.status.success(), "resolve the main control revision");
+    let main = String::from_utf8(main.stdout).unwrap();
+    let control = archive_main(&root, main.trim());
+    let examples = Path::new("engine/interim/examples");
+    for file in ["opaque-core.rs", "support/mod.rs"] {
+        let target = control.path().join(examples).join(file);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(root.join(examples).join(file), target).unwrap();
+    }
+    let build = |root: &Path| {
+        let mut build = cargo_at(root, false);
+        build.args([
+            "build",
+            "-p",
+            "exact-engine-interim",
+            "--release",
+            "--config",
+            "profile.release.lto=\"fat\"",
+            "--config",
+            "profile.release.opt-level=\"z\"",
+            "--config",
+            "profile.release.strip=false",
+            "--example",
+            "opaque-core",
+        ]);
+        for package in ["exact-kernel", "exact-runner", "taffy"] {
+            build.args([
+                "--config",
+                &format!("profile.release.package.{package}.opt-level=3"),
+            ]);
+        }
+        build
+    };
+    let programs = tools::artifacts(build(&root).args(["--example", "opaque-router"]));
+    let output = tempfile::tempdir().unwrap();
+    let core = &output.path().join("opaque-core");
+    let router = &output.path().join("opaque-router");
+    std::fs::copy(&programs["opaque-core"], core).unwrap();
+    std::fs::copy(&programs["opaque-router"], router).unwrap();
+    let reference = tools::artifacts(&mut build(control.path()));
+    let main_core = &reference["opaque-core"];
+    let bindings = |path: &Path| {
+        let seen = symbols(path);
+        BINDINGS
+            .iter()
+            .copied()
+            .filter(|s| seen.contains(s))
+            .collect::<Vec<_>>()
+    };
+    let core_bindings = bindings(core);
+    let router_bindings = bindings(router);
+    let core_has_url_check = symbols(core).contains("canonical_url");
+    let main_sections = section_bytes(main_core);
+    let core_sections = section_bytes(core);
+    let delta = core_sections as i64 - main_sections as i64;
+    println!(
+        "opaque core section bytes: {core_sections}, main {}: {main_sections}, delta {delta:+}",
+        main.trim()
+    );
+    println!("opaque core binding symbols: {core_bindings:?}; opaque router binding symbols: {router_bindings:?}");
+    let mut errors = Vec::new();
+    for (binary, source) in [
+        (main_core, include_str!("fixtures/opaque_core.contract")),
+        (core, include_str!("fixtures/opaque_core.contract")),
+        (router, include_str!("fixtures/opaque_router.contract")),
+    ] {
+        let plan = contract::compile(source).unwrap().encode();
+        let delivered = output.path().join("opaque.plan");
+        std::fs::write(&delivered, plan).unwrap();
+        let result = Command::new(binary).arg(delivered).output().unwrap();
+        if !result.status.success() {
+            errors.push(format!(
+                "{}: {}",
+                binary.display(),
+                String::from_utf8_lossy(&result.stderr)
+            ));
+        }
+    }
+    if !core_bindings.is_empty() {
+        errors.push(format!(
+            "opaque core links binding maintenance: {core_bindings:?}"
+        ));
+    }
+    if core_has_url_check {
+        errors.push("opaque core links the router's URL check".into());
+    }
+    if delta > 300 {
+        errors.push(format!(
+            "opaque core grows {delta} section bytes (maximum 300)"
+        ));
+    }
+    // The optimizer may inline the entry walk into this trait implementation.
+    for name in [
+        "InputBindings",
+        "LiveCoverage7permits",
+        "select_input_bindings",
+    ] {
+        if !router_bindings.contains(&name) {
+            errors.push(format!("the router seed did not link {name}"));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }

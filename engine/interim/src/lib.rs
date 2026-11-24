@@ -2,7 +2,8 @@
 #![forbid(unsafe_code)]
 mod build;
 mod checked;
-pub use checked::checked as checked_router;
+mod links;
+pub use links::{checked_router, CheckedRouterRequest, Links, RouterSelection, SelectedRouter};
 mod input;
 #[cfg(test)]
 mod input_identity_tests;
@@ -24,7 +25,7 @@ use exact_kernel::Kernel;
 use exact_location::Reason;
 use exact_plan::{Plan, Value};
 use exact_runner::runner::{router::Routing, ControlValue, Event as Raw, RunnerError};
-pub use exact_runner::RunnerLinks as Links;
+use exact_runner::RunnerLinks;
 use exact_runner::{
     agent, DataError, DataSource, FailureKind as RunnerFailure, Outcome, RequestOut, Response,
     Runner,
@@ -39,11 +40,14 @@ use std::path::{Path, PathBuf};
 pub struct Linked(pub Links, pub Publish);
 impl From<Links> for Linked {
     fn from(links: Links) -> Self {
-        let router = links.router.and(Some(checked_router as RouterLink));
-        Self(Links { router, ..links }, RECEIPTS)
+        Self(links, RECEIPTS)
     }
 }
-type RouterLink = fn(&Plan) -> Result<Option<Box<dyn Routing>>, RunnerError>;
+impl From<RunnerLinks> for Linked {
+    fn from(links: RunnerLinks) -> Self {
+        Links::from(links).into()
+    }
+}
 pub struct Declared;
 impl DataSource for Declared {
     fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
@@ -186,7 +190,7 @@ pub struct Interim<S: Answering = Declared> {
     app: PathBuf,
     replies: Option<Box<ReplyBook<S::Clock>>>,
     plan: Plan,
-    links: Links,
+    links: RunnerLinks,
     input: Input<S>,
     canonical: Option<host::Url>,
     map: Option<Box<build::Sites>>,
@@ -308,12 +312,14 @@ impl Interim<Declared> {
         links: impl Into<Linked>,
     ) -> Result<Self, String> {
         let platform: std::rc::Rc<dyn StyledPlatform> = platform.into();
+        let links = links.into();
+        let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
         Self::planned(
-            Plan::decode(plan).map_err(|e| e.to_string())?,
+            plan,
             session,
             Box::new(move || Box::new(host::StyledMeasure(platform.clone()))),
             viewport,
-            links.into(),
+            links,
             if INPUTS {
                 Self::input
             } else {
@@ -374,12 +380,13 @@ impl<S: Answering> Interim<S> {
     ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
         let host: std::rc::Rc<dyn Platform> = host.into();
+        let links = links.into();
         Self::planned(
             plan,
             session,
             Box::new(move || Box::new(host::Measure(host.clone()))),
             viewport,
-            links.into(),
+            links,
             input,
         )
     }
@@ -391,16 +398,26 @@ impl<S: Answering> Interim<S> {
         Linked(links, publish): Linked,
         input: Input<S>,
     ) -> Result<Self, String> {
+        let (links, router) = links.resolve(&plan);
         links.check(&plan)?;
         if !host::valid(viewport) {
             return Err("supply a positive finite viewport and font".into());
         }
-        let canonical = links
-            .router
+        let canonical = router
+            .as_ref()
             .filter(|_| plan.router.is_some())
-            .map(|_| host::canonical_url as host::Url);
+            .map(|router| router.canonical_url);
         if let Some(url) = canonical {
             url(&plan, None).map_err(|e| e.to_string())?;
+        }
+        let mut scene = host::Host::unrouted(session, publish)?;
+        if let Some(select) = router.and_then(|router| router.input_bindings) {
+            select(&mut scene);
+        } else {
+            #[cfg(exact_native)]
+            if build::has_native_navigation(&plan) {
+                scene.use_walk_coverage();
+            }
         }
         Ok(Self {
             canonical,
@@ -419,7 +436,7 @@ impl<S: Answering> Interim<S> {
             encoded_slots: Default::default(),
             #[cfg(any(debug_assertions, exact_slot_tests))]
             slot_work: Default::default(),
-            scene: host::Host::publishing(session, publish)?,
+            scene,
             declarations: Default::default(),
             #[cfg(exact_native)]
             native_decision: Default::default(),
@@ -500,10 +517,10 @@ impl<S: Answering> Interim<S> {
         target: Option<String>,
         handler: Option<String>,
     ) -> Verdict {
-        if let Some(runner) = &self.runner {
-            self.scene.retain(runner.kernel());
-        }
         let (released, cancelled) = self.turn_effects(&cause);
+        if verdict == Verdict::CommitRefused {
+            layout::invalidate_unfinished_input(&mut self.scene, &self.plan, self.runner.as_ref());
+        }
         let assignments = self
             .runner
             .as_mut()
@@ -565,6 +582,7 @@ impl<S: Answering> Interim<S> {
         let at = &mut self.at;
         let (mut released, mut cancelled) = (vec![], vec![]);
         if let Some(runner) = self.runner.as_mut() {
+            layout::retain_input(&mut self.scene, runner);
             if let Some(change) = runner.take_router_change() {
                 (at.url, at.top) = (change.location(), change.top);
                 (at.visits, at.routes) = (change.visits, change.routes);
@@ -707,9 +725,7 @@ macro_rules! engine {
                     return Verdict::Dropped;
                 };
                 let recorded = Event::Shown { revision, generation, input: input.clone() };
-                match self.scene.shown(
-                    revision, generation, *input, runner.kernel(), &self.at.scene_facts(),
-                ) {
+                match layout::shown(self, runner, revision, generation, *input) {
                     Ok(event) => (recorded, event),
                     Err(verdict) => return verdict,
                 }

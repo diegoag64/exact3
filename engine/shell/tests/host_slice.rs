@@ -1,6 +1,6 @@
 use exact_engine_api::*;
 use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
-use exact_engine_shell::Shell;
+use exact_engine_shell::{Links as ShellLinks, Shell};
 use std::path::Path;
 struct Wide;
 impl Platform for Wide {
@@ -52,7 +52,7 @@ fn delivered_slices_agree_step_by_step() {
         );
         let mut interim =
             Interim::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::ALL).unwrap();
-        match Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::ALL) {
+        match Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, ShellLinks::ALL) {
             Ok(mut shell) => {
                 let report = exact_engine_slice::run_both(&mut interim, &mut shell, &app).unwrap();
                 if app.ends_with("counter") {
@@ -98,7 +98,7 @@ fn delivered_questions_refuse_a_missing_site_table() {
         .unwrap()
         .encode();
     let mut shell =
-        Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::CORE).unwrap();
+        Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, ShellLinks::CORE).unwrap();
     shell.open("/").unwrap();
     assert_eq!(shell.sync(Question::Sources), Ok(Answered::Texts(vec![])));
     let revision = shell.take_revision().unwrap().unwrap();
@@ -122,7 +122,7 @@ fn delivered_link_refusals_match_the_interim() {
     let plan = contract::compile_path(&root.join("apps/web-fixture/products/app.contract"))
         .unwrap()
         .encode();
-    let shell = Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::CORE)
+    let shell = Shell::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, ShellLinks::CORE)
         .err()
         .unwrap();
     let interim = Interim::from_plan(&plan, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::CORE)
@@ -140,7 +140,7 @@ fn delivered_development_sites_match_and_refuse_seeded_tables() {
     let bytes = plan.encode();
     let table = map.development_table(&bytes, &app).unwrap();
     let mut shell =
-        Shell::from_plan(&bytes, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::ALL).unwrap();
+        Shell::from_plan(&bytes, 7, Box::new(Wide), DEFAULT_VIEWPORT, ShellLinks::ALL).unwrap();
     let mut interim =
         Interim::from_plan(&bytes, 7, Box::new(Wide), DEFAULT_VIEWPORT, Links::ALL).unwrap();
     let other = contract::compile("component App\n  view\n    text \"other\"\n").unwrap();

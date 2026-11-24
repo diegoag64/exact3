@@ -66,14 +66,26 @@ where
         Self::compiled_with_source(&Compiled::new(app)?, session)
     }
 }
+#[cfg(exact_native)]
+pub(super) fn has_native_navigation(plan: &Plan) -> bool {
+    use exact_kernel::PropId::{NavigationBar, NavigationKey, NavigationScroll};
+    plan.bindings.iter().any(|binding| {
+        binding.kind == exact_plan::BindingKind::Prop
+            && [NavigationBar, NavigationKey, NavigationScroll]
+                .iter()
+                .any(|&id| id as u16 == binding.id)
+    })
+}
+
 impl<S: Answering> Interim<S> {
     pub(super) fn compiled_with_source(app: &Compiled, session: u64) -> Result<Self, String> {
+        let links = Linked::from(Links::ALL);
         let mut engine = Self::planned(
             app.plan.clone(),
             session,
             Box::new(|| Box::new(exact_kernel::MonospaceMeasurer::default())),
             DEFAULT_VIEWPORT,
-            Links::ALL.into(),
+            links,
             if S::Clock::SELECTED {
                 Self::host_input::<true>()
             } else {
@@ -97,7 +109,7 @@ impl<S: Answering> Interim<S> {
             .replace_design_plan(plan.clone())
             .map_err(|e| format!("{e:?}"))?;
         self.plan = plan;
-        self.retire_after_commit(true);
+        self.finish_host_commit(true);
         Ok(())
     }
     /// Install the delivered plan's development table; release callers omit this operation.

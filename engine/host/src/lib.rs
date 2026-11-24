@@ -3,8 +3,13 @@
 mod web_entry;
 use exact_engine_api::*;
 use exact_kernel::{AxisOffer, Kernel, TextMeasureRequest, TextMeasurer, TextMetrics};
-use exact_scene::{Facts, Observed, Phase, Producer, Revision, Snapshot, Tables, Target, Text};
-use std::{collections::BTreeMap, rc::Rc};
+#[cfg(all(exact_native, debug_assertions))]
+use exact_scene::Snapshot;
+use exact_scene::{
+    live_target, AdmissionCheck, Facts, InputBindings, LiveCoverage, LiveInput, Observed, Phase,
+    Producer, Revision, Tables, Target,
+};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc};
 
 pub fn valid(v: Viewport) -> bool {
     [v.width, v.height, v.font]
@@ -44,27 +49,152 @@ pub struct Host {
     publish: Publish,
     flight: bool,
     composing: BTreeMap<Node, (u32, u32, String)>,
+    input: RefCell<Admission>,
+    walk_coverage: bool,
+    #[cfg(debug_assertions)]
+    stamp_checks: std::cell::Cell<usize>,
     #[cfg(all(exact_native, debug_assertions))]
     input_work: std::cell::Cell<[usize; 2]>,
 }
+#[derive(Debug, Default)]
+struct Admission {
+    stamp: Option<(Arc<()>, u64, u64)>,
+    publishable: bool,
+    bindings: Option<Box<dyn LiveCoverage>>,
+}
+
+impl Admission {
+    fn since(&self, kernel: &Kernel) -> Option<u64> {
+        let (domain, incarnation, epoch) = self.stamp.as_ref()?;
+        (*incarnation == kernel.incarnation()
+            && Arc::ptr_eq(domain, kernel.arena().allocation_stamp().0))
+        .then_some(*epoch)
+    }
+
+    #[inline]
+    fn retain(&mut self, kernel: &Kernel, facts: &Facts, check: AdmissionCheck) {
+        let since = self.since(kernel);
+        let epoch = kernel.epoch();
+        if since == Some(epoch) {
+            return;
+        }
+        let publishable = match &mut self.bindings {
+            Some(bindings) => bindings.retain(kernel, facts, since, check),
+            None => match check {
+                AdmissionCheck::Committed => return,
+                AdmissionCheck::Published { .. } => true,
+                AdmissionCheck::Walked { publishable } => publishable,
+            },
+        };
+        self.remember(kernel, publishable);
+    }
+
+    fn remember(&mut self, kernel: &Kernel, publishable: bool) {
+        self.publishable = publishable;
+        self.stamp = Some((
+            kernel.arena().allocation_stamp().0.clone(),
+            kernel.incarnation(),
+            kernel.epoch(),
+        ));
+    }
+}
+
 impl Host {
     pub fn new(session: u64) -> Result<Self, String> {
-        Self::publishing(session, RECEIPTS)
+        let mut host = Self::unrouted(session, RECEIPTS)?;
+        host.walk_coverage = true;
+        Ok(host)
     }
     pub fn publishing(session: u64, publish: Publish) -> Result<Self, String> {
+        let mut host = Self::unrouted(session, publish)?;
+        host.select_input_bindings();
+        Ok(host)
+    }
+    #[doc(hidden)]
+    pub fn unrouted(session: u64, publish: Publish) -> Result<Self, String> {
         Ok(Self {
             session,
             scene: Producer::new(session, 1)?,
             publish,
             flight: false,
             composing: BTreeMap::new(),
+            input: Default::default(),
+            walk_coverage: false,
+            #[cfg(debug_assertions)]
+            stamp_checks: Default::default(),
             #[cfg(all(exact_native, debug_assertions))]
             input_work: Default::default(),
         })
     }
+    #[doc(hidden)]
+    pub fn select_input_bindings(&mut self) {
+        let admission = self.input.get_mut();
+        admission.bindings = Some(Box::<InputBindings>::default());
+        admission.stamp = None;
+        self.walk_coverage = false;
+    }
+    #[doc(hidden)]
+    pub fn use_walk_coverage(&mut self) {
+        self.walk_coverage = true;
+    }
+
+    /// Retain live input facts after a settled kernel commit.
     pub fn retain(&mut self, kernel: &Kernel) {
+        self.retain_with(kernel, &Facts::default());
+    }
+
+    pub fn retain_with(&mut self, kernel: &Kernel, facts: &Facts) {
         self.composing
             .retain(|&node, (g, ..)| kernel.node(node).is_some_and(|n| n.key.generation == *g));
+        let admission = self.input.get_mut();
+        if admission.bindings.is_some() && self.scene.snapshot().header.revision != 0 {
+            admission.retain(kernel, facts, AdmissionCheck::Committed);
+        }
+    }
+
+    /// A later phase can refuse after changing the kernel without a receipt.
+    #[doc(hidden)]
+    pub fn forget_input_stamp(&mut self) {
+        self.input.get_mut().stamp = None;
+    }
+
+    fn stale(&self, state: &Admission, kernel: &Kernel, _facts: &Facts) -> bool {
+        let stale = state.since(kernel) != Some(kernel.epoch());
+        #[cfg(debug_assertions)]
+        if state.bindings.is_some() {
+            if _facts.input_seed == Facts::STALE_BINDINGS {
+                return false;
+            }
+            if !stale {
+                self.stamp_checks.update(|count| count + 1);
+            }
+        }
+        stale
+    }
+
+    #[cold]
+    fn current(&self, kernel: &Kernel, facts: &Facts, refresh: bool) -> Result<Producer, String> {
+        let mut current = Producer::new(self.session, 1)?;
+        let result = self.walk(kernel, facts).and_then(|tables| {
+            #[cfg(all(exact_native, debug_assertions))]
+            let tables = self.count_temporary_build(tables);
+            current.walked(tables)
+        });
+        if refresh {
+            self.input.borrow_mut().retain(
+                kernel,
+                facts,
+                AdmissionCheck::Walked {
+                    publishable: result.is_ok(),
+                },
+            );
+        }
+        result.map(|_| current)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn binding_stamp_checks(&self) -> usize {
+        self.stamp_checks.get()
     }
     pub fn walk(&self, kernel: &Kernel, facts: &Facts) -> Result<Tables, String> {
         #[cfg(all(exact_native, debug_assertions))]
@@ -82,15 +212,12 @@ impl Host {
         }
         Ok(tables)
     }
-    fn current(&self, kernel: &Kernel, facts: &Facts) -> Result<Snapshot, String> {
+    #[cfg(all(exact_native, debug_assertions))]
+    #[doc(hidden)]
+    pub fn counted_input_oracle(&self, kernel: &Kernel, facts: &Facts) -> Result<Snapshot, String> {
         let mut current = Snapshot::default();
         let r = Producer::new(self.session, 1)?
-            .next(
-                #[cfg(all(exact_native, debug_assertions))]
-                self.count_temporary_build(self.walk(kernel, facts)?),
-                #[cfg(not(all(exact_native, debug_assertions)))]
-                self.walk(kernel, facts)?,
-            )?
+            .next(self.count_temporary_build(self.walk(kernel, facts)?))?
             .expect("fresh scene");
         current.apply(&r)?;
         Ok(current)
@@ -103,18 +230,41 @@ impl Host {
         kernel: &Kernel,
         facts: &Facts,
     ) -> Result<Event, Verdict> {
-        let node = match &input {
-            Event::Press { node } | Event::Text { node, .. } => *node,
+        let (node, gate) = match &input {
+            Event::Press { node } => (*node, LiveInput::Press),
+            Event::Text { node, .. } => (*node, LiveInput::Text),
             _ => return Err(Verdict::Dropped),
         };
         let target = Target::new(revision, node, generation);
-        let current = Target::new(0, node, generation);
-        if self.scene.snapshot().resolve(&target).is_err()
-            || self
-                .current(kernel, facts)
-                .and_then(|s| s.resolve(&current))
-                .is_err()
-        {
+        let reader = self.scene.snapshot().admission(kernel, facts);
+        if reader.resolve(&target).is_err() {
+            return Err(Verdict::Dropped);
+        }
+        let state = self.input.borrow();
+        let stale = self.stale(&state, kernel, facts);
+        let walked = self.walk_coverage
+            && (!facts.visits.is_empty()
+                || (cfg!(exact_native)
+                    && [
+                        exact_kernel::PropId::NavigationKey,
+                        exact_kernel::PropId::NavigationBar,
+                        exact_kernel::PropId::NavigationScroll,
+                    ]
+                    .into_iter()
+                    .any(|id| kernel.has_prop(id))));
+        let live = if stale || walked {
+            drop(state);
+            self.current(kernel, facts, stale)
+                .and_then(|current| {
+                    current
+                        .snapshot()
+                        .resolve(&Target::new(0, node, generation))
+                })
+                .is_ok()
+        } else {
+            state.publishable && live_target(&reader, target, gate, state.bindings.as_deref())
+        };
+        if !live {
             return Err(Verdict::Dropped);
         }
         Ok(input)
@@ -133,21 +283,37 @@ impl Host {
         if o.generation != 1 {
             return Err(Verdict::StaleGeneration);
         }
-        let generation = |s: &Snapshot| s.item(o.node).map(|i| i.node.generation);
-        if o.revision != self.scene.snapshot().header.revision
-            || generation(self.scene.snapshot()) != Some(o.node_generation)
-            || self
-                .current(kernel, facts)
-                .ok()
-                .as_ref()
-                .and_then(generation)
-                != Some(o.node_generation)
-        {
+        let target = Target::new(o.revision, o.node, o.node_generation);
+        let reader = self.scene.snapshot().admission(kernel, facts);
+        if o.revision != reader.revision() {
             return Err(Verdict::Dropped);
         }
         let (Some(kind), Some(phase)) = (Observed::of(o.kind), Phase::of(o.phase)) else {
             return Err(Verdict::Dropped);
         };
+        // Value and composition observations resolve the held node, including its generation.
+        let held = match kind {
+            Observed::Composition | Observed::Value => reader.resolve(&target).is_ok(),
+            _ => reader.held_generation(o.node) == Some(o.node_generation),
+        };
+        if !held {
+            return Err(Verdict::Dropped);
+        }
+        let state = self.input.borrow();
+        let live = if self.stale(&state, kernel, facts) {
+            drop(state);
+            self.current(kernel, facts, true).is_ok_and(|current| {
+                current
+                    .snapshot()
+                    .item(o.node)
+                    .is_some_and(|item| item.node.generation == o.node_generation)
+            })
+        } else {
+            state.publishable && live_target(&reader, target, LiveInput::Observation, None)
+        };
+        if !live {
+            return Err(Verdict::Dropped);
+        }
         let text = value
             .get(o.value_offset as usize..)
             .and_then(|v| v.get(..o.value_count as usize))
@@ -155,22 +321,13 @@ impl Host {
             .ok_or(Verdict::Dropped)?;
         match kind {
             Observed::Composition | Observed::Value => {
-                let target = Target::new(o.revision, o.node, o.node_generation);
-                self.scene
-                    .snapshot()
-                    .resolve(&target)
-                    .map_err(|_| Verdict::Dropped)?;
                 if let Some((g, interaction, _)) = self.composing.get(&o.node) {
                     if (*g, *interaction) != (o.node_generation, o.interaction) {
                         return Err(Verdict::Dropped);
                     }
                 }
                 if kind == Observed::Composition && matches!(phase, Phase::Began | Phase::Changed) {
-                    let held = self
-                        .scene
-                        .snapshot()
-                        .row::<Text>(o.node)
-                        .map_or(String::new(), |(_, t)| t.clone());
+                    let held = reader.held_text(o.node).unwrap_or_default().to_owned();
                     self.composing.entry(o.node).or_insert((
                         o.node_generation,
                         o.interaction,
@@ -241,9 +398,19 @@ impl Host {
         if self.flight {
             return Ok(None);
         }
+        let first =
+            self.input.get_mut().bindings.is_some() && self.scene.snapshot().header.revision == 0;
         let revision = (self.publish)(self, kernel, facts)?;
-        if revision.is_some() {
+        if let Some(published) = &revision {
             self.flight = true;
+            let admission = self.input.get_mut();
+            if first {
+                let all_records =
+                    published.header.whole != 0 && published.nodes.len() == kernel.live_count();
+                admission.retain(kernel, facts, AdmissionCheck::Published { all_records });
+            } else if admission.bindings.is_none() {
+                admission.remember(kernel, true);
+            }
         }
         Ok(revision)
     }
@@ -272,7 +439,7 @@ impl Host {
 
     #[cfg(exact_native)]
     /// The newest publication held by the producer, including an in-flight revision.
-    pub fn snapshot(&self) -> &Snapshot {
+    pub fn snapshot(&self) -> &exact_scene::Snapshot {
         self.scene.snapshot()
     }
 }

@@ -127,20 +127,13 @@ impl<S: Answering> Interim<S> {
             return Err(Verdict::Dropped);
         }
         #[cfg(all(test, debug_assertions))]
-        if self.native_seed() == crate::native_tests::Seed::Walk {
-            let stamp = Observation::new(
-                self.scene.session(),
-                target.revision,
-                1,
-                target.node,
-                target.generation,
-                0,
-                exact_scene::Observed::Navigation as u32,
-                exact_scene::Phase::Cancelled as u32,
-            );
+        if self.native_seed() == crate::native_tests::Seed::Walk
+            && target.revision == self.scene.snapshot().header.revision
+        {
             let kernel = self.runner.as_ref().unwrap().kernel();
             self.scene
-                .observed(stamp, &[], kernel, &self.at.scene_facts())?;
+                .counted_input_oracle(kernel, &self.at.scene_facts())
+                .map_err(|_| Verdict::Dropped)?;
         }
         let shown = self.scene.snapshot();
         #[cfg(test)]

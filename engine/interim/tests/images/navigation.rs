@@ -149,3 +149,75 @@ component App
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     eprintln!("navigation entry bytes: five states, three publishers");
 }
+
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "awaits keyed admission in routed image publications"]
+fn a_routed_image_press_reads_only_its_target_path() {
+    use exact_engine_images::ImageScene;
+    use exact_engine_interim::CapturedInputs;
+    let mut reads = Vec::new();
+    for rows in [8, 64, 512] {
+        let plan = contract::compile(&format!(
+            r#"routes nav
+  home "/"
+
+component App
+  state presses = 0
+  action hit
+    presses = presses + 1
+  view
+    column navigationBack="back"
+      for visit in stack(nav) key=visit.id
+        column navigationKey=`${{visit.id}}`
+          button press=hit testId="target"
+            text "Hit"
+          for row in range({rows}) key=row
+            text `${{row}}`
+"#
+        ))
+        .unwrap();
+        let mut engine = Interim::<CapturedInputs<false, true>>::from_captured_plan::<false>(
+            &plan.encode(),
+            83,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+        .unwrap();
+        engine.open("/").unwrap();
+        let mut images = ImageScene::new(83).unwrap();
+        let r = images.take(&mut engine).unwrap().unwrap();
+        let Answered::Node(Some(node)) = engine
+            .sync(Question::Find {
+                test_id: "target".into(),
+            })
+            .unwrap()
+        else {
+            panic!("the pressed button is mounted")
+        };
+        let generation = images
+            .producer
+            .snapshot()
+            .item(node)
+            .unwrap()
+            .node
+            .generation;
+        let target = exact_scene::Target::new(r.header.revision, node, generation);
+        let identity = engine.shown_identity();
+        images.work.set([0; 3]);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            images.dispatch_shown(&mut engine, identity, target, Event::Press { node }),
+            Verdict::Accepted
+        );
+        assert_eq!(engine.state(&["presses".into()]).unwrap(), ["1"]);
+        let records = images.work.get()[1];
+        eprintln!(
+            "{rows} rows: {records} publication records in {:?}",
+            started.elapsed()
+        );
+        reads.push(records);
+    }
+    assert_eq!(reads, [0; 3], "admission must not write scene records");
+}

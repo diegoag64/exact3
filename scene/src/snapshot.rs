@@ -201,7 +201,7 @@ impl Snapshot {
                 }
                 pending = e.outlet == 0;
             }
-            outlet = if e.node != 0 || cfg!(exact_native) { e.outlet } else { outlet };
+            outlet = coverage_outlet(outlet, e);
             top.insert(outlet, e.order);
         }
         let entries = self.sides.entries.values().map(|(e, _)| e);
@@ -215,6 +215,14 @@ impl Snapshot {
         #[cfg(not(exact_native))]
         let covered = entries.filter(|e| e.node != 0 && top.get(&e.outlet) != Some(&e.order));
         self.covered = covered.map(|e| e.node).collect();
+    }
+}
+
+pub(crate) fn coverage_outlet(previous: u32, entry: &Entry) -> u32 {
+    if entry.node != 0 || cfg!(exact_native) {
+        entry.outlet
+    } else {
+        previous
     }
 }
 

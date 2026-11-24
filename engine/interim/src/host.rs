@@ -59,6 +59,19 @@ impl<S: Answering> Interim<S> {
             Ok(())
         }
     }
+    pub(super) fn finish_host_commit(&mut self, committed: bool) {
+        self.retire_after_commit(committed);
+        if committed {
+            self.effects();
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn binding_stamp_checks(&self) -> usize {
+        self.scene.binding_stamp_checks()
+    }
+
     #[inline(always)]
     pub(super) fn publication_layout(&mut self) -> Result<(), String> {
         // The selected drawing engine collects layout effects before pumping its drawers.
@@ -118,6 +131,66 @@ impl<S: Answering> Interim<S> {
         self.image_read(|kernel, _, _| read(kernel, self))
             .ok_or_else(|| "open the image app before taking its scene".into())
     }
+}
+
+pub(super) fn shown<S: Answering>(
+    engine: &Interim<S>,
+    runner: &Runner<S>,
+    revision: u64,
+    generation: u32,
+    input: Event,
+) -> Result<Event, Verdict> {
+    let facts = engine.at.scene_facts();
+    #[cfg(exact_native)]
+    let facts = Facts {
+        pressed: Some(&|node| {
+            runner
+                .handlers_of(node)
+                .contains(&exact_plan::EventKind::Press)
+        }),
+        ..facts
+    };
+    engine
+        .scene
+        .shown(revision, generation, input, runner.kernel(), &facts)
+}
+
+// A document continuation can change the live tree before its receipt exists.
+#[cold]
+pub(super) fn invalidate_unfinished_input<S: Answering>(
+    scene: &mut host::Host,
+    plan: &Plan,
+    runner: Option<&Runner<S>>,
+) {
+    use exact_plan::{Opcode, StrId};
+    let reorder = runner.is_some_and(|r| r.kernel().has_prop(exact_kernel::PropId::ReorderFor));
+    let seeks = plan.actions.iter().any(|action| {
+        exact_runner::vm::instructions(plan.code(action.body)).any(|ins| {
+            ins.is_ok_and(|ins| {
+                ins.op == Opcode::Command && plan.str(StrId(ins.args[0] as u32)) == "scrollIntoView"
+            })
+        })
+    });
+    if reorder || seeks {
+        scene.forget_input_stamp();
+    }
+}
+
+pub(super) fn retain_input<S: Answering>(scene: &mut host::Host, runner: &Runner<S>) {
+    #[cfg(exact_native)]
+    scene.retain_with(
+        runner.kernel(),
+        &Facts {
+            pressed: Some(&|node| {
+                runner
+                    .handlers_of(node)
+                    .contains(&exact_plan::EventKind::Press)
+            }),
+            ..Facts::default()
+        },
+    );
+    #[cfg(not(exact_native))]
+    scene.retain(runner.kernel());
 }
 
 #[cfg(exact_native)]

@@ -68,7 +68,7 @@ impl<S: Answering> Interim<S> {
             return Verdict::AppRefused;
         };
         self.viewport = viewport;
-        self.retire_after_commit(receipt.is_some());
+        self.finish_host_commit(receipt.is_some());
         if resize || dirty || receipt.is_some() {
             Verdict::Accepted
         } else {

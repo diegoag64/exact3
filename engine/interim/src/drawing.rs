@@ -221,7 +221,7 @@ impl<S: Answering> Drawing<S> {
             .set_preferences(preferences)
             .map_err(|error| format!("canvas appearance refused: {error:?}"))?;
         selection.dark = dark;
-        core.retire_after_commit(receipt.is_some());
+        core.finish_host_commit(receipt.is_some());
         self.committed_inputs();
         Ok(true)
     }
@@ -315,10 +315,7 @@ impl<S: Answering> Drawing<S> {
         let kernel = runner.kernel();
         let stamp = (kernel.incarnation(), kernel.epoch());
         if self.since_layout != Some(stamp) {
-            #[cfg(exact_app_calls)]
             self.core.interim().layout()?;
-            #[cfg(not(exact_app_calls))]
-            self.core.interim().layout_input()?;
             self.committed_inputs();
             let kernel = self
                 .core

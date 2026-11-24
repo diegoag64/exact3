@@ -87,7 +87,7 @@ pub fn shell(source: &str, session: u64) -> Shell {
         session,
         Box::new(Fixed),
         DEFAULT_VIEWPORT,
-        Links::ALL,
+        exact_engine_shell::Links::ALL,
     )
     .unwrap()
 }

@@ -24,6 +24,20 @@ use scroll_work::text;
 pub type Access = fn(&exact_kernel::PropList, Kind) -> Refused<(u32, u32)>;
 #[cfg(exact_native)]
 pub type InputFlags<'a> = dyn Fn(&NodeRef<'_>, u32) -> u32 + 'a;
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum InputSeed {
+    #[default]
+    None,
+    IgnoreCoverage,
+    IgnoreAncestry,
+    IgnoreFlags,
+    StaleBindings,
+    RebuildBindings,
+    ReadArena,
+    AdmitAttached,
+}
+
 /// What the engine knows beside the kernel.
 #[derive(Clone, Copy, Default)]
 pub struct Facts<'a> {
@@ -47,7 +61,22 @@ pub struct Facts<'a> {
     pub input_flags: Option<&'a InputFlags<'a>>,
     #[cfg(debug_assertions)]
     pub work: Option<&'a std::cell::Cell<[usize; 3]>>,
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub input_seed: InputSeed,
 }
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+impl Facts<'_> {
+    pub const IGNORE_COVERAGE: InputSeed = InputSeed::IgnoreCoverage;
+    pub const IGNORE_ANCESTRY: InputSeed = InputSeed::IgnoreAncestry;
+    pub const IGNORE_FLAGS: InputSeed = InputSeed::IgnoreFlags;
+    pub const STALE_BINDINGS: InputSeed = InputSeed::StaleBindings;
+    pub const REBUILD_BINDINGS: InputSeed = InputSeed::RebuildBindings;
+    pub const READ_ARENA: InputSeed = InputSeed::ReadArena;
+    pub const ADMIT_ATTACHED: InputSeed = InputSeed::AdmitAttached;
+}
+
 impl Facts<'_> {
     /// The route `visit` names, or 0 when the engine gave none.
     pub(crate) fn route(&self, visit: u64) -> u32 {
@@ -122,12 +151,12 @@ fn text_authors(kernel: &Kernel, n: &NodeRef<'_>) -> (StyleMask, TextAlign) {
     }
     (mask, alignment)
 }
-pub(crate) fn record<S: Sink>(
+pub(crate) fn record_node<S: Sink>(
     kernel: &Kernel,
     n: &NodeRef<'_>,
     facts: &Facts,
     sink: &mut S,
-) -> Refused<Item> {
+) -> Refused<Node> {
     #[cfg(debug_assertions)]
     facts.count_record();
     let (node, props) = (n.id, &n.props);
@@ -291,7 +320,15 @@ pub(crate) fn record<S: Sink>(
     if let Some(read) = facts.input_flags {
         flags |= read(n, flags);
     }
-    let record = Node::new(node, n.key.generation, kind as u32, flags, x, y, f.width, f.height);
+    Ok(Node::new(node, n.key.generation, kind as u32, flags, x, y, f.width, f.height))
+}
+pub(crate) fn record<S: Sink>(
+    kernel: &Kernel,
+    n: &NodeRef<'_>,
+    facts: &Facts,
+    sink: &mut S,
+) -> Refused<Item> {
+    let record = record_node(kernel, n, facts, sink)?;
     let inline = |c: &u32| kernel.node(*c).is_some_and(|c| c.is_inline_run());
     let children = n.children().into_iter().filter(|c| !inline(c)).collect();
     Ok(Item { node: record, children })
@@ -400,6 +437,17 @@ impl Facts<'_> {
     fn count_record(&self) {
         if let Some(work) = self.work {
             work.update(|[visits, records, text]| [visits + 1, records + 1, text]);
+        }
+    }
+}
+
+impl Facts<'_> {
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn count_input(&self) {
+        #[cfg(debug_assertions)]
+        if let Some(work) = self.work {
+            work.update(|[visits, records, text]| [visits + 1, records, text]);
         }
     }
 }

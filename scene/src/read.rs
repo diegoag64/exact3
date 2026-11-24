@@ -5,6 +5,13 @@ use crate::*;
 /// Each scroller's live offset, which the platform owns while it scrolls.
 pub type Offset<'a> = &'a dyn Fn(u32) -> (f32, f32);
 
+pub(crate) fn input_read<T>(facts: Option<&Facts>, read: impl FnOnce() -> T) -> T {
+    if let Some(facts) = facts {
+        facts.count_input();
+    }
+    read()
+}
+
 impl Snapshot {
     pub fn item(&self, node: u32) -> Option<&Item> {
         self.items.get(&node)
@@ -70,21 +77,31 @@ impl Snapshot {
     /// Whether the node is inside a covered entry's content: shown, but taking no input and
     /// not read.
     pub fn inert(&self, node: u32) -> bool {
+        self.inert_reading(node, None)
+    }
+
+    fn inert_reading(&self, node: u32, facts: Option<&Facts>) -> bool {
+        let uncovered = self.covered.is_empty();
         #[cfg(exact_native)]
-        {
-            let mut at = Some(node);
-            while let Some(id) = at {
-                if self.row::<Covered>(id).is_some_and(|(r, _)| r.whole != 0) {
-                    return true;
-                }
-                at = self.parent(id);
-            }
+        let uncovered = uncovered && Covered::of(&self.sides).is_empty();
+        if uncovered {
+            return false;
         }
         let mut at = Some(node);
-        while let Some(n) = at.filter(|n| !self.covered.contains(n)) {
-            at = self.parent(n);
+        while let Some(id) = at {
+            #[cfg(exact_native)]
+            {
+                if input_read(facts, || self.row::<Covered>(id)).is_some_and(|(r, _)| r.whole != 0)
+                {
+                    return true;
+                }
+            }
+            if input_read(facts, || self.covered.contains(&id)) {
+                return true;
+            }
+            at = input_read(facts, || self.parent(id));
         }
-        at.is_some()
+        false
     }
 
     /// The subtree under `node` in preorder, without inert subtrees when `live`.
@@ -224,22 +241,27 @@ impl Snapshot {
     /// The node an input names, if it is still what was shown: held at the generation the
     /// input saw, and not inert. A row rebound to another item since has another generation.
     pub fn resolve(&self, target: &Target) -> Refused<u32> {
-        let (node, seen, held) = (target.node, target.generation, self.header.revision);
+        self.resolve_reading(target, None)
+    }
+
+    pub(crate) fn resolve_reading(&self, target: &Target, facts: Option<&Facts>) -> Refused<u32> {
+        let (node, seen, held) =
+            (target.node, target.generation, input_read(facts, || self.header.revision));
         if target.revision > held {
             return Err(format!("input against revision {} is ahead of the held {held}; resolve it after that revision applies", target.revision));
         }
-        match self.items.get(&node).map(|i| (i.node.generation, i.node.flags)) {
+        match input_read(facts, || self.items.get(&node)).map(|i| (i.node.generation, i.node.flags)) {
             None => Err(format!("node {node} is gone; the input is dropped")),
             Some((g, _)) if g != seen => Err(format!("node {node} generation {seen} is stale against the held {g}: it was rebound; the input is dropped")),
             #[cfg(exact_native)]
-            Some(_) if !self.native_pointer(node) => Err(format!("node {node} has pointer-events none; target an eligible descendant")),
-            Some(_) if self.inert(node) => Err(format!("node {node} is covered by a later entry; only the top entry takes input")),
+            Some(_) if !input_read(facts, || self.native_pointer(node)) => Err(format!("node {node} has pointer-events none; target an eligible descendant")),
+            Some(_) if self.inert_reading(node, facts) => Err(format!("node {node} is covered by a later entry; only the top entry takes input")),
             Some((_, flags)) if !takes(flags) => Err(format!("node {node} takes no input; the input is dropped")),
             Some(_) => Ok(node),
         }
     }
 }
-fn takes(flags: u32) -> bool {
+pub(crate) fn takes(flags: u32) -> bool {
     flags & (flag::PRESSABLE | flag::EDITABLE) != 0 && flags & flag::DISABLED == 0
 }
 

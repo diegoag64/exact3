@@ -237,7 +237,10 @@ fn an_assigned_router_cannot_name_an_undeclared_stack() {
         for (development, seeded) in [(true, false), (false, false), (true, true)] {
             let mut links = Links::ALL;
             links.router = Some(if seeded {
-                exact_runner::runner::router::routing
+                |selection| exact_engine_interim::SelectedRouter {
+                    factory: exact_runner::runner::router::routing,
+                    ..exact_engine_interim::checked_router(selection)
+                }
             } else {
                 exact_engine_interim::checked_router
             });

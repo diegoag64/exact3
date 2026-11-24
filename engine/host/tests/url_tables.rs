@@ -3,7 +3,7 @@ mod support;
 use exact_engine_api::*;
 use exact_engine_host::canonical_url;
 use exact_engine_interim::Interim;
-use exact_engine_shell::Shell;
+use exact_engine_shell::{Links as ShellLinks, Shell};
 use exact_location::*;
 use exact_plan::{builder::PlanBuilder, Plan, SourcesId};
 use std::path::Path;
@@ -277,7 +277,14 @@ fn constructions(plan: &Plan) -> [Result<(), String>; 2] {
     let bytes = plan.encode();
     [
         Interim::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).map(|_| ()),
-        Shell::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).map(|_| ()),
+        Shell::from_plan(
+            &bytes,
+            1,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            ShellLinks::ALL,
+        )
+        .map(|_| ()),
     ]
 }
 

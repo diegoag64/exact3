@@ -239,6 +239,8 @@ impl ImageScene {
                 #[cfg(exact_native)]
                 let is_pressed = |id| pressed.as_ref().is_some_and(|nodes| nodes.contains(&id));
                 let facts = scene::Facts {
+                    #[cfg(debug_assertions)]
+                    work: Some(&self.work),
                     visits: shared.visits,
                     routes: shared.routes,
                     #[cfg(exact_native)]

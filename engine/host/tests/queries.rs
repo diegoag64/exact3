@@ -3,7 +3,7 @@ mod support;
 use exact_engine_api::*;
 use exact_engine_host::canonical_url;
 use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
-use exact_engine_shell::Shell;
+use exact_engine_shell::{Links as ShellLinks, Shell};
 use exact_location::Reason;
 use exact_plan::Plan;
 use std::path::Path;
@@ -26,7 +26,14 @@ fn engines(plan: &Plan) -> (Interim, Shell) {
     let bytes = plan.encode();
     (
         Interim::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).unwrap(),
-        Shell::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).unwrap(),
+        Shell::from_plan(
+            &bytes,
+            1,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            ShellLinks::ALL,
+        )
+        .unwrap(),
     )
 }
 #[test]

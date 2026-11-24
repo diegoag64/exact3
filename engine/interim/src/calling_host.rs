@@ -21,12 +21,14 @@ impl<S: Answering> Calling<S> {
         links: impl Into<Linked>,
     ) -> Result<Self, String> {
         let platform: std::rc::Rc<dyn StyledPlatform> = platform.into();
+        let links = links.into();
+        let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
         Interim::planned(
-            Plan::decode(plan).map_err(|e| e.to_string())?,
+            plan,
             session,
             Box::new(move || Box::new(host::StyledMeasure(platform.clone()))),
             viewport,
-            links.into(),
+            links,
             Interim::host_input::<INPUTS>(),
         )
         .map(Self)

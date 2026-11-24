@@ -171,8 +171,12 @@ fn drive(
     links: Links,
     url: &str,
 ) -> (usize, Vec<exact_runner::RunnerError>) {
+    let runner_links = exact_runner::RunnerLinks {
+        router: links.router.map(|_| exact_runner::routing as _),
+        ..links.runner
+    };
     let boot = exact_runner::Runner::boot_with_delivery_linked(
-        links,
+        runner_links,
         plan,
         exact_engine_interim::Declared,
         exact_kernel::Kernel::with_monospace(),

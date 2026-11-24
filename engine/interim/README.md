@@ -7,7 +7,9 @@ scheduler in that engine (LLP 1177 §5 and §8 item 14).
 A presenter starts with `engine/api/src/lib.rs`, then `tests/host.rs` and the host steps
 in `apps/notes/slice.toml`. Construct with
 `Interim::from_plan(bytes, session, Box<dyn Platform>, Viewport, Links)`.
-`Links` re-exports the runner's link record: name `CORE`, `ALL`, or individual links.
+`Links` carries the runner's capabilities and the checked router selection. Choose
+`CORE`, `ALL`, or individual links. The selected router supplies its runner factory,
+URL check and live input binding installer to the host.
 Construction refuses missing router, lists, canvas, format, geometry, `surface_answer` and
 keyframes links by name, together. Selection and admission share the roster in
 `runner/src/runner/links.rs`, used by both engines. The guard scans the decoded plan,
@@ -85,3 +87,6 @@ symbols before stripping, then measures stripped copies. `all-host` is the retai
 compiler and development-table code, the fallback measurer, Unicode line breaking and
 list-engine symbols. Router, canvas and collection symbols remain in the explicit
 awaited set; this check requires their presence until they move to the absence set.
+The opaque styled examples pass the registry selection through a runtime value. They
+exercise shown typing without a router and refuse a press on a covered entry with it.
+The core example has a 300-byte allowance over the same example on main.

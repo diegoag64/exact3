@@ -709,7 +709,7 @@ fn widened_shapes() {
         7,
         Box::new(Font),
         DEFAULT_VIEWPORT,
-        Links::ALL
+        ShellLinks::ALL
     )
     .err()
     .unwrap()
