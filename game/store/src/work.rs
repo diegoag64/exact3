@@ -270,6 +270,8 @@ pub enum Fault {
     DenseUnwatched,
     /// A dense traversal lends each run one row short.
     DenseShortRun,
+    /// A query's matcher leaves out the last row of each presence word.
+    MatchDropsRow,
     /// A derivation copies a whole page without asking whether it may.
     DerivePageUnchecked,
     /// A whole page's derivation makes its rows present before it writes them.

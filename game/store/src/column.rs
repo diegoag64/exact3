@@ -554,6 +554,18 @@ impl Column {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn insertion(&mut self, index: u32) -> (*mut u8, *const Cell<u64>, u64) {
+        let (page, row) = self.split(index);
+        self.grow(page);
+        let at = self.write(index);
+        // SAFETY (invariants 4 and 5): this store holds the prepared page alone.
+        let word = unsafe { &Kind::mask(self.page(page))[row / 64] };
+        self.settle();
+        (at, word, 1 << (row % 64))
+    }
+
     /// Sets a row, replacing the value it had.
     ///
     /// # Safety
@@ -562,20 +574,17 @@ impl Column {
     pub(crate) unsafe fn insert<C>(&mut self, index: u32, value: C) {
         #[cfg(debug_assertions)]
         let seen = self.seen(index);
-        let (page, row) = self.split(index);
-        self.grow(page);
-        let at = self.write(index).cast::<C>();
-        let word = &Kind::mask(self.page(page))[row / 64];
-        self.settle();
-        // SAFETY: `at` is row `row` of a page that is now this store's alone, and
-        // the mask says whether it holds a value.
-        if word.get() >> (row % 64) & 1 == 1 {
+        let (at, word, bit) = self.insertion(index);
+        // SAFETY (invariants 1, 2, 4 and 5): insertion prepared this column's
+        // page, which holds C; its presence word remains allocated with the row.
+        let (at, word) = (at.cast::<C>(), &*word);
+        if word.get() & bit != 0 {
             let (old, name) = (at.replace(value), self.table.kind.name);
             self.shared
                 .changing("replacing a row of", name, || drop(old));
         } else {
             at.write(value);
-            word.set(word.get() | 1 << (row % 64));
+            word.set(word.get() | bit);
         }
         #[cfg(debug_assertions)]
         self.did(index, crate::How::Inserted, seen);

@@ -44,7 +44,7 @@ impl<Q: Fetch> Query<'_, Q> {
         point: impl Into<[f32; N]>,
         position: impl Fn(&Q::Item<'_>) -> P,
     ) -> Option<(Entity, Q::Item<'_>)> {
-        let unchecked = self.store.work().fault(Fault::NearestUnchecked);
+        let unchecked = self.store().work().fault(Fault::NearestUnchecked);
         let finite = |v: [f32; N], name| {
             assert!(
                 unchecked || v.iter().all(|x| x.is_finite()),
@@ -69,7 +69,7 @@ impl<Q: Fetch> Query<'_, Q> {
         wins: Ordering,
         key: impl Fn(&Q::Item<'_>) -> K,
     ) -> Option<(Entity, Q::Item<'q>)> {
-        let (work, at) = (self.store.work(), Location::caller());
+        let (work, at) = (self.store().work(), Location::caller());
         let by_walk = work.fault(Fault::TieByOrder);
         let mut rows = self.iter();
         let (mut winner, mut item) = rows.next()?;

@@ -104,6 +104,26 @@ pub struct Plan {
 }
 
 impl Plan {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn new(store: &Store, fill: fn(&Store, &mut Plan)) -> Self {
+        let mut plan = Self {
+            terms: [std::ptr::null(); TERMS],
+            len: 0,
+            mutable: 0,
+            required: 0,
+            filters: [std::ptr::null(); FILTERS],
+            filtered: 0,
+            excluded: 0,
+        };
+        fill(store, &mut plan);
+        assert!(
+            plan.required != 0,
+            "a query needs one term that is not optional"
+        );
+        plan
+    }
+
     fn term<T: Term>(&mut self, store: &Store) {
         self.terms[self.len] = store.column::<T::Component>();
         self.mutable |= (T::MUTABLE as u8) << self.len;
@@ -242,33 +262,25 @@ pub trait ReadObserver {
 /// costs its item and nothing else. [`Query::iter`] yields the same rows as an
 /// iterator, each with its entity.
 pub struct Query<'w, Q: Fetch> {
-    pub(crate) store: &'w Store,
+    state: QueryState<'w>,
+    _terms: PhantomData<fn() -> Q>,
+}
+
+struct QueryState<'w> {
+    store: &'w Store,
     plan: Plan,
     observer: Option<&'w dyn ReadObserver>,
     at: At,
     holding: Holding,
-    _terms: PhantomData<fn() -> Q>,
 }
 
-impl<'w, Q: Fetch> Query<'w, Q> {
-    pub(crate) fn new(store: &'w Store, at: At) -> Self {
-        let mut plan = Plan {
-            terms: [std::ptr::null(); TERMS],
-            len: 0,
-            mutable: 0,
-            required: 0,
-            filters: [std::ptr::null(); FILTERS],
-            filtered: 0,
-            excluded: 0,
-        };
-        Q::plan(store, &mut plan);
-        assert!(
-            plan.required != 0,
-            "a query needs one term that is not optional"
-        );
-        Query {
+impl<'w> QueryState<'w> {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn new(store: &'w Store, at: At, fill: fn(&Store, &mut Plan)) -> Self {
+        Self {
             store,
-            plan,
+            plan: Plan::new(store, fill),
             observer: None,
             at,
             holding: Holding {
@@ -276,8 +288,20 @@ impl<'w, Q: Fetch> Query<'w, Q> {
                 held: 0,
                 whole: false,
             },
+        }
+    }
+}
+
+impl<'w, Q: Fetch> Query<'w, Q> {
+    pub(crate) fn new(store: &'w Store, at: At) -> Self {
+        Self {
+            state: QueryState::new(store, at, Q::plan),
             _terms: PhantomData,
         }
+    }
+
+    pub(crate) fn store(&self) -> &'w Store {
+        self.state.store
     }
 
     /// Observes each iteration, so a query made before a scope records in the scope.
@@ -285,68 +309,49 @@ impl<'w, Q: Fetch> Query<'w, Q> {
     where
         Q: Reads,
     {
-        self.observer = Some(observer);
+        self.state.observer = Some(observer);
         self
     }
 
     /// Keeps only entities that also have `C`.
     pub fn with<C: Stored>(mut self) -> Self {
         self.refine();
-        self.plan.filter(self.store.column::<C>(), false);
+        self.state
+            .plan
+            .filter(self.state.store.column::<C>(), false);
         self
     }
 
     /// Keeps only entities that do not have `C`.
     pub fn without<C: Stored>(mut self) -> Self {
         self.refine();
-        self.plan.filter(self.store.column::<C>(), true);
+        self.state.plan.filter(self.state.store.column::<C>(), true);
         self
     }
 
     /// Releases the holds an iteration took, before a filter changes the plan:
     /// the next iteration takes the whole revised set, the filter's among them.
     fn refine(&mut self) {
-        if !self.store.work().fault(Fault::RefineKeepsHolds) {
+        if !self.state.store.work().fault(Fault::RefineKeepsHolds) {
             self.release();
         }
     }
 
     /// Releases every hold the query has.
     fn release(&mut self) {
-        self.holding.release(&self.plan);
+        self.state.holding.release(&self.state.plan);
     }
 
     /// Takes the holds and starts a scan before the first page.
     pub(crate) fn cursor(&mut self, whole: bool) -> Cursor<'_> {
-        if let Some(observer) = self.observer {
-            for i in 0..self.plan.len {
-                observer.column(self.plan.column(i).kind().id());
-            }
-            for i in 0..self.plan.filtered {
-                observer.column(self.plan.filter_column(i).kind().id());
-            }
-        }
-        self.holding.take(self.store, &self.plan, self.at, whole);
-        let constraint = |i: usize| self.plan.required >> i & 1 == 1;
-        let terms = (0..self.plan.len)
-            .filter(|i| constraint(*i))
-            .map(|i| self.plan.column(i));
-        let filters = (0..self.plan.filtered)
-            .filter(|i| self.plan.excluded >> i & 1 == 0)
-            .map(|i| self.plan.filter_column(i));
-        let gens = self.store.generations();
-        Cursor {
-            plan: &self.plan,
-            gens,
-            work: self.store.work(),
-            pages: [std::ptr::null_mut(); TERMS],
-            filters: [std::ptr::null_mut(); FILTERS],
-            gens_page: std::ptr::null_mut(),
-            first: 0,
-            last: terms.chain(filters).map(Column::pages).min().unwrap_or(0),
-            words: gens.kind().rows / 64,
-            shift: gens.kind().rows.trailing_zeros(),
-        }
+        Cursor::start(
+            self.state.store,
+            &self.state.plan,
+            self.state.observer,
+            self.state.at,
+            &mut self.state.holding,
+            whole,
+        )
     }
 
     /// Calls `row` with the cursor at each page and each matching row of it.
@@ -512,6 +517,52 @@ pub(crate) struct Cursor<'q> {
 }
 
 impl<'q> Cursor<'q> {
+    /// Query setup depends on its plan, not on the types its rows carry.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
+    fn start(
+        store: &'q Store,
+        plan: &'q Plan,
+        observer: Option<&dyn ReadObserver>,
+        at: At,
+        holding: &mut Holding,
+        whole: bool,
+    ) -> Self {
+        if let Some(observer) = observer {
+            for i in 0..plan.len {
+                observer.column(plan.column(i).kind().id());
+            }
+            for i in 0..plan.filtered {
+                observer.column(plan.filter_column(i).kind().id());
+            }
+        }
+        holding.take(store, plan, at, whole);
+        let mut last = usize::MAX;
+        for i in 0..plan.len {
+            if plan.required >> i & 1 == 1 {
+                last = last.min(plan.column(i).pages());
+            }
+        }
+        for i in 0..plan.filtered {
+            if plan.excluded >> i & 1 == 0 {
+                last = last.min(plan.filter_column(i).pages());
+            }
+        }
+        let gens = store.generations();
+        Self {
+            plan,
+            gens,
+            work: store.work(),
+            pages: [std::ptr::null_mut(); TERMS],
+            filters: [std::ptr::null_mut(); FILTERS],
+            gens_page: std::ptr::null_mut(),
+            first: 0,
+            last,
+            words: gens.kind().rows / 64,
+            shift: gens.kind().rows.trailing_zeros(),
+        }
+    }
+
     #[inline(always)]
     fn scan_rows(&mut self, entities: bool, mut row: impl FnMut(&Self, usize)) {
         for page in 0..self.last {
@@ -530,7 +581,8 @@ impl<'q> Cursor<'q> {
 
     /// Moves to a page. False when a required column has no page there, or, when
     /// entities are asked for, no entity of it was ever made.
-    #[inline(always)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     pub(crate) fn enter(&mut self, page: usize, entities: bool) -> bool {
         if entities {
             self.gens_page = self.gens.page(page);
@@ -556,7 +608,8 @@ impl<'q> Cursor<'q> {
 
     /// The rows of a word of the current page that match: one presence word of
     /// each required term and each filter, and no row looked at on its own.
-    #[inline(always)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
     pub(crate) fn matching(&self, word: usize) -> u64 {
         // SAFETY: every page read here is non-null and held by its column's table;
         // `enter` refused the page otherwise.
@@ -577,6 +630,9 @@ impl<'q> Cursor<'q> {
             };
         }
         self.work.add(Count::WordsInspected, words);
+        if self.work.fault(Fault::MatchDropsRow) {
+            bits &= !(1 << 63);
+        }
         if self.work.fault(Fault::InspectEveryRow) {
             // Seeded: each row of the word is tested on its own.
             let found = (0..64).filter(|row| {

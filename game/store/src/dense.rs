@@ -101,7 +101,7 @@ impl<Q: Dense> Query<'_, Q> {
     /// }
     /// ```
     pub fn for_each_run(&mut self, mut each: impl FnMut(u32, Q::Slices<'_>)) {
-        let store = self.store;
+        let store = self.store();
         let mut cursor = self.cursor(true);
         let early = cursor.work.fault(Fault::DenseRevisionFirst);
         let mut publish = Publish {

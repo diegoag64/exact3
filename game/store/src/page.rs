@@ -72,13 +72,22 @@ pub struct Kind {
     slab: RefCell<Slab>,
 }
 
-/// Copies a page of `C` into an empty one as bytes: its presence words and every
+/// The layout and operations chosen together by a typed constructor.
+struct RowKind {
+    layout: Layout,
+    type_id: TypeId,
+    drops: bool,
+    copy_page: unsafe fn(&Kind, *mut u8, *mut u8),
+    drop_row: unsafe fn(*mut u8),
+}
+
+/// Copies a page into an empty one as bytes: its presence words and every
 /// row, present or not. Only a `Copy` component is copied so.
 ///
 /// # Safety
-/// Both are pages of `kind`, whose component is `C`; `to` is held by the caller alone.
-unsafe fn copy_bytes<C: Copy>(kind: &Kind, from: *mut u8, to: *mut u8) {
-    debug_assert_eq!(kind.size, std::mem::size_of::<C>());
+/// Invariants 2, 4 and 5: both are allocated pages of `kind`, whose typed
+/// constructor requires `Copy`; `to` is held by the caller alone.
+unsafe fn copy_bytes(kind: &Kind, from: *mut u8, to: *mut u8) {
     from.copy_to_nonoverlapping(to, kind.layout.size());
 }
 
@@ -86,7 +95,8 @@ unsafe fn copy_bytes<C: Copy>(kind: &Kind, from: *mut u8, to: *mut u8) {
 /// after its clone, so the new page names exactly the rows it holds.
 ///
 /// # Safety
-/// As [`copy_bytes`].
+/// Invariants 1, 2, 4 and 5: both are allocated pages of `kind`, whose component
+/// is `C`; `to` is empty and held by the caller alone.
 unsafe fn clone_rows<C: Clone>(kind: &Kind, from: *mut u8, to: *mut u8) {
     for row in kind.present(from) {
         let value = (*kind.row(from, row).cast::<C>()).clone();
@@ -104,34 +114,55 @@ pub(crate) const fn offset_of<C>() -> usize {
 
 impl Kind {
     fn new<C: 'static>(
-        (id, name, rows): (u64, &'static str, usize),
+        identity: (u64, &'static str, usize),
         class: Class,
         codec: Option<Codec>,
         copy_page: unsafe fn(&Kind, *mut u8, *mut u8),
+    ) -> Kind {
+        // SAFETY (invariants 1 and 2): the caller passes an initialized row of C.
+        unsafe fn drop_row<C>(row: *mut u8) {
+            row.cast::<C>().drop_in_place();
+        }
+        Self::with_row(
+            identity,
+            class,
+            codec,
+            RowKind {
+                layout: Layout::new::<C>(),
+                type_id: TypeId::of::<C>(),
+                drops: std::mem::needs_drop::<C>(),
+                copy_page,
+                drop_row: drop_row::<C>,
+            },
+        )
+    }
+
+    #[inline(never)]
+    fn with_row(
+        (id, name, rows): (u64, &'static str, usize),
+        class: Class,
+        codec: Option<Codec>,
+        row: RowKind,
     ) -> Kind {
         assert!(
             rows == 64 || rows == 512,
             "a page holds 64 or 512 rows, not {rows}"
         );
-        // SAFETY: the caller passes a pointer to an initialized row of `C`.
-        unsafe fn drop_row<C>(row: *mut u8) {
-            row.cast::<C>().drop_in_place();
-        }
-        let (size, align) = (std::mem::size_of::<C>(), std::mem::align_of::<C>().max(8));
-        let offset = offset_of::<C>();
+        let (size, align) = (row.layout.size(), row.layout.align().max(8));
+        let offset = HEAD.next_multiple_of(align);
         Kind {
             id,
             name,
             class,
             codec,
-            type_id: TypeId::of::<C>(),
+            type_id: row.type_id,
             rows,
             size,
             offset,
             layout: Layout::from_size_align(offset + rows * size, align).expect("a page's layout"),
-            drops: std::mem::needs_drop::<C>(),
-            copy_page,
-            drop_row: drop_row::<C>,
+            drops: row.drops,
+            copy_page: row.copy_page,
+            drop_row: row.drop_row,
             slab: RefCell::default(),
         }
     }
@@ -157,7 +188,7 @@ impl Kind {
     /// component is `Copy`, so a page of it is copied as bytes.
     pub fn saved<C: Data + Copy + 'static>(id: u64, name: &'static str, rows: usize) -> Kind {
         let codec = Self::codec::<C>();
-        Self::new::<C>((id, name, rows), Class::Saved, codec, copy_bytes::<C>)
+        Self::new::<C>((id, name, rows), Class::Saved, codec, copy_bytes)
     }
 
     /// As [`Kind::saved`], for a component that owns what it holds: a page of it is
@@ -174,7 +205,7 @@ impl Kind {
     /// The kind of a derived component's column: no encoding. The component is
     /// `Copy`, so a page of it is copied as bytes.
     pub fn derived<C: Copy + 'static>(id: u64, name: &'static str, rows: usize) -> Kind {
-        Self::new::<C>((id, name, rows), Class::Derived, None, copy_bytes::<C>)
+        Self::new::<C>((id, name, rows), Class::Derived, None, copy_bytes)
     }
 
     /// As [`Kind::derived`], for a component that owns what it holds.
