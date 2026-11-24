@@ -1,32 +1,32 @@
 import { test, expect } from 'bun:test';
-import { moveFailures, nextFrame, presentedFrames, scriptMillis } from './bar-moves.mjs';
+import { associateMoves, moveFailures } from './bar-moves.mjs';
 
-test('pointer-move names a skipped or late move and refuses an undersized run', () => {
-  const moves = Array.from({ length: 120 }, () => ({ next: true, ms: 12 }));
+test('pointer-move accepts traced coalescing and refuses late or lost changes', () => {
+  const moves = Array.from({ length: 120 }, () => ({ status: 'presented', boundaries: 1, next: true, ms: 12 }));
+  moves[12] = { status: 'browser-coalesced' };
+  moves[13] = { status: 'superseded' };
+  moves[14] = { status: 'unchanged' };
   expect(moveFailures('release/mobile_lab', moves)).toEqual([]);
-  moves[12] = { next: false, ms: 34.5 };
-  moves[14] = { next: false, ms: null };
+  moves[12] = { status: 'presented', boundaries: 2, next: true, ms: 34.5 };
+  moves[14] = { status: 'unpresented' };
   expect(moveFailures('release/mobile_lab', moves)).toEqual([
-    'pointer-move/release/mobile_lab: 118/120 next frame; worst 34.5 ms; 1 without an observed outcome',
+    'pointer-move/release/mobile_lab: 1 late, 1 unpresented',
   ]);
   expect(moveFailures('release/mobile_lab', moves.slice(1))).toContain('pointer-move/release/mobile_lab: measured 119 of 120 moves');
-  console.info('pointer-move seeds refused: late, missing and omitted outcomes');
 });
 
-test('pointer-move joins paint to presentation feedback and charges nested script once', () => {
-  const phase = (name, ph, ts, args = {}, dur) => ({ name, ph, ts, args, dur, pid: 1, tid: 1 });
-  const trace = [
-    phase('AnimationFrame', 'b', 12, { id: 'local' }), phase('AnimationFrame', 'e', 18),
-    phase('AnimationFrame::Presentation', 'n', 20, { id: 'other', begin_frame_id: { sequence_number: 10 } }),
-    phase('AnimationFrame::Presentation', 'n', 25, { id: 'local', begin_frame_id: { sequence_number: 11, source_id: 2 } }),
+test('a same-frame pair without a write is distinct from a write overwritten before paint', () => {
+  const deliveries = [
+    { at: 2100, target: 'second' }, { at: 2500, target: 'first' },
+    { at: 4100, target: 'second' }, { at: 4500, target: 'first' },
   ];
-  const [shown] = presentedFrames(trace);
-  expect(shown).toEqual({ start: 12, end: 18, shown: 25, sequence: 11, source: 2 });
-  const scheduled = [{ frame_time_us: 10, sequence_number: 10, source_id: 2 },
-    { frame_time_us: 20, sequence_number: 11, source_id: 2 }];
-  expect(nextFrame(scheduled, 9, shown)).toBe(false);
-  expect(nextFrame(scheduled, 11, shown)).toBe(true);
-  const call = (ts, dur, url = 'http://fixture/') =>
-    phase('FunctionCall', 'X', ts, { data: { url } }, dur);
-  expect(scriptMillis([call(2000, 5000), call(3000, 1000), call(6000, 4000), call(2000, 8000, 'monitor')], 1000, 9000, 'http://fixture/')).toBe(7);
+  const frames = [
+    { sequence: 1, start: 2000, end: 3000 },
+    { sequence: 2, start: 4000, end: 5000, paint: 4800, shown: 5100, paintNodes: [1, 2] },
+  ];
+  const changes = [{ at: 4200, target: 'second', node: 2 }, { at: 4600, target: 'first', node: 1 }];
+  expect(associateMoves(deliveries, changes, frames, 'first').map(move => move.status))
+    .toEqual(['superseded', 'unchanged', 'unpresented', 'presented']);
+  expect(associateMoves(deliveries, [], frames, 'first').map(move => move.status))
+    .toEqual(['superseded', 'unchanged', 'superseded', 'unchanged']);
 });

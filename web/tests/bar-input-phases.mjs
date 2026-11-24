@@ -1,5 +1,6 @@
-import { writeFileSync } from 'node:fs';
-import { frames, inputPair, servePublication, summarize, traceStart } from './bar-driver.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { frames, inputPair, inputVerdict, servePublication, summarize, traceStart } from './bar-driver.mjs';
 import { presentedFrames } from './bar-moves.mjs';
 import { inputKinds, interactionPhases, readBar } from './bar-readings.mjs';
 
@@ -45,24 +46,40 @@ export async function readCadence(page) {
   return intervals;
 }
 
-const sampleCount = 11;
-
-async function readInputs(site, output) {
+async function readInputs(site, output, only, sampleCount) {
   const bar = readBar();
+  const routes = bar.route.filter(route => route.measures.includes('inp') && (!only || route.name === only));
+  if (!routes.length) throw Error(`No input route named ${only}`);
   const { server } = servePublication(site);
-  const readings = [], failures = [];
+  const readings = [], failures = [], input_presentation = [];
+  const traceDir = output + '-traces';
+  mkdirSync(traceDir, { recursive: true });
+  const load = () => execFileSync('uptime', { encoding: 'utf8' }).trim();
   try {
-    for (const route of bar.route.filter(route => route.measures.includes('inp'))) {
+    for (const route of routes) {
+      const load_start = load();
       const byKind = new Map(inputKinds.map(kind => [kind, []]));
+      const samples = Array.from({ length: sampleCount }, () => ({ interactions: [] }));
       for (let index = 0; index < sampleCount; index++) for (const keyboard of [false, true]) {
         try {
-          const { interactions, after: frame_intervals_ms } = await inputPair(route, bar.profiles.mac, server.url, keyboard, readCadence);
+          const { interactions, after } = await inputPair(route, bar.profiles.mac, server.url, keyboard, async page => ({
+            frame_intervals_ms: await readCadence(page),
+            browser: (await page.browser.cdp.send('Browser.getVersion')).product,
+            surface: page.surface,
+          }), (kind, trace) => writeFileSync(`${traceDir}/${route.name}-${kind}-${index + 1}.json`, JSON.stringify(trace)));
+          samples[index].interactions.push(...interactions);
           for (const input of interactions) {
-            if (!input.outcome || !input.event_count || !Number.isFinite(input.duration)) throw Error(`missing timed outcome: ${input.kind}`);
-            byKind.get(input.kind).push({ duration_ms: input.duration, ...interactionPhases(input), frame_intervals_ms });
+            byKind.get(input.kind).push({ duration_ms: input.duration, ...interactionPhases(input),
+              actions: input.actions, presses: input.presses, ...after });
           }
         } catch (error) { failures.push(`${route.name}/${keyboard ? 'keyboard' : 'pointer'}/${index + 1}: ${error.message}`); }
       }
+      const load_end = load();
+      const { failures: routeFailures, ...presentation } = inputVerdict(route, 'mac', samples, bar.measures.inp);
+      failures.push(...routeFailures);
+      input_presentation.push({ route: route.name, ...presentation });
+      const { late_work, late_presentation, allowance } = presentation;
+      console.info(JSON.stringify({ route: route.name, 'LATE WORK': late_work, 'LATE PRESENTATION': late_presentation, allowance }));
       for (const [kind, samples] of byKind) {
         if (samples.length !== sampleCount) {
           failures.push(`${route.name}/${kind}: got ${samples.length} of ${sampleCount} samples`);
@@ -72,19 +89,27 @@ async function readInputs(site, output) {
           [key, summarize(samples.map(sample => sample[key]))]));
         const intervals = samples.flatMap(sample => sample.frame_intervals_ms);
         const { median, min, max } = summarize(intervals);
-        readings.push({ route: route.name, kind, ...stats, frame_interval_ms: { median, min, max, count: intervals.length }, samples });
+        const frames_to_presentation = {};
+        for (const { actions } of samples) for (const { boundaries } of actions ?? []) {
+          frames_to_presentation[boundaries] = (frames_to_presentation[boundaries] ?? 0) + 1;
+        }
+        readings.push({ route: route.name, kind, ...stats, frame_interval_ms: { median, min, max, count: intervals.length },
+          frames_to_presentation,
+          load_start, load_end, samples });
       }
       console.info(`${route.name}: ${[...byKind.values()].map(samples => samples.length).join('/')} input samples`);
     }
   } finally { server.stop(true); }
-  writeFileSync(output, JSON.stringify({ readings, failures }, null, 2) + '\n');
+  writeFileSync(output, JSON.stringify({ readings, failures, input_presentation }, null, 2) + '\n');
   return failures;
 }
 
 if (import.meta.main) {
-  const [site, output] = process.argv.slice(2);
+  const [site, output, route, samples = '11'] = process.argv.slice(2);
   if (!site || !output || process.platform !== 'darwin') throw Error('On a Mac, pass the release publication directory and the output JSON path');
-  const failures = await readInputs(site, output);
+  const sampleCount = Number(samples);
+  if (!Number.isSafeInteger(sampleCount) || sampleCount < 1) throw Error('Pass a positive sample count');
+  const failures = await readInputs(site, output, route, sampleCount);
   console.info(JSON.stringify({ output, failures }));
   process.exitCode = failures.length ? 1 : 0;
 }

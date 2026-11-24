@@ -1,6 +1,8 @@
 import {test, expect} from 'bun:test';
-import {measureBytes, checkReading, codeBytes, codeRequestsFail, routeCodeRequests, pageFor, navigate, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles, timingFailures, nominalInputFindings} from './bar-driver.mjs';
+import {measureBytes, checkReading, codeBytes, codeRequestsFail, routeCodeRequests, pageFor, navigate, summarize, validateCoverage, inputTimings, traceTimes, inputPoint, cacheAccepted, repeatFailures, closureFiles, timingFailures} from './bar-driver.mjs';
 import {labHostKey, readBar, readingsPath} from './bar-readings.mjs';
+import './bar-input.test.mjs';
+import './bar-verdict.test.mjs';
 
 const linuxRecord = () => Object.values(readBar(readingsPath).lab)
   .find(host => host.reading.some(row => row.profile === 'linux_epyc_9454'));
@@ -18,15 +20,12 @@ test('paired mobile limits allow measured variation and still refuse slower eval
   expect(timingFailures({ ...row, profile: 'linux_epyc_9454' }, previous, measures, record))
     .toEqual([`form/linux_epyc_9454/evaluation_ms: 18.439 > ${previous.evaluation_ms.ceiling}`]);
 });
-test('Linux input evidence retains its ceiling and the Mac uses its nominal target', () => {
+test('Linux retains its Event Timing ceiling', () => {
   const { measures } = readBar();
   const { record, reading } = linuxRecord();
   const route = 'counter', profile = 'linux_epyc_9454';
   const previous = reading.find(row => row.route === route && row.profile === profile);
   const row = { route, profile, 'keyboard-cold': { median: 16.163 } };
-  expect(nominalInputFindings(row, measures.inp.mac_target_ms)).toEqual([]);
-  expect(nominalInputFindings({ ...row, profile: 'mac' }, measures.inp.mac_target_ms))
-    .toEqual(['counter/mac/keyboard-cold: INP 16.163 > 16']);
   expect(timingFailures(row, previous, measures, record)).toEqual([]);
   expect(timingFailures({ ...row, 'keyboard-cold': { median: 34 } }, previous, measures, record))
     .toEqual([`counter/linux_epyc_9454/keyboard-cold: 34 > ${previous['keyboard-cold'].ceiling}`]);

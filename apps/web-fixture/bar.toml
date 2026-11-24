@@ -84,9 +84,10 @@ phone_max_ms = 200
 pointer_move = "present in next frame"
 pointer_move_check = "bun web/tests/bar-moves.mjs <caltrain-home-site> <receipt> <publication>"
 pointer_move_workload = "120 trusted moves at the observed display rate between two station rows in the Caltrain Home publication"
-pointer_move_method = "A trusted pointer sample is paired with the changed row and Chromium's presentation feedback for that renderer frame. The next compositor refresh after input sets the frame deadline. Application script spans in adjacent input windows are counted once."
-method = "Event Timing correlated with presented outcome, cold keyboard and pointer with delayed code delivery, then warm input"
-mac_decomposition = "Eleven unthrottled samples per route and kind. Read input delay, processing time and presentation delay from the Event Timing entry with the longest duration. Read frame intervals from consecutive compositor presentations after both inputs."
+pointer_move_method = "Join each original mouse timestamp to its trusted event or coalesced sample. Use the computed row background and the same frame’s paint record for the changed row. Same-frame supersession before a write and unchanged backgrounds need no new frame. The final row under the pointer must be painted."
+presentation_allowance = { name = "isolated browser presentation delay", maximum_per_100 = 1 }
+method = "The Mac lab counts refreshes from the input that writes a change until the compositor presents it, including feedback during a held press, and uses whole-leg Event Timing for the browser-owned products filter. It refuses measurement if the browser's content area cannot cover the emulated viewport or if an input's control is clipped by the displayed surface. Work past the first deadline always fails, and late presentation has a per-route allowance of one in 100 inputs with trace evidence of browser delay and a successful repetition of the same leg. A quiet Mac still needs physical presses, keys and pointer moves at its display cadence, and a named mid-range Android phone still needs the 200 ms input reading."
+mac_decomposition = "Eleven unthrottled samples per route and kind. Record the original input time, application script wall and thread CPU time, style, layout and paint durations, presentation time and compositor refresh boundaries. Keep the longest Event Timing duration separately. Confirm the cadence from consecutive presentation feedback."
 linux_evidence = "Requires Event Timing and the visible outcome for each input. Raw durations are compared with the retained Linux ceilings."
 
 [measures.repeat]
@@ -210,7 +211,7 @@ stateful_regions = []
 m0 = []
 interaction = [
   { op = "navigate", url = "/products" },
-  { op = "tap", target = "filter-storage", measure = "inp", outcome = "product-list" },
+  { op = "tap", target = "filter-storage", measure = "inp", outcome = "product-list", timing = "browser-navigation" },
   { op = "wait-for", target = "product-list", predicate = "URL=/products?category=storage; contains Fold box and Loop tray; excludes Paper lamp", timeout_ms = 10000 },
   { op = "back" },
   { op = "wait-for", target = "product-list", predicate = "URL=/products", timeout_ms = 10000 },
@@ -238,7 +239,7 @@ m0 = []
 interaction = [
   { op = "navigate", url = "/products/fold-box?category=storage" },
   { op = "tap", target = "cart-clear" },
-  { op = "tap", target = "cart-add", measure = "inp", outcome = "cart-value" },
+  { op = "tap", target = "cart-add", measure = "inp", outcome = "cart-value", outcomes = ["cart-value", "cart-badge"] },
   { op = "wait-for", target = "cart-value", predicate = "text=1 object in your cart", timeout_ms = 10000 },
   { op = "wait-for", target = "cart-badge", predicate = "text=Cart: 1", timeout_ms = 10000 },
   { op = "tap", target = "product-return" },

@@ -8,6 +8,7 @@ import {execFileSync} from 'node:child_process';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {documentFor} from './routes-publication.mjs';
 import {barPath, inputKinds, loadMetrics, readBar, readingsPath, recordLab, selectLabHost, timingFailures} from './bar-readings.mjs';
+import { browserInputTime, firstPaintAfter, frameCategories, frameTiming, observedRefreshes, paintCategory, rendererAt, rendererFrames, scriptWork, taggedPaintKey } from './bar-frames.mjs';
 export {timingFailures} from './bar-readings.mjs';
 
 const root=resolve(import.meta.dir,'../..');
@@ -85,24 +86,131 @@ export function summarize(values) {
   if(!values.length||values.some(n=>!Number.isFinite(n)))throw Error('missing finite reading');
   const v=[...values].sort((a,b)=>a-b);return {median:v[Math.floor(v.length/2)],min:v[0],max:v.at(-1),spread:v.at(-1)-v[0]};
 }
-export function nominalInputFindings(row, macTarget) {
-  if (row.profile !== 'mac') return [];
-  return inputKinds.filter(kind => row[kind]?.median > macTarget)
-    .map(kind => `${row.route}/${row.profile}/${kind}: INP ${row[kind].median} > ${macTarget}`);
+function frameFailure(action) {
+  if (action.classification === 'LATE WORK') return 'event task or paint commit exceeded the first deadline';
+  if (action.released_before_presentation) return 'pressed feedback was not presented before release';
+  if (!action.event || !Number.isFinite(action.boundaries) || action.next == null) {
+    return 'missing trace from the writing event to presentation';
+  }
+  if (!action.next) return 'missed the first presentation opportunity';
+  if (action.boundaries > 1) return `presented after ${action.boundaries} frame boundaries`;
 }
-export function validateCoverage(bar, profiles, readings) {
+
+export function presentationVerdict(misses, checked, repetitions) {
+  const inputCount = kind => new Set(misses.filter(miss => miss.classification === kind)
+    .map(miss => `${miss.sample}/${miss.kind}/${miss.hardware}`)).size;
+  const late_work = inputCount('LATE WORK');
+  const late_presentation = inputCount('LATE PRESENTATION');
+  const legs = new Map();
+  for (const miss of misses) {
+    const leg = `${miss.kind}/${miss.description}`;
+    if (!legs.has(leg)) legs.set(leg, new Set());
+    legs.get(leg).add(miss.sample);
+  }
+  const repeated = [...legs].filter(([leg, seen]) =>
+    seen.size === (typeof repetitions === 'number' ? repetitions : repetitions.get(leg))).map(([leg]) => leg);
+  const policy = readBar().measures.inp.presentation_allowance;
+  const allowance = { ...policy, checked, late_presentation, repeated, accepted: 0 };
+  const limit = late_presentation * 100 > checked * policy.maximum_per_100;
+  const failures = [];
+  const accepted = new Set(), refused = new Set();
+  for (const miss of misses) {
+    const { label, classification, description, failure, evidence, sample, kind, hardware } = miss;
+    const leg = `${kind}/${description}`;
+    const pattern = repeated.includes(leg);
+    const input = `${sample}/${kind}/${hardware}`;
+    if (classification === 'LATE PRESENTATION' && miss.allowable && !limit && !pattern) {
+      accepted.add(input);
+      continue;
+    }
+    refused.add(input);
+    const reason = classification === 'LATE PRESENTATION' ?
+      ` (${evidence?.event ?? 'no compositor reason in trace'}${pattern ? '; missed every repetition' : ''}${limit ? `; exceeds ${policy.maximum_per_100} in 100` : ''})` : '';
+    failures.push(`${label}: ${description}: ${classification ? classification + ': ' : ''}${failure}${reason}`);
+  }
+  allowance.accepted = [...accepted].filter(input => !refused.has(input)).length;
+  return { checked, late_work, late_presentation, allowance, misses, failures };
+}
+
+export function inputVerdict(route, profile, samples, limits = readBar().measures.inp) {
+  const failures = [], misses = [];
+  let checked = 0;
+  const step = route.interaction?.find(step => step.measure === 'inp');
+  const regions = step?.outcomes ?? (step?.outcome ? [step.outcome] : []);
+  for (const [index, sample] of samples.entries()) for (const input of sample.interactions) {
+    const label = `${route.name}/${profile}/${input.kind}/${index + 1}`;
+    if (!input.outcome) failures.push(`${label}: missing presented outcome`);
+    if (!input.event_count || !Number.isFinite(input.duration)) failures.push(`${label}: missing Event Timing`);
+    if (!step) continue;
+    const events = new Set();
+    const judge = (action, description) => {
+      const failure = frameFailure(action);
+      if (!failure) return;
+      misses.push({ label, sample: index, kind: input.kind, description, failure,
+        hardware: action.event?.hardware, classification: action.classification, evidence: action.evidence,
+        allowable: !!action.evidence && !action.released_before_presentation,
+        task_end: action.task?.end, commit: action.commit, deadline: action.deadline, shown: action.frame?.shown });
+    };
+    for (const press of input.presses ?? []) {
+      if (press.event) events.add(press.event.hardware);
+      if (profile === 'mac' && (press.changed !== false || !press.event)) judge(press, 'pointerdown');
+    }
+    if (profile === 'mac' && input.kind.startsWith('pointer-') && input.presses?.length !== 1) {
+      failures.push(`${label}: missing pointerdown feedback reading`);
+    }
+    if (step.timing === 'browser-navigation') {
+      if (profile === 'mac' && input.duration > limits.mac_target_ms) {
+        failures.push(`${label}: browser navigation Event Timing ${input.duration} > ${limits.mac_target_ms} ms`);
+      }
+      checked += events.size + 1;
+      continue;
+    }
+    const actions = input.actions ?? [];
+    for (const action of actions) if (action.event) events.add(action.event.hardware);
+    checked += events.size;
+    for (const region of regions) {
+      const writes = actions.filter(action => action.region === region);
+      const expected = input.expected_writes ?? 1;
+      if (writes.length !== expected) failures.push(`${label}: ${region}: traced ${writes.length} of ${expected} writes`);
+      for (const action of writes) {
+        if (action.overwritten) failures.push(`${label}: ${region}: write overwritten before paint`);
+        if (action.classification === 'LATE WORK' || !action.overwritten) {
+          if (profile === 'mac') judge(action, region);
+          else if (!action.event || !Number.isFinite(action.boundaries) || action.next == null) {
+            failures.push(`${label}: ${region}: missing trace from the writing event to presentation`);
+          }
+        }
+        if (regions.length > 1 && action.event) {
+          const sameEvent = actions.filter(other => other.event?.at === action.event.at);
+          for (const other of regions.filter(other => other !== region)) {
+            if (!sameEvent.some(write => write.region === other && write.frame?.begin === action.frame?.begin &&
+                write.frame?.source === action.frame?.source)) {
+              failures.push(`${label}: ${region} and ${other} need the same event and frame`);
+            }
+          }
+        }
+      }
+    }
+  }
+  const verdict = presentationVerdict(misses, checked, samples.length);
+  return { ...verdict, failures: [...failures, ...verdict.failures] };
+}
+export function validateCoverage(bar, profiles, readings, inputPresentation = []) {
   const failures=[];
   for(const route of bar.route)for(const profile of profiles){
     const row=readings.find(r=>r.route===route.name&&r.profile===profile), label=`${route.name}/${profile}`;
     if(!row){failures.push(`${label}: missing reading`);continue;}
     if(row.samples.length!==bar.measures.lcp.samples)failures.push(`${label}: expected ${bar.measures.lcp.samples} samples`);
+    if (route.measures.includes('inp')) {
+      const samples = row.samples.map(sample => ({
+        interactions: inputKinds.map(kind => sample.interactions?.find(i => i.kind === kind) ?? { kind }),
+      }));
+      const verdict = inputVerdict(route, profile, samples, bar.measures.inp);
+      failures.push(...verdict.failures);
+      if (profile === 'mac') inputPresentation.push({ route: route.name, ...verdict });
+    }
     for(const s of row.samples){
       if(!Number.isFinite(s.lcp)||s.lcp<=0||!Number.isFinite(s.cls))failures.push(`${label}: missing vitals`);
-      if(route.measures.includes('inp'))for(const kind of inputKinds){
-        const i=s.interactions?.find(i=>i.kind===kind);
-        if(!i?.outcome)failures.push(`${label}/${kind}: missing presented outcome`);
-        if(!i?.event_count||!Number.isFinite(i.duration))failures.push(`${label}/${kind}: missing Event Timing`);
-      }
       failures.push(...codeRequestsFail(s.code_requests??[]).map(f=>`${label}: ${f}`));
     }
   }
@@ -137,45 +245,96 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 export async function until(p,expression,ms=10000){const end=Date.now()+ms;do{try{if(await p.evaluate(expression))return;}catch(e){if(!/context|navigat/i.test(e.message))throw e;}await pause(10);}while(Date.now()<end);throw Error(`Deadline: ${expression}; ${JSON.stringify(await p.evaluate("({url:location.href,body:document.body?.innerText.slice(0,800),errors:self.bar?.errors})"))}`);}
 export const selector=id=>`document.querySelector(${JSON.stringify(`[data-testid="${id}"]`)})`;
 export async function frames(p){await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');}
-export async function pageFor(profile, {observe=true, attached, read}={}) {
+export async function pageFor(profile, {observe=true, attached, read, windowSize}={}) {
   if (attached) {
     const {withAttachedPage}=await import('./bar-attached.mjs');
     return withAttachedPage(attached,profile,observe?observation:'',read);
   }
-  const browser=await cdpBrowser({needs:['perf','bfcache']});
+  const [width, height] = Array.isArray(profile.viewport) ? profile.viewport :
+    profile.rtt_ms ? readBar().profiles.mobile_lab.viewport : [1280, 900];
+  // The launch flag sizes the outer window. Leave room for browser chrome.
+  const outer = windowSize ?? [width, height + 200];
+  const browser=await cdpBrowser({needs:['perf','bfcache'], args:[`--window-size=${outer.join(',')}`]});
   const {targetId,sessionId}=await browser.page();const events=[];
   const listener=m=>{if(m.sessionId===sessionId)events.push(m);};browser.cdp.listeners.push(listener);
   const call=(m,args={})=>browser.cdp.send(m,args,sessionId);
   const p={events,call,browser,sessionId,async evaluate(expression){const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.text+': '+r.exceptionDetails.exception?.description);return r.result.value;},async close(){browser.cdp.listeners.splice(browser.cdp.listeners.indexOf(listener),1);await browser.cdp.send('Target.closeTarget',{targetId});await browser.close();}};
-  await call('Page.enable');await call('Network.enable');await call('Performance.enable');
-  await call('Emulation.setCPUThrottlingRate',{rate:profile.cpu_slowdown});
-  if(profile.rtt_ms)await call('Network.emulateNetworkConditions',{offline:false,latency:profile.rtt_ms,downloadThroughput:profile.down_kbps*1000/8,uploadThroughput:profile.up_kbps*1000/8,connectionType:'cellular3g'});
-  await call('Emulation.setDeviceMetricsOverride',{width:profile.rtt_ms?390:1280,height:profile.rtt_ms?844:900,deviceScaleFactor:1,mobile:!!profile.rtt_ms});
-  if(observe)await call('Page.addScriptToEvaluateOnNewDocument',{source:observation});
-  return p;
+  try {
+    await call('Page.enable');await call('Network.enable');await call('Performance.enable');
+    // Read the actual content viewport while the new target is still blank and unemulated.
+    const { cssVisualViewport: { clientWidth, clientHeight } } = await call('Page.getLayoutMetrics');
+    if (!(clientWidth >= width && clientHeight >= height)) {
+      throw Error(`Cannot measure: browser content ${clientWidth} × ${clientHeight} does not cover emulated viewport ${width} × ${height}`);
+    }
+    p.surface = { content: { width: clientWidth, height: clientHeight }, viewport: { width, height } };
+    await call('Emulation.setCPUThrottlingRate',{rate:profile.cpu_slowdown});
+    if(profile.rtt_ms)await call('Network.emulateNetworkConditions',{offline:false,latency:profile.rtt_ms,downloadThroughput:profile.down_kbps*1000/8,uploadThroughput:profile.up_kbps*1000/8,connectionType:'cellular3g'});
+    await call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:!!profile.rtt_ms});
+    if(observe)await call('Page.addScriptToEvaluateOnNewDocument',{source:observation});
+    return p;
+  } catch (error) {
+    await p.close();
+    throw error;
+  }
 }
 export async function navigate(p,url,ready){const old=await p.evaluate('self.bar?.id??null');await p.call('Page.navigate',{url});await until(p,`self.bar?.id!==${JSON.stringify(old)}&&document.readyState==='complete'&&${ready?`!!${selector(ready)}`:'true'}`);await p.evaluate('Promise.all([...document.images].filter(i=>i.loading!=="lazy"||i.getBoundingClientRect().top<innerHeight).map(i=>i.decode()))');await frames(p);await pause(100);}
 // CDP input uses the visual viewport; DOM rectangles use the layout viewport.
 export function inputPoint(b,v) {
   return {x:(Math.max(v.offsetLeft,b.left)+Math.min(v.offsetLeft+v.width,b.right))/2-v.offsetLeft,y:(Math.max(v.offsetTop,b.top)+Math.min(v.offsetTop+v.height,b.bottom))/2-v.offsetTop};
 }
-export async function input(p,id,keyboard,typeValue) {
+export function controlPoint(p, id) {
+  return p.evaluate(`(() => {
+    const node = ${selector(id)}, name = ${JSON.stringify(id)};
+    if (!node) throw Error('Cannot measure: missing control ' + name);
+    const box = node.getBoundingClientRect(), v = visualViewport;
+    const surface = ${JSON.stringify(p.surface ?? null)};
+    if (surface) {
+      const width = Math.min(v.width, surface.content.width / v.scale, surface.viewport.width / v.scale);
+      const height = Math.min(v.height, surface.content.height / v.scale, surface.viewport.height / v.scale);
+      const rect = [box.left - v.offsetLeft, box.top - v.offsetTop, box.right - v.offsetLeft, box.bottom - v.offsetTop];
+      if (!(box.width > 0 && box.height > 0 && rect[0] >= 0 && rect[1] >= 0 && rect[2] <= width && rect[3] <= height)) {
+        throw Error('Cannot measure: control ' + name + ' rect [' + rect.join(', ') +
+          '] outside displayed surface ' + width + ' × ' + height + ' CSS px');
+      }
+    }
+    return (${inputPoint})(box, v);
+  })()`);
+}
+export async function input(p,id,keyboard,typeValue,measurement) {
   const expression=selector(id);
   await p.evaluate(`if(!${expression})throw Error('Missing bar input '+${JSON.stringify(id)}+' at '+location.href);${expression}.scrollIntoView({block:'center',inline:'nearest'});${expression}.focus();true`);
   await frames(p);
-  const box=await p.evaluate(`(${inputPoint.toString()})(${expression}.getBoundingClientRect(),visualViewport)`);
+  const dispatchKey = async args => {
+    if (p.surface && args.type !== 'keyUp') await controlPoint(p, id);
+    const sentAt = performance.now();
+    await p.call('Input.dispatchKeyEvent', args);
+    return sentAt;
+  };
+  const pointer = async () => {
+    const mouse = (type, point) => p.call('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
+    if (measurement?.readPress) await measurement.readPress('before');
+    const point = await controlPoint(p, id);
+    await mouse('mousePressed', point);
+    if (measurement?.readPress) await measurement.readPress('after', performance.now());
+    if (p.surface) await controlPoint(p, id);
+    await mouse('mouseReleased', point);
+  };
   if(typeValue!==undefined){
-    if(!keyboard)for(const type of ['mousePressed','mouseReleased'])await p.call('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...box});
+    if(!keyboard)await pointer();
     const select={key:'a',code:'KeyA',windowsVirtualKeyCode:65};
-    await p.call('Input.dispatchKeyEvent',{...select,type:'rawKeyDown',commands:['selectAll']});
-    await p.call('Input.dispatchKeyEvent',{...select,type:'keyUp'});
-    for(const ch of typeValue){await p.call('Input.dispatchKeyEvent',{type:'keyDown',key:ch,text:ch});await p.call('Input.dispatchKeyEvent',{type:'keyUp',key:ch});}
+    await dispatchKey({...select,type:'rawKeyDown',commands:['selectAll']});
+    await dispatchKey({...select,type:'keyUp'});
+    let previous = performance.now();
+    for (const ch of typeValue) {
+      if (measurement?.keyInterval) await pause(Math.max(0, previous + measurement.keyInterval - performance.now()));
+      previous = await dispatchKey({ type: 'keyDown', key: ch, text: ch });
+      await dispatchKey({ type: 'keyUp', key: ch });
+    }
   }else if(keyboard){
-    await p.call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
-    await p.call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await dispatchKey({type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+    await dispatchKey({type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
   }else{
-    await p.call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...box});
-    await p.call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...box});
+    await pointer();
   }
 }
 export async function presented(p,step,expected) {
@@ -185,36 +344,186 @@ export async function presented(p,step,expected) {
 }
 export function outcomeFor(route,iteration) {
   if(route.name==='counter')return `${selector('counter-value')}?.textContent===${JSON.stringify(String(iteration+1))}`;
-  if(route.name==='product')return `${selector('cart-value')}?.textContent===${JSON.stringify(`${iteration+1} ${iteration?'objects':'object'} in your cart`)}`;
+  if(route.name==='product')return `${selector('cart-value')}?.textContent===${JSON.stringify(`${iteration+1} ${iteration?'objects':'object'} in your cart`)} && ${selector('cart-badge')}?.textContent===${JSON.stringify(`Cart: ${iteration+1}`)}`;
   if(route.name==='live')return `${selector('live-mark-state')}?.textContent===${JSON.stringify(iteration?'Unmarked':'Marked')}`;
   if(route.name==='products')return `location.search===${JSON.stringify(iteration?'?category=light':'?category=storage')}`;
   return `${selector('reply-address')}?.value===${JSON.stringify(iteration?'parcel@example.invalid':'unfinished')}`;
 }
-async function interaction(p,route,keyboard,warm) {
-  const step=route.interaction.find(s=>s.measure==='inp');
-  if(route.name==='live'&&!warm)await until(p,`!!${selector('live-item-0')}`,3000);
-  const target=route.name==='products'&&warm?'filter-light':step.target;
-  const finish=await traceStart(p);
-  const frame=(await p.call('Page.getFrameTree')).frameTree.frame.id;
-  const before=await p.evaluate('({time:performance.now(),count:bar.events.length})');
-  let trace;try {
-  await input(p,target,keyboard,step.op==='type'?(warm?'parcel@example.invalid':'unfinished'):undefined);
-  const outcome=await presented(p,step,outcomeFor(route,warm?1:0));
-  await pause(160);
-  trace=await finish();
-  const events=inputTimings(trace,frame,before.time);
-  const duration=events.length?Math.max(...events.map(e=>e.duration)):null;
-  return {kind:`${keyboard?'keyboard':'pointer'}-${warm?'warm':'cold'}`,duration,event_count:events.length,outcome:!!outcome,presented_ms:outcome.time-before.time,events};
-  }finally{if(!trace)await finish();}
+
+function armOutcome(input, outcomes, typing) {
+  const source = document.querySelector(input);
+  if (!source) throw Error('Missing input to trace');
+  const abort = new AbortController(), options = { capture: true, passive: true, signal: abort.signal };
+  const events = [], writes = [], observers = [];
+  for (const region of outcomes) {
+    const target = document.querySelector(`[data-testid="${CSS.escape(region)}"]`);
+    if (!target) throw Error(`Missing outcome ${region} to trace`);
+    const value = () => typing ? target.value : target.textContent;
+    let last = value();
+    const change = () => {
+      const current = value();
+      if (last === current) return;
+      performance.mark('bar-outcome-write-' + writes.length);
+      writes.push({ region, value: current });
+      last = current;
+    };
+    if (typing) {
+      document.addEventListener('input', event => {
+        if (event.isTrusted && event.target === target) change();
+      }, options);
+    } else {
+      const observer = new MutationObserver(change);
+      observer.observe(target, { childList: true, characterData: true, subtree: true });
+      observers.push(observer);
+    }
+  }
+  const type = typing ? 'keydown' : 'click';
+  document.addEventListener(type, event => {
+    if (!event.isTrusted || !source.contains(event.target)) return;
+    performance.mark('bar-outcome-event-' + events.length);
+    events.push(type);
+  }, options);
+  self.barOutcome = () => {
+    observers.forEach(observer => observer.disconnect());
+    abort.abort();
+    return { events, writes, url: location.href };
+  };
+  performance.mark('bar-outcome-clock');
 }
-export async function inputPair(route, profile, base, keyboard, after = () => undefined) {
+
+function pressAppearance(query) {
+  const node = document.querySelector(query);
+  const properties = ['backgroundColor', 'backgroundImage', 'borderColor', 'borderWidth', 'boxShadow', 'color',
+    'filter', 'fontWeight', 'opacity', 'outlineColor', 'outlineWidth', 'textDecoration', 'transform', 'visibility'];
+  const appearance = element => {
+    const style = getComputedStyle(element);
+    return properties.map(property => style[property]);
+  };
+  return { active: node.matches(':active'),
+    native: node.tagName === 'BUTTON' && getComputedStyle(node).appearance !== 'none',
+    styles: [node, ...node.querySelectorAll('*')].map(appearance) };
+}
+
+export function outcomeActions(events, writes, tasks, frames, refreshes) {
+  const actions = writes.map(write => {
+    const { at, region } = typeof write === 'number' ? { at: write } : write;
+    const task = tasks.find(task => task.start <= at && at < task.end);
+    const event = task && events.findLast(event => task.start <= event.at && event.at <= at);
+    const frame = firstPaintAfter(frames, at);
+    // Chrome can run a trusted edit inside the task that produces its frame.
+    const withinFrame = !!task && !!frame && task.start <= frame.start && frame.end <= task.end &&
+      frame.sequence === frame.presented_sequence;
+    return { event, write: at, region, task, frame,
+      ...frameTiming(event?.hardware, task?.end, frame, refreshes?.get(frame?.source >>> 0),
+        event?.browser_input, withinFrame) };
+  });
+  return actions.map((action, index) => ({ ...action, overwritten: !!action.frame &&
+    actions.slice(index + 1).some(next => next.region === action.region && (next.frame === action.frame ||
+      (action.frame.shown !== undefined && next.frame?.shown === action.frame.shown))) }));
+}
+
+function readOutcome(trace, frameId, reading, pressed) {
+  const { renderer } = rendererAt(trace, 'bar-outcome-clock');
+  const marks = new Map(renderer.filter(e => e.name.startsWith('bar-outcome-'))
+    .map(e => [e.name, e.args?.data?.callTime ?? e.ts]));
+  const timings = renderer.filter(e => e.name === 'EventTiming' && e.ph === 'b' && e.args?.data?.frame === frameId)
+    .map(({ ts, args: { data } }) => ({
+      type: data.type, hardware: ts,
+      dispatch_start: ts + Math.round((data.processingStart - data.timeStamp) * 1000),
+      dispatch_end: ts + Math.round((data.processingEnd - data.timeStamp) * 1000),
+    }));
+  const events = reading.events.flatMap((type, index) => {
+    const at = marks.get('bar-outcome-event-' + index);
+    // Trace dispatch times and mark call time share a clock. The trace payload rounds to microseconds.
+    const timing = timings.find(e => e.type === type && e.dispatch_start - 3 <= at && at <= e.dispatch_end + 3);
+    return timing ? [{ ...timing, at, browser_input: browserInputTime(trace, timing.hardware) }] : [];
+  });
+  const tasks = renderer.filter(e => e.name === 'RunTask' && e.ph === 'X')
+    .map(e => ({ start: e.ts, end: e.ts + e.dur }));
+  const writes = reading.writes.map(({ region }, i) => ({ region, at: marks.get('bar-outcome-write-' + i) }));
+  if (writes.some(write => !Number.isFinite(write.at))) throw Error('Missing outcome write mark');
+  const paint = rendererFrames(trace, renderer, pressed?.key ? [pressed.key] : []);
+  const refreshes = observedRefreshes(trace, renderer);
+  const actions = outcomeActions(events, writes, tasks, paint, refreshes).map((action, i) => ({
+    ...action, value: reading.writes[i].value,
+    script: action.task && scriptWork(renderer, action.task.start, action.task.end, reading.url),
+  }));
+  if (!pressed) return { actions, presses: [] };
+  const event = timings.find(event => event.type === 'pointerdown');
+  const task = event && tasks.find(task => task.start <= event.dispatch_start && event.dispatch_end <= task.end);
+  const release = timings.find(event => event.type === 'pointerup');
+  const frame = task && release && paint.find(frame => frame.paint >= task.end &&
+    frame.paint < release.dispatch_start && frame.paintNodes.includes(pressed.key));
+  return { actions, presses: [{ ...pressed, event, task, frame,
+    held_ms: event && release ? (release.hardware - event.hardware) / 1000 : null,
+    released_before_presentation: pressed.changed && frame?.shown >= release?.dispatch_start,
+    ...(pressed.changed && frameTiming(event?.hardware, task?.end, frame,
+      refreshes.get(frame?.source >>> 0), browserInputTime(trace, event?.hardware))) }] };
+}
+
+async function interaction(p, route, keyboard, warm, saveTrace) {
+  const step = route.interaction.find(step => step.measure === 'inp');
+  if (route.name === 'live' && !warm) await until(p, `!!${selector('live-item-0')}`, 3000);
+  const target = route.name === 'products' && warm ? 'filter-light' : step.target;
+  const navigation = step.timing === 'browser-navigation';
+  const source = JSON.stringify(`[data-testid="${target}"]`);
+  const kind = `${keyboard ? 'keyboard' : 'pointer'}-${warm ? 'warm' : 'cold'}`;
+  const key = keyboard ? undefined : await p.evaluate(`(${taggedPaintKey})(
+    document.querySelector(${source}), 'bar-press-${warm ? 'warm' : 'cold'}')`);
+  const finish = await traceStart(p, [...frameCategories, ...(key ? [paintCategory] : [])]);
+  let trace;
+  try {
+    const frameId = (await p.call('Page.getFrameTree')).frameTree.frame.id;
+    const before = await p.evaluate('performance.now()');
+    const url = await p.evaluate('location.href');
+    const typing = step.op === 'type';
+    const outcomes = navigation ? [] : step.outcomes ?? [step.outcome];
+    await p.evaluate(`(${armOutcome})(${source},${JSON.stringify(outcomes)},${typing})`);
+    const text = typing ? (warm ? 'parcel@example.invalid' : 'unfinished') : undefined;
+    const appearance = {};
+    const readPress = key && (async (phase, pressedAt) => {
+      appearance[phase] = await p.evaluate(`(${pressAppearance})(${source})`);
+      if (phase === 'after' && !navigation) {
+        // A held button has a presentation opportunity before release. The
+        // duration is fixed independently of whether Chrome produced a frame.
+        await pause(Math.max(0, 45 - (performance.now() - pressedAt)));
+        appearance.held = await p.evaluate(`(${pressAppearance})(${source})`);
+      }
+    });
+    await input(p, target, keyboard, text, { readPress, keyInterval: 45 });
+    const expected = outcomeFor(route, warm ? 1 : 0);
+    const visible = outcomes.map(region => `${selector(region)}?.checkVisibility({opacityProperty:true,visibilityProperty:true})`);
+    const outcome = await presented(p, step, [expected, ...visible].join(' && '));
+    await pause(160);
+    trace = await finish();
+    saveTrace?.(kind, trace);
+    const events = inputTimings(trace, frameId, before);
+    const duration = events.length ? Math.max(...events.map(event => event.duration)) : null;
+    const pressed = key && { key, changed: [appearance.after, appearance.held].filter(Boolean).some(state =>
+      (state.active && state.native) || JSON.stringify(appearance.before.styles) !== JSON.stringify(state.styles)) };
+    const reading = navigation ? { events: [], writes: [], url } : await p.evaluate('barOutcome()');
+    const { actions, presses } = readOutcome(trace, frameId, reading, pressed);
+    if (key && !navigation) await p.evaluate(`document.querySelector(${source}).removeAttribute('id')`);
+    const latency = actions.map(action => action.ms);
+    const presented_ms = navigation ? outcome.time - before :
+      (latency.length && latency.every(Number.isFinite) ? Math.max(...latency) : null);
+    return { kind, duration, event_count: events.length, outcome: !!outcome, presented_ms, events, actions, presses,
+      expected_writes: text === undefined ? 1 : Array.from(text).length };
+  } finally {
+    if (!trace) {
+      trace = await finish();
+      saveTrace?.(kind, trace);
+    }
+  }
+}
+export async function inputPair(route, profile, base, keyboard, after = () => undefined, saveTrace) {
   // A fresh document per cold modality; inline activation shares document delivery.
   const active = await pageFor(profile);
   try {
     await active.call('Network.setExtraHTTPHeaders', { headers: { 'X-Bar-Code-Delay': '200' } });
     await navigate(active, new URL(route.entry_url, base).href, route.ready);
-    const cold = await interaction(active, route, keyboard, false);
-    const warm = await interaction(active, route, keyboard, true);
+    const cold = await interaction(active, route, keyboard, false, saveTrace);
+    const warm = await interaction(active, route, keyboard, true, saveTrace);
     return { interactions: [cold, warm], after: await after(active) };
   } finally { await active.close(); }
 }
@@ -438,13 +747,16 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,fi
       }
       writeFileSync(output,JSON.stringify(result,null,2));
     }
-    if(!repeatOnly&&!journeysOnly)result.failures.push(...validateCoverage({...bar,route:bar.route.filter(r=>!only||r.name===only)},Object.keys(selected),result.readings));
+    if (!repeatOnly && !journeysOnly) {
+      result.input_presentation = [];
+      result.failures.push(...validateCoverage({ ...bar, route: bar.route.filter(r => !only || r.name === only) },
+        Object.keys(selected), result.readings, result.input_presentation));
+    }
     for(const row of result.readings){
       const route=bar.route.find(r=>r.name===row.route),previous=retained?.reading?.find(r=>r.route===row.route&&r.profile===row.profile);
       if(!row.lcp)continue;
       if(row.profile==='mobile_lab'&&row.lcp.median>bar.measures.lcp.max_ms)result.findings.push(`${row.route}/${row.profile}: LCP ${row.lcp.median} > ${bar.measures.lcp.max_ms}`);
       if(row.cls.median>route.cls_max)result.findings.push(`${row.route}/${row.profile}: CLS ${row.cls.median} > ${route.cls_max}`);
-      result.findings.push(...nominalInputFindings(row,bar.measures.inp.mac_target_ms));
       for(const [i, reading] of row.repeats.entries()){
         if(!reading.back.restored)result.findings.push(`${row.route}/${row.profile}/${i}: Back not restored: ${JSON.stringify(reading.back)}`);
         if(!reading.second.cache)result.findings.push(`${row.route}/${row.profile}/${i}: second visit waits for network`);
@@ -454,7 +766,9 @@ export async function run({site=resolve(root,'target/wbar-site'),record=false,fi
   }finally{server.stop(true);}
   writeFileSync(output,JSON.stringify(result,null,2));
   if(record&&!result.failures.length)recordLab(readingsPath,result,execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),{firstRecord,measures:bar.measures});
-  console.info(JSON.stringify({output,failures:result.failures,findings:result.findings}));return result;
+  console.info(JSON.stringify({output,failures:result.failures,findings:result.findings,
+    input_presentation:result.input_presentation?.map(({route,late_work,late_presentation,allowance}) =>
+      ({route,late_work,late_presentation,allowance}))}));return result;
 }
 export async function buildPublication() {
   mkdirSync(resolve(root,'target'),{recursive:true});

@@ -40,7 +40,7 @@ function checkTargets(row: any) {
   const source = entrySource(row);
   const steps = [...row.interaction, ...bar.measures.repeat.steps];
   const targets = [row.ready, row.away_ready, ...row.stateful_regions,
-    ...steps.flatMap((step: any) => [step.target, step.outcome]).filter(Boolean)];
+    ...steps.flatMap((step: any) => [step.target, step.outcome, ...(step.outcomes ?? [])]).filter(Boolean)];
   const missing = targets.map((target: string) => target.startsWith("$") ? row[target.slice(1)] : target)
     .filter((target: string) => !exists(target, source));
   expect([...new Set(missing)], `${row.name} targets in ${row.entry_source ?? bar.source}`).toEqual([]);
@@ -107,13 +107,24 @@ test("feed targets come from source messages, including the final required row",
 });
 
 test("each route selecting INP produces a named input and presented outcome there", () => {
+  expect(bar.measures.inp.presentation_allowance).toEqual({
+    name: "isolated browser presentation delay", maximum_per_100: 1,
+  });
   for (const row of bar.route.filter((r: any) => r.measures.includes("inp"))) {
     const inputs = row.interaction.filter((s: any) => s.measure === "inp");
-    expect(inputs.length, row.name).toBeGreaterThan(0);
+    expect(inputs.length, row.name).toBe(1);
     for (const input of inputs) {
       expect(["tap", "type"]).toContain(input.op);
       expect(exists(input.target, entrySource(row)), input.target).toBe(true);
       expect(exists(input.outcome, entrySource(row)), input.outcome).toBe(true);
+      if (input.timing === "browser-navigation") {
+        expect(row.name).toBe("products");
+        expect(bar.measures.inp.mac_target_ms).toBe(16);
+      }
+      for (const outcome of input.outcomes ?? [input.outcome]) {
+        expect(row.interaction.some((step: any) => step.op === "wait-for" && step.target === outcome)
+          || input.op === "type" && outcome === input.target).toBe(true);
+      }
       expect(row.interaction.some((s: any) => s.op === "wait-for" && s.target === input.outcome)
         || input.op === "type" && input.outcome === input.target).toBe(true);
     }
