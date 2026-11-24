@@ -104,6 +104,8 @@ fn clear_capture(event: &mut Event) {
         }
         Event::Shown { input, .. } => clear_capture(input),
         Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => {}
+        #[cfg(exact_native)]
+        Event::Submit { .. } => {}
     }
 }
 
@@ -250,6 +252,8 @@ impl<S: Answering> Interim<S> {
             ),
             Cause::Event(Event::Press { node }) => (*node, EventKind::Press),
             Cause::Event(Event::Text { node, .. }) => (*node, EventKind::Input),
+            #[cfg(exact_native)]
+            Cause::Event(Event::Submit { target }) => (target.node, EventKind::Submit),
             Cause::Event(Event::Scroll { node, .. }) => (*node, EventKind::Reachend),
             _ => return (None, None),
         };

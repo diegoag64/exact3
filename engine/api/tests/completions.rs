@@ -59,6 +59,10 @@ fn closed_input(event: exact_engine_api::Event) {
             let _ = (revision, generation);
             closed_input(*input);
         }
+        #[cfg(exact_native)]
+        Event::Submit { target } => {
+            let _ = target;
+        }
     }
 }
 fn closed_clock(firing: exact_engine_api::ClockFiring) {
@@ -160,6 +164,7 @@ fn completion_matrix() {
             "input" if matches!(row.id.as_str(), "e-native-key" | "e-native-hover") => {
                 ("readers", [true, true, true])
             }
+            "input" if row.id == "e-native-submit" => ("submit", [true, true, true]),
             "input" if row.id.starts_with("e-native-") => ("native", [true, true, true]),
             "input policy" => ("policy", [false, true, true]),
             "host fact" => ("images", [true, true, true]),
@@ -195,6 +200,8 @@ fn completion_matrix() {
                 }
                 #[cfg(exact_native)]
                 "policy" => native::field_policy_describes_the_shown_binding(),
+                #[cfg(exact_native)]
+                "submit" => native::captured_submit_checks_construction_and_target(),
                 #[cfg(exact_canvas_draw)]
                 "draws" => {
                     replies::draws_cannot_answer_http();
@@ -229,7 +236,7 @@ fn completion_matrix() {
     }
     assert_eq!(
         tested.len(),
-        6 + 3 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
+        6 + 4 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
     );
 }
 

@@ -449,6 +449,8 @@ impl Shell {
             Event::Text { node, text } => (*node, EventKind::Input, Some(Value::str(text))),
             #[cfg(exact_native)]
             Event::Native { .. } => return Err("native input requires the interim".into()),
+            #[cfg(exact_native)]
+            Event::Submit { .. } => return Err("native field submit requires the interim".into()),
             Event::Back => unreachable!(),
             Event::Scroll { .. } => return Err("scroll is not supported by this executor".into()),
             Event::Clock { .. } => return Err("clock is not supported by this executor".into()),

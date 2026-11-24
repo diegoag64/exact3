@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(exact_native)]
+use exact_scene::Target;
 
 // Each set bit marks a FIFO position admitted under this construction.
 #[doc(hidden)]
@@ -109,6 +111,10 @@ impl<S: Answering> Interim<S> {
     ) -> Verdict {
         if let Err(verdict) = self.check_shown(identity) {
             return verdict;
+        }
+        #[cfg(exact_native)]
+        if self.input_slots.submit.is_none() && matches!(&input, Event::Submit { .. }) {
+            return Verdict::AppRefused;
         }
         let index = self.at.queue.len();
         let verdict = self.enqueue(Event::Shown {
@@ -227,6 +233,8 @@ fn captured_field(event: &Event) -> Option<(Node, Option<u32>)> {
             Some((node, inner_generation.or(Some(*generation))))
         }
         Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => None,
+        #[cfg(exact_native)]
+        Event::Submit { .. } => None,
     }
 }
 impl<S: Answering> Interim<S> {
@@ -282,6 +290,13 @@ impl<S: Answering> Calling<S> {
     }
 }
 
+/// Read the capability and coverage of a target held by a companion publisher.
+#[cfg(exact_native)]
+#[doc(hidden)]
+pub trait CompanionInput<S: Answering> {
+    fn admits(&self, engine: &Interim<S>, target: Target, required: u32) -> bool;
+}
+
 impl<S: CapturesShown> Interim<S> {
     /// Dispatch the front of a companion's queue with its publisher's target resolver.
     #[doc(hidden)]
@@ -291,6 +306,39 @@ impl<S: CapturesShown> Interim<S> {
         target: exact_scene::Target,
         input: Event,
         resolve: impl FnOnce(&Self, exact_scene::Target) -> bool,
+    ) -> Verdict {
+        self.dispatch_published_shown_inner(
+            identity,
+            target,
+            input,
+            resolve,
+            #[cfg(exact_native)]
+            None,
+        )
+    }
+
+    /// Dispatch against a companion that exposes its published capabilities.
+    #[cfg(exact_native)]
+    #[doc(hidden)]
+    pub fn dispatch_companion_input(
+        &mut self,
+        identity: ShownIdentity,
+        target: Target,
+        input: Event,
+        resolve: impl FnOnce(&Self, Target) -> bool,
+        companion: &dyn CompanionInput<S>,
+    ) -> Verdict {
+        self.dispatch_published_shown_inner(identity, target, input, resolve, Some(companion))
+    }
+
+    #[inline(always)]
+    fn dispatch_published_shown_inner(
+        &mut self,
+        identity: ShownIdentity,
+        target: exact_scene::Target,
+        input: Event,
+        resolve: impl FnOnce(&Self, exact_scene::Target) -> bool,
+        #[cfg(exact_native)] companion: Option<&dyn CompanionInput<S>>,
     ) -> Verdict {
         if let Err(verdict) = self.check_shown(identity) {
             return verdict;
@@ -304,6 +352,17 @@ impl<S: CapturesShown> Interim<S> {
         let (node, text) = match &input {
             Event::Press { node } => (*node, None),
             Event::Text { node, text } => (*node, Some(text)),
+            #[cfg(exact_native)]
+            Event::Submit { target: submitted } => {
+                return self
+                    .input_slots
+                    .submit
+                    .map_or(Verdict::AppRefused, |receive| {
+                        receive(input_slots::field_submit::Input::Companion(
+                            self, target, submitted, companion,
+                        ))
+                    });
+            }
             #[cfg(exact_native)]
             Event::Native { .. } => return self.dispatch_native_published(target, input, resolve),
             _ => return Verdict::Dropped,
@@ -333,6 +392,45 @@ impl<S: CapturesShown> Interim<S> {
 
 #[cfg(exact_native)]
 impl<S: Answering> Interim<S> {
+    /// Take a captured Return from the hostless companion's FIFO.
+    #[doc(hidden)]
+    pub fn run_published_submit(&mut self, companion: &dyn CompanionInput<S>) -> Option<Verdict> {
+        if !S::CAPTURES_SHOWN
+            || self
+                .replies
+                .as_ref()
+                .and_then(|book| book.clock.shown())
+                .and_then(|q| q.0)
+                .is_none()
+            || !matches!(self.at.queue.front(), Some(Event::Shown { input, .. }) if matches!(**input, Event::Submit { .. }))
+        {
+            return None;
+        }
+        let Some(Ok(Event::Shown {
+            revision,
+            generation,
+            input,
+        })) = self.pop_posted::<false>(&mut false)
+        else {
+            return Some(Verdict::WrongSession);
+        };
+        let Event::Submit { target } = *input else {
+            unreachable!()
+        };
+        let verdict = self
+            .input_slots
+            .submit
+            .map_or(Verdict::AppRefused, |receive| {
+                receive(input_slots::field_submit::Input::Companion(
+                    self,
+                    Target::new(revision, target.node, generation),
+                    &target,
+                    Some(companion),
+                ))
+            });
+        Some(verdict)
+    }
+
     fn dispatch_native_published(
         &mut self,
         target: exact_scene::Target,
@@ -401,6 +499,16 @@ impl<S: Answering> Interim<S> {
             return Ok(event);
         };
         let Event::Native { target, kind, .. } = *input else {
+            if let Event::Submit { target } = *input {
+                return Err(self
+                    .input_slots
+                    .submit
+                    .map_or(Verdict::AppRefused, |receive| {
+                        receive(input_slots::field_submit::Input::Core(
+                            self, revision, generation, target,
+                        ))
+                    }));
+            }
             return Ok(Event::Shown {
                 revision,
                 generation,

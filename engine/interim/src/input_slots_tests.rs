@@ -854,3 +854,145 @@ fn ordinary_change_draft_survives_an_unrelated_publication_in_the_record() {
         "an unrelated publication must keep the ordinary cause and write public"
     );
 }
+
+#[test]
+fn field_submit_reuses_the_publication_when_visits_match() {
+    for rows in [8, 64] {
+        let source = format!(
+            r#"component App
+  state heard = 0
+  action submit
+    heard = heard + 1
+  view
+    column
+      input submit=submit testId="owner" aria-label="Owner"
+      for row in range({rows}) key=row
+        text `${{row}}`
+"#
+        );
+        let bytes = contract::compile(&source).unwrap().encode();
+        for seed in [Seed::None, Seed::ReaderWalk] {
+            let mut engine = Captured::from_captured_plan::<false>(
+                &bytes,
+                TARGET,
+                Box::new(Fixed),
+                DEFAULT_VIEWPORT,
+                Links::ALL,
+            )
+            .unwrap();
+            engine.install_field_policy();
+            engine.install_field_submit();
+            engine.open("/").unwrap();
+            let h = engine.take_revision().unwrap().unwrap().header;
+            assert_eq!(
+                engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+                Verdict::Accepted
+            );
+            let field = find_target(&mut engine, "owner");
+            let identity = engine.shown_identity();
+            engine.seed_native(seed);
+            assert_eq!(
+                engine.post_shown(
+                    identity,
+                    field.revision,
+                    field.generation,
+                    Event::Submit { target: field },
+                ),
+                Verdict::Queued
+            );
+            let start = std::time::Instant::now();
+            assert_eq!(engine.run(), Verdict::Accepted);
+            let elapsed = start.elapsed();
+            assert_eq!(engine.turns(0).len(), 2, "one accepted input turn");
+            assert_eq!(engine.state(&["heard".into()]).unwrap(), ["1"]);
+            let counts = engine.input_slots.reader_fallback;
+            let accepted = (counts == [0, 0])
+                .then_some(())
+                .ok_or("matching visits use the retained publication");
+            assert_eq!(
+                accepted,
+                if seed == Seed::None {
+                    Ok(())
+                } else {
+                    assert_eq!(counts, [1, 1]);
+                    Err("matching visits use the retained publication")
+                }
+            );
+            eprintln!("{rows} retained rows, {seed:?}: {counts:?} walks and temporary revisions, one turn in {elapsed:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "trusted Text has no mount generation when the same wire id is reissued"]
+fn raw_text_dispatch_does_not_reach_a_reused_wire_id() {
+    use exact_kernel::{NodeType, Op};
+    let bytes = contract::compile(
+        r#"component App
+  state draft = "initial"
+  action edit(value: string)
+    draft = value
+  view
+    column
+      input value=draft input=edit testId="owner" aria-label="Owner"
+"#,
+    )
+    .unwrap()
+    .encode();
+    let mut engine = Captured::from_captured_plan::<false>(
+        &bytes,
+        TARGET,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    engine.install_field_policy();
+    engine.open("/").unwrap();
+    let h = engine.take_revision().unwrap().unwrap().header;
+    assert_eq!(
+        engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    let old = find_target(&mut engine, "owner");
+    assert_eq!(
+        engine.post(Event::Text {
+            node: old.node,
+            text: "typed".into()
+        }),
+        Verdict::Queued
+    );
+    let kernel = engine.runner.as_mut().unwrap().kernel_mut();
+    let parent = kernel.node(old.node).unwrap().parent.unwrap();
+    kernel
+        .apply(
+            1,
+            100,
+            &[
+                Op::DestroyView { id: old.node },
+                Op::CreateView {
+                    id: old.node,
+                    node_type: NodeType::TextInput,
+                },
+                Op::SetChildren {
+                    id: parent,
+                    children: vec![old.node],
+                },
+            ],
+        )
+        .unwrap();
+    let new = Target::new(
+        old.revision,
+        old.node,
+        kernel.node(old.node).unwrap().key.generation,
+    );
+    assert_ne!(new.generation, old.generation);
+    assert!(!engine.field_edit_queued(old));
+    assert!(engine.field_edit_queued(new));
+    let verdict = engine.run();
+    assert_eq!(
+        (verdict, engine.state(&["draft".into()]).unwrap()),
+        (Verdict::Dropped, vec!["\"initial\"".to_owned()]),
+        "raw Text must leave the replacement's value alone"
+    );
+}

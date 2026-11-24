@@ -165,6 +165,8 @@ impl ImageScene {
         }??;
         self.producer.flight = revision.is_some();
         self.access = access;
+        #[cfg(exact_native)]
+        engine.field_publication_taken();
         #[cfg(any(feature = "reports", debug_assertions))]
         if self.producer.flight || access_changed {
             *self.settled.get_mut() = None;
@@ -490,6 +492,18 @@ impl<S: Answering> Imaged<S> {
             .sizes::<S, SEED_KEEP_CLEARED>(&mut self.engine, sizes)
     }
 }
+#[cfg(exact_native)]
+impl<S: Answering> Imaged<S>
+where
+    Interim<S>: Engine,
+{
+    pub fn run(&mut self) -> Verdict {
+        self.engine
+            .run_published_submit(&*self.scene)
+            .unwrap_or_else(|| self.engine.run())
+    }
+}
+
 impl<S: Answering> ImageObservations for Imaged<S> {
     fn image_sizes(&mut self, sizes: &[ImageSize]) -> Verdict {
         self.scene.scene.sizes::<S, 0>(&mut self.engine, sizes)
@@ -794,31 +808,58 @@ impl ImageScene {
         #[cfg(exact_native)]
         let reader =
             matches!(&input, Event::Native { kind, .. } if engine.native_reader_selected(*kind));
-        engine.dispatch_published_shown(identity, target, input, |engine, target| {
-            #[cfg(exact_native)]
-            {
+        #[cfg(exact_native)]
+        return engine.dispatch_companion_input(
+            identity,
+            target,
+            input,
+            |engine, target| {
                 if reader {
-                    let shown = self.producer.snapshot();
-                    let companion =
-                        scene::Target::new(target.revision, target.node, target.generation);
-                    let facts = engine.scene_facts();
-                    let presented = facts.presented.map(|p| scene::PresentedStack {
-                        route: p.route,
-                        visits: p.visits,
-                        roots: p.roots,
-                    });
-                    if engine.image_read(|kernel, visits, _| {
-                        shown.reader_visits_match(kernel, visits, presented)
-                    }) == Some(true)
-                    {
-                        return accepts_target(shown, &companion, true);
-                    }
+                    return self.reader_target(engine, target);
                 }
                 self.target_with(engine, target, control)
-            }
-            #[cfg(not(exact_native))]
+            },
+            self,
+        );
+        #[cfg(not(exact_native))]
+        engine.dispatch_published_shown(identity, target, input, |engine, target| {
             self.target(engine, target)
         })
+    }
+
+    #[cfg(exact_native)]
+    #[inline(never)]
+    fn reader_target<S: Answering>(
+        &self,
+        engine: &Interim<S>,
+        target: exact_scene::Target,
+    ) -> bool {
+        let shown = self.producer.snapshot();
+        let companion = scene::Target::new(target.revision, target.node, target.generation);
+        let facts = engine.scene_facts();
+        let presented = facts.presented.map(|p| scene::PresentedStack {
+            route: p.route,
+            visits: p.visits,
+            roots: p.roots,
+        });
+        if engine
+            .image_read(|kernel, visits, _| shown.reader_visits_match(kernel, visits, presented))
+            == Some(true)
+        {
+            return accepts_target(shown, &companion, true);
+        }
+        self.target_with(engine, target, true)
+    }
+}
+
+#[cfg(exact_native)]
+impl<S: Answering> exact_engine_interim::CompanionInput<S> for ImageScene {
+    fn admits(&self, engine: &Interim<S>, target: exact_scene::Target, required: u32) -> bool {
+        self.producer
+            .snapshot()
+            .item(target.node)
+            .is_some_and(|item| item.node.flags & required == required)
+            && self.reader_target(engine, target)
     }
 }
 

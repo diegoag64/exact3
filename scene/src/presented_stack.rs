@@ -17,14 +17,56 @@ impl crate::Entry {
         (self.presented_stack != 0).then_some(self.presented_stack)
     }
 
-    pub(crate) fn with_selection(mut self, selection: Option<PresentedStack<'_>>) -> Self {
+    pub(crate) fn with_selection(self, selection: Option<PresentedStack<'_>>) -> Self {
+        self.select(selection, || {})
+    }
+
+    #[inline(always)]
+    fn select(mut self, selection: Option<PresentedStack<'_>>, mut compared: impl FnMut()) -> Self {
         if let Some(stack) = selection {
             self.order = 0;
-            if let Some(order) = stack.visits.iter().position(|visit| *visit == self.visit) {
+            if let Some(order) = stack.visits.iter().position(|visit| {
+                compared();
+                *visit == self.visit
+            }) {
                 self.presented_stack = stack.route;
                 self.order = order as u32;
             }
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeSet, time::Instant};
+
+    #[test]
+    #[ignore = "Return's matched-stack reader searches the selected visits for each retained visit"]
+    fn selection_comparisons_for_return_scale_with_retained_visits() {
+        let mut readings = Vec::new();
+        for count in [8_u64, 64] {
+            let visits = (1..=count).collect::<Vec<_>>();
+            let roots = BTreeSet::from([1]);
+            let selected = PresentedStack { route: 1, visits: &visits, roots: &roots };
+            let mut comparisons = 0;
+            let start = Instant::now();
+            // The matched-stack reader calls Entry::with_selection for each retained visit.
+            for (order, &visit) in visits.iter().enumerate() {
+                let entry = crate::Entry::new(visit, 1, 0, order as u32, 0, 1)
+                    .select(Some(selected), || comparisons += 1);
+                assert_eq!((entry.stack(), entry.order), (Some(1), order as u32));
+            }
+            eprintln!(
+                "{count} retained visits: {comparisons} selection comparisons in {:?}",
+                start.elapsed()
+            );
+            readings.push((count, comparisons));
+        }
+        assert!(
+            readings.iter().all(|&(visits, comparisons)| comparisons <= 2 * visits),
+            "one Return spends at most two selection comparisons per retained visit: {readings:?}"
+        );
     }
 }

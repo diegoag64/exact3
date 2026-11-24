@@ -4,7 +4,10 @@ use exact_kernel::{NodeRef, NodeType, PropId, RowValue, StyleId};
 use exact_plan::{BindingKind, EventKind};
 use exact_scene::{flag, NativeEvent, Target};
 
-type FieldPolicy<S> = fn(&Runner<S>, &NodeRef<'_>) -> u32;
+#[path = "field_submit.rs"]
+pub(super) mod field_submit;
+
+type FieldPolicy<S> = fn(&Runner<S>, &NodeRef<'_>, Option<field_submit::Receive<S>>) -> u32;
 type Key<S> = fn(&mut Interim<S>, Target, String) -> Verdict;
 type Hover<S> = fn(&mut Interim<S>, Target, bool) -> Verdict;
 type Dispatch<S> = fn(&mut Interim<S>, Event, bool) -> Verdict;
@@ -31,6 +34,8 @@ pub(super) struct InputSlots<S: Answering> {
     hover_policy: Option<HoverPolicy<S>>,
     dispatch: Option<Dispatch<S>>,
     admit: Option<Admit<S>>,
+    pub(super) submit: Option<field_submit::Receive<S>>,
+    pub(super) fields: Option<Box<dyn field_edit_queue::FieldProgress>>,
     pub(super) capture: Option<Capture<S>>,
     pub(super) companion_secure: bool,
     pub(super) secure_positions: u16,
@@ -52,6 +57,8 @@ impl<S: Answering> Default for InputSlots<S> {
             hover_policy: None,
             dispatch: None,
             admit: None,
+            submit: None,
+            fields: None,
             capture: None,
             companion_secure: false,
             secure_positions: 0,
@@ -71,12 +78,13 @@ impl<S: Answering> InputSlots<S> {
         runner: &'a Runner<S>,
     ) -> Option<impl Fn(&NodeRef<'_>, u32) -> u32 + use<'a, S>> {
         let (field, hover) = (self.field, self.hover_policy);
+        let submit = self.submit;
         if field.is_none() && hover.is_none() {
             return None;
         }
         Some(move |node: &NodeRef<'_>, flags: u32| {
             let field = if flags & flag::EDITABLE != 0 {
-                field.map_or(0, |policy| policy(runner, node))
+                field.map_or(0, |policy| policy(runner, node, submit))
             } else {
                 0
             };
@@ -95,6 +103,9 @@ impl<S: Answering> Interim<S> {
         self.input_slots.field = Some(field_policy);
         self.input_slots.text = Some(Self::run_selected_text);
         self.input_slots.capture = Some(Self::capture_field_text);
+        self.input_slots
+            .fields
+            .get_or_insert_with(|| Box::<field_edit_queue::BoundFields>::default());
     }
 
     pub(super) fn selected_text(&self) -> Option<Text<S>> {
@@ -108,6 +119,10 @@ impl<S: Answering> Interim<S> {
         text: String,
         shown_secure: bool,
     ) -> Verdict {
+        let mount = self
+            .runner
+            .as_ref()
+            .and_then(|r| r.kernel().arena().key_of(node));
         let change_only = self.runner.as_ref().is_some_and(|runner| {
             let handlers = runner.handlers_of(node);
             handlers.contains(&EventKind::Change) && !handlers.contains(&EventKind::Input)
@@ -124,11 +139,17 @@ impl<S: Answering> Interim<S> {
             };
             committed(&mut engine.at.refusal, runner.dispatch(node, raw))
         };
-        if shown_secure {
+        let verdict = if shown_secure {
             self.private_turn(Cause::Event(record::mask_capture(cause)), deliver)
         } else {
             self.turn(Cause::Event(cause), deliver)
+        };
+        if let (Verdict::Accepted, Some(mount), Some(fields)) =
+            (verdict, mount, &mut self.input_slots.fields)
+        {
+            fields.applied(node, mount.generation);
         }
+        verdict
     }
 
     pub fn install_key_receiver(&mut self) {
@@ -317,7 +338,11 @@ pub(super) fn reader(kind: NativeEvent) -> bool {
     )
 }
 
-fn field_policy<S: Answering>(runner: &Runner<S>, node: &NodeRef<'_>) -> u32 {
+fn field_policy<S: Answering>(
+    runner: &Runner<S>,
+    node: &NodeRef<'_>,
+    submit: Option<field_submit::Receive<S>>,
+) -> u32 {
     let Some((id, _)) = runner.site_of(node.id) else {
         return 0;
     };
@@ -353,6 +378,13 @@ fn field_policy<S: Answering>(runner: &Runner<S>, node: &NodeRef<'_>) -> u32 {
                     EventKind::Focus => flag::FIELDFOCUS,
                     EventKind::Blur => flag::FIELDBLUR,
                     EventKind::Key => flag::FIELDKEY,
+                    EventKind::Submit
+                        if submit.is_some_and(|receive| {
+                            receive(field_submit::Input::Advertise(node)) == Verdict::Accepted
+                        }) =>
+                    {
+                        flag::FIELDSUBMIT
+                    }
                     _ => 0,
                 }
         })

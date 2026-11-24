@@ -299,3 +299,10 @@ impl Snapshot {
             })
     }
 }
+
+impl Snapshot {
+    /// Whether the published field has an enabled single-line submit handler.
+    pub fn field_accepts_submit(&self, node: u32) -> bool {
+        self.item(node).is_some_and(|item| item.node.flags & flag::FIELDSUBMIT != 0)
+    }
+}

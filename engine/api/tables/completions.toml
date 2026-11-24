@@ -484,6 +484,22 @@ finding = []
 
 [[row]]
 configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "e-native-submit"
+family = "E"
+kind = "input"
+protocol = ["exact_engine_api::Event::Submit"]
+via = ["exact_engine_api::ShownInputs::post_shown"]
+compares = { session = true, generation = true, owner = true }
+in_turn = "queued"
+status = "carried"
+interim = "selected native field submit"
+shell = "native field submit refused by name"
+evidence = "engine/interim/src/shown_input.rs: queue_shown, dispatch_published_shown_with_flags; engine/interim/src/field_submit.rs: run_field_submit; engine/interim/tests/field_input/submit.rs"
+scope = "Submit carries the shown target and runs after earlier text events in the captured queue. Admission checks the construction, the displayed revision and field flag, and the mounted generation and handler. A host installs the receiver from the compiled field handlers. Without installation the door refuses Submit as AppRefused."
+finding = []
+
+[[row]]
+configuration = ["exact_native", "exact_typography+exact_native", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
 id = "e-native-key"
 family = "E"
 kind = "input"

@@ -72,6 +72,12 @@ pub enum Event {
         generation: u32,
         input: Box<Event>,
     },
+    /// A native field's Return, posted through `ShownInputs::post_shown` with the
+    /// displayed target. Earlier text events in that queue apply before the handler.
+    #[cfg(exact_native)]
+    Submit {
+        target: exact_scene::Target,
+    },
 }
 /// The main-axis movement of a scroll container, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

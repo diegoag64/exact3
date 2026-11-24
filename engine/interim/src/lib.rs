@@ -669,6 +669,12 @@ macro_rules! engine {
         capability.info()
     }
     fn post(&mut self, event: Event) -> Verdict {
+        #[cfg(exact_native)]
+        if matches!(&event, Event::Submit { .. }) {
+            return self.input_slots.submit.map_or(Verdict::AppRefused, |receive| {
+                receive(input_slots::field_submit::Input::Raw)
+            });
+        }
         if self.refuses_raw_shown(&event) {
             return Verdict::WrongSession;
         }
@@ -727,6 +733,8 @@ macro_rules! engine {
             }
             cause
         };
+        #[cfg(exact_native)]
+        let mut edited = None;
         let verdict = self.turn(Cause::Event(cause), |me| {
             let event = match event {
                 Event::Observed { record, value } => {
@@ -734,7 +742,13 @@ macro_rules! engine {
                         return Verdict::Dropped;
                     };
                     match me.scene.observed(record, &value, runner.kernel(), &me.at.scene_facts()) {
-                        Ok(Some(e)) => e,
+                        Ok(Some(e)) => {
+                            #[cfg(exact_native)]
+                            if matches!(&e, Event::Text { .. }) {
+                                edited = Some((record.node, record.node_generation));
+                            }
+                            e
+                        }
                         Ok(None) => return Verdict::Accepted,
                         Err(v) => return v,
                     }
@@ -759,11 +773,19 @@ macro_rules! engine {
                 Event::Back => committed(&mut me.at.refusal, runner.host_back(me.at.top)),
                 e @ (Event::Scroll { .. } | Event::Clock { .. }) => me.input_event(e, true),
                 Event::Shown { .. } | Event::Observed { .. } => unreachable!(),
+                #[cfg(exact_native)]
+                Event::Submit { .. } => Verdict::AppRefused,
             }
         });
         #[cfg(exact_native)]
         if let Some(capture) = capture {
             capture(self, record::Capture::Writes);
+        }
+        #[cfg(exact_native)]
+        if let (Verdict::Accepted, Some((node, generation)), Some(fields)) =
+            (verdict, edited, &mut self.input_slots.fields)
+        {
+            fields.applied(node, generation);
         }
         verdict
     }
@@ -810,7 +832,16 @@ macro_rules! engine {
         self.scene.acknowledge(shown)
     }
     fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
-        self.scene.refuse(shown)
+        #[cfg(exact_native)]
+        let revision = shown.revision;
+        let verdict = self.scene.refuse(shown);
+        #[cfg(exact_native)]
+        if verdict == Verdict::Accepted {
+            if let Some(receive) = self.input_slots.submit {
+                receive(input_slots::field_submit::Input::Refused(self, revision));
+            }
+        }
+        verdict
     }
     fn take_revision(&mut self) -> Result<Option<Revision>, String> {
         if self.scene.in_flight() {
@@ -845,11 +876,17 @@ macro_rules! engine {
             input_flags: input_flags.as_ref().map(|read| read as &exact_scene::InputFlags<'_>),
             ..facts
         };
-        me.runner
+        let revision = me.runner
             .as_ref()
             .map(|r| me.scene.next(r.kernel(), &facts))
             .transpose()
-            .map(Option::flatten)
+            .map(Option::flatten);
+        #[cfg(exact_native)]
+        if revision.is_ok() {
+            drop(input_flags);
+            me.field_publication_taken();
+        }
+        revision
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         if self.plan.router.is_none() && url == "/" && self.runner.is_some() {
@@ -980,6 +1017,9 @@ mod shown_input;
 pub use input::{CapturedInputs, CapturesShown};
 #[doc(hidden)]
 pub use input::{ClockAndShown, ClockArm, ClockRecord, ClockStorage, Clockless};
+#[cfg(exact_native)]
+#[doc(hidden)]
+pub use shown_input::CompanionInput;
 #[doc(hidden)]
 pub use shown_input::ShownQueue;
 
@@ -992,3 +1032,5 @@ mod wake_tests;
 #[cfg(all(test, any(debug_assertions, exact_slot_tests)))]
 mod slot_tests;
 mod slots;
+
+mod field_edit_queue;

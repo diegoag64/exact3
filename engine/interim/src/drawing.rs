@@ -537,6 +537,8 @@ impl<S: Answering> Engine for Drawing<S> {
             let outer = *revision;
             *revision = inner;
             #[cfg(exact_native)]
+            let submit = self.core.input_slots.submit;
+            #[cfg(exact_native)]
             if let Some(Event::Shown { input, .. }) = self.core.at.queue.front_mut() {
                 if let Event::Native { target, kind, .. } = input.as_mut() {
                     let mounted_field = match kind {
@@ -560,6 +562,20 @@ impl<S: Answering> Engine for Drawing<S> {
                             .map_or_else(|verdict| verdict, |_| Verdict::Dropped);
                     }
                     target.revision = inner;
+                } else if let Some(receive) = submit {
+                    let verdict = receive(input_slots::field_submit::Input::Translate {
+                        event: input,
+                        outer,
+                        inner,
+                        latest: self.flight.map_or(inner, |flight| flight.stamp.inner),
+                    });
+                    if verdict != Verdict::Accepted {
+                        return self
+                            .core
+                            .pop_posted::<false>(&mut false)
+                            .expect("queued shown input")
+                            .map_or_else(|verdict| verdict, |_| verdict);
+                    }
                 }
             }
         }

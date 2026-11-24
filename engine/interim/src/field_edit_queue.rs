@@ -1,0 +1,215 @@
+use super::*;
+use exact_scene::{Observed, Phase, Target};
+
+#[cfg(exact_native)]
+pub(super) trait FieldProgress {
+    fn contains(&self, node: u32, generation: u32) -> bool;
+    fn applied(&mut self, node: u32, generation: u32);
+    fn published(&mut self);
+    fn refused(&mut self, revision: u64);
+    fn was_refused(&self, revision: u64) -> bool;
+}
+
+#[cfg(exact_native)]
+#[derive(Default)]
+pub(super) struct BoundFields {
+    edits: Vec<u64>,
+    refused: Vec<u64>,
+}
+
+#[cfg(exact_native)]
+impl FieldProgress for BoundFields {
+    fn contains(&self, node: u32, generation: u32) -> bool {
+        contains_edit(self.edits.iter(), mount(node, generation))
+    }
+
+    fn applied(&mut self, node: u32, generation: u32) {
+        let key = mount(node, generation);
+        if self.edits.last() != Some(&key) {
+            self.edits.push(key);
+        }
+    }
+
+    fn published(&mut self) {
+        self.edits.clear();
+    }
+
+    fn refused(&mut self, revision: u64) {
+        // A refusal consumes the current flight, so these revisions strictly increase.
+        self.refused.push(revision);
+    }
+
+    fn was_refused(&self, revision: u64) -> bool {
+        self.refused.binary_search(&revision).is_ok()
+    }
+}
+
+#[cfg(exact_native)]
+fn mount(node: u32, generation: u32) -> u64 {
+    (u64::from(node) << 32) | u64::from(generation)
+}
+
+#[cfg(exact_native)]
+fn contains_edit<'a>(mut edits: impl Iterator<Item = &'a u64>, key: u64) -> bool {
+    edits.any(|&edit| edit == key)
+}
+
+impl<S: Answering> Interim<S> {
+    /// Ask in the call that takes a revision, using the displayed field target.
+    /// Keep the live text while an edit waits in the queue or for its result to be taken.
+    /// Ask again after every run for a deferred field. A refusal or drop may publish nothing.
+    /// Trusted raw text addresses the live generation of its wire node when dispatched.
+    /// A carrier that holds posted input outside the engine queue answers for its own list.
+    pub fn field_edit_queued(&self, target: Target) -> bool {
+        #[cfg(exact_native)]
+        if self
+            .input_slots
+            .fields
+            .as_ref()
+            .is_some_and(|fields| fields.contains(target.node, target.generation))
+        {
+            return true;
+        }
+        matches_edit(self.at.queue.iter(), self.scene.session(), target, || {
+            // Trusted text addresses a wire node directly. Use its live generation
+            // when it still has one. A removed wire node can still have an edit waiting.
+            self.runner
+                .as_ref()
+                .and_then(|runner| runner.kernel().arena().key_of(target.node))
+                .is_none_or(|key| key.generation == target.generation)
+        })
+    }
+
+    /// The companion publisher made its current scene available, or found no change.
+    #[cfg(exact_native)]
+    #[doc(hidden)]
+    pub fn field_publication_taken(&mut self) {
+        if let Some(fields) = &mut self.input_slots.fields {
+            fields.published();
+        }
+    }
+}
+
+#[inline(always)]
+fn matches_edit<'a>(
+    events: impl Iterator<Item = &'a Event>,
+    session: u64,
+    target: Target,
+    raw_generation: impl Fn() -> bool,
+) -> bool {
+    for event in events {
+        let matches = match event {
+            Event::Text { node, .. } => *node == target.node && raw_generation(),
+            Event::Shown {
+                generation, input, ..
+            } => {
+                *generation == target.generation
+                    && matches!(input.as_ref(), Event::Text { node, .. } if *node == target.node)
+            }
+            Event::Observed { record, .. } => {
+                record.session == session
+                    && record.node == target.node
+                    && record.node_generation == target.generation
+                    && matches!(
+                        (Observed::of(record.kind), Phase::of(record.phase)),
+                        (
+                            Some(Observed::Value),
+                            Some(Phase::Began | Phase::Changed | Phase::Completed)
+                        ) | (Some(Observed::Composition), Some(Phase::Completed))
+                    )
+            }
+            Event::Press { .. } | Event::Back | Event::Scroll { .. } | Event::Clock { .. } => false,
+            #[cfg(exact_native)]
+            Event::Native { .. } => false,
+            #[cfg(exact_native)]
+            Event::Submit { .. } => false,
+        };
+        if matches {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, time::Instant};
+
+    fn count<const RESCAN: bool>() {
+        for queued in [2, QUEUE_BOUND] {
+            let queue = VecDeque::from(vec![Event::Back; queued]);
+            let reads = Cell::new(0);
+            let events = queue
+                .iter()
+                .chain(queue.iter().take(usize::from(RESCAN) * queued));
+            let start = Instant::now();
+            assert!(!matches_edit(
+                events.inspect(|_| reads.set(reads.get() + 1)),
+                1,
+                Target::new(1, 1, 1),
+                || unreachable!("there is no raw text"),
+            ));
+            let elapsed = start.elapsed();
+            eprintln!("queued={queued} visits={} {elapsed:?}", reads.get());
+            assert_eq!(reads.get(), queued, "one visit per queued event");
+        }
+    }
+
+    #[test]
+    fn queued_edit_scan_visits_each_event_at_most_once() {
+        count::<false>();
+    }
+
+    #[test]
+    #[should_panic(expected = "one visit per queued event")]
+    fn seeded_second_scan_exceeds_the_queue_work_bound() {
+        count::<true>();
+    }
+    #[cfg(exact_native)]
+    fn count_applied<const RESCAN: bool>() {
+        for edited in [8, 64] {
+            let mut fields = BoundFields::default();
+            for node in 1..=edited {
+                fields.applied(node, 2);
+                fields.applied(node, 2);
+            }
+            assert_eq!(fields.edits.len(), edited as usize);
+            let reads = Cell::new(0);
+            let edits = fields.edits.iter().chain(
+                fields
+                    .edits
+                    .iter()
+                    .take(usize::from(RESCAN) * edited as usize),
+            );
+            let start = Instant::now();
+            assert!(!contains_edit(
+                edits.inspect(|_| reads.set(reads.get() + 1)),
+                mount(0, 2)
+            ));
+            eprintln!(
+                "edited={edited} visits={} {:?}",
+                reads.get(),
+                start.elapsed()
+            );
+            assert_eq!(reads.get(), edited, "one lookup visit per stored edit");
+            assert!(fields.contains(edited, 2));
+            assert!(!fields.contains(edited, 1));
+            fields.published();
+            assert!(!fields.contains(edited, 2));
+        }
+    }
+
+    #[cfg(exact_native)]
+    #[test]
+    fn progress_visits_only_edits_since_the_last_take() {
+        count_applied::<false>();
+    }
+
+    #[cfg(exact_native)]
+    #[test]
+    #[should_panic(expected = "one lookup visit per stored edit")]
+    fn seeded_second_progress_scan_exceeds_the_edit_lookup_bound() {
+        count_applied::<true>();
+    }
+}

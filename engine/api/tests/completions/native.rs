@@ -89,14 +89,13 @@ fn request(target: Target, kind: NativeEvent, request: u64) -> Event {
 }
 #[test]
 fn legacy_native_identity_matrix() {
-    let count = NativeEvent::SPELLINGS.split_whitespace().count();
-    assert!(
-        count >= 4 + 2 * usize::from(cfg!(exact_canvas_field_events)),
-        "the native product must accept every current callback kind"
-    );
-    for kind in (0..count as u32)
-        .map(|id| NativeEvent::of(id).expect("each declared native kind is accepted"))
-    {
+    for name in NativeEvent::SPELLINGS.split_whitespace() {
+        let kind = NativeEvent::named(name);
+        if !cfg!(exact_canvas_field_events) && matches!(name, "focus" | "blur") {
+            assert_eq!(kind, None);
+            continue;
+        }
+        let kind = kind.expect("each selected native kind is accepted");
         let (id, draft) = match kind {
             NativeEvent::Key | NativeEvent::HoverEnter | NativeEvent::HoverLeave => continue,
             NativeEvent::Activate | NativeEvent::Navigate => ("action", "start"),
@@ -197,8 +196,18 @@ impl Publication {
     }
 
     fn selected(source: &str, companion: bool, session: u64) -> Self {
+        Self::selected_with(source, companion, session, |_| {})
+    }
+
+    fn selected_with(
+        source: &str,
+        companion: bool,
+        session: u64,
+        configure: impl FnOnce(&mut Captured),
+    ) -> Self {
         let mut engine = captured::<false, true>(source, session);
         engine.install_field_policy();
+        configure(&mut engine);
         engine.install_key_receiver();
         engine.install_hover_receiver();
         let core = Drive::new(engine);
@@ -1226,4 +1235,209 @@ component App
             assert_eq!(p.core.e.state(&["count".into()]).unwrap(), ["0"]);
         }
     }
+}
+
+#[test]
+fn submit_without_an_installed_door_changes_nothing() {
+    check_uninstalled_submit(false);
+}
+
+#[test]
+#[should_panic(expected = "an uninstalled submit is refused before dispatch")]
+fn seeded_unconditional_submit_fails_the_absence_check() {
+    check_uninstalled_submit(true);
+}
+
+fn check_uninstalled_submit(seed_install: bool) {
+    let source = SOURCE.replace(
+        "input focus=focusField",
+        "input submit=add focus=focusField",
+    );
+    for companion in [false, true] {
+        let mut p = Publication::selected_with(&source, companion, 7, |engine| {
+            if seed_install {
+                engine.install_field_submit();
+            }
+        });
+        let field = p.target("field");
+        let owner = p.core.e.shown_identity();
+        let before = p.core.capture();
+        let input = Event::Submit { target: field };
+        assert_eq!(
+            p.dispatch(owner, field, input.clone()),
+            Verdict::AppRefused,
+            "an uninstalled submit is refused before dispatch"
+        );
+        assert_eq!(p.core.e.post(input), Verdict::AppRefused);
+        assert_eq!(p.core.e.run(), Verdict::Idle);
+        unchanged(&before, &p.core.capture(), Verdict::AppRefused).unwrap();
+        assert!(p.no_publication());
+    }
+}
+
+#[test]
+pub(super) fn captured_submit_checks_construction_and_target() {
+    let source = SOURCE.replace(
+        "input focus=focusField",
+        "input submit=add focus=focusField",
+    );
+    let mut engine = captured::<false, true>(&source, 7);
+    engine.install_field_policy();
+    engine.install_field_submit();
+    let mut d = Drive::new(engine);
+    let t = target(&mut d, "field");
+    let owner = d.e.shown_identity();
+    let event = Event::Submit { target: t };
+    let post = |e: &mut Interim<CapturedInputs<false, true>>, identity, revision, generation| {
+        e.post_shown(identity, revision, generation, event.clone())
+    };
+    let before = d.capture();
+    assert_eq!(d.e.post(event.clone()), Verdict::WrongSession);
+    let foreign = captured::<false, true>(&source, 8).shown_identity();
+    assert_eq!(
+        post(&mut d.e, foreign, t.revision, t.generation),
+        Verdict::WrongSession
+    );
+    let prior = captured::<false, true>(&source, 7).shown_identity();
+    assert_eq!(
+        post(&mut d.e, prior, t.revision, t.generation),
+        Verdict::StaleGeneration
+    );
+    assert_eq!(d.e.run(), Verdict::Idle);
+    assert_eq!(
+        post(&mut d.e, owner, t.revision + 1, t.generation),
+        Verdict::Queued
+    );
+    let verdict = d.e.run();
+    assert_eq!(verdict, Verdict::Dropped);
+    unchanged(&before, &d.capture(), verdict).unwrap();
+    assert_eq!(
+        post(&mut d.e, owner, t.revision, t.generation + 1),
+        Verdict::Queued
+    );
+    let verdict = d.e.run();
+    assert_eq!(verdict, Verdict::Dropped);
+    unchanged(&before, &d.capture(), verdict).unwrap();
+
+    let future = Target::new(t.revision + 1, t.node, t.generation);
+    assert_eq!(
+        d.e.post_shown(
+            owner,
+            future.revision,
+            future.generation,
+            Event::Submit { target: future }
+        ),
+        Verdict::Queued
+    );
+    let verdict = d.e.run();
+    assert_eq!(
+        verdict,
+        Verdict::Dropped,
+        "an unpublished revision cannot submit"
+    );
+    unchanged(&before, &d.capture(), verdict).unwrap();
+
+    assert_eq!(
+        post(&mut d.e, owner, t.revision, t.generation),
+        Verdict::Queued
+    );
+    assert_eq!(d.e.run(), Verdict::Accepted);
+    assert_ne!(before.state, d.capture().state);
+    assert_eq!(d.e.run(), Verdict::Idle);
+}
+
+#[test]
+fn image_companion_publishes_and_dispatches_the_submit_bit() {
+    let source = SOURCE.replace(
+        "input focus=focusField",
+        "input submit=add focus=focusField",
+    );
+    let mut p = Publication::selected_with(&source, true, 7, Captured::install_field_submit);
+    let field = p.target("field");
+    assert!(p
+        .companion
+        .as_ref()
+        .unwrap()
+        .producer
+        .snapshot()
+        .field_accepts_submit(field.node));
+    let owner = p.core.e.shown_identity();
+    let stale = Target::new(field.revision, field.node, field.generation + 1);
+    assert_eq!(
+        p.dispatch(owner, stale, Event::Submit { target: stale }),
+        Verdict::Dropped
+    );
+    assert!(p.no_publication());
+    assert_eq!(
+        p.dispatch(owner, field, Event::Submit { target: field }),
+        Verdict::Accepted
+    );
+    assert_eq!(p.core.e.state(&["count".into()]).unwrap(), ["1"]);
+    assert_eq!(p.present(), 1);
+    assert!(p.no_publication());
+}
+
+#[test]
+fn captured_submit_checks_construction_and_target_in_imaged_fifo() {
+    use exact_engine_images::Imaged;
+    let source = SOURCE.replace(
+        "input focus=focusField",
+        "input submit=add focus=focusField",
+    );
+    let mut core = captured::<false, true>(&source, 7);
+    core.install_field_policy();
+    core.install_field_submit();
+    core.open("/").unwrap();
+    let mut imaged = Imaged::new(core, 7).unwrap();
+    let revision = imaged.take_revision().unwrap().unwrap();
+    let h = revision.header;
+    assert_eq!(
+        imaged.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+        Verdict::Accepted
+    );
+    let node = node(&mut imaged.engine, "field");
+    let snapshot = imaged.scene.producer.snapshot();
+    assert!(snapshot.field_accepts_submit(node));
+    let target = Target::new(
+        h.revision,
+        node,
+        snapshot.item(node).unwrap().node.generation,
+    );
+    let identity = imaged.shown_identity();
+    for revision in [0, h.revision + 1] {
+        let unpublished = Target::new(revision, node, target.generation);
+        assert_eq!(
+            imaged.post_shown(
+                identity,
+                revision,
+                target.generation,
+                Event::Submit {
+                    target: unpublished
+                },
+            ),
+            Verdict::Queued
+        );
+        assert_eq!(
+            imaged.run(),
+            Verdict::Dropped,
+            "an unpublished image revision cannot submit"
+        );
+    }
+    assert_eq!(imaged.engine.state(&["count".into()]).unwrap(), ["0"]);
+    assert_eq!(
+        imaged.post_shown(
+            identity,
+            target.revision,
+            target.generation,
+            Event::Submit { target }
+        ),
+        Verdict::Queued
+    );
+    assert_eq!(
+        imaged.run(),
+        Verdict::Accepted,
+        "Return uses the image publication"
+    );
+    assert_eq!(imaged.engine.state(&["count".into()]).unwrap(), ["1"]);
+    assert_eq!(imaged.run(), Verdict::Idle);
 }

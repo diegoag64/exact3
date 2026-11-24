@@ -2,9 +2,9 @@
   "recorded": "Unsigned release device executables. The content digest excludes the LC_UUID payload and is printed for comparison.",
   "hello": {
     "executable_bytes": 4168040,
-    "sha256": "869597059a571c3f76e9c3a503e36af8dc2f476c1fa4ececfbcff957aed53d7c",
-    "content_sha256": "38a4f257ea0bd95751b3da51e0dca8a57cac0b4b7dadfbaafc2253036e97657e",
-    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
+    "sha256": "56e343f096d2c3fa49705e4818289240d1d13e7e469ebe5514534005efc5d44a",
+    "content_sha256": "711c4494f979012c4eb75f57ca5a242e00ba954cbec1b822109e9b82959d475f",
+    "why": "Return submits a native field through an installed receiver, and a host can ask whether a field edit is still queued.",
     "sections": {
       "__DATA,__bss": 168,
       "__DATA,__data": 9312,
@@ -43,9 +43,9 @@
   },
   "notes": {
     "executable_bytes": 4626896,
-    "sha256": "3e68116305811669e860bda0886391e67263b51c9889ccf9ec479913493a4376",
-    "content_sha256": "d828e06b4cd8c0aeee19da7b79e60476ac142e948acf6babafa49cb9ee42b25f",
-    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
+    "sha256": "fb1b4fcf4dc50f79a73111095cd218dba4a255216859f55b8f8f450d117b7b6b",
+    "content_sha256": "555288209c8ddfdbbae2fc27569f5a5ff12fb8f4041ab0724e5a873bd9a0ff16",
+    "why": "Return submits a native field through an installed receiver, and a host can ask whether a field edit is still queued.",
     "sections": {
       "__DATA,__bss": 1000,
       "__DATA,__data": 10864,
@@ -87,9 +87,9 @@
   },
   "images": {
     "executable_bytes": 4613272,
-    "sha256": "ab0db0c7ebac36e24ce73943b775185a557007c5b2ef7f5de12a66713cf29210",
-    "content_sha256": "8bb206a62939344dac7f3a8b47ce9155acdc11cd45baa6c7f956663e8f86823d",
-    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
+    "sha256": "c6b9090f0b95c38f57579f53bc762bc10e57de179ba73bce664434cfdd52b6d2",
+    "content_sha256": "c51a704adf0d5052a88cef1dd6d2f1fa2068ead6322e62a34cc7e3bfa409828e",
+    "why": "Return submits a native field through an installed receiver, and a host can ask whether a field edit is still queued.",
     "sections": {
       "__DATA,__bss": 696,
       "__DATA,__data": 11240,
@@ -131,9 +131,9 @@
   },
   "list": {
     "executable_bytes": 4770944,
-    "sha256": "e243839ad6f320ea0934c13c835e9cfd419ea511884cbc74769ef20602d2fe71",
-    "content_sha256": "5b34d70836d90c911e1094f8a78bb3d03831278dca4cae76ea0050fdb0f04da5",
-    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
+    "sha256": "949fd1e68517c31bc0fa2d5a93accaa8a73d41ab9a15a80d75f1b1ab492a92d9",
+    "content_sha256": "eea11fbe96fadf6285a3795381b615afd91c9efcfa9f5cf57a5e4507269e50e0",
+    "why": "Return submits a native field through an installed receiver, and a host can ask whether a field edit is still queued.",
     "sections": {
       "__DATA,__bss": 232,
       "__DATA,__data": 10928,
@@ -174,10 +174,10 @@
     }
   },
   "navigation": {
-    "executable_bytes": 4911024,
-    "sha256": "547536ff305c202e5ac9baeafa61e4495fa4b32da526db1dd897d99aaeff9107",
-    "content_sha256": "5ad763aadb16e0473b79cbb2e3e9d9cf23d32a60e119a052bf7b5aadbe94c8ea",
-    "why": "A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.",
+    "executable_bytes": 4927408,
+    "sha256": "820d7e363a13e55f353853cedc7026329a62267a12b7ee33be936f26367ba05f",
+    "content_sha256": "386d1c54dfcd755b4402397b2eeec6a645edde9f7e974c93391b83de37612b4a",
+    "why": "Return submits a native field through an installed receiver, and a host can ask whether a field edit is still queued.",
     "sections": {
       "__DATA,__bss": 4920,
       "__DATA,__data": 11848,
@@ -189,7 +189,7 @@
       "__DATA,__thread_bss": 672,
       "__DATA,__thread_data": 608,
       "__DATA,__thread_vars": 552,
-      "__DATA_CONST,__const": 128824,
+      "__DATA_CONST,__const": 128856,
       "__DATA_CONST,__got": 3264,
       "__DATA_CONST,__objc_classlist": 152,
       "__DATA_CONST,__objc_imageinfo": 8,
@@ -210,8 +210,8 @@
       "__TEXT,__swift5_protos": 4,
       "__TEXT,__swift5_typeref": 2095,
       "__TEXT,__swift5_types": 136,
-      "__TEXT,__text": 4266060,
-      "__TEXT,__unwind_info": 28352
+      "__TEXT,__text": 4266704,
+      "__TEXT,__unwind_info": 28360
     },
     "control_linked_text_bytes": 4265572,
     "linked_text_bytes": 4265980,
