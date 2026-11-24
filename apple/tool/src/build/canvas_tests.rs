@@ -2,6 +2,28 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn canvas_clock_follows_the_plan_without_adding_an_archive() {
+    for (source, clock) in [
+        (
+            include_str!("../../tests/canvas/retired-wake.contract"),
+            true,
+        ),
+        (
+            include_str!("../../tests/canvas/resident/app.contract"),
+            false,
+        ),
+    ] {
+        let plan = contract::compile(source).unwrap();
+        let selected = Configuration::for_plan(&plan);
+        assert!(!selected.field_events);
+        assert_eq!(selected.seek_clock, clock);
+    }
+    for simulator in [false, true] {
+        assert_eq!(super::super::archive_recipes(simulator).len(), 50);
+    }
+}
+
+#[test]
 fn canvas_archive_must_be_reported_by_the_selected_manifest() {
     let record = |manifest: &str, crate_type: &str, output: &str| {
         json!({

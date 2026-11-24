@@ -33,9 +33,10 @@ final class Wake {
         let source = DispatchSource.makeTimerSource(queue: .main)
         let handler = { [weak self, weak host] in
             guard let self, let host else { return }
-#if CAPTURED_INPUT_ACCEPTANCE
-            if CommandLine.arguments.contains("--relabel-wake"), let current = self.arm, current !== next {
-                self.fire(host, current, now: current.due)
+#if CAPTURED_INPUT_ACCEPTANCE || CANVAS_ACCEPTANCE
+            let canvasSeed = CommandLine.arguments.contains("--unscoped-canvas-wake")
+            if canvasSeed || CommandLine.arguments.contains("--relabel-wake"), let current = self.arm, current !== next {
+                self.fire(host, current, now: canvasSeed ? max(current.due, hostNow()) : current.due)
                 return
             }
 #endif
@@ -45,6 +46,9 @@ final class Wake {
 #if CAPTURED_INPUT_ACCEPTANCE
         installedHandler = handler
 #endif
+#if CANVAS_ACCEPTANCE
+        host.canvasPixels.captureWake(handler)
+#endif
         arm = next
         timer = source
         source.schedule(deadline: DispatchTime(uptimeNanoseconds: UInt64((max(0, at) * 1_000_000).rounded(.up))),
@@ -53,7 +57,7 @@ final class Wake {
     }
     func fire(_ host: SessionView, _ token: WakeArm, now: Double) {
         let current = arm === token
-#if CAPTURED_INPUT_ACCEPTANCE
+#if CAPTURED_INPUT_ACCEPTANCE || CANVAS_ACCEPTANCE
         guard current || CommandLine.arguments.contains("--retired-wake-drains") else { return }
 #else
         guard current else { return }
@@ -77,7 +81,15 @@ final class Wake {
         installedHandler = nil
 #endif
     }
-    func dispose() { cancel() }
+    func dispose() {
+        cancel()
+#if CANVAS_ACCEPTANCE
+        if CommandLine.arguments.contains("--keep-canvas-clock-ownership") { return }
+#endif
+#if CANVAS
+        live = false
+#endif
+    }
 }
 #else
 final class Wake {

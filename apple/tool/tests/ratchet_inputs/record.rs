@@ -324,13 +324,19 @@ impl Batch {
                 growth.push(field.into());
             }
         }
+        let groups = Change::bytes_in("ledger.", &recorded, &product.ledger);
         growth.extend(
             changes
                 .iter()
+                .chain(
+                    groups
+                        .iter()
+                        .filter(|change| change.field.starts_with("ledger.resource:")),
+                )
                 .filter(|change| change.grows)
                 .map(|change| change.field.clone()),
         );
-        changes.extend(Change::bytes_in("ledger.", &recorded, &product.ledger));
+        changes.extend(groups);
         changes.retain(Change::differs);
         if changes.is_empty() {
             return Ok(false);

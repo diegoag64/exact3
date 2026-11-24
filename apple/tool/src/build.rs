@@ -667,8 +667,9 @@ fn build_at(
         } else {
             "measureText"
         };
-        if !canvas {
-            registry += &format!("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {{ {create}(b,n,id,w,h,font,{measure},appLinks()) }}\n");
+        match canvas_product {
+            Some(canvas) => canvas.emit_clock(&mut header, &mut registry),
+            None => registry += &format!("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {{ {create}(b,n,id,w,h,font,{measure},appLinks()) }}\n"),
         }
         if !text_styles {
             registry += "extension SessionView { func styledFont(_ id: UInt32, _ font: UIFont) -> UIFont { font }; func styleText(_ label: UILabel, _ id: UInt32) {} }\n";
@@ -975,11 +976,9 @@ fn build_at(
     if let Some((_, _, kind)) = ordinary_resident {
         args.extend(prebuilt::Recipe::new(kind).ordinary_swift_flags());
     }
-    if canvas {
-        if canvas_field_events {
-            args.extend(strings(&["-D", "CANVAS_FIELD_EVENTS"]));
-        }
-        if simulator && canvas_product.is_some_and(|canvas| canvas.fixture) {
+    if let Some(canvas) = canvas_product {
+        args.extend(canvas.swift_input_flags());
+        if simulator && canvas.fixture {
             args.extend(strings(&["-D", "CANVAS_ACCEPTANCE"]));
             sources.push(root().join("apple/tool/tests/canvas/ResidentPixels.swift"));
         }

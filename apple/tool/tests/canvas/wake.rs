@@ -23,14 +23,23 @@ pub(super) fn a_retired_canvas_wake_cannot_fire_the_replacement_timer() -> Resul
         )
         .map_err(|e| e.to_string())?;
         device.install(&product).map_err(|e| e.to_string())?;
-        for seed in [
-            "control",
-            "--unscoped-canvas-wake",
-            "--keep-canvas-clock-ownership",
+        for (check, seed) in [
+            ("--check-same-deadline-canvas-wake", "control"),
+            ("--check-same-deadline-canvas-wake", "--retired-wake-drains"),
+            (
+                "--check-same-deadline-canvas-wake",
+                "--unscoped-canvas-wake",
+            ),
+            ("--check-retired-canvas-wake", "control"),
+            ("--check-retired-canvas-wake", "--retired-wake-drains"),
+            (
+                "--check-retired-canvas-wake",
+                "--keep-canvas-clock-ownership",
+            ),
         ] {
             let file = device.documents(&product).map_err(|e| e.to_string())?;
             let _ = fs::remove_file(file.join("canvas-resident.json"));
-            let mut args = vec!["--check-retired-canvas-wake"];
+            let mut args = vec![check];
             if seed != "control" {
                 args.push(seed);
             }
@@ -38,7 +47,7 @@ pub(super) fn a_retired_canvas_wake_cannot_fire_the_replacement_timer() -> Resul
             let row = device.tree(&product, "canvas-resident.json", pid);
             device.stop(pid).map_err(|e| e.to_string())?;
             let row = row.map_err(|e| e.to_string())?;
-            eprintln!("development={development}, seed={seed}: {row}");
+            eprintln!("development={development}, check={check}, seed={seed}: {row}");
             if seed == "--keep-canvas-clock-ownership" {
                 assert_eq!(
                     row["error"]["message"], "disposing Canvas kept the previous session's clock",
@@ -47,7 +56,7 @@ pub(super) fn a_retired_canvas_wake_cannot_fire_the_replacement_timer() -> Resul
             } else if seed == "--unscoped-canvas-wake" {
                 assert_eq!(
                     row["error"]["message"],
-                    "the retired Canvas wake posted a clock interval to the replacement",
+                    "the retired Canvas wake posted a clock interval at the same deadline",
                     "{row}"
                 );
                 check_firing(&row["staleWake"]);

@@ -17,6 +17,7 @@ pub use drive::*;
 pub use revision::*;
 pub use snapshot::*;
 pub const BODY_CEILING: usize = 1_048_576;
+pub type SessionLoader<E> = Loaded<E, fn(&E) -> usize>;
 pub type Measure = unsafe extern "C" fn(*const u8, usize, f32, f32, *mut Metrics);
 pub struct PlatformMeasure(pub Measure);
 impl Platform for PlatformMeasure {
@@ -32,11 +33,11 @@ impl Platform for PlatformMeasure {
     }
 }
 pub struct Session {
-    engine: Option<Loaded<Interim>>,
+    engine: Option<SessionLoader<Interim>>,
     error: String,
     carried: BTreeMap<String, Exchange>,
     output: String,
-    settle: fn(&mut Loaded<Interim>),
+    settle: fn(&mut SessionLoader<Interim>),
     #[cfg(exact_apple_canvas)]
     canvas: Option<canvas::SessionDrawing>,
 }
@@ -86,7 +87,10 @@ impl Session {
         )?)
     }
     fn prepared<const OPEN: bool>(engine: Interim) -> Result<Self, String> {
-        let mut engine = Loaded::new(engine, Faults::default(), BODY_CEILING);
+        let mut engine: SessionLoader<Interim> =
+            Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |engine| {
+                engine.retained_turn_count()
+            });
         if OPEN {
             engine.open("/").map_err(|e| format!("{e:?}"))?;
         }
@@ -101,7 +105,7 @@ impl Session {
         })
     }
     /// Borrow the session engine exclusively for one platform turn.
-    pub fn engine(&mut self) -> Result<&mut Loaded<Interim>, String> {
+    pub fn engine(&mut self) -> Result<&mut SessionLoader<Interim>, String> {
         self.engine
             .as_mut()
             .ok_or("session did not boot; recreate it with a valid plan".into())

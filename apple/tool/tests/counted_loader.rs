@@ -1,7 +1,7 @@
-use exact_apple_session::{captured_session, Session};
+use exact_apple_session::{captured_session, Session, BODY_CEILING};
 use exact_engine_api::{Answered, Engine, Event, Metrics, Platform, Question, Reply, Verdict};
-use exact_engine_interim::{Calling, CapturedInputs, Links, DEFAULT_VIEWPORT};
-use exact_loader::Exchange;
+use exact_engine_interim::{Calling, CapturedInputs, Interim, Links, DEFAULT_VIEWPORT};
+use exact_loader::{faults::Faults, Exchange, Loaded};
 use std::time::Instant;
 
 mod history_allocations {
@@ -10,10 +10,6 @@ mod history_allocations {
 
     pub(super) fn materialized<R>(retained: usize, during: impl FnOnce() -> R) -> (R, usize) {
         history_allocations::measure(retained, during)
-    }
-
-    pub(super) fn copying_control() -> Vec<usize> {
-        refused_completion_history(|engine| engine.turns(0).len())
     }
 }
 
@@ -31,21 +27,24 @@ impl Platform for Measure {
 
 const RETAINED: [usize; 3] = [8, 64, 512];
 
-fn check_history(copies: &[usize]) {
-    assert_eq!(copies, [0; 3], "a refusal needs only the turn count");
+fn check_history(copies: [[usize; 3]; 2]) {
+    assert_eq!(copies, [[0; 3]; 2], "a refusal needs only the turn count");
 }
 
 #[test]
 #[should_panic(expected = "a refusal needs only the turn count")]
-fn a_copying_callback_fails_the_apple_refusal_budget() {
-    let copies = history_allocations::copying_control();
-    assert_eq!(copies, RETAINED);
-    check_history(&copies);
+fn the_legacy_loader_fails_the_apple_refusal_budget() {
+    let copies = refusal_history(true);
+    assert_eq!(copies, [RETAINED; 2]);
+    check_history(copies);
 }
 
 #[test]
-#[ignore = "awaited: the counted loader must fit the device text and compact unwind ceilings"]
 fn apple_loader_refusals_use_the_retained_turn_count() {
+    check_history(refusal_history(false));
+}
+
+fn refusal_history(legacy: bool) -> [[usize; 3]; 2] {
     let plan = contract::compile(
         r#"shape Item
   value: string
@@ -66,19 +65,8 @@ component App
     .unwrap()
     .encode();
     let viewport = DEFAULT_VIEWPORT;
-    let mut plain_copies = Vec::new();
-    let mut captured_copies = Vec::new();
-    for retained in RETAINED {
-        let mut plain = Session::boot::<true>(
-            &plan,
-            1,
-            viewport.width,
-            viewport.height,
-            viewport.font,
-            Box::new(Measure),
-            Links::ALL,
-        )
-        .unwrap();
+    let mut copies = [[0; 3]; 2];
+    for (index, retained) in RETAINED.into_iter().enumerate() {
         let engine = Calling::<CapturedInputs<true, true>>::new(
             &plan,
             2,
@@ -87,21 +75,34 @@ component App
             Links::ALL,
         )
         .unwrap();
-        let mut captured = captured_session::Session::prepared::<true>(engine).unwrap();
-        plain_copies.push(refused_completion(
-            "plain",
-            plain.engine().unwrap(),
-            retained,
-        ));
-        captured_copies.push(refused_completion(
-            "captured",
-            captured.engine().unwrap(),
-            retained,
-        ));
+        let [plain, captured] = &mut copies;
+        if legacy {
+            let plain_engine =
+                Interim::from_plan(&plan, 1, Box::new(Measure), viewport, Links::ALL).unwrap();
+            let mut plain_loader = Loaded::new(plain_engine, Faults::default(), BODY_CEILING);
+            let mut captured_loader = Loaded::new(engine, Faults::default(), BODY_CEILING);
+            plain_loader.open("/").unwrap();
+            captured_loader.open("/").unwrap();
+            plain[index] = refused_completion("plain legacy", &mut plain_loader, retained);
+            captured[index] = refused_completion("captured legacy", &mut captured_loader, retained);
+        } else {
+            let mut plain_session = Session::boot::<true>(
+                &plan,
+                1,
+                viewport.width,
+                viewport.height,
+                viewport.font,
+                Box::new(Measure),
+                Links::ALL,
+            )
+            .unwrap();
+            let mut captured_session = captured_session::Session::prepared::<true>(engine).unwrap();
+            plain[index] = refused_completion("plain", plain_session.engine().unwrap(), retained);
+            captured[index] =
+                refused_completion("captured", captured_session.engine().unwrap(), retained);
+        }
     }
-    eprintln!("plain copies: {plain_copies:?}; captured copies: {captured_copies:?}");
-    check_history(&plain_copies);
-    check_history(&captured_copies);
+    copies
 }
 
 fn refused_completion(

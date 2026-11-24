@@ -1,5 +1,6 @@
 //! Session storage shared by the selected UIKit entries and image companion.
 use super::*;
+use exact_engine_interim::{Answering, Calling};
 
 #[path = "captured_drive.rs"]
 mod drive;
@@ -11,11 +12,30 @@ mod native;
 mod viewport;
 
 pub struct Session<E: Engine> {
-    engine: Option<Loaded<E>>,
+    engine: Option<SessionLoader<E>>,
     error: String,
     carried: BTreeMap<String, Exchange>,
     output: String,
-    settle: fn(&mut Loaded<E>),
+    settle: fn(&mut SessionLoader<E>),
+}
+
+impl<S: Answering> Session<Calling<S>> {
+    pub fn prepared<const OPEN: bool>(engine: Calling<S>) -> Result<Self, String> {
+        let mut engine: SessionLoader<Calling<S>> =
+            Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |engine| {
+                engine.retained_turn_count()
+            });
+        if OPEN {
+            engine.open("/").map_err(|e| format!("{e:?}"))?;
+        }
+        Ok(Self {
+            engine: Some(engine),
+            error: String::new(),
+            carried: BTreeMap::new(),
+            output: String::new(),
+            settle: |_| {},
+        })
+    }
 }
 
 impl<E: Engine> Session<E> {
@@ -30,19 +50,6 @@ impl<E: Engine> Session<E> {
         self.output.as_bytes()
     }
 
-    pub fn prepared<const OPEN: bool>(engine: E) -> Result<Self, String> {
-        let mut engine = Loaded::new(engine, Faults::default(), BODY_CEILING);
-        if OPEN {
-            engine.open("/").map_err(|e| format!("{e:?}"))?;
-        }
-        Ok(Self {
-            engine: Some(engine),
-            error: String::new(),
-            carried: BTreeMap::new(),
-            output: String::new(),
-            settle: |_| {},
-        })
-    }
     #[doc(hidden)]
     pub fn failed(error: String) -> Self {
         Self {
@@ -55,7 +62,7 @@ impl<E: Engine> Session<E> {
     }
 
     #[doc(hidden)]
-    pub fn settler(&self) -> fn(&mut Loaded<E>) {
+    pub fn settler(&self) -> fn(&mut SessionLoader<E>) {
         self.settle
     }
 
@@ -80,7 +87,7 @@ impl<E: Engine> Session<E> {
     }
 
     /// Borrow the session engine exclusively for one platform turn.
-    pub fn engine(&mut self) -> Result<&mut Loaded<E>, String> {
+    pub fn engine(&mut self) -> Result<&mut SessionLoader<E>, String> {
         self.engine
             .as_mut()
             .ok_or("session did not boot; recreate it with a valid plan".into())

@@ -1,6 +1,8 @@
 //! Direct UIKit publications borrow a construction token from their selected engine.
 use exact_apple_session::captured_session::{read, Session};
-use exact_apple_session::{Measure, PlatformMeasure, PlatformStyledMeasure, StyledMeasure};
+use exact_apple_session::{
+    Measure, PlatformMeasure, PlatformStyledMeasure, SessionLoader, StyledMeasure,
+};
 use exact_engine_api::*;
 use exact_engine_interim::{Answering, Calling, Linked};
 use exact_loader::Exchange;
@@ -17,7 +19,7 @@ pub type SelectedSource<const CLOCK: bool, const SHOWN: bool> =
 pub type Selected<const CLOCK: bool, const SHOWN: bool> = Calling<SelectedSource<CLOCK, SHOWN>>;
 pub type Now = unsafe extern "C" fn() -> f64;
 
-fn create<E: Engine>(engine: Result<E, String>) -> *mut c_void {
+fn create<S: Answering>(engine: Result<Calling<S>, String>) -> *mut c_void {
     let session = engine
         .and_then(Session::prepared::<true>)
         .unwrap_or_else(Session::failed);
@@ -141,16 +143,16 @@ pub fn deadline<E: Deadlines>(
 
 pub fn run_captured<S: Answering>(
     session: &mut Session<Calling<S>>,
-    run: impl FnOnce(&mut exact_loader::Loaded<Calling<S>>) -> Verdict,
+    run: impl FnOnce(&mut SessionLoader<Calling<S>>) -> Verdict,
 ) -> Result<(Verdict, bool), String> {
     let settle = session.settler();
     Ok(run_recorded(session.engine()?, settle, run))
 }
 
 pub fn run_recorded<S: Answering>(
-    loaded: &mut exact_loader::Loaded<Calling<S>>,
-    settle: fn(&mut exact_loader::Loaded<Calling<S>>),
-    run: impl FnOnce(&mut exact_loader::Loaded<Calling<S>>) -> Verdict,
+    loaded: &mut SessionLoader<Calling<S>>,
+    settle: fn(&mut SessionLoader<Calling<S>>),
+    run: impl FnOnce(&mut SessionLoader<Calling<S>>) -> Verdict,
 ) -> (Verdict, bool) {
     let before = loaded.engine.latest_turn().map(|turn| turn.index);
     let verdict = run(loaded);

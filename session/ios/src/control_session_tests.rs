@@ -4,7 +4,12 @@ use exact_apple_tool::simulator::{simctl, Simulator};
 use exact_apple_tool::{build, root, run, strings};
 use exact_session_host::lease::Holder;
 use serde_json::{json, Value};
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 pub(super) fn resident_change_only_field_commits_on_blur() {
     use crate::Ios;
@@ -641,6 +646,157 @@ fn control_row_passes_the_directory_to_a_non_xcodebuild_child() {
     );
 }
 
+const KEYBOARDS: [&str; 3] = [
+    "en_US@sw=QWERTY;hw=Automatic",
+    "ja_JP-Kana@sw=Kana;hw=Automatic",
+    "ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic",
+];
+
+fn keyboard_defaults(
+    id: &str,
+    operation: &str,
+    values: &[&str],
+) -> exact_apple_tool::Result<String> {
+    simctl(
+        &[
+            &[
+                "spawn",
+                id,
+                "defaults",
+                operation,
+                "NSGlobalDomain",
+                "AppleKeyboards",
+            ][..],
+            values,
+        ]
+        .concat(),
+    )
+}
+
+fn missing_keyboard_list(error: &str) -> bool {
+    error.lines().any(|line| {
+        line.trim()
+            == "The domain/default pair of (kCFPreferencesAnyApplication, AppleKeyboards) does not exist"
+    })
+}
+
+fn read_keyboard_list(id: &str) -> Result<Option<Vec<String>>, String> {
+    let text = match keyboard_defaults(id, "read", &[]) {
+        Ok(text) => text,
+        Err(error) if missing_keyboard_list(&error.to_string()) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut plutil = Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-", "--", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("start plutil to read AppleKeyboards: {error}"))?;
+    let input = plutil.stdin.take().unwrap().write_all(text.as_bytes());
+    let converted = plutil
+        .wait_with_output()
+        .map_err(|error| error.to_string())?;
+    input.map_err(|error| format!("send AppleKeyboards to plutil: {error}"))?;
+    if !converted.status.success() {
+        return Err(format!(
+            "parse AppleKeyboards as a property list: {}{}",
+            String::from_utf8_lossy(&converted.stdout),
+            String::from_utf8_lossy(&converted.stderr)
+        ));
+    }
+    serde_json::from_slice(&converted.stdout)
+        .map(Some)
+        .map_err(|error| format!("AppleKeyboards must be an array of strings: {error}"))
+}
+
+fn write_keyboard_list(id: &str, entries: &[&str]) -> exact_apple_tool::Result<String> {
+    keyboard_defaults(id, "write", &[&["-array"][..], entries].concat())
+}
+
+fn set_keyboard_list(id: &str, entries: Option<&[&str]>) -> Result<(), String> {
+    match entries {
+        Some(entries) => write_keyboard_list(id, entries),
+        None if read_keyboard_list(id)?.is_some() => keyboard_defaults(id, "delete", &[]),
+        None => return Ok(()),
+    }
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+fn preserving_keyboard_list<T>(
+    id: &str,
+    test: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let previous = read_keyboard_list(id)?;
+    let result = test();
+    let entries = previous
+        .as_ref()
+        .map(|list| list.iter().map(String::as_str).collect::<Vec<_>>());
+    let restore = set_keyboard_list(id, entries.as_deref());
+    match (result, restore) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(format!("restore simulator keyboard preferences: {error}")),
+        (Err(test), Err(error)) => Err(format!(
+            "{test}\nrestore simulator keyboard preferences: {error}"
+        )),
+    }
+}
+
+fn with_test_keyboards<T>(id: &str, test: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    preserving_keyboard_list(id, || {
+        // Preferences cannot load its Keyboard pane on every simulator runtime.
+        set_keyboard_list(id, Some(&KEYBOARDS))?;
+        test()
+    })
+}
+
+fn check_keyboard_preferences(id: &str) -> Result<(), String> {
+    const ORIGINAL: [&str; 2] = ["fr_FR@sw=AZERTY;hw=Automatic", KEYBOARDS[0]];
+    const REFUSAL: &str = "the test refused after reading the installed list";
+    let observe = || -> Result<(), String> {
+        let installed = read_keyboard_list(id)?;
+        if installed.as_ref().is_some_and(|list| list == &KEYBOARDS) {
+            Ok(())
+        } else {
+            Err(format!(
+                "expected the installed keyboard array, found {installed:?}"
+            ))
+        }
+    };
+    preserving_keyboard_list(id, || {
+        for start in [None, Some(ORIGINAL.as_slice())] {
+            set_keyboard_list(id, start)?;
+            let expected = start.map(|list| list.iter().map(|&entry| entry.to_owned()).collect());
+            let restored = |after| {
+                let found = read_keyboard_list(id)?;
+                if found == expected {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "AppleKeyboards after {after}: expected {expected:?}, found {found:?}"
+                    ))
+                }
+            };
+            restored("setup")?;
+            with_test_keyboards(id, observe)?;
+            restored("success")?;
+            let refused = with_test_keyboards(id, || {
+                observe()?;
+                Err::<(), _>(REFUSAL.to_owned())
+            });
+            if refused.as_ref().err().map(String::as_str) != Some(REFUSAL) {
+                return Err(format!(
+                    "expected the observation to refuse, got {refused:?}"
+                ));
+            }
+            restored("refusal")?;
+            eprintln!("restored {expected:?} after a passing and a refused observation");
+        }
+        Ok(())
+    })
+}
+
 fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
     let root = root();
     let fixture = root.join("apple/tool/tests/control_session");
@@ -698,6 +854,7 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
         Simulator::named_for_automation(&format!("native-controls-{}", std::process::id()))
             .map_err(|error| error.to_string())?;
     let report = (|| {
+        check_keyboard_preferences(&device.id)?;
         device.install(&release)?;
         device.install(&development)?;
         let test = xcode_command(
@@ -707,31 +864,7 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
             &format!("id={}", device.id),
             "test-without-building",
         )?;
-        let defaults = ["spawn", &device.id, "defaults"];
-        let keyboard = ["NSGlobalDomain", "AppleKeyboards"];
-        let previous = simctl(&[&defaults[..], &["read"], &keyboard].concat())?;
-        // Preferences cannot load its Keyboard pane on every simulator runtime.
-        // XCTest still selects the real input modes and drives their marked text.
-        let install = [
-            "-array",
-            "en_US@sw=QWERTY;hw=Automatic",
-            "ja_JP-Kana@sw=Kana;hw=Automatic",
-            "ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic",
-        ];
-        let report = simctl(&[&defaults[..], &["write"], &keyboard, &install].concat())
-            .map_err(|error| error.to_string())
-            .and_then(|_| xcode(test));
-        let restore = simctl(&[&defaults[..], &["write"], &keyboard, &[&previous]].concat());
-        match (report, restore) {
-            (Ok(output), Ok(_)) => Ok(output),
-            (Err(error), Ok(_)) => Err(error),
-            (Ok(_), Err(restore)) => {
-                Err(format!("restore simulator keyboard preferences: {restore}"))
-            }
-            (Err(error), Err(restore)) => Err(format!(
-                "{error}\nrestore simulator keyboard preferences: {restore}"
-            )),
-        }
+        with_test_keyboards(&device.id, || xcode(test))
     })();
     let returned = device.delete();
     let report = report?;

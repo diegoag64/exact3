@@ -496,7 +496,7 @@ trait PressTurns {
     fn latest_press_verdict(&self) -> Verdict;
 }
 #[cfg(not(exact_app_calls))]
-impl<E: Engine> PressTurns for exact_loader::Loaded<E> {
+impl<E: Engine> PressTurns for exact_apple_session::SessionLoader<E> {
     #[inline(always)]
     fn latest_press_verdict(&self) -> Verdict {
         self.turns(0)

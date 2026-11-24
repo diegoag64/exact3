@@ -1,6 +1,9 @@
 //! Scroll observations for the plain reference and timing for the native wake.
 #[cfg(any(not(target_os = "ios"), exact_apple_canvas))]
 use exact_apple_session::{exact_session_run, Session};
+#[cfg(exact_apple_canvas)]
+#[cfg(exact_canvas_seek)]
+use exact_engine_api::ArmedDeadline;
 use exact_engine_api::Deadline;
 #[cfg(exact_apple_canvas)]
 use exact_engine_api::{Deadlines, Verdict};
@@ -75,6 +78,7 @@ pub unsafe extern "C" fn exact_session_live_clock(
 /// Session is live and exclusive; `at` and `leeway` are writable. Reads the deadline after the
 /// last turn: true with when to wake and its leeway, false when no wake may be armed.
 #[cfg(exact_apple_canvas)]
+#[cfg(not(exact_canvas_seek))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_session_deadline(
     raw: *mut c_void,
@@ -95,6 +99,7 @@ pub unsafe extern "C" fn exact_session_deadline(
 /// session's queue as a `Clock` interval from where the last turn left the session clock, and
 /// runs as its own turn. A wake that comes early moves the clock and fires nothing.
 #[cfg(exact_apple_canvas)]
+#[cfg(not(exact_canvas_seek))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_session_wake(raw: *mut c_void, now: f64) -> bool {
     let s = &mut *raw.cast::<Session>();
@@ -110,4 +115,58 @@ pub unsafe extern "C" fn exact_session_wake(raw: *mut c_void, now: f64) -> bool 
     s.post(Event::Clock {
         by_ms: Some((now - from).max(0.0)),
     }) && exact_session_run(raw)
+}
+
+/// # Safety
+/// Session is live and exclusive. All outputs are writable. The caller releases a returned arm.
+#[cfg(exact_apple_canvas)]
+#[cfg(exact_canvas_seek)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_canvas_deadline(
+    raw: *mut c_void,
+    now: f64,
+    at: *mut f64,
+    leeway: *mut f64,
+    token: *mut *mut ArmedDeadline,
+) -> bool {
+    let session = &mut *raw.cast::<Session>();
+    let Some(next) = session
+        .engine()
+        .ok()
+        .and_then(|e| e.engine.armed_deadline())
+    else {
+        return false;
+    };
+    (*at, *leeway) = arm(Some(next.time), now).expect("an armed deadline has timing");
+    *token = Box::into_raw(Box::new(next));
+    true
+}
+
+/// # Safety
+/// Session is live and exclusive, the token is owned by the caller, and ran is writable.
+#[cfg(exact_apple_canvas)]
+#[cfg(exact_canvas_seek)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_canvas_wake(
+    raw: *mut c_void,
+    token: *const ArmedDeadline,
+    now: f64,
+    ran: *mut bool,
+) -> bool {
+    let session = &mut *raw.cast::<Session>();
+    *ran = false;
+    match session
+        .engine()
+        .map(|e| e.engine.post_deadline(*token, now))
+    {
+        Ok(Verdict::Queued) => {
+            *ran = true;
+            exact_session_run(raw)
+        }
+        Ok(Verdict::WrongSession | Verdict::StaleGeneration | Verdict::OwnerGone) => true,
+        Ok(verdict) => session.record(Err(format!(
+            "wake {verdict:?}; inspect the clock input and queue"
+        ))),
+        Err(error) => session.record(Err(error)),
+    }
 }

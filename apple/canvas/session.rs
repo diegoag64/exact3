@@ -14,13 +14,28 @@ use std::{
     },
 };
 
-#[cfg(all(exact_app_calls, exact_canvas_field_events))]
-pub type InputSource = exact_engine_interim::CapturedAppSources<{ cfg!(exact_canvas_seek) }, true>;
-#[cfg(all(exact_app_calls, not(exact_canvas_field_events)))]
+#[cfg(all(exact_app_calls, any(exact_canvas_field_events, exact_canvas_seek)))]
+pub type InputSource = exact_engine_interim::CapturedAppSources<
+    { cfg!(exact_canvas_seek) },
+    { cfg!(exact_canvas_field_events) },
+>;
+#[cfg(all(
+    exact_app_calls,
+    not(any(exact_canvas_field_events, exact_canvas_seek))
+))]
 pub type InputSource = exact_engine_interim::AppSources;
-#[cfg(all(not(exact_app_calls), exact_canvas_field_events))]
-type InputSource = exact_engine_interim::CapturedInputs<{ cfg!(exact_canvas_seek) }, true>;
-#[cfg(all(not(exact_app_calls), not(exact_canvas_field_events)))]
+#[cfg(all(
+    not(exact_app_calls),
+    any(exact_canvas_field_events, exact_canvas_seek)
+))]
+type InputSource = exact_engine_interim::CapturedInputs<
+    { cfg!(exact_canvas_seek) },
+    { cfg!(exact_canvas_field_events) },
+>;
+#[cfg(all(
+    not(exact_app_calls),
+    not(any(exact_canvas_field_events, exact_canvas_seek))
+))]
 type InputSource = exact_engine_interim::Declared;
 
 #[cfg(exact_app_calls)]

@@ -1,6 +1,25 @@
 import UIKit
 import XCTest
 
+private enum KeyboardLayout: String, Decodable {
+    case english, kana, romaji, azerty
+}
+
+private enum KeyboardSearch: Equatable {
+    case selected
+    case unavailable(Set<KeyboardLayout>)
+    case unobserved
+}
+
+private struct KeyboardRefusal: LocalizedError, Equatable {
+    let layout: KeyboardLayout
+    let result: KeyboardSearch
+
+    var errorDescription: String? {
+        "UIKit did not offer the \(layout.rawValue) keyboard on iOS \(UIDevice.current.systemVersion): \(result)."
+    }
+}
+
 private struct ControlCase: Decodable {
     struct Step: Decodable {
         let kind: String
@@ -11,7 +30,7 @@ private struct ControlCase: Decodable {
     }
     let id: String
     let controls: [String]
-    let keyboard: String?
+    let keyboard: KeyboardLayout?
     let steps: [Step]
 }
 
@@ -19,7 +38,7 @@ final class ControlSession: XCTestCase {
     func testControlSession() throws {
         let cases = try JSONDecoder().decode([ControlCase].self, from: XCTUnwrap(Data(base64Encoded: controlCases)))
         continueAfterFailure = false
-        let layouts = Set(cases.compactMap(\.keyboard)).sorted()
+        let layouts = Set(cases.compactMap(\.keyboard)).sorted { $0.rawValue < $1.rawValue }
         for flavor in ["release", "development"] {
             let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.\(flavor)")
             app.launch()
@@ -27,8 +46,8 @@ final class ControlSession: XCTestCase {
             XCTAssertTrue(next.waitForExistence(timeout: 10), app.debugDescription)
             let setup = app.textFields["Blur field"]
             setup.tap()
-            for layout in layouts + ["english"] {
-                selectKeyboard(layout, in: app, field: setup)
+            for layout in layouts + [.english] {
+                try selectKeyboard(layout, in: app, field: setup)
             }
             for (number, sequence) in cases.enumerated() {
                 if number > 0 { next.tap() }
@@ -51,7 +70,7 @@ final class ControlSession: XCTestCase {
             if let keyboard = cases[index].keyboard {
                 let setup = seeded.textFields["Blur field"]
                 setup.tap()
-                selectKeyboard(keyboard, in: seeded, field: setup)
+                try selectKeyboard(keyboard, in: seeded, field: setup)
             }
             try observe(cases[index], in: seeded, flavor: seed)
             seeded.terminate()
@@ -135,7 +154,7 @@ final class ControlSession: XCTestCase {
             case "type":
                 if field.exists && field.isEnabled {
                     let value = try XCTUnwrap(step.value)
-                    selectKeyboard("english", in: app, field: field)
+                    try selectKeyboard(.english, in: app, field: field)
                     field.typeKey("a", modifierFlags: .command)
                     if value.isEmpty {
                         field.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
@@ -149,8 +168,8 @@ final class ControlSession: XCTestCase {
             case "compose":
                 let value = try XCTUnwrap(step.value)
                 let mode = try XCTUnwrap(sequence.keyboard)
-                if mark == nil { selectKeyboard(mode, in: app, field: field) }
-                if mode == "romaji" {
+                if mark == nil { try selectKeyboard(mode, in: app, field: field) }
+                if mode == .romaji {
                     field.typeKey(value == "k" ? "k" : "a", modifierFlags: [])
                 } else {
                     app.keyboards.firstMatch.keys[value].tap()
@@ -192,38 +211,59 @@ final class ControlSession: XCTestCase {
 
     func testUnavailableKeyboardIsRefused() {
         continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.release")
-        app.launch()
-        defer { app.terminate() }
-        let field = app.textFields["Blur field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
-        field.tap()
-        selectKeyboard("english", in: app, field: field)
-        let options = XCTExpectedFailure.Options()
-        options.issueMatcher = { issue in
-            issue.compactDescription.contains("UIKit did not offer the unavailable keyboard")
-        }
-        XCTExpectFailure("A different active keyboard cannot satisfy the requested layout.", options: options) {
-            selectKeyboard("unavailable", in: app, field: field)
+        let unavailable = KeyboardSearch.unavailable([.english, .kana, .romaji])
+        for flavor in ["release", "development"] {
+            let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.\(flavor)")
+            app.launch()
+            defer { app.terminate() }
+            let field = app.textFields["Blur field"]
+            XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(findKeyboard(.azerty, in: app, field: field), .unobserved)
+            field.tap()
+            XCTAssertEqual(
+                findKeyboard(.azerty, in: app, field: field),
+                unavailable,
+                "A refusal requires observing the installed keyboard cycle."
+            )
+            XCTAssertEqual(findKeyboard(.english, in: app, field: field), .selected)
+            XCTAssertThrowsError(try selectKeyboard(.azerty, in: app, field: field)) { error in
+                XCTAssertEqual(
+                    error as? KeyboardRefusal,
+                    KeyboardRefusal(layout: .azerty, result: unavailable)
+                )
+            }
         }
     }
 
-    private func selectKeyboard(_ mode: String, in app: XCUIApplication, field: XCUIElement) {
+    private func selectKeyboard(_ mode: KeyboardLayout, in app: XCUIApplication, field: XCUIElement) throws {
+        let result = findKeyboard(mode, in: app, field: field)
+        guard result == .selected else { throw KeyboardRefusal(layout: mode, result: result) }
+    }
+
+    private func findKeyboard(_ mode: KeyboardLayout, in app: XCUIApplication, field: XCUIElement) -> KeyboardSearch {
         let board = app.keyboards.firstMatch
-        for _ in 0..<5 {
-            let current =
-                board.keys["か"].exists
-                ? "kana"
-                : board.keys["ー"].exists || board.buttons["改行"].exists
-                    || board.keys["あいう"].exists || board.buttons["あいう"].exists
-                    ? "romaji"
-                    : board.keys["q"].exists || board.keys["Q"].exists
-                        ? "english"
-                        : ""
-            if current == mode { return }
-            field.typeKey(XCUIKeyboardKey.space, modifierFlags: .control)
+        guard board.exists else { return .unobserved }
+        var visited: Set<KeyboardLayout> = []
+        for attempt in 0...5 {
+            if attempt > 0 { field.typeKey(XCUIKeyboardKey.space, modifierFlags: .control) }
+            if let current = layout(on: board) {
+                if current == mode { return .selected }
+                visited.insert(current)
+            }
         }
-        XCTFail("UIKit did not offer the \(mode) keyboard on iOS \(UIDevice.current.systemVersion). \(board.debugDescription)")
+        return visited.isEmpty ? .unobserved : .unavailable(visited)
+    }
+
+    private func layout(on board: XCUIElement) -> KeyboardLayout? {
+        if board.keys["か"].exists { return .kana }
+        if board.keys["ー"].exists || board.buttons["改行"].exists
+            || board.keys["あいう"].exists || board.buttons["あいう"].exists { return .romaji }
+        let lower = board.keys["q"].exists
+        let q = board.keys[lower ? "q" : "Q"], a = board.keys[lower ? "a" : "A"]
+        guard q.exists, a.exists else { return nil }
+        let z = board.keys[lower ? "z" : "Z"]
+        let azerty = z.exists && abs(z.frame.midY - a.frame.midY) < 5 && a.frame.midY < q.frame.midY
+        return azerty ? .azerty : .english
     }
 
 }

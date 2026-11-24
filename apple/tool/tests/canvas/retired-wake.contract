@@ -5,8 +5,11 @@ routes nav
 component App
   state armed = false
   state fired = false
+  state replaced = false
   action arm
     armed = true
+  action replaceArm
+    replaced = true
   action expire
     fired = true
   task expiry when armed and nav.tab == "home" and not fired
@@ -16,5 +19,7 @@ component App
   view
     column width="100%"
       button "Arm timer" press=arm testId="arm-timer" width=160 height=44
+      button "Replace timer arm" press=replaceArm testId="replace-arm" width=160 height=44
+      text (replaced ? "Replaced" : "Original")
       text (fired ? "Fired" : "Waiting") testId="timer-state"
       canvas surface=rectangle(20,"#14954a") width=40 height=32

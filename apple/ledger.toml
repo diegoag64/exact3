@@ -281,7 +281,7 @@
 "rust:exact_engine_host" = 8256
 "rust:exact_engine_images" = 132
 "rust:exact_engine_interim" = 32416 # why: A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.
-"rust:exact_grants" = 14244 # why: Numbered subscription admission changes the runner's record layout and linked Rust outlining, adding 24 bytes of Images text within the existing executable pages.
+"rust:exact_grants" = 14244
 "rust:exact_js_value" = 4788
 "rust:exact_kernel" = 922820
 "rust:exact_loader" = 9316 # why: A held input keeps one due-fire allowance across advances, so a press cannot be held without bound.

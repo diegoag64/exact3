@@ -28,7 +28,7 @@ fn recording_refuses_implicit_growth_and_writes_only_allowed_rows() -> Result<()
     let scratch = Scratch::new("growth");
     let ledger_path = scratch.0.join("apple/ledger.toml");
     let limits_path = scratch.0.join(IMAGE_LIMITS);
-    let original = "[fixture]\n\"headers-alignment-and-linkedit\" = 20 # fixed\n\"rust:fixture\" = 10 # old cause\n\n[other]\n\"headers-alignment-and-linkedit\" = 50\n";
+    let original = "[fixture]\n\"headers-alignment-and-linkedit\" = 20 # why: The fixture retains its header and alignment bytes.\n\"rust:fixture\" = 10 # old cause\n\n[other]\n\"headers-alignment-and-linkedit\" = 50\n";
     let limits = "[fixture]\nexecutable_bytes = 30 # prior\nbundle_bytes = 30\n[other]\nexecutable_bytes = 50\nbundle_bytes = 50\n";
     fs::write(&ledger_path, original).unwrap();
     fs::write(&limits_path, limits).unwrap();
@@ -68,7 +68,8 @@ fn recording_refuses_implicit_growth_and_writes_only_allowed_rows() -> Result<()
     assert!(written.contains("wrote 3 changed readings"), "{written}");
     assert_eq!(
         fs::read_to_string(&ledger_path).unwrap(),
-        original.replace("10 # old cause", &format!("11 # why: {cause}"))
+        original.replace("10 # old cause", &format!("11 # why: {cause}")),
+        "an unchanged group keeps its earlier cause"
     );
     assert_eq!(
         fs::read_to_string(&limits_path).unwrap(),
@@ -300,7 +301,7 @@ fn general_recording_leaves_navigation_experiment_readings_intact() -> Result<()
 }
 
 #[test]
-fn recording_a_code_shrink_allows_redistribution_within_ceilings() -> Result<()> {
+fn recording_a_code_shrink_still_requires_named_growth_approval() -> Result<()> {
     let scratch = Scratch::new("alignment");
     let path = scratch.0.join("apple/ledger.toml");
     let name = "fixture";
@@ -367,6 +368,54 @@ fn recording_a_code_shrink_allows_redistribution_within_ceilings() -> Result<()>
     let refused = batch.finish(None).unwrap_err().to_string();
     assert!(refused.contains("section.__TEXT,__text"), "{refused}");
     assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+
+    product.ledger.insert("rust:fixture".into(), 7);
+    product.ledger.insert(ledger::UNOWNED.into(), 23);
+    let link_shrinks = || Change::bytes("section.__TEXT,__text", Some(10), Some(9));
+    let mut batch = open()?;
+    assert!(!batch.product(
+        name,
+        &product,
+        vec![
+            link_shrinks(),
+            Change::bytes("section.__TEXT,__unwind_info", Some(4), Some(5)),
+        ],
+    )?);
+    let refused = batch.finish(None).unwrap_err().to_string();
+    assert!(
+        refused.contains("section.__TEXT,__unwind_info"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+
+    product.ledger.insert("rust:new".into(), 1);
+    product.ledger.insert(ledger::UNOWNED.into(), 22);
+    let mut batch = open()?;
+    assert!(!batch.product(name, &product, vec![link_shrinks()])?);
+    let refused = batch.finish(None).unwrap_err().to_string();
+    assert!(refused.contains("rust:new: unrecorded group"), "{refused}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+    product.ledger.remove("rust:new");
+    product.ledger.insert("rust:fixture".into(), 14);
+    product.ledger.insert(ledger::UNOWNED.into(), 16);
+
+    let mut batch = open()?;
+    let staged = batch.product(name, &product, vec![link_shrinks()])?;
+    let refused = batch.finish(None).unwrap_err().to_string();
+    assert!(
+        !staged && refused.contains("difference +8 bytes"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), updated);
+
+    let mode = Mode::parse(Some(cause), Some(name), &[name])?.unwrap();
+    let mut batch = Batch::open(&scratch.0, mode, None)?;
+    assert!(batch.product(name, &product, vec![link_shrinks()])?);
+    let written = batch.finish(None).unwrap_err().to_string();
+    assert!(written.contains("wrote 3 changed readings"), "{written}");
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains(&format!("\"rust:fixture\" = 14 # why: {cause}")));
     Ok(())
 }
 

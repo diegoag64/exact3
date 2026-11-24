@@ -2,7 +2,7 @@
 pub use exact_apple_inputs::captured;
 pub use exact_apple_inputs::{entries as inputs, transport};
 use exact_apple_session::captured_session::{read, Session};
-use exact_apple_session::{Measure, StyledMeasure};
+use exact_apple_session::{Measure, SessionLoader, StyledMeasure};
 pub use exact_core_scene::Target;
 use exact_engine_api::*;
 use exact_engine_images::ImageScene;
@@ -484,7 +484,7 @@ impl<S: Answering> ImageSession<S> {
 
 #[cfg(exact_native)]
 fn reserve_input<S: Answering>(
-    engine: &mut exact_loader::Loaded<Calling<S>>,
+    engine: &mut SessionLoader<Calling<S>>,
     held: usize,
     event: Event,
 ) -> Verdict {
@@ -511,7 +511,7 @@ fn reserve_input<S: Answering>(
 #[cfg(not(exact_native))]
 #[inline(always)]
 fn reserve_input<S: Answering>(
-    engine: &mut exact_loader::Loaded<Calling<S>>,
+    engine: &mut SessionLoader<Calling<S>>,
     _held: usize,
     event: Event,
 ) -> Verdict {

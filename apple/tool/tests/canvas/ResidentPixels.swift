@@ -26,9 +26,10 @@ final class ResidentCanvasPixels {
     private var rows: [String: [String: Any]] = [:]
     private var scheduled = false
     private var seeded = false
-#if CLOCK && !CAPTURED_CLOCK
+#if CLOCK
     private var savedWake: (() -> Void)?
     private var wakeDeadline: Double?
+    private var firstTimer: DispatchSourceTimer?
 
     func captureWake(_ handler: @escaping () -> Void) {
         if phase == "arm-wake" { savedWake = handler }
@@ -142,8 +143,9 @@ final class ResidentCanvasPixels {
 
     private func sample() {
         guard let host, let window = host.window else { return }
-#if CLOCK && !CAPTURED_CLOCK
-        if CommandLine.arguments.contains("--check-retired-canvas-wake") {
+#if CLOCK
+        if CommandLine.arguments.contains("--check-retired-canvas-wake") ||
+            CommandLine.arguments.contains("--check-same-deadline-canvas-wake") {
             sampleWake(host, window)
             return
         }
@@ -401,7 +403,7 @@ final class ResidentCanvasPixels {
         }
     }
 
-#if CLOCK && !CAPTURED_CLOCK
+#if CLOCK
     private func sampleWake(_ host: SessionView, _ window: UIWindow) {
         func turns(_ session: UnsafeMutableRawPointer) -> [[String: Any]]? {
             let command = Array(#"{"inspect":true}"#.utf8)
@@ -414,7 +416,7 @@ final class ResidentCanvasPixels {
         func reading(_ turns: [[String: Any]]) -> (clockTurns: Int, fired: Bool) {
             let clockTurns = turns.filter {
                 let cause = $0["cause"] as? [String: Any]
-                return (cause?["Event"] as? [String: Any])?["Clock"] != nil
+                return cause?["ClockFired"] != nil || (cause?["Event"] as? [String: Any])?["Clock"] != nil
             }.count
             let fired = turns.contains {
                 ($0["writes"] as? [[String: Any]])?.contains {
@@ -426,12 +428,25 @@ final class ResidentCanvasPixels {
         guard phase == "replacement-wake" || host.acknowledgement == nil else { published(); return }
         switch phase {
         case "mount":
+            if CommandLine.arguments.contains("--check-same-deadline-canvas-wake") {
+                guard let session = host.session, exact_session_live_clock(session, { 1_000_000_000_000 }) else {
+                    return finish("the Canvas fixture could not lend its fixed clock")
+                }
+            }
             phase = "arm-wake"
             press("arm-timer", host, window)
             published()
         case "arm-wake":
             guard let savedWake, let due = host.wake.armedAt, due > hostNow(), host.wake.wakes == 0,
                   let parent = host.superview else { return finish("the first Canvas session did not arm a future wake") }
+            if CommandLine.arguments.contains("--check-same-deadline-canvas-wake") {
+                firstTimer = host.wake.timer
+                wakeDeadline = due
+                phase = "same-deadline-wake"
+                press("replace-arm", host, window)
+                published()
+                return
+            }
             phase = "replacement-wake"
             host.dispose()
             guard !host.wake.live else { return finish("disposing Canvas kept the previous session's clock") }
@@ -456,6 +471,31 @@ final class ResidentCanvasPixels {
             }
             wakeDeadline = hostNow() + 3_000
             published()
+        case "same-deadline-wake":
+            guard let session = host.session, let savedWake, let due = wakeDeadline,
+                  host.wake.armedAt == due, let before = turns(session), reading(before) == (0, false),
+                  host.views.values.contains(where: { ($0 as? UILabel)?.text == "Replaced" }) else {
+                return finish("the Canvas replacement did not publish at the same deadline")
+            }
+            savedWake()
+            guard let after = turns(session) else { return finish("the Canvas session lost its turn record") }
+            let stale = reading(after)
+            rows["staleWake"] = ["intervals": host.wake.wakes, "clockTurns": stale.clockTurns, "fired": stale.fired]
+            guard host.wake.wakes == 0, stale == (0, false), after.count == before.count else {
+                return finish("the retired Canvas wake posted a clock interval at the same deadline")
+            }
+            guard let firstTimer, let next = host.wake.timer, next !== firstTimer else {
+                return finish("the replacement kept the retired Canvas timer")
+            }
+#if CAPTURED_CLOCK
+            guard let token = host.wake.arm else { return finish("the replacement Canvas timer has no arm") }
+            host.wake.fire(host, token, now: due)
+            phase = "replacement-wake"
+            wakeDeadline = hostNow() + 3_000
+            published()
+#else
+            finish("the replacement Canvas timer has no arm")
+#endif
         case "replacement-wake":
             guard let session = host.session, let record = turns(session) else {
                 return finish("the replacement lost its turn record")
@@ -465,6 +505,13 @@ final class ResidentCanvasPixels {
                 return finish("the installed replacement timer did not fire: \(host.wake.wakes) posts, \(current.clockTurns) turns")
             }
             guard current.fired else { published(); return }
+            if firstTimer != nil, !host.views.values.contains(where: { ($0 as? UILabel)?.text == "Fired" }) {
+                guard let wakeDeadline, hostNow() <= wakeDeadline else {
+                    return finish("the Canvas timer did not present Fired")
+                }
+                published()
+                return
+            }
             rows["currentWake"] = ["intervals": host.wake.wakes, "clockTurns": current.clockTurns, "fired": current.fired]
             finish(nil)
         default: break

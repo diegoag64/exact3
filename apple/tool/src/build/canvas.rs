@@ -8,12 +8,34 @@ pub(super) struct CanvasProduct {
     pub drawers: Vec<String>,
     pub fixture: bool,
     pub images: bool,
+    pub clock: bool,
     pub field_events: bool,
     pub field_change: bool,
     pub field_keys: bool,
     pub hover: bool,
     pub accessibility_hidden: bool,
     pub prompt_fields: bool,
+}
+
+impl CanvasProduct {
+    pub(super) fn emit_clock(&self, header: &mut String, swift: &mut String) {
+        if self.clock {
+            *header += "bool exact_canvas_deadline(void *, double, double *, double *, ExactArmedDeadline **);\n";
+            *header +=
+                "bool exact_canvas_wake(void *, const ExactArmedDeadline *, double, bool *);\n";
+            *swift += "let exact_session_deadline = exact_canvas_deadline\nlet exact_session_wake = exact_canvas_wake\n";
+        }
+    }
+
+    pub(super) fn swift_input_flags(&self) -> impl Iterator<Item = String> {
+        [
+            (self.field_events, "CANVAS_FIELD_EVENTS"),
+            (self.clock, "CAPTURED_CLOCK"),
+        ]
+        .into_iter()
+        .filter(|(selected, _)| *selected)
+        .flat_map(|(_, flag)| strings(&["-D", flag]))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +67,7 @@ impl Configuration {
             hover,
             accessibility_hidden: crate::selection::accessibility_hidden(plan),
             prompt_fields: crate::selection::prompt_fields(plan),
-            seek_clock: field_events && crate::selection::clock(plan),
+            seek_clock: crate::selection::clock(plan),
         }
     }
 
@@ -123,6 +145,7 @@ pub(super) fn prepare(
         rust_features: features.join(" "),
         drawers,
         images: configuration.images,
+        clock: configuration.seek_clock,
         field_events: configuration.field_events,
         field_change: configuration.field_change,
         field_keys: configuration.field_keys,

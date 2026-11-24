@@ -260,7 +260,7 @@ pub(super) trait PressTurns {
     fn latest_press_verdict(&self) -> Verdict;
 }
 
-impl PressTurns for exact_loader::Loaded<CallEngine> {
+impl PressTurns for exact_apple_session::SessionLoader<CallEngine> {
     fn latest_press_verdict(&self) -> Verdict {
         calling(&self.engine)
             .latest_turn()
