@@ -6,7 +6,7 @@
 use exact_game_core::data::{self, Hasher};
 use exact_game_core::{Game, Identity, Input, Present, Read, Registration, Settings};
 use exact_game_core::{ViewTick, World as Ticked};
-use exact_game_native::{Bindings, Display, Shown, Start, World, VIEW};
+use exact_game_native::{Display, Shown, Start, World, VIEW};
 use exact_game_session::{Entry, Reader, Renderer, Seed as Shared};
 use exact_game_web::{Session as Shell, WebGame};
 use exact_game_web_sounding::{Args, Sounding};
@@ -153,7 +153,7 @@ pub fn world<G: WebGame>(
     let mut session = session::<G>(args, seed)?;
     session.attach(VIEW, view.0, view.1)?;
     let recorder = Recorder::default();
-    let world = World::new(session, Bindings::new(), Box::new(recorder.clone()))?;
+    let world = World::new(session, None, Box::new(recorder.clone()))?;
     Ok((world, recorder))
 }
 

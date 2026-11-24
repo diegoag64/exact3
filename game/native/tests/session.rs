@@ -597,7 +597,7 @@ fn stopped<G: Game<Args: Send>>(start: Start<G>) -> Note {
     let options = Options {
         title: "guarded construction",
         start,
-        bindings: exact_game_native::Bindings::new(),
+        bindings: None,
         size: POINTS,
     };
     let (events, rx) = mpsc::channel();
@@ -817,7 +817,7 @@ fn held_once(seed: Option<exact_game_native::Seed>) -> Check {
     let options = Options {
         title: "counted",
         start,
-        bindings: exact_game_native::Bindings::new(),
+        bindings: None,
         size: POINTS,
     };
     let command = exact_game_native::Command {

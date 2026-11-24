@@ -420,6 +420,23 @@ impl Game for Drift {
 /// The seed every pinned run starts from.
 pub const SEED: u64 = 0x00d2_1f70_5eed_0001;
 
+/// The fixture's statement of its bindings, which its window and its page read:
+/// the arrows or A and D move the first body, and Space gusts.
+pub fn bindings() -> exact_game_input::Bindings {
+    let mut bindings = exact_game_input::Bindings::new();
+    for (action, key) in [
+        ("right", "ArrowRight"),
+        ("right", "KeyD"),
+        ("left", "ArrowLeft"),
+        ("left", "KeyA"),
+        ("gust", "Space"),
+    ] {
+        let bound = bindings.bind_action(Player(0), action, key);
+        bound.expect("the fixture's keys are distinct");
+    }
+    bindings
+}
+
 /// The input every pinned run plays: gusts, and a press released within one tick.
 pub fn script() -> Vec<InputEvent> {
     let event = |at, kind| InputEvent {

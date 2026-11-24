@@ -469,25 +469,43 @@ const MOVED_AFTER: &str = "35 focus lost\n";
 const BUTTON_BEFORE: &str = "8 button MouseLeft down\n";
 const BUTTON_AFTER: &str = "37 button MouseLeft up\n";
 
+/// A pad joined, its south button held and its stick pushed across the save, let
+/// go after the load.
+const PAD_BEFORE: &str =
+    "3 pad 0 joined 0\n6 pad 0 button GamepadSouth down\n8 pad 0 axis GamepadLeftX 0.75\n";
+const PAD_AFTER: &str =
+    "35 pad 0 button GamepadSouth up\n36 pad 0 axis GamepadLeftX 0\n38 pad 0 button GamepadSouth down\n";
+
 fn continues(seed: Option<Seed>) -> Check {
     for (before, after) in [
         (BEFORE, AFTER),
         (HELD_BEFORE, HELD_AFTER),
         (MOVED_BEFORE, MOVED_AFTER),
         (BUTTON_BEFORE, BUTTON_AFTER),
+        (PAD_BEFORE, PAD_AFTER),
     ] {
         continues_with(seed, before, after, false)?;
     }
     Ok(())
 }
 
-/// The fixture with its left mouse button bound to `right`.
+/// The fixture with its left mouse button bound to `right`, a pad's south button
+/// to `gust` and its left stick to `steer`.
 fn drift_with_button() -> exact_game_native::Options<Drift> {
     let mut options = drift(DriftArgs::default());
-    let bound = options
+    let bindings = options
         .bindings
-        .bind_action(exact_game_core::Player(0), "right", "MouseLeft");
-    bound.unwrap();
+        .as_mut()
+        .expect("the fixture states bindings");
+    let player = exact_game_core::Player(0);
+    bindings.bind_action(player, "right", "MouseLeft").unwrap();
+    bindings
+        .bind_action(player, "gust", "GamepadSouth")
+        .unwrap();
+    let axis = exact_game_input::AxisConfig::new(0.25, 1.0).unwrap();
+    bindings
+        .bind_axis(player, "steer", "GamepadLeftStick", axis)
+        .unwrap();
     options
 }
 
@@ -581,6 +599,23 @@ fn seeded_ten_a_load_that_forgets_a_held_button_is_refused() {
         continues_with(None, BUTTON_BEFORE, BUTTON_AFTER, true),
         "a run that never stopped hashes",
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_ten_resume_data_written_without_its_pads_is_refused() {
+    refused(
+        continues_with(Some(Seed::PadsNotWritten), PAD_BEFORE, PAD_AFTER, false),
+        "gamepad 0 is not joined",
+    );
+}
+
+/// Resume data written before pads were held lists none: it is read, and resumes
+/// no pad, so the pad's events after the load are refused until it joins.
+#[test]
+fn ten_resume_data_with_no_pad_resumes_no_pad() {
+    let error = continues_with(None, PAD_BEFORE, PAD_AFTER, true).unwrap_err();
+    assert!(error.contains("gamepad 0 is not joined"), "{error}");
 }
 
 /// Writes a save at `ticks` of `script`; returns the save's path.

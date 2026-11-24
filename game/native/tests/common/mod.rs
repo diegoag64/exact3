@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use exact_game_core::{Game, Player};
-use exact_game_native::{shared, Bindings, Command, Display, Event, Gpu, Note, Options};
+use exact_game_native::{shared, Command, Display, Event, Gpu, Note, Options};
 use exact_game_native::{Renderer, Renewal, Screen, Seed, Shared, Shown, Start, Time};
 use exact_gpu_device::{Capabilities, Command as Do, Device, Frame, PresentTarget, Reply};
 use exact_gpu_device::{ReplyBody, Span, SubmissionId};
@@ -31,15 +31,7 @@ pub fn drift(args: DriftArgs) -> Options<Drift> {
 
 /// The fixture's start and bindings for a game `G` that runs it.
 pub fn drift_as<G: Game<Args = DriftArgs>>(args: DriftArgs) -> Options<G> {
-    let mut bindings = Bindings::new();
-    for (action, key) in [
-        ("right", "ArrowRight"),
-        ("right", "KeyD"),
-        ("left", "ArrowLeft"),
-        ("left", "KeyA"),
-    ] {
-        bindings.bind_action(Player(0), action, key).unwrap();
-    }
+    let bindings = Some(exact_game_drift::bindings());
     let start = Start::new(exact_game_web_fixture::IDENTITY, args);
     let start = start
         .seed(exact_game_drift::SEED)
@@ -66,7 +58,7 @@ pub fn lantern_with(paused: bool) -> Options<exact_game_lantern_field::LanternFi
     let producers: fn(&mut Renderer) = |r| r.add(exact_game_lantern_field::sprites());
     let start = Start::new(exact_game_lantern_field::IDENTITY, args);
     let start = start.seed(0x1a17_3f13).producers(producers);
-    let bindings = exact_game_lantern_field::bindings();
+    let bindings = Some(exact_game_lantern_field::bindings());
     Options {
         title: "Lantern Field",
         start,

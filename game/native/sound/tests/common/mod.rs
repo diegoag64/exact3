@@ -4,7 +4,7 @@
 
 use exact_game_audio::{decode, Mixer, Rendered};
 use exact_game_core::Tick;
-use exact_game_native::{Bindings, Consumer, Event, Got, Start, Time, World, VIEW};
+use exact_game_native::{Consumer, Event, Got, Start, Time, World, VIEW};
 use exact_game_native_sound::{Count, Counts, Format, Heard, Recorder, Seed};
 use exact_game_session::Reader;
 use exact_game_web::WebGame;
@@ -39,7 +39,7 @@ pub fn start() -> Start<Sounding> {
 pub fn world() -> Result<World, String> {
     let mut session = start().session(None)?;
     session.attach(VIEW, [160.0, 120.0], 1.0)?;
-    World::new(session, Bindings::new(), Box::new(()))
+    World::new(session, None, Box::new(()))
 }
 
 pub fn stereo(rate: u32) -> Format {

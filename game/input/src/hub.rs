@@ -375,14 +375,33 @@ impl Hub {
     }
     /// Translates a raw event; panics on a stale tick before changing state.
     pub fn raw(&mut self, id: ConnectionId, event: RawEvent, at: Tick) -> Vec<InputEvent> {
+        let mut out = vec![];
+        self.raw_into(id, event, at, &mut out);
+        out
+    }
+    /// Translates a raw event as [`Hub::raw`] does, appending what it makes to
+    /// `out`: a pointer's move allocates nothing once `out` has room.
+    pub fn raw_into(
+        &mut self,
+        id: ConnectionId,
+        event: RawEvent,
+        at: Tick,
+        out: &mut Vec<InputEvent>,
+    ) {
         use {Control as C, DeviceKind as K, RawEvent as R};
         if let Err(HubError::OutOfOrder(at, last)) = self.order(at) {
             crate::refusal::raw_out_of_order(at.0, last.0);
         }
         let Ok(idx) = self.conn_idx(id) else {
-            return vec![];
+            return;
         };
         self.last_tick = Some(at);
+        let (kind, player) = (self.conns[idx].1.kind, self.conns[idx].2);
+        if let (K::Pointer, R::Pointer(ptr)) = (kind, &event) {
+            let Some(player) = player else { return };
+            self.state_mut(player).2 = Some(kind);
+            return self.contact(id, player, *ptr, at, out);
+        }
         let channel = match &event {
             R::Key { code, .. } => code.clone(),
             R::GamepadButton { button, .. } => C::GamepadButton(*button).channel().into(),
@@ -390,7 +409,6 @@ impl Hub {
             R::PointerButton { button, .. } => button.as_str().into(),
             R::Pointer(_) => String::new(),
         };
-        let (kind, player) = (self.conns[idx].1.kind, self.conns[idx].2);
         let c = &mut self.conns[idx];
         let ctrl = match (kind, event) {
             (K::Keyboard, R::Key { code, down }) => Some((C::Key(code), down)),
@@ -407,12 +425,7 @@ impl Hub {
                 }
                 None
             }
-            (K::Pointer, R::Pointer(ptr)) => {
-                let Some(player) = player else { return vec![] };
-                self.state_mut(player).2 = Some(kind);
-                return self.contact(id, player, ptr, at);
-            }
-            _ => return vec![],
+            _ => return,
         };
         if let Some((x, down)) = ctrl {
             if !down {
@@ -421,7 +434,7 @@ impl Hub {
                 c.3.push((x, true));
             }
         }
-        let Some(player) = player else { return vec![] };
+        let Some(player) = player else { return };
         self.state_mut(player).2 = Some(kind);
         let ids = self
             .index
@@ -429,18 +442,27 @@ impl Hub {
             .cloned()
             .unwrap_or_default();
         #[cfg_attr(not(debug_assertions), allow(unused_mut))]
-        let mut out = self.sync_ids(player, at, &ids);
+        let mut made = self.sync_ids(player, at, &ids);
         #[cfg(debug_assertions)]
         if self.has_fault(HubFault::TagActionWithDevice) {
-            for e in &mut out {
+            for e in &mut made {
                 if let InputKind::Pressed(n) = &mut e.kind {
                     *n = format!("{}:{n}", self.conns[idx].1.name);
                 }
             }
         }
         #[cfg(debug_assertions)]
-        self.dup_fault(&mut out, HubFault::LeakToOtherPlayer);
-        out
+        self.dup_fault(&mut made, HubFault::LeakToOtherPlayer);
+        out.extend(made);
+    }
+    /// Whether connection `id` holds `control` down, as the hub last read it.
+    pub fn down(&self, id: ConnectionId, control: &Control) -> bool {
+        self.conns.iter().any(|c| c.0 == id && c.down(control))
+    }
+    /// Connection `id`'s `axis`, as the hub last read it: zero when it has none.
+    pub fn axis(&self, id: ConnectionId, axis: GamepadAxis) -> f32 {
+        let conn = self.conns.iter().find(|c| c.0 == id);
+        conn.map_or(0.0, |c| c.axis(axis))
     }
     /// Releases a lost connection once; panics on a stale tick before changing state.
     pub fn lost(&mut self, id: ConnectionId, at: Tick) -> Vec<InputEvent> {
@@ -468,7 +490,8 @@ impl Hub {
         player: Player,
         ptr: Pointer,
         at: Tick,
-    ) -> Vec<InputEvent> {
+        out: &mut Vec<InputEvent>,
+    ) {
         let key = (id, ptr.view);
         if ptr.phase == PointerPhase::Down && !self.contacts.contains_key(&key) {
             let owned = self.has_fault(HubFault::ShareContact)
@@ -479,18 +502,16 @@ impl Hub {
             self.contacts.insert(key, (player, ptr, owned));
         }
         let Some((player, last, owned)) = self.contacts.get_mut(&key) else {
-            return vec![];
+            return;
         };
         *last = ptr;
-        let out = owned.then(|| InputEvent {
-            at,
-            player: *player,
-            kind: InputKind::Pointer(ptr),
-        });
+        if *owned {
+            let (player, kind) = (*player, InputKind::Pointer(ptr));
+            out.push(InputEvent { at, player, kind });
+        }
         if matches!(ptr.phase, PointerPhase::Up | PointerPhase::Cancel) {
             self.contacts.remove(&key);
         }
-        out.into_iter().collect()
     }
     fn end_contacts(&mut self, id: ConnectionId, at: Tick) -> Vec<InputEvent> {
         let mut out = Vec::new();

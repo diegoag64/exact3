@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { describe, test } from 'bun:test';
+import { inspectWasm } from '../../../gpu/ring/tests/wasm-bytes.mjs';
+import { NIGHTLY } from '../build.mjs';
+import { assertNoDeviceRules } from './devices.mjs';
+
+const demangle = names => execFileSync('c++filt', { input: names.join('\n') + '\n', encoding: 'utf8' }).trim().split('\n');
+const wasmNames = wasm => demangle(inspectWasm(wasm).functions.map(f => f.name));
+const PAGES = { drift: 'exact_game_web_fixture', 'lantern-field': 'exact_game_lantern_field', sounding: 'exact_game_web_sounding' };
+
+// Each game's page under the pinned nightly and under stable, by name, where its
+// delivery build leaves its named wasm.
+const required = nightly => [[nightly, `game/target/web-${nightly}`], ['stable', 'game/web/target']].flatMap(([toolchain, target]) =>
+  Object.entries(PAGES).map(([game, crate]) => [`${game} (${toolchain})`, `${target}/wasm32-unknown-unknown/release/${crate}.wasm`]));
+
+// Each page's wasm; refuses when any required page has none.
+async function built(pages) {
+  const found = [], missing = [];
+  for (const [page, path] of pages) {
+    const wasm = await readFile(path).catch(() => null);
+    if (wasm) found.push([page, wasm]); else missing.push(`${page} at ${path}`);
+  }
+  assert.deepEqual(missing, [], `no page build for ${missing.join(', ')}; fix: run bun game/web/build.mjs --check --game <game>, on the pinned nightly and with --toolchain stable`);
+  return found;
+}
+
+describe('a page links none of the device rules', () => {
+  test('a wasm that links the input crate or the session\'s device rules is refused', () => {
+    assertNoDeviceRules('drift', ['<exact_game_session::Session>::load', '<exact_game_session::Session>::replaced', 'exact_game_core::input::Input::held']);
+    for (const name of ['<exact_game_input::hub::Hub>::raw_into', 'core::ptr::drop_glue::<exact_game_input::hub::Hub>', '<exact_game_session::devices::Devices as exact_game_session::devices::Rules>::replaced', 'exact_game_session::devices::units', '<exact_game_session::Session>::held', '<exact_game_session::Session>::device']) {
+      assert.throws(() => assertNoDeviceRules('drift', [name]), /drift takes no device events and its wasm links the device rules \(1 functions\)/);
+    }
+  });
+
+  test('each game\'s page under the pinned nightly and under stable links none of them', async () => {
+    const pages = await built(required(NIGHTLY));
+    assert.equal(pages.length, 6);
+    for (const [page, wasm] of pages) assertNoDeviceRules(page, wasmNames(wasm));
+  });
+
+  // The seed: the pinned nightly's drift page missing, as when only another
+  // nightly's pages were built.
+  test('seeded: a required page with no build is refused by name', async () => {
+    const pages = required(NIGHTLY).map(([page, path]) => [page, page.startsWith('drift (nightly') ? path.replace(NIGHTLY, 'nightly-2000-01-01') : path]);
+    await assert.rejects(built(pages), new RegExp(`no page build for drift \\(${NIGHTLY}\\) at game/target/web-nightly-2000-01-01/`));
+  });
+
+  // The seed: a session that installs the device rules for every world, which links
+  // them into the fixture's page. No other step builds it, so the test does.
+  test('seeded: a page whose session installs the device rules is refused', async () => {
+    const target = 'game/target/web-seed-devices';
+    const env = { ...process.env, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: '--cfg=web_seed_devices' };
+    execFileSync('cargo', ['build', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-web-fixture', '--release', '--target', 'wasm32-unknown-unknown'], { env, stdio: 'ignore' });
+    const names = wasmNames(await readFile(`${target}/wasm32-unknown-unknown/release/exact_game_web_fixture.wasm`));
+    assert.throws(() => assertNoDeviceRules('drift', names), /drift takes no device events and its wasm links the device rules/);
+  }, 600_000);
+});

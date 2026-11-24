@@ -78,7 +78,7 @@ seeds! {
     RenewalFailureKept, RetiredKept, QueuedKept, ConstructionDrops, ClosesEarly, WaitsAfterEncode,
     BlitTransposed, HoldKept, OutcomeDropped, TicksTwice, TicksSkipped, HeldSkipsReady,
     InputDropped, MailboxUnpaced, AcquireLossStops, StaleAcquire, RestsOwed, QueueAlways,
-    HeldMakesTwice,
+    HeldMakesTwice, UnstatedTakesInput, PadsNotWritten,
 }
 
 /// What a game gives the host: its title, its start, its bindings and its view's
@@ -86,7 +86,9 @@ seeds! {
 pub struct Options<G: Game> {
     pub title: &'static str,
     pub start: Start<G>,
-    pub bindings: Bindings,
+    /// The game's statement of its bindings: none takes no device input, and
+    /// `Some` of empty bindings takes pointer contacts and binds no action.
+    pub bindings: Option<Bindings>,
     pub size: [f32; 2],
 }
 

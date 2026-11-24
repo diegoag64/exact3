@@ -30,7 +30,7 @@ fn main() -> std::process::ExitCode {
     run::<Sounding>(Options {
         title: "Sounding",
         start,
-        bindings,
+        bindings: Some(bindings),
         size: [544.0, 544.0],
     })
 }

@@ -57,7 +57,7 @@ impl Refusal {
 }
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
 #[inline(never)]
-fn make_data(code: &'static str, args: &mut [Option<Argument>]) -> Data {
+pub(crate) fn make_data(code: &'static str, args: &mut [Option<Argument>]) -> Data {
     let mut arguments = Vec::new();
     for arg in args {
         if let Some(arg) = arg.take() {
@@ -81,6 +81,7 @@ macro_rules! refusals {
         } )*
     };
 }
+pub(crate) use refusals;
 // The web build reads these declarations for the page's table, so both profiles show the same sentence.
 refusals! { pub(crate),
     panicked() = "E0001": "game panicked; fix: open a new session from a save";

@@ -7,8 +7,12 @@ license.workspace = true
 
 [dependencies]
 exact-game-core.workspace = true
+exact-game-input.workspace = true
 exact-game-render-core.workspace = true
 exact-gpu-device.workspace = true
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(web_seed_linked)', 'cfg(exact_sound_seed, values(any()))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(web_seed_linked)', 'cfg(web_seed_devices)', 'cfg(exact_sound_seed, values(any()))'] }
+
+[dev-dependencies]
+exact-game-drift.workspace = true

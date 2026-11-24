@@ -16,6 +16,8 @@ mod report;
 pub use clock::Clock;
 pub use deliver::Seed as DeliverySeed;
 pub use deliver::{Entry, Reader, Unread, KEPT};
+pub use devices::PointerButton;
+pub use devices::{At, Bindings, DeviceEvent, GamepadAxis, GamepadButton, Held, Pad};
 pub use exact_game_core as core;
 pub use exact_game_render_core::Renderer;
 pub use refusal::Refusal;
@@ -80,6 +82,46 @@ pub enum Seed {
     TimeTruncated,
     /// A load replaces the world before the readers' queue learns which it replaces.
     LateBind,
+    /// A device event is stamped with the tick after the next.
+    StampLate,
+    /// A loss of focus releases nothing.
+    FocusKeepsHeld,
+    /// A pointer's half sixty-fourth rounds away from zero.
+    PointerRoundsAway,
+    /// A contact is kept where it was pressed, not where it was last read.
+    ContactKeepsPress,
+    /// A gamepad's buttons and axes go to the keyboard's connection.
+    PadOnKeys,
+    /// A gamepad that leaves releases nothing.
+    LeaveForgets,
+    /// A rebinding admits none of the releases it causes.
+    RebindDropsReleases,
+    /// Resumed controls are admitted as presses again.
+    ResumeAdmits,
+    /// A load keeps the device rules of the world it replaced.
+    LoadKeepsDevices,
+    /// A rewind forgets what is held.
+    RewindForgetsHeld,
+    /// A device rebuilt forgets what is held.
+    RebuildForgetsHeld,
+    /// The hub visits every binding for each event.
+    HubScansAll,
+    /// What the hub makes of an event is a list of its own.
+    RawAllocates,
+    /// A held contact is resumed as it was last read, not as a contact begun.
+    ContactResumedAsRead,
+    /// A pad's buttons are not held.
+    PadButtonsNotHeld,
+    /// A pad's axes are not held.
+    PadAxesNotHeld,
+    /// What a pad held is held after it leaves.
+    LeftPadHeld,
+    /// Resumed pads join player zero.
+    PadsResumedOnePlayer,
+    /// A rebinding keeps a pad's axes held that the hub lets go of.
+    RebindKeepsAxes,
+    /// Resume data is told the hub unchecked.
+    ResumeDataUnchecked,
 }
 /// Where a world comes from: the game's identity (the digests of its logic and its
 /// simulation content, LLP 1183.000 F7), its arguments in the core's encoding, its
@@ -248,6 +290,8 @@ pub struct Session {
     // Installed by making a reader, so a session nothing reads links no delivery.
     deliver: Option<fn(&mut Session)>,
     queue: Option<Box<dyn std::any::Any>>,
+    // Installed by `devices`, so a session no host gives device events links none.
+    devices: Option<Box<dyn std::any::Any>>,
     /// A seeded failure; a release build ignores it.
     #[doc(hidden)]
     pub seed: Option<Seed>,
@@ -272,6 +316,8 @@ macro_rules! call {
         done
     }};
 }
+
+mod devices;
 
 /// The refusal of a call that panicked, with the panic's text.
 #[cfg(not(target_arch = "wasm32"))]
@@ -301,6 +347,7 @@ impl Session {
             sort: data::SortScratch::new(),
             deliver: deliver::NEW,
             queue: None,
+            devices: None,
             seed: None,
         }
     }
@@ -383,6 +430,10 @@ impl Session {
             }
             #[cfg(target_arch = "wasm32")]
             (origin.producers)(&mut renderer);
+            #[cfg(web_seed_devices)]
+            {
+                s.devices = Some(devices::installed(Bindings::new(), &sim));
+            }
             s.clock = Clock::rated(sim.world().hz());
             s.clock.seed = s.seed;
             (s.sim, s.renderer, s.origin) = (Some(sim), Some(renderer), Some(origin));
@@ -792,6 +843,10 @@ impl Session {
             // Each view's target is made again at its index, in the new generation.
             for at in 0..s.seats.len() {
                 s.make_target(at, s.seats[at].target.index);
+            }
+            #[cfg(debug_assertions)]
+            if s.seeded(Seed::RebuildForgetsHeld) {
+                devices::forget(s);
             }
             Ok(())
         })

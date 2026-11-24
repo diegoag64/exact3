@@ -1,8 +1,9 @@
 //! The world's side: plain events in, then the world ticked, drawn and presented,
 //! serially, on a thread of its own.
 use crate::Seed;
-use exact_game_core::{InputEvent, Player, Pointer, PointerPhase as Phase, Sim, Tick, ViewId};
-use exact_game_input::{Bindings, ConnectionId, Device, Hub, PointerButton, RawEvent};
+use exact_game_core::{PointerPhase as Phase, Sim, ViewId};
+pub use exact_game_session::Held;
+use exact_game_session::{At, Bindings, DeviceEvent, Pad, PointerButton};
 use exact_game_session::{Reader, Session, Turn, Unread};
 use exact_gpu_device::Frame;
 use exact_gpu_wgpu::Presented;
@@ -21,8 +22,6 @@ fn nanos(time: Duration) -> u64 {
 
 /// The one view a native host draws.
 pub const VIEW: ViewId = ViewId(0);
-const KEYS: ConnectionId = ConnectionId(1);
-const MOUSE: ConnectionId = ConnectionId(2);
 
 /// What the window's thread forwards to the world: plain values only.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +36,10 @@ pub enum Event {
     /// is a minimised window, which draws nothing.
     Size([u32; 2], f64),
     Focus(bool),
+    /// Gamepad `index`'s event, from a library the window does not hold.
+    Pad(u32, Pad),
+    /// The game's bindings changed: applied at the next tick.
+    Rebind(Bindings),
     /// Whether any of the window can be seen; a covered window draws nothing.
     Visible(bool),
     /// The time between frames of the display the window is on.
@@ -50,17 +53,6 @@ pub enum Event {
     /// away): it is served at once, at rest or suspended too.
     Serve,
     Close,
-}
-
-/// A control held down, in the hub's terms: what a save's resume data keeps so
-/// that a load knows it.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Held {
-    Key(String),
-    Button(PointerButton),
-    /// The pointer's contact as last read: its position and its view's size, in
-    /// sixty-fourths of a point, which carry the scale it was read at.
-    Contact(Pointer),
 }
 
 /// A presented frame of a timing run. Times are since the run began, on its clock.
@@ -178,13 +170,6 @@ pub trait Display {
     fn describe(&self) -> String;
 }
 
-/// Sixty-fourths of a point, a half toward positive infinity as the web host's
-/// `Math.round` takes it; `away` rounds a half away from zero instead (a seed).
-fn units(points: f64, away: bool) -> i32 {
-    let (v, up) = (points * 64.0, |v: f64| v - v.floor() >= 0.5);
-    [v.floor() + f64::from(u8::from(up(v))), v.round()][usize::from(away)] as i32
-}
-
 /// Runs `f`, turning a panic into its message. A refusal is shown here on standard
 /// error; a panic, by the panic hook too.
 pub(crate) fn caught<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -281,56 +266,78 @@ impl<F: FnMut(&Sim, Unread<'_>)> Consume for F {
 
 pub type Consumer = Box<dyn Consume>;
 
-/// A world: the session, player zero's devices under the game's bindings, and
-/// where it presents. A repaint is owed from a frame that was not presented until
-/// one is.
+/// A world: the session, which takes its devices' events under the game's
+/// bindings, and where it presents. A repaint is owed from a frame that was not
+/// presented until one is.
 pub struct World {
     pub session: Session,
     pub display: Box<dyn Display>,
     /// Keep each frame's times (a bounded timing run).
     pub timing: bool,
-    hub: Hub,
-    held: Vec<Held>,
     on: On,
     summary: Summary,
     consumer: Option<(Reader, Consumer)>,
     turned: Option<Turn>,
+    /// Whether the game stated bindings, so the session takes device events.
+    takes: bool,
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
 
 impl World {
-    /// The world `session` holds, with a view attached, under `bindings`, shown on
-    /// `display`.
+    /// The world `session` holds, with a view attached, shown on `display`: under
+    /// `bindings`, or taking no device event when the game states none.
     pub fn new(
-        session: Session,
-        bindings: Bindings,
+        mut session: Session,
+        bindings: Option<Bindings>,
         display: Box<dyn Display>,
     ) -> Result<Self, String> {
         let on = On {
             period: Duration::from_nanos(16_666_667),
             ..On::default()
         };
-        let (hub, held, summary) = (Hub::new(bindings), vec![], Summary::default());
-        let mut world = World {
+        let takes = bindings.is_some();
+        if let Some(bindings) = bindings {
+            session.devices(bindings)?;
+        }
+        let summary = Summary {
+            display: display.describe(),
+            ..Summary::default()
+        };
+        Ok(World {
             session,
             display,
             timing: false,
-            hub,
-            held,
             on,
             summary,
             consumer: None,
             turned: None,
+            takes,
             seed: None,
-        };
-        world.summary.display = world.display.describe();
-        world.join(world.sim().tick())?;
-        Ok(world)
+        })
     }
 
+    /// The world with `seed`, and its session with the same mutation where the
+    /// session makes it.
     #[doc(hidden)]
-    pub fn seeded(self, seed: Option<Seed>) -> Self {
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+    pub fn seeded(mut self, seed: Option<Seed>) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            use exact_game_session::Seed as S;
+            let shared = match seed {
+                Some(Seed::StampLate) => Some(S::StampLate),
+                Some(Seed::FocusKeepsHeld) => Some(S::FocusKeepsHeld),
+                Some(Seed::PointerRoundsAway) => Some(S::PointerRoundsAway),
+                Some(Seed::ContactKeepsPress) => Some(S::ContactKeepsPress),
+                _ => None,
+            };
+            self.session.seed = shared.or(self.session.seed);
+            if seed == Some(Seed::UnstatedTakesInput) && !self.takes {
+                let installed = self.session.devices(Bindings::new());
+                self.takes = installed.is_ok();
+            }
+        }
         World { seed, ..self }
     }
 
@@ -393,78 +400,39 @@ impl World {
         Ok(self.session.take(reader, f)?)
     }
 
-    fn join(&mut self, at: Tick) -> Result<(), String> {
-        for (id, device) in [
-            (KEYS, Device::keyboard("keys")),
-            (MOUSE, Device::pointer("mouse")),
-        ] {
-            let joined = self.hub.join(id, device, Some(Player(0)), at);
-            joined.map_err(|e| format!("{e:?}"))?;
-        }
-        Ok(())
-    }
-
-    /// The controls held down, each as the hub last read it.
+    /// The controls held down, each as the session last read them.
     pub fn held(&self) -> &[Held] {
-        &self.held
+        self.session.held()
     }
 
-    /// Keeps what a raw event leaves held, as the hub keeps it: a contact from its
-    /// first down, at its latest position, until it ends.
-    fn keep(&mut self, raw: &RawEvent) {
-        let (held, down) = match raw {
-            RawEvent::Key { code, down } => (Held::Key(code.clone()), *down),
-            RawEvent::PointerButton { button, down } => (Held::Button(*button), *down),
-            RawEvent::Pointer(pointer) => {
-                let at = self.held.iter().position(|h| matches!(h, Held::Contact(_)));
-                let moves = !self.is(Seed::ContactKeepsPress);
-                match (at, pointer.phase) {
-                    (None, Phase::Down) => self.held.push(Held::Contact(*pointer)),
-                    (Some(at), Phase::Up | Phase::Cancel) => drop(self.held.remove(at)),
-                    (Some(at), _) if moves => self.held[at] = Held::Contact(*pointer),
-                    _ => {}
-                }
-                return;
-            }
-            _ => return,
-        };
-        self.held.retain(|h| *h != held);
-        self.held.extend(down.then_some(held));
-    }
-
-    /// Translates a device event through the bindings, stamped with the next tick,
-    /// and keeps what is held.
-    fn admit(&mut self, event: Event) -> Result<Vec<InputEvent>, String> {
-        let at = Tick(self.sim().tick().0 + u64::from(self.is(Seed::StampLate)));
-        let away = self.is(Seed::PointerRoundsAway);
-        let seat = self.session.seat(VIEW)?;
-        let scale = [seat.scale as f64, 1.0][usize::from(self.is(Seed::PointerInPixels))];
-        let view_size = [seat.size.width, seat.size.height].map(|v| units(v as f64, away) as u32);
-        let (id, raw) = match event {
-            Event::Key(code, down) => (KEYS, RawEvent::Key { code, down }),
-            Event::Button(button, down) => (MOUSE, RawEvent::PointerButton { button, down }),
-            Event::Pointer(at_pixels, phase) => {
-                let position = at_pixels.map(|v| units(v / scale, away));
-                let pointer = Pointer {
-                    position,
-                    view_size,
-                    view: VIEW.0,
+    /// Hands a device event to the session, which admits what it means at the
+    /// next tick; a game that states no bindings is handed none. A pointer is in
+    /// pixels of the view, at the view's scale.
+    fn admit(&mut self, event: Event) -> Result<(), String> {
+        if !self.takes && !matches!(event, Event::Rebind(_)) {
+            return Ok(());
+        }
+        let device = match event {
+            Event::Key(code, down) => DeviceEvent::Key(code, down),
+            Event::Button(button, down) => DeviceEvent::Button(button, down),
+            Event::Pointer(at, phase) => {
+                let scale = self.session.seat(VIEW)?.scale as f64;
+                let ratio = [scale, 1.0][usize::from(self.is(Seed::PointerInPixels))];
+                let (view, origin) = (VIEW, [0.0; 2]);
+                DeviceEvent::Pointer(At {
+                    view,
+                    at,
+                    origin,
+                    ratio,
                     phase,
-                    ray: None,
-                };
-                (MOUSE, RawEvent::Pointer(pointer))
+                })
             }
-            Event::Focus(false) if !self.is(Seed::FocusKeepsHeld) => {
-                self.held.clear();
-                let mut released = self.hub.lost(KEYS, at);
-                released.extend(self.hub.lost(MOUSE, at));
-                self.join(at)?;
-                return Ok(released);
-            }
-            _ => return Ok(vec![]),
+            Event::Focus(focused) => DeviceEvent::Focus(focused),
+            Event::Pad(index, pad) => DeviceEvent::Pad(index, pad),
+            Event::Rebind(bindings) => return Ok(self.session.rebind(bindings)?),
+            _ => return Ok(()),
         };
-        self.keep(&raw);
-        Ok(self.hub.raw(id, raw, at))
+        Ok(self.session.device(device)?)
     }
 
     /// Takes one event. Sizes are coalesced: the last before a turn or a pointer
@@ -498,27 +466,21 @@ impl World {
                 if pointer && !self.is(Seed::PointerBeforeSize) {
                     self.follow()?;
                 }
-                let dropped = self.is(Seed::InputDropped);
-                for event in self.admit(event)?.into_iter().filter(|_| !dropped) {
-                    self.session.input(event)?;
+                if !self.is(Seed::InputDropped) {
+                    self.admit(event)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Tells a fresh hub what a save's resume data says was held, as the hub of
-    /// the run that saved last read it; the world already holds what they pressed,
-    /// so what the hub translates is not admitted.
-    pub fn resume(&mut self, held: Vec<Held>) {
-        for held in held {
-            let (id, raw) = match held {
-                Held::Key(code) => (KEYS, RawEvent::Key { code, down: true }),
-                Held::Button(button) => (MOUSE, RawEvent::PointerButton { button, down: true }),
-                Held::Contact(pointer) => (MOUSE, RawEvent::Pointer(pointer)),
-            };
-            self.keep(&raw);
-            self.hub.raw(id, raw, self.sim().tick());
+    /// Tells the session what a save's resume data says was held, as the run that
+    /// saved last read it; nothing is admitted. Refuses resume data the session
+    /// refuses, and any held for a game that states no bindings.
+    pub fn resume(&mut self, held: Vec<Held>) -> Result<(), String> {
+        match self.takes || !held.is_empty() {
+            true => Ok(self.session.resume(held)?),
+            false => Ok(()),
         }
     }
 

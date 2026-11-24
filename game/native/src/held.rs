@@ -6,6 +6,7 @@ use exact_game_core::Tick;
 use exact_game_core::{data, Game, InputEvent, InputKind, Player, Pointer, PointerPhase as Phase};
 use exact_game_input::PointerButton;
 use exact_game_render_core::LookReport;
+use exact_game_session::{GamepadAxis as Axis, GamepadButton as PadButton, Pad};
 use exact_gpu_device::Frame;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ pub enum Line {
     Draw(f32),
 }
 
-const GRAMMAR: &str = "write `<tick> key <Code> down|up`, `button <Name> down|up`, `pointer <x> <y> down|move|up|cancel`, `focus lost|gained`, `size <W>x<H> <scale>`, `args <hex>` or `draw <phase>`";
+const GRAMMAR: &str = "write `<tick> key <Code> down|up`, `button <Name> down|up`, `pointer <x> <y> down|move|up|cancel`, `pad <index> joined <player>|left`, `pad <index> button <Name> down|up`, `pad <index> axis <Name> <value>`, `focus lost|gained`, `size <W>x<H> <scale>`, `args <hex>` or `draw <phase>`";
 
 fn line(words: &[&str]) -> Option<Line> {
     let signed = |w: &str| w.parse::<f64>().ok().filter(|v| v.is_finite());
@@ -36,6 +37,7 @@ fn line(words: &[&str]) -> Option<Line> {
             let phase = [Phase::Down, Phase::Move, Phase::Up, Phase::Cancel][phase(p)?];
             Event::Pointer([signed(x)?, signed(y)?], phase)
         }
+        ["pad", index, ref pad @ ..] => Event::Pad(index.parse().ok()?, pad_event(pad)?),
         ["focus", "lost"] => Event::Focus(false),
         ["focus", "gained"] => Event::Focus(true),
         ["size", size, scale] => {
@@ -52,6 +54,21 @@ fn line(words: &[&str]) -> Option<Line> {
         _ => return None,
     };
     Some(Line::Event(event))
+}
+
+fn pad_event(words: &[&str]) -> Option<Pad> {
+    let down = |w: &str| ["up", "down"].iter().position(|d| *d == w).map(|i| i == 1);
+    Some(match *words {
+        ["joined", player] => Pad::Joined(Player(player.parse().ok()?)),
+        ["left"] => Pad::Left,
+        ["button", name, d] => Pad::Button(PadButton::parse(name)?, down(d)?),
+        ["axis", name, value] => Pad::Axis(Axis::parse(name)?, axis(value)?),
+        _ => return None,
+    })
+}
+
+fn axis(value: &str) -> Option<f32> {
+    value.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
 /// Reads a script: one step a line, `<tick> <step>`, in tick order; `#` starts a
@@ -78,17 +95,20 @@ pub fn script(text: &str) -> Result<Vec<(u64, Line)>, String> {
 
 /// Where a save's resume data is: beside it, with `.devices` added to its name.
 /// Its first line, `resume <digest> <tick> <count>`, names the save it was written
-/// with and how many controls were held; then one line each, `key <Code>`,
-/// `button <Name>` or `contact <x> <y> <width> <height>` (in sixty-fourths of a
-/// point), so that a run that loads the save releases them as the run that wrote
-/// it would have.
+/// with and how many lines follow; then one line each, `key <Code>`,
+/// `button <Name>`, `contact <x> <y> <width> <height>` (in sixty-fourths of a
+/// point), and for each pad in the order it joined `pad <index> joined <player>`,
+/// then `pad <index> button <Name>` and `pad <index> axis <Name> <value>` (its last
+/// raw value), so that a run that loads the save releases them as the run that
+/// wrote it would have. Resume data with no `pad` line holds no pad.
 pub fn devices(save: &Path) -> PathBuf {
     let mut path = save.as_os_str().to_owned();
     path.push(".devices");
     path.into()
 }
 
-fn resume_text(save: &[u8], tick: u64, held: &[Held]) -> String {
+fn resume_text(save: &[u8], tick: u64, held: &[Held], pads: bool) -> String {
+    let held: Vec<&Held> = held.iter().filter(|h| pads || !is_pad(h)).collect();
     let mut text = format!("resume {:016x} {tick} {}\n", hash(save), held.len());
     for held in held {
         text += &match held {
@@ -99,6 +119,9 @@ fn resume_text(save: &[u8], tick: u64, held: &[Held]) -> String {
                 view_size: [w, h],
                 ..
             }) => format!("contact {x} {y} {w} {h}\n"),
+            Held::Pad(i, Player(p)) => format!("pad {i} joined {p}\n"),
+            Held::PadButton(i, b) => format!("pad {i} button {}\n", b.as_str()),
+            Held::PadAxis(i, a, v) => format!("pad {i} axis {} {v}\n", a.as_str()),
         };
     }
     text
@@ -125,6 +148,9 @@ fn resume_data(path: &Path, bytes: &[u8], tick: u64, unchecked: bool) -> Result<
             phase: Phase::Down,
             ray: None,
         })),
+        ["pad", i, "joined", p] => Some(Held::Pad(i.parse().ok()?, Player(p.parse().ok()?))),
+        ["pad", i, "button", b] => Some(Held::PadButton(i.parse().ok()?, PadButton::parse(b)?)),
+        ["pad", i, "axis", a, v] => Some(Held::PadAxis(i.parse().ok()?, Axis::parse(a)?, axis(v)?)),
         _ => None,
     };
     let held: Vec<Held> = lines
@@ -144,6 +170,13 @@ fn resume_data(path: &Path, bytes: &[u8], tick: u64, unchecked: bool) -> Result<
         _ => "does not begin `resume <digest> <tick> <count>`".into(),
     };
     Err(refuse(why))
+}
+
+fn is_pad(held: &Held) -> bool {
+    matches!(
+        held,
+        Held::Pad(..) | Held::PadButton(..) | Held::PadAxis(..)
+    )
 }
 
 fn hash(bytes: &[u8]) -> u64 {
@@ -236,7 +269,7 @@ pub fn run_on<G: Game>(
         (None, false) => Box::new(()),
     };
     let mut world = World::new(session, options.bindings.clone(), display)?.seeded(command.seed);
-    world.resume(held);
+    world.resume(held)?;
     let consumes = options.start.consumes();
     if let Some(make) = consumes {
         let reader = world.reader();
@@ -416,7 +449,7 @@ pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<Stri
         write(path, &save)?;
         write(
             &devices(path),
-            resume_text(&save, tick, world.held()).as_bytes(),
+            resume_text(&save, tick, world.held(), !world.is(Seed::PadsNotWritten)).as_bytes(),
         )?;
     }
     Ok(match (command.hash, &drawn.sound) {

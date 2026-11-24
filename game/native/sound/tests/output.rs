@@ -118,7 +118,7 @@ fn at_rest(
     let start = exact_game_native::Start::<Sounding>::new(exact_game_web_sounding::IDENTITY, args);
     let mut session = start.session(None)?;
     session.attach(exact_game_native::VIEW, [160.0, 120.0], 1.0)?;
-    let mut world = World::new(session, exact_game_native::Bindings::new(), Box::new(()))?;
+    let mut world = World::new(session, None, Box::new(()))?;
     let reader = world.reader();
     let mut heard = heard_by(reader.clone(), recorder, false);
     heard.seed = seed;

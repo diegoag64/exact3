@@ -34,7 +34,7 @@ fn one_a_held_run_writes_the_digest_the_browser_pins() -> Check {
     let options = Options {
         title: "Sounding",
         start,
-        bindings: exact_game_input::Bindings::new(),
+        bindings: None,
         size: [160.0, 120.0],
     };
     let command = Command::parse(["--held", "--ticks", "600", "--hash"].map(String::from))?;

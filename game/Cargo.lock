@@ -576,6 +576,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-2d",
  "exact-game-core",
+ "exact-game-input",
  "exact-game-mesh",
  "exact-game-render-core",
 ]
@@ -780,6 +781,8 @@ name = "exact-game-session"
 version = "0.1.0"
 dependencies = [
  "exact-game-core",
+ "exact-game-drift",
+ "exact-game-input",
  "exact-game-render-core",
  "exact-gpu-device",
 ]

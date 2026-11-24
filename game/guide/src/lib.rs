@@ -653,7 +653,7 @@ pub fn window() -> Options<GuideGame> {
     Options {
         title: "Guide",
         start,
-        bindings: bindings(),
+        bindings: Some(bindings()),
         size: [640.0, 360.0],
     }
 }

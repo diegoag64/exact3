@@ -249,7 +249,7 @@ What goes wrong: every profile checks accidental integer overflow and reports â€
 
 The one thing to know is that a game reads named player actions and axes; a host turns physical controls into those names.
 
-Build one `Bindings` table per control scheme. `pressed` and `released` are edges, `held` is a level, and `axis` returns two components. Use `pressed` for fast taps. `Player(0)` is merely the first player; bind every participating player.
+Build one `Bindings` table per control scheme, and state it once, as `pub fn bindings() -> Bindings` beside the game's `IDENTITY`: the window's `Options` takes it as `Some(bindings())`, and so will the page's export. A game that states none (`None`) takes no device input; `Some` of empty bindings takes pointer contacts and binds no action. A host hands the session its device events (keys by `code`, the pointer in the host's pixels, a pad's buttons and axes, focus), and the session applies the bindings: what they mean is admitted at the next tick, a loss of focus releases everything held, and a rebinding (`Session::rebind`) releases what it no longer binds as it was, at the tick it is applied. `pressed` and `released` are edges, `held` is a level, and `axis` returns two components. Use `pressed` for fast taps. `Player(0)` is merely the first player; bind every participating player.
 
 Keyboard names are W3C `KeyboardEvent.code` values. Pointer buttons use `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseBack`, and `MouseForward`; standard-layout pad buttons and axes use `Gamepad*`. `Control::ALL` is the complete table, so tools and documentation print the engine's accepted names rather than keeping another list.
 
@@ -823,7 +823,7 @@ What goes wrong: explicit advance under the live clock says â€œclock live; fix: 
 
 The one thing to know is that the native host runs the same world as the page, and a held run draws the same frames every time.
 
-`exact_game_native::run` takes the game's `Options` (its start, made from the game's `Identity` and its arguments, with its seed and the producers that draw it; its `Bindings`; its view's size in points) and reads the command line. A save carries the identity, and a load of another game's save is refused. With no flags it opens a window. The window's thread only forwards events; a world thread owns the world and the device, ticks, draws and presents in turn, and rests, submitting nothing, while nothing changes. Keys reach the world through the game's `Bindings` by their W3C names, and a pointer arrives in sixty-fourths of a point of the view.
+`exact_game_native::run` takes the game's `Options` (its start, made from the game's `Identity` and its arguments, with its seed and the producers that draw it; its `Bindings`; its view's size in points) and reads the command line. A save carries the identity, and a load of another game's save is refused. With no flags it opens a window. The window's thread only forwards events; a world thread owns the world and the device, ticks, draws and presents in turn, and rests, submitting nothing, while nothing changes. The window hands its keys (by their W3C names), buttons, pointer and focus to the session, which applies the game's `Bindings` as section 4 says; a pointer arrives in sixty-fourths of a point of the view.
 
 To hear registered sounds, define the same `Audio` bank the page exports and install `exact_game_native_sound::consumer` on `Start`, as below. The live window opens the system's default output after the first turn; a held run opens no device and records the rendered samples' digest.
 
@@ -842,7 +842,7 @@ pub fn window() -> Options<GuideGame> {
     Options {
         title: "Guide",
         start,
-        bindings: bindings(),
+        bindings: Some(bindings()),
         size: [640.0, 360.0],
     }
 }

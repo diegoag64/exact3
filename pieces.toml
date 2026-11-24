@@ -1938,7 +1938,7 @@ check = "cargo test --manifest-path game/session/Cargo.toml"
 seeded = "cargo test --manifest-path game/session/Cargo.toml seeded_"
 interface = "game/session/src/lib.rs"
 ceiling = 1650
-grow = []
+grow = [[110, "The device rules both hosts share: the hub, what is held with its resume data, focus loss and a pointer's units"]]
 
 # Post effects a view names: the schedule composed from them, their parameters and the built-in effects.
 [[piece]]

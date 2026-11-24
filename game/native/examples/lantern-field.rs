@@ -19,7 +19,7 @@ fn main() -> std::process::ExitCode {
     run::<LanternField>(Options {
         title: "Lantern Field",
         start,
-        bindings: bindings(),
+        bindings: Some(bindings()),
         size,
     })
 }
