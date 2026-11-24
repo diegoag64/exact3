@@ -5,6 +5,9 @@ use exact_kernel::{Kernel, NodeType};
 use exact_plan::{asm::Asm, builder::PlanBuilder, Items, Plan, Stdlib, TypeKind};
 use std::cell::Cell;
 
+#[path = "../vm/demand_tests.rs"]
+mod demand;
+
 // Count actual resource-validation entries, not elapsed time or a duplicate
 // traversal. Zero entries means the 25k list cannot be walked by check_shape.
 thread_local! {

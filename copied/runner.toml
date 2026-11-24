@@ -111,7 +111,20 @@ check = "cargo test -p exact-runner --no-fail-fast"
 gate = false
 reason = "The complete integration suite moves hourly: 16.5 to 18.4 s in edit samples, 28.269 s including the current rebuild under shared load. Request classification and surface-record behavior block alongside the recorded differential subset. Full library, app and locale suites run hourly; rebuilding the library test harness alone costs 8.884 to 11.475 s in edit samples."
 package = "exact-runner"
-paths = ["grants/tests/fixtures/grants.json", "host/web-js/conformance/heads-tabs.contract"]
+paths = [
+    "grants/tests/fixtures/grants.json",
+    "host/web-js/conformance/heads-tabs.contract",
+    "semantics/corpus/edge/body-reads-clock-derive.contract",
+    "semantics/corpus/numbers/refuse-boot.contract",
+    "semantics/corpus/numbers/refuse-derive.contract",
+    "semantics/corpus/properties/value-refusals.contract",
+    "semantics/corpus/resources/primitive.contract",
+    "semantics/corpus/timers/refused-fire-keeps-time.contract",
+    "semantics/difftest/src/gen",
+    "semantics/difftest/src/observe.rs",
+    "semantics/difftest/src/oracle.rs",
+    "semantics/difftest/src/rng.rs",
+]
 warm_wall_seconds = 4.073
 warm_exit_status = 0
 warm_result = "1230 passed, 1 ignored"
