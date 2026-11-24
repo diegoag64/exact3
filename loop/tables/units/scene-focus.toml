@@ -1,0 +1,12 @@
+check = "cargo test -p exact-scene-focus"
+measured_ms = 1411
+budget_ms = 2900
+readings_ms = [1411, 1218, 1221, 1228, 1229]
+
+gate = true
+
+package = "exact-scene-focus"
+
+paths = ["scene/build.rs", "scene/image_body.rs", "scene/native_build.rs", "scene/vector_build.rs", "scene/tables/scene.json", "engine/host", "tools/browser/cargo.rs"]
+
+reason = "The focus tests read the shared scene generator, its table, the selected producer and the ordinary host interface."

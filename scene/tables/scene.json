@@ -3182,6 +3182,30 @@
     "safe-area": "https://developer.apple.com/documentation/uikit/uiview/safearealayoutguide",
     "external": "https://developer.apple.com/documentation/uikit/uiapplication/open(_:options:completionhandler:)"
   },
+  "focus_extension": {
+    "tag": 1,
+    "kinds": {
+      "rank": 1,
+      "composite": 2,
+      "remove_composite": 3
+    },
+    "policy": ["vertical", "both", "wrap", "ends", "container", "discoverable", "activate", "structural"],
+    "node_flags": {
+      "scope": 26,
+      "hidden": 27,
+      "inert": 28,
+      "aria_disabled": 29,
+      "negative": 30,
+      "tab_stop": 31
+    },
+    "records": [
+      {"name": "FocusEnvelope", "fields": [["tag", "u32"], ["bytes", "u32"]]},
+      {"name": "FocusRow", "fields": [["kind", "u32"], ["bytes", "u32"], ["owner", "u64"]]},
+      {"name": "FocusRank", "fields": [["value", "i64"]]},
+      {"name": "FocusComposite", "fields": [["preferred", "u64"], ["start", "u32"], ["removed", "u32"]]},
+      {"name": "FocusMember", "fields": [["key", "u64"]]}
+    ]
+  },
   "vector_version": 100,
   "typography_vector_version": 104,
   "native_vector_version": 105,

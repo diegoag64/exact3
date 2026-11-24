@@ -11,6 +11,7 @@ pub struct Tree {
     pub removed: BTreeMap<Key, Position>,
     pub zero_width: BTreeSet<Key>,
     pub member_positions: BTreeMap<(Key, Key), u32>,
+    pub member_owners: BTreeMap<Key, Key>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -35,10 +36,12 @@ impl Tree {
         if let Some(old) = self.members.remove(&owner) {
             for key in old {
                 self.member_positions.remove(&(owner, key));
+                self.member_owners.remove(&key);
             }
         }
         for (slot, &key) in keys.iter().enumerate() {
             assert!(self.member_positions.insert((owner, key), slot as u32).is_none());
+            assert!(self.member_owners.insert(key, owner).is_none());
         }
         self.members.insert(owner, keys);
     }
@@ -202,13 +205,17 @@ impl Snapshot for Reader<'_> {
     fn node(&self, key: Key) -> Option<Node> {
         self.read(Some(key));
         let mut node = self.tree.items.get(&key)?.node;
+        node.member_of = self.tree.member_owners.get(&key).copied();
         match self.seed {
             Seed::Hidden => node.hidden = false,
             Seed::Inert => node.inert = false,
             Seed::Disabled => node.disabled = false,
             Seed::Boundary => node.boundary = false,
             Seed::Geometry if self.tree.zero_width.contains(&key) => node.hidden = true,
-            Seed::Composite => node.composite = None,
+            Seed::Composite => {
+                node.composite = None;
+                node.member_of = None;
+            }
             Seed::GlobalRanks => node.nested_ranks = None,
             Seed::DropAriaDisabled if node.aria_disabled => node.disabled = true,
             Seed::SkipVirtual => {

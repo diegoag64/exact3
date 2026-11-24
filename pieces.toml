@@ -2002,6 +2002,8 @@ seeded = "cargo test -p exact-scene-focus seeded_"
 ceiling = 320
 grow = [
   [141, "Add scoped rank traversal, composite queries and resumable focus addresses and positions."],
+  [1140, "Publish typed sparse focus facts and apply member splices and scoped rank indexes atomically."],
+  [1005, "Keep the producer in its link unit, stage focus facts through acknowledgement, derive former positions and index composite edits without renumbering retained members. The focus piece has 2606 counted source lines."],
 ]
 
 [[piece]]

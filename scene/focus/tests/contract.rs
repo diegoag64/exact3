@@ -255,6 +255,8 @@ fn generated(seed: u64) -> Tree {
         let parent = parents[((bits >> 20) as usize) % parents.len()];
         let node = Node {
             position: None,
+            member_of: None,
+            structural_children: false,
             children: 0,
             focusable: bits & 1 != 0,
             editable: bits & 2 != 0,
@@ -335,6 +337,8 @@ fn expected(tree: &Tree, query: Query) -> Result<Vec<Key>, ReadError> {
     fn suitable(node: Node) -> bool {
         let Node {
             position: _,
+            member_of: _,
+            structural_children: _,
             children: _,
             focusable,
             editable: _,
@@ -512,7 +516,7 @@ fn measured_query(
     let result = find(reader, query, land);
     let reads = reader.counts.get().reads - before;
     eprintln!("{query:?}: {reads}/{ceiling} logical reads, {:?}", started.elapsed());
-    assert!(reads <= ceiling);
+    assert!(reads <= ceiling, "{query:?} read {reads}, cap {ceiling}");
     result
 }
 

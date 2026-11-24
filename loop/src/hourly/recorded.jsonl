@@ -504,6 +504,8 @@
 {"command":"cargo test -p exact-scene-focus","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-scene-focus --test product_bytes -- --ignored --nocapture","seconds":9.11,"build_seconds":0.08,"evidence":"measured"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-session","seconds":0.405,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-scene-focus --test host_publication -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-scene-focus --test publication awaited_membership_edits_skip_retained_child_edges -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-audio-player","seconds":0.556,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-native-sound --lib --test ring --test output","seconds":0.784,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-sound","seconds":0.325,"build_seconds":0.0,"evidence":"apportioned"}

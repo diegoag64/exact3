@@ -1261,7 +1261,13 @@ dependencies = [
 name = "exact-scene-focus"
 version = "0.1.0"
 dependencies = [
+ "contract",
+ "exact-engine-host",
  "exact-kernel",
+ "exact-runner",
+ "exact-scene",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

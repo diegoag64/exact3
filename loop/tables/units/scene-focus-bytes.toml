@@ -2,6 +2,6 @@ check = "cargo test -p exact-scene-focus --test product_bytes -- --ignored --noc
 
 gate = false
 
-paths = ["scene/focus"]
+paths = ["scene/focus", "apps/hello/app.contract", "tools/browser/cargo.rs"]
 
-reason = "The fixture builds and executes five stripped binaries to measure the optional focus reader."
+reason = "Stripped hostless products built from compiled plans compare sections and publication records across publisher selection."
