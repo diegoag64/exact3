@@ -9,7 +9,8 @@ fn seeded_ceiling_and_ratio_growth_are_refused() {
     assert!(ceiling(101, 100).is_err());
     assert!(ceiling(99, 100).is_ok());
     assert!(law(4., 2., Some(3.)).is_err());
-    assert!(law(2., 2., Some(3.)).is_err());
+    assert!(law(1.8, 2., Some(3.)).is_err());
+    assert!(law(1.95, 2., Some(3.)).is_ok());
     assert!(law(3., 2., Some(3.)).is_ok());
     assert!(law(3.3, 2., Some(3.)).is_err());
     assert!(law(3.149, 2., Some(3.)).is_ok());

@@ -377,7 +377,10 @@ fn obligation(ratio: f64, bound: f64, awaited: Option<f64>) -> Result<(), String
         return Err("invalid awaited bound; record a finite failing ratio".into());
     }
     match awaited {
-        Some(_) if ratio <= bound => Err("law now holds; remove its awaited entry".into()),
+        // Within replay noise of its bound an awaited law would hold in one run and fail in the next.
+        Some(_) if ratio <= bound * (1. - RATIO_NOISE) => {
+            Err("law now holds; remove its awaited entry".into())
+        }
         None if ratio > bound => Err(format!("ratio {ratio} exceeds law {bound}; fix the engine")),
         _ => Ok(()),
     }
