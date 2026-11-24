@@ -6,20 +6,12 @@ use exact_scene_focus::{
 };
 use std::time::Instant;
 
-fn boot(source: &str) -> Runner<()> {
-    let plan = contract::compile(source).unwrap_or_else(|e| panic!("{e:?}"));
-    Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap()
-}
+#[path = "publication/fixture.rs"]
+mod fixture;
+use fixture::{boot, id};
 
 fn prop(id: u32, prop: PropId, value: impl Into<PropValue>) -> Op {
     Op::SetProp { id, prop, value: value.into() }
-}
-
-fn id(kernel: &Kernel, test: &str) -> u32 {
-    kernel
-        .node_by_key(kernel.find_first_by_test_id(test).unwrap_or_else(|| panic!("{test}")))
-        .unwrap()
-        .id
 }
 
 fn key(kernel: &Kernel, id: u32) -> Key {

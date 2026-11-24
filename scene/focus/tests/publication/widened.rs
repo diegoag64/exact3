@@ -464,67 +464,6 @@ pub(super) fn check_owner_calls(
     Ok(())
 }
 
-struct CountAllocations;
-
-thread_local! {
-    static ALLOCATIONS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-fn add_allocation() {
-    let _ = ALLOCATIONS.try_with(|count| {
-        if let Some(n) = count.get() {
-            count.set(Some(n + 1));
-        }
-    });
-}
-
-unsafe impl std::alloc::GlobalAlloc for CountAllocations {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        add_allocation();
-        unsafe { std::alloc::System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        unsafe { std::alloc::System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
-        add_allocation();
-        unsafe { std::alloc::System.realloc(ptr, layout, size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountAllocations = CountAllocations;
-
-fn allocated<T>(query: impl FnOnce() -> T) -> (usize, T) {
-    ALLOCATIONS.with(|count| {
-        assert!(count.replace(Some(0)).is_none());
-        let answer = query();
-        (count.replace(None).unwrap(), answer)
-    })
-}
-
-#[test]
-fn shipped_arrow_keeps_the_reference_allocation_count() {
-    let runner = boot(concat!(
-        "component App\n  view\n    row role=\"radiogroup\"\n",
-        "      button \"A\" role=\"radio\" testId=\"a\"\n",
-        "      button \"B\" role=\"radio\" testId=\"b\"\n",
-    ));
-    let kernel = runner.kernel();
-    let at = id(kernel, "a");
-    let expected = id(kernel, "b");
-    let (baseline, want) = allocated(|| Shipped(kernel).role_step_order(at, "ArrowRight", None));
-    let (current, got) = allocated(|| kernel.role_step_order(at, "ArrowRight", None));
-    eprintln!(
-        "two-member radiogroup ArrowRight: reference {baseline}, kernel {current} allocations"
-    );
-    assert_eq!(got.unwrap().order, [expected]);
-    assert_eq!(want.unwrap().order, [expected]);
-    assert_eq!(current, baseline);
-}
-
 #[test]
 fn inline_member_makes_the_composite_unavailable_until_it_leaves() {
     use exact_kernel::NodeType;

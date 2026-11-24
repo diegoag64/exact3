@@ -8,11 +8,17 @@ describe('counted turn work',()=>{
 let browser,server,temp,html,releaseHTML;
 function once(s,a,b){if(s.split(a).length!==2)throw Error('counter or seed requires one hook: '+a);return s.replace(a,b)}
 const pause=ms=>new Promise(done=>setTimeout(done,ms));
-const present=expression=>`new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(${expression}))))`;
+const present=(expression,ready)=>`new Promise(done=>{
+  const read=()=>{if(${ready})done(${expression});else requestAnimationFrame(read);};
+  requestAnimationFrame(()=>requestAnimationFrame(read));
+})`;
 const list="[...document.querySelectorAll('[data-testid=rows]')].find(n=>!n.closest('[inert]'))";
-const slots="[...rows.querySelectorAll('[aria-posinset][aria-setsize]')]";
+const slotSelector='[aria-posinset][aria-setsize]';
+const slots=`[...rows.querySelectorAll('${slotSelector}')]`;
 async function shownRows(evaluate,n){
-  const actual=await evaluate(present(`(()=>{const rows=${list};return {windowed:!!rows.firstElementChild?._windowRail,rows:[...rows.children].length,slots:${slots}.map(slot=>[Number(slot.getAttribute('aria-posinset')),Number(slot.getAttribute('aria-setsize'))])};})()`));
+  // The rail can exist before layout gives a newly shown list its first slots.
+  const ready=`(()=>{const rows=${list};return rows&&(${n}===0||!rows.firstElementChild?._windowRail||rows.querySelector('${slotSelector}'));})()`;
+  const actual=await evaluate(present(`(()=>{const rows=${list};return {windowed:!!rows.firstElementChild?._windowRail,rows:[...rows.children].length,slots:${slots}.map(slot=>[Number(slot.getAttribute('aria-posinset')),Number(slot.getAttribute('aria-setsize'))])};})()`,ready));
   if(!actual.windowed){expect(actual.rows).toBe(n);return;}
   if(n)expect(actual.slots.length).toBeGreaterThan(0);
   expect(actual.slots.length).toBeLessThanOrEqual(Math.min(n,12));

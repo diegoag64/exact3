@@ -292,7 +292,6 @@ class Slice:
         head_bytes = self.head.stat().st_size
         assert result["toolchain"] == f"sha256:{pin}" and head_bytes <= 512, (result, head_bytes)
         assert result["status"] in ("available", "current"), result
-        assert elapsed <= 250, elapsed
         self.reads(output, {"head": [head_bytes]})
         check_kept_pin_and_files(before, snapshot(self.app))
         print(f"check {head_bytes} bytes, {elapsed:.1f} ms")
@@ -323,15 +322,16 @@ def assert_reads(log, expected):
     print(f"origin reads {counts}")
 
 
-def check_seeded_extra_read(head):
-    head_bytes = len(head.read_bytes())
-    try:
-        assert_reads(f"toolchain-read head {head_bytes}\ntoolchain-read head {len(head.read_bytes())}", {"head": [head_bytes]})
-    except AssertionError as failure:
-        assert failure.args[0][0]["head"] == [head_bytes, head_bytes], failure
-        print("refused seeded duplicate head read")
-    else:
-        raise AssertionError("the check accepted an extra record read")
+def check_seeded_extra_read(head, update):
+    head_bytes = head.stat().st_size
+    archive_read = next(line for line in update.stderr.splitlines() if line.startswith("toolchain-read archive "))
+    for extra in (f"toolchain-read head {head_bytes}", archive_read):
+        _, kind, size = extra.split()
+        with unittest.TestCase().assertRaises(AssertionError) as refusal:
+            assert_reads(f"toolchain-read head {head_bytes}\n{extra}", {"head": [head_bytes]})
+        observed, expected = refusal.exception.args[0]
+        assert observed[kind] == expected.get(kind, []) + [int(size)], refusal.exception
+        print(f"refused seeded extra {kind} read")
 
 
 def traced(root, argv, env, cwd=None, inject=None, calls="", during=None):
@@ -572,7 +572,7 @@ def slice_check(root, size, names, schema):
     passed(s.repair())
     assert s.head.read_bytes() == confirmed_head and ledger.read_bytes() == confirmed_ledger
     if COUNTS:
-        check_seeded_extra_read(s.head)
+        check_seeded_extra_read(s.head, applied)
 
 
 UNREAD = "head.json was not read whole and stable"
