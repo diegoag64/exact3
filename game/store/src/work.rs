@@ -23,10 +23,20 @@ macro_rules! counts {
 
         /// Work counted since the last reset. Every reading is zero in a release
         /// build, where [`Counters::COUNTED`] is false.
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct Counters {
             #[cfg(debug_assertions)]
             values: [u64; KINDS],
+        }
+
+        // Written out: an array longer than 32 has no derived default.
+        impl Default for Counters {
+            fn default() -> Self {
+                Counters {
+                    #[cfg(debug_assertions)]
+                    values: [0; KINDS],
+                }
+            }
         }
 
         impl Counters {
@@ -104,6 +114,12 @@ counts! {
     watch_membership_tests = WatchMembershipTests;
     /// Comparisons in the permuted walk's sort.
     sort_comparisons = SortComparisons;
+    /// Guards made over a row: a query's mutable term, `get` and `get_mut`.
+    guards_made = GuardsMade;
+    /// Pages whose every row was marked at once, by a floor.
+    floors_set = FloorsSet;
+    /// Passes that set the marks of a page's rows a dense traversal wrote.
+    mark_passes = MarkPasses;
 }
 
 impl Counters {
@@ -236,6 +252,28 @@ pub enum Fault {
     LookSkipsUntil,
     /// Marks use the tick boundary instead of the present boundary.
     AwakeBeforePresent,
+    /// A dense traversal holds its written columns for its shape's rows alone.
+    DenseShapeHold,
+    /// A dense traversal takes its revision before its first call.
+    DenseRevisionFirst,
+    /// A dense traversal leaves the last row of a page's runs unmarked.
+    DenseSkipLastRow,
+    /// A dense traversal clears a page's cached hash after the page's calls.
+    DenseHashAfter,
+    /// A dense traversal lends a page a capture shares, without copying it.
+    DenseLendShared,
+    /// A dense traversal marks each row at its own revision, with no floor.
+    DenseMarkEachRow,
+    /// A dense traversal keeps entity order under the order test.
+    DenseKeepsOrder,
+    /// A dense traversal reports no change to a watched row.
+    DenseUnwatched,
+    /// A dense traversal lends each run one row short.
+    DenseShortRun,
+    /// A derivation copies a whole page without asking whether it may.
+    DerivePageUnchecked,
+    /// A whole page's derivation makes its rows present before it writes them.
+    DerivePresenceFirst,
 }
 
 impl Fault {
@@ -250,17 +288,31 @@ impl Fault {
                 | Fault::ForgetPoison
                 | Fault::NoFilterHold
                 | Fault::RefineKeepsHolds
+                | Fault::DenseShapeHold
+                | Fault::DenseLendShared
+                | Fault::DerivePresenceFirst
         )
     }
 }
 
 #[cfg(debug_assertions)]
-#[derive(Default)]
 struct Inner {
     values: [Cell<u64>; KINDS],
-    faults: Cell<u64>,
+    faults: Cell<u128>,
     seed: Cell<Option<u64>>,
     ties: RefCell<Vec<Tie>>,
+}
+
+#[cfg(debug_assertions)]
+impl Default for Inner {
+    fn default() -> Self {
+        Inner {
+            values: std::array::from_fn(|_| Cell::new(0)),
+            faults: Cell::new(0),
+            seed: Cell::new(None),
+            ties: RefCell::new(Vec::new()),
+        }
+    }
 }
 
 /// A reduction's tied key and the source location that observed it.
@@ -300,7 +352,7 @@ impl Work {
     #[inline(always)]
     pub fn fault(&self, _fault: Fault) -> bool {
         #[cfg(debug_assertions)]
-        return self.inner.faults.get() & (1 << _fault as u32) != 0;
+        return self.inner.faults.get() & (1u128 << _fault as u32) != 0;
         #[cfg(not(debug_assertions))]
         false
     }
@@ -358,6 +410,11 @@ impl Work {
     /// that the store would have refused. `Fault::NoFilterHold` and
     /// `Fault::RefineKeepsHolds` let a page of a query's filter be released under
     /// the query; the caller releases none while one is iterated.
+    /// `Fault::DenseShapeHold` lets a row a dense traversal lends be reached
+    /// through the store, and `Fault::DenseLendShared` lends a page a capture
+    /// shares; the caller reaches no such row and reads no such capture while the
+    /// slice lives. `Fault::DerivePresenceFirst` makes a page's rows present
+    /// before a derivation writes them; the caller reads no row of one unwound.
     /// `Fault::ForgetPoison` lets a store be used after a component's `Clone` or
     /// `Drop` panicked in it or called back into it; the caller makes no call
     /// that leaves such a store with a row dropped twice or a page retired twice.
@@ -366,6 +423,6 @@ impl Work {
     pub unsafe fn inject_unsound(&self, fault: Fault) {
         self.inner
             .faults
-            .set(self.inner.faults.get() | (1 << fault as u32));
+            .set(self.inner.faults.get() | (1u128 << fault as u32));
     }
 }

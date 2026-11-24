@@ -90,7 +90,11 @@ impl Game for Cubes {
 
     fn tick(w: &mut World, _: &Input, _: &CubesArgs) {
         w.query::<(&Spin, &mut Transform)>()
-            .for_each(|(spin, mut t)| t.0.rotation = (spin.step * t.0.rotation).normalize());
+            .for_each_run(|_, (spins, poses)| {
+                for (spin, t) in spins.iter().zip(poses) {
+                    t.0.rotation = (spin.step * t.0.rotation).normalize();
+                }
+            });
         let seconds = (w.tick().0 + 1) as f32 / 60.0;
         w.query::<(&Orbit, &mut Transform)>()
             .for_each(|(orbit, mut t)| {

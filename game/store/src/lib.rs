@@ -41,7 +41,10 @@
 //!    whose columns are not this store's.
 //! 3. **A reference to a row is under a hold, and a hold for writing excludes every
 //!    other on its rows.** A [`Ref`] or a [`Mut`] owns a hold or is yielded under
-//!    its query's. A query takes all of its holds or none. Hashing, saving and
+//!    its query's, and a slice a dense traversal lends ([`Query::for_each_run`])
+//!    is under its query's, on the whole of each written column, for one call,
+//!    over a page made this store's before the call. A query takes all of its
+//!    holds or none. Hashing, saving and
 //!    [`Store::pages`] hold their whole column for reading, and refuse while a row
 //!    of it is held for writing. [`Term`], [`Fetch`] and [`Reads`] are sealed, so
 //!    no term outside this crate yields a reference. The faults that turn a check
@@ -103,6 +106,7 @@
 
 mod column;
 mod component;
+mod dense;
 mod guard;
 mod holds;
 mod lending;
@@ -116,6 +120,7 @@ mod work;
 
 pub use column::Column;
 pub use component::{listed_slot, Class, Component, Entity, ListId, Listed, Stored};
+pub use dense::{Dense, Run};
 pub use guard::{Mut, Ref};
 pub use holds::At;
 pub use lending::OtherRows;

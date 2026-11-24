@@ -970,3 +970,46 @@ Insert the layer during setup. Declare its `TileLayer` look from `present`, then
 `solid_at`, `overlap`, `ray` and `sweep_box` answer in cell/world units. Their contacts use the collision crate's normal, distance, point, depth and exactness, with the cell coordinate alongside. `Obstacles { layer, entity, on }` lets `kinematic::walk_against` use the same character solver for tiles and world colliders; `ONE_WAY` accepts downward crossings from above. Because `walk_against` needs `&mut World`, clone the `Layer` resource first, then let `Obstacles` borrow that cheap shared-page snapshot, as `walk_on_tiles` does. Collision coordinates must remain within 4,194,304 cells of the origin so adjacent cell edges stay distinct in the collision interface.
 
 Text errors identify a bad legend, ragged rows, an unknown cell spelling or coordinate overflow; correct that input before installing the layer. Numeric tile refusals name these fixes: `E0401` orders rectangle bounds, `E0402` removes unknown flags, `E0403` supplies a valid collision shape, `E0404` reduces collision coordinates, `E0405` supplies a finite ray and positive direction length, and `E0406` splits a layer whose draw-part ids are exhausted.
+
+## 18. When every entity moves
+
+A loop that writes every row it visits can say so. `for_each_run` hands the closure each run of consecutive rows present in every term: the first entity's index and one slice a term, `&[C]` for a term read and `&mut [C]` for one written. A page whose every row matches is one run of 512. In exchange it marks every row of every written term it lends, changed or not, under one revision taken after its last call, and pays for a page once instead of a guard and a mark a row.
+
+Use it where nearly every row is written each tick: a field of spinning cubes, a swarm. Keep `for_each` where a loop writes a few of the rows it visits, as `nudge_the_actor` below does: there the dense form would mark rows that did not change, and every reader of marks (presentation, the pose step, the renderer, the spatial index) would redo their work.
+
+```rust
+pub fn drift_every_dot(world: &World, dx: f32) {
+    world
+        .query::<(&Dot, &mut Transform)>()
+        .for_each_run(|_, (_, poses)| {
+            for pose in poses {
+                pose.0.translation.x += dx;
+            }
+        });
+}
+
+pub fn nudge_the_actor(world: &World, dx: f32) {
+    world
+        .query::<(&Actor, &mut Transform)>()
+        .for_each(|(_, mut pose)| pose.0.translation.x += dx);
+}
+
+#[cfg(debug_assertions)]
+pub fn check_dense_cost_at_two_sizes() {
+    for dots in [8, 64] {
+        let args = GuideArgs {
+            dots,
+            ..GuideArgs::default()
+        };
+        let mut sim = Sim::new::<GuideGame>(args, 7, Identity::default()).unwrap();
+        sim.step(1);
+        sim.reset_counters();
+        sim.edit(|world| drift_every_dot(world, 0.5));
+        let work = sim.counters();
+        assert_eq!(work.guards_made(), 0, "a dense loop makes no guard");
+        assert_eq!(work.mark_passes(), 1, "one pass marks the page");
+    }
+}
+```
+
+What it cannot do is what a slice cannot express. Each written column is held whole while it runs, so reaching another row of one through the world, even one the query does not match, is refused as a conflicting hold, naming both lines; read other columns freely. It cannot change which entities exist, and it takes no `Option<&C>` term. A loop whose result depends on the order of rows within a slice is still caught by the order test (`Sim::permuted`), under which runs are one row long and come in the permuted order, and a development watch on a row inside a run reports its change as a guard's would.

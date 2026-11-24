@@ -19,6 +19,7 @@ pub struct Ref<'w, C> {
 impl<'w, C> Ref<'w, C> {
     /// A guard over a present row of `C`'s column, under a hold already taken.
     pub(crate) fn new(column: &'w Column, index: u32, hold: u32) -> Self {
+        column.shared.work.add(crate::Count::GuardsMade, 1);
         Ref {
             column,
             index,
@@ -68,6 +69,7 @@ impl<'w, C> Mut<'w, C> {
     /// A guard over a present row of `C`'s column, under an exclusive hold: its
     /// own, or a query's when `hold` is [`COVERED`].
     pub(crate) fn new(column: &'w Column, index: u32, hold: u32) -> Self {
+        column.shared.work.add(crate::Count::GuardsMade, 1);
         Mut {
             column,
             index,

@@ -746,8 +746,43 @@ pub fn walk_on_tiles(
 
 // guide:paged:end
 
+// guide:dense
+pub fn drift_every_dot(world: &World, dx: f32) {
+    world
+        .query::<(&Dot, &mut Transform)>()
+        .for_each_run(|_, (_, poses)| {
+            for pose in poses {
+                pose.0.translation.x += dx;
+            }
+        });
+}
+
+pub fn nudge_the_actor(world: &World, dx: f32) {
+    world
+        .query::<(&Actor, &mut Transform)>()
+        .for_each(|(_, mut pose)| pose.0.translation.x += dx);
+}
+
+#[cfg(debug_assertions)]
+pub fn check_dense_cost_at_two_sizes() {
+    for dots in [8, 64] {
+        let args = GuideArgs {
+            dots,
+            ..GuideArgs::default()
+        };
+        let mut sim = Sim::new::<GuideGame>(args, 7, Identity::default()).unwrap();
+        sim.step(1);
+        sim.reset_counters();
+        sim.edit(|world| drift_every_dot(world, 0.5));
+        let work = sim.counters();
+        assert_eq!(work.guards_made(), 0, "a dense loop makes no guard");
+        assert_eq!(work.mark_passes(), 1, "one pass marks the page");
+    }
+}
+// guide:dense:end
+
 /// The section names whose examples the guide check keeps synchronized.
-pub const SECTIONS: [&str; 17] = [
+pub const SECTIONS: [&str; 18] = [
     "shape",
     "state",
     "determinism",
@@ -765,6 +800,7 @@ pub const SECTIONS: [&str; 17] = [
     "window",
     "cost",
     "paged",
+    "dense",
 ];
 
 /// Checks that each named source region occurs unchanged in the guide.
@@ -809,8 +845,8 @@ mod tests {
             "GUIDE.md exceeds 1,050 lines"
         );
         assert!(
-            SOURCE.lines().count() <= 1_000,
-            "guide source exceeds 1,000 lines"
+            SOURCE.lines().count() <= 1_100,
+            "guide source exceeds 1,100 lines"
         );
     }
 
@@ -841,6 +877,8 @@ mod tests {
             .assert();
         #[cfg(debug_assertions)]
         super::check_candidate_cost_at_two_sizes();
+        #[cfg(debug_assertions)]
+        super::check_dense_cost_at_two_sizes();
 
         let mut sim =
             Sim::new::<super::GuideGame>(GuideArgs::default(), 11, Identity::default()).unwrap();

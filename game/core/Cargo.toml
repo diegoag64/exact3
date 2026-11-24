@@ -13,3 +13,8 @@ exact-game-store.workspace = true
 
 [dev-dependencies]
 exact-game-drift.workspace = true
+
+# The dense form's twin games' digest, exported as wasm32 for Bun.
+[[example]]
+name = "dense_digest"
+crate-type = ["cdylib"]

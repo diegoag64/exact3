@@ -188,8 +188,8 @@ pub use diff::{first_difference, first_difference_shallow, Difference, Section};
 pub use exact_game_data::Data;
 pub use exact_game_derive::{components, Data};
 pub use exact_game_store::{
-    Bundle, Class, Component, Counters, Entity, Fault, Fetch, Iter, Kind, ListId, Listed, Mut,
-    Page, Pages, Query, Reads, Ref, Revision, Rows, RowsOwned, Stored, Term,
+    Bundle, Class, Component, Counters, Dense, Entity, Fault, Fetch, Iter, Kind, ListId, Listed,
+    Mut, Page, Pages, Query, Reads, Ref, Revision, Rows, RowsOwned, Run, Stored, Term,
 };
 pub use hier::{Children, HierFault, HierWork, LinkRule, ParentRefused, WorldMatrix};
 #[cfg(debug_assertions)]

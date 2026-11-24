@@ -1,11 +1,13 @@
 //! The copy of the pose step (LLP 1183 §8): an entity in no relation whose
-//! transform changed has its world pose written from it a page at a time.
+//! transform changed has its world pose written from it a page at a time, and a
+//! page whose every row is such an entity, each read as given, as one copy
+//! marked by its floor (LLP 1183.005 P2).
 
 use super::{Hier, HierFault, InHierarchy, Links, Scratch, WorldMatrix, ROOT};
 use crate::math::{Pose, Vec3};
 use crate::pose::{Transform, WorldPose};
 use crate::world::World;
-use exact_game_store::{Count, Pages, Revision, Store, Stored};
+use exact_game_store::{Count, Fault, Pages, Revision, Store, Stored};
 
 /// Writes the world pose of each entity in no relation whose transform was marked
 /// after `since`, a page at a time: its transform composed with the world's, with
@@ -46,30 +48,61 @@ pub(super) fn copy(w: &mut World, since: Revision, s: &mut Scratch) {
         }
     };
     let pose = |t: &Transform| WorldPose(rooted(t.0, hier));
-    w.store.derive_marked(since, pick, pose);
+    let unchecked = w.store.work().fault(Fault::DerivePageUnchecked);
+    let page = |from: &[Transform]| {
+        let whole = unchecked || from.iter().fold(true, |all, t| all & as_given(&t.0));
+        hier.count(|c| c.compositions += whole as u64 * from.len() as u64);
+        whole
+    };
+    let copy = |t: &Transform| WorldPose(t.0);
+    w.store.derive_pages(since, pick, pose, page, copy);
     w.store.work().add(Count::RowsPropagated, copied);
 }
 
+/// Whether [`rooted`] gives back `local` bit for bit: it keeps it, and no
+/// component of its translation is a negative zero. A page of such rows is
+/// copied as a page. Each test is made whatever the others found, so a page's
+/// rows are tested with no branch.
+#[inline]
+fn as_given(local: &Pose) -> bool {
+    let t = local.translation;
+    let negative_zero = [t.x, t.y, t.z]
+        .iter()
+        .fold(false, |any, x| any | (x.to_bits() == 0x8000_0000));
+    kept(local) & !negative_zero
+}
+
+/// Whether `Frame::child` of the world's gives back `local` with its
+/// translation plus zero: a finite transform whose rotation `Quat::unit` keeps
+/// and which has no zero component, so each product with the identity's zeros
+/// adds a zero to a value that is not one.
+#[inline]
+fn kept(local: &Pose) -> bool {
+    let (t, r, s) = (local.translation, local.rotation, local.scale);
+    let all = [t.x, t.y, t.z, s.x, s.y, s.z, r.x, r.y, r.z, r.w];
+    let infinite = all.iter().fold(false, |any, x| {
+        any | (x.to_bits() & 0x7f80_0000 == 0x7f80_0000)
+    });
+    let zero = all[6..]
+        .iter()
+        .fold(false, |any, x| any | (x.to_bits() & 0x7fff_ffff == 0));
+    !(infinite | zero | ((r.dot(r) - 1.0).abs() > 1e-5))
+}
+
 /// The world pose of an entity in no relation: `Frame::child` of the world's, bit
-/// for bit. Where that composition gives back what it is given (a finite
-/// transform whose rotation `Quat::unit` keeps and which has no zero component,
-/// so each product with the identity's zeros adds a zero to a value that is not
-/// one) it is read so, the translation plus zero, as the composition takes a
-/// negative zero to zero. Any other transform is composed.
+/// for bit. Where that composition gives back what it is given ([`kept`]) it is
+/// read so, the translation plus zero, as the composition takes a negative zero
+/// to zero. Any other transform is composed.
 #[inline]
 pub(super) fn rooted(local: Pose, hier: &Hier) -> Pose {
-    let (t, r, s) = (local.translation, local.rotation, local.scale);
-    let all = [t.x, t.y, t.z, s.x, s.y, s.z, r.x, r.y, r.z, r.w].map(f32::to_bits);
-    let infinite = all.iter().any(|b| !b & 0x7f80_0000 == 0);
-    let zero = all[6..].iter().any(|b| b & 0x7fff_ffff == 0);
     if hier.fault(HierFault::CopyAsGiven) {
         return local;
-    } else if infinite || zero || (r.dot(r) - 1.0).abs() > 1e-5 {
+    } else if !kept(&local) {
         return ROOT.child(Some(local), hier).pose;
     }
     hier.count(|c| c.compositions += 1);
     let mut pose = local;
-    pose.translation = t + Vec3::ZERO;
+    pose.translation = local.translation + Vec3::ZERO;
     pose
 }
 

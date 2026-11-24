@@ -95,8 +95,8 @@ unsafe impl<C: Stored> Term for Option<&C> {
 /// The columns a query reads and the ones that only filter it.
 pub struct Plan {
     terms: [*const Column; TERMS],
-    len: usize,
-    mutable: u8,
+    pub(crate) len: usize,
+    pub(crate) mutable: u8,
     required: u8,
     filters: [*const Column; FILTERS],
     filtered: usize,
@@ -124,7 +124,7 @@ impl Plan {
     }
 
     // SAFETY (both): a plan names columns of the store its query borrows.
-    fn column(&self, i: usize) -> &Column {
+    pub(crate) fn column(&self, i: usize) -> &Column {
         unsafe { &*self.terms[i] }
     }
 
@@ -246,9 +246,7 @@ pub struct Query<'w, Q: Fetch> {
     plan: Plan,
     observer: Option<&'w dyn ReadObserver>,
     at: At,
-    /// Each hold taken, with the column it is on ([`Plan::held`]).
-    holds: [(usize, u32); TERMS + FILTERS],
-    held: usize,
+    holding: Holding,
     _terms: PhantomData<fn() -> Q>,
 }
 
@@ -273,8 +271,11 @@ impl<'w, Q: Fetch> Query<'w, Q> {
             plan,
             observer: None,
             at,
-            holds: [(0, 0); TERMS + FILTERS],
-            held: 0,
+            holding: Holding {
+                holds: [(0, 0); TERMS + FILTERS],
+                held: 0,
+                whole: false,
+            },
             _terms: PhantomData,
         }
     }
@@ -312,51 +313,11 @@ impl<'w, Q: Fetch> Query<'w, Q> {
 
     /// Releases every hold the query has.
     fn release(&mut self) {
-        let taken = self.holds[..std::mem::take(&mut self.held)].iter();
-        taken.for_each(|(slot, hold)| self.plan.held(*slot).release(*hold));
-    }
-
-    /// Takes a hold on every term's column and a shared one on every filter's
-    /// that no term holds, or none: a column that is refused releases the holds
-    /// taken before it, so a query whose refusal was caught is refused again and
-    /// never iterates under part of its holds.
-    fn hold(&mut self) {
-        if self.held > 0 {
-            return;
-        }
-        self.store.shared.whole();
-        let (plan, work, shape) = (&self.plan, self.store.work(), self.plan.shape());
-        let term = |i: usize| (i, plan.mutable >> i & 1 == 1);
-        (0..plan.len).for_each(|i| self.store.writable(plan.column(i), term(i).1));
-        let a_term = |column: &Column| (0..plan.len).any(|i| std::ptr::eq(plan.column(i), column));
-        let filters = (TERMS..TERMS + plan.filtered)
-            .filter(|slot| !a_term(plan.held(*slot)) && !work.fault(Fault::NoFilterHold));
-        let mut held = 0;
-        for (slot, mutable) in (0..plan.len)
-            .map(term)
-            .chain(filters.map(|slot| (slot, false)))
-        {
-            let column = plan.held(slot);
-            column.shared.work.add(Count::HoldsTaken, 1);
-            match column.holds.acquire(ROWS, mutable, self.at, &shape, true) {
-                Ok(hold) => self.holds[held] = (slot, hold),
-                Err(conflict) => {
-                    if work.fault(Fault::KeepPartialHolds) {
-                        self.held = held;
-                    } else {
-                        let taken = self.holds[..held].iter().rev();
-                        taken.for_each(|(slot, hold)| plan.held(*slot).release(*hold));
-                    }
-                    self.store.refuse(column, None, mutable, self.at, conflict)
-                }
-            }
-            held += 1;
-        }
-        self.held = held;
+        self.holding.release(&self.plan);
     }
 
     /// Takes the holds and starts a scan before the first page.
-    fn cursor(&mut self) -> Cursor<'_> {
+    pub(crate) fn cursor(&mut self, whole: bool) -> Cursor<'_> {
         if let Some(observer) = self.observer {
             for i in 0..self.plan.len {
                 observer.column(self.plan.column(i).kind().id());
@@ -365,7 +326,7 @@ impl<'w, Q: Fetch> Query<'w, Q> {
                 observer.column(self.plan.filter_column(i).kind().id());
             }
         }
-        self.hold();
+        self.holding.take(self.store, &self.plan, self.at, whole);
         let constraint = |i: usize| self.plan.required >> i & 1 == 1;
         let terms = (0..self.plan.len)
             .filter(|i| constraint(*i))
@@ -391,7 +352,7 @@ impl<'w, Q: Fetch> Query<'w, Q> {
     /// Calls `row` with the cursor at each page and each matching row of it.
     #[inline(always)]
     fn scan(&mut self, entities: bool, row: impl FnMut(&Cursor<'_>, usize)) {
-        let mut cursor = self.cursor();
+        let mut cursor = self.cursor(false);
         #[cfg(debug_assertions)]
         if let Some(seed) = cursor.work.permuted() {
             return cursor.scan_permuted(seed, entities, row);
@@ -418,7 +379,7 @@ impl<'w, Q: Fetch> Query<'w, Q> {
 
     /// The matching rows, in entity order, each with its entity.
     pub fn iter(&mut self) -> Iter<'_, Q> {
-        let cursor = self.cursor();
+        let cursor = self.cursor(false);
         #[cfg(debug_assertions)]
         let (cursor, shuffled) = {
             let (seed, mut cursor) = (cursor.work.permuted(), cursor);
@@ -454,6 +415,71 @@ impl<'w, Q: Fetch> Query<'w, Q> {
     }
 }
 
+/// The holds a query has taken, each with the column it is on ([`Plan::held`]).
+struct Holding {
+    holds: [(usize, u32); TERMS + FILTERS],
+    held: usize,
+    /// Whether the holds on written columns are on the whole column.
+    whole: bool,
+}
+
+impl Holding {
+    fn release(&mut self, plan: &Plan) {
+        let taken = self.holds[..std::mem::take(&mut self.held)].iter();
+        taken.for_each(|(slot, hold)| plan.held(*slot).release(*hold));
+    }
+
+    /// Takes a hold on every term's column and a shared one on every filter's
+    /// that no term holds, or none: a column that is refused releases the holds
+    /// taken before it, so a query whose refusal was caught is refused again and
+    /// never iterates under part of its holds. With `whole`, a written column is
+    /// held whole, as a dense traversal lends rows the query's shape does not name.
+    /// One body for every query's type: it reads nothing of the terms' types.
+    #[inline(never)]
+    fn take(&mut self, store: &Store, plan: &Plan, at: At, whole: bool) {
+        if self.held > 0 && (self.whole || !whole) {
+            return;
+        }
+        self.release(plan);
+        store.shared.whole();
+        let whole = whole && !store.work().fault(Fault::DenseShapeHold);
+        self.whole = whole;
+        let (work, shape) = (store.work(), plan.shape());
+        let term = |i: usize| (i, plan.mutable >> i & 1 == 1);
+        (0..plan.len).for_each(|i| store.writable(plan.column(i), term(i).1));
+        let a_term = |column: &Column| (0..plan.len).any(|i| std::ptr::eq(plan.column(i), column));
+        let filters = (TERMS..TERMS + plan.filtered)
+            .filter(|slot| !a_term(plan.held(*slot)) && !work.fault(Fault::NoFilterHold));
+        let mut held = 0;
+        for (slot, mutable) in (0..plan.len)
+            .map(term)
+            .chain(filters.map(|slot| (slot, false)))
+        {
+            let column = plan.held(slot);
+            column.shared.work.add(Count::HoldsTaken, 1);
+            let rows = if whole && mutable {
+                &Shape::ALL
+            } else {
+                &shape
+            };
+            match column.holds.acquire(ROWS, mutable, at, rows, true) {
+                Ok(hold) => self.holds[held] = (slot, hold),
+                Err(conflict) => {
+                    if work.fault(Fault::KeepPartialHolds) {
+                        self.held = held;
+                    } else {
+                        let taken = self.holds[..held].iter().rev();
+                        taken.for_each(|(slot, hold)| plan.held(*slot).release(*hold));
+                    }
+                    store.refuse(column, None, mutable, at, conflict)
+                }
+            }
+            held += 1;
+        }
+        self.held = held;
+    }
+}
+
 impl<Q: Fetch> Drop for Query<'_, Q> {
     fn drop(&mut self) {
         self.release();
@@ -469,19 +495,20 @@ impl<'q, Q: Fetch> IntoIterator for &'q mut Query<'_, Q> {
 }
 
 /// Where a scan is: the page of each term and each filter that it is in.
-struct Cursor<'q> {
-    plan: &'q Plan,
+#[derive(Clone)]
+pub(crate) struct Cursor<'q> {
+    pub(crate) plan: &'q Plan,
     gens: &'q Column,
-    work: &'q Work,
-    pages: [*mut u8; TERMS],
+    pub(crate) work: &'q Work,
+    pub(crate) pages: [*mut u8; TERMS],
     filters: [*mut u8; FILTERS],
     gens_page: *mut u8,
     /// The index of the current page's first row.
-    first: u32,
+    pub(crate) first: u32,
     /// The pages to scan: no required column has a page at or past it.
-    last: usize,
-    words: usize,
-    shift: u32,
+    pub(crate) last: usize,
+    pub(crate) words: usize,
+    pub(crate) shift: u32,
 }
 
 impl<'q> Cursor<'q> {
@@ -504,7 +531,7 @@ impl<'q> Cursor<'q> {
     /// Moves to a page. False when a required column has no page there, or, when
     /// entities are asked for, no entity of it was ever made.
     #[inline(always)]
-    fn enter(&mut self, page: usize, entities: bool) -> bool {
+    pub(crate) fn enter(&mut self, page: usize, entities: bool) -> bool {
         if entities {
             self.gens_page = self.gens.page(page);
             if self.gens_page.is_null() {
@@ -530,7 +557,7 @@ impl<'q> Cursor<'q> {
     /// The rows of a word of the current page that match: one presence word of
     /// each required term and each filter, and no row looked at on its own.
     #[inline(always)]
-    fn matching(&self, word: usize) -> u64 {
+    pub(crate) fn matching(&self, word: usize) -> u64 {
         // SAFETY: every page read here is non-null and held by its column's table;
         // `enter` refused the page otherwise.
         let read = |page: *mut u8| unsafe { Kind::mask(page)[word].get() };
@@ -596,7 +623,7 @@ impl Cursor<'_> {
     }
 
     #[cold]
-    fn shuffled(&mut self, seed: u64, entities: bool) -> Vec<u32> {
+    pub(crate) fn shuffled(&mut self, seed: u64, entities: bool) -> Vec<u32> {
         let mut rows = Vec::new();
         self.scan_rows(entities, |cursor, row| rows.push(cursor.first | row as u32));
         let mix = |x: u64| (x ^ x >> 31).wrapping_mul(0xbf58_476d_1ce4_e5b9);

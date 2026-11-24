@@ -409,6 +409,126 @@ impl Column {
         page.add(crate::page::offset_of::<C>()).cast::<C>().add(row)
     }
 
+    /// Prepares a page as a write does, before a dense traversal lends any row of
+    /// it; it stays this store's while the traversal holds the column.
+    pub(crate) fn lend(&self, page: usize) -> *mut u8 {
+        let (side, work) = (&self.sides[page], self.work());
+        if work.fault(Fault::DenseLendShared) {
+            side.epoch.set(self.epoch.get());
+        }
+        let hashed = side.hashed.get();
+        self.prepare(page);
+        if work.fault(Fault::DenseHashAfter) {
+            side.hashed.set(hashed);
+        }
+        self.page(page)
+    }
+
+    /// A seeded fault's order: the hash cleared after the page's calls.
+    pub(crate) fn unhash(&self, page: usize) {
+        self.sides[page].hashed.set(false);
+    }
+
+    /// Marks at `revision` the rows `words` names: a whole page by its floor, any
+    /// other in one pass.
+    pub(crate) fn publish(&self, page: usize, words: &[u64], revision: u64) {
+        let (side, work) = (&self.sides[page], self.work());
+        let (each, skip) = (
+            work.fault(Fault::DenseMarkEachRow),
+            work.fault(Fault::DenseSkipLastRow),
+        );
+        if words.iter().all(|w| *w == !0) && !each && !skip {
+            side.floor.set(revision);
+            work.add(Count::FloorsSet, 1);
+        } else {
+            work.add(Count::MarkPasses, 1);
+            let last = words.iter().rposition(|w| *w != 0);
+            let last = last.map(|i| i * 64 + 63 - words[i].leading_zeros() as usize);
+            for (i, word) in words.iter().enumerate() {
+                let mut bits = *word;
+                while bits != 0 {
+                    let row = i * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    if !(skip && Some(row) == last) {
+                        let mark = if each {
+                            self.shared.advance()
+                        } else {
+                            revision
+                        };
+                        side.marks[row].set(mark);
+                        work.add(Count::RowsMarked, 1);
+                    }
+                }
+            }
+        }
+        side.newest.set(self.shared.revision.get());
+        self.newest.set(self.shared.revision.get());
+    }
+
+    /// Sets each row of a page of `D` to `copy` of its row of `S` when every row of
+    /// the source is present and named by `words`, and `test` accepts them. False,
+    /// and nothing written, otherwise.
+    fn derive_whole<S, D: Copy>(
+        &mut self,
+        page: usize,
+        source: *mut u8,
+        words: &[u64],
+        test: &mut impl FnMut(&[S]) -> bool,
+        copy: &mut impl FnMut(&S) -> D,
+    ) -> bool {
+        let rows = self.table.kind.rows;
+        // SAFETY: `source` is a page of another column's table.
+        let full = unsafe { Kind::mask(source)[..rows / 64].iter() }.all(|w| w.get() == !0);
+        #[cfg(debug_assertions)]
+        let full = full && self.watching.bits.get() == 0;
+        if !(full && words.iter().all(|w| *w == !0)) {
+            return false;
+        }
+        // SAFETY: every row of `source` is present and of `S`, and no write reaches
+        // it: `S` is another column, and the store is borrowed whole.
+        let from = unsafe { std::slice::from_raw_parts(source.add(offset_of::<S>()).cast(), rows) };
+        if !test(from) {
+            return false;
+        }
+        self.grow(page);
+        self.prepare(page);
+        let (at, work) = (self.hot.get().0, self.work());
+        let rewrite = work.fault(Fault::RewriteDerivedPresence);
+        // SAFETY: the page is prepared, so this store's alone.
+        let mask = unsafe { &Kind::mask(at)[..rows / 64] };
+        let present = || {
+            for word in mask.iter().filter(|w| w.get() != !0 || rewrite) {
+                word.set(!0);
+                work.add(Count::DerivedPresenceWrites, 1);
+            }
+        };
+        let early = work.fault(Fault::DerivePresenceFirst);
+        if early {
+            present();
+        }
+        let unwound = Unwound(self, page);
+        let to = at.wrapping_add(offset_of::<D>()).cast::<D>();
+        for (row, s) in from.iter().enumerate() {
+            // SAFETY: a place of `D` in a page this store alone holds. `D` is
+            // `Copy`, so the value it replaces needs no drop; the slot holds a
+            // whole `D` before and after, and is made present only after the last.
+            unsafe { to.add(row).write(copy(s)) };
+        }
+        std::mem::forget(unwound);
+        if !early {
+            present();
+        }
+        let revision = self.shared.advance();
+        let side = &self.sides[page];
+        side.floor.set(revision);
+        side.newest.set(revision);
+        self.newest.set(revision);
+        work.add(Count::RowsWritten, rows as u64);
+        work.add(Count::DerivedBytesWritten, (rows * size_of::<D>()) as u64);
+        work.add(Count::FloorsSet, 1);
+        true
+    }
+
     /// Releases the pages writes replaced, once no borrow can see them. A page
     /// leaves the list before its rows are dropped, so it is released once. A
     /// poisoned store releases nothing: a guard that ends while a component's
@@ -782,6 +902,22 @@ impl Drop for Column {
     }
 }
 
+/// Marks the present rows of a page whose whole derivation unwound: each holds
+/// its old value or a new one, unmarked.
+struct Unwound<'c>(&'c Column, usize);
+
+impl Drop for Unwound<'_> {
+    fn drop(&mut self) {
+        let Unwound(column, page) = *self;
+        let mut words = [0u64; 8];
+        // SAFETY: the page was prepared, so its table holds it.
+        let mask = unsafe { Kind::mask(column.page(page)) };
+        words.iter_mut().zip(mask).for_each(|(w, m)| *w = m.get());
+        let words = &words[..column.table.kind.rows / 64];
+        column.publish(page, words, column.shared.advance());
+    }
+}
+
 impl Store {
     /// Closes pending page writes before a presentation keeps its watermark.
     pub fn close_marks(&self) {
@@ -805,8 +941,27 @@ impl Store {
     pub fn derive_marked<S: Stored, D: Stored + Copy>(
         &mut self,
         since: Revision,
+        pick: impl FnMut(&Store, usize, &mut [u64]),
+        f: impl FnMut(&S) -> D,
+    ) {
+        let never = |_: &S| -> D { unreachable!("no page is accepted") };
+        self.derive_pages(since, pick, f, |_: &[S]| false, never);
+    }
+
+    /// As [`Store::derive_marked`], where a page of `D` may be set whole: when
+    /// every row of a page of `S` is present and left by `pick`, and `whole`
+    /// accepts the page's rows, the store sets each row of `D` to `copy` of its
+    /// row and marks the page by its floor, at one revision. If `copy` unwinds,
+    /// no row is made present, and each present row holds a whole `D` and is
+    /// marked. Any other page is set a row at a time.
+    #[track_caller]
+    pub fn derive_pages<S: Stored, D: Stored + Copy>(
+        &mut self,
+        since: Revision,
         mut pick: impl FnMut(&Store, usize, &mut [u64]),
         mut f: impl FnMut(&S) -> D,
+        mut whole: impl FnMut(&[S]) -> bool,
+        mut copy: impl FnMut(&S) -> D,
     ) {
         self.shared.whole();
         let (s, d, mut words) = (self.slot::<S>(), self.slot::<D>(), [0u64; 8]);
@@ -825,14 +980,22 @@ impl Store {
             else {
                 continue;
             };
-            let all = 0u64.wrapping_sub((side.floor.get() > since.0) as u64);
+            let all = side.floor.get() > since.0;
             for (word, marks) in words.iter_mut().zip(side.marks.chunks(64)) {
-                from.work().add(Count::RowMarksProbed, marks.len() as u64);
-                *word = all | marks.iter().rev().fold(0, bit);
+                *word = if all {
+                    !0
+                } else {
+                    from.work().add(Count::RowMarksProbed, marks.len() as u64);
+                    marks.iter().rev().fold(0, bit)
+                };
             }
             pick(self, page, words);
             let [from, to] = self.columns.get_disjoint_mut([s, d]).expect("two columns");
             let source = from.page(page);
+            if !source.is_null() && to.derive_whole(page, source, words, &mut whole, &mut copy) {
+                to.settle();
+                continue;
+            }
             for (i, word) in words.iter().enumerate().filter(|_| !source.is_null()) {
                 // SAFETY: a non-null slot is a page `from`'s table holds.
                 let mut rows = word & unsafe { Kind::mask(source)[i].get() };

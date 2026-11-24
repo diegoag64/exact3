@@ -29,7 +29,7 @@ pub struct Wrote {
 }
 #[derive(Default)]
 pub(crate) struct Watching {
-    bits: Cell<u64>,
+    pub(crate) bits: Cell<u64>,
     codec: RefCell<Option<Kind>>,
     // Sorted indexes, one per watch, with the active guard's starting value.
     rows: RefCell<Vec<(u32, Bytes)>>,
@@ -103,6 +103,20 @@ impl Column {
         if self.watching.bits.get() != 0 {
             self.observe(index, closing);
         }
+    }
+
+    /// Observes the watched rows of a run a dense traversal lends, before its
+    /// call and after it, as a guard's first write and its end observe one row.
+    pub(crate) fn watch_run(&self, first: u32, len: usize, closing: bool) {
+        if self.watching.bits.get() == 0 || self.shared.work.fault(Fault::DenseUnwatched) {
+            return;
+        }
+        let run = first..first + len as u32;
+        let mut rows: Vec<u32> = self.watching.rows.borrow().iter().map(|r| r.0).collect();
+        rows.retain(|index| run.contains(index));
+        rows.dedup();
+        rows.into_iter()
+            .for_each(|index| self.observe(index, closing));
     }
 
     #[cold]
