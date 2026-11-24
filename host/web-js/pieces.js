@@ -411,7 +411,7 @@ export const x_elementsFromPoint = (x, y) => Geo?.namedPoints(x, y) ?? [];
 /** A Markdown field (LLP 1045 D5): markup-editor.js over its wasm replaces
  * the textarea on demand. Runtime writes proxy to the editor; its events
  * forward to the detached textarea's handlers. */
-let Editor = null;
+export let Editor = null;
 export function mde(e) {
   if (typeof requestAnimationFrame !== 'function' || globalThis.__exactRender) return;
   inflight.n++;

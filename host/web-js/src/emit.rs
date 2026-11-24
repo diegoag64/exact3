@@ -1402,12 +1402,21 @@ impl Em<'_> {
             let piece = crate::events::piece(h.event);
             if let Some(piece) = piece {
                 let f = self.uses.rt(piece);
-                let _ = write!(self.out, "{f}({e},{handler});");
+                let callback = if h.event == EventKind::Reorderdrop {
+                    // The reorder transaction dispatches this action after it claims the drop.
+                    handler
+                } else {
+                    let input = self.uses.rt("inputHandler");
+                    let name = h.event.name();
+                    format!("{input}({e},\"{name}\",{handler})")
+                };
+                let _ = write!(self.out, "{f}({e},{callback});");
                 continue;
             }
             if h.event == EventKind::Navigate && node_type != NodeType::WebView {
                 let nav = self.uses.rt("navigateTo");
-                let _ = write!(self.out, "{nav}({handler});");
+                let input = self.uses.rt("inputHandler");
+                let _ = write!(self.out, "{nav}({input}({e},\"navigate\",{handler}));");
                 continue;
             }
             // A list's edges are the runner's, from its window (list.js).

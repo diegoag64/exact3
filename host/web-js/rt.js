@@ -51,7 +51,7 @@ export function useLinks(l) {
   Links = l;
 }
 // The runtime's other parts, each its own file, which import what they share from here.
-import { clock, time, armedAt, agentMode, every, advance, drive, unpark, fire, pauseTimers } from './clock.js';
+import { clock, time, armedAt, agentMode, every, advance, drive, unpark, fire, pauseTimers, holdInstant } from './clock.js';
 import { Resources, Mutations, lateReaders, lateIdle } from './resources.js';
 import { Views } from './tree.js';
 import { KeyEvent, Propagating } from './events.js';
@@ -594,7 +594,7 @@ export function commit(f, what = 'commit', finished) {
     return true;
   };
   // a Back or Forward is mirrored to the history first, and one the browser animated cuts (router.js `traversal`)
-  return Sh && ok && !Traversal?.() ? Sh.commit(tail, Queue, inflight, After) : tail();
+  return Sh && ok && !Traversal?.() ? Sh.commit(tail, Queue, inflight, After, holdInstant) : tail();
 }
 /** A commit made again after a write ended or the source became ready (the runner's `commit_again`). Refused while
  * reads are owed (a reconciling ask), they fail, keeping what they show, before a commit publishes it; a refusal of

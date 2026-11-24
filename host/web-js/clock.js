@@ -2,10 +2,14 @@
 // the wall clock `drive` and `paint` move it, under the agent the driver does.
 import { rt as Link } from './rt-link.js';
 import { beatAfter } from './beat.js';
-import { commit, journal, say, Poisoned, Rev, Sched, Clocked, Writes, Listener, Now, read, Invocation, Origin } from './rt.js';
+import { commit, journal, say, Poisoned, Rev, Sched, Clocked, Writes, Listener, Now, read, Invocation, Origin, Flushing, FocusQueue } from './rt.js';
 import { Mutations, Ticket } from './resources.js';
 import { start } from './mount.js';
+import { Sh } from './pieces.js';
 export const clock = { now: 0, timers: [], agent: false, epoch: 0 };
+export const INPUT_FIRE_LIMIT = 4096;
+let HatchInput;
+export function useHatchInput(batch) { HatchInput = batch; }
 let Timing = false,
   Instant = null;
 // Where a `then` or queue `next` armed now is due: on the wall clock, a callback's own place (the timers RFC, D2).
@@ -43,21 +47,88 @@ export function frames(action, name) {
   Tasks.push(clock.timers.at(-1));
   if (!clock.agent) paint();
 }
+function atInput(at, run) {
+  const instant = Instant, timing = Timing;
+  Instant = at;
+  Timing = true;
+  try {
+    return run();
+  } finally {
+    Instant = instant;
+    Timing = timing;
+  }
+}
+/** A due receipt keeps its execution time and holds its arrival until the tree update runs. */
+export const holdInstant = () => {
+  const at = Instant;
+  if (Draining) Draining.publication = true;
+  return run => at === null ? run() : atInput(at, run);
+};
+
+let Arrivals, Draining;
+/** An arrival stays at its cutoff through refusals and publication boundaries. */
+export function arrive(run) {
+  const wall = !clock.agent,
+    now = wall && start !== null ? Math.max(clock.now, performance.now() - start) : clock.now,
+    to = Link.timerWait?.cutoff(now, wall) ?? now,
+    input = { to, wall, fires: 0, refusals: 0, run };
+  if (Arrivals) { Arrivals.push(input); return; }
+  const queue = Arrivals = [input];
+  let index = 0;
+  const drain = () => {
+    let waiting = false;
+    try {
+      while (index < queue.length) {
+        const next = queue[index];
+        if (Sh && next.publication) {
+          next.publication = false;
+          if ((waiting = Sh.wait(() => { drain(); drive(); }))) return;
+        }
+        atInput(next.to, () => {
+          if (Sh) Draining = next;
+          let step;
+          try {
+            step = advance(next.to, next.wall, next);
+          } finally {
+            if (Sh) Draining = null;
+          }
+          if (step === true || (Sh && next.publication)) return;
+          index++;
+          // Once dispatched, an input with no earlier arrival waiting can deliver a native default synchronously.
+          if (index === queue.length) Arrivals = null;
+          clock.now = Math.max(clock.now, next.to);
+          Instant = next.to;
+          next.run();
+        });
+      }
+    } finally {
+      if (!waiting && Arrivals === queue) Arrivals = null;
+    }
+  };
+  if (Flushing) FocusQueue.push(drain);
+  else return drain();
+}
 /** Move the clock to `to`, firing each due timer and armed `then` at its own time, in order; a seek fires frame tasks'
  * virtual frames too, the wall clock's (`wall`) none. `stop()`, asked after each, ends it there (the agent's: one that
  * sent a request): true. A change receipt boundary also yields true; resume toward the same `to`. A refusal or 4096
  * commits stops there; a non-finite `to` (NonFiniteClock) leaves the clock where it was: its journal line, as the
  * runner's error. Under the agent the journal gets the runner's line for an advance that fired. `timers` false runs
- * only armed `then`s and change actions, at `to` = now, as an agent's input ends (`Runner::land_then`). */
+ * only armed `then`s and change actions, at `to` = now, as an agent's input ends (`Runner::land_then`). An input
+ * supplies its budget in place of `stop`; a recoverable refusal then yields true too. */
 export function advance(to, wall, stop, timers = true) {
   if (!Number.isFinite(to)) return (say(`refused advance: NonFiniteClock (${to})`), journal.at(-1));
   if (Poisoned) return (say('refused advance: Poisoned'), journal.at(-1));
-  to = Link.timerWait?.cutoff(to, wall) ?? to;
+  const input = globalThis.__exactInputDrain !== false && stop?.run && stop;
+  if (!input) {
+    if (globalThis.__exactInputDrain !== false && Arrivals) return 'input publication pending';
+    to = Link.timerWait?.cutoff(to, wall) ?? to;
+  }
   // A declared list's due entries fire at the cutoff, before authored timers (Runner::listed_due).
-  if (to >= clock.now) clock.listedDue?.(to);
+  if (input || to >= clock.now) clock.listedDue?.(to);
   let fired = 0,
     stopped = false;
   for (;;) {
+    if (Sh && input?.publication) return true;
     let next = null,
       then = null,
       head = null;
@@ -90,9 +161,16 @@ export function advance(to, wall, stop, timers = true) {
       )
         head = m;
     if (head) then = null;
-    if (!next && !then && !head) break;
+    if (!next && !then && !head) {
+      if (!input || input.clocked || !Clocked.length) break;
+      input.clocked = true;
+      clock.now = Math.max(clock.now, to);
+      for (const f of Clocked) f();
+      continue;
+    }
     if (next?.change && !then && !head && fired) return true;
-    if (fired === 4096) return (say('refused advance: 4096 commits in one advance (TIMER_FIRE_LIMIT)'), journal.at(-1));
+    if (fired === INPUT_FIRE_LIMIT || (input && (input.fires === INPUT_FIRE_LIMIT || input.refusals === INPUT_FIRE_LIMIT)))
+      return (say('refused advance: 4096 commits in one advance (TIMER_FIRE_LIMIT)'), journal.at(-1));
     // On the wall clock (the timers RFC, D2, D3) a repeat that missed beats fires once, its firing consumed first; each
     // callback observes the clock as it runs and as it ends, and what it arms takes its place; a repeat's next beat is
     // the first of its phase after the end, unless its callback dropped it, or re-armed it (a gate's step) from there.
@@ -119,42 +197,47 @@ export function advance(to, wall, stop, timers = true) {
     }
     const due = next?.due,
       sample = () => {
-        if (wall) clock.now = Math.max(clock.now, performance.now() - start);
+        if (wall && !input) clock.now = Math.max(clock.now, performance.now() - start);
       };
     sample();
-    Instant = wall ? (next?.wait || next?.change ? clock.now : at) : null;
-    const ok = fire(head ? () => Sched.next(head) : then ? () => Origin.run(then.thenOrigin, () => Invocation.run(then.thenInvocation, () => commit(then.then, `${then.name} then`))) : next.action);
+    Instant = wall || input ? (next?.wait || next?.change ? clock.now : at) : null;
+    const hatch = HatchInput && input && !head && !then && HatchInput(next, input);
+    const ok = fire(head ? () => Sched.next(head) : then ? () => Origin.run(then.thenOrigin, () => Invocation.run(then.thenInvocation, () => commit(then.then, `${then.name} then`))) : hatch || next.action);
     Instant = null;
     sample();
     if (repeat && clock.timers.includes(next))
       next.due =
         next.gen === gen && next.due === due
-          ? beatAfter(at, next.ms, Math.max(clock.now, wall ? to : clock.now))
+          ? beatAfter(at, next.ms, input && wall ? Math.max(to, performance.now() - start) : Math.max(clock.now, wall ? to : clock.now))
           : clock.now + next.ms;
-    if (ok !== true) return journal.at(-1);
-    // Hatch and data callbacks have their own limits
-    if (head || then || (!next.hatch && !next.data)) {
-      fired++;
+    if (ok !== true) {
+      if (!input || Poisoned || (!head && !then && (next.hatch || next.data))) return journal.at(-1);
+      input.refusals++;
+      return true;
     }
+    if (input && !hatch) input.fires++;
+    // Hatch and data callbacks have their own limits outside an input drain.
+    if (head || then || (!next.hatch && !next.data)) fired++;
     if (!head && !then && next.change) return true;
-    if (stop?.()) {
+    if (!input && stop?.()) {
       stopped = true;
       break;
     }
   }
   if (!stopped) clock.now = Math.max(clock.now, to);
-  for (const f of Clocked) f();
+  if (!input) for (const f of Clocked) f();
   // Under the agent only: this journal is not a ring, and a page's own clock would add a line a tick.
   if (fired && clock.agent) say(`advance → ${fired} timer${fired === 1 ? '' : 's'} fired, epoch ${clock.epoch}`);
   return stopped;
 }
 export function fire(f) {
   for (const c of Clocked) c();
+  const timing = globalThis.__exactInputDrain !== false && Timing;
   Timing = true;
   try {
     return f();
   } finally {
-    Timing = false;
+    Timing = timing;
   }
 }
 let driving = 0,
@@ -173,6 +256,7 @@ export function drive() {
   driving = setTimeout(
     () => {
       if (clock.agent || token !== Link.timerWait?.generation()) return;
+      if (globalThis.__exactInputDrain !== false && Sh && Arrivals) return;
       advance(performance.now() - start, true);
       Link.timerWait?.check();
       drive();
@@ -190,6 +274,7 @@ export function paint() {
     painting = 0;
     if (clock.agent || !clock.timers.some(t => t.frame)) return;
     painting = requestAnimationFrame(frame);
+    if (globalThis.__exactInputDrain !== false && Sh && Arrivals) return;
     advance(Math.max(clock.now, ts - start), true);
     Link.timerWait?.check(true);
     const at = clock.now,

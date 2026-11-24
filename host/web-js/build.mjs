@@ -533,10 +533,13 @@ const onLog = (_level, log) => console.error(log.message);
 // The renderer uses vm.Script, which cannot parse import.meta. Inline dynamic imports into its single script.
 const markdownReaders = existsSync(resolve(gen, 'markdown.flag'));
 const version = { version: process.env.EXACT_VERSION ?? '', buildNumber: process.env.EXACT_BUILD_NUMBER ?? '' };
-const versionDefines = { 'globalThis.__exactVersion': JSON.stringify(version.version), 'globalThis.__exactBuildNumber': JSON.stringify(version.buildNumber) };
+// A view handler admits an arrival. The clock it drains already knows its producers.
+const dueInput = readFileSync(resolve(gen, 'due-input.flag'), 'utf8');
+const runtimeDefines = { 'globalThis.__exactVersion': JSON.stringify(version.version), 'globalThis.__exactBuildNumber': JSON.stringify(version.buildNumber),
+  'globalThis.__exactInputDrain': dueInput };
 if (how !== 'none' || markdownReaders) {
   const b = await rolldown({ input: resolve(gen, 'main-server.js'),
-    transform: { ...bundleOptions.transform, define: { ...bundleOptions.transform.define, ...versionDefines, 'globalThis.__exactRender': 'true', 'import.meta.url': JSON.stringify(pathToFileURL(resolve(out, 'app.js')).href) } },
+    transform: { ...bundleOptions.transform, define: { ...bundleOptions.transform.define, ...runtimeDefines, 'globalThis.__exactRender': 'true', 'import.meta.url': JSON.stringify(pathToFileURL(resolve(out, 'app.js')).href) } },
     plugins: scopedPlugins(), logLevel: 'warn', onLog });
   try { await b.write({ file: resolve(gen, 'server.js'), format: 'iife', codeSplitting: false }); }
   finally { await b.close(); }
@@ -546,7 +549,7 @@ if (how !== 'none' || markdownReaders) {
 // these are bytes downloaded before the runtime starts.
 const preloadModules = [];
 {
-  const b = await rolldown({ input: resolve(gen, 'main.js'),  transform: { ...bundleOptions.transform, define: { ...bundleOptions.transform.define, ...versionDefines, 'globalThis.__exactRender': 'false' } },
+  const b = await rolldown({ input: resolve(gen, 'main.js'),  transform: { ...bundleOptions.transform, define: { ...bundleOptions.transform.define, ...runtimeDefines, 'globalThis.__exactRender': 'false' } },
     plugins: scopedPlugins(), logLevel: 'warn', onLog });
   // The entry leads with V8's explicit compile hint (LLP 1071 §7, generated
   // code at scale): Chrome compiles every function in it eagerly, and a

@@ -454,12 +454,14 @@ fn main() -> ExitCode {
                 eprintln!("{out}: {e}");
                 return ExitCode::from(1);
             }
+            let due_input = (!plan.handlers.is_empty()).to_string();
             for (name, text) in [
                 ("app.js", &out_files.js),
                 ("paint.js", &out_files.paint),
                 ("app.css", &out_files.css),
                 ("names.js", &out_files.names),
                 ("pages.json", &out_files.pages),
+                ("due-input.flag", &due_input),
             ] {
                 if let Err(e) = std::fs::write(dir.join(name), text) {
                     eprintln!("{name}: {e}");

@@ -15,11 +15,10 @@ import {
   contextAt,
   liveById,
 } from './navigation.js';
-import { Owner, onEnd, Media, inflight, Sounds, Flushing, FocusQueue } from './rt.js';
-import { clock, advance } from './clock.js';
-import { Mutations } from './resources.js';
-import { start } from './mount.js';
-import { input } from './pieces.js';
+import { Owner, onEnd, Media, inflight, Sounds, say } from './rt.js';
+import { arrive } from './clock.js';
+import { Editor, input } from './pieces.js';
+import { Ids, Views } from './tree.js';
 // `Propagating`: the pointer's down or up a handler is running for, which only its `stopPropagation()` reaches (its
 // default is the browser's); `KeyEvent`: the key, focus, wheel, beforeunload or clipboard event whose handler is
 // running (`on`), whose `preventDefault()` and `stopPropagation()` commands run before its commit returns (rt.js
@@ -28,33 +27,35 @@ export let KeyEvent = null,
   Propagating = null;
 /** A loaded piece's own handling of an event (files.js's file input): true when handled. */
 export const OnHooks = {};
-export function on(e, kind, f, bind) {
-  // The runner's dispatch_at fires what is due at the event's time first (a focus's `then` before the input); a refusal
-  // still lets the event run.
-  const ends = kind === 'close' || kind === 'scrollend',
-    go = f,
-    wall = !clock.agent,
-    own = ends ? Owner : null,
-    pointer = kind === 'pointerdown' || kind === 'pointerup',
-    // another event's handler run inside a pointer handler (a focus it moved) is not that pointer event's: its
-    // `stopPropagation()` does not stop it
-    run = (...a) => {
-      if (pointer) return go(...a);
-      const outer = Propagating;
-      Propagating = null;
-      try {
-        return go(...a);
-      } finally {
-        Propagating = outer;
-      }
+function withEvent(key, pointer, run) {
+  const before = KeyEvent, propagation = Propagating;
+  KeyEvent = key;
+  Propagating = pointer;
+  try {
+    return run();
+  } finally {
+    KeyEvent = before;
+    Propagating = propagation;
+  }
+}
+/** The binding owns the target through renames and moves, until its scope ends. */
+export function inputHandler(e, kind, f) {
+  const own = Owner, pointer = kind === 'pointerdown' || kind === 'pointerup';
+  return (...args) => {
+    const key = KeyEvent, prop = pointer ? Propagating : null;
+    const run = () => {
+      // The Markdown editor forwards through its textarea and carries that view's id onto the live element.
+      const connected = e.isConnected || (Editor && Views.get(Ids.get(e))?.isConnected);
+      if ((!connected || own?.gone) && !(kind === 'focusout' && key?.isTrusted))
+        return say(`refused ${kind}: UnknownView`);
+      return withEvent(key, prop, () => f(...args));
     };
-  f = (...a) => {
-    const to = wall && start ? Math.max(clock.now, performance.now() - start) : clock.now;
-    // A change action's receipt boundary yields (true): what is due after it runs before the event too.
-    if (clock.timers.some(t => t.due <= to && !(wall && t.frame)) || Mutations.some(m => m.due <= to || m.next <= to))
-      while (advance(to, wall) === true);
-    if (!ends || (e.isConnected && !own?.gone)) return run(...a);
+    return globalThis.__exactInputDrain === false ? run() : withEvent(null, null, () => arrive(run));
   };
+}
+export function on(e, kind, f, bind) {
+  const ends = kind === 'close' || kind === 'scrollend';
+  f = inputHandler(e, kind, f);
   // A queued dialog close (or a scroll's end a due task's removal outlived) can outlive its arm, even while an exit
   // animation keeps the element connected.
   const l = (t, g, capture = false) => {
@@ -416,11 +417,7 @@ export const onFileDrag = (e, kind, f, l) => {
 };
 // Normal blur commits before focusout chooses its DOM path. Flush callbacks run before post-flush focus commands or
 // autofocus; retired owners never dispatch teardown blur.
-export const onFocus = (e, kind, f, l) => {
-  const own = Owner,
-    run = () => e.isConnected && !own?.gone && f();
-  return l(kind, () => (Flushing ? FocusQueue.push(run) : run()));
-};
+export const onFocus = (e, kind, f, l) => l(kind, () => f());
 // the nearest handler hears the ClipboardEvent record, a paste's files minted `doc:` handles (files.js); the default (a
 // field's own paste) proceeds unless it calls preventDefault()
 export const onClipboard = (e, kind, f, l) => {

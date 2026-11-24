@@ -14,54 +14,15 @@ cases = [
 ]
 
 [[law]]
-name = "a-refused-continuation-interrupts-the-js-input-drain"
-rule = "The copied JS executor refuses the invalid route parameter and runs the press handler, but leaves already due queued sends for a later advance when a due continuation refuses. The runner resumes due work before the press (LLP 1172.005 E12)."
-runner = "slot saved some(true)"
-js = "slot saved some(false)"
+name = "runner-resets-the-input-budget-after-a-change-receipt"
+rule = "One input allows 4,096 successful due fires, including the change task that starts the replies. The runner is in repair: it resets that count across the task's receipt yield. The runner observer interrupts before dispatch, after 4,096 replies. The web reports its fire limit and the press reads 4,095 replies."
+runner = "outcome interrupted"
+js = "outcome refused"
 cases = [
-  "corpus/routes/refused-continuation.contract: a refused continuation leaves the next queued send due before the press",
+  "corpus/timers/input-budget.contract: a press shares one firing budget across a change task and its replies",
 ]
 changes = [
-  ['== tap "open"', 'slot saved some(true)', 'slot saved some(false)'],
-  ['== tap "open"', 'queued saved 0', 'queued saved 1'],
-  ['== land', 'outcome ok', 'outcome refused'],
-]
-settled = ['== clock +2', 'slot saved some(true)', 'queued saved 0']
-why = '''
-routes nav
-  home "/"
-    item "/item/:id"
-
-component App
-  state id = ""
-  mutation saved as shape bool queue then bad
-  derive savedValue = match saved { case some(v) => v, case none => false }
-  action enqueue
-    send saved = save(false)
-    send saved = save(true)
-  action bad
-    nav = push(nav, path("item", id))
-  task start key=id
-    change(enqueue)
-  view
-    column
-      text `${savedValue}` testId="saved"
-      button "Open" press=bad testId="open"
-
-Click after the change task has queued both sends and before the next clock wake.
-The page shows false at the end of the click and true after the next advance.
-The runner shows true at the end of the click.
-'''
-
-[[law]]
-name = "a-removed-press-target-still-runs-in-the-js-target"
-rule = "The runner refuses the original view after its removal. The JS listener still invokes the detached button's handler."
-runner = "outcome refused"
-js = "outcome ok"
-cases = [
-  "corpus/timers/remove-before-press.contract: a held press refuses after its selected button is removed",
-]
-changes = [
-  ['== tap "old"', 'outcome refused', 'outcome ok'],
-  ['== tap "old"', 'slot hits n0000000000000000', 'slot hits n3ff0000000000000'],
+  ['== tap "inspect"', 'outcome interrupted', 'outcome refused'],
+  ['== tap "inspect"', 'slot replies n40b0000000000000', 'slot replies n40affe0000000000'],
+  ['== tap "inspect"', 'slot seen n0000000000000000', 'slot seen n40affe0000000000'],
 ]

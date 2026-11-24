@@ -13,7 +13,7 @@
 // first paint, as a module view's does (rt.js `painted`), and a node mounted before
 // then is told once it has. rt.js re-exports `ht`: only a plan that marks a
 // node bundles this.
-import { onEnd, journal, clock, viewId, inflight, painted, time, paint, drive } from "./rt.js";
+import { onEnd, journal, clock, viewId, inflight, painted, time, paint, drive, useHatchInput, INPUT_FIRE_LIMIT } from "./rt.js";
 
 let Page = null;
 const said = new Set(), warned = new Set();
@@ -28,6 +28,7 @@ const counted = word => stats[word] ??= { live: 0, reusable: 0, lost: [], calls:
 const publish = () => {
   const x = globalThis.exact;
   if (!x || x.hatchState) return;
+  useHatchInput((timer, input) => timer === K.after ? () => afters(input) : timer === K.frame ? () => tick(input) : null);
   x.hatchState = state; x.hatchPerf = { reply: perfReply, site: perfSite, window: perfWindow };
   x.hatchActs = { drains: () => A.drains, queued: () => Acts.length, command() { K.fires = K.acts = 0; } };
   x.hatchRegions = { of: regionsOf, part: partOf };
@@ -340,36 +341,48 @@ function arm() {
   if (K.frame) paint();
   if (K.after) drive();
 }
-const fired = () => ++K.fires <= 4096 || !clock.agent;
+const fired = () => {
+  if (clock.agent && K.fires >= 4096) return false;
+  K.fires++;
+  return true;
+};
 const limit = name => { say(`refused advance: ${name} (4096 in one command)`); return false; };
-function tick() {
+const spent = input => input?.fires === INPUT_FIRE_LIMIT;
+function tick(input) {
   const e = K.frame;
   // The seek leaves our next instant to us; a presented frame has set it.
   if (e && clock.now >= e.due) { e.k++; e.due = e.base + e.k * 1000 / 60; }
   const frame = { now: clock.now, seq: clock.epoch };
-  for (const t of [...Tickets]) if (Tickets.includes(t)) { if (!fired()) return limit("HatchFireLimit"); timed("frames", null, "tick", () => { try { t(frame); } catch (error) { say(`frames threw ${error?.message ?? error}`); } }); }
-  return instant();
+  for (const t of [...Tickets]) if (Tickets.includes(t)) {
+    if (spent(input)) break;
+    if (!fired()) return limit("HatchFireLimit");
+    if (input) input.fires++;
+    timed("frames", null, "tick", () => { try { t(frame); } catch (error) { say(`frames threw ${error?.message ?? error}`); } });
+  }
+  return instant(input);
 }
 // The afters due at the instant the advance chose, not at the clock it observes: on the page's clock a callback before
 // this one may have ended past the advance's cutoff, and a later `after` keeps its place behind the timers due first.
-function afters() { return due(K.after.due) && instant(); }
+function afters(input) { return due(K.after.due, input) && instant(input); }
 // Each `after` due by `until`, in due order, ties by registration.
-function due(until = clock.now) {
+function due(until = clock.now, input) {
   for (const a of Afters.filter(a => a.due <= until).sort((a, b) => a.due - b.due || a.i - b.i)) {
+    if (spent(input)) break;
     const i = Afters.indexOf(a);
     if (i < 0) continue;
-    Afters.splice(i, 1);
     if (!fired()) return limit("HatchFireLimit");
+    Afters.splice(i, 1);
+    if (input) input.fires++;
     timed("after", null, "fired", () => { try { a.f(); } catch (error) { say(`after threw ${error?.message ?? error}`); } });
   }
   return true;
 }
 // What an instant's callbacks asked, under the agent's seek: drained now.
-function instant() {
+function instant(input) {
   if (clock.agent) for (;;) {
     for (const run of [...Changed]) run();
     if (Acts.length) { K.acts += Math.min(64, Acts.length); if (K.acts > 4096) return limit("HatchActLimit"); drain(true); continue; }
-    if (Afters.some(a => a.due <= clock.now)) { if (!due()) return false; continue; }
+    if (!spent(input) && Afters.some(a => a.due <= clock.now)) { if (!due(clock.now, input)) return false; continue; }
     break;
   }
   arm();

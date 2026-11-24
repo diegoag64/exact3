@@ -25,7 +25,15 @@ let running = null; // the transition animating, if any
 let style = null;
 let serial = 0;
 
-// What waits for the commits a transition holds to have run (input-glue.js: a tapped file input's own picker).
+// Wait for the transition's receipts to publish, even if its animation is skipped.
+export function wait(run) {
+  if (!pending) return false;
+  if (run) {
+    const held = hold();
+    pending.after.push(() => queueMicrotask(() => within(held, run)));
+  }
+  return true;
+}
 (globalThis.exact ??= {}).afterCommit = run => { if (pending) pending.after.push(run); else run(); };
 
 /** The named elements a flush may remove: those inside each region or
@@ -93,12 +101,12 @@ function ident() { return `exact-se-${++serial}`; }
 /** Run a commit's tree update `tail`, inside a view transition when its
  * flush may hand a name on. Returns what `tail` returns, or true when it
  * waits for the browser. */
-export function commit(tail, queue, inflight, after) {
+export function commit(tail, queue, inflight, after, holdInstant) {
   // A deferred tree update keeps the press that caused it (focus.js), so a field it mounts may still
   // take the focus from the pressed control.
   // A tool call waits for its commit's deferred update, whose commands are the call's (calls.js).
   const deferred = () => {
-    const held = hold(), call = { id: Link.Invocation.id }, run = () => { run.ran = true; Link.Invocation.pending.delete(call); return within(held, tail); };
+    const held = hold(), timed = holdInstant(), call = { id: Link.Invocation.id }, run = () => { run.ran = true; Link.Invocation.pending.delete(call); return within(held, () => timed(tail)); };
     Link.Invocation.pending.add(call);
     run.release = () => { Link.Invocation.pending.delete(call); held?.release(); tail.unrun?.(); };
     return run;
