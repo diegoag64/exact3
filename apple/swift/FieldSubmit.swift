@@ -3,7 +3,36 @@ import UIKit
 private final class SubmitObservation {
     static let key = unsafeBitCast(SubmitObservation.self, to: UnsafeRawPointer.self)
 }
+private extension UITextField {
+    @objc func submitFromAccessory() {
+        guard isFirstResponder else { return }
+        _ = delegate?.textFieldShouldReturn?(self)
+    }
+}
 extension SessionView {
+    @objc func textFieldShouldBeginEditing(_ field: UITextField) -> Bool {
+        _ = updateFieldAccessory(field, refreshing: false)
+        return true
+    }
+    func updateFieldAccessory(_ field: UITextField, refreshing: Bool) -> Bool {
+        if refreshing && (!field.isFirstResponder || seeded("field-keeps-focused-accessory")) { return false }
+        let id = UInt32(clamping: field.tag)
+        let submits = (snapshot?.node(id)?.flags ?? 0) & SceneFlag.fieldSubmit != 0
+        let pad = field.keyboardType == .numberPad || field.keyboardType == .decimalPad
+        guard field.traitCollection.userInterfaceIdiom == .phone, field.inputView == nil,
+              pad || seeded("field-accessory-on-text"), submits || seeded("field-accessory-without-submit") else {
+            guard field.inputAccessoryView != nil else { return false }
+            field.inputAccessoryView = nil
+            return true
+        }
+        if field.inputAccessoryView != nil { return false }
+        let toolbar = UIToolbar()
+        let done = UIBarButtonItem(barButtonSystemItem: pad && submits ? .done : .cancel, target: field, action: #selector(UITextField.submitFromAccessory))
+        toolbar.items = [UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil), done]
+        toolbar.sizeToFit()
+        field.inputAccessoryView = toolbar
+        return true
+    }
     func rememberFieldDelivery(_ id: UInt32, _ value: String) {
         guard let field = views[id] as? UITextField,
               let node = snapshot?.node(id), node.flags & SceneFlag.fieldSubmit != 0 else { return }

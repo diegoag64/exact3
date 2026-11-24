@@ -4,7 +4,7 @@ import XCTest
 private struct Profile: Decodable {
     let name: String
     let identifier: String
-    var resident: Bool { name == "development" || name == "seed-development" }
+    var resident: Bool { name.hasSuffix("development") }
     var seeded: Bool { name.hasPrefix("seed-") }
 }
 
@@ -81,16 +81,19 @@ final class Observe: XCTestCase {
     }
 
     @MainActor
-    private func open(_ profile: Profile, _ route: String, failingSave: Bool = false, holdDetail: Bool = false) async throws -> XCUIApplication {
+    private func open(_ profile: Profile, _ route: String, failingSave: Bool = false, holdDetail: Bool = false,
+                      seed: String? = nil, retained: Int? = nil) async throws -> XCUIApplication {
         var options = [URLQueryItem]()
         if failingSave { options.append(URLQueryItem(name: "fail", value: "yes")) }
         if holdDetail { options.append(URLQueryItem(name: "hold-detail", value: "yes")) }
+        if let retained { options.append(URLQueryItem(name: "retained", value: String(retained))) }
         let _: Requests = try await control("reset", options)
         let app = XCUIApplication(bundleIdentifier: profile.identifier)
         if profile.resident {
             let socket = "/tmp/exact-forms-\(UUID().uuidString).sock"
             let witness = socket + ".witness"
             app.launchArguments = ["--host-socket", socket, "--host-witness", witness]
+            if let seed { app.launchArguments += ["--applier-seed", seed] }
             addTeardownBlock {
                 try? FileManager.default.removeItem(atPath: socket)
                 try? FileManager.default.removeItem(atPath: witness)
@@ -160,17 +163,26 @@ final class Observe: XCTestCase {
     }
 
     @MainActor
-    private func editor(_ profile: Profile, failingSave: Bool = false, capture: Bool = false) async throws -> XCUIApplication {
-        let app = try await open(profile, "/", failingSave: failingSave)
+    private func editor(_ profile: Profile, failingSave: Bool = false, capture: Bool = false,
+                        seed: String? = nil, retained: Int? = nil) async throws -> XCUIApplication {
+        let app = try await open(profile, "/", failingSave: failingSave, seed: seed, retained: retained)
         do {
             let item = button(app, "Pencils")
             try visible(item, "items-row", "Pencils button did not load")
+            if let retained, retained > 2 {
+                let last = app.buttons["item-\(retained)"]
+                try require(last.waitForExistence(timeout: 4), "retained-rows", "The last of \(retained) rows did not reach the outside tree")
+            }
             try tap(item, in: app)
             try values(app, "Pencils", "3")
             return app
         } catch {
             defer { app.terminate() }
             if capture { snapshot(app, profile, "EditorAttempt") }
+            if let finding = error as? Finding, finding.code == "items-row" {
+                let receipt = try await requests()
+                throw Finding(code: finding.code, description: "\(finding) after reads \(receipt.reads)")
+            }
             if let finding = error as? Finding, finding.code == "editor-title" {
                 let receipt = try await requests()
                 try require(receipt.reads == ["/api/items", "/api/items/1"], "editor-read",
@@ -360,25 +372,196 @@ final class Observe: XCTestCase {
     @MainActor
     func testFReturnSubmitsOnce() async throws {
         try await run("f") { profile in
-            let app = try await editor(profile)
-            defer { app.terminate() }
-            try replace(app, "Quantity", "4")
-            let keyboard = app.keyboards.firstMatch
-            let labels = NSPredicate(format: "label IN[c] %@", ["Done", "Return"])
-            func found(_ query: XCUIElementQuery) -> XCUIElement? {
-                let element = query.matching(labels).firstMatch
-                return element.exists ? element : nil
+            for retained in [2, 16] {
+                let app = try await editor(profile, retained: retained)
+                defer { app.terminate() }
+                let start = ContinuousClock.now
+                try await submitQuantity(in: app)
+                print("NAVIGATION FORMS RETURN \(profile.name) retained=\(retained) taps=2 invocations=2 writes=1 elapsed=\(start.duration(to: .now))")
             }
-            guard let done = returnControl(found(keyboard.keys) ?? found(keyboard.buttons),
-                                           accessory: found(app.toolbars.buttons)) else {
-                throw Finding(code: "return-key", description: "The focused Quantity field has no Return or Done in its keyboard or accessory toolbar")
-            }
-            try visible(done, "return-unreachable", "The submit action exposes no tappable frame")
-            let _: Requests = try await control("hold-detail")
-            try tap(done, in: app)
-            try await finishRefresh(app, title: "Pencils", quantity: "4")
-            try await writes(1, title: "Pencils", quantity: 4, reads: 4)
         }
+    }
+
+    @MainActor
+    private func submitQuantity(in app: XCUIApplication) async throws {
+        try replace(app, "Quantity", "4")
+        let keyboard = app.keyboards.firstMatch
+        let accessories = returnMatches(app.toolbars.buttons)
+        let done = accessories.firstMatch
+        try visible(done, "return-unreachable", "The submit action exposes no tappable frame")
+        try require(app.toolbars.count == 1 && accessories.count == 1, "return-toolbar",
+                    "Expected one accessory toolbar with one submit action on the numeric pad")
+        let _: Requests = try await control("hold-detail")
+        let _: Requests = try await control("hold-patch")
+        done.tap()
+        try await waitForHeldPatch()
+        try checkSubmitInvocations(app, 1)
+        try require(keyboard.exists, "return-dismissed", "Submitting dismissed the keyboard before the save settled")
+        done.tap()
+        try checkSubmitInvocations(app, 2)
+        let receipt = try await requests()
+        try require(receipt.patches.count == 1 && receipt.inFlight > 0, "patch-count",
+                    "Expected one held PATCH after two taps, saw \(receipt.patches.count)")
+        let _: Requests = try await control("release-patch")
+        try visible(app.staticTexts["Loading item…"], "save-refresh", "The held refresh did not reach the editor")
+        let _: Requests = try await control("release-detail")
+        try await writes(1, title: "Pencils", quantity: 4, reads: 4)
+        try values(app, "Pencils", "4")
+        try checkSubmitInvocations(app, 2)
+    }
+
+    @MainActor
+    private func checkSubmitInvocations(_ app: XCUIApplication, _ expected: Int) throws {
+        let counter = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Submits: ")).firstMatch
+        let label = "Submits: \(expected)"
+        try require(counter.wait(for: \.label, toEqual: label, timeout: 4), "submit-invocations",
+                    "Expected \(label), saw \(counter.exists ? counter.label : "no counter")")
+    }
+
+    @MainActor
+    func testFDoubledSubmitDispatch() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.name == "development" {
+            let app = try await editor(profile, seed: "field-repeats-submit")
+            defer { app.terminate() }
+            do {
+                try await submitQuantity(in: app)
+                XCTFail("The invocation check accepted two dispatches from one tap")
+            } catch let error as Finding where error.code == "submit-invocations" {
+                let receipt = try await requests()
+                try require(receipt.patches.count == 1 && receipt.inFlight > 0, "dispatch-seed",
+                            "The doubled dispatch should still have one held PATCH")
+                try checkSubmitInvocations(app, 2)
+                print("NAVIGATION FORMS SEED doubled dispatch refused: \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    private func returnMatches(_ query: XCUIElementQuery) -> XCUIElementQuery {
+        let names = ["Done", "Return"]
+        return query.matching(NSPredicate(format: "label IN[c] %@ OR identifier IN[c] %@", names, names))
+    }
+
+    @MainActor
+    func testFFocusedAccessoryFollowsKeyboardTraits() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.seeded {
+            let (removed, restored) = try await focusedAccessoryTransitions(profile)
+            XCTAssertTrue(removed, "\(profile.name): the focused text keyboard kept the accessory")
+            XCTAssertTrue(restored, "\(profile.name): the focused decimal pad did not regain the accessory")
+            print("NAVIGATION FORMS TRAITS \(profile.name) removed=\(removed) restored=\(restored)")
+            if profile.resident {
+                let (removed, restored) = try await focusedAccessoryTransitions(profile, seed: "field-keeps-focused-accessory")
+                try require(!removed && !restored, "traits-seed", "The stale accessory seed escaped a focused trait check")
+                print("NAVIGATION FORMS SEED stale focused accessory refused: removed=\(removed) restored=\(restored)")
+            }
+        }
+    }
+
+    @MainActor
+    private func focusedAccessoryTransitions(_ profile: Profile, seed: String? = nil) async throws -> (Bool, Bool) {
+        let app = try await editor(profile, seed: seed)
+        defer { app.terminate() }
+        let quantity = field(app, "Quantity")
+        try tap(quantity, in: app)
+        let keyboard = app.keyboards.firstMatch
+        let done = returnMatches(app.toolbars.buttons).firstMatch
+        try visible(keyboard.keys["0"], "traits-pad", "Quantity starts on a decimal pad")
+        try visible(done, "traits-accessory", "The decimal pad starts with an accessory")
+        quantity.typeText("7")
+        try value(quantity, "37", "traits-text-value")
+        let native = returnMatches(keyboard.descendants(matching: .any)).firstMatch
+        try visible(native, "traits-return", "The focused field did not switch to a text keyboard")
+        let removed = done.waitForNonExistence(timeout: 4)
+        try tap(field(app, "Title"), in: app)
+        try tap(quantity, in: app)
+        try visible(native, "traits-return", "Quantity did not refocus with a text keyboard")
+        try require(!done.exists, "traits-accessory", "Refocusing the text keyboard installed an accessory")
+        quantity.typeText(XCUIKeyboardKey.delete.rawValue)
+        try value(quantity, "3", "traits-pad-value")
+        try visible(keyboard.keys["0"], "traits-pad", "The focused field did not switch back to the decimal pad")
+        return (removed, done.waitForExistence(timeout: 4))
+    }
+
+    @MainActor
+    func testFSubmitAccessorySelection() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.seeded || profile.name.hasPrefix("without-submit-") {
+            let label = profile.seeded ? "Title" : "Quantity"
+            let seed = profile.seeded ? "field-accessory-on-text" : "field-accessory-without-submit"
+            func check(_ injected: String?) async throws {
+                let app = try await editor(profile, seed: injected)
+                defer { app.terminate() }
+                let editor = field(app, label)
+                try visible(editor, "typing", "\(label) is missing")
+                try tap(editor, in: app)
+                let keyboard = app.keyboards.firstMatch
+                try visible(keyboard, "software-keyboard", "\(label) has no keyboard")
+                if profile.seeded {
+                    let native = returnMatches(keyboard.descendants(matching: .any)).firstMatch
+                    try visible(native, "keyboard-return", "Title has no Return key: \(keyboard.debugDescription)")
+                } else {
+                    try visible(keyboard.keys["0"], "keyboard-number", "Quantity has no number pad")
+                }
+                let toolbar = app.toolbars.firstMatch
+                if injected != nil {
+                    try visible(toolbar.buttons["Cancel"], "accessory-seed", "\(label) did not acquire the Cancel toolbar")
+                }
+                try require(!toolbar.exists, "unwanted-accessory", "\(label) displays an accessory toolbar")
+            }
+            try await check(nil)
+            print("NAVIGATION FORMS ACCESSORY \(profile.name) \(label) has no toolbar")
+            if profile.resident {
+                do {
+                    try await check(seed)
+                    XCTFail("Accessory selection accepted \(seed)")
+                } catch let error as Finding where error.code == "unwanted-accessory" {
+                    print("NAVIGATION FORMS SEED \(seed) refused: \(error)")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testFSubmitDispatchSeed() async throws {
+        let settings: Settings = try await control("config")
+        for profile in settings.profiles where profile.name == "development" || profile.seeded {
+            let seed = profile.seeded ? nil : "field-drops-submit"
+            let app = try await editor(profile, seed: seed)
+            defer { app.terminate() }
+            do {
+                try await submitQuantity(in: app)
+                XCTFail("The submit check accepted \(seed ?? "a duplicate PATCH")")
+            } catch let error as Finding where error.code == (profile.seeded ? "patch-count" : "held-patch") {
+                if profile.seeded {
+                    let receipt = try await requests()
+                    try require(receipt.patches.map(\.body.quantity) == [4, 0], "seed-body",
+                                "Expected a settled duplicate from the submit, saw \(receipt.patches)")
+                } else {
+                    try await checkDroppedSubmitReceipt()
+                }
+                print("NAVIGATION FORMS SEED \(seed ?? profile.name) Return refused: \(error)")
+            }
+        }
+    }
+
+    private func checkDroppedSubmitReceipt() async throws {
+        let receipt = try await requests()
+        try require(receipt.patches.isEmpty, "dropped-submit-writes",
+                    "Expected zero PATCH requests from the dropped submit, saw \(receipt.patches.count)")
+    }
+
+    private func waitForHeldPatch() async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(4))
+        var receipt = try await requests()
+        while receipt.patches.isEmpty && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+            receipt = try await requests()
+        }
+        try require(receipt.patches.count == 1 && receipt.inFlight > 0, "held-patch",
+                    "Expected one held PATCH, saw \(receipt.patches.count) writes and \(receipt.inFlight) in flight")
     }
 
     @MainActor
@@ -487,17 +670,6 @@ final class Observe: XCTestCase {
         }
     }
 
-    private func returnControl<T>(_ keyboardKey: @autoclosure () -> T?,
-                                  accessory: @autoclosure () -> T?) -> T? {
-        keyboardKey() ?? accessory()
-    }
-
-    func testReturnControlSearchesTheAccessory() {
-        XCTAssertEqual(returnControl("Return", accessory: "Done"), "Return")
-        XCTAssertEqual(returnControl(nil, accessory: "Done"), "Done")
-        XCTAssertNil(returnControl(nil, accessory: Optional<String>.none))
-    }
-
     @MainActor
     func testKKeyboardFrames() async throws {
         try await run("k") { profile in
@@ -564,7 +736,7 @@ final class Observe: XCTestCase {
     }
 
     @MainActor
-    func testDuplicatePatchSeed() async throws {
+    func testSubmitReceiptSeeds() async throws {
         let _: Requests = try await control("reset")
         var request = URLRequest(url: URL(string: "http://127.0.0.1:43189/api/items/1")!)
         request.httpMethod = "PATCH"
@@ -575,6 +747,20 @@ final class Observe: XCTestCase {
             try require((response as? HTTPURLResponse)?.statusCode == 200, "seed-http", String(decoding: data, as: UTF8.self))
         }
         try await send()
+        do {
+            try await waitForHeldPatch()
+            XCTFail("One settled PATCH satisfied the held PATCH check")
+        } catch let error as Finding where error.code == "held-patch" {
+            do {
+                try await checkDroppedSubmitReceipt()
+                XCTFail("One settled PATCH was accepted as evidence of a dropped submit")
+            } catch let refusal as Finding where refusal.code == "dropped-submit-writes" {
+                let receipt = try await requests()
+                XCTAssertEqual(receipt.patches.count, 1)
+                XCTAssertEqual(receipt.inFlight, 0)
+                print("NAVIGATION FORMS SEED settled PATCH refused as a dropped submit: \(refusal)")
+            }
+        }
         let duplicate = Task {
             try await Task.sleep(for: .milliseconds(150))
             try await send()

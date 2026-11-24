@@ -8,8 +8,7 @@ pub struct Products {
 }
 
 pub fn build_both(source: &Path, out: &Path) -> Products {
-    let development = Resident::preflight("navigation-forms", source)
-        .and_then(|_| Resident::launch("navigation-forms", &out.join("stamped"), source));
+    let development = build_development("navigation-forms", source, &out.join("stamped"));
     let release = build_release(source);
     Products {
         development,
@@ -19,6 +18,41 @@ pub fn build_both(source: &Path, out: &Path) -> Products {
 
 pub fn build_release(source: &Path) -> Result<Product> {
     release_named("navigation-forms", source)
+}
+
+pub fn counted_source(source: &Path, out: &Path) -> Result<()> {
+    use std::fs;
+    fs::create_dir_all(out.join("data")).map_err(|error| error.to_string())?;
+    fs::copy(source.join("app.json"), out.join("app.json")).map_err(|error| error.to_string())?;
+    for fixture in fs::read_dir(source.join("data")).map_err(|error| error.to_string())? {
+        let fixture = fixture.map_err(|error| error.to_string())?;
+        fs::copy(fixture.path(), out.join("data").join(fixture.file_name()))
+            .map_err(|error| error.to_string())?;
+    }
+    let original =
+        fs::read_to_string(source.join("app.contract")).map_err(|error| error.to_string())?;
+    let variant = replace_once(
+        &original,
+        "  state saveOf = 0",
+        "  state saveOf = 0\n  state submitInvocations = 0",
+    )?;
+    let variant = replace_once(
+        &variant,
+        "  action save\n",
+        "  action submitQuantity\n    submitInvocations = submitInvocations + 1\n    save()\n  action save\n",
+    )?;
+    let variant = replace_once(
+        &variant,
+        "input=editQuantity submit=save ",
+        "input=editQuantity submit=submitQuantity ",
+    )?;
+    let variant = replace_once(
+        &variant,
+        "                      text \"Quantity\"",
+        "                      text `Submits: ${submitInvocations}`\n                      text \"Quantity\"",
+    )?;
+    fs::write(out.join("app.contract"), variant).map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 fn release_named(name: &str, source: &Path) -> Result<Product> {
@@ -58,6 +92,31 @@ pub fn seeded_source(source: &Path, out: &Path) -> Result<()> {
         "  action leave\n    if dirty\n      showModal(\"discard\")\n    else\n      discard()",
         "  action leave\n    discard()",
     )?;
+    let variant = replace_once(
+        &variant,
+        "input=editTitle readonly=",
+        "input=editTitle submit=save enterkeyhint=\"done\" readonly=",
+    )?;
+    let variant = replace_once(
+        &variant,
+        "inputmode=\"numeric\"",
+        "inputmode=(quantity == \"37\" ? \"text\" : \"decimal\")",
+    )?;
+    fs::write(out.join("app.contract"), variant).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub fn without_submit_source(source: &Path, out: &Path) -> Result<()> {
+    use std::fs;
+    fs::create_dir_all(out).map_err(|error| error.to_string())?;
+    fs::copy(source.join("app.json"), out.join("app.json")).map_err(|error| error.to_string())?;
+    let original =
+        fs::read_to_string(source.join("app.contract")).map_err(|error| error.to_string())?;
+    let variant = replace_once(
+        &original,
+        "input=editQuantity submit=submitQuantity ",
+        "input=editQuantity ",
+    )?;
     fs::write(out.join("app.contract"), variant).map_err(|error| error.to_string())?;
     Ok(())
 }
@@ -71,10 +130,18 @@ fn replace_once(source: &str, anchor: &str, seeded: &str) -> Result<String> {
 }
 
 pub fn seeded_development(source: &Path, out: &Path) -> Result<Publication> {
-    Resident::preflight("navigation-forms-seed", source)?;
-    Resident::launch("navigation-forms-seed", out, source)
+    build_development("navigation-forms-seed", source, out)
+}
+
+pub fn build_development(name: &str, source: &Path, out: &Path) -> Result<Publication> {
+    Resident::preflight(name, source)?;
+    Resident::launch(name, out, source)
 }
 
 pub fn seeded_release(source: &Path) -> Result<Product> {
     release_named("navigation-forms-seed", source)
+}
+
+pub fn without_submit_release(source: &Path) -> Result<Product> {
+    release_named("navigation-forms-without-submit", source)
 }

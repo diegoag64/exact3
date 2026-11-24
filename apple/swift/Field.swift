@@ -176,8 +176,11 @@ extension SessionView: UITextFieldDelegate {
         if seeded("field-writes-during-selection") { finish(); return }
         DispatchQueue.main.async { finish() }
     }
+    // FieldSubmit supplies the UITextField overload when the plan selects it.
+    @inline(__always) private func updateFieldAccessory<T>(_ field: T, refreshing: Bool) -> Bool { false }
     func fieldFace(_ id: UInt32) {
         guard let snapshot = snapshot, let node = snapshot.node(id), let field = views[id] as? UITextField else { return }
+        var traitsChanged = false
 #if NATIVE_HINTS
         if let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) {
             let value = stringBytes { count in
@@ -196,9 +199,10 @@ extension SessionView: UITextFieldDelegate {
             field.autocorrectionType = r.correction_off != 0 && !seeded("field-correction") ? .no : .default
             field.spellCheckingType = r.spelling_off != 0 ? .no : .default
             field.isSecureTextEntry = r.secure != 0
-            if field.isFirstResponder && (previousContent != field.textContentType || previousSecure != field.isSecureTextEntry || wasTraits != [field.keyboardType.rawValue, field.returnKeyType.rawValue, field.autocapitalizationType.rawValue, field.autocorrectionType.rawValue, field.spellCheckingType.rawValue]) { field.reloadInputViews() }
+            traitsChanged = field.isFirstResponder && (previousContent != field.textContentType || previousSecure != field.isSecureTextEntry || wasTraits != [field.keyboardType.rawValue, field.returnKeyType.rawValue, field.autocapitalizationType.rawValue, field.autocorrectionType.rawValue, field.spellCheckingType.rawValue])
         }
 #endif
+        if updateFieldAccessory(field, refreshing: true) || traitsChanged { field.reloadInputViews() }
         field.adjustsFontForContentSizeCategory = snapshot.font(id) == nil
         field.font = platformFont(id)
 #if TEXT_STYLES

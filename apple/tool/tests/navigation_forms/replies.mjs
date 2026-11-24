@@ -28,7 +28,7 @@ assert.deepEqual(original.map(([, value]) => value), replies.list.value);
 
 function fixture() {
   return {
-    items: new Map(original), reads: [], patches: [], fail: false, detail: null,
+    items: new Map(original), reads: [], patches: [], fail: false, detail: null, patch: null,
     inFlight: 0, lastActivity: performance.now(),
   };
 }
@@ -59,6 +59,7 @@ async function reply(request, path, current) {
   if (request.method !== "PATCH") return json({ error: "Unexpected method" }, 405);
   const body = await request.json();
   current.patches.push({ path, body });
+  await current.patch?.promise;
   const locked = current.fail && current.patches.length === 1 ? replies.failed
     : path === replies.saved.path ? replies.saved : replies.secondSaved;
   if (path !== locked.path || request.method !== locked.method ||
@@ -151,7 +152,7 @@ function serve() {
           const response = await fetch(url, {
             method: work.method, headers: work.headers,
             body: work.method === "GET" ? undefined : Uint8Array.from(work.body),
-            signal: AbortSignal.timeout(4000),
+            signal: AbortSignal.timeout(work.method === "PATCH" ? 10000 : 4000),
           });
           if (connection !== resident) return;
           const result = accepted(await connection.send({ reply: {
@@ -185,8 +186,17 @@ function serve() {
         previous?.close();
         failure = undefined;
         state.detail?.resolve();
+        state.patch?.resolve();
         state = fixture();
         state.fail = url.searchParams.has("fail");
+        if (url.searchParams.has("retained")) {
+          const rows = Number(url.searchParams.get("retained"));
+          assert.ok(rows === 2 || rows === 16);
+          for (let id = state.items.size + 1; id <= rows; id++) {
+            state.items.set(`/api/items/${id}`, { id, title: `Item ${id}`, quantity: 0 });
+          }
+          assert.equal(state.items.size, rows);
+        }
         if (url.searchParams.has("hold-detail")) state.detail = Promise.withResolvers();
         return json(readback());
       }
@@ -198,6 +208,16 @@ function serve() {
       if (path === "/__forms/release-detail") {
         state.detail?.resolve();
         state.detail = null;
+        return json(readback());
+      }
+      if (path === "/__forms/hold-patch") {
+        assert.equal(state.patch, null, "only one PATCH hold at a time");
+        state.patch = Promise.withResolvers();
+        return json(readback());
+      }
+      if (path === "/__forms/release-patch") {
+        state.patch?.resolve();
+        state.patch = null;
         return json(readback());
       }
       if (path === "/__forms/requests") return json(readback());

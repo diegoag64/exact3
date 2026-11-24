@@ -53,8 +53,15 @@ fn field_submit_is_selected_only_for_an_authored_field_handler() {
 "#;
     let bound = contract::compile(field).unwrap();
     let submitted = contract::compile(&format!("{} submit=submit\n", field.trim_end())).unwrap();
+    let pad = format!("{} inputmode=\"numeric\"\n", field.trim_end());
+    let pad_without_handler = contract::compile(&pad).unwrap();
+    let pad_with_handler =
+        contract::compile(&format!("{} submit=submit\n", pad.trim_end())).unwrap();
     let no_fields = contract::compile("component App\n  view\n    text \"Hello\"\n").unwrap();
     assert!(field_submit(&submitted));
+    assert!(field_submit(&pad_with_handler));
+    assert!(!field_submit(&pad_without_handler));
+    assert!(native_hints(&pad_without_handler));
     assert!(!field_submit(&bound));
     assert!(!field_submit(&no_fields));
     assert!(!field_policy(&bound));

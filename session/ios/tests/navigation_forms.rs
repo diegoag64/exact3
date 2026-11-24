@@ -1,4 +1,5 @@
 use exact_apple_tool::{root, Result};
+use std::path::{Path, PathBuf};
 #[path = "../../../apple/tool/tests/navigation_forms/journey.rs"]
 mod journey;
 #[path = "../../../apple/tool/tests/navigation_forms/products.rs"]
@@ -87,36 +88,35 @@ fn navigation_forms_host_conforms() -> Result<()> {
     use exact_session_ios::IsolatedSimulator;
 
     let scratch = Scratch::create()?;
-    let source = root().join("apps/navigation-forms");
+    let source = scratch.0.join("counted-source");
+    products::counted_source(&root().join("apps/navigation-forms"), &source)?;
     let session = "navigation-forms";
     let development_id =
         "org.exact.skeleton.com.exact.navigation-forms.development.navigation-forms";
     let device = IsolatedSimulator::create(&scratch.0, session, &source, development_id)?;
-    let seed_dir = scratch.0.join("seed-source");
-    let seed = products::seeded_source(&source, &seed_dir);
-    let seed_source = || {
-        seed.as_ref()
-            .map(|()| seed_dir.as_path())
-            .map_err(|error| error.to_string())
-    };
     check_publications(
         device,
-        |device| {
+        &source,
+        &scratch.0,
+        |device, fixtures| {
             let product = products::build_release(&source)?;
             journey::install(device.id(), &product.bundle)?;
-            let seed = seed_source()
-                .map_err(exact_apple_tool::Failure::from)
+            let seed = fixture_path(&fixtures.seeded)
                 .and_then(products::seeded_release)
+                .map(|product| (product.identifier, product.bundle));
+            let plain = fixture_path(&fixtures.without_submit)
+                .and_then(products::without_submit_release)
                 .map(|product| (product.identifier, product.bundle));
             observe(
                 device.id(),
                 "release",
                 &product.identifier,
                 seed,
+                plain,
                 &scratch.0,
             )
         },
-        |device| {
+        |device, fixtures| {
             let start = std::time::Instant::now();
             let mut host = device.launch(session, &source, &scratch.0)?;
             let conformance = conformance::check(
@@ -128,13 +128,28 @@ fn navigation_forms_host_conforms() -> Result<()> {
             let duration = start.elapsed().as_secs_f64();
             eprintln!("Navigation and Forms conformance: {duration:.3} s, {conformance:?}");
             let device = host.device_id().ok_or("resident has no simulator")?;
-            let seed = seed_source()
-                .map_err(exact_apple_tool::Failure::from)
+            let seed = fixture_path(&fixtures.seeded)
                 .and_then(|path| {
                     products::seeded_development(path, &scratch.0.join("seed-stamped"))
                 })
                 .map(|product| (product.identifier.clone(), product.bundle.clone()));
-            let journey = observe(device, "development", development_id, seed, &scratch.0);
+            let plain = fixture_path(&fixtures.without_submit)
+                .and_then(|path| {
+                    products::build_development(
+                        "navigation-forms-without-submit",
+                        path,
+                        &scratch.0.join("plain-stamped"),
+                    )
+                })
+                .map(|product| (product.identifier.clone(), product.bundle.clone()));
+            let journey = observe(
+                device,
+                "development",
+                development_id,
+                seed,
+                plain,
+                &scratch.0,
+            );
             let close = host
                 .send(Record::Close)
                 .result
@@ -157,31 +172,59 @@ fn observe(
     name: &str,
     identifier: &str,
     seed: Result<(String, std::path::PathBuf)>,
+    plain: Result<(String, std::path::PathBuf)>,
     out: &std::path::Path,
 ) -> Result<()> {
-    let seed = seed.and_then(|(identifier, bundle)| {
+    let install = |(identifier, bundle): (String, std::path::PathBuf)| {
         journey::install(device, &bundle)?;
         Ok(identifier)
-    });
+    };
+    let seed = seed.and_then(install);
+    let plain = plain.and_then(install);
     let seed_name = format!("seed-{name}");
+    let plain_name = format!("without-submit-{name}");
     let mut profiles = vec![(name, identifier)];
     if let Ok(identifier) = &seed {
         profiles.push((&seed_name, identifier));
+    }
+    if let Ok(identifier) = &plain {
+        profiles.push((&plain_name, identifier));
     }
     let journey = journey::check(device, &profiles, &out.join(format!("observer-{name}")));
     report([
         ("outside journey", journey),
         ("seed publication", seed.map(drop)),
+        ("publication without submit", plain.map(drop)),
     ])
+}
+
+struct Fixtures {
+    seeded: Result<PathBuf>,
+    without_submit: Result<PathBuf>,
+}
+
+fn fixture_path(generated: &Result<PathBuf>) -> Result<&Path> {
+    generated
+        .as_deref()
+        .map_err(|error| error.to_string().into())
 }
 
 fn check_publications<D>(
     device: D,
-    release: impl FnOnce(&D) -> Result<()>,
-    development: impl FnOnce(D) -> Result<()>,
+    source: &Path,
+    out: &Path,
+    release: impl FnOnce(&D, &Fixtures) -> Result<()>,
+    development: impl FnOnce(D, &Fixtures) -> Result<()>,
 ) -> Result<()> {
-    let release = release(&device);
-    let development = development(device);
+    let seed = out.join("seed-source");
+    let without_submit = out.join("without-submit");
+    let fixtures = Fixtures {
+        seeded: products::seeded_source(source, &seed).map(|()| seed),
+        without_submit: products::without_submit_source(source, &without_submit)
+            .map(|()| without_submit),
+    };
+    let release = release(&device, &fixtures);
+    let development = development(device, &fixtures);
     report([("release", release), ("development", development)])
 }
 
@@ -205,9 +248,13 @@ fn report<const N: usize>(checks: [(&str, Result<()>); N]) -> Result<()> {
 }
 
 #[test]
-fn a_refused_publication_leaves_the_other_observable() {
+fn a_refused_publication_or_fixture_leaves_both_journeys_observable() -> Result<()> {
     use std::cell::Cell;
 
+    let scratch = Scratch::create()?;
+    let source = root().join("apps/navigation-forms");
+    let counted = scratch.0.join("counted");
+    products::counted_source(&source, &counted)?;
     for refused in ["development", "release"] {
         let attempts = [Cell::new(0), Cell::new(0)];
         let observe = |name, attempt: &Cell<usize>| {
@@ -220,10 +267,33 @@ fn a_refused_publication_leaves_the_other_observable() {
         };
         let result = check_publications(
             (),
-            |_| observe("release", &attempts[1]),
-            |_| observe("development", &attempts[0]),
+            &counted,
+            &scratch.0,
+            |_, _| observe("release", &attempts[1]),
+            |_, _| observe("development", &attempts[0]),
         );
         assert_eq!(attempts.map(Cell::into_inner), [1, 1], "{refused}");
         assert!(result.unwrap_err().to_string().contains(refused));
     }
+
+    let attempts = [Cell::new(0), Cell::new(0)];
+    let observe = |attempt: &Cell<usize>, fixtures: &Fixtures| {
+        attempt.set(attempt.get() + 1);
+        assert!(fixtures.seeded.is_ok());
+        fixture_path(&fixtures.without_submit).map(drop)
+    };
+    let report = check_publications(
+        (),
+        &source,
+        &scratch.0,
+        |_, fixtures| observe(&attempts[1], fixtures),
+        |_, fixtures| observe(&attempts[0], fixtures),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(attempts.map(Cell::into_inner), [1, 1], "{report}");
+    assert!(report.contains("release: seed anchor"), "{report}");
+    assert!(report.contains("development: seed anchor"), "{report}");
+    assert_eq!(report.matches("matched 0 times").count(), 2, "{report}");
+    Ok(())
 }

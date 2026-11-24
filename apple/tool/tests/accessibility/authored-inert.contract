@@ -1,0 +1,19 @@
+component App
+  state covered = true
+  state count = 0
+  action uncover
+    covered = false
+  action cover
+    covered = true
+  action activate
+    count = count + 1
+  view
+    column
+      button "Uncover" press=uncover testId="uncover"
+      button "Cover" press=cover testId="cover"
+      column inert=covered
+        column
+          text "Inventory ready" role="status"
+          button "Count item" press=activate testId="count-item"
+      text (covered ? "Covered" : "Uncovered")
+      text `Count: ${count}`

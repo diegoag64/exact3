@@ -25,9 +25,21 @@ final class Observe: XCTestCase {
             .withOffset(CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y)).tap()
     }
 
+    private struct MissingCoverageState: Error {
+        let label: String
+    }
+
+    @MainActor
+    private func waitForCoverage(_ app: XCUIApplication, _ label: String) throws {
+        let marker = app.staticTexts[label]
+        guard (marker.exists || marker.waitForExistence(timeout: 4)) && !marker.frame.isEmpty else {
+            throw MissingCoverageState(label: label)
+        }
+    }
+
     @MainActor
     func testStatusRevisionChanges() async throws {
-        for profile in profiles {
+        for profile in profiles where !profile.name.hasPrefix("inert-") {
             let start = Date()
             let app = XCUIApplication(bundleIdentifier: profile.identifier)
             let token = UUID().uuidString
@@ -69,6 +81,55 @@ final class Observe: XCTestCase {
             try press(app, "Reveal", "status-reveal")
             try visible(second, "status-reveal", "The same status was absent after revealing its ancestor")
             print("STATUS \(profile.name) \(token) \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+        }
+    }
+
+    @MainActor
+    func testAuthoredInert() throws {
+        for profile in profiles where profile.name.hasPrefix("inert-") {
+            let app = XCUIApplication(bundleIdentifier: profile.identifier)
+            let token = UUID().uuidString
+            func phase(_ name: String) { NSLog("Exact status %@ phase %@", token, name) }
+            app.launchArguments = ["--observe-status", token]
+            phase("initial")
+            app.launch()
+            defer { app.terminate() }
+            let status = app.staticTexts["Inventory ready"], child = app.buttons["Count item"]
+            let seeded = profile.name == "inert-uncover-seed"
+            func exposure() -> String {
+                [status.exists, child.exists, child.isHittable].map { $0 ? "1" : "0" }.joined()
+            }
+            try waitForCoverage(app, "Covered")
+            let cold = exposure()
+            phase("uncover")
+            try press(app, "Uncover", "inert-uncover")
+            do {
+                try waitForCoverage(app, "Uncovered")
+            } catch let error as MissingCoverageState where seeded && error.label == "Uncovered" {
+                try waitForCoverage(app, "Covered")
+                print("STATUS INERT uncover seed refused: the fixture stayed Covered")
+                continue
+            }
+            try require(!seeded, "inert-uncover-seed", "The no-op Uncover reached the uncovered phase")
+            try visible(status, "inert-status", "Uncovered status is missing")
+            try visible(child, "inert-child", "Uncovered child is missing")
+            try require(child.isHittable, "inert-hittable", "Uncovered child cannot be tapped")
+            let frame = child.frame, origin = app.frame.origin
+            let point = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y))
+            phase("cover")
+            try press(app, "Cover", "inert-cover")
+            try waitForCoverage(app, "Covered")
+            let live = exposure()
+            point.tap()
+            let activated = app.staticTexts["Count: 1"].waitForExistence(timeout: 1)
+            phase("uncover-again")
+            try press(app, "Uncover", "inert-uncover-again")
+            try waitForCoverage(app, "Uncovered")
+            try visible(status, "inert-status", "Status did not return")
+            try press(app, "Count item", "inert-child-press")
+            try visible(app.staticTexts[activated ? "Count: 2" : "Count: 1"], "inert-child-count", profile.name)
+            print("STATUS INERT \(profile.name) \(token) \(cold) \(live) \(activated)")
         }
     }
 

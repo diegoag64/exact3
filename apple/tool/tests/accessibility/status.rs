@@ -9,6 +9,160 @@ use exact_apple_tool::{
 };
 use std::path::Path;
 
+const AUTHORED_INERT: &str = include_str!("authored-inert.contract");
+
+fn inert_descendants(scene: &exact_scene::Snapshot) -> Result<(u32, u32)> {
+    use exact_scene::Role;
+
+    let order = scene.all_reading_order();
+    let status = order
+        .iter()
+        .copied()
+        .find(|&id| scene.role(id) == Some(Role::Status))
+        .ok_or("missing status")?;
+    let control = order
+        .into_iter()
+        .find(|&id| {
+            scene.content_name(id).as_deref() == Some("Count item")
+                && scene.role(id) == Some(Role::Button)
+        })
+        .ok_or("missing child button")?;
+    Ok((status, control))
+}
+
+#[test]
+fn authored_inert_in_the_scene() -> Result<()> {
+    use exact_engine_api::{
+        Acknowledgement, Answered, Engine, Event, Metrics, Platform, Question, Verdict, Viewport,
+    };
+    use exact_engine_interim::{Interim, Links};
+    use exact_scene::{Entry, Snapshot, Table, Text};
+
+    struct Measure;
+    impl Platform for Measure {
+        fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
+            let advance = (text.len() as f32 * size).min(width);
+            Metrics {
+                width: advance,
+                height: size,
+                baseline: size,
+            }
+        }
+    }
+
+    let plan = contract::compile(AUTHORED_INERT).map_err(|error| error.to_string())?;
+    assert!(plan.bindings.iter().any(|binding| {
+        binding.kind == exact_plan::BindingKind::Prop
+            && binding.id == exact_kernel::PropId::Inert as u16
+    }));
+    let mut engine = Interim::from_plan(
+        &plan.encode(),
+        1,
+        Box::new(Measure),
+        Viewport {
+            width: 390.,
+            height: 844.,
+            font: 17.,
+        },
+        Links::ALL,
+    )?;
+    engine.open("/").map_err(|error| error.detail)?;
+    let mut scene = Snapshot::default();
+    let revision = engine
+        .take_revision()?
+        .ok_or("missing authored inert publication")?;
+    scene.apply(&revision)?;
+    let (status, control) = inert_descendants(&scene)?;
+    assert_eq!(
+        scene.row::<Text>(status).map(|(_, s)| s.as_str()),
+        Some("Inventory ready")
+    );
+    let intermediate = scene
+        .parent(status)
+        .ok_or("missing intermediate container")?;
+    let ancestor = scene
+        .parent(intermediate)
+        .ok_or("missing inert container")?;
+    let find = |engine: &mut Interim, test_id: &str| match engine.sync(Question::Find {
+        test_id: test_id.into(),
+    }) {
+        Ok(Answered::Node(Some(node))) => node,
+        other => panic!("missing {test_id}: {other:?}"),
+    };
+    assert_eq!(scene.parent(control), Some(intermediate));
+    let mut covered_revision = revision.clone();
+    covered_revision.header.tables |= 1 << Table::Entry as u32;
+    covered_revision.entries = vec![
+        Entry::new(1, ancestor, 0, 0, 0, 0),
+        Entry::new(2, 0, 0, 1, 0, 0),
+    ];
+    let mut covered_scene = Snapshot::default();
+    covered_scene.apply(&covered_revision)?;
+    let covered_order = covered_scene.reading_order();
+    assert!(!covered_order.contains(&status) && !covered_order.contains(&control));
+    assert_eq!(inert_descendants(&covered_scene)?, (status, control));
+    eprintln!(
+        "covered scene seed: both descendants are structural and absent from live reading order"
+    );
+    let live_order = scene.reading_order();
+    let initial = [
+        scene.inert(ancestor),
+        scene.inert(status),
+        scene.inert(control),
+        !scene.takes_input(control),
+        !live_order.contains(&status),
+        !live_order.contains(&control),
+    ];
+    eprintln!(
+        "authored inert scene: gates={initial:?} tables={:#x}",
+        revision.header.tables,
+    );
+    #[cfg(exact_native)]
+    eprintln!(
+        "inert ancestor Covered={:?} Effect={:?}",
+        scene.row::<exact_scene::Covered>(ancestor),
+        scene.row::<exact_scene::Effect>(ancestor)
+    );
+    let h = revision.header;
+    let acknowledgement = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(engine.acknowledge(acknowledgement), Verdict::Accepted);
+    let reveal = find(&mut engine, "uncover");
+    assert_eq!(engine.post(Event::Press { node: reveal }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let revision = engine
+        .take_revision()?
+        .ok_or("missing uncovered publication")?;
+    scene.apply(&revision)?;
+    assert!(!scene.inert(status) && scene.takes_input(control));
+    let uncovered_order = scene.reading_order();
+    assert!(uncovered_order.contains(&status) && uncovered_order.contains(&control));
+    assert!(
+        initial == [false; 6] || initial == [true; 6],
+        "partial inert scene gates: {initial:?}"
+    );
+    check_authored_inert(initial == [true; 6], "scene gates and live reading order")
+}
+
+fn check_authored_inert(held: bool, reading: &str) -> Result<()> {
+    let awaited: toml::Value =
+        toml::from_str(include_str!("../../../awaited.toml")).map_err(|error| error.to_string())?;
+    let waiting = awaited
+        .get("accessibility")
+        .and_then(|table| table.get("authored_inert"))
+        .is_some();
+    match (held, waiting) {
+        (true, false) => Ok(()),
+        (false, true) => {
+            eprintln!("authored inert awaited: {reading}");
+            Ok(())
+        }
+        (true, true) => {
+            Err(format!("{reading} now holds; remove the authored inert awaited entry").into())
+        }
+        (false, false) => Err(format!("authored inert failed: {reading}").into()),
+    }
+}
+
 #[test]
 #[ignore = "builds status fixtures and reads their transitions on an owned simulator"]
 fn status_announcements_follow_accessibility_exposure() -> Result<()> {
@@ -68,6 +222,9 @@ fn status_products(out: &Path) -> Result<Vec<(&'static str, Product)>> {
         ("status-small", 8, true),
         ("status-large", 256, true),
         ("status-release", 8, false),
+        ("inert-development", 0, true),
+        ("inert-release", 0, false),
+        ("inert-uncover-seed", 0, true),
     ];
     cases
         .into_iter()
@@ -79,10 +236,23 @@ fn status_products(out: &Path) -> Result<Vec<(&'static str, Product)>> {
                 "host": {"ios": {"minimumOS": "17.0"}}
             });
             fs::write(dir.join("app.json"), manifest.to_string()).map_err(|e| e.to_string())?;
-            let mut source = include_str!("status.contract").to_owned();
-            source += &format!(
-                "      for row in range({retained}) key=row\n        box width=0 height=0\n"
-            );
+            let source = if name == "inert-uncover-seed" {
+                let anchor = "    covered = false\n";
+                let occurrences = AUTHORED_INERT.matches(anchor).count();
+                if occurrences != 1 {
+                    return Err(
+                        format!("inert uncover seed anchor matched {occurrences} times").into(),
+                    );
+                }
+                AUTHORED_INERT.replacen(anchor, "    covered = true\n", 1)
+            } else if retained == 0 {
+                AUTHORED_INERT.to_owned()
+            } else {
+                format!(
+                    "{}      for row in range({retained}) key=row\n        box width=0 height=0\n",
+                    include_str!("status.contract")
+                )
+            };
             let path = dir.join("app.contract");
             fs::write(&path, source).map_err(|e| e.to_string())?;
             let options = Options {
@@ -154,7 +324,7 @@ fn status_receipts(device: &str, log: &str) -> Result<()> {
                 return Err(format!(
                     "every-revision seed was not refused for excess work and posts: {rows:?}"
                 )
-                .into())
+                .into());
             }
             "status-hidden-seed" => {
                 work?;
@@ -168,7 +338,7 @@ fn status_receipts(device: &str, log: &str) -> Result<()> {
                         return Err(format!(
                             "exposure seed did not announce the hidden mount: {rows:?}"
                         )
-                        .into())
+                        .into());
                     }
                 }
             }
@@ -185,7 +355,76 @@ fn status_receipts(device: &str, log: &str) -> Result<()> {
         )
         .into());
     }
+    inert_receipts(log, &native)?;
+    let prefix = "STATUS INERT uncover seed refused:";
+    if log
+        .lines()
+        .filter(|line| line.trim_start().starts_with(prefix))
+        .count()
+        != 1
+    {
+        return Err("the no-op Uncover escaped the outside transition check".into());
+    }
     Ok(())
+}
+
+fn inert_receipts(log: &str, native: &str) -> Result<()> {
+    let readings = ["inert-development", "inert-release"].map(|name| -> Result<bool> {
+        let prefix = format!("STATUS INERT {name} ");
+        let result = log
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix(&prefix))
+            .ok_or_else(|| format!("missing outside status and hit result for {name}"))?;
+        let fields: Vec<_> = result.split_whitespace().collect();
+        let [token, cold, live, activated] = fields.as_slice() else {
+            return Err(format!("invalid outside inert result: {result}").into());
+        };
+        let marker = format!("Exact status {token} ");
+        let mut phase = "";
+        let mut phases = Vec::new();
+        let mut posts = Vec::new();
+        for row in native
+            .lines()
+            .filter_map(|line| line.split_once(&marker).map(|(_, tail)| tail))
+        {
+            if let Some(next) = row.strip_prefix("phase ") {
+                phase = next;
+                phases.push(phase);
+            }
+            if let Some(post) = row.strip_prefix("post ") {
+                posts.push((phase, post));
+            }
+        }
+        assert_eq!(phases, ["initial", "uncover", "cover", "uncover-again"]);
+        let (expected, premature): (&[(&str, &str)], &[(&str, &str)]) =
+            if name == "inert-development" {
+                (
+                    &[("uncover", "Inventory ready"), ("uncover-again", "Inventory ready")],
+                    &[("initial", "Inventory ready")],
+                )
+            } else {
+                (&[], &[])
+            };
+        eprintln!(
+            "authored inert {name}: exposed cold={cold} live={live}, activated={activated}, posts={posts:?}"
+        );
+        let held = [*cold, *live, *activated] == ["000", "000", "false"] && posts == expected;
+        let missing = [*cold, *live, *activated] == ["111", "111", "true"] && posts == premature;
+        if !held && !missing {
+            return Err(format!("{name}: changed inert behavior {result}; posts: {posts:?}").into());
+        }
+        Ok(held)
+    });
+    let [development, release] = readings;
+    let (development, release) = (development?, release?);
+    assert_eq!(
+        development, release,
+        "both builds expose the same inert behavior"
+    );
+    check_authored_inert(
+        development,
+        "outside tree, coordinate tap and announcement receipts",
+    )
 }
 
 fn status_posts(rows: &[&str], observed: bool) -> std::result::Result<(), String> {
@@ -268,7 +507,9 @@ fn status_law(rows: &[&str]) -> std::result::Result<usize, String> {
         ));
     }
     if ordinary != [2, 2] {
-        return Err(format!("candidate work for the unrelated and text-only edits was {ordinary:?}, expected two visits each"));
+        return Err(format!(
+            "candidate work for the unrelated and text-only edits was {ordinary:?}, expected two visits each"
+        ));
     }
     Ok(cold.unwrap())
 }
