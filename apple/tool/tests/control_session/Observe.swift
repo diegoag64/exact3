@@ -35,6 +35,33 @@ private struct ControlCase: Decodable {
 }
 
 final class ControlSession: XCTestCase {
+    func testInstalledKeyboards() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "org.exact.skeleton.native-controls.release")
+        app.launch()
+        defer { app.terminate() }
+        let field = app.textFields["Blur field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+        field.tap()
+        let required = KeyboardSearch.unavailable([.english, .kana, .romaji])
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        var observed: KeyboardSearch
+        repeat {
+            observed = findKeyboard(.azerty, in: app, field: field)
+            if observed == required {
+                print("CONTROL-KEYBOARDS english kana romaji")
+                return
+            }
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        let layouts: String
+        switch observed {
+        case .unavailable(let modes): layouts = modes.map(\.rawValue).sorted().joined(separator: " ")
+        case .selected: layouts = "azerty"
+        case .unobserved: layouts = "no software keyboard"
+        }
+        XCTFail("native-controls keyboard precondition: expected english kana romaji; observed \(layouts)")
+    }
+
     func testControlSession() throws {
         let cases = try JSONDecoder().decode([ControlCase].self, from: XCTUnwrap(Data(base64Encoded: controlCases)))
         continueAfterFailure = false

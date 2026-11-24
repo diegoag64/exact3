@@ -10,6 +10,7 @@ use exact_apple_tool::{
     build::{self, Options},
     ratchets, root, Result,
 };
+use std::fs;
 
 const DEVICE_PRODUCTS: &[&str] = &[
     "hello",
@@ -19,6 +20,127 @@ const DEVICE_PRODUCTS: &[&str] = &[
     "list",
     "navigation",
 ];
+
+const BYTE_BUILD_LOCK: &str = "byte-build.lock";
+
+enum NotesBuild {
+    Contended,
+    BeforeBuild,
+    Linked,
+    BeforeRead,
+    Read,
+}
+
+fn lock_byte_builds(name: &str, observe: &dyn Fn(NotesBuild)) -> Result<fs::File> {
+    // The carrier byte checks also write the device Hello and Notes products.
+    let directory = root().join("target/skelios");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join(name))
+        .map_err(|error| error.to_string())?;
+    let lock_error = |error| format!("claim Apple byte product directories: {error}");
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            observe(NotesBuild::Contended);
+            file.lock().map_err(lock_error)?;
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(lock_error(error).into()),
+    }
+    Ok(file)
+}
+
+#[test]
+#[ignore = "overlaps two real device Notes builders"]
+fn a_competing_notes_build_cannot_enter_an_owned_product_directory() -> Result<()> {
+    // The seeded builders share the real products only with each other.
+    let _products = lock_byte_builds(BYTE_BUILD_LOCK, &|_| {})?;
+    check_notes_overlap(false, false)?;
+    for (owner, contender) in [(true, false), (false, true)] {
+        let error = check_notes_overlap(owner, contender)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(NOTES_OVERLAP), "{error}");
+        eprintln!("owner lock removed={owner}, contender lock removed={contender}: {error}");
+    }
+    Ok(())
+}
+
+const NOTES_PROBE_LOCK: &str = "byte-build-overlap.lock";
+const NOTES_OVERLAP: &str = "the contender entered the Notes build before the owner's last read";
+
+fn check_notes_overlap(unlocked_owner: bool, unlocked_contender: bool) -> Result<()> {
+    use std::{
+        cell::Cell,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread,
+    };
+
+    let (ready, wait_for_owner) = mpsc::channel();
+    let (advance, wait_for_contender) = mpsc::channel();
+    let owner_read = AtomicBool::new(false);
+    let entered_before_read = Cell::new(false);
+    let overlap = Cell::new(false);
+    let contention = Cell::new(false);
+    thread::scope(|scope| -> Result<()> {
+        let read = &owner_read;
+        let owner = scope.spawn(move || {
+            check_field_submit_product(
+                NOTES_PROBE_LOCK,
+                &|stage| match stage {
+                    NotesBuild::BeforeRead => {
+                        ready.send(()).unwrap();
+                        let _ = wait_for_contender.recv();
+                    }
+                    NotesBuild::Read => read.store(true, Ordering::Release),
+                    _ => {}
+                },
+                unlocked_owner,
+            )
+        });
+        let contender = wait_for_owner.recv().map(|()| {
+            check_device_products(
+                NOTES_PROBE_LOCK,
+                Some(&|stage| match stage {
+                    NotesBuild::Contended => {
+                        contention.set(true);
+                        advance.send(()).unwrap();
+                    }
+                    NotesBuild::BeforeBuild => {
+                        entered_before_read.set(!owner_read.load(Ordering::Acquire));
+                    }
+                    NotesBuild::Linked if entered_before_read.get() => {
+                        overlap.set(true);
+                        advance.send(()).unwrap();
+                    }
+                    _ => {}
+                }),
+                unlocked_contender,
+            )
+        });
+        drop(advance);
+        owner.join().unwrap()?;
+        contender.map_err(|_| "the owner never reached its last Notes read")?
+    })?;
+    if overlap.get() {
+        return Err(NOTES_OVERLAP.into());
+    }
+    assert!(
+        owner_read.load(Ordering::Acquire),
+        "the owner never read the Notes map"
+    );
+    assert!(
+        contention.get(),
+        "the contender never waited on the owner's product lock"
+    );
+    Ok(())
+}
 
 #[test]
 fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
@@ -94,9 +216,25 @@ fn device_byte_acceptance_refuses_one_extra_byte() -> Result<()> {
 #[test]
 #[ignore = "links the current device products and checks their measured bytes"]
 fn current_device_products_stay_within_their_ceilings() -> Result<()> {
-    let recording = record::Mode::read(DEVICE_PRODUCTS)?
-        .map(|mode| record::Batch::open(&root(), mode, Some(record::DEVICE_LIMITS)))
+    check_device_products(BYTE_BUILD_LOCK, None, false)
+}
+
+fn check_device_products(
+    lock: &str,
+    probe: Option<&dyn Fn(NotesBuild)>,
+    unlocked: bool,
+) -> Result<()> {
+    let observe = probe.unwrap_or(&|_| {});
+    let _builds = (!unlocked)
+        .then(|| lock_byte_builds(lock, observe))
         .transpose()?;
+    let recording = if probe.is_none() {
+        record::Mode::read(DEVICE_PRODUCTS)?
+            .map(|mode| record::Batch::open(&root(), mode, Some(record::DEVICE_LIMITS)))
+            .transpose()?
+    } else {
+        None
+    };
     let rows = record_json::Records::open(&root())?;
     let records: serde_json::Value =
         serde_json::from_str(rows.original()).map_err(|error| error.to_string())?;
@@ -115,6 +253,9 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
         ("list", "apple-list"),
         ("navigation", "apple-navigation"),
     ] {
+        if name == "notes" {
+            observe(NotesBuild::BeforeBuild);
+        }
         evidence[name] = serde_json::to_value(build::build_app(
             Options {
                 reference: false,
@@ -124,6 +265,10 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
             app,
         )?)
         .unwrap();
+        if name == "notes" && probe.is_some() {
+            observe(NotesBuild::Linked);
+            return Ok(());
+        }
     }
     let control = device_control()?;
     let mut main_ledgers = std::collections::BTreeMap::new();
@@ -180,6 +325,17 @@ fn current_device_products_stay_within_their_ceilings() -> Result<()> {
 #[test]
 #[ignore = "links a device product with one authored field submit handler"]
 fn a_single_field_product_links_its_submit_receiver() -> Result<()> {
+    check_field_submit_product(BYTE_BUILD_LOCK, &|_| {}, false)
+}
+
+fn check_field_submit_product(
+    lock: &str,
+    observe: &dyn Fn(NotesBuild),
+    unlocked: bool,
+) -> Result<()> {
+    let _builds = (!unlocked)
+        .then(|| lock_byte_builds(lock, observe))
+        .transpose()?;
     let source = root().join("target/field-submit-product/app.contract");
     std::fs::create_dir_all(source.parent().unwrap()).map_err(|error| error.to_string())?;
     std::fs::write(&source, include_str!("fields/field_submit.contract"))
@@ -206,8 +362,10 @@ fn a_single_field_product_links_its_submit_receiver() -> Result<()> {
     }
     let map = std::fs::read(directory.join("link.map")).map_err(|error| error.to_string())?;
     let notes = build::build_app(options, "notes")?;
+    observe(NotesBuild::BeforeRead);
     let notes_map = std::fs::read(notes.bundle.parent().unwrap().join("link.map"))
         .map_err(|error| error.to_string())?;
+    observe(NotesBuild::Read);
     let has_return_delegate = |map: &[u8]| {
         String::from_utf8_lossy(map).lines().any(|line| {
             line.starts_with("0x") && line.contains("SessionViewC21textFieldShouldReturn")

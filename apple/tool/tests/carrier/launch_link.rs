@@ -74,6 +74,8 @@ fn launch_link_products() -> Result<()> {
             let name = format!("{}-{app}", if simulator { "simulator" } else { "device" });
             let linked = build::build_app(options, app)?;
             let linked_bytes = fs::read(&linked.executable).map_err(|e| e.to_string())?;
+            let link_map = linked.bundle.parent().unwrap().join("link.map");
+            let linked_map = fs::read(&link_map).map_err(|e| e.to_string())?;
             let linked_path = out.join(format!("{name}.linked"));
             fs::write(&linked_path, &linked_bytes).map_err(|e| e.to_string())?;
             let fixture = out.join(format!("fixture-{app}"));
@@ -135,11 +137,23 @@ fn launch_link_products() -> Result<()> {
             manifest["apple"]["launchLink"] = true.into();
             fs::write(&manifest_path, manifest.to_string()).map_err(|e| e.to_string())?;
             let explicit = build::build_app_from(options, app, &fixture.join("app.contract"))?;
-            assert_eq!(
-                fs::read(&explicit.executable).map_err(|e| e.to_string())?,
-                linked_bytes,
-                "{name}: explicit true differs from the default"
-            );
+            let explicit_bytes = fs::read(&explicit.executable).map_err(|e| e.to_string())?;
+            if explicit_bytes != linked_bytes {
+                let offset = linked_bytes
+                    .iter()
+                    .zip(&explicit_bytes)
+                    .position(|(default, explicit)| default != explicit)
+                    .unwrap_or(linked_bytes.len().min(explicit_bytes.len()));
+                fs::write(out.join(format!("{name}.explicit")), explicit_bytes)
+                    .map_err(|e| e.to_string())?;
+                fs::write(out.join(format!("{name}.linked.map")), linked_map)
+                    .map_err(|e| e.to_string())?;
+                fs::copy(link_map, out.join(format!("{name}.explicit.map")))
+                    .map_err(|e| e.to_string())?;
+                failures.push(format!(
+                    "{name}: explicit true differs from the default at byte {offset:#x}. Compare the executables and maps in target/launch-link."
+                ));
+            }
             let reading = json!({"product":name,"linked":linked.executable_bytes,"opted_out":plain.executable_bytes,
                 "file_delta":linked.executable_bytes as i64 - plain.executable_bytes as i64,"load_command_delta":header_delta,"linked_ledger":linked.ledger,"opted_out_ledger":plain.ledger});
             eprintln!(

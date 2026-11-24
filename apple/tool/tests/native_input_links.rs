@@ -4,9 +4,22 @@ use exact_apple_tool::{
 };
 use std::fs;
 
+fn byte_product_lock() -> Result<fs::File> {
+    let directory = root().join("target/skelios");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(directory.join("byte-build.lock"))
+        .map_err(|error| error.to_string())?;
+    lock.lock().map_err(|error| error.to_string())?;
+    Ok(lock)
+}
+
 #[test]
 #[ignore = "reads live symbols from device products with each native input selection"]
 fn control_readers_link_by_use() -> Result<()> {
+    let _product = byte_product_lock()?;
     let options = Options {
         simulator: false,
         development: false,
@@ -109,6 +122,7 @@ fn audit(name: &str, data: &[u8], expected: [bool; 4]) -> Vec<String> {
 #[test]
 #[ignore = "awaited: the device Navigation native-reader link audit permits less than 100 extra linked text bytes"]
 fn navigation_native_reader_link_fits_the_control() -> Result<()> {
+    let _product = byte_product_lock()?;
     let product = build::build_app(
         Options {
             simulator: false,
@@ -151,6 +165,7 @@ fn check_navigation_text(ceiling: u64, after: u64) -> Result<()> {
 #[test]
 #[ignore = "awaited: device Navigation's linked text and compact unwind fit the control build"]
 fn navigation_device_sections_fit_the_control() -> Result<()> {
+    let _product = byte_product_lock()?;
     let records: serde_json::Value =
         serde_json::from_str(include_str!("images/main-products.json"))
             .map_err(|error| error.to_string())?;

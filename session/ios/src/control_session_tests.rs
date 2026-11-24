@@ -797,7 +797,60 @@ fn check_keyboard_preferences(id: &str) -> Result<(), String> {
     })
 }
 
+#[test]
+fn keyboard_preflight_retries_boot_on_the_same_device() {
+    let mut watches = Vec::new();
+    let result = keyboard_bootstatus("owned-device", |args| {
+        watches.push(args.map(str::to_owned));
+        if watches.len() == 1 {
+            Err(exact_apple_tool::Failure::environment(
+                "simctl bootstatus owned-device -b exceeded its 90s deadline",
+            ))
+        } else {
+            Ok(String::new())
+        }
+    });
+    assert_eq!(watches, [["bootstatus", "owned-device", "-b"]; 2]);
+    result.unwrap();
+
+    let mut watches = 0;
+    let error = keyboard_bootstatus("owned-device", |_| {
+        watches += 1;
+        Err(exact_apple_tool::Failure::environment("seeded timeout"))
+    })
+    .unwrap_err();
+    assert_eq!(watches, 2);
+    assert!(
+        error.contains("native-controls keyboard precondition"),
+        "{error}"
+    );
+    assert!(error.contains("owned-device"), "{error}");
+}
+
+fn keyboard_bootstatus(
+    id: &str,
+    mut wait: impl FnMut([&str; 3]) -> exact_apple_tool::Result<String>,
+) -> Result<(), String> {
+    let mut watch = || wait(["bootstatus", id, "-b"]);
+    let result = match watch() {
+        Err(exact_apple_tool::Failure::Environment(first)) => {
+            eprintln!("{first}; continuing bootstatus on the same simulator");
+            watch().map_err(|second| format!("{first}; {second}"))
+        }
+        result => result.map_err(|error| error.to_string()),
+    };
+    result
+        .map(drop)
+        .map_err(|error| format!("native-controls keyboard precondition: boot {id}: {error}"))
+}
+
 fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::Error>> {
+    if std::env::var_os("EXACT_TEST_BOOTED_SIMULATOR").is_some() {
+        return Err(
+            "native-controls keyboard setup requires an owned simulator; unset EXACT_TEST_BOOTED_SIMULATOR"
+                .into(),
+        );
+    }
     let root = root();
     let fixture = root.join("apple/tool/tests/control_session");
     let base = std::env::var_os("EXACT_HOURLY_PRODUCTS")
@@ -852,19 +905,76 @@ fn observe(developer: &str) -> Result<(Value, Vec<Value>), Box<dyn std::error::E
     );
     let mut device =
         Simulator::named_for_automation(&format!("native-controls-{}", std::process::id()))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("native-controls keyboard precondition: {error}"))?;
     let report = (|| {
-        check_keyboard_preferences(&device.id)?;
+        // Wait for migration on this device before writing keyboard preferences.
+        keyboard_bootstatus(&device.id, |args| simctl(&args))?;
+        let setup_error = |error| format!("native-controls keyboard precondition: {error}");
+        check_keyboard_preferences(&device.id).map_err(setup_error)?;
         device.install(&release)?;
         device.install(&development)?;
-        let test = xcode_command(
-            developer,
-            &project,
-            &derived,
-            &format!("id={}", device.id),
-            "test-without-building",
-        )?;
-        with_test_keyboards(&device.id, || xcode(test))
+        const KEYBOARD_CHECK: &str = "Observe/ControlSession/testInstalledKeyboards";
+        let destination = format!("id={}", device.id);
+        let run_tests = || {
+            xcode_command(
+                developer,
+                &project,
+                &derived,
+                &destination,
+                "test-without-building",
+            )
+        };
+        let check_keyboards = || {
+            let mut command = run_tests()?;
+            command.args([
+                &format!("-only-testing:{KEYBOARD_CHECK}"),
+                "-test-timeouts-enabled",
+                "YES",
+                "-maximum-test-execution-time-allowance",
+                "90",
+            ]);
+            let report = xcode(command)?;
+            let witnesses = report
+                .lines()
+                .filter(|line| *line == "CONTROL-KEYBOARDS english kana romaji")
+                .count();
+            if witnesses != 1 {
+                return Err(format!(
+                    "XCTest reported the installed layouts {witnesses} times, expected once"
+                ));
+            }
+            Ok(())
+        };
+        let started = std::time::Instant::now();
+        preserving_keyboard_list(&device.id, || {
+            set_keyboard_list(&device.id, Some(&KEYBOARDS[..1]))?;
+            let seed = check_keyboards();
+            let refused = seed.as_ref().is_err_and(|error| {
+                error.lines().any(|line| line.ends_with(
+                    "native-controls keyboard precondition: expected english kana romaji; observed english",
+                ))
+            });
+            if !refused {
+                return Err(format!("keyboard seed did not refuse the missing layouts: {seed:?}"));
+            }
+            Ok(())
+        })
+        .map_err(setup_error)?;
+        eprintln!(
+            "English-only keyboard seed refused in {:?}",
+            started.elapsed()
+        );
+        with_test_keyboards(&device.id, || {
+            let started = std::time::Instant::now();
+            check_keyboards().map_err(setup_error)?;
+            eprintln!(
+                "English, kana and romaji observed in {:?}",
+                started.elapsed()
+            );
+            let mut test = run_tests()?;
+            test.arg(format!("-skip-testing:{KEYBOARD_CHECK}"));
+            xcode(test)
+        })
     })();
     let returned = device.delete();
     let report = report?;
@@ -1011,6 +1121,35 @@ fn control_census_reports_every_disagreement_even_after_an_editor_only_differenc
             .collect::<Vec<_>>(),
         [1, 2]
     );
+}
+
+fn field_work_exceeds_bound(
+    counts: [u64; 4],
+    queue_questions: u64,
+    marked: bool,
+    seeded_floor: Option<u64>,
+) -> bool {
+    match seeded_floor {
+        Some(floor) => counts[0] < floor || (marked && queue_questions < floor),
+        None => counts != [0; 4] || (marked && queue_questions != 0),
+    }
+}
+
+#[test]
+fn marked_field_bound_refuses_queue_questions_without_other_work() {
+    assert!(field_work_exceeds_bound([0; 4], 1, true, None));
+    assert!(!field_work_exceeds_bound([0; 4], 0, true, None));
+    assert!(!field_work_exceeds_bound([0; 4], 1, false, None));
+    for floor in [8, 64] {
+        let counts = [floor, 0, 0, 0];
+        assert!(field_work_exceeds_bound(
+            counts,
+            floor - 1,
+            true,
+            Some(floor)
+        ));
+        assert!(!field_work_exceeds_bound(counts, floor, true, Some(floor)));
+    }
 }
 
 #[test]
@@ -1198,15 +1337,20 @@ fn unrelated_turns_skip_pending_fields() {
                             "field-settle",
                         ]
                         .map(read_count);
+                        let queue_questions = read_count("field-answer");
                         let turns = read_count("input-turn");
                         let attempts = read_count("publication-attempt");
-                        eprintln!("{prefix} checkpoint {index}: reads, input reads, writes, settlements {counts:?}; turns {turns}; attempts {attempts}; {} ms", walk[index]["milliseconds"]);
+                        eprintln!("{prefix} checkpoint {index}: reads, input reads, writes, settlements {counts:?}; queue questions {queue_questions}; turns {turns}; attempts {attempts}; {} ms", walk[index]["milliseconds"]);
                         if turns != 1
                             || !(1..=4).contains(&attempts)
-                            || (seed.is_empty() && counts != [0; 4])
-                            || (!seed.is_empty() && counts[0] < count as u64)
+                            || field_work_exceeds_bound(
+                                counts,
+                                queue_questions,
+                                index == 2,
+                                (!seed.is_empty()).then_some(count as u64),
+                            )
                         {
-                            failures.push(format!("{prefix} checkpoint {index}: refuses work {counts:?}, {turns} turns, {attempts} publication attempts"));
+                            failures.push(format!("{prefix} checkpoint {index}: refuses work {counts:?}, {queue_questions} queue questions, {turns} turns, {attempts} publication attempts"));
                         }
                     }
                 }

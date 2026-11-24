@@ -282,6 +282,14 @@ fn notes_control() -> Result<()> {
     notes_with(true)
 }
 fn notes_with(control_only: bool) -> Result<()> {
+    let directory = root().join("target/skelios");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(directory.join("byte-build.lock"))
+        .map_err(|error| error.to_string())?;
+    lock.lock().map_err(|error| error.to_string())?;
     let (steps, plan) = prepare()?;
     let expected = oracle(&steps, &plan);
     crate::hourly::catalogue(false)?;
@@ -316,6 +324,7 @@ fn notes_with(control_only: bool) -> Result<()> {
     )?;
     let mut device = Simulator::create()?;
     device.install(&product)?;
+    drop(lock);
     let mut failures = Vec::new();
     for seed in [
         "",
