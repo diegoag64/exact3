@@ -1,7 +1,7 @@
 //! The main thread's side: a window whose events are forwarded to the world as
 //! plain values. It keeps no world state and answers a close whatever the world did.
 use crate::display::{lock, shared, Renewal, Shared};
-use crate::world::{Event, Note};
+use crate::world::{Event, Note, Wake};
 use crate::{report, spawn, Command, Display, Gpu, Options, Seed};
 use exact_game_core::{Game, PointerPhase as Phase};
 use exact_game_input::PointerButton;
@@ -23,7 +23,7 @@ use winit::window::{Window, WindowId};
 /// it, drops every surface left (retired, or made and never taken), and only then
 /// the window.
 pub struct Side<W, B = WindowSurface> {
-    events: Sender<Event>,
+    events: Arc<Sender<Event>>,
     world: Option<JoinHandle<()>>,
     surfaces: Shared<B>,
     window: Option<W>,
@@ -34,15 +34,17 @@ pub struct Side<W, B = WindowSurface> {
 }
 
 impl<W, B> Side<W, B> {
+    /// The side of a world that `events` reaches; a [`Wake`] made of the same
+    /// sender reaches it only while the side holds it.
     pub fn new(
-        events: Sender<Event>,
+        events: impl Into<Arc<Sender<Event>>>,
         world: Option<JoinHandle<()>>,
         surfaces: Shared<B>,
         window: W,
     ) -> Self {
         let (window, state, seed) = (Some(window), (false, false, 0), None);
         Side {
-            events,
+            events: events.into(),
             world,
             surfaces,
             window,
@@ -202,6 +204,7 @@ impl<G: Game<Args: Send>> App<G> {
             (command.size, command.scale) = (Some(points), Some(scale as f32));
         }
         let ((events, rx), surfaces) = (mpsc::channel(), shared());
+        let events = Arc::new(events);
         let (proxy, tell) = (self.proxy.clone(), self.proxy.clone());
         let renewal = Renewal {
             ask: Box::new(move |note| drop(proxy.send_event(note))),
@@ -217,7 +220,8 @@ impl<G: Game<Args: Send>> App<G> {
             Ok(Box::new(Gpu::window(made, renewal)?) as Box<dyn Display>)
         };
         let tell = move |note| drop(tell.send_event(note));
-        let world = spawn(options, &command, display, rx, tell)?;
+        let wake = Some(Wake::new(&events));
+        let world = spawn(options, &command, display, rx, wake, tell)?;
         self.side = Some(Side::new(events, Some(world), surfaces, window));
         self.at.1 = scale;
         self.follow_monitor();

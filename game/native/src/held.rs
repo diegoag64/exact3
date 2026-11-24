@@ -1,7 +1,7 @@
 //! A held run: a script drives the world with no window and no clock, so two runs
 //! of one script draw the same frames, and the picture is drawn offscreen.
 use crate::world::{Display, Event, Held, Shown, Time, World, VIEW};
-use crate::{Command, Gpu, Options, Seed};
+use crate::{Command, Gpu, Options, Run, Seed};
 use exact_game_core::Tick;
 use exact_game_core::{data, Game, InputEvent, InputKind, Player, Pointer, PointerPhase as Phase};
 use exact_game_input::PointerButton;
@@ -163,6 +163,8 @@ pub struct Drawn {
     pub picture: Option<Vec<u8>>,
     pub report: LookReport,
     pub hash: u64,
+    /// What a consumer wrote at the end: a sounding game's samples' digest.
+    pub sound: Option<String>,
 }
 
 /// The digest of a frame as every host encodes it.
@@ -235,6 +237,13 @@ pub fn run_on<G: Game>(
     };
     let mut world = World::new(session, options.bindings.clone(), display)?.seeded(command.seed);
     world.resume(held);
+    let consumes = options.start.consumes();
+    if let Some(make) = consumes {
+        let reader = world.reader();
+        let consumer = world.session.read(|_| make(Run::Held, reader.clone()))?;
+        world.consume(reader, consumer);
+        world.serve()?;
+    }
     let now = |world: &World| world.sim().tick().0;
     let (start, end) = (now(&world), now(&world) + command.ticks);
     if let Some((at, _)) = lines.next_if(|(at, _)| *at < start) {
@@ -293,7 +302,10 @@ pub fn run_on<G: Game>(
         if at >= end {
             break;
         }
-        world.session.advance(next - at)?;
+        // A consumer is served each tick, as a live loop serves it each turn.
+        let step = if consumes.is_some() { 1 } else { next - at };
+        world.session.advance(step)?;
+        world.serve()?;
         if now(&world) == at && !world.is(Seed::PausedEndsQuietly) {
             let args = data::encode(options.start.args());
             let args: String = args.iter().map(|b| format!("{b:02x}")).collect();
@@ -310,11 +322,13 @@ pub fn run_on<G: Game>(
     }
     let picture = draw(&mut world, 1.0, true)?;
     let (report, hash) = (world.session.report(VIEW, 1.0)?, world.session.hash()?);
+    let sound = world.finish();
     let drawn = Drawn {
         frames,
         picture,
         report,
         hash,
+        sound,
     };
     Ok((world, drawn))
 }
@@ -405,9 +419,9 @@ pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<Stri
             resume_text(&save, tick, world.held()).as_bytes(),
         )?;
     }
-    Ok(if command.hash {
-        format!("{:016x}\n", drawn.hash)
-    } else {
-        String::new()
+    Ok(match (command.hash, &drawn.sound) {
+        (true, Some(sound)) => format!("{:016x}\n{sound}\n", drawn.hash),
+        (true, None) => format!("{:016x}\n", drawn.hash),
+        (false, _) => String::new(),
     })
 }

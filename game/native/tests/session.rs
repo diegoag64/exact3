@@ -586,7 +586,10 @@ impl Game for PanickingArgsGame {
     fn tick(_: &mut Ticked, _: &Input, _: &Self::Args) {}
 }
 
-fn factory_panics() -> exact_game_native::Consumer {
+fn factory_panics(
+    _: exact_game_native::Run,
+    _: exact_game_session::Reader,
+) -> exact_game_native::Consumer {
     panic!("consumer factory panic")
 }
 
@@ -605,6 +608,7 @@ fn stopped<G: Game<Args: Send>>(start: Start<G>) -> Note {
         &exact_game_native::Command::default(),
         display,
         rx,
+        None,
         move |n| drop(notes.send(n)),
     )
     .unwrap();
@@ -826,8 +830,9 @@ fn held_once(seed: Option<exact_game_native::Seed>) -> Check {
     let (events, rx) = mpsc::channel();
     let (notes, note) = mpsc::channel();
     let display = |_| Ok(Box::new(Recorder::default()) as Box<dyn exact_game_native::Display>);
-    let thread =
-        exact_game_native::spawn(options, &command, display, rx, move |n| drop(notes.send(n)))?;
+    let thread = exact_game_native::spawn(options, &command, display, rx, None, move |n| {
+        drop(notes.send(n))
+    })?;
     let note = note.recv().map_err(|e| e.to_string())?;
     drop(events);
     thread.join().map_err(|_| "the world's thread panicked")?;

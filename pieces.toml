@@ -1931,6 +1931,24 @@ interface = "game/session/src/lib.rs"
 ceiling = 1650
 grow = []
 
+# The audio thread's player: batches in, a tick rendered at a time on the audio clock.
+[[piece]]
+path = "game/player"
+check = "cargo test --manifest-path game/player/Cargo.toml"
+seeded = "cargo test --manifest-path game/player/Cargo.toml seeded_"
+interface = "game/player/src/lib.rs"
+ceiling = 450
+grow = []
+
+# The window host's sound output: a device behind a small interface and a ring the callback never waits on.
+[[piece]]
+path = "game/native/sound"
+check = "cargo test --manifest-path game/native/sound/Cargo.toml"
+seeded = "cargo test --manifest-path game/native/sound/Cargo.toml seeded_"
+interface = "game/native/sound/src/lib.rs"
+ceiling = 1250
+grow = []
+
 # Pure steering: behaviours, blends and schooling over the spatial index.
 [[piece]]
 path = "game/steer"

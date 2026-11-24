@@ -1,7 +1,7 @@
 # The game engine: an optional engine in its own workspace (LLP 1183). Nothing in the
 # root workspace depends on a crate here, and nothing here depends on the root workspace.
 [workspace]
-members = ["tiles", "data", "derive", "math", "store", "core", "audio", "camera", "input", "render-core", "2d", "mesh", "fixtures/drift", "fixtures/lantern-field", "guide", "replay", "spatial", "clips", "collide", "kinematic", "scenario", "steer", "audio/web", "web/sound", "web/sounding", "bench", "trials/compare", "session", "web", "web/fixture", "native", "scene-text"]
+members = ["tiles", "data", "derive", "math", "store", "core", "audio", "camera", "input", "render-core", "2d", "mesh", "fixtures/drift", "fixtures/lantern-field", "guide", "replay", "spatial", "clips", "collide", "kinematic", "scenario", "steer", "audio/web", "player", "sound", "web/sound", "web/sounding", "bench", "trials/compare", "session", "web", "web/fixture", "native", "native/sound", "scene-text"]
 resolver = "2"
 
 [workspace.package]
@@ -18,6 +18,8 @@ exact-game-store = { path = "store" }
 exact-game-core = { path = "core" }
 exact-game-input = { path = "input" }
 exact-game-audio = { path = "audio" }
+exact-game-sound = { path = "sound" }
+exact-game-audio-player = { path = "player" }
 exact-game-camera = { path = "camera" }
 exact-game-drift = { path = "fixtures/drift" }
 exact-game-render-core = { path = "render-core" }

@@ -1,10 +1,10 @@
 //! The player's clock, native: held output is the offline render's bits; the live
 //! clock stretches, holds and skips by its rule and never stops the output.
-#[path = "../../tests/common/stream.rs"]
+#[path = "../../audio/tests/common/stream.rs"]
 mod stream;
 
 use exact_game_audio::*;
-use exact_game_audio_web::{Count, Player, RESYNC, SKIP};
+use exact_game_audio_player::{Count, Player, RESYNC, SKIP};
 use exact_game_core::{CueKey, Tick};
 use stream::{HZ, RATE, TICKS};
 

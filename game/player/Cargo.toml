@@ -1,0 +1,13 @@
+[package]
+name = "exact-game-audio-player"
+description = "The player: batches rendered through the mixer a tick at a time, on an audio thread's clock, for every host."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-audio.workspace = true
+exact-game-core.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_sound_seed, values("drop-batch", "wait", "fast"))'] }

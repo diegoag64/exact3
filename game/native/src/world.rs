@@ -7,7 +7,8 @@ use exact_game_session::{Reader, Session, Turn, Unread};
 use exact_gpu_device::Frame;
 use exact_gpu_wgpu::Presented;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
@@ -45,6 +46,9 @@ pub enum Event {
     /// The app left the foreground (true) or came back: a suspended world does not
     /// tick or draw, and the time away is not played (LLP 1183.000 F8).
     Suspend(bool),
+    /// The consumer has news from a thread of its own (an output opened or went
+    /// away): it is served at once, at rest or suspended too.
+    Serve,
     Close,
 }
 
@@ -229,8 +233,53 @@ struct On {
 }
 
 /// What a window's loop hands what left the world, once a turn, after the ticks
-/// it ran are confirmed: a sound device, say. It is made on the world's thread.
-pub type Consumer = Box<dyn FnMut(&Sim, Unread<'_>)>;
+/// it ran are confirmed: a sound device, say. It is made on the world's thread. A
+/// closure that reads is one, which neither pauses nor writes anything.
+pub trait Consume {
+    /// Reads what it has not; returns a note the host reports.
+    fn take(&mut self, sim: &Sim, unread: Unread<'_>) -> Option<String>;
+    /// The window left the foreground (true) or came back.
+    fn suspend(&mut self, on: bool);
+    /// What a held run writes with its other outputs, at its end.
+    fn finish(&mut self) -> Option<String>;
+    /// What wakes the loop when a thread of the consumer's has news; a consumer
+    /// with none keeps no `wake`.
+    fn wake_by(&mut self, wake: Wake) {
+        let _ = wake;
+    }
+}
+
+/// What wakes a world's loop from another thread: an [`Event::Serve`] on the
+/// loop's own channel. It keeps no sender alive, so a loop whose window is gone
+/// ends as it would, and waking it then does nothing.
+#[derive(Clone, Debug)]
+pub struct Wake(Weak<Sender<Event>>);
+
+impl Wake {
+    /// Wakes the loop that `events` reaches, while something else holds `events`.
+    pub fn new(events: &Arc<Sender<Event>>) -> Wake {
+        Wake(Arc::downgrade(events))
+    }
+
+    /// Wakes the loop; false when nothing is left to wake.
+    pub fn wake(&self) -> bool {
+        let events = self.0.upgrade();
+        events.is_some_and(|e| e.send(Event::Serve).is_ok())
+    }
+}
+
+impl<F: FnMut(&Sim, Unread<'_>)> Consume for F {
+    fn take(&mut self, sim: &Sim, unread: Unread<'_>) -> Option<String> {
+        self(sim, unread);
+        None
+    }
+    fn suspend(&mut self, _: bool) {}
+    fn finish(&mut self) -> Option<String> {
+        None
+    }
+}
+
+pub type Consumer = Box<dyn Consume>;
 
 /// A world: the session, player zero's devices under the game's bindings, and
 /// where it presents. A repaint is owed from a frame that was not presented until
@@ -303,21 +352,31 @@ impl World {
         self.session.reader()
     }
 
-    /// Installs what the loop hands each turn's deliveries to; it reads through a
-    /// reader of its own. A world given none makes no reader and keeps nothing.
-    pub fn consume(&mut self, consumer: Consumer) {
-        self.consumer = Some((self.session.reader(), consumer));
+    /// Installs what the loop hands each turn's deliveries to, as `reader`, which
+    /// is its alone. A world given none makes no reader and keeps nothing.
+    pub fn consume(&mut self, reader: Reader, consumer: Consumer) {
+        self.consumer = Some((reader, consumer));
     }
 
-    /// Hands the consumer, if there is one, what it has not read.
-    fn serve(&mut self) -> Result<(), String> {
+    /// Hands the consumer, if there is one, what it has not read, and reports its note.
+    pub(crate) fn serve(&mut self) -> Result<(), String> {
         if self.is(Seed::QueueAlways) && self.consumer.is_none() {
             self.session.reader();
         }
         if let Some((reader, consumer)) = &mut self.consumer {
-            self.session.take(reader, &mut **consumer)?;
+            let mut note = None;
+            self.session
+                .take(reader, &mut |s, u| note = consumer.take(s, u))?;
+            if let Some(note) = note {
+                eprintln!("{note}");
+            }
         }
         Ok(())
+    }
+
+    /// What the consumer writes at the end of a held run.
+    pub fn finish(&mut self) -> Option<String> {
+        self.consumer.as_mut().and_then(|(_, c)| c.finish())
     }
 
     /// What the last turn's reading of the live clock did; none if it read none.
@@ -421,9 +480,13 @@ impl World {
             Event::Visible(visible) => self.on.covered = !visible,
             Event::Period(period) => self.on.period = period,
             Event::Redraw => {}
+            Event::Serve => self.serve()?,
             Event::Close => self.on.closed = true,
             Event::Suspend(on) => {
                 self.on.suspended = on;
+                if let Some((_, consumer)) = &mut self.consumer {
+                    consumer.suspend(on);
+                }
                 self.session.stop();
                 self.session.wake();
                 if on {

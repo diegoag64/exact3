@@ -4,7 +4,7 @@
 //! held check captures (`heard.txt`). And the session's delivery, read by each of
 //! its readers once.
 use exact_game_audio::{decode, AudioKind, Mixer, Rendered, PLAY};
-use exact_game_audio_web::{Count, Player};
+use exact_game_audio_player::{Count, Player};
 use exact_game_core::data::fnv1a;
 use exact_game_core::{data, CueKey, CueKind, Outbound, Tick};
 use exact_game_web::{Entry, Session};
@@ -44,7 +44,7 @@ fn batches(ticks: u64) -> (Vec<Vec<u8>>, Sound) {
 
 /// The sound reads the session's deliveries, as `sound_take` does.
 fn take(session: &mut Session, sound: &mut Sound) {
-    let code = sound.take_from(session);
+    let code = exact_game_web_sound::take_from(sound, session);
     assert_eq!(code, 0, "{}", session.message);
 }
 

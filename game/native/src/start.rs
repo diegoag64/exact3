@@ -1,11 +1,19 @@
 //! What a game gives the window's host to start a world: its identity, its args,
 //! its seed and the producers that draw it.
-use crate::Consumer;
 use crate::Seed;
+use crate::{Consumer, Reader};
 use exact_game_core::{Game, Identity};
 use exact_game_render_core::Renderer;
 use exact_game_session::{NativeProducers, Origin, Session};
 use std::sync::Arc;
+
+/// Where a consumer is made: a window's live loop, or a held run, which opens no
+/// device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    Live,
+    Held,
+}
 
 /// A world of game `G` to start: the game's identity, its args, its seed and the
 /// producers that draw it.
@@ -14,7 +22,7 @@ pub struct Start<G: Game> {
     args: G::Args,
     seed: u64,
     producers: NativeProducers,
-    consumer: Option<fn() -> Consumer>,
+    consumer: Option<fn(Run, Reader) -> Consumer>,
 }
 
 impl<G: Game> Clone for Start<G> {
@@ -55,8 +63,9 @@ impl<G: Game> Start<G> {
     }
 
     /// What the world's loop hands what leaves the world each turn, made on the
-    /// world's thread by `make`. A start with none keeps no deliveries.
-    pub fn consumer(self, make: fn() -> Consumer) -> Self {
+    /// world's thread by `make`, with its reader. A start with none keeps no
+    /// deliveries.
+    pub fn consumer(self, make: fn(Run, Reader) -> Consumer) -> Self {
         let consumer = Some(make);
         Start { consumer, ..self }
     }
@@ -65,7 +74,7 @@ impl<G: Game> Start<G> {
         &self.args
     }
 
-    pub(crate) fn consumes(&self) -> Option<fn() -> Consumer> {
+    pub(crate) fn consumes(&self) -> Option<fn(Run, Reader) -> Consumer> {
         self.consumer
     }
 

@@ -3,7 +3,7 @@
 //! ten steady seconds after the first call nothing reaches this binary's allocator.
 //! It counts the calls each thread makes, so the harness's own do not count.
 use exact_game_audio::Fault;
-use exact_game_audio_web::{Count, Player};
+use exact_game_audio_player::{Count, Player};
 use exact_game_core::data;
 use exact_game_web::Session;
 use exact_game_web_sound::Sound;
@@ -62,7 +62,7 @@ fn batches() -> Vec<Vec<u8>> {
         if t > 0 {
             assert_eq!(session.advance(1), 0, "{}", session.message);
         }
-        assert_eq!(sound.take_from(&mut session), 0);
+        assert_eq!(exact_game_web_sound::take_from(&mut sound, &mut session), 0);
         out.push(sound.output.clone());
     }
     out

@@ -1,0 +1,22 @@
+[package]
+name = "exact-game-native-sound"
+description = "A sounding game in a window: the system's default output, fed the shared player through a bounded queue."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-audio.workspace = true
+exact-game-audio-player.workspace = true
+exact-game-core.workspace = true
+exact-game-native.workspace = true
+exact-game-session.workspace = true
+exact-game-sound.workspace = true
+cpal = "0.18.2"
+
+[dev-dependencies]
+exact-game-drift.workspace = true
+exact-game-input.workspace = true
+exact-game-web = { path = "../../web" }
+exact-game-web-sound = { path = "../../web/sound" }
+exact-game-web-sounding = { path = "../../web/sounding" }

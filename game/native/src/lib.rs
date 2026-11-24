@@ -22,9 +22,11 @@ mod world;
 pub use display::{shared, Gpu, Renewal, Screen, Shared, Surfaces};
 pub use exact_game_input::Bindings;
 pub use exact_game_session::{Clock, Reader, Renderer, Session};
-pub use start::Start;
+pub use start::{Run, Start};
 pub use window::Side;
-pub use world::{Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed};
+pub use world::{
+    Consume, Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed, Wake,
+};
 pub use world::{World, VIEW};
 
 use exact_game_core::Game;
@@ -194,7 +196,11 @@ fn offscreen<G: Game<Args: Send>>(
 ) -> Result<(), String> {
     let ((events, rx), (notes, note)) = (mpsc::channel(), mpsc::channel());
     let make = |pixels| Ok(Box::new(Gpu::offscreen(pixels)?) as Box<dyn Display>);
-    let world = spawn(options, &command, make, rx, move |n| drop(notes.send(n)))?;
+    let events = std::sync::Arc::new(events);
+    let wake = Some(Wake::new(&events));
+    let world = spawn(options, &command, make, rx, wake, move |n| {
+        drop(notes.send(n))
+    })?;
     if let Some(seconds) = command.seconds {
         std::thread::sleep(Duration::from_secs_f64(seconds));
         let _ = events.send(Event::Close);
@@ -244,13 +250,14 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
 
 /// Starts the world thread. The display, the world and its device are made there,
 /// once each; `tell` carries the world's notes to the window's thread. A start's
-/// consumer is made there too, and served by the world's loop.
+/// consumer is made there too, served by the world's loop, and woken by `wake`.
 #[doc(hidden)]
 pub fn spawn<G: Game<Args: Send>>(
     options: Options<G>,
     command: &Command,
     display: impl FnOnce([u32; 2]) -> Result<Box<dyn Display>, String> + Send + 'static,
     events: Receiver<Event>,
+    wake: Option<Wake>,
     tell: impl Fn(Note) + Send + 'static,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     let (points, scale) = (
@@ -275,9 +282,13 @@ pub fn spawn<G: Game<Args: Send>>(
             let mut session = options.start.session(seed)?;
             session.attach(VIEW, points, scale)?;
             let mut world = World::new(session, options.bindings, display)?.seeded(seed);
-            if let Some(consumer) = options.start.consumes() {
-                let consumer = world.session.read(|_| consumer())?;
-                world.consume(consumer);
+            if let Some(make) = options.start.consumes() {
+                let reader = world.reader();
+                let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;
+                if let Some(wake) = wake {
+                    consumer.wake_by(wake);
+                }
+                world.consume(reader, consumer);
             }
             world.timing = timing;
             Ok(world.run(events))

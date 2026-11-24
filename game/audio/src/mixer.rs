@@ -340,6 +340,35 @@ impl Mixer {
         Err(why)
     }
 
+    /// Reserves, before a thread that must not allocate renders, room for
+    /// `commands` commands pushed and not yet applied, and for renders of up to
+    /// `ticks` ticks and `frames` frames, in the mixer's own buffer and in `spare`,
+    /// the one it is handed back: pushing and rendering within them allocates nothing.
+    pub fn make_room(
+        &mut self,
+        commands: usize,
+        ticks: usize,
+        frames: usize,
+        spare: &mut Rendered,
+    ) {
+        self.pending
+            .reserve(commands.saturating_sub(self.pending.len()));
+        for out in [&mut self.out, spare] {
+            out.samples.reserve(frames * 2);
+            let empty = (BusId::MASTER, Vec::new());
+            out.levels.resize(self.buses.len(), empty);
+            out.levels.iter_mut().for_each(|(_, l)| l.reserve(ticks));
+            out.sounds.reserve(SLOTS + commands);
+            out.dropped.reserve(SLOTS + commands);
+            out.late.reserve(SLOTS + commands);
+        }
+    }
+
+    /// Commands pushed and not yet applied.
+    pub fn queued(&self) -> usize {
+        self.pending.len() - self.taken
+    }
+
     /// Makes the mixer's buffer ready for a range, or refuses it, changing nothing,
     /// when a buffer would pass [`BYTES`] or cannot be allocated.
     fn reserve(&mut self, ticks: &Range<Tick>) -> Result<(), Refused> {

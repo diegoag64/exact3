@@ -4,12 +4,12 @@ mod both;
 
 use both::*;
 use exact_game_audio::{decode as decode_audio, AudioKind, Batch};
-use exact_game_core::{data, InputEvent, InputKind, Player, Tick};
+use exact_game_core::{data, InputEvent, InputKind, Player, Sim, Tick};
 use exact_game_native::{Event, Note};
 use exact_game_session::DeliverySeed;
 use exact_game_session::Origin;
-use exact_game_session::Reader;
 use exact_game_session::Seed as Shared;
+use exact_game_session::{Reader, Unread};
 use exact_game_web::{Session as Shell, WebGame};
 use exact_game_web_fixture::Drift;
 use exact_game_web_sound::Sound;
@@ -330,7 +330,11 @@ fn heard(early: bool) -> Check {
             "{call:?}: {} / {done:?}",
             shell.message
         );
-        ensure!(browser.take_from(&mut shell) == 0, "{}", shell.message);
+        ensure!(
+            exact_game_web_sound::take_from(&mut browser, &mut shell) == 0,
+            "{}",
+            shell.message
+        );
         let reader = window.reader().clone();
         world.read(&reader, &mut |sim, unread| window.take(sim, unread))?;
         ensure!(
@@ -529,7 +533,8 @@ fn served(seed: Option<exact_game_native::Seed>, delivery: Option<DeliverySeed>)
     if let Some(seed) = delivery {
         world.session.seed_delivery(seed);
     }
-    let mut sound = Sound::new(&sounds(), world.reader());
+    let reader = world.reader();
+    let mut sound = Sound::new(&sounds(), reader.clone());
     sound.open(48_000);
     let saved = world.session.save()?;
     world.session.load(&saved)?;
@@ -537,10 +542,13 @@ fn served(seed: Option<exact_game_native::Seed>, delivery: Option<DeliverySeed>)
     let kept = batches.clone();
     // The loop may take extra turns of its own. A batch with no decoded command is
     // the only difference those turns may make.
-    world.consume(Box::new(move |sim, unread| {
-        sound.take(sim, unread);
-        keep_commands(&sound.output, &mut kept.borrow_mut());
-    }));
+    world.consume(
+        reader,
+        Box::new(move |sim: &Sim, unread: Unread<'_>| {
+            sound.take(sim, unread);
+            keep_commands(&sound.output, &mut kept.borrow_mut());
+        }),
+    );
     let at = instants.iter().map(|&now| ms(now)).collect();
     let (_events, rx) = mpsc::channel();
     let note = world.run_by(rx, Frames { at, next: 1 });
@@ -606,7 +614,11 @@ fn seeded_a_loop_whose_consumer_hears_before_confirmation_is_refused() {
 #[test]
 fn a_consumer_panic_poisons_and_stops_the_loop_once() {
     let (mut world, _) = world::<Sounding>(args(0), None, (POINTS, 1.0)).unwrap();
-    world.consume(Box::new(|_, _| panic!("consumer panic")));
+    let reader = world.reader();
+    world.consume(
+        reader,
+        Box::new(|_: &Sim, _: Unread<'_>| panic!("consumer panic")),
+    );
     let (_events, rx) = mpsc::channel();
     let at = recorded()
         .into_iter()

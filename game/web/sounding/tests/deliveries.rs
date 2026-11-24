@@ -202,10 +202,10 @@ fn the_sound_reading_late_sends_the_play() {
     let mut session = made();
     let mut sound = Sound::new(&sounds(), session.reader());
     sound.open(48_000);
-    assert_eq!(sound.take_from(&mut session), 0);
+    assert_eq!(exact_game_web_sound::take_from(&mut sound, &mut session), 0);
     assert_eq!(session.advance(31), 0);
     assert_eq!(session.advance(1), 0);
-    assert_eq!(sound.take_from(&mut session), 0);
+    assert_eq!(exact_game_web_sound::take_from(&mut sound, &mut session), 0);
     let at_30 = sound.ledger.keys().iter().filter(|k| k.tick.0 == 30);
     assert_eq!(at_30.count(), 1, "the play of tick 30 is sent once");
 }
@@ -217,11 +217,11 @@ fn the_sound_drops_what_replaced_histories_played() {
     let (mut session, mut saved) = (made(), vec![]);
     let mut sound = Sound::new(&sounds(), session.reader());
     sound.open(48_000);
-    assert_eq!(sound.take_from(&mut session), 0);
+    assert_eq!(exact_game_web_sound::take_from(&mut sound, &mut session), 0);
     for call in [&save, &advance(31), &load, &advance(2), &load] as [&Call; 5] {
         call(&mut session, &mut saved);
     }
-    assert_eq!(sound.take_from(&mut session), 0);
+    assert_eq!(exact_game_web_sound::take_from(&mut sound, &mut session), 0);
     // Plays sent, histories begun, plays dropped: tick 0 and 30 of history 0, tick 0 of 1.
     assert_eq!(sound.counts[..3], [0, 2, 3]);
 }

@@ -2,7 +2,7 @@
 //! keeps a player's pointer, writes `input` before `player_open` and `player_push`,
 //! and reads the block `player_render` returns before its next call. Every pointer
 //! belongs to one instance and is invalid after memory grows.
-use crate::Player;
+use exact_game_audio_player::Player;
 
 macro_rules! exports {
     ($($name:ident($($arg:ident: $ty:ty),*) -> $out:ty = $body:expr;)*) => {$(

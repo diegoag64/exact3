@@ -18,7 +18,7 @@ exact-game-drift.workspace = true
 exact-game-render-core.workspace = true
 
 [dev-dependencies]
-exact-game-audio-web = { path = "../../audio/web" }
+exact-game-audio-player.workspace = true
 
 [[example]]
 name = "schema"
