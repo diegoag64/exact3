@@ -21,3 +21,4 @@ contract-analyze = { path = "../contract/analyze" }
 [dev-dependencies]
 exact-explore = { path = "../explore" }
 toml = "0.8"
+syn = { version = "2", features = ["full"] }

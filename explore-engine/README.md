@@ -31,3 +31,25 @@ finding.
 ```sh
 cargo test -p exact-explore-engine -- --nocapture
 ```
+
+The method census parses the host-facing trait declarations, including the
+optional drawing trait, and prints each mapped step and each named gap.
+Adding a trait method or removing a mapping fails the same census.
+
+The ordering check drives eight schedules through the interim. It compares
+journal writes, input verdicts and published text with the decided model.
+A drive drains available runs and delivers any still-due wake through the
+captured clock door. The writes show the time each handler observed via
+`performanceNow()`. The replay takes the first of two equal-deadline
+firings and checks the scene before applying the second. The clockless
+carrier counts its calls to the plan classifier.
+
+`findings.toml` holds the decided traces and both earlier alternatives.
+A schedule that differs from the decided model needs an `awaited` entry
+with the reason and the exact engine trace. Remove the entry when the
+engine agrees with the model. The acknowledgement and reply cancellation
+probes have their own recorded engine traces.
+
+```sh
+cargo test -p exact-explore-engine --test census --test ordering -- --nocapture
+```
