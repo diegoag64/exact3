@@ -505,6 +505,16 @@ export function awaitedPopTests(test,run,mode,helpers,deadline) {
     test(`history commits entry record ${fixture}/${mode}`,
       ()=>run(({page})=>entryRecordWork(page,size,scroll,mode),mode,{fixture}),deadline);
   }
+  for (const [fixture,size] of [['ready-sensitive',24],['many-sensitive',192]]) {
+    test(`history commits sensitive entry record ${fixture}/${mode}`,
+      ()=>run(({page})=>entryRecordWork(page,size,true,mode),mode,{fixture}),deadline);
+  }
+  test(`history commits sensitive entry record decode seed/${mode}`, async()=>{
+    const anchor="if(navigationType!=='traverse'){";
+    const seed=html=>once(html,anchor,"if(navigationType==='push')current();"+anchor);
+    await assert.rejects(()=>run(({page})=>entryRecordWork(page,24,true,mode),mode,{fixture:'ready-sensitive',seed}),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='push decodes at most one record per entry');
+  },deadline);
   for (const [fixture,scroll,anchor,replacement,assertion] of [
     ['ready',true,'if(fields)writeRecord(fields);',
       'if(fields?.scroll&&fields.focus){const {scroll,...focus}=fields;writeRecord({scroll});writeRecord(focus);}else if(fields)writeRecord(fields);',

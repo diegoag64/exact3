@@ -6,7 +6,7 @@ import {documentFor} from '../routes-publication.mjs';
 import awaited from './history-commits-awaited.json';
 import {awaitedPopTests} from './awaited-pop.mjs';
 import {requestLifecycleTests} from './request-lifecycle.mjs';
-import {visitPrivacyTests} from './visit-privacy.mjs';
+import {privacyHistoryPage, visitPrivacyTests} from './visit-privacy.mjs';
 import {coldEntryTests, seedContinuation} from './cold-entry.mjs';
 import {assertStackPublication, countResetRows, mountedCases, mountedFallback, mountedFinding, mountedVisit, recoveryNames, retainedScrollAndFocus, scrollRecovery} from './scroll-recovery.mjs';
 const deadline = 120_000;
@@ -268,8 +268,8 @@ async function wait(page, condition, ms = 1_000) {
   } while (performance.now() - start < ms);
   return false;
 }
-
 async function toolbar(page, delta) {
+  if(page.travel){await page.travel(delta);await frame(page);return;}
   const {currentIndex, entries} = await page.call('Page.getNavigationHistory');
   const destination = entries[currentIndex + delta];
   assert.ok(destination, 'toolbar destination exists');
@@ -1146,7 +1146,7 @@ function serve(site, regions, seed, fixture, continuation) {
   const table = JSON.parse(readFileSync(join(site,'routes.json'), 'utf8'));
   const pending = [];
   const state = {
-    hold:false, requests:[], visitRequests:[], destination:regions?.templates.other,
+    hold:false, requests:[], visitRequests:[], rowData:0, destination:regions?.templates.other,
     release() {
       this.hold = false;
       for (const request of pending.splice(0)) request();
@@ -1159,7 +1159,7 @@ function serve(site, regions, seed, fixture, continuation) {
       state.visitRequests.push(pathname);
       return Response.json({label:decodeURIComponent(pathname.slice('/__visit-argument/'.length))});
     }
-    const asset = pathname.startsWith('/regions/') || pathname === '/__hold';
+    const asset = pathname.startsWith('/regions/') || pathname === '/__hold' || pathname === '/__private-row-data';
     let response;
     if (asset) {
       if (state.hold) {
@@ -1167,6 +1167,7 @@ function serve(site, regions, seed, fixture, continuation) {
         await new Promise(resolve=>pending.push(resolve));
       }
       if (pathname === '/__hold') return new Response('ready');
+      if (pathname === '/__private-row-data') {state.rowData++;return Response.json({id:'RowKeyProbe-N7q4'});}
       let source = pathname === continuation?.path ? continuation.source : readFileSync(join(site,pathname),'utf8');
       if (pathname === regions?.continuation) source = attachProbe(source, evictionAnchor,
         "matrix.evictRegion=name=>{regionLoads.delete(name);return regionViews.delete(name);};");
@@ -1268,10 +1269,11 @@ export function historyCommitTests({test, tab, afterAll}) {
       const regions = config.evict ? JSON.parse(readFileSync(join(site,'matrix-regions.json'),'utf8')) : undefined;
       const continuation = config.continuationSeed && seedContinuation(site,config.continuationSeed,attachProbe);
       const server = serve(site,regions,config.seed,config.fixture,continuation);
-      const page = await tab({cache:config.cache,viewport:true});
+      const init = config.init ? `(${config.init})();` : '';
+      const source = `${init}(${initialize})(${JSON.stringify(config)},${countResetRows})`;
+      const page = config.engine ? await privacyHistoryPage(config.engine,source) : await tab({cache:config.cache,viewport:true});
       try {
-        const init = config.init ? `(${config.init})();` : '';
-        await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`${init}(${initialize})(${JSON.stringify(config)},${countResetRows})`});
+        if (!config.engine) await page.call('Page.addScriptToEvaluateOnNewDocument',{source});
         await page.navigate(server.origin+(config.path??'/'));
         await frame(page);
         return await check(page,server.origin,server.state);
@@ -1312,7 +1314,7 @@ export function historyCommitTests({test, tab, afterAll}) {
   }
   coldEntryTests(test, run, deadline);
   const keys = new Set();
-  visitPrivacyTests(test, run, (name,mode,options,key)=>{ keys.add(key); record(name,mode,options,key); }, attachProbe, deadline, key=>assertOutcome(key, undefined, awaited[key]));
+  visitPrivacyTests(test, run, (name,mode,options,key)=>{ keys.add(key); record(name,mode,options,key); }, attachProbe, deadline);
   mountedCases(test,run,(name,mode,options,key)=>{
     keys.add(key);
     record(name,mode,options,key);

@@ -178,10 +178,13 @@ pub(crate) fn build_note(
         severity: exact_diag::Severity::Warning,
         title: "Kept values are off",
     };
-    let mut note = exact_diag::Diagnostic::new(
-        id,
+    let mut message = String::from(
         "Kept values are off for this publication because it contains a sensitive field (LLP 1172.007.000 D1).",
     );
+    if crate::route_scroll::path_rules(plan).1 {
+        message.push_str(" A focus or scroll path is kept only for the document's life when an enclosing repetition belongs to neither the router's stack nor its tabs.");
+    }
+    let mut note = exact_diag::Diagnostic::new(id, message);
     note.range = crate::provenance::range(map, site, app).ok();
     note.doc = "llp/1172.007.000-the-web-route-session.spec.md#9-decisions".into();
     Some(note)

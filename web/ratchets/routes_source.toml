@@ -63,4 +63,5 @@
 # Frame placement and scroller membership use the plan's selected readers.
 # Row fragment landings share the route link door. The lane adds 12 counted source lines.
 # The merged route receipt and fragment placement sources count 3 more lines.
-lines = 3145
+# Recorded focus and scroll paths under a sensitive field select the marker, filter and capture table (LLP 1172.007.000 D5).
+lines = 3226

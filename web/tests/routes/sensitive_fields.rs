@@ -114,7 +114,14 @@ fn kept_note(source: &str, development: bool, expect_kept: bool, expect_note: bo
         assert_eq!(note.severity, exact_diag::Severity::Warning);
         assert_eq!(
             note.message,
-            "Kept values are off for this publication because it contains a sensitive field (LLP 1172.007.000 D1)."
+            format!(
+                "Kept values are off for this publication because it contains a sensitive field (LLP 1172.007.000 D1).{}",
+                if source.contains(ROW) {
+                    " A focus or scroll path is kept only for the document's life when an enclosing repetition belongs to neither the router's stack nor its tabs."
+                } else {
+                    ""
+                },
+            )
         );
         let range = note
             .range
@@ -125,12 +132,50 @@ fn kept_note(source: &str, development: bool, expect_kept: bool, expect_note: bo
     }
 }
 
+const ROW: &str = "            for item in [root] key=item\n              text item\n";
+
+#[test]
+fn path_helpers_follow_sensitivity_repetition_and_scroll() {
+    let ordinary = PUBLICATION.replace(&format!("{PASSWORD}\n"), "").replace(
+        "            input autocomplete=\"one-time-code\" aria-label=\"Code\"\n",
+        "",
+    );
+    let with_row = |source: &str| source.replace("            text root\n", ROW);
+    let ordinary_row = with_row(&ordinary);
+    let sensitive_row = with_row(PUBLICATION);
+    for (source, marker, filter) in [
+        (&ordinary_row[..], false, false),
+        (PUBLICATION, true, false),
+        (&sensitive_row, true, true),
+    ] {
+        for development in [false, true] {
+            let compiled = contract::compile(&format!("{source}{DRAFT_COMPONENT}")).unwrap();
+            let html =
+                crate::routes::session(&Plan::new(&compiled), development, false, false).unwrap();
+            assert_eq!(html.contains("pathMark"), marker);
+            for helper in [
+                "function publicPath",
+                "function routeSavePaths",
+                "const routePaths",
+                "function routePresentation",
+            ] {
+                assert_eq!(html.contains(helper), filter, "{helper}");
+            }
+            assert!(
+                !html.contains("scroll.nodes.filter"),
+                "a focus-only page has no scroller filter"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_sensitive_publication_reports_the_first_field_once() {
     let same_route = PUBLICATION
         .replace("            Draft()\n", "")
         .replace(PASSWORD, &format!("            Draft()\n{PASSWORD}"));
-    for source in [PUBLICATION, &same_route] {
+    let with_row = PUBLICATION.replace("            text root\n", ROW);
+    for source in [PUBLICATION, &same_route, &with_row] {
         for development in [false, true] {
             kept_note(source, development, false, true);
         }

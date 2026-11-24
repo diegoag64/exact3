@@ -115,16 +115,10 @@
   "sensitive authored query parameter/release": "sensitive values stay out of the query parameter",
   "sensitive authored request URL/dev": "sensitive values stay out of request URLs",
   "sensitive authored request URL/release": "sensitive values stay out of request URLs",
-  "sensitive keyed focus/dev": "sensitive row keys stay out of focus paths",
-  "sensitive keyed focus/release": "sensitive row keys stay out of focus paths",
-  "sensitive keyed scroll/dev": "sensitive row keys stay out of scroll paths",
-  "sensitive keyed scroll/release": "sensitive row keys stay out of scroll paths",
-  "private row key windowed/dev": "a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value",
-  "private row key ordinary/dev": "a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value",
-  "private row key scroll-key/dev": "a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value",
-  "private row key change-value/dev": "a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value",
-  "private row key windowed/release": "a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value",
-  "private row key ordinary/release": "a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value",
-  "private row key scroll-key/release": "a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value",
-  "private row key change-value/release": "a recorded focus or scroll path stops at a row keyed by a private value; the departing entry holds the typed value"
+  "path marker awaited A1/dev": "a writer that does not apply the rule keeps the marker",
+  "path marker awaited A2/dev": "a writer that does not apply the rule keeps the marker",
+  "path marker awaited C1/dev": "another writer's replacement of an entry",
+  "path marker awaited A1/release": "a writer that does not apply the rule keeps the marker",
+  "path marker awaited A2/release": "a writer that does not apply the rule keeps the marker",
+  "path marker awaited C1/release": "another writer's replacement of an entry"
 }

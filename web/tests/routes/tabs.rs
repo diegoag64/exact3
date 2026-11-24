@@ -470,6 +470,7 @@ fn routes_tabs_script_cost() {
         "routes.rs",
         "routes_tests.rs",
         "route-session.js",
+        "route-recorded-paths.js",
         "route-commit.js",
         "route-focus.js",
         "route-receipt.js",

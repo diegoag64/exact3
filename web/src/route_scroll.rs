@@ -10,6 +10,27 @@ fn projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> Option<Instructi
     (project.op == op && project.args[0] == arg && returned).then_some(base)
 }
 
+fn item_key(plan: &Plan, code: Code) -> bool {
+    projection(plan, code, Opcode::Field, 0)
+        .is_some_and(|load| load.op == Opcode::LoadItem && load.args[0] == 0)
+}
+
+fn router_projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> bool {
+    projection(plan, code, op, arg).is_some_and(|load| {
+        load.op == Opcode::LoadSlot
+            && plan
+                .router
+                .is_some_and(|id| load.args[0] == u64::from(id.0))
+    })
+}
+
+fn router_tabs(plan: &Plan, id: RegionsId) -> bool {
+    let row = plan.region(id);
+    row.kind == RegionKind::Each
+        && item_key(plan, row.key)
+        && router_projection(plan, row.subject, Opcode::Field, 1)
+}
+
 // An entry row comes from the router's stack or the stack of one of its tabs.
 pub(crate) fn entries(plan: &Plan, id: RegionsId, tabs_only: bool) -> Option<()> {
     let tabs = entry_tabs(plan, id)?;
@@ -18,26 +39,40 @@ pub(crate) fn entries(plan: &Plan, id: RegionsId, tabs_only: bool) -> Option<()>
 
 pub(super) fn entry_tabs(plan: &Plan, id: RegionsId) -> Option<Option<RegionsId>> {
     let stack = plan.region(id);
-    let keyed = |code| {
-        projection(plan, code, Opcode::Field, 0)
-            .is_some_and(|i| i.op == Opcode::LoadItem && i.args[0] == 0)
-    };
-    if stack.kind != RegionKind::Each || !keyed(stack.key) {
+    if stack.kind != RegionKind::Each || !item_key(plan, stack.key) {
         return None;
     }
-    let router = u64::from(plan.router?.0);
-    let is_router = |load: Instruction| load.op == Opcode::LoadSlot && load.args[0] == router;
-    if projection(plan, stack.subject, Opcode::Call, Stdlib::Stack as u64).is_some_and(is_router) {
+    if router_projection(plan, stack.subject, Opcode::Call, Stdlib::Stack as u64) {
         return Some(None);
     }
     let tab =
         projection(plan, stack.subject, Opcode::Field, 1).filter(|i| i.op == Opcode::LoadItem)?;
     let scope = Scope::at_arm(plan, stack.arm?);
     let tabs_id = scope.frame_region(tab.args[0])?;
-    let tabs = plan.region(tabs_id);
-    let tab_source = projection(plan, tabs.subject, Opcode::Field, 1)?;
-    (tabs.kind == RegionKind::Each && is_router(tab_source) && keyed(tabs.key))
-        .then_some(Some(tabs_id))
+    router_tabs(plan, tabs_id).then_some(Some(tabs_id))
+}
+
+fn private_paths(plan: &Plan) -> bool {
+    crate::visit_writes::first_sensitive_field(plan).is_some()
+}
+
+/// The router's repetition region ids, joined as the path marker and the key test's exemption, and
+/// whether the plan can put any other row key on a path (LLP 1172.007.000 D5).
+pub(crate) fn path_rules(plan: &Plan) -> (String, bool) {
+    let mut router = Vec::new();
+    let mut rows = crate::list_window::enabled(plan);
+    for (index, row) in plan.regions.iter().enumerate() {
+        if row.kind != RegionKind::Each {
+            continue;
+        }
+        let id = RegionsId(index as u32);
+        if router_tabs(plan, id) || entry_tabs(plan, id).is_some() {
+            router.push(index.to_string());
+        } else {
+            rows = true;
+        }
+    }
+    (router.join("|"), rows)
 }
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
@@ -127,7 +162,7 @@ function routeScrollers(/*split-top{*/skip/*}else{*//*}split-top*/){
   /*svg-scroll{*/const nodes=/*}else{*/return /*}svg-scroll*/r.querySelectorAll(/*split-top{*/':is('+scrollers+'):not('+blocked+',:scope :is('+blocked+') *)'/*}else{*//*retained-scroll{*/':is('+scrollers+'):not([hidden],[inert],:scope :is([hidden],[inert]) *)'/*}else{*/routeScrollQuery/*}retained-scroll*//*}split-top*/);
   /*svg-scroll{*/return Array.from(nodes).filter(node=>{for(;node!==r;node=node.parentElement)if(node instanceof SVGElement&&node.inert/*split-top{*/&&node.dataset.routeTop!=='false'/*}else{*//*}split-top*/)return false;return true;});/*}else{*//*}svg-scroll*/
 }
-function routeScrollRestore(restore/*scroll-task{*/,task/*}else{*//*}scroll-task*//*split-placement{*/,skip=routeScrollKeep/*}else{*//*}split-placement*/){/*startup{*/if(startupScroll!==undefined&&(!current().scroll||startupScroll))return;/*}else{*//*}startup*//*split-placement{*/routeScrollKeep=0;/*}else{*//*}split-placement*//*retained-scroll{*/const selection=routeScrollSelection;/*scroll-task{*//*}else{*/routeScrollSelection=undefined;/*}scroll-task*//*}else{*//*}retained-scroll*//*scroll-task{*/if(!task){/*}else{*//*}scroll-task*//*retained-scroll{*/routeScrollSelection=undefined;/*}else{*//*}retained-scroll*/routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;/*native-pop{*/entry=historyEntry();/*}else{*//*}native-pop*//*scroll-task{*/}/*}else{*//*}scroll-task*/const epoch=/*scroll-task{*/task||/*}else{*//*}scroll-task*/++routeScrollEpoch,/*native-pop{*//*}else{*/key=/*scroll-task{*/task||/*}else{*//*}scroll-task*/historyEntry().key,/*}native-pop*/saved=restore?current().scroll:null;/*continuation{*/if(restore==='same'&&!saved){routeScrollWaiting=null;return;}/*}else{*//*}continuation*//*split-top{*//*split-placement{*/skip||=/*}else{*/const skip=/*}split-placement*/restore?(routeScrollWaiting===historyEntry().key?routeScrollPreserved:routeSplitRetained):routeSplitPane?.dataset.routeTop==='false'?routeSplitPane:undefined;/*}else{*//*}split-top*/
+function routeScrollRestore(restore/*scroll-task{*/,task/*}else{*//*}scroll-task*//*split-placement{*/,skip=routeScrollKeep/*}else{*//*}split-placement*/){/*startup{*/if(startupScroll!==undefined&&(!current().scroll||startupScroll))return;/*}else{*//*}startup*//*split-placement{*/routeScrollKeep=0;/*}else{*//*}split-placement*//*retained-scroll{*/const selection=routeScrollSelection;/*scroll-task{*//*}else{*/routeScrollSelection=undefined;/*}scroll-task*//*}else{*//*}retained-scroll*//*scroll-task{*/if(!task){/*}else{*//*}scroll-task*//*retained-scroll{*/routeScrollSelection=undefined;/*}else{*//*}retained-scroll*/routeScrollObserver.disconnect();if(!restore)routeScrollWaiting=null;/*native-pop{*/entry=historyEntry();/*}else{*//*}native-pop*//*scroll-task{*/}/*}else{*//*}scroll-task*/const epoch=/*scroll-task{*/task||/*}else{*//*}scroll-task*/++routeScrollEpoch,/*native-pop{*//*}else{*/key=/*scroll-task{*/task||/*}else{*//*}scroll-task*/historyEntry().key,/*}native-pop*/saved=restore?/*private-rows{*/routePresentation/*}else{*/current/*}private-rows*/().scroll:null;/*continuation{*/if(restore==='same'&&!saved){routeScrollWaiting=null;return;}/*}else{*//*}continuation*//*split-top{*//*split-placement{*/skip||=/*}else{*/const skip=/*}split-placement*/restore?(routeScrollWaiting===historyEntry().key?routeScrollPreserved:routeSplitRetained):routeSplitPane?.dataset.routeTop==='false'?routeSplitPane:undefined;/*}else{*//*}split-top*/
 /*scroll-task{*/(task?apply=>apply():requestAnimationFrame)/*}else{*/requestAnimationFrame/*}scroll-task*/(()=>{if(/*scroll-task{*/!task&&(/*}else{*//*}scroll-task*/epoch!==routeScrollEpoch||/*native-pop{*/entry.key/*}else{*/key/*}native-pop*/!==historyEntry().key||!r.isConnected/*scroll-task{*/)/*}else{*//*}scroll-task*/)return;let waiting/*scroll-task{*//*}else{*/=false/*}scroll-task*//*split-top{*/,outside=false;
 const listPath=saved?.nodes?.length&&routeSplitShown?routePath(routeSplitPane):null;
 const waitAt=path=>{waiting=true;outside||=!listPath?.length||!listPath.every((key,i)=>key===path[i]);};
@@ -226,11 +261,13 @@ pub(crate) fn scroll_session(
     use crate::routes::select_template;
     const FOCUS: &str = "{focus,focusVisit:routeTop()[0],focusFrame:/*frame-record{*/routeOwner(node)/*}else{*/null/*}frame-record*/}";
     let split = crate::routes::split::selected(plan);
+    let private = private_paths(plan);
+    const SAVE: &str = "/*private-rows{*/routeSavePaths/*}else{*/writeRecord/*}private-rows*/";
     const SCROLL: &str = "if(routeScrollWaiting!==historyEntry().key)(fields??={}).scroll={visit:routeTop()[0],window:[scrollX,scrollY],nodes:Array.from(routeScrollers(),n=>[routePath(n),n.scrollLeft,n.scrollTop,/*frame-record{*/routeOwner(n)/*}else{*/null/*}frame-record*/])};";
     let (runtime, capture, restore, commit) = if kinds.is_empty() {
         (
             String::new(),
-            format!("if(focus.length)writeRecord({FOCUS});"),
+            format!("if(focus.length){SAVE}({FOCUS});"),
             "",
             "if(published&&changed&&!traversing/*native-pop{*/&&!target/*}else{*//*}native-pop*/)scrollTo({left:0,top:0,behavior:'instant'});",
         )
@@ -246,7 +283,7 @@ pub(crate) fn scroll_session(
                 let selector = scroll_selector(plan, kinds, literal);
                 format!("const {name}='{selector}';{SCROLL_RUNTIME}")
             },
-            format!("let fields=focus.length?{FOCUS}:null;{SCROLL}if(fields)writeRecord(fields);"),
+            format!("let fields=focus.length?{FOCUS}:null;{SCROLL}if(fields){SAVE}(fields);"),
             "routeScrollRestore(/*continuation{*/sameVisit?'same':/*}else{*//*}continuation*/true);",
             if task {
                 "if(changed/*native-pop{*/&&!target/*}else{*//*}native-pop*/){/*split-placement{*/routeScrollKeep=traversing!==true&&now.length<old.length/*tabs{*/&&!tabChanged/*}else{*//*}tabs*/&&old[0][0]===now[0][0]&&old[0][2]===now[0][2]&&matchMedia(routeSplitMedia.media).matches&&routeSplitRetained;/*}else{*//*}split-placement*/if(published&&traversing!==true&&r.isConnected/*split-placement{*/&&!routeScrollKeep/*}else{*//*split-top{*/&&!(routeSplitRetained&&now.length<old.length/*tabs{*/&&!tabChanged/*}else{*//*}tabs*/)/*}else{*//*}split-top*//*}split-placement*/){routeScrollRestore(false,true);}if(!traversing/*continuation{*//*}else{*/&&place/*}continuation*/)routeScrollRestore(!published&&!foreign);}"
@@ -276,14 +313,31 @@ pub(crate) fn scroll_session(
     if retained {
         runtime.push_str(include_str!("route-retained-scroll.js"));
     }
+    let (paths, private_rows) = if private {
+        let (path_mark, rows) = path_rules(plan);
+        let mut source = format!("const pathMark=\"{path_mark}\";");
+        if rows {
+            // A key is private when it is a windowed row's wrapper or names a region that is not
+            // the router's. The emitter writes every region pair itself, so row text shaped like
+            // a pair can stop a path but cannot hide a real pair.
+            source.push_str(&format!(
+                r"const pathFields=['focus','focusVisit','focusFrame','scroll'],privateKey=/^w:|(?:\[|^[\w-]*r)(?!(?:{path_mark})[,:])\d+[,:]/;"
+            ));
+            source.push_str(include_str!("route-recorded-paths.js"));
+        }
+        (source, rows)
+    } else {
+        (String::new(), false)
+    };
     let source = [
+        paths.as_str(),
         include_str!("route-session.js"),
-        r#"function routeCapture(/*startup{*/event/*}else{*//*}startup*/){/*startup{*/if(adoption&&event){if(!event.destination.sameDocument&&event.downloadRequest===null)adoption=event.signal;return;}/*}else{*//*}startup*/if(!published||traversing||publishing/*native-pop{*/||pending/*}else{*//*}native-pop*/||routeAddress()!==routeTop()[2])return;
+        r#"function routeCapture(/*startup{*/event/*}else{*//*}startup*/){/*startup{*/if(adoption&&event){if(!event.destination.sameDocument&&event.downloadRequest===null)adoption=event.signal;return;}/*}else{*//*}startup*/if(!published||traversing||publishing/*native-pop{*/||pending/*}else{*//*}native-pop*//*private-paths{*/)return;if(routeAddress()!==routeTop()[2])return writeRecord();/*}else{*/||routeAddress()!==routeTop()[2])return;/*}private-paths*/
 const node=document.activeElement,focus=routePath(node);"#,
         &capture,
         r#"}
 function routeHeading(node=r,within=false){if(/*split-top{*/node.matches('[data-route-top=false]')||/*}else{*//*}split-top*/node.inert||node.hidden)return;within||=!!node.getAttribute('data-route-frame');if(within&&(/^h[1-6]$/i.test(node.tagName)||node.getAttribute('role')==='heading'))return routeVisible(node)?node:null;for(const child of node.children){const heading=routeHeading(child,within);if(heading)return heading;}}
-function routeRestore(record=current()/*continuation{*//*route-scroll{*/,sameVisit/*}else{*//*}route-scroll*//*}else{*//*}continuation*/){let node=routeNode(record.focus/*frame-record{*/,record.focusVisit,record.focusFrame/*}else{*//*}frame-record*/);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
+function routeRestore(record=/*private-rows{*/routePresentation/*}else{*/current/*}private-rows*/()/*continuation{*//*route-scroll{*/,sameVisit/*}else{*//*}route-scroll*//*}else{*//*}continuation*/){let node=routeNode(record.focus/*frame-record{*/,record.focusVisit,record.focusFrame/*}else{*//*}frame-record*/);if(!routeVisible(node)){node=routeHeading()||routeHeading(r,true);if(node)node.setAttribute('tabindex','-1');}node?.focus({preventScroll:true});"#,
         restore,
         if retained { "routeScrollConfirm(false,routeTop());" } else { "" },
         "}\n",
@@ -296,6 +350,8 @@ function routeRestore(record=current()/*continuation{*//*route-scroll{*/,sameVis
         include_str!("route-receipt.js"),
     ]
     .concat();
+    let source = select_template(&source, "private-paths", private);
+    let source = select_template(&source, "private-rows", private_rows);
     let source = select_template(&source, "route-scroll", !kinds.is_empty());
     let source = select_template(&source, "split-scroll-reader", split && !kinds.is_empty());
     let source = select_template(&source, "split-placement", carry);

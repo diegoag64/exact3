@@ -13,13 +13,19 @@ published=nav;}finally{publishing--;}
 }/*}else{*//*}native-pop*/
 /*continuation{*/regionListen(navigation,'currententrychange',/*}else{*/navigation.addEventListener('currententrychange',/*}continuation*/({navigationType/*native-pop{*/,from/*}else{*//*}native-pop*/})=>{
   if(writing){writing=false;return;}
+  /*private-rows{*/const previous=record;/*}else{*//*}private-rows*/
   record=null;
   /*startup{*/if(adoption)return;/*}else{*//*}startup*/
-  if(navigationType!=='traverse'){
+/*private-rows{*/if(!navigationType||navigationType==='replace'){
+    const key=historyEntry().key;
+    if(routePaths.has(key)&&(!navigationType||previous?.pathMark!==pathMark||
+      pathFields.some(k=>JSON.stringify(previous[k])!==JSON.stringify(current()[k]))))routePaths.delete(key);
+  }
+/*}else{*//*}private-rows*/  if(navigationType!=='traverse'){
     /*native-pop{*/if(!publishing&&navigationType)pending=null;/*}else{*//*}native-pop*/
     return;
   }
-/*continuation{*/  /*route-scroll{*/let previous;/*}else{*//*}route-scroll*/
+/*continuation{*/  /*route-scroll{*/let /*private-rows{*/previousVisit/*}else{*/previous/*}private-rows*/;/*}else{*//*}route-scroll*/
 /*}else{*//*}continuation*/  /*native-pop{*/const key=historyEntry().key,request=requests.get(key),active=request===pending;
   if(request){
     requests.delete(key);if(active)pending=null;
@@ -35,7 +41,7 @@ published=nav;}finally{publishing--;}
     }
     stamp(url);
   }else/*}else{*//*}native-pop*/{/*native-pop{*/requests.clear();pending=null;/*}else{*//*}native-pop*/
-/*continuation{*/    /*route-scroll{*/previous=routeTop();/*}else{*//*}route-scroll*/
+/*continuation{*/    /*route-scroll{*//*private-rows{*/previousVisit/*}else{*/previous/*}private-rows*/=routeTop();/*}else{*//*}route-scroll*/
 /*}else{*//*}continuation*/    traversing=true;
     try{turn(()=>{
       /*continuation{*/const raw=routeAddress(),arrival=current().router;
@@ -43,7 +49,7 @@ published=nav;}finally{publishing--;}
       /*}else{*/nav=routeMove('go',nav,routeAddress(),undefined,current().router);/*}continuation*/
     });}finally{traversing=false;}
   }
-  routeRestore(/*continuation{*//*route-scroll{*/undefined,previous===routeTop()/*}else{*//*}route-scroll*//*}else{*//*}continuation*/);
+  routeRestore(/*continuation{*//*route-scroll{*/undefined,/*private-rows{*/previousVisit/*}else{*/previous/*}private-rows*/===routeTop()/*}else{*//*}route-scroll*//*}else{*//*}continuation*/);
 });
 addEventListener('pageshow',({persisted})=>{
   if(persisted){record=null;/*startup{*/if(adoption)return;/*}else{*//*}startup*//*native-pop{*/pending=null;requests.clear();/*}else{*//*}native-pop*//*route-scroll{*/routeScrollRestore(true);/*}else{*//*}route-scroll*/}

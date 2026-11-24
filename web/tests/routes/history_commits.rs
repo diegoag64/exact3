@@ -110,6 +110,115 @@ fn publish_history_commit_matrix() {
         "      scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\"\n        text \"Element content\" height=2000 width=1200",
         "      for key in [draft] key=key\n        scroll width=320 height=150 overflow=\"auto\" testId=\"scroll\"\n          button press=next testId=\"row-open\"\n            text \"Open\"\n          text \"Element content\" height=2000 width=1200",
     );
+    let paths = include_str!("private-paths.contract");
+    let paths_focus = paths
+        .replace(
+            "scroll height=68 width=150 overflow-y=\"auto\"",
+            "column height=68 width=150",
+        )
+        .replace(
+            "scroll height=44 width=100 overflow-x=\"auto\"",
+            "column height=44 width=100",
+        )
+        .replace(
+            "              list appearance=\"none\"",
+            "              column",
+        );
+    let paths_ordinary = paths.replace("type=\"password\"", "type=\"text\"");
+    let sensitive_ready = ready.replace("input input=edit", "input type=\"password\" input=edit");
+    let sensitive_many = sensitive_ready.replace(small, "range(192)");
+    let tabs = paths.replacen(
+        "  notfound render=build",
+        "  tab other \"/other\"\n  notfound render=build",
+        1,
+    );
+    let stack_loop = "        for visit in stack(nav) key=visit.id";
+    let paths_standalone_tabs = tabs.replace(
+        stack_loop,
+        concat!(
+            "        for tab in nav.tabs key=tab.name\n",
+            "          if tab.name == \"home\"\n",
+            "            scroll height=68 width=150 overflow-y=\"auto\" testId=\"tab-scroll\"\n",
+            "              view height=600 min-height=600\n",
+            "            button press=depart testId=\"tab-opener\"\n",
+            "              text tab.name\n",
+            "        for visit in stack(nav) key=visit.id",
+        ),
+    );
+    let (before_stack, stack_body) = tabs.split_once(stack_loop).unwrap();
+    let paths_tabbed = format!(
+        "{before_stack}        for tab in nav.tabs key=tab.name\n          for visit in tab.stack key=visit.id\n{}",
+        stack_body
+            .lines()
+            .skip(1)
+            .map(|line| format!("  {line}\n"))
+            .collect::<String>(),
+    );
+    let paths_replacement = paths.replace(
+        "  action previous",
+        "  derive query = searchParam(top(nav), \"q\")\n  action replaceHome\n    nav = replace(nav, \"/?q=next\")\n  action previous",
+    ).replace(
+        "              button press=depart testId=\"public\"",
+        "              button press=replaceHome testId=\"replace\"\n                text query\n              button press=depart testId=\"public\"",
+    );
+    let paths_changed_visit = paths_replacement
+        .replace("  state draft", "  state saved = nav\n  state draft")
+        .replace(
+            "  action replaceHome",
+            "  action remember\n    saved = nav\n  action replaceSaved\n    nav = replace(saved, \"/?q=next\")\n  action replaceHome",
+        )
+        .replace(
+            "              button press=replaceHome",
+            concat!(
+                "              button press=remember testId=\"remember\"\n",
+                "                text \"Remember visit\"\n",
+                "              button press=replaceSaved testId=\"replace-saved\"\n",
+                "                text \"Replace visit\"\n",
+                "              button press=replaceHome",
+            ),
+        );
+    let paths_windowed = paths.replace(
+        "list appearance=\"none\"",
+        "list virtualized=true estimated-item-height=96 appearance=\"none\" display=\"block\" height=130 overflow-y=\"auto\"",
+    );
+    let paths_legacy = paths_windowed.replace(
+        "state draft = \"initial\"",
+        "state draft = \"RowKeyProbe-N7q4\"",
+    );
+    let paths_fetched = paths
+        .replace(
+            "component RecordedPaths",
+            concat!(
+                "shape RowKey\n  id: string\nsource row() as shape RowKey\n",
+                "  url \"https://routes.example/__private-row-data\"\ncomponent RecordedPaths"
+            ),
+        )
+        .replace(
+            "  action edit",
+            concat!(
+            "  resource fetched = row() when draft != \"initial\" as shape RowKey else empty()\n",
+            "  derive rowKey = fetched.id == \"\" ? \"initial\" : fetched.id\n  action edit"
+        ),
+        )
+        .replace("[draft] key=key", "[rowKey] key=key");
+    let paths_startup = paths_fetched
+        .replace(
+            "state draft = \"initial\"",
+            "state draft = \"RowKeyProbe-N7q4\"",
+        )
+        .replace("[rowKey] key=key", "[draft] key=key")
+        .replace(
+            "              text \"Window extent\" height=1700 min-height=1700",
+            &format!(
+                "{}              text answerLabel height=1700 min-height=1700",
+                "              text \"Retained\" testId=\"startup-row\"\n".repeat(450)
+            ),
+        )
+        .replace(
+            "  derive rowKey",
+            "  derive answerLabel = fetched.id\n  derive rowKey",
+        )
+        .replace(" when draft != \"initial\"", "");
     let (declarations, view) = password.split_once("  view\n").unwrap();
     let padding = 8..64;
     let slots = padding
@@ -160,6 +269,27 @@ component Stack
     let saved_push = saved_move("push");
     let saved_replace = saved_move("replace");
     let cold_visit = include_str!("cold-visit.contract");
+    let paths_cold = cold_visit.replace(
+        "        link href=",
+        concat!(
+            "        for key in [draft] key=key\n",
+            "          scroll width=100 height=44 overflow-x=\"auto\" testId=\"strip\"\n",
+            "            text \"Extent\" width=360 min-width=360\n",
+            "        button press=update testId=\"row-button\"\n",
+            "          text \"Row button\"\n",
+            "        link href=",
+        ),
+    );
+    let paths_cold_focus = paths_cold.replace(
+        concat!(
+            "          scroll width=100 height=44 overflow-x=\"auto\" testId=\"strip\"\n",
+            "            text \"Extent\" width=360 min-width=360\n",
+        ),
+        concat!(
+            "          button press=update testId=\"strip\"\n",
+            "            text \"Row\"\n",
+        ),
+    );
     let cold_visit_graph = cold_visit
         .replace(
             "  action edit",
@@ -298,6 +428,8 @@ component Stack
     let query_timer_seed = query_timer.replace(r#"== "yes""#, r#"== "no""#);
     for (name, source) in [
         ("ready", ready),
+        ("ready-sensitive", &sensitive_ready),
+        ("many-sensitive", &sensitive_many),
         ("ready-double", &double),
         ("many", &many),
         ("mounted-ready", &mounted),
@@ -364,6 +496,19 @@ component Stack
         ("visit-computed-type", &computed_type),
         ("visit-url-sinks", &urls),
         ("visit-keyed-records", &keyed),
+        ("private-paths-stack", paths),
+        ("private-paths-focus", &paths_focus),
+        ("private-paths-ordinary", &paths_ordinary),
+        ("private-paths-startup", &paths_startup),
+        ("split-private-paths-cold", &paths_cold),
+        ("split-private-paths-focus", &paths_cold_focus),
+        ("private-paths-tabs", &paths_tabbed),
+        ("private-paths-standalone-tabs", &paths_standalone_tabs),
+        ("private-paths-replacement", &paths_replacement),
+        ("private-paths-changed-visit", &paths_changed_visit),
+        ("private-paths-windowed", &paths_windowed),
+        ("private-paths-legacy", &paths_legacy),
+        ("private-paths-fetched", &paths_fetched),
         (
             "private-windowed-row",
             include_str!("private-windowed-row.contract"),

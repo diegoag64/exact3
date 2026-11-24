@@ -562,7 +562,8 @@ async function assertValueFree(page, values, departure = true) {
   for (const {record} of entries.entries) {
     assert.ok(record.router?.stack.length, 'the entry keeps its router');
     assert.equal(typeof record.scope, 'string');
-    const {scope, router, focus, focusFrame, focusVisit, scroll, ...other} = record;
+    const {scope, router, focus, focusFrame, focusVisit, scroll, pathMark, ...other} = record;
+    if (pathMark !== undefined) assert.match(pathMark, /^(?:\d+(?:\|\d+)*)?$/, 'the marker contains only router region ids');
     assert.deepEqual(other, {}, 'entry keeps only routing and presentation');
   }
   if (departure) assert.ok(entries.entries.some(({record}) => record.focus?.length && record.scroll),

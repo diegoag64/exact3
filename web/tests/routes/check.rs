@@ -440,6 +440,7 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/history-commits-scalar-password.contract",
         "web/tests/routes/history-commits-expanded-password.contract",
         "web/tests/routes/visit-privacy.mjs",
+        "web/tests/routes/private-paths.contract",
         "web/tests/routes/sensitive_fields.rs",
         "web/tests/routes/cold-entry.mjs",
         "web/tests/cold-entries.rs",
@@ -572,7 +573,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The first-link checks read departing records, restored presentation and canonical writes.
 // The departure check counts entries and distinguishes URL writes from record writes.
 // Private row key journeys, their stopped-path seeds and awaited rows add 83 lines.
-const ROUTES_CHECK_CEILING: usize = 19846;
+// Recorded paths add legacy-entry, writer, helper-selection and placement checks.
+const ROUTES_CHECK_CEILING: usize = 20872;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,
