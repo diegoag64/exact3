@@ -1,7 +1,9 @@
 # Shell reference scope
 
-Through M2 a host drives the interim engine. No further subsystem is ported
-behind the shell; the engine's end state is decided at M2 (LLP 1177 §2, §8).
+The copied runner through the interim is the shipping engine. This crate
+keeps the contracts and test cases that still need to be carried to that
+boundary. Its scope is closed, and its removal is a separate change (LLP 1177
+§8 item 14).
 
 The blocking product generates 110 schedules with 835 checkpoints: 103 schedules
 agree with their oracle and seven await the causes below. It covers resource

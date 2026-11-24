@@ -1,7 +1,8 @@
 # exact-engine-interim
 
-This interim implements `exact-engine-api::Engine` over the copied runner. The shell
-retires it when it passes `apps/notes/slice.toml` (LLP 1177 §5).
+This crate implements `exact-engine-api::Engine` over the copied runner, the
+engine product hosts drive. M2 brings posted input and due work under one
+scheduler in that engine (LLP 1177 §5 and §8 item 14).
 
 A presenter starts with `engine/api/src/lib.rs`, then `tests/host.rs` and the host steps
 in `apps/notes/slice.toml`. Construct with
