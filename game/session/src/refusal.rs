@@ -113,7 +113,7 @@ refusals! { pub(crate),
     sim_shape(what: &'static str) = "E0134": "the registration is refused: {what}";
     sim_pause(field: &'static str, why: &'static str) = "E0135": "pause field `{field}`: {why}";
     sim_duplicate_capability(name: &'static str, first: usize, second: usize) = "E0136": "capabilities {first} and {second} of the registration, counted from zero, are both named `{name}`; a save finds a capability's state by its name: give each a name of its own";
-    sim_content(id: u64, why: &'static str) = "E0137": "content resource {id:#018x} {why}; register its list once, then call `Registration::content` once";
+    sim_content(id: u64, why: &'static str) = "E0137": "content resource {id:#018x} {why}; register its list once, then call `Registration::computed` or `supplied` once";
     link_dead(index: u32, generation: u32) = "E0140": "it names {index}v{generation}, which is not alive";
     link_not_reciprocal() = "E0141": "it and a sibling do not name each other";
     link_not_an_end() = "E0142": "its first or its last child is not an end of its list";
@@ -173,6 +173,7 @@ pub(crate) fn sim_error(error: SimError) -> Refusal { match error {
     SimError::Pause { field, why } => sim_pause(field, why),
     SimError::DuplicateCapability { name, first, second } => sim_duplicate_capability(name, first, second),
     SimError::Content { id, why } => sim_content(id, why),
+    SimError::InitialContent(e) => content_error(e),
 } }
 #[rustfmt::skip]
 fn link_rule(rule: LinkRule) -> Refusal { match rule {
@@ -185,6 +186,7 @@ fn link_rule(rule: LinkRule) -> Refusal { match rule {
 } }
 #[rustfmt::skip]
 pub(crate) fn load_error(error: LoadError) -> Refusal { match error {
+    LoadError::Content(e) => content_error(e),
     LoadError::NotASave => load_not_a_save(),
     LoadError::Version { saved } => load_version(saved, SAVE_VERSION),
     LoadError::Chance { saved, current } => load_chance(saved, current),
@@ -203,6 +205,7 @@ pub(crate) fn load_error(error: LoadError) -> Refusal { match error {
 } }
 #[rustfmt::skip]
 pub(crate) fn refused_error(error: Refused) -> Refusal { match error {
+    Refused::Content(e) => content_error(e),
     Refused::PressLimit { player, action } => refused_press_limit(player.0, action),
     Refused::InputBeforeNow { at, now } => refused_input_before_now(at.0, now.0),
     Refused::RestoreConfirmed { checkpoint, confirmed } => refused_restore_confirmed(checkpoint.0, confirmed.0),
@@ -215,3 +218,14 @@ pub(crate) fn refused_error(error: Refused) -> Refusal { match error {
 #[cfg(test)]
 #[path = "../tests/unit/refusal.rs"]
 mod tests;
+
+fn content_error(error: exact_game_core::data::refusal::Fragment) -> Refusal {
+    Refusal {
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        code: error.data.code,
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        sentence: error.to_string(),
+        #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
+        data: error.data,
+    }
+}

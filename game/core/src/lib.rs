@@ -355,3 +355,8 @@ mod paged_index;
 #[cfg(debug_assertions)]
 pub use paged::MapFault;
 pub use paged::{PagedDifference, PagedMap, PagedMut, PagedPage, PagedResource, PagedVec};
+
+mod content;
+pub use content::Content;
+#[cfg(debug_assertions)]
+pub use content::ContentWork;

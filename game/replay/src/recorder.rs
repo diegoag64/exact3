@@ -58,6 +58,9 @@ impl Recorder {
     }
     /// Refuses skipped observations, speculative ticks and a different history.
     pub fn observe(&mut self, sim: &Sim) -> Result<(), Error> {
+        self.observe_content(sim, false)
+    }
+    fn observe_content(&mut self, sim: &Sim, _seed: bool) -> Result<(), Error> {
         if *sim.lifetime() != self.lifetime {
             return Err(error(
                 "recorder belongs to another history; start a new recorder",
@@ -91,6 +94,7 @@ impl Recorder {
                     "observe each confirmed tick; an enqueue tick was skipped",
                 ));
             }
+            validate_content(std::iter::once(&e), _seed)?;
             let ordinal = frames.len() as u64;
             let frame = match crate::events::category(&e) {
                 21 => Frame::Arguments {
@@ -190,5 +194,69 @@ impl Recorder {
     }
     pub fn finish(self) -> Capsule {
         self.capsule
+    }
+}
+
+pub(crate) fn validate_content<'a>(
+    events: impl Iterator<Item = &'a exact_game_core::InputEvent>,
+    _seed: bool,
+) -> Result<(), Error> {
+    #[cfg(all(test, debug_assertions))]
+    if _seed {
+        return Ok(());
+    }
+    for e in events {
+        if matches!(e.kind, exact_game_core::InputKind::Content { .. }) {
+            return Err(error("this build records no content edit; record with a build that has the capsule's content parts"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+    use exact_game_core::*;
+    #[derive(Clone, Copy, Data)]
+    struct Blob(u64);
+    components! { resources: [Blob] }
+    struct Test;
+    impl Game for Test {
+        type Args = ();
+        fn registration() -> Registration {
+            Registration::new()
+                .list(list())
+                .supplied::<Blob>(|b, _| Ok(b))
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+    }
+    fn refused(seed: bool) -> bool {
+        let source = Content::default();
+        let a = source.add(data::encode(&Blob(1)));
+        let b = source.add(data::encode(&Blob(2)));
+        let mut sim =
+            Sim::new_with::<Test>((), 0, Identity::default(), &source, &[(Blob::ID, a)]).unwrap();
+        let mut recorder = Recorder::start(&sim, 1);
+        sim.input(InputEvent {
+            at: Tick(5),
+            player: Player(0),
+            kind: InputKind::Content {
+                resource: Blob::ID,
+                digest: b,
+            },
+        })
+        .unwrap();
+        sim.step(1);
+        recorder.observe_content(&sim, seed).is_err_and(|e| e.0 == "this build records no content edit; record with a build that has the capsule's content parts")
+    }
+    #[test]
+    fn recording_a_content_enqueue_is_refused() {
+        assert!(refused(false));
+    }
+    #[cfg(debug_assertions)]
+    #[test]
+    fn seeded_recording_a_content_enqueue_is_caught() {
+        assert!(!refused(true));
     }
 }

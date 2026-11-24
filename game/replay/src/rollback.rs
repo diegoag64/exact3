@@ -292,6 +292,9 @@ impl Rollback {
         })
     }
     pub fn confirm(&mut self, through: Tick) -> Result<(), Error> {
+        self.confirm_content(through, false)
+    }
+    fn confirm_content(&mut self, through: Tick, seed: bool) -> Result<(), Error> {
         if through >= self.sim.tick() {
             return Err(error("cannot confirm an unrun tick; advance first"));
         }
@@ -303,6 +306,19 @@ impl Rollback {
                     "recording checkpoint was released; confirm within the window",
                 ));
             }
+        }
+        if let Some(recorder) = self
+            .recorder
+            .as_ref()
+            .filter(|r| r.capsule.end_tick() <= through)
+        {
+            crate::recorder::validate_content(
+                self.frames
+                    .range(recorder.capsule.end_tick()..=through)
+                    .flat_map(|(_, frames)| frames)
+                    .flat_map(Frame::events),
+                seed,
+            )?;
         }
         self.sim.confirm(through).map_err(error)?;
         if let Some(recorder) = &mut self.recorder {
@@ -357,5 +373,68 @@ impl Rollback {
             return Err(error("confirm all ticks before finishing the capsule"));
         }
         Ok(r.finish())
+    }
+}
+
+#[cfg(test)]
+mod content_recording {
+    use super::*;
+    use exact_game_core::*;
+    #[derive(Clone, Copy, Data)]
+    struct Blob(u64);
+    components! { resources: [Blob] }
+    struct Test;
+    impl Game for Test {
+        type Args = ();
+        fn registration() -> Registration {
+            Registration::new()
+                .list(list())
+                .supplied::<Blob>(|b, _| Ok(b))
+        }
+        fn setup(_: &mut World, _: &()) {}
+        fn tick(_: &mut World, _: &Input, _: &()) {}
+    }
+    fn acceptance(seed: bool) {
+        let source = Content::default();
+        let a = source.add(data::encode(&Blob(17)));
+        let b = source.add(data::encode(&Blob(29)));
+        let sim =
+            Sim::new_with::<Test>((), 0, Identity::default(), &source, &[(Blob::ID, a)]).unwrap();
+        let mut rollback = Rollback::recording(sim, 8, 1);
+        rollback.advance([]).unwrap();
+        rollback
+            .advance([Frame::Player {
+                tick: Tick(1),
+                ordinal: 0,
+                player: Player(0),
+                events: vec![InputEvent {
+                    at: Tick(1),
+                    player: Player(0),
+                    kind: InputKind::Content {
+                        resource: Blob::ID,
+                        digest: b,
+                    },
+                }],
+            }])
+            .unwrap();
+        let before = rollback.sim().save();
+        let result = rollback.confirm_content(Tick(1), seed);
+        assert!(result.is_err_and(|e| e.0 == "this build records no content edit; record with a build that has the capsule's content parts"), "rollback recorded a content edit");
+        assert_eq!(rollback.sim().save(), before);
+        assert_eq!(rollback.sim().confirmed_through(), None);
+        let recorder = rollback.recorder.as_ref().unwrap();
+        assert!(recorder.capsule.records.is_empty());
+        assert_eq!(recorder.capsule.end_tick(), Tick(0));
+        assert!(rollback.into_capsule().is_err());
+    }
+    #[test]
+    fn content_refusal_precedes_confirmation_and_appends_nothing() {
+        acceptance(false);
+    }
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "rollback recorded a content edit")]
+    fn seeded_rollback_recording_is_refused() {
+        acceptance(true);
     }
 }

@@ -30,14 +30,14 @@ impl<const BYTE: u8> Game for Content<BYTE> {
     type Args = Args;
 
     fn registration() -> Registration {
-        Registration::new().list(list()).content::<Blob>()
+        Registration::new()
+            .list(list())
+            .computed::<Blob, Args>(|args| Blob {
+                bytes: vec![BYTE; args.bytes as usize],
+            })
     }
 
-    fn setup(w: &mut World, args: &Args) {
-        w.insert_resource(Blob {
-            bytes: vec![BYTE; args.bytes as usize],
-        });
-    }
+    fn setup(_: &mut World, _: &Args) {}
 
     fn tick(w: &mut World, _: &exact_game_core::Input, _: &Args) {
         assert_eq!(w.resource::<Blob>().bytes.first(), Some(&BYTE));
@@ -110,14 +110,13 @@ impl<const BYTE: u8, const FAULT: u8> Game for Seeded<BYTE, FAULT> {
         };
         Registration::new()
             .list(list())
-            .content_seeded::<Blob>(fault)
+            .computed::<Blob, Args>(|args| Blob {
+                bytes: vec![BYTE; args.bytes as usize],
+            })
+            .content_seeded(fault)
     }
 
-    fn setup(w: &mut World, args: &Args) {
-        w.insert_resource(Blob {
-            bytes: vec![BYTE; args.bytes as usize],
-        });
-    }
+    fn setup(_: &mut World, _: &Args) {}
 
     fn tick(_: &mut World, _: &exact_game_core::Input, _: &Args) {}
 }
@@ -476,7 +475,10 @@ fn content_is_set_once_and_is_immutable() {
     .expect_err("a second content value was admitted");
     let insert = insert.downcast_ref::<String>().unwrap();
     assert!(insert.contains("content-test.Blob"), "{insert}");
-    assert!(insert.contains("set it once in `Game::setup`"), "{insert}");
+    assert!(
+        insert.contains("initialised by `computed` or `supplied`"),
+        "{insert}"
+    );
 
     let mut sim = start::<Content<0x35>>(16);
     let write = catch_unwind(AssertUnwindSafe(|| {

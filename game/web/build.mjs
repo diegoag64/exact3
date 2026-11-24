@@ -108,11 +108,11 @@ export function assertNothingDescriptive(wasm, descriptive = DESCRIPTIVE) {
 // producer declares by `type_name`, and steer's `"mover WorldPose"` refusal argument.
 // Stable deliveries additionally retain panic-message type names; each list only falls.
 export const namesHeld = ['Args', 'Entity', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Sprite', 'Tint', 'Vec2', 'Vec3'];
-export const namesHeldStable = ['Args', 'Arguments', 'Body', 'Drifter', 'Entity', 'InHierarchy', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Reach', 'Receipt', 'Shape', 'Sprite', 'Tint', 'Transform', 'Vec2', 'Vec3', 'Wind', 'WorldMatrix', 'WorldPose'];
+export const namesHeldStable = ['Args', 'Body', 'Drifter', 'Entity', 'InHierarchy', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Reach', 'Receipt', 'Sprite', 'Tint', 'Transform', 'Vec2', 'Vec3', 'Wind', 'WorldMatrix', 'WorldPose'];
 export const lanternNamesHeld = ['Args', 'Entity', 'Number', 'Pose', 'Quat', 'Shape', 'Sprite', 'Text', 'Vec2', 'Vec3', 'WorldPose'];
 export const lanternNamesHeldStable = ['Args', 'Entity', 'InHierarchy', 'Keeper', 'Lantern', 'Moth', 'None', 'Number', 'Pose', 'Quat', 'Round', 'Shape', 'Sprite', 'Text', 'Transform', 'Vec2', 'Vec3', 'WorldMatrix', 'WorldPose'];
 export const soundingNamesHeld = namesHeld;
-export const soundingNamesHeldStable = ['Args', 'Arguments', 'Body', 'Drifter', 'Ears', 'Entity', 'InHierarchy', 'Mesh', 'Orbit', 'PartTint', 'Pose', 'Quat', 'Reach', 'Shape', 'Sprite', 'Tint', 'Transform', 'Vec2', 'Vec3', 'Wind', 'WorldMatrix', 'WorldPose'];
+export const soundingNamesHeldStable = ['Args', 'Body', 'Drifter', 'Ears', 'Entity', 'InHierarchy', 'Mesh', 'Orbit', 'PartTint', 'Pose', 'Quat', 'Reach', 'Sprite', 'Tint', 'Transform', 'Vec2', 'Vec3', 'Wind', 'WorldMatrix', 'WorldPose'];
 /** A delivery holds none of the names the sidecar owns but those listed, and each listed one until it goes. */
 export function assertNoNames(wasm, names, held = namesHeld) {
   const found = [...new Set(Object.values(names))].filter(name => name.length >= 4 && wasm.includes(Buffer.from(name))).sort();
@@ -166,7 +166,7 @@ export const refusalSources = [
   ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 65], ['game/2d/src/refusal.rs', 33],
   ['game/render-core/src/refusal.rs', 55], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 11],
-  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
+  ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
 ];
 export function refusalTable(source, expected = 14) {
   const rows = [...source.matchAll(/(\w+)\(([^)]*)\) = "(E\d{4})": "((?:[^"\\\n]|\\.)+)";/g)];

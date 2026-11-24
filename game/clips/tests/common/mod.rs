@@ -206,12 +206,11 @@ impl Game for Stage {
     fn registration() -> Registration {
         Registration::new()
             .list(exact_game_clips::list())
-            .content::<Library>()
+            .computed::<Library, Args>(|args| seeded(library(), args.seeded))
             .list(list())
     }
 
     fn setup(w: &mut World, args: &Args) {
-        w.insert_resource(seeded(library(), args.seeded));
         w.insert_resource(Heard::default());
         let at = |x: f32| {
             Transform(Pose {

@@ -74,13 +74,19 @@ impl Slot {
 /// A world's resources, by slot.
 pub(crate) struct Resources {
     slots: Vec<Slot>,
+    pub(crate) content_work: crate::content::Work,
     bases: Vec<(ListId, u32)>,
+    refuse_insert: Option<fn(&'static str) -> !>,
     #[cfg(debug_assertions)]
     fault: Option<ContentFault>,
 }
 
 impl Resources {
     pub fn new(schema: &Schema) -> Resources {
+        #[cfg(debug_assertions)]
+        if let Some(count) = &*schema.registration.worlds.borrow() {
+            count.set(count.get() + 1);
+        }
         let slots = schema
             .resources
             .iter()
@@ -99,7 +105,9 @@ impl Resources {
             .collect();
         Resources {
             slots,
+            content_work: Default::default(),
             bases: schema.resource_bases.clone(),
+            refuse_insert: schema.registration.content_ops.map(|ops| ops.refuse_insert),
             #[cfg(debug_assertions)]
             fault: schema.registration.content_fault,
         }
@@ -168,47 +176,26 @@ impl Resources {
         #[cfg(debug_assertions)]
         (self.slot::<R>().at).set(Some(std::panic::Location::caller()));
         let slot = self.slot::<R>();
-        if slot.content && slot.value.borrow().is_some() {
-            panic!("the content resource `{}` is already fixed; set it once in `Game::setup`, before the first tick", slot.name);
+        if slot.content {
+            (self.refuse_insert.expect("content initialisers"))(slot.name);
         }
         let first = work.fault(Fault::DropResourceFirst);
         drop(slot.replace(Some(Rc::new(value)), revision, first));
-        if slot.content {
-            let mut bytes = Writer::new();
-            slot.value.borrow().as_ref().unwrap().encode(&mut bytes);
-            let mut hash = Hasher::new();
-            hash.bytes(bytes.as_bytes());
-            work.add(Count::BytesHashed, bytes.as_bytes().len() as u64);
-            slot.hash.set(Some(hash.finish()));
-        }
     }
-
-    /// Puts a decoded resource in its slot.
+    /// Puts a decoded ordinary resource in its slot.
     pub fn set(&mut self, slot: usize, value: Rc<dyn AnyResource>, revision: Revision) {
-        assert!(
-            !self.slots[slot].content,
-            "a load installs content from setup"
-        );
+        assert!(!self.slots[slot].content, "content uses its initialiser");
         drop(self.slots[slot].replace(Some(value), revision, false));
     }
-
-    /// Fixes every content value after setup.
-    pub fn seal_content(&mut self) {
-        for slot in self.slots.iter().filter(|s| s.content) {
-            assert!(
-                slot.value.borrow().is_some(),
-                "the content resource `{}` is not set; set it once in `Game::setup`",
-                slot.name
-            );
-        }
+    pub(crate) fn set_content(&mut self, value: &crate::content::Resolved, revision: Revision) {
+        let slot = &self.slots[value.slot];
+        let old = slot.replace(Some(value.value.clone()), revision, false);
+        slot.hash.set(Some(value.digest));
+        drop(old);
     }
-
-    /// Installs the sealed content references a setup or checkpoint capture holds.
-    pub fn install_content(&mut self, source: &ResourceCapture) {
-        for (i, slot) in self.slots.iter().enumerate().filter(|p| p.1.content) {
-            *slot.value.borrow_mut() = source.values[i].clone();
-            slot.hash.set(source.content_hashes[i]);
-        }
+    #[cfg(debug_assertions)]
+    pub(crate) fn count(&self, count: impl FnOnce(&mut crate::ContentWork)) {
+        self.content_work.count(count);
     }
 
     /// Every resource as it is now, shared.
@@ -231,8 +218,9 @@ impl Resources {
     #[must_use]
     pub fn restore(&mut self, capture: &ResourceCapture, revision: Revision) -> Vec<Value> {
         let mut replaced = Vec::new();
-        for (slot, value) in self.slots.iter().zip(&capture.values) {
-            if slot.content {
+        for (i, (slot, value)) in self.slots.iter().zip(&capture.values).enumerate() {
+            #[cfg(debug_assertions)]
+            if slot.content && self.fault(ContentFault::SkipRestore) {
                 continue;
             }
             let same = match (&*slot.value.borrow(), value) {
@@ -242,6 +230,9 @@ impl Resources {
             };
             if !same {
                 replaced.push(slot.replace(value.clone(), revision, false));
+                if slot.content {
+                    slot.hash.set(capture.content_hashes[i]);
+                }
             }
         }
         replaced

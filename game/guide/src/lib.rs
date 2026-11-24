@@ -101,7 +101,7 @@ fn guide_registration() -> Registration {
         .list(exact_game_2d::list())
         .list(exact_game_audio::list())
         .list(exact_game_clips::list())
-        .content::<Library>()
+        .computed::<Library, GuideArgs>(|_| animation_library())
         .list(exact_game_render_core::list());
     kinematic::register::<GuideLimits>(collide::register::<GuideGrid>(registration))
 }
@@ -122,10 +122,8 @@ fn guide_setup(world: &mut World, args: &GuideArgs) {
         args.dots > 0,
         "dots must be positive; fix: request at least one dot"
     );
-    let library = animation_library();
-    let bob = library.id("bob").unwrap();
+    let bob = world.resource::<Library>().id("bob").unwrap();
     world.insert_resource(GuideClock::default());
-    world.insert_resource(library);
     touching::begin(world);
     world.spawn((
         Actor {

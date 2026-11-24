@@ -546,10 +546,10 @@ fn hash(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
-/// Case 7: a Lantern Field save at tick 600, and the schema a capsule's header
-/// holds, are the bytes they were before the lane (read at its start).
+/// Case 7: the saved world and column schema retain their pins; the input shape
+/// includes the content variant (LLP 1183.004 K20).
 #[test]
-fn case_7_saves_and_capsules_are_unchanged() {
+fn case_7_save_and_schema_pins_hold_with_the_content_variant() {
     use exact_game_lantern_field::{Args, LanternField};
     let mut sim = Sim::new::<LanternField>(Args::default(), 7348957, Identity::default()).unwrap();
     let header = exact_game_replay::Recorder::start(&sim, 60)
@@ -560,7 +560,7 @@ fn case_7_saves_and_capsules_are_unchanged() {
     let save = sim.save();
     assert_eq!((hash(&save), save.len()), (0xeefc_2e70_8c48_295d, 19166));
     assert_eq!(hash(&header.schema), 0x9f49_81e6_45bc_be94);
-    assert_eq!(hash(&header.input_shapes), 0xf128_915e_d286_71c6);
+    assert_eq!(hash(&header.input_shapes), 0xf44191530c30a56e);
 }
 
 #[test]

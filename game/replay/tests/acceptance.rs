@@ -132,14 +132,14 @@ mod content_replay {
         type Args = Args;
 
         fn registration() -> Registration {
-            Registration::new().list(list()).content::<Blob>()
+            Registration::new()
+                .list(list())
+                .computed::<Blob, Args>(|args| Blob {
+                    bytes: vec![0x35; args.bytes as usize],
+                })
         }
 
-        fn setup(world: &mut World, args: &Args) {
-            world.insert_resource(Blob {
-                bytes: vec![0x35; args.bytes as usize],
-            });
-        }
+        fn setup(_: &mut World, _: &Args) {}
 
         fn tick(_: &mut World, _: &Input, _: &Args) {}
     }
@@ -625,7 +625,14 @@ fn opening(fault: Fault, kind: &str) -> bool {
         _ => unreachable!(),
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        Replay::open_with::<Ordered>(&capsule, identity, crate::replay::OpenOptions { fault })
+        Replay::open_options::<Ordered>(
+            &capsule,
+            identity,
+            crate::replay::OpenOptions {
+                fault,
+                ..Default::default()
+            },
+        )
     }));
     if kind == "setup" {
         result.is_ok_and(|r| r.is_ok())
@@ -1063,10 +1070,13 @@ fn starting_arguments_must_match_the_header() {
     for fault in [Fault::None, Fault::IgnoreStartingArguments] {
         let mut c = Recorder::start(&ordered(), 1).finish();
         c.header.initial_arguments = core::data::encode(&42u32);
-        let refused = Replay::open_with::<Ordered>(
+        let refused = Replay::open_options::<Ordered>(
             &c,
             Identity::default(),
-            crate::replay::OpenOptions { fault },
+            crate::replay::OpenOptions {
+                fault,
+                ..Default::default()
+            },
         )
         .err()
         .is_some_and(|e| e.to_string().contains("starting arguments"));

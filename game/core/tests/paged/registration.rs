@@ -23,7 +23,7 @@ impl<const INVALID: u8, const SKIP: bool> Game for Registered<INVALID, SKIP> {
             r = r.paged::<Value>();
         }
         if INVALID == 3 {
-            r = r.content::<Value>();
+            r = r.computed::<Value, ()>(|_| Value(0));
         }
         if SKIP {
             r.paged[0].3 = |_| Ok(());

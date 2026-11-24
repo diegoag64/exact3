@@ -97,6 +97,14 @@ pub enum InputKind {
     /// A message sent into the world; waits during pause for the first tick after.
     #[data(tag = 5)]
     Message(#[data(tag = 0)] Inbound),
+    /// Replaces supplied content with a value resolved before this input is queued.
+    #[data(tag = 6)]
+    Content {
+        #[data(tag = 0)]
+        resource: u64,
+        #[data(tag = 1)]
+        digest: u64,
+    },
 }
 
 /// One input, admitted at the start of the tick it names.
@@ -172,6 +180,12 @@ impl Pending {
         }
     }
 
+    pub(crate) fn content(&self) -> impl Iterator<Item = (Tick, u64, u64)> + '_ {
+        self.queue.iter().filter_map(|e| match e.kind {
+            InputKind::Content { resource, digest } => Some((e.at, resource, digest)),
+            _ => None,
+        })
+    }
     pub(crate) fn argument_ticks(&self) -> impl Iterator<Item = Tick> + '_ {
         self.queue
             .iter()
@@ -401,6 +415,7 @@ impl Input {
                     InputKind::Pointer(p) => (e.player, "", 2, p.view),
                     InputKind::Message(_) => (Player(0), "", 3, 0),
                     InputKind::Arguments(_) => (Player(0), "", 4, 0),
+                    InputKind::Content { .. } => (Player(0), "", 5, 0),
                 }
             }
             let mut sort = std::mem::take(&mut self.sort);
@@ -507,6 +522,7 @@ impl Input {
                 }
                 InputKind::Arguments(_) => arguments = queued.pop_front().or(arguments),
                 InputKind::Message(inbound) => self.messages.push(inbound),
+                InputKind::Content { .. } => {}
             }
         }
         for ((player, action), (was, now)) in before.iter() {

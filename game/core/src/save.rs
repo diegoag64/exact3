@@ -33,8 +33,11 @@ const PACKED: u8 = 0;
 const CONTENT: u8 = 1;
 
 /// Why a save was refused.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(not(all(target_arch = "wasm32", not(debug_assertions))), derive(Debug))]
 pub enum LoadError {
+    /// A content initialiser or a pending content edit was refused.
+    Content(crate::data::refusal::Fragment),
     #[doc = "The bytes are not a save of this engine."]
     NotASave,
     #[doc = "The save's format version is not the one this build reads."]
@@ -89,6 +92,7 @@ impl From<DecodeError> for LoadError {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Content(e) => crate::content::display(e, f),
             Self::NotASave => f.write_str("the bytes are not a save of this engine"),
             Self::Version { saved } => write!(f, "the save's format is version {saved}; this build reads {VERSION}"),
             Self::Chance { saved, current } => write!(f, "the save was made under chance mix {saved:#018x}; this build's is {current:#018x}"),
@@ -492,14 +496,14 @@ impl Sim {
     /// unknown component, an unknown storage form and another chance mix are
     /// refused by id; nothing is skipped.
     pub fn load<G: Game>(bytes: &[u8]) -> Result<Sim, LoadError> {
-        Self::load_with::<G>(bytes, None, None)
+        Self::load_calls(bytes, Calls::of::<G>(), None, None, None)
     }
 
     /// As [`Sim::load`], with a behaviour broken on purpose from the start.
     #[doc(hidden)]
     #[cfg(debug_assertions)]
     pub fn load_seeded<G: Game>(bytes: &[u8], fault: Fault) -> Result<Sim, LoadError> {
-        Self::load_with::<G>(bytes, Some(fault), None)
+        Self::load_calls(bytes, Calls::of::<G>(), Some(fault), None, None)
     }
 
     /// As [`Sim::load`], with a behaviour of the hierarchy broken on purpose from
@@ -510,15 +514,13 @@ impl Sim {
         bytes: &[u8],
         fault: crate::HierFault,
     ) -> Result<Sim, LoadError> {
-        Self::load_with::<G>(bytes, None, Some(fault))
+        Self::load_calls(bytes, Calls::of::<G>(), None, Some(fault), None)
     }
 
-    fn load_with<G: Game>(
-        bytes: &[u8],
-        fault: Option<Fault>,
-        hier: Option<crate::HierFault>,
-    ) -> Result<Sim, LoadError> {
-        Self::load_calls(bytes, Calls::of::<G>(), fault, hier)
+    /// Loads the save's content and pending edits from this session's source.
+    /// Runs no setup and changes no starting digests.
+    pub fn load_with<G: Game>(bytes: &[u8], content: &crate::Content) -> Result<Sim, LoadError> {
+        Self::load_calls(bytes, Calls::of::<G>(), None, None, Some(content))
     }
 
     #[inline(never)]
@@ -628,9 +630,12 @@ impl Sim {
         calls: Calls,
         fault: Option<Fault>,
         hier: Option<crate::HierFault>,
+        source: Option<&crate::Content>,
     ) -> Result<Sim, LoadError> {
         let p = Parsed::read(bytes)?;
         let schema = Rc::new(Schema::new((calls.registration)()).map_err(LoadError::Registration)?);
+        #[cfg(debug_assertions)]
+        crate::content::observe_construction(&schema, source);
         for entry in &p.resources {
             let slot = (0..schema.resources.len())
                 .find(|slot| schema.resources[*slot].id == entry.id)
@@ -645,27 +650,43 @@ impl Sim {
                 });
             }
         }
-        let world = Self::load_world(&p, &schema, fault, hier)?;
-        let mut sim = Sim::over(calls, world, p.identity).map_err(LoadError::Registration)?;
         let mut wire = Wire::default();
         p.args_shape.evolved(&(calls.args_shape)(), 0, &mut wire)?;
-        sim.args = sim.decode_args(p.args, &wire)?;
-        let content_args = sim.decode_args(p.content_args, &wire)?;
+        let args = (calls.args)(p.args, &wire)?;
+        let content_args = (calls.args)(p.content_args, &wire)?;
         #[cfg(debug_assertions)]
-        let content_args = if schema.registration.content_fault
-            == Some(crate::registry::ContentFault::CurrentArgsOnLoad)
-        {
-            sim.args.clone()
-        } else {
-            content_args
+        let content_args =
+            if schema.registration.content_fault == Some(crate::ContentFault::CurrentArgsOnLoad) {
+                args.clone()
+            } else {
+                content_args
+            };
+        let mut pending = Pending::read(p.input, p.version)?;
+        let resources = match schema.registration.content_ops {
+            Some(ops) => Some(
+                (ops.load)(&schema, &*content_args, source, &p.resources, &pending)
+                    .map_err(LoadError::Content)?,
+            ),
+            None => {
+                crate::content::refuse_pending(&schema, &pending).map_err(LoadError::Content)?;
+                None
+            }
         };
+        let world = Self::load_world(&p, &schema, fault, hier)?;
+        let mut sim = Sim::over(calls, world, p.identity).map_err(LoadError::Registration)?;
+        sim.args = args;
         sim.content_args = content_args;
-        if let Some(content) = schema.registration.content_ops {
-            let store = Store::new(schema.registration.page_rows, schema.kinds());
-            let mut setup = World::new(schema.clone(), store, p.seed);
-            (calls.setup)(&mut setup, &*sim.content_args);
-            (content.seal)(&mut setup.resources);
-            (content.install)(&mut sim.world.resources, &setup.resources.capture());
+        if let Some(install) = resources {
+            install(&mut sim);
+        }
+        #[cfg(debug_assertions)]
+        if sim
+            .world
+            .resources
+            .fault(crate::ContentFault::RebuildOnOpen)
+        {
+            sim.world.resources.count(|w| w.setups += 1);
+            (calls.setup)(&mut sim.world, &*sim.content_args);
         }
         for slot in &schema.content {
             let entry = p
@@ -700,7 +721,6 @@ impl Sim {
         // A queued change of arguments was encoded under the save's schema too: it
         // is read under that schema, and kept as this build encodes it.
         let keep = sim.world.store.work().fault(Fault::KeepQueuedArguments);
-        let mut pending = Pending::read(p.input, p.version)?;
         for queued in pending.arguments() {
             let args = sim.decode_args(queued, &wire)?;
             if !keep {

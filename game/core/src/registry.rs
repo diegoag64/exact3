@@ -1,10 +1,11 @@
 //! Lists and a game's registration (LLP 1183 D3): which components a game has, and
 //! where each one's column is.
 
+use crate::content::{ContentOps, Initialiser, SuppliedOps};
 use crate::data::{Data, DecodeError, Reader, Shape, Writer};
 use crate::engine::EngineKey;
 use crate::outbox::CueKind;
-use crate::resources::{AnyResource, ResourceCapture, Resources};
+use crate::resources::AnyResource;
 use crate::world::World;
 use exact_game_store::{Bundle, Class, Component, Fetch, Kind, ListId, Stored, Term};
 use std::any::Any;
@@ -307,6 +308,12 @@ pub enum ContentFault {
     Rehash,
     RebuildOnOpen,
     CurrentArgsOnLoad,
+    SkipRestore,
+    DecodeOnAdmit,
+    ResolveOnRestore,
+    AdmitComputed,
+    TrustResolver,
+    BuildBeforeResolve,
 }
 
 /// What a derived component is computed from, and how.
@@ -459,22 +466,18 @@ pub struct Registration {
     pub(crate) content: Vec<u64>,
     pub(crate) paged: Vec<crate::paged::PagedOps>,
     pub(crate) content_ops: Option<ContentOps>,
+    pub(crate) initialisers: Vec<Initialiser>,
+    pub(crate) supplied_ops: Option<SuppliedOps>,
     #[cfg(debug_assertions)]
     pub(crate) content_fault: Option<ContentFault>,
+    #[cfg(debug_assertions)]
+    pub(crate) worlds: std::cell::RefCell<Option<std::rc::Rc<std::cell::Cell<u64>>>>,
     /// Each capability's maker, and the list it registered.
     pub(crate) capabilities: Vec<(Option<ListId>, Make)>,
 }
 
 /// Makes a capability, given the key it keeps.
 type Make = fn(EngineKey) -> Box<dyn Capability>;
-
-/// Content work reached only from a registration that names content.
-#[derive(Clone, Copy)]
-pub(crate) struct ContentOps {
-    pub seal: fn(&mut Resources),
-    pub install: fn(&mut Resources, &ResourceCapture),
-    pub digest: fn(&Resources, usize) -> u64,
-}
 
 impl Default for Registration {
     fn default() -> Self {
@@ -495,8 +498,12 @@ impl Registration {
             content: Vec::new(),
             paged: Vec::new(),
             content_ops: None,
+            initialisers: Vec::new(),
+            supplied_ops: None,
             #[cfg(debug_assertions)]
             content_fault: None,
+            #[cfg(debug_assertions)]
+            worlds: Default::default(),
         }
     }
 
@@ -506,42 +513,21 @@ impl Registration {
         self
     }
 
-    /// Declares a registered resource as immutable simulation content. It is set
-    /// once in [`crate::Game::setup`]; saves name its id and digest, not its bytes.
-    pub fn content<R: Resource>(self) -> Self {
-        self.with_content::<R>()
-    }
-
-    /// [`Registration::content`] with a seeded failure.
-    #[cfg(debug_assertions)]
-    #[doc(hidden)]
-    pub fn content_seeded<R: Resource>(mut self, fault: ContentFault) -> Self {
-        self = self.with_content::<R>();
-        self.content_fault = Some(fault);
-        self
-    }
-
-    fn with_content<R: Resource>(mut self) -> Self {
-        fn seal(resources: &mut Resources) {
-            resources.seal_content();
-        }
-        fn install(resources: &mut Resources, source: &ResourceCapture) {
-            resources.install_content(source);
-        }
-        fn digest(resources: &Resources, slot: usize) -> u64 {
-            resources.content_digest(slot)
-        }
-        self.content.push(<R as Component>::ID);
-        self.content_ops = Some(ContentOps {
-            seal,
-            install,
-            digest,
-        });
-        self
-    }
-
     pub(crate) fn content_ops(&self) -> ContentOps {
         self.content_ops.expect("content ops missing")
+    }
+
+    /// The tick rate a resolver uses to validate supplied content.
+    pub fn tick_rate(&self) -> u32 {
+        self.hz
+    }
+
+    /// Supplied content ids in registration order, excluding computed resources.
+    pub fn supplied_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.initialisers
+            .iter()
+            .filter(|i| i.supplied)
+            .map(|i| i.id)
     }
 
     /// Sets the tick rate, in ticks a second.
@@ -580,8 +566,11 @@ impl Registration {
 }
 
 /// Why a registration was refused.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(not(all(target_arch = "wasm32", not(debug_assertions))), derive(Debug))]
 pub enum SimError {
+    /// A content initialiser refused its arguments or source.
+    InitialContent(crate::data::refusal::Fragment),
     /// Two components, resources or looks have one id: their declared names are equal.
     DuplicateId {
         name: &'static str,
@@ -614,6 +603,7 @@ pub enum SimError {
 impl fmt::Display for SimError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InitialContent(e) => crate::content::display(e, f),
             Self::DuplicateId { name, other } => write!(
                 f,
                 "`{name}` and `{other}` have one id; give one a `#[data(name = \"…\")]` of its own"
@@ -643,7 +633,7 @@ impl fmt::Display for SimError {
             ),
             Self::Content { id, why } => write!(
                 f,
-                "content resource {id:#018x} {why}; register its list once, then call `Registration::content` once"
+                "content resource {id:#018x} {why}; register its list once, then call `Registration::computed` or `supplied` once"
             ),
         }
     }

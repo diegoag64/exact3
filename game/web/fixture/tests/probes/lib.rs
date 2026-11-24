@@ -138,12 +138,11 @@ impl Game for Probe {
         Registration::new()
             .list(exact_game_2d::list())
             .list(list())
-            .content::<ProbeContent>()
+            .computed::<ProbeContent, Args>(|_| ProbeContent(7))
     }
 
     fn setup(w: &mut World, _: &Args) {
         w.insert_resource(ProbeMode(0));
-        w.insert_resource(ProbeContent(7));
         w.spawn(Transform(Pose::IDENTITY));
     }
 

@@ -112,8 +112,11 @@ impl fmt::Display for ForkRefused {
 }
 
 /// Why a simulation refused a call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(not(all(target_arch = "wasm32", not(debug_assertions))), derive(Debug))]
 pub enum Refused {
+    /// A content edit refused its resource or source bytes.
+    Content(crate::data::refusal::Fragment),
     /// Too many distinct actions are queued or buffered for a player.
     PressLimit { player: Player, action: String },
     /// An input names a tick that has already run.
@@ -133,6 +136,7 @@ pub enum Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Content(e) => crate::content::display(e, f),
             Self::PressLimit { player, action } => write!(f, "player {} action `{action}` exceeds 256 buffered actions; consume presses or bind fewer actions", player.0),
             Self::InputBeforeNow { at, now } => write!(
                 f,
@@ -185,7 +189,7 @@ pub(crate) struct Calls {
     tick: fn(&mut World, &Input, &dyn Any),
     present: fn(&Read, &mut Present, &Settings),
     view: fn(&Read, &mut ViewTick),
-    args: DecodeArgs,
+    pub args: DecodeArgs,
     pub encode_args: EncodeArgs,
     pub args_shape: fn() -> Shape,
     pub registration: fn() -> Registration,
@@ -252,6 +256,7 @@ struct State {
     outbox: Outbox,
     input: Pending,
     queued: VecDeque<QueuedArgs>,
+    content: Option<Rc<dyn Any>>,
     args: Rc<dyn Any>,
     content_args: Rc<dyn Any>,
     capabilities: Vec<Box<dyn Any>>,
@@ -291,28 +296,27 @@ impl Checkpoint {
     /// through the tick it starts at.
     pub fn open(&self) -> Sim {
         let store = Store::open(&self.state.store);
-        let mut world = World::new(self.schema.clone(), store, self.state.seed);
-        #[cfg(debug_assertions)]
-        let rebuild = self.schema.registration.content_fault
-            == Some(crate::registry::ContentFault::RebuildOnOpen);
-        #[cfg(not(debug_assertions))]
-        let rebuild = false;
-        if rebuild {
-            let mut setup = World::new(
-                self.schema.clone(),
-                Store::new(self.schema.registration.page_rows, self.schema.kinds()),
-                self.state.seed,
-            );
-            (self.calls.setup)(&mut setup, &*self.state.args);
-            let content = self.schema.registration.content_ops();
-            (content.seal)(&mut setup.resources);
-            (content.install)(&mut world.resources, &setup.resources.capture());
-        } else if let Some(content) = self.schema.registration.content_ops {
-            (content.install)(&mut world.resources, &self.state.resources);
-        }
+        let world = World::new(self.schema.clone(), store, self.state.seed);
         let mut sim =
             Sim::over(self.calls, world, self.identity).expect("checkpoint registration is valid");
         sim.apply(&self.state, false);
+        #[cfg(debug_assertions)]
+        if sim
+            .world
+            .resources
+            .fault(crate::ContentFault::RebuildOnOpen)
+        {
+            let initialised = (self.schema.registration.content_ops().init)(
+                &self.schema,
+                &*self.state.args,
+                sim.content_source(),
+                &sim.content_digests(),
+            )
+            .expect("checkpoint content initialises");
+            initialised(&mut sim);
+            sim.world.resources.count(|w| w.setups += 1);
+            (sim.calls.setup)(&mut sim.world, &*self.state.args);
+        }
         sim.confirmed = self.state.tick;
         sim
     }
@@ -341,13 +345,14 @@ pub struct Sim {
     pub(crate) calls: Calls,
     pub(crate) world: World,
     pub(crate) args: Rc<dyn Any>,
-    /// The arguments from which setup built this simulation's sealed content.
+    /// The arguments passed to this history's content initialisers.
     pub(crate) content_args: Rc<dyn Any>,
     pub(crate) identity: Identity,
     pub(crate) input: Input,
     /// The value of each queued change of arguments, in the queue's order: an
     /// event of arguments is decoded when it is queued, so a tick admits a value.
     pub(crate) queued: VecDeque<QueuedArgs>,
+    pub(crate) content: Option<Rc<dyn Any>>,
     /// The call that a panic unwound out of, part-way through changing what the
     /// simulation saves.
     poison: Option<&'static str>,
@@ -442,17 +447,49 @@ impl Sim {
 
     /// A simulation of `G` after its `setup`, at tick zero.
     pub fn new<G: Game>(args: G::Args, seed: u64, identity: Identity) -> Result<Sim, SimError> {
+        Self::new_content::<G>(args, seed, identity, None, &[])
+    }
+
+    /// Starts a history with a shared content source and supplied `(resource, digest)` pairs.
+    /// Refuses missing, malformed or incompatible content before constructing the world.
+    pub fn new_with<G: Game>(
+        args: G::Args,
+        seed: u64,
+        identity: Identity,
+        content: &crate::Content,
+        starts: &[(u64, u64)],
+    ) -> Result<Sim, SimError> {
+        Self::new_content::<G>(args, seed, identity, Some(content), starts)
+    }
+    fn new_content<G: Game>(
+        args: G::Args,
+        seed: u64,
+        identity: Identity,
+        content: Option<&crate::Content>,
+        starts: &[(u64, u64)],
+    ) -> Result<Sim, SimError> {
         let schema = Rc::new(Schema::new(G::registration())?);
+        #[cfg(debug_assertions)]
+        crate::content::observe_construction(&schema, content);
+        let resources = schema
+            .registration
+            .content_ops
+            .map(|ops| (ops.init)(&schema, &args, content, starts))
+            .transpose()
+            .map_err(SimError::InitialContent)?;
         let store = Store::new(schema.registration.page_rows, schema.kinds());
-        let mut sim = Sim::over(Calls::of::<G>(), World::new(schema, store, seed), identity)?;
+        let world = World::new(schema, store, seed);
+        let mut sim = Sim::over(Calls::of::<G>(), world, identity)?;
+        if let Some(install) = resources {
+            install(&mut sim);
+        }
         sim.args = Rc::new(args);
         sim.content_args = sim.args.clone();
         sim.args_paused = sim.pause_value(&*sim.args);
         sim.refresh_pause();
+        #[cfg(debug_assertions)]
+        sim.world.resources.count(|w| w.setups += 1);
         (sim.calls.setup)(&mut sim.world, &*sim.args);
-        if let Some(content) = sim.world.schema.registration.content_ops {
-            (content.seal)(&mut sim.world.resources);
-        }
         sim.propagate();
         Ok(sim)
     }
@@ -480,6 +517,7 @@ impl Sim {
             identity,
             input: Input::default(),
             queued: VecDeque::new(),
+            content: Default::default(),
             poison: None,
             trace: Rc::default(),
             lifetime: Lifetime::new(),
@@ -629,6 +667,9 @@ impl Sim {
                     sim.args = args;
                     sim.args_paused = paused;
                 }
+                if let Some(ops) = sim.world.schema.registration.supplied_ops {
+                    (ops.admit)(&mut sim.content, &mut sim.world);
+                }
                 sim.world.scratch.begin();
                 (sim.calls.tick)(&mut sim.world, &sim.input, &*sim.args);
                 sim.input.finish_tick();
@@ -770,6 +811,15 @@ impl Sim {
             },
             _ => None,
         };
+        if let InputKind::Content { resource, digest } = event.kind {
+            let ops = self.world.schema.registration.content_ops.ok_or_else(|| {
+                Refused::Content(crate::content::not_content(
+                    resource,
+                    self.world.schema.name(resource).unwrap_or("unknown"),
+                ))
+            })?;
+            (ops.edit)(self, resource, digest, at)?;
+        }
         self.trace_input(&event);
         let before = self.input.push(event);
         args.into_iter()
@@ -980,6 +1030,7 @@ impl Sim {
             outbox: self.world.outbox.get_mut().clone(),
             input: self.input.pending.clone(),
             queued: self.queued.clone(),
+            content: self.content.clone(),
             args_paused: self.args_paused,
             folded: self.folded,
             args: self.args.clone(),
@@ -1019,6 +1070,17 @@ impl Sim {
         self.epochs.start_over(revision, &self.world.hier);
         self.input = Input::resume(state.input.clone());
         self.queued = state.queued.clone();
+        let content = std::mem::replace(&mut self.content, state.content.clone());
+        #[cfg(debug_assertions)]
+        if self
+            .world
+            .resources
+            .fault(crate::ContentFault::ResolveOnRestore)
+        {
+            for (id, digest) in self.content_digests() {
+                self.resolve_content(id, digest).unwrap();
+            }
+        }
         self.args_paused = state.args_paused;
         self.folded = state.folded;
         self.refresh_pause();
@@ -1049,15 +1111,17 @@ impl Sim {
         // these is released on its own, and none during another's unwinding.
         let (resources, args) = (ManuallyDrop::new(resources), ManuallyDrop::new(args));
         let queued = ManuallyDrop::new(queued);
+        let content = ManuallyDrop::new(content);
         drop(replaced);
         drop(ManuallyDrop::into_inner(resources));
         drop(ManuallyDrop::into_inner(args));
         drop(ManuallyDrop::into_inner(queued));
+        drop(ManuallyDrop::into_inner(content));
     }
 
     #[cfg(debug_assertions)]
     pub(crate) fn order_copy(&self) -> Sim {
-        let sim = Self::load_calls(&self.save(), self.calls, None, None)
+        let sim = Self::load_calls(&self.save(), self.calls, None, None, self.content_source())
             .expect("the simulation's own save loads");
         self.world.store.work().copy_mode(sim.world.store.work());
         sim
