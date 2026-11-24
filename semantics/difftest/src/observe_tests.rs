@@ -676,6 +676,98 @@ const REARMING_REPLIES: &str = r#"component App
     button "Go" press=go testId="go"
 "#;
 
+// Lean dispatches before prepare after 4,097 refusals, so the press sees false.
+// The held-allowance change's parent also dispatched early, after 4,096 attempts.
+#[test]
+#[ignore = "awaited: Lean runs the work still due after the refusal batch before the press"]
+fn a_press_waits_for_due_work_after_a_batch_of_refusals() {
+    use exact_plan::Value;
+    use exact_runner::{Event, RunnerError};
+
+    let source = r#"component App
+  state count = 0
+  state ready = false
+  state seen = false
+  state hits = 0
+  action refuse
+    count = count / 0
+  action prepare
+    ready = true
+  action go
+    seen = ready
+    hits = hits + 1
+  task first mount
+    every(1, refuse)
+  task second mount
+    after(4097, prepare)
+  view
+    button "Go" press=go testId="go"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let oracle = Oracle::new(&plan, 0);
+    let mut runner = observe::boot(plan, oracle).unwrap();
+    let view = runner_target(&runner, "go");
+    let (first, trace) = runner.trace_commits(|r| r.dispatch_at(view, Event::Press, 4097.));
+    assert!(
+        first.error.is_some() && !matches!(first.error, Some(RunnerError::TimerFireLimit { .. }))
+    );
+    assert!(first.receipts.is_empty());
+    let refused = trace
+        .iter()
+        .filter(|line| line.starts_with("ran "))
+        .collect::<Vec<_>>();
+    assert_eq!(refused.len(), 4097);
+    assert!(refused
+        .iter()
+        .all(|line| line.as_str() == "ran task refuse refused"));
+    assert_eq!(runner.slot("ready"), Some(&Value::Bool(false)));
+    assert_eq!(runner.slot("hits"), Some(&Value::Number(0.)));
+    assert_eq!(runner.timer_due_ms(), Some(4097.));
+    let (last, trace) = runner.trace_commits(|r| r.advance_timed(4097.));
+    assert!(last.error.is_none(), "{last:?}");
+    assert_eq!(last.receipts.len(), 2);
+    let ran = trace
+        .iter()
+        .filter(|line| line.starts_with("ran "))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(ran, ["ran task prepare ok", "ran handler go ok"]);
+    assert_eq!(runner.slot("ready"), Some(&Value::Bool(true)));
+    assert_eq!(runner.slot("seen"), Some(&Value::Bool(true)));
+    assert_eq!(runner.slot("hits"), Some(&Value::Number(1.)));
+
+    crate::leanrun::build_targets(&["Contract.Observe"]).unwrap();
+    let program = contract::lean::lean(source, "app").unwrap();
+    let module = format!(
+        r#"import Contract.Observe
+open Contract
+set_option maxRecDepth 100000
+set_option maxHeartbeats 0
+{program}
+def main : IO Unit := do
+  let (c, _) := boot app {{}}
+  let ((stepped, _), trace) := Observe.dispatchAtTrace app {{}} {{ c with now := 4097 }} "go" "press" none
+  let refused := trace.filter (fun r => r.kind == "task" && r.action == "refuse" && !r.committed)
+  IO.println s!"refused {{refused.length}}"
+  for r in trace.filter Observe.Ran.committed do IO.println r.line
+  IO.println ("seen " ++ Observe.value ((lookup "seen" stepped.slots).getD .unit))
+"#
+    );
+    let lines =
+        crate::leanrun::run_module_uncached(&module, &crate::work_dir(), "press-after-refusals")
+            .unwrap();
+    assert_eq!(
+        lines,
+        [
+            format!("refused {}", refused.len()).as_str(),
+            ran[0],
+            ran[1],
+            "seen true"
+        ],
+        "Lean must run the same due work before dispatching the press"
+    );
+}
+
 #[test]
 fn the_runner_releases_a_press_behind_rearming_replies() {
     use exact_runner::{Event, RunnerError, TIMER_FIRE_LIMIT};

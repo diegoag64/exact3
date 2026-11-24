@@ -1,11 +1,18 @@
 use exact_kernel::{Kernel, ViewId};
 use exact_plan::Value;
-use exact_runner::{Advanced, DataError, DataSource, Event, Runner, RunnerError, TIMER_FIRE_LIMIT};
+use exact_runner::{
+    Advanced, Answer, DataError, DataSource, Event, Outcome, Request, RequestOut, Response, Runner,
+    RunnerError, Store, TIMER_FIRE_LIMIT,
+};
 
 fn boot(source: &str) -> Runner<()> {
+    boot_with(contract::compile(source).unwrap(), ())
+}
+
+fn boot_with<D: DataSource>(plan: exact_plan::Plan, data: D) -> Runner<D> {
     Runner::boot(
-        contract::compile(source).unwrap(),
-        (),
+        plan,
+        data,
         Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -237,14 +244,7 @@ fn cycle() -> Runner<ReplyNow> {
 }
 
 fn cycle_plan(plan: exact_plan::Plan) -> Runner<ReplyNow> {
-    Runner::boot(
-        plan,
-        ReplyNow,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap()
+    boot_with(plan, ReplyNow)
 }
 
 fn is_fire_limit(step: &Advanced) -> bool {
@@ -427,6 +427,320 @@ fn a_limited_press_and_its_continuation_inherit_its_arrival_time() {
     assert_eq!(r.timer_due_ms(), Some(1.));
     assert_eq!(r.advance_one_timed(1.).receipts[0].at_ms, 1.);
     assert_eq!(r.slot("afterPress"), Some(&Value::Bool(true)));
+}
+
+// The poll arms a change at the arrival, but the same advance dispatches the press.
+// The held-allowance change's parent also dispatched without checking work armed by the poll.
+#[test]
+#[ignore = "awaited: a poll yields its receipt and the change it arms runs before the press"]
+fn a_poll_armed_change_runs_before_the_held_press() {
+    use exact_plan::{builder::PlanBuilder, generated::SourcesId};
+
+    let plan = contract::compile(
+        r#"component App
+  resource meter = readMeter() as shape number else empty()
+  state enabled = false
+  state ready = false
+  state seen = false
+  state hits = 0
+  action enable
+    enabled = true
+  action noop
+    let value = 0
+  action prepare
+    ready = true
+  action go
+    seen = ready
+    hits = hits + 1
+  task initial key=0
+    change(noop)
+  task prepareMeter when enabled && pending(meter) key=0
+    change(prepare)
+  view
+    column
+      text `${meter}`
+      button "Go" press=go testId="go"
+"#,
+    )
+    .unwrap();
+    let source = plan
+        .sources
+        .iter()
+        .position(|row| plan.str(row.name) == "readMeter")
+        .unwrap();
+    let mut builder = PlanBuilder::from_plan(plan);
+    builder.module(
+        SourcesId(source as u32),
+        ("meter", "@fixture/meter"),
+        "readMeter",
+        false,
+        true,
+        "always",
+        "",
+        r#"{"takes":[],"poll":{"option":"period","default":50}}"#,
+    );
+    let mut r = boot_with(builder.finish().unwrap(), ());
+    r.bind_extensions(&["meter"], &[]);
+    let (_, error) = r.apply_announced();
+    assert!(error.is_none(), "{error:?}");
+    let [initial]: [RequestOut; 1] = r
+        .take_requests()
+        .try_into()
+        .expect("one initial meter request");
+    assert_eq!(initial.target, "meter");
+    assert!(r.fulfill(initial.ticket, response(b"1")).unwrap().is_some());
+    assert_eq!(r.resource("meter"), Some(&Value::Number(1.)));
+    r.act("enable", vec![]).unwrap();
+
+    let go = view(&r, "go");
+    let first = r.dispatch_at(go, Event::Press, 50.);
+    assert!(first.needs_apply && first.error.is_none(), "{first:?}");
+    assert_eq!(first.receipts.len(), 1);
+    assert_eq!(first.receipts[0].at_ms, 0.);
+    assert_eq!(r.slot("hits"), Some(&Value::Number(0.)));
+    let poll = r.advance_one_timed(50.);
+    let [request]: [RequestOut; 1] = r
+        .take_requests()
+        .try_into()
+        .expect("one meter poll request");
+    assert_eq!(request.target, "meter");
+    assert!(r.polls_asking());
+    assert_eq!(r.timer_due_ms(), Some(50.));
+    assert_eq!(
+        (
+            poll.receipts.len(),
+            r.slot("hits"),
+            r.slot("ready"),
+            r.slot("seen")
+        ),
+        (
+            1,
+            Some(&Value::Number(0.)),
+            Some(&Value::Bool(false)),
+            Some(&Value::Bool(false))
+        ),
+        "only the poll can commit before its change action"
+    );
+    assert!(poll.needs_apply && poll.error.is_none(), "{poll:?}");
+    assert_eq!(poll.receipts[0].at_ms, 50.);
+
+    let change = r.advance_one_timed(50.);
+    assert!(change.needs_apply && change.error.is_none(), "{change:?}");
+    assert_eq!(change.receipts.len(), 1);
+    assert_eq!(change.receipts[0].at_ms, 50.);
+    assert_eq!(r.slot("ready"), Some(&Value::Bool(true)));
+    assert_eq!(r.slot("hits"), Some(&Value::Number(0.)));
+    let press = r.advance_one_timed(50.);
+    assert!(press.error.is_none(), "{press:?}");
+    assert_eq!(press.receipts.len(), 1);
+    assert_eq!(press.receipts[0].at_ms, 50.);
+    assert_eq!(r.slot("hits"), Some(&Value::Number(1.)));
+    assert_eq!(r.slot("seen"), Some(&Value::Bool(true)));
+}
+
+// A settled press samples the live clock for its handler and receipt.
+// The held-allowance change's parent also used the live clock at dispatch.
+#[test]
+#[ignore = "awaited: a settled press uses its stored arrival for the handler and receipt"]
+fn a_held_press_keeps_its_arrival_on_a_later_live_clock() {
+    let mut r = boot(
+        r#"component App
+  state at = -1
+  action noop
+    let value = 0
+  action go
+    at = performanceNow()
+  task initial key=0
+    change(noop)
+  view
+    button "Go" press=go testId="go"
+"#,
+    );
+    let go = view(&r, "go");
+    let first = r.dispatch_at(go, Event::Press, 1.);
+    assert!(first.needs_apply && first.error.is_none(), "{first:?}");
+    assert_eq!(first.receipts.len(), 1);
+    assert_eq!(first.receipts[0].at_ms, 0.);
+    assert_eq!(r.slot("at"), Some(&Value::Number(-1.)));
+
+    let start = std::time::Instant::now();
+    r.set_live_clock(Some(Box::new(move || {
+        2. + start.elapsed().as_secs_f64() * 1000.
+    })));
+    let press = r.advance_timed(1.);
+    assert!(press.error.is_none(), "{press:?}");
+    assert_eq!(press.receipts.len(), 1);
+    assert_eq!(
+        (r.slot("at"), press.receipts[0].at_ms),
+        (Some(&Value::Number(1.)), 1.),
+        "handler clock and receipt must both use the stored arrival"
+    );
+}
+
+struct DeferredSave;
+
+impl DataSource for DeferredSave {
+    fn query(&mut self, source: &str, args: &[Value]) -> Result<Value, DataError> {
+        panic!("unexpected query: {source} {args:?}");
+    }
+
+    fn answer(&mut self, _: &mut Store, source: &str, args: &[Value]) -> Result<Answer, DataError> {
+        assert_eq!(source, "save");
+        match args {
+            [Value::Number(1.)] => Ok(Answer::Later(Request::native(b"{}".to_vec()))),
+            [Value::Number(2.)] => Ok(Answer::Now(Value::Bool(false))),
+            _ => panic!("unexpected save arguments: {args:?}"),
+        }
+    }
+
+    fn parse(
+        &mut self,
+        _: &mut Store,
+        source: &str,
+        args: &[Value],
+        outcome: Outcome,
+    ) -> Result<Answer, DataError> {
+        assert_eq!((source, args), ("save", [Value::Number(1.)].as_slice()));
+        match outcome {
+            Outcome::Response(_) => Ok(Answer::Now(Value::Number(1.))),
+            Outcome::Failed { message, .. } => Err(DataError::Unavailable(message)),
+            other => panic!("unexpected save outcome: {other:?}"),
+        }
+    }
+}
+
+fn response(body: &[u8]) -> Outcome {
+    Outcome::Response(Response {
+        status: 200,
+        headers: Vec::new(),
+        body: body.to_vec(),
+    })
+}
+
+// The cleanup receipt takes one fire, so the press sees 4,095 bumps.
+// The held-allowance change's parent counted that receipt against its cap too.
+#[test]
+#[ignore = "awaited: a refused queued send's cleanup receipt leaves all 4,096 fires available"]
+fn refused_queue_cleanup_does_not_spend_a_held_fire() {
+    let plan = contract::compile(
+        r#"component App
+  mutation sent as shape number queue
+  state bumps = 0
+  state seen = -1
+  state waiting = true
+  action first
+    send sent = save(1)
+  action second
+    send sent = save(2)
+  action bump
+    bumps = bumps + 1
+  action go
+    seen = bumps
+    waiting = pending(sent)
+  task ticks mount
+    every(1, bump)
+  view
+    button "Go" press=go testId="go"
+"#,
+    )
+    .unwrap();
+    let mut r = boot_with(plan, DeferredSave);
+    r.act("first", vec![]).unwrap();
+    let [first]: [RequestOut; 1] = r.take_requests().try_into().expect("one in-flight send");
+    assert_eq!(first.target, "sent");
+    r.act("second", vec![]).unwrap();
+    assert!(r.take_requests().is_empty());
+    assert_eq!(r.queued(), [("sent".into(), 1)]);
+    assert!(r.fulfill(first.ticket, response(b"1")).unwrap().is_some());
+    assert_eq!(r.timer_due_ms(), Some(0.));
+
+    let go = view(&r, "go");
+    let press = r.dispatch_at(go, Event::Press, 4096.);
+    assert_eq!(
+        press.receipts.first().map(|receipt| receipt.at_ms),
+        Some(0.)
+    );
+    assert!(r.queued().is_empty());
+    assert!(r.take_requests().is_empty());
+    assert_eq!(r.slot("sent"), Some(&Value::some(Value::Number(1.))));
+    assert_eq!(r.slot("waiting"), Some(&Value::Bool(false)));
+    assert_eq!(
+        (r.slot("seen"), is_fire_limit(&press)),
+        (Some(&Value::Number(4096.)), false),
+        "press must see every bump without a limit error"
+    );
+    assert!(press.error.is_none(), "{:?}", press.error);
+    assert_eq!(press.receipts.len(), 4098);
+}
+
+// Expiry starts a fresh cap within the same advance, so all 4,097 bumps run.
+// The held-allowance change's parent also gave each wake segment its own cap.
+#[test]
+#[ignore = "awaited: an unheld advance leaves the 4,097th fire due across wake expiry"]
+fn an_unheld_advance_shares_the_fire_cap_across_wake_expiry() {
+    use exact_plan::{builder::PlanBuilder, generated::ActionsId};
+
+    let plan = contract::compile(
+        r#"component App
+  mutation sent as shape number
+  state bumps = 0
+  action pull
+    send sent = save(1)
+  action bump
+    bumps = bumps + 1
+  task ticks mount
+    every(1, bump)
+  view
+    text `${bumps}`
+"#,
+    )
+    .unwrap();
+    let pull = plan
+        .actions
+        .iter()
+        .position(|row| plan.str(row.name) == "pull")
+        .unwrap();
+    let mut builder = PlanBuilder::from_plan(plan);
+    builder.module_event(
+        ("fixture", "@fixture/wake"),
+        "pull",
+        ActionsId(pull as u32),
+        "wake",
+        1,
+        1000,
+    );
+    let mut r = boot_with(builder.finish().unwrap(), DeferredSave);
+    r.raise_wake("fixture", "pull", "[]", exact_runner::WakeHow::default())
+        .unwrap();
+    let start = r.advance_timed(0.);
+    assert!(start.error.is_none(), "{start:?}");
+    let [request]: [RequestOut; 1] = r
+        .take_requests()
+        .try_into()
+        .expect("one outstanding wake request");
+    assert_eq!(request.target, "sent");
+    let wake = r.wake_state().expect("wake is running");
+    assert_eq!(wake["invocations"][0]["state"], "running");
+    assert_eq!(
+        wake["deadline"].as_f64().unwrap() - wake["started"].as_f64().unwrap(),
+        1000.
+    );
+
+    let advance = r.advance_timed(4097.);
+    let ended = r.take_ended_wakes();
+    assert_eq!(ended.len(), 1);
+    let wake: serde_json::Value = serde_json::from_str(&ended[0]).unwrap();
+    assert_eq!(wake["outcome"], "expired");
+    assert_eq!(
+        (r.slot("bumps"), r.timer_due_ms(), is_fire_limit(&advance)),
+        (Some(&Value::Number(4096.)), Some(4097.), true),
+        "one call must leave its 4097th bump due"
+    );
+    let last = r.advance_timed(4097.);
+    assert!(last.error.is_none(), "{last:?}");
+    assert_eq!(last.receipts.len(), 1);
+    assert_eq!(r.slot("bumps"), Some(&Value::Number(4097.)));
+    assert_eq!(r.timer_due_ms(), Some(4098.));
 }
 
 #[test]
