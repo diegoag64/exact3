@@ -197,9 +197,9 @@ impl<'a> Parsed<'a> {
         Ok(out)
     }
 
-    #[inline(never)]
-    pub fn read(bytes: &'a [u8]) -> Result<Parsed<'a>, LoadError> {
-        let r = &mut Reader::new(bytes);
+    /// What every save begins with: its version and the identity of the game that
+    /// wrote it; refuses bytes that are not a save of a version this build reads.
+    fn head(r: &mut Reader<'a>) -> Result<(u32, Identity), LoadError> {
         if r.take(MAGIC.len()).ok() != Some(MAGIC) {
             return Err(LoadError::NotASave);
         }
@@ -207,7 +207,14 @@ impl<'a> Parsed<'a> {
         if !(3..=VERSION).contains(&saved) {
             return Err(LoadError::Version { saved });
         }
-        let (identity, hz, chance) = (Identity::decode(r)?, r.u32()?, r.u64()?);
+        Ok((saved, Identity::decode(r)?))
+    }
+
+    #[inline(never)]
+    pub fn read(bytes: &'a [u8]) -> Result<Parsed<'a>, LoadError> {
+        let r = &mut Reader::new(bytes);
+        let (saved, identity) = Self::head(r)?;
+        let (hz, chance) = (r.u32()?, r.u64()?);
         if chance != CHANCE_ID {
             return Err(LoadError::Chance {
                 saved: chance,
@@ -271,6 +278,14 @@ fn digest(scratch: &mut Writer, write: impl FnOnce(&mut Writer)) -> u64 {
 }
 
 impl Sim {
+    /// The identity of the game that wrote a save, read as `load` reads it and
+    /// nothing past it, so a host refuses another game's save before a world is
+    /// made. Refuses bytes that are not a save of a version this build reads.
+    #[inline]
+    pub fn identity_of(bytes: &[u8]) -> Result<Identity, LoadError> {
+        Ok(Parsed::head(&mut Reader::new(bytes))?.1)
+    }
+
     /// Reads a save's metadata, refusing malformed sections through the save reader.
     pub fn inspect(bytes: &[u8]) -> Result<SaveHeader, LoadError> {
         let p = Parsed::read(bytes)?;

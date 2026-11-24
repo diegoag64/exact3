@@ -4,9 +4,7 @@ mod common;
 
 use common::*;
 use exact_game_core::{Identity, PointerPhase, Settings, Sim, Size, View, ViewId};
-use exact_game_native::{
-    held, Clock, Event, Host, Next, Note, Renderer, Seed, Side, Start, World, VIEW,
-};
+use exact_game_native::{held, Event, Next, Note, Renderer, Seed, Side, Start, World, VIEW};
 use exact_gpu_device::{Capabilities, Handle, PresentTarget, SurfaceId};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -21,6 +19,7 @@ macro_rules! ensure {
     };
 }
 
+#[cfg(debug_assertions)]
 fn refused(check: Check, why: &str) {
     let error = check.expect_err("the seeded failure was not refused");
     assert!(error.contains(why), "refused for another reason: {error}");
@@ -119,141 +118,21 @@ fn one_the_examples_give_the_pinned_hashes() {
     assert_eq!(drawn.hash, LANTERN_PIN);
 }
 
-// 4. The clock.
-
-fn clock(make: &dyn Fn(u32) -> Clock) -> Check {
-    let ns = |s: f64| Duration::from_nanos((s * 1e9).round() as u64);
-    let irregular = [0.003, 0.025, 1.0 / 60.0, 0.009, 0.040, 0.001];
-    for hz in [60u32, 30] {
-        for (name, periods) in [
-            ("1/60", vec![1.0 / 60.0; 240]),
-            ("1/120", vec![1.0 / 120.0; 480]),
-            ("irregular", irregular.repeat(40)),
-        ] {
-            let (mut clock, mut now, mut played) = (make(hz), Duration::ZERO, 0u64);
-            clock.due(now);
-            for period in periods {
-                now += ns(period);
-                let (ticks, phase) = clock.due(now);
-                played += ticks;
-                let exact = now.as_nanos() * u128::from(hz);
-                let (due, rest) = (
-                    (exact / 1_000_000_000) as u64,
-                    (exact % 1_000_000_000) as f64 / 1e9,
-                );
-                ensure!(
-                    played == due,
-                    "at {hz} Hz with periods of {name}: {played} ticks by {now:?}, not {due}"
-                );
-                let close = (phase as f64 - rest).abs() < 1e-6;
-                ensure!(
-                    close,
-                    "at {hz} Hz with periods of {name}: phase {phase} at {now:?}, not {rest}"
-                );
-                ensure!(
-                    (0.0..1.0).contains(&phase),
-                    "at {hz} Hz with periods of {name}: phase {phase} is outside 0..1"
-                );
-            }
-            let (ticks, _) = clock.due(now + Duration::from_secs(3));
-            ensure!(
-                ticks <= 4,
-                "at {hz} Hz a 3 s stall plays {ticks} ticks; the cap is 4"
-            );
-            clock.stop();
-            let (ticks, _) = clock.due(now + Duration::from_secs(9));
-            ensure!(
-                ticks == 0,
-                "a stopped clock played {ticks} ticks of the time away"
-            );
-            let (ticks, _) =
-                clock.due(now + Duration::from_secs(9) + ns(1.0 / f64::from(hz) + 1e-9));
-            ensure!(
-                ticks == 1,
-                "after a stop the clock ran {ticks} ticks in one tick's time"
-            );
-        }
-        // A stall from a remainder of 0.3 plays the cap and draws at 0.3, as the
-        // web host's clock does; the phase stays below one.
-        for owed in [0.0, 0.3, 0.999_999_9] {
-            let mut clock = make(hz);
-            clock.due(Duration::ZERO);
-            let at = ns(owed / f64::from(hz));
-            clock.due(at);
-            let (ticks, phase) = clock.due(at + Duration::from_secs(3));
-            let close = (f64::from(phase) - owed).abs() < 1e-6 && phase < 1.0;
-            ensure!(
-                ticks == 4 && close,
-                "at {hz} Hz a 3 s stall from phase {owed} gives ({ticks}, {phase}), not (4, {owed})"
-            );
-        }
-        // Readings that go back play no time twice: 10 ms forward is no tick.
-        let mut clock = make(hz);
-        let readings = [1.0, 1.010, 1.0, 1.010];
-        let played: u64 = readings.iter().map(|s| clock.due(ns(*s)).0).sum();
-        ensure!(
-            played == 0,
-            "at {hz} Hz readings of {readings:?} s played {played} ticks"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn four_the_clock_runs_what_is_due_caps_a_stall_and_plays_no_time_away() {
-    clock(&|hz| Clock::live(hz, 4)).unwrap();
-}
-
-#[test]
-fn seeded_four_a_clock_that_plays_the_time_away_is_refused() {
-    refused(
-        clock(&|hz| Clock::live(hz, u64::MAX)),
-        "a 3 s stall plays 180 ticks",
-    );
-}
-
-#[cfg(debug_assertions)]
-fn seeded_clock(seed: Seed) -> impl Fn(u32) -> Clock {
-    move |hz| {
-        let mut clock = Clock::live(hz, 4);
-        clock.seed = Some(seed);
-        clock
-    }
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_four_a_cap_on_the_sum_that_drops_the_fraction_is_refused() {
-    refused(
-        clock(&seeded_clock(Seed::CapsTheSum)),
-        "a 3 s stall from phase 0 gives (4, 1)",
-    );
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_four_readings_that_go_back_are_refused() {
-    refused(clock(&seeded_clock(Seed::ReadsGoBack)), "played 1 ticks");
-}
+// 4. The clock is the session's, and its laws are checked with it.
 
 // 5. Rest.
 
-fn world(
-    args: DriftArgs,
-    scale: f32,
-    seed: Option<Seed>,
-    count: &Count,
-) -> Result<World<Drift>, String> {
+fn world(args: DriftArgs, scale: f32, seed: Option<Seed>, count: &Count) -> Result<World, String> {
     let options = drift(args);
-    let mut host = Host::seeded_new(options.start, seed)?;
-    host.attach(VIEW, [544.0 / scale, 544.0 / scale], scale)?;
-    World::new(host, options.bindings, Box::new(count.clone()))
+    let mut session = options.start.session(seed)?;
+    session.attach(VIEW, [544.0 / scale, 544.0 / scale], scale)?;
+    Ok(World::new(session, options.bindings, Box::new(count.clone()))?.seeded(seed))
 }
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
 
 /// Turns until the world rests, at most a second of turns.
-fn settle(world: &mut World<Drift>, now: &mut Duration) -> Check {
+fn settle(world: &mut World, now: &mut Duration) -> Check {
     for _ in 0..60 {
         *now += TICK;
         if world.turn(*now)? == Next::Wait {
@@ -264,12 +143,12 @@ fn settle(world: &mut World<Drift>, now: &mut Duration) -> Check {
 }
 
 /// Turns until exactly one more tick has run.
-fn one_tick(world: &mut World<Drift>, now: &mut Duration) -> Check {
-    let before = world.host.sim().tick().0;
+fn one_tick(world: &mut World, now: &mut Duration) -> Check {
+    let before = world.sim().tick().0;
     for _ in 0..5 {
         *now += TICK;
         world.turn(*now)?;
-        let ran = world.host.sim().tick().0 - before;
+        let ran = world.sim().tick().0 - before;
         ensure!(ran <= 1, "{ran} ticks ran in one tick's time");
         if ran == 1 {
             return Ok(());
@@ -369,22 +248,22 @@ fn input(seed: Option<Seed>) -> Check {
     )?;
     let mut now = Duration::ZERO;
     settle(&mut world, &mut now)?;
-    let x = first_x(&world.host);
+    let x = first_x(&world);
     world.apply(Event::Key("KeyD".into(), true))?;
     one_tick(&mut world, &mut now)?;
     ensure!(
-        first_x(&world.host) == x + 0.25,
+        first_x(&world) == x + 0.25,
         "a press did not move the body at the next tick"
     );
     one_tick(&mut world, &mut now)?;
     ensure!(
-        first_x(&world.host) == x + 0.5,
+        first_x(&world) == x + 0.5,
         "a held key did not move the body"
     );
     world.apply(Event::Key("KeyD".into(), false))?;
     one_tick(&mut world, &mut now)?;
     ensure!(
-        first_x(&world.host) == x + 0.5,
+        first_x(&world) == x + 0.5,
         "a released key still moved the body"
     );
     world.apply(Event::Key("KeyD".into(), true))?;
@@ -392,7 +271,7 @@ fn input(seed: Option<Seed>) -> Check {
     world.apply(Event::Focus(false))?;
     one_tick(&mut world, &mut now)?;
     ensure!(
-        first_x(&world.host) == x + 0.75,
+        first_x(&world) == x + 0.75,
         "a focus loss did not release the held key"
     );
     Ok(())
@@ -435,7 +314,7 @@ fn pointer(seed: Option<Seed>) -> Check {
         let (x, y) = (200.0 * scale as f64, 100.0 * scale as f64);
         world.apply(Event::Pointer([x, y], PointerPhase::Down))?;
         one_tick(&mut world, &mut now)?;
-        let got = world.host.sim().world().resource::<Receipt>().pointer;
+        let got = world.sim().world().resource::<Receipt>().pointer;
         ensure!(
             got == [200 * 64, 100 * 64],
             "at scale {scale} a press at (200, 100) points arrived as {got:?} sixty-fourths"
@@ -470,10 +349,10 @@ fn resize(seed: Option<Seed>) -> Check {
     )?;
     let mut now = Duration::ZERO;
     settle(&mut world, &mut now)?;
-    let before = world.host.report(VIEW, 1.0)?;
+    let before = world.session.report(VIEW, 1.0)?;
     world.apply(Event::Size([1088, 1088], 2.0))?;
     world.turn(now + TICK)?;
-    let pixels = world.host.seat(VIEW)?.view.size_pixels();
+    let pixels = world.session.view(VIEW)?.size_pixels();
     ensure!(
         pixels == [1088, 1088],
         "the view is {pixels:?} pixels after a move to scale 2"
@@ -482,7 +361,7 @@ fn resize(seed: Option<Seed>) -> Check {
         count.resized.lock().unwrap().last() == Some(&[1088, 1088]),
         "the surface did not follow the view"
     );
-    let after = world.host.report(VIEW, 1.0)?;
+    let after = world.session.report(VIEW, 1.0)?;
     ensure!(
         after.seen.len() == before.seen.len(),
         "the view draws other records after a resize"
@@ -503,7 +382,10 @@ fn resize(seed: Option<Seed>) -> Check {
     }
     world.apply(Event::Size([800, 600], 2.0))?;
     world.turn(now + TICK * 2)?;
-    let (size, scale) = (world.host.seat(VIEW)?.size, world.host.seat(VIEW)?.scale);
+    let (size, scale) = (
+        world.session.seat(VIEW)?.size,
+        world.session.seat(VIEW)?.scale,
+    );
     ensure!(
         (size.width, size.height, scale) == (400.0, 300.0, 2.0),
         "the view is {size:?} at {scale}"
@@ -537,7 +419,7 @@ fn panic(seed: Option<Seed>) -> Check {
         panic_at: 3,
         ..DriftArgs::default()
     };
-    let world = world(args, 1.0, seed, &Count::default())?;
+    let mut world = world(args, 1.0, seed, &Count::default())?;
     let first = world.run_by(rx, Simulated::new(Duration::from_secs(2), vec![]));
     let mut side = Side::new(events, None, exact_game_native::shared::<()>(), ());
     let Note::Stopped(message) = &first else {
@@ -629,8 +511,8 @@ fn continues_with(seed: Option<Seed>, before: &str, after: &str, forget: bool) -
         seed,
         ..held(30)
     };
-    let (world, drawn) = held::run(&options, &command)?;
-    held::write(&command, &world, &drawn)?;
+    let (mut world, drawn) = held::run(&options, &command)?;
+    held::write(&command, &mut world, &drawn)?;
     if forget {
         let text = std::fs::read_to_string(held::devices(&save)).unwrap();
         let head = text.lines().next().unwrap().rsplit_once(' ').unwrap().0;
@@ -711,8 +593,8 @@ fn saved(script: &str, ticks: u64, seed: Option<Seed>) -> Result<std::path::Path
         seed,
         ..held(ticks)
     };
-    let (world, drawn) = held::run(&drift_with_button(), &command)?;
-    held::write(&command, &world, &drawn)?;
+    let (mut world, drawn) = held::run(&drift_with_button(), &command)?;
+    held::write(&command, &mut world, &drawn)?;
     Ok(save)
 }
 
@@ -843,26 +725,26 @@ fn identity(seed: Option<Seed>) -> Check {
             .seed(exact_game_drift::SEED)
             .producers(drift_producers)
     };
-    let mut host = Host::seeded_new(start(ours), seed)?;
-    host.advance(3);
-    let save = host.sim().save();
+    let mut session = start(ours).session(seed)?;
+    session.advance(3)?;
+    let save = session.save()?;
     let carried = Sim::inspect(&save).map_err(|e| e.to_string())?.identity;
     ensure!(
         carried == ours,
         "the save carries {carried:?}, not {ours:?}"
     );
-    let mut same = Host::seeded_new(start(ours), seed)?;
+    let mut same = start(ours).session(seed)?;
     same.load(&save)?;
     let other = Identity {
         logic: 7,
         content: 12,
     };
-    let mut another = Host::seeded_new(start(other), seed)?;
+    let mut another = start(other).session(seed)?;
     let refusal = another.load(&save).err();
     ensure!(
         refusal
             .as_ref()
-            .is_some_and(|e| e.contains("fix: load a save this game wrote")),
+            .is_some_and(|e| e.sentence.contains("fix: load a save this game wrote")),
         "a save of other content loaded: {refusal:?}"
     );
     Ok(())
@@ -927,21 +809,21 @@ fn size_then_pointer(seed: Option<Seed>) -> Check {
     let mut world = world(rest, 1.0, seed, &count)?;
     let mut now = Duration::ZERO;
     settle(&mut world, &mut now)?;
-    let start = world.host.sim().tick().0;
+    let start = world.sim().tick().0;
     let script = scratch("size-pointer.txt");
     let text = format!("{start} size 544x544 2\n{start} pointer 200 100 down\n");
     std::fs::write(&script, &text).unwrap();
     world.apply(Event::Size([1088, 1088], 2.0))?;
     world.apply(Event::Pointer([200.0, 100.0], PointerPhase::Down))?;
     one_tick(&mut world, &mut now)?;
-    let live = world.host.sim().world().resource::<Receipt>().pointer;
+    let live = world.sim().world().resource::<Receipt>().pointer;
     let command = exact_game_native::Command {
         input: Some(script),
         seed,
         ..held(start + 1)
     };
     let (held, _) = held::run(&drift(rest), &command)?;
-    let held = held.host.sim().world().resource::<Receipt>().pointer;
+    let held = held.sim().world().resource::<Receipt>().pointer;
     ensure!(
         live == [6400, 3200] && held == live,
         "a press at (200, 100) pixels after a size at scale 2 records {live:?} live and {held:?} held, not [6400, 3200]"
@@ -991,7 +873,7 @@ fn positions(seed: Option<Seed>) -> Check {
         settle(&mut world, &mut now)?;
         world.apply(Event::Pointer([x, y], PointerPhase::Down))?;
         one_tick(&mut world, &mut now)?;
-        let live = world.host.sim().world().resource::<Receipt>().pointer;
+        let live = world.sim().world().resource::<Receipt>().pointer;
         let script = scratch("position.txt");
         let size = format!("0 size {}x{} {scale}", 544.0 / scale, 544.0 / scale);
         std::fs::write(&script, format!("{size}\n0 pointer {x} {y} down\n")).unwrap();
@@ -1001,7 +883,7 @@ fn positions(seed: Option<Seed>) -> Check {
             ..held(1)
         };
         let (held, _) = held::run(&drift(rest), &command)?;
-        let held = held.host.sim().world().resource::<Receipt>().pointer;
+        let held = held.sim().world().resource::<Receipt>().pointer;
         ensure!(
             live == want && held == want,
             "at scale {scale} a pointer at ({x}, {y}) pixels records {live:?} live and {held:?} held, not {want:?}"

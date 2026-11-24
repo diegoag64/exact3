@@ -1,0 +1,97 @@
+//! What a game gives the window's host to start a world: its identity, its args,
+//! its seed and the producers that draw it.
+use crate::Consumer;
+use crate::Seed;
+use exact_game_core::{Game, Identity};
+use exact_game_render_core::Renderer;
+use exact_game_session::{NativeProducers, Origin, Session};
+use std::sync::Arc;
+
+/// A world of game `G` to start: the game's identity, its args, its seed and the
+/// producers that draw it.
+pub struct Start<G: Game> {
+    identity: Identity,
+    args: G::Args,
+    seed: u64,
+    producers: NativeProducers,
+    consumer: Option<fn() -> Consumer>,
+}
+
+impl<G: Game> Clone for Start<G> {
+    fn clone(&self) -> Self {
+        Start {
+            identity: self.identity,
+            args: self.args.clone(),
+            seed: self.seed,
+            producers: self.producers.clone(),
+            consumer: self.consumer,
+        }
+    }
+}
+
+impl<G: Game> Start<G> {
+    /// A world of `args` for the game of `identity`: the digests of its logic and
+    /// its simulation content (LLP 1183.000 F7), which its saves carry and a load
+    /// checks. Its seed is zero and it draws nothing until given producers.
+    pub fn new(identity: Identity, args: G::Args) -> Self {
+        Start {
+            identity,
+            args,
+            seed: 0,
+            producers: Arc::new(|_| {}),
+            consumer: None,
+        }
+    }
+
+    pub fn seed(self, seed: u64) -> Self {
+        Start { seed, ..self }
+    }
+
+    pub fn producers(self, producers: impl Fn(&mut Renderer) + Send + Sync + 'static) -> Self {
+        Start {
+            producers: Arc::new(producers),
+            ..self
+        }
+    }
+
+    /// What the world's loop hands what leaves the world each turn, made on the
+    /// world's thread by `make`. A start with none keeps no deliveries.
+    pub fn consumer(self, make: fn() -> Consumer) -> Self {
+        let consumer = Some(make);
+        Start { consumer, ..self }
+    }
+
+    pub fn args(&self) -> &G::Args {
+        &self.args
+    }
+
+    pub(crate) fn consumes(&self) -> Option<fn() -> Consumer> {
+        self.consumer
+    }
+
+    /// A session holding the world; refuses a registration the core refuses.
+    pub fn session(&self, seed: Option<Seed>) -> Result<Session, String> {
+        let mut session = sized(seed);
+        session.make(|| {
+            Ok(Origin::native::<G>(
+                self.identity,
+                self.args.clone(),
+                self.seed,
+                self.producers.clone(),
+            ))
+        })?;
+        Ok(session)
+    }
+}
+
+/// A session with no world, which knows sizes as a seeded session does.
+pub(crate) fn sized(seed: Option<Seed>) -> Session {
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+    let mut session = Session::new(1, 0);
+    #[cfg(debug_assertions)]
+    {
+        session.seed = seed.and_then(Seed::shared);
+    }
+    let _ = seed;
+    session
+}

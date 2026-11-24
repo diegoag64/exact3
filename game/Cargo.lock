@@ -574,12 +574,17 @@ dependencies = [
 name = "exact-game-native"
 version = "0.1.0"
 dependencies = [
+ "exact-game-audio",
  "exact-game-core",
  "exact-game-drift",
  "exact-game-input",
  "exact-game-lantern-field",
  "exact-game-render-core",
+ "exact-game-session",
+ "exact-game-web",
  "exact-game-web-fixture",
+ "exact-game-web-sound",
+ "exact-game-web-sounding",
  "exact-gpu-device",
  "exact-gpu-wgpu",
  "winit",
@@ -646,6 +651,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-session"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-render-core",
+ "exact-gpu-device",
+]
+
+[[package]]
 name = "exact-game-spatial"
 version = "0.1.0"
 dependencies = [
@@ -691,7 +705,7 @@ name = "exact-game-web"
 version = "0.1.0"
 dependencies = [
  "exact-game-core",
- "exact-game-render-core",
+ "exact-game-session",
  "exact-gpu-device",
 ]
 

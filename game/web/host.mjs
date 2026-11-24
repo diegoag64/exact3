@@ -44,15 +44,9 @@ export async function open(canvas, options = {}) {
     if (['Up', 'Cancel'].includes(phase)) contacts.delete(e.pointerId);
     postInput({ name: 'Pointer', 0: pointer });
   });
-  const pixels = ({ width, height, ratio }) => {
-    ratio = Math.fround(ratio);
-    const extents = [width * ratio, height * ratio];
-    if (!Number.isFinite(ratio) || ratio <= 0 || !extents.every(n => Number.isFinite(n) && n >= 1 && n <= 8192)
-      || !extents.every(n => Number.isFinite(Math.fround(Math.round(n) / ratio)))) throw Error('invalid size; fix: use finite dimensions within 1 through 8192 pixels');
-    return { width: Math.round(extents[0]), height: Math.round(extents[1]), ratio };
-  };
-  const size = () => { const box = canvas.getBoundingClientRect(); return pixels({ width: box.width, height: box.height, ratio: devicePixelRatio }); };
-  const resize = value => request('resize', { facts: pixels(value) });
+  // The page forwards the box in CSS pixels and the ratio; the session decides the pixels, and refuses.
+  const size = () => { const box = canvas.getBoundingClientRect(); return { width: box.width, height: box.height, ratio: devicePixelRatio }; };
+  const resize = value => request('resize', { facts: value });
   facts = size(); const offscreen = canvas.transferControlToOffscreen();
   const { onError: _, ...workerOptions } = options;
   const started = await request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);

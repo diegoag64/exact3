@@ -250,11 +250,20 @@ impl<G: Game<Args: Send>> App<G> {
 impl<G: Game<Args: Send>> ApplicationHandler<Note> for App<G> {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         let Some(options) = self.options.take() else {
+            if let Some(side) = &mut self.side {
+                side.forward(Event::Suspend(false));
+            }
             return;
         };
         if let Err(error) = self.open(el, options) {
             self.ended = Some(Err(error));
             el.exit();
+        }
+    }
+
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        if let Some(side) = &mut self.side {
+            side.forward(Event::Suspend(true));
         }
     }
 

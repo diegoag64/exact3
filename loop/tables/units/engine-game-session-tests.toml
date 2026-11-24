@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-session"
+measured_ms = 405
+budget_ms = 900
+readings_ms = [405, 171, 160, 126, 245]
+
+gate = true
+
+paths = ["game/session", "game/core", "game/render-core"]
+
+reason = "The session's clock laws (what is due, the cap after a stall, rest, a clock with no rate) block changes to the session and to the world and renderer it holds; both hosts' equivalence runs with the window host's unit."

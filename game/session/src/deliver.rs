@@ -1,10 +1,10 @@
 //! What left confirmed ticks, kept until every reader of the session has read it
 //! (LLP 1183.000 F2). Making a reader installs [`deliver`] as a plain function: a
 //! session no reader is made for calls none of this, and its page links none of it.
-#[cfg(exact_sound_seed = "simulation")]
+#[cfg(any(debug_assertions, exact_sound_seed = "simulation"))]
 use crate::core::Tick;
 use crate::core::{Checkpoint, Delivery, Lifetime, Outbound, Policy, Sim};
-use crate::Session;
+use crate::{refusal, Refusal, Session};
 use std::{any::Any, rc::Rc};
 
 /// A delivery is made for the world's lifetime, so the world does not refuse it.
@@ -14,9 +14,9 @@ const MADE: &str = "a delivery is made for its world's lifetime";
 /// reader's next read says how many it lost, then hands it everything kept.
 pub const KEPT: u64 = 64;
 
-/// A seeded delivery, refused by the checks of what a reader reads.
+/// A seeded delivery, refused by the checks of what a reader reads; a release
+/// build ignores it.
 #[doc(hidden)]
-#[cfg(debug_assertions)]
 #[derive(Clone, Copy, Debug)]
 pub enum Seed {
     /// It delivers for one reader: what this refuses is lost to the rest.
@@ -32,6 +32,8 @@ pub enum Seed {
     Retag,
     /// A reader that fell behind is told what it lost, and not handed what is kept.
     LostOnly,
+    /// It hands over cues as they are simulated, before their ticks are confirmed.
+    Early,
 }
 
 /// A reader of one session's deliveries, made by [`Session::reader`]. It is that
@@ -79,8 +81,8 @@ pub(crate) struct Deliveries {
     pub(crate) checkpoint: Option<Checkpoint>,
     #[cfg(debug_assertions)]
     pub(crate) seed: Option<Seed>,
-    #[cfg(exact_sound_seed = "simulation")]
-    pub(crate) simulated: u64,
+    #[cfg(any(debug_assertions, exact_sound_seed = "simulation"))]
+    simulated: u64,
 }
 
 /// The hook a new session holds: none, but in the seed that links the queue into
@@ -89,6 +91,13 @@ pub(crate) struct Deliveries {
 pub(crate) const NEW: Option<fn(&mut Session)> = None;
 #[cfg(web_seed_linked)]
 pub(crate) const NEW: Option<fn(&mut Session)> = Some(deliver);
+
+pub(crate) fn seed(_s: &mut Session, _seed: Seed) {
+    #[cfg(debug_assertions)]
+    {
+        queue(_s).seed = Some(_seed);
+    }
+}
 
 /// The session's queue, made with the hook that fills it.
 pub(crate) fn queue(s: &mut Session) -> &mut Deliveries {
@@ -101,7 +110,8 @@ fn of(queue: &mut Option<Box<dyn Any>>) -> Option<&mut Deliveries> {
     queue.as_mut()?.downcast_mut()
 }
 
-/// Called after each advance, load and confirmation of a session something reads.
+/// Called after each advance, load and confirmation of a session something reads,
+/// and before a load replaces its world.
 fn deliver(s: &mut Session) {
     if let (Some(q), Some(sim)) = (of(&mut s.queue), s.sim.as_mut()) {
         q.deliver(sim);
@@ -132,18 +142,28 @@ macro_rules! seeded {
     }};
 }
 
-/// Goes back to the held checkpoint: 1 when none is held, or the world refuses it.
-pub(crate) fn rewind(s: &mut Session) -> u32 {
+/// Holds confirmation and keeps a checkpoint to go back to.
+pub(crate) fn hold(s: &mut Session) {
+    let held = s.sim.as_mut().map(|sim| {
+        sim.hold_confirmation();
+        sim.checkpoint()
+    });
+    queue(s).checkpoint = held;
+}
+
+/// Goes back to the held checkpoint; refuses when none is held, or the world
+/// refuses it.
+pub(crate) fn rewind(s: &mut Session) -> Result<(), Refusal> {
     queue(s);
     let (Some(q), Some(sim)) = (of(&mut s.queue), s.sim.as_mut()) else {
-        return 1;
+        return Err(refusal::nothing_held());
     };
-    let Some(held) = &q.checkpoint else { return 1 };
-    #[cfg(exact_sound_seed = "simulation")]
+    let held = q.checkpoint.as_ref().ok_or_else(refusal::nothing_held)?;
+    #[cfg(any(debug_assertions, exact_sound_seed = "simulation"))]
     {
         q.simulated = held.tick().0;
     }
-    sim.restore(held).is_err() as u32
+    sim.restore(held).map_err(refusal::refused_error)
 }
 
 impl Deliveries {
@@ -160,19 +180,17 @@ impl Deliveries {
             }
             self.delivery = Some((now.clone(), Delivery::new(now)));
         }
-        let delivery = &mut self.delivery.as_mut().unwrap().1;
-        let out = sim.deliver(delivery, Policy::Live).expect(MADE);
-        #[cfg(exact_sound_seed = "simulation")]
-        let out = {
-            // The seeded session hands over cues as they are simulated, not as confirmed.
-            let simulated = std::mem::replace(&mut self.simulated, sim.tick().0);
-            let mut probe = sim.checkpoint().open();
-            let _ = (probe.confirm(Tick(probe.tick().0.saturating_sub(1))), out);
-            let mut fresh = Delivery::new(probe.lifetime());
-            let out = probe.deliver(&mut fresh, Policy::Live).expect(MADE);
-            let late = |o: &Outbound| matches!(o, Outbound::Cue(c) if c.key.tick.0 >= simulated);
-            out.into_iter().filter(late).collect::<Vec<_>>()
+        #[cfg(any(debug_assertions, exact_sound_seed = "simulation"))]
+        let out = match cfg!(exact_sound_seed = "simulation") || seeded!(self, Seed::Early) {
+            true => self.early(sim),
+            false => sim
+                .deliver(&mut self.delivery.as_mut().unwrap().1, Policy::Live)
+                .expect(MADE),
         };
+        #[cfg(not(any(debug_assertions, exact_sound_seed = "simulation")))]
+        let out = sim
+            .deliver(&mut self.delivery.as_mut().unwrap().1, Policy::Live)
+            .expect(MADE);
         #[cfg(debug_assertions)]
         let out: Vec<_> = out
             .into_iter()
@@ -195,6 +213,18 @@ impl Deliveries {
         }
         self.next += 1;
         self.trim();
+    }
+
+    /// The seeded queue hands over cues as they are simulated, not as confirmed.
+    #[cfg(any(debug_assertions, exact_sound_seed = "simulation"))]
+    fn early(&mut self, sim: &mut Sim) -> Vec<Outbound> {
+        let simulated = std::mem::replace(&mut self.simulated, sim.tick().0);
+        let mut probe = sim.checkpoint().open();
+        let _ = probe.confirm(Tick(probe.tick().0.saturating_sub(1)));
+        let mut fresh = Delivery::new(probe.lifetime());
+        let out = probe.deliver(&mut fresh, Policy::Live).expect(MADE);
+        let late = |o: &Outbound| matches!(o, Outbound::Cue(c) if c.key.tick.0 >= simulated);
+        out.into_iter().filter(late).collect()
     }
 
     fn push(&mut self, entry: Entry) {

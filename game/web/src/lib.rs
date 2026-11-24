@@ -1,292 +1,387 @@
-//! A session-owned plain wasm boundary (LLP 1183 D10, D11).
+//! The browser's shell over one session (LLP 1183 D10, D11): bytes in and out,
+//! refusal codes, the wasm panic receipt and the one session an instance admits.
+//! The world, its renderer, its views and its clock are the session's.
 #![deny(unsafe_code)]
-mod deliver;
 mod exports;
 #[cfg(any(target_arch = "wasm32", test))]
 #[doc(hidden)]
 pub mod panic;
-mod refusal;
-mod report;
 
-use core::{data, Game, Identity, InputEvent, Settings, Sim, Size, Tick, View, ViewId};
-#[cfg(debug_assertions)]
-pub use deliver::Seed as DeliverySeed;
-pub use deliver::{Entry, Reader, Unread, KEPT};
-pub use exact_game_core as core;
-pub use exact_game_render_core::Renderer;
-use exact_gpu_device::{
-    Capabilities, Command, Frame, Handle, PresentTarget, SurfaceId, TextureDesc, TextureUsage,
-};
-use refusal::WebRefusal;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use core::{data, Game, Identity, InputEvent, Sim, ViewId};
+pub use exact_game_session::DeliverySeed;
+use exact_game_session::Seed::{TimeTruncated, Unguarded};
+pub use exact_game_session::{core, Entry, Reader, Renderer, Unread, KEPT};
+use exact_game_session::{refusal, Origin, Refusal, CAP};
+use exact_gpu_device::{Command, Frame};
 
 /// Supplies the game's drawing capabilities before the renderer first reads it.
 pub trait WebGame: Game {
     fn producers(renderer: &mut Renderer);
+    /// The digests of the game's logic and simulation content (LLP 1183.000 F7),
+    /// which its saves carry and a load checks: the identity its crate states,
+    /// which its window's `main` gives too. There is no default, so two games
+    /// never share one by leaving it out.
+    fn identity() -> Identity;
     /// Optional game-specific inspection, as a JSON object; never changes the world.
     fn inspect(_: &Sim) -> String {
         "{}".into()
     }
 }
 
-/// One world and its rendering boundary. All input and output allocations belong here.
+/// One session and its byte buffers. All input and output allocations belong here.
 /// The host serializes calls; the ring consumes or owns a frame before returning.
-#[rustfmt::skip]
 pub struct Session {
-    pub bytes: Vec<u8>, pub output: Vec<u8>, pub message: String, refusal: Vec<u8>,
-    sim: Option<Sim>, renderer: Option<Renderer>, views: Vec<View>, pending: Vec<Command>,
-    generation: u32, target_index: u32, identity: u64, poisoned: bool, arena: u32, staged: bool,
-    inspect: fn(&Sim) -> String, sort: core::data::SortScratch,
-    // Installed by making a reader, so a session nothing reads links no delivery.
-    deliver: Option<fn(&mut Session)>, queue: Option<Box<dyn std::any::Any>>,
+    pub bytes: Vec<u8>,
+    pub output: Vec<u8>,
+    pub message: String,
+    /// The last refusal's code; empty after a call that was not refused.
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub code: &'static str,
+    #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+    refusal: Vec<u8>,
+    session: exact_game_session::Session,
+    inspect: fn(&Sim) -> String,
+    arena: u32,
+    staged: bool,
 }
 
-#[rustfmt::skip]
 impl Session {
     /// Allocates an empty session; `make` admits arguments and the seed.
     pub fn new(generation: u32, identity: u64) -> Self {
         Self {
-            bytes: vec![], output: vec![], message: String::new(), refusal: vec![],
-            sim: None, renderer: None, views: vec![], pending: vec![],
-            generation, target_index: 0, identity, poisoned: false, arena: 0,
-            staged: false, inspect: |_| "{}".into(), sort: core::data::SortScratch::new(),
-            deliver: deliver::NEW, queue: None,
+            bytes: vec![],
+            output: vec![],
+            message: String::new(),
+            #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+            code: "",
+            #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+            refusal: vec![],
+            session: exact_game_session::Session::new(generation, identity),
+            inspect: |_| "{}".into(),
+            arena: 0,
+            staged: false,
         }
     }
 
-    /// Bytes exported for the last refusal: UTF-8 in development, typed wire data in delivery.
-    #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
-    pub fn message_bytes(&self) -> &[u8] { &self.refusal }
-    /// Bytes exported for the last refusal: UTF-8 in development, typed wire data in delivery.
-    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
-    pub fn message_bytes(&self) -> &[u8] { self.message.as_bytes() }
+    /// The session this shell holds.
+    #[doc(hidden)]
+    pub fn shared(&mut self) -> &mut exact_game_session::Session {
+        &mut self.session
+    }
 
-    #[inline(never)]
-    fn call_driver(&mut self, f: &mut dyn FnMut(&mut Self) -> Result<(), WebRefusal>) -> u32 {
-        if self.poisoned { return 2; }
-        self.poisoned = true;
-        // A panic that aborts at once runs no hook: this code is all the host reads.
+    /// Bytes exported for the last refusal: UTF-8 in development, typed wire data in
+    /// delivery, where a session a panic stopped reads its code: a panic that aborts
+    /// at once runs no hook and returns from no call.
+    #[inline]
+    pub fn message_bytes(&self) -> &[u8] {
         #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
-        { self.refusal.clear(); self.refusal.extend_from_slice(if cfg!(panic = "immediate-abort") { b"E0003" } else { b"E0001" }); }
-        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
-        { self.message = "game panicked; fix: discard this poisoned session and load its last save".into(); }
-        match catch_unwind(AssertUnwindSafe(|| f(self))) {
-            Ok(Ok(())) => { self.poisoned = false; self.message.clear(); self.refusal.clear(); 0 }
-            Ok(Err(error)) => {
-                self.poisoned = false;
-                #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
-                { error.write_into(&mut self.refusal); }
-                #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
-                { self.message = error.sentence; }
-                1
-            }
-            Err(payload) => {
-                #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
-                { let _ = payload; self.refusal.clear(); self.refusal.extend_from_slice(b"E0001"); }
-                #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
-                {
-                    let text = payload.downcast_ref::<String>().map(String::as_str)
-                        .or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("non-text panic");
-                    self.message = format!("{text}; poisoned; fix: open a new session from a save");
-                }
-                2
-            }
+        if self.session.poisoned() {
+            return [&b"E0001"[..], b"E0003"][usize::from(cfg!(panic = "immediate-abort"))];
         }
+        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+        return &self.refusal;
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        self.message.as_bytes()
     }
 
-    fn ready(&self) -> Result<(), WebRefusal> { if self.sim.is_none() { Err(refusal::world_absent()) } else { Ok(()) } }
+    /// What a call did, as a code: 0 done, 1 refused, 2 poisoned; a refusal is
+    /// kept for the host to read.
+    #[inline(never)]
+    fn code(&mut self, done: Result<(), Refusal>) -> u32 {
+        let code = match &done {
+            Ok(()) => 0,
+            Err(_) if self.session.poisoned() => 2,
+            Err(_) => 1,
+        };
+        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+        match done {
+            Ok(()) => self.refusal.clear(),
+            Err(refused) => refused.write_into(&mut self.refusal),
+        }
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        {
+            let refused = done.err();
+            self.code = refused.as_ref().map_or("", |r| r.code);
+            self.message = refused.map(|r| r.sentence).unwrap_or_default();
+        }
+        code
+    }
+
     /// Reserves host input bytes; allocation failure leaves the old input intact.
+    #[inline]
     pub fn allocate(&mut self, len: u32) -> *mut u8 {
-        if self.call_driver(&mut |s| {
-            s.bytes.try_reserve((len as usize).saturating_sub(s.bytes.len())).map_err(|_| refusal::alloc_failed())?;
-            s.bytes.resize(len as usize, 0); Ok(())
-        }) != 0 { return std::ptr::null_mut(); }
+        let more = (len as usize).saturating_sub(self.bytes.len());
+        let done = self.session.healthy().and_then(|()| {
+            let reserved = self.bytes.try_reserve(more);
+            reserved.map_err(|_| refusal::alloc_failed())
+        });
+        if self.code(done) != 0 {
+            return std::ptr::null_mut();
+        }
+        self.bytes.resize(len as usize, 0);
         self.bytes.as_mut_ptr()
     }
-    /// Reads canonical game arguments followed by a little-endian u64 seed.
+
+    /// Reads canonical game arguments followed by a little-endian u64 seed. The
+    /// game's identity is asked for under the session's guard.
+    #[inline]
     pub fn make<G: WebGame>(&mut self) -> u32 {
-        self.call_driver(&mut |s| {
-            if s.sim.is_some() { return Err(refusal::world_exists()); }
-            let at = s.bytes.len().checked_sub(8).ok_or_else(refusal::missing_seed)?;
-            let args = data::decode::<G::Args>(&s.bytes[..at]).map_err(|e| refusal::bad_args(refusal::decode_error(e)))?;
-            let seed = u64::from_le_bytes(s.bytes[at..].try_into().unwrap());
-            let sim = Sim::new::<G>(args, seed, Identity::default()).map_err(refusal::sim_error)?;
-            let mut renderer = Renderer::new(Capabilities::default(), s.generation, s.identity);
-            G::producers(&mut renderer);
-            s.sim = Some(sim); s.renderer = Some(renderer); s.inspect = G::inspect; Ok(())
-        })
+        let bytes = &self.bytes;
+        let done = self.session.make(|| {
+            let at = bytes.len().checked_sub(8);
+            let at = at.ok_or_else(refusal::missing_seed)?;
+            let seed = u64::from_le_bytes(bytes[at..].try_into().expect("eight bytes"));
+            let args = bytes[..at].to_vec();
+            Ok(Origin::of::<G>(G::identity(), args, seed, G::producers))
+        });
+        if done.is_ok() {
+            self.inspect = G::inspect;
+        }
+        self.code(done)
     }
-    fn extent(width: f32, height: f32, scale: f32) -> Result<Size, WebRefusal> {
-        if ![width, height, scale].iter().all(|v| v.is_finite() && *v > 0.)
-            || width > 8192. || height > 8192. || width.fract() != 0. || height.fract() != 0.
-            || !(width / scale).is_finite() || !(height / scale).is_finite()
-        { return Err(refusal::invalid_size()); }
-        Ok(Size { width: width / scale, height: height / scale })
+
+    /// Leaves the target's pixels in the output, as two little-endian `u32`s.
+    fn sized(&mut self, done: Result<[u32; 2], Refusal>) -> u32 {
+        let done = done.map(|[w, h]| self.put(&(u64::from(h) << 32 | u64::from(w)).to_le_bytes()));
+        self.code(done)
     }
-    fn view(&self, id: u32) -> Result<usize, WebRefusal> {
-        self.views.iter().position(|v| v.id() == ViewId(id)).ok_or_else(refusal::view_absent)
+
+    /// Replaces the output with `bytes`.
+    fn put(&mut self, bytes: &[u8]) {
+        self.output.clear();
+        self.output.extend_from_slice(bytes);
     }
-    fn target(&self, id: u32) -> PresentTarget {
-        PresentTarget::Surface { surface: SurfaceId(id), texture: Handle::new(self.target_index, self.generation) }
-    }
-    fn texture(&mut self, at: usize) {
-        let [width, height] = self.views[at].size_pixels();
-        self.pending.push(Command::CreateTexture(Handle::new(self.target_index, self.generation), TextureDesc {
-            size: exact_gpu_device::Size { width, height }, format: exact_game_render_core::TARGET_FORMAT,
-            samples: exact_gpu_device::SampleCount::One, usage: TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
-        }));
-    }
-    fn sync(&mut self, n: u64) {
-        let mut views: Vec<_> = self.views.iter_mut().collect();
-        self.renderer.as_mut().unwrap().advance(self.sim.as_mut().unwrap(), &mut views, n, &Settings::default());
-    }
-    /// Attaches one view with integer pixel dimensions; refuses duplicate ids and invalid sizes.
+
+    /// Attaches view zero of `width` by `height` CSS pixels at the device pixel
+    /// ratio `scale`; its target is the rounded product, whose pixels it leaves
+    /// in the output.
+    #[inline]
     pub fn attach(&mut self, id: u32, width: f32, height: f32, scale: f32) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?; let size = Self::extent(width, height, scale)?;
-            if !s.views.is_empty() || id != 0 { return Err(refusal::one_view()); }
-            s.views.push(View::new(ViewId(id), size, scale)); s.texture(0); s.sync(0); Ok(())
-        })
+        let done = match id {
+            0 => self.session.attach(ViewId(id), [width, height], scale),
+            _ => self.session.healthy().and(Err(refusal::one_view())),
+        };
+        self.sized(done)
     }
-    fn retire(&mut self, id: u32) {
-        let target = self.target(id);
-        let frame = self.renderer.as_mut().unwrap().retire(target);
-        assert!(frame.bytes.is_empty(), "retirement carries no arena");
-        self.pending.extend(frame.commands);
-        self.pending.push(Command::Destroy(exact_gpu_device::Kind::Texture, Handle::new(self.target_index, self.generation)));
-    }
-    /// Resizes the view and retires its old target in submission order.
+
+    /// Resizes the view and retires its old target in submission order; leaves
+    /// the new target's pixels in the output.
+    #[inline]
     pub fn resize(&mut self, id: u32, width: f32, height: f32, scale: f32) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?; let at = s.view(id)?; let size = Self::extent(width, height, scale)?;
-            if s.target_index + 1 >= exact_game_render_core::HANDLE_BASE { return Err(refusal::targets_exhausted()); }
-            s.retire(id); s.target_index += 1; s.views[at].resize(size, scale); s.texture(at); s.sync(0); Ok(())
-        })
+        let done = self.session.resize(ViewId(id), [width, height], scale);
+        self.sized(done)
     }
+
     /// Detaches a view, returning its retirement frame for submission.
+    #[inline]
     pub fn detach(&mut self, id: u32) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?; let at = s.view(id)?; s.retire(id);
-            s.renderer.as_mut().unwrap().forget(ViewId(id)); s.views.remove(at); s.target_index += 1;
-            let commands = std::mem::take(&mut s.pending); s.encode(Frame { commands, bytes: vec![] }); Ok(())
-        })
+        let done = self
+            .session
+            .detach(ViewId(id))
+            .map(|frame| self.encode(frame));
+        self.code(done)
     }
+
     /// Admits exactly one core event; malformed or past events are refused.
+    #[inline]
     pub fn input(&mut self) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?;
-            let event: InputEvent = data::decode(&s.bytes).map_err(|e| refusal::bad_input(refusal::decode_error(e)))?;
-            s.sim.as_mut().unwrap().input(event).map_err(refusal::refused_error)
-        })
+        let event = self.session.healthy().and_then(|()| {
+            let event = data::decode::<InputEvent>(&self.bytes);
+            event.map_err(|e| refusal::bad_input(refusal::decode_error(e)))
+        });
+        let done = event.and_then(|event| self.session.input(event));
+        self.code(done)
     }
+
     /// Advances logical time only, then delivers; no clock or GPU is read.
+    #[inline]
     pub fn advance(&mut self, n: u64) -> u32 {
-        self.call_driver(&mut |s| { s.ready()?; s.sync(n); s.deliver(); Ok(()) })
+        let done = self.session.advance(n);
+        self.code(done)
     }
-    /// Hands what left the ticks confirmed since the last delivery to the readers, if
-    /// the session has any: the session is the host, and owns delivery.
-    fn deliver(&mut self) { if let Some(deliver) = self.deliver { deliver(self) } }
-    /// Makes a reader of the session's deliveries (LLP 1183.000 F2): from the next on,
-    /// each is kept until every reader has read it, or [`KEPT`] more have followed.
-    pub fn reader(&mut self) -> Reader { deliver::queue(self).reader() }
-    /// Hands `reader` the world and what it has not read, once, in order: after
-    /// leaving more than [`KEPT`] deliveries unread, how many it lost and all that is
-    /// kept. Refuses a reader another session made.
+
+    /// Reads the live clock at `now` milliseconds and runs the ticks due. Leaves
+    /// in the output a byte (one: draw; two: the clock rests after this turn), the
+    /// phase to draw at and the ticks run.
+    #[inline]
+    pub fn live(&mut self, now: f64) -> u32 {
+        let valid = self
+            .session
+            .healthy()
+            .and_then(|()| match now.is_finite() && now >= 0.0 {
+                true => {
+                    let now = [now, now.trunc()][usize::from(self.session.seeded(TimeTruncated))];
+                    Ok((now * 1e6 + 0.5) as u64)
+                }
+                false => Err(refusal::invalid_time()),
+            });
+        let done = valid.and_then(|now| self.session.live(now)).map(|turn| {
+            let rest = self.session.rest(false);
+            let mut out = [u8::from(turn.draw) | u8::from(rest) << 1; 9];
+            out[1..5].copy_from_slice(&turn.phase.to_le_bytes());
+            out[5..].copy_from_slice(&(turn.ticks as u32).to_le_bytes());
+            self.put(&out);
+        });
+        self.code(done)
+    }
+
+    /// Stops the live clock (one), so the time since its last reading is not
+    /// played (suspension, a change of clock), and wakes it (two), so the world
+    /// does not rest until a tick runs.
+    #[inline]
+    pub fn clock(&mut self, how: u32) -> u32 {
+        let done = self.session.healthy().map(|()| {
+            if how & 1 != 0 {
+                self.session.stop();
+            }
+            if how & 2 != 0 {
+                self.session.wake();
+            }
+        });
+        self.code(done)
+    }
+
+    /// Makes a reader of the session's deliveries (LLP 1183.000 F2).
+    #[inline]
+    pub fn reader(&mut self) -> Reader {
+        self.session.reader()
+    }
+    /// Hands `reader` the world and what it has not read; refuses a reader
+    /// another session made.
+    #[inline]
     pub fn take(&mut self, reader: &Reader, f: &mut dyn FnMut(&Sim, Unread<'_>)) -> u32 {
-        self.call_driver(&mut |s| { s.ready()?; deliver::take(s, reader, f).ok_or_else(refusal::reader_foreign) })
+        let done = self.session.take(reader, f);
+        self.code(done)
     }
     #[doc(hidden)]
-    #[cfg(debug_assertions)]
-    pub fn seed_delivery(&mut self, seed: deliver::Seed) { deliver::queue(self).seed = Some(seed); }
-    /// A test's rollback: holds confirmation and keeps a checkpoint to go back to. Only
-    /// a check build exports this and the two after it.
-    pub fn hold(&mut self) -> u32 {
-        let Some(sim) = self.sim.as_mut().filter(|_| !self.poisoned) else { return 1 };
-        sim.hold_confirmation(); let held = sim.checkpoint(); deliver::queue(self).checkpoint = Some(held); 0
+    pub fn seed_delivery(&mut self, seed: DeliverySeed) {
+        self.session.seed_delivery(seed);
     }
-    /// Goes back to the held checkpoint; the host presents it before ticking again.
+    /// A check's rollback: holds confirmation and keeps a checkpoint to go back
+    /// to. Only a check build exports this and the two after it.
+    #[inline]
+    pub fn hold(&mut self) -> u32 {
+        let done = self.session.hold();
+        self.code(done)
+    }
+    /// Goes back to the held checkpoint and presents it.
+    #[inline]
     pub fn rewind(&mut self) -> u32 {
-        if self.poisoned || self.sim.is_none() { return 1 }
-        deliver::rewind(self)
+        let done = self.session.rewind();
+        self.code(done)
     }
     /// Confirms every tick run, and delivers what that confirmed.
+    #[inline]
     pub fn confirm(&mut self) -> u32 {
-        let Some(sim) = self.sim.as_mut().filter(|_| !self.poisoned) else { return 1 };
-        if sim.confirm(Tick(sim.tick().0.saturating_sub(1))).is_err() { return 1 }
-        self.call_driver(&mut |s| { s.deliver(); Ok(()) })
+        let done = self.session.confirm();
+        self.code(done)
     }
+
     fn encode(&mut self, frame: Frame) {
         use Command::*;
         self.arena = frame.bytes.len() as u32;
-        self.staged = frame.commands.iter().any(|c| matches!(c,
-            CreateBuffer(..) | CreateTexture(..) | CreateTextureView(..) | CreateSampler(..)
-            | CreateShaderModule(..) | CreateBindGroupLayout(..) | CreateBindGroup { .. }
-            | CreatePipelineLayout(..) | CreateRenderPipeline(..)));
+        self.staged = frame.commands.iter().any(|c| {
+            matches!(
+                c,
+                CreateBuffer(..)
+                    | CreateTexture(..)
+                    | CreateTextureView(..)
+                    | CreateSampler(..)
+                    | CreateShaderModule(..)
+                    | CreateBindGroupLayout(..)
+                    | CreateBindGroup { .. }
+                    | CreatePipelineLayout(..)
+                    | CreateRenderPipeline(..)
+            )
+        });
         self.output = exact_gpu_device::encode(&frame);
     }
-    /// Encodes a frame for the binding to consume or own before it returns.
+
+    /// Encodes what was made since the last frame, then the frame, for the binding
+    /// to consume or own before it returns.
+    #[inline]
     pub fn frame(&mut self, id: u32, phase: f32) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?; let at = s.view(id)?;
-            if !(0.0..=1.0).contains(&phase) { return Err(refusal::invalid_frame_phase()); }
-            let target = s.target(id);
-            let frame = s.renderer.as_mut().unwrap().frame(s.sim.as_ref().unwrap(), &s.views[at], phase, target);
-            let mut commands = std::mem::take(&mut s.pending); commands.extend(frame.commands);
-            s.encode(Frame { commands, bytes: frame.bytes }); Ok(())
-        })
+        let done = self.session.frame(ViewId(id), phase);
+        let done = done.map(|(frame, _)| self.encode(frame));
+        self.code(done)
     }
     /// Reports the renderer's rectangles and visible colour counts, without advancing.
+    #[inline]
     pub fn report(&mut self, id: u32, phase: f32) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?; let at = s.view(id)?;
-            if !(0.0..=1.0).contains(&phase) { return Err(refusal::invalid_report_phase()); }
-            let report = s.renderer.as_ref().unwrap().report(s.sim.as_ref().unwrap(), &s.views[at], phase);
-            s.output = report::bytes(report, &mut s.sort); Ok(())
-        })
+        let done = self.session.report_bytes(ViewId(id), phase);
+        let done = done.map(|bytes| self.output = bytes);
+        self.code(done)
     }
     /// Returns the simulation hash as hexadecimal UTF-8 bytes.
+    #[inline]
     pub fn hash(&mut self) -> u32 {
-        self.call_driver(&mut |s| { s.ready()?; s.output = format!("{:016x}", s.sim.as_ref().unwrap().hash()).into_bytes(); Ok(()) })
+        let done = self.session.hash();
+        let done = done.map(|hash| self.output = format!("{hash:016x}").into_bytes());
+        self.code(done)
     }
     /// Returns canonical save bytes; refuses a poisoned session.
+    #[inline]
     pub fn save(&mut self) -> u32 {
-        self.call_driver(&mut |s| { s.ready()?; s.output = s.sim.as_ref().unwrap().save(); Ok(()) })
+        let done = self.session.save().map(|bytes| self.output = bytes);
+        self.code(done)
     }
-    /// Loads a staged world, then refreshes the renderer and all attached views.
-    pub fn load<G: WebGame>(&mut self) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?;
-            let sim = Sim::load::<G>(&s.bytes).map_err(|e| refusal::load_failed(refusal::load_error(e)))?;
-            s.sim = Some(sim); s.sync(0); s.deliver(); Ok(())
-        })
+    /// Loads a save of the game the session made, then refreshes the renderer and
+    /// every view.
+    #[inline]
+    pub fn load(&mut self) -> u32 {
+        let done = self.session.load(&self.bytes);
+        self.code(done)
     }
     /// Rebuilds all device resources after the ring recovers a lost generation.
+    #[inline]
     pub fn rebuild(&mut self, generation: u32) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?;
-            if generation <= s.generation { return Err(refusal::stale_generation()); }
-            s.generation = generation; s.pending.clear(); s.renderer.as_mut().unwrap().rebuild(generation);
-            for at in 0..s.views.len() { s.texture(at); } Ok(())
-        })
+        let done = self.session.rebuild(generation);
+        self.code(done)
     }
-    /// The read-only state used by a host; hash and inspection share no host facts.
+    /// The read-only state used by a host: the tick, the hash, the cap on ticks a
+    /// reading of the clock runs, and the game's inspection, which runs under the
+    /// session's guard.
+    #[inline]
     pub fn state(&mut self) -> u32 {
-        self.call_driver(&mut |s| {
-            s.ready()?; let sim = s.sim.as_ref().unwrap();
-            s.output = format!("{{\"tick\":{},\"hash\":\"{:016x}\",\"game\":{}}}", sim.tick().0, sim.hash(), (s.inspect)(sim)).into_bytes(); Ok(())
-        })
+        let inspect = self.inspect;
+        let state = |sim: &Sim| {
+            let (tick, hash, game) = (sim.tick().0, sim.hash(), inspect(sim));
+            format!("{{\"tick\":{tick},\"hash\":\"{hash:016x}\",\"cap\":{CAP},\"game\":{game}}}")
+        };
+        let done = match self.session.seeded(Unguarded) {
+            true => self
+                .session
+                .healthy()
+                .map(|()| state(self.session.sim().expect("made"))),
+            false => self.session.read(state),
+        };
+        let done = done.map(|text| self.output = text.into());
+        self.code(done)
     }
     /// One means draw, zero means rest, two means refused; never polls a device.
     pub fn wants_frame(&self, id: u32) -> u32 {
-        if self.poisoned || self.sim.is_none() { return 2; }
-        let Ok(at) = self.view(id) else { return 2; };
-        self.renderer.as_ref().unwrap().wants_frame(self.sim.as_ref().unwrap(), &self.views[at]) as u32
+        self.session.wants_frame(ViewId(id)).map_or(2, u32::from)
     }
-    pub fn panicked(&self) -> bool { self.poisoned }
+    #[inline]
+    pub fn panicked(&self) -> bool {
+        self.session.poisoned()
+    }
     /// The world, to read, for a reader's part of the shell; none before `make` or once poisoned.
-    pub fn world(&self) -> Option<&Sim> { self.sim.as_ref().filter(|_| !self.poisoned) }
+    #[inline]
+    pub fn world(&self) -> Option<&Sim> {
+        self.session.sim()
+    }
     /// The tick the next advance admits. Refused sessions return the u64 sentinel.
-    pub fn next_tick(&self) -> u64 { self.sim.as_ref().filter(|_| !self.poisoned).map_or(u64::MAX, |sim| sim.tick().0) }
-    pub fn arena_len(&self) -> u32 { self.arena }
-    pub fn staged(&self) -> u32 { self.staged as u32 }
+    #[inline]
+    pub fn next_tick(&self) -> u64 {
+        self.session.next_tick().map_or(u64::MAX, |t| t.0)
+    }
+    #[inline]
+    pub fn arena_len(&self) -> u32 {
+        self.arena
+    }
+    #[inline]
+    pub fn staged(&self) -> u32 {
+        self.staged as u32
+    }
 }

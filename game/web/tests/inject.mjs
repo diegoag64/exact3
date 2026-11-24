@@ -18,17 +18,17 @@ const nativeAdvance = advance;
   worker = worker.replaceAll('performance.now()', 'clockNow()').replace('fakeTime : clockNow()', 'fakeTime : performance.now()').replaceAll('requestAnimationFrame(now =>', 'requestFrame(now =>');
   worker = worker.replace('const digest = inspect ?', 'if (inspect) counts.frame = [...output()]; const digest = inspect ?');
   worker = worker.replace('async function live(now) {', 'async function live(now) { counts.callbacks++;');
-  worker = worker.replace('if (changed || wants() || inputPending) schedule();', `if (counts.wakeCallbacks?.length < 2) counts.wakeCallbacks.push({ ticks: counts.ticks - counts.wakeStart, time: now });
+  worker = worker.replace('if (!turned.rest) schedule();', `if (counts.wakeCallbacks?.length < 2) counts.wakeCallbacks.push({ ticks: counts.ticks - counts.wakeStart, time: now });
   if (captureResume === 'next') { counts.firstResumed = state(); held = true; captureResume = false; }
-  if (changed || wants() || inputPending) schedule();`);
+  if (!turned.rest) schedule();`);
   worker = worker.replace("case 'suspend': stopCallback();", "case 'suspend': if (captureResume) captureResume = data.value ? 'hidden' : 'next'; stopCallback();");
-  worker = worker.replace("invoke('input'); inputPending", "invoke('input'); if (!held && !counts.wakeCallbacks) { counts.wakeCallbacks = []; counts.wakeStart = counts.ticks; } counts.events.push(data.kind); inputPending");
+  worker = worker.replace("invoke('input'); schedule();", "invoke('input'); if (!held && !counts.wakeCallbacks) { counts.wakeCallbacks = []; counts.wakeStart = counts.ticks; } counts.events.push(data.kind); schedule();");
   worker = worker.replace('if (!await drain()) return;', `if (growAfterSubmit) {
     growAfterSubmit = false; const buffer = wasm.memory.buffer;
     wasm.allocate(pointer, buffer.byteLength + 1024 * 1024);
     if (buffer.byteLength === 0) counts.grows++;
   } if (!await drain()) return;`);
-  worker = worker.replace("const advance = n => {", "const advance = n => { counts.ticks += n;");
+  worker = worker.replace("const ran = n => {", "const ran = n => { counts.ticks += n;");
   worker = worker.replace('const binding = bindEncoder', 'const binding = bindEncoder');
   worker = worker.replace('held = options.held ?? false;', `
       const slice = Uint8Array.prototype.slice;
@@ -45,14 +45,15 @@ const nativeAdvance = advance;
     case 'armResume': captureResume = 'armed'; counts.firstResumed = null; return;
     case 'growNext': growAfterSubmit = true; return;
     case 'wakeTick': {
-      stopCallback(); testingClock = true; fakeTime = 0; last = 0; remainder = 0; held = false; inputPending = false;
-      const before = counts.ticks, callbacks = counts.callbacks; wake();
+      // A tick run clears what waits for one: the wake alone must keep the clock awake.
+      stopCallback(); testingClock = true; fakeTime = 0; held = false; advance(1); invoke('clock', 1);
+      const before = counts.ticks, callbacks = counts.callbacks; wake(); invoke('live', 0);
       for (let i = 1; i <= 2 && callback !== undefined; i++) { callback = undefined; fakeTime = i * 1000 / 120; await live(fakeTime); }
       stopCallback(); held = true; testingClock = false;
       return { ticks: counts.ticks - before, callbacks: counts.callbacks - callbacks };
     }
     case 'rate': {
-      stopCallback(); testingClock = true; fakeTime = 0; last = 0; remainder = 0; held = false;
+      stopCallback(); testingClock = true; fakeTime = 0; held = false; invoke('clock', 1); invoke('live', 0);
       const before = counts.ticks, callbacks = counts.callbacks; schedule();
       for (let i = 1; i <= 240; i++) {
         fakeTime = i * 1000 / 120;
@@ -63,7 +64,7 @@ const nativeAdvance = advance;
       fakeTime += 3000; callback = undefined; await live(fakeTime);
       const stallTicks = counts.ticks - before - ticks;
       stopCallback(); held = true; testingClock = false;
-      return { ticks, callbacks: callbacksRun, stallTicks, cap };
+      return { ticks, callbacks: callbacksRun, stallTicks, cap: state().cap };
     }
     case 'lose': raw.destroy(); await device.lost(); return;
     case 'stall': { const end = Date.now() + data.n; while (Date.now() < end); return; }
@@ -88,18 +89,16 @@ const nativeAdvance = advance;
       return { blocks, framesPerBlock: 50, warmup: 100, includes: 'advance + frame + synchronous submit; GPU drain outside timing' };
     }`);
   const replace = (from, to) => { if (!worker.includes(from)) throw Error(`seed source missing: ${seed}`); worker = worker.replace(from, to); };
-  if (seed === 'rest-wake') replace('if (resting) { last = now; remainder = 0; resting = false; }', 'resting = false;');
+  // The clock is the session's: a seed is a worker that ticks or draws by its own reckoning.
+  if (seed === 'rest-wake') replace("invoke('live', now);", "advance(1); invoke('live', now);");
   if (seed === 'held-recovery') replace('if (!held) await draw(1, false); watchLoss();', 'await draw(1, false); watchLoss();');
   if (seed === 'clock-picture') replace('async function draw(phase, inspect = true) {', 'async function draw(phase, inspect = true) { phase = (performance.now() % 1000) / 1000;');
   if (seed === 'input') replace("invoke('input');", '/* dropped admission */');
-  if (seed === 'rest') { replace('const changed = wants();', 'const changed = true;'); }
-  if (seed === 'backlog') {
-    replace('Math.min(Math.max(0, now - last), cap * step)', 'Math.max(0, now - last)');
-    replace('Math.min(cap, Math.floor(remainder / step))', 'Math.floor(remainder / step)');
-  }
-  if (seed === 'rest-callback') replace('if (changed || wants() || inputPending) schedule(); else resting = true;', 'schedule();');
-  if (seed === 'wake') replace('const wake = () => { inputPending = true; schedule(); };', 'const wake = () => schedule();');
-  if (seed === 'rate') replace('if (due) { advance(due); inputPending = false; }', 'if (due || inputPending) { advance(Math.max(1, due)); inputPending = false; }');
+  if (seed === 'rest') { replace('if (turned.draw) await draw(', 'if (true) await draw('); replace('if (!turned.rest) schedule();', 'schedule();'); }
+  if (seed === 'backlog') replace('if (turned.ticks) ran(turned.ticks);', "if (turned.ticks) ran(turned.ticks); if (turned.ticks >= state().cap) advance(Math.floor((now - self.lastLive) * tickRate / 1000) - turned.ticks); self.lastLive = now;");
+  if (seed === 'rest-callback') replace('if (!turned.rest) schedule();', 'schedule();');
+  if (seed === 'wake') replace("const wake = () => { invoke('clock', 2); schedule(); };", 'const wake = () => schedule();');
+  if (seed === 'rate') replace('if (turned.ticks) ran(turned.ticks);', "if (turned.ticks) ran(turned.ticks); else advance(1);");
   if (seed === 'suspended-advance') replace("if (suspended) throw Error('session suspended; fix: resume before advancing');", '');
   if (seed === 'typed-refusal') replace('const found = typed ? decodeRefusal(bytes, rows) :', 'const found = typed ? `E0001: ${rows.E0001.template}` :');
   if (seed === 'panic-message') replace("typeof rows[code].template === 'string' &&", 'false &&');
@@ -111,11 +110,11 @@ const nativeAdvance = advance;
   if (seed === 'contact-capture') host = host.replace("listen(canvas, 'lostpointercapture', e => cancel(e.pointerId));", '');
   if (seed === 'contact-blur') host = host.replace("listen(canvas, 'blur', release); listen(window, 'blur', release);", '');
   if (seed === 'contact-suspend') host = host.replace('if (value) release();', '');
-  if (seed === 'atomic-resize') host = host.replace('n >= 1 && n <= 8192', 'n > 0 && n <= 8192');
-  if (seed === 'resize') host = host.replace('ratio = Math.fround(ratio);', 'ratio = 1;');
+  if (seed === 'atomic-resize') replace("invoke('resize', 0, width, height, ratio);", "try { invoke('resize', 0, width, height, ratio); } catch { return; }");
+  if (seed === 'resize') host = host.replace('ratio: devicePixelRatio }', 'ratio: 1 }');
   if (seed === 'loss') replace("invoke('rebuild', device.generation());", '/* missing rebuild */');
   if (seed === 'panic') replace('if (wasm?.panicked(pointer)) fail(error);', '/* missing fatal panic notification */');
-  if (seed === 'save') replace("invoke('load'); inputPending", '/* ignored load */ inputPending');
+  if (seed === 'save') replace("put(Uint8Array.from(data.bytes)); invoke('load');", 'put(Uint8Array.from(data.bytes)); /* ignored load */');
   // When each tick ran, on the clock every page and worker shares.
   replace('heard?.take(); };', 'heard?.take(); counts.ran.push([Number(wasm.next_tick(pointer)), performance.timeOrigin + performance.now()]); if (counts.ran.length > 3000) counts.ran.shift(); };');
   // The page's sound glue stands behind the build's `SOUND`, here set: a seed removes the whole statement.

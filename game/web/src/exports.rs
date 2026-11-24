@@ -17,20 +17,21 @@ macro_rules! export {
         use $crate::Session as WebSession;
         $crate::calls! {
             make(s) -> u32 = s.make::<$game>();
-            load(s) -> u32 = s.load::<$game>();
+            load(s) -> u32 = s.load();
             allocate(s, len: u32) -> *mut u8 = s.allocate(len);
             attach(s, id: u32, width: f32, height: f32, scale: f32) -> u32 = s.attach(id, width, height, scale);
             resize(s, id: u32, width: f32, height: f32, scale: f32) -> u32 = s.resize(id, width, height, scale);
             detach(s, id: u32) -> u32 = s.detach(id);
             input(s) -> u32 = s.input();
             advance(s, n: u64) -> u32 = s.advance(n);
+            live(s, now: f64) -> u32 = s.live(now);
+            clock(s, how: u32) -> u32 = s.clock(how);
             frame(s, id: u32, phase: f32) -> u32 = s.frame(id, phase);
             report(s, id: u32, phase: f32) -> u32 = s.report(id, phase);
             hash(s) -> u32 = s.hash();
             save(s) -> u32 = s.save();
             state(s) -> u32 = s.state();
             rebuild(s, generation: u32) -> u32 = s.rebuild(generation);
-            wants_frame(s, id: u32) -> u32 = s.wants_frame(id);
             next_tick(s) -> u64 = s.next_tick();
             panicked(s) -> bool = s.panicked();
             message(s) -> *const u8 = s.message_bytes().as_ptr();

@@ -78,6 +78,7 @@ grow = [
   [1, "The navigation-forms unit builds the Exact CLI in the shared build directory."],
   [1, "The navigation and forms browser journey prepares the static publisher in the shared build directory."],
   [1, "The tile crate's rows and the store and core rows add writers that each build in their own workspace's build directory."],
+  [1, "The session crate's rows and the web, native and core rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

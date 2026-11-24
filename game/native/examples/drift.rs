@@ -1,8 +1,8 @@
 //! The fixture in a window: `cargo run -p exact-game-native --example drift`.
 //! The arrow keys or A and D move the first body; a click is recorded where it lands.
-use exact_game_core::{Identity, Player};
+use exact_game_core::Player;
 use exact_game_native::{run, Bindings, Options, Renderer, Start};
-use exact_game_web_fixture::{Args, Drift};
+use exact_game_web_fixture::{Args, Drift, IDENTITY};
 
 fn producers(renderer: &mut Renderer) {
     renderer.add(exact_game_drift::sprites());
@@ -21,8 +21,7 @@ fn main() -> std::process::ExitCode {
             .bind_action(Player(0), action, key)
             .expect("distinct keys");
     }
-    // The fixture reads no simulation content; its logic digest is not yet published.
-    let start = Start::new(Identity::default(), Args::default());
+    let start = Start::new(IDENTITY, Args::default());
     let start = start.seed(exact_game_drift::SEED).producers(producers);
     run::<Drift>(Options {
         title: "Drift",

@@ -5,11 +5,9 @@ import { decodeReport, encode } from './wire.mjs';
 import { record } from './record.mjs';
 import { input, argumentsShape, tickRate, seed } from './schema.mjs';
 
-const cap = 4, step = 1000 / tickRate;
 export function serve() {
 let wasm, pointer, device, submitFrame, raw, refusals, names, held = true, suspended = false, failed = false;
-let resting = false;
-let callback, last = 0, remainder = 0, inputPending = false, submission = 0n, heard;
+let callback, submission = 0n, heard;
 let chain = Promise.resolve();
 const output = () => new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wasm.output_len(pointer));
 // The refusal table is fetched at the first refusal that needs it, once while it is
@@ -45,7 +43,7 @@ const invoke = (name, ...args) => {
   catch (error) { if (wasm.panicked(pointer)) throw poisoned(); throw error; }
 };
 const read = name => { invoke(name); return JSON.parse(new TextDecoder().decode(output())); };
-const state = () => { const s = read('state'); if (s.game.x_bits !== undefined) { const b = new ArrayBuffer(4), v = new DataView(b); v.setUint32(0, s.game.x_bits, true); s.game.x = v.getFloat32(0, true); delete s.game.x_bits; } return { ...s, ...s.game, cap }; };
+const state = () => { const s = read('state'); if (s.game.x_bits !== undefined) { const b = new ArrayBuffer(4), v = new DataView(b); v.setUint32(0, s.game.x_bits, true); s.game.x = v.getFloat32(0, true); delete s.game.x_bits; } return { ...s, ...s.game }; };
 const put = bytes => {
   if (wasm.panicked(pointer)) throw poisoned();
   const ptr = wasm.allocate(pointer, bytes.length); if (!ptr) throw refused();
@@ -69,7 +67,12 @@ const drain = async () => {
   }
   return true;
 };
-const advance = n => { invoke('advance', BigInt(n)); SOUND && heard?.take(); };
+const ran = n => { SOUND && heard?.take(); };
+// The pixels of the target the session made for a view: what attach and resize leave.
+const pixels = () => { const o = output(), v = new DataView(o.buffer, o.byteOffset, 8); return [v.getUint32(0, true), v.getUint32(4, true)]; };
+const advance = n => { invoke('advance', BigInt(n)); ran(n); };
+// The session's turn: whether to draw, whether its clock now rests, the phase and the ticks run.
+const turn = () => { const o = output(), v = new DataView(o.buffer, o.byteOffset, o.byteLength); return { draw: o[0] & 1, rest: o[0] & 2, phase: v.getFloat32(1, true), ticks: v.getUint32(5, true) }; };
 async function draw(phase, inspect = true) {
   submitFrame(++submission, 0, phase);
   const digest = inspect ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', output()))].map(b => b.toString(16).padStart(2, '0')).join('') : null;
@@ -78,23 +81,20 @@ async function draw(phase, inspect = true) {
   invoke('report', 0, phase); const report = decodeReport(output()), s = state();
   return { digest, report, hash: s.hash, state: s };
 }
-const wants = () => { const value = wasm.wants_frame(pointer, 0); if (value > 1) throw Error('view unavailable; fix: attach the view'); return !!value; };
 const schedule = () => {
   if (!held && !suspended && !failed && callback === undefined) callback = requestAnimationFrame(now => {
     callback = undefined; enqueue(() => live(now));
   });
 };
+// The session's clock computes the ticks due, the phase and rest; the worker gives it the time.
 async function live(now) {
   if (held || suspended || failed) return;
-  if (resting) { last = now; remainder = 0; resting = false; }
-  remainder += Math.min(Math.max(0, now - last), cap * step); last = now;
-  const due = Math.min(cap, Math.floor(remainder / step)); remainder -= due * step;
-  if (due) { advance(due); inputPending = false; }
-  const changed = wants();
-  if (changed) await draw(remainder / step, false);
-  if (changed || wants() || inputPending) schedule(); else resting = true;
+  invoke('live', now); const turned = turn();
+  if (turned.ticks) ran(turned.ticks);
+  if (turned.draw) await draw(turned.phase, false);
+  if (!turned.rest) schedule();
 }
-const wake = () => { inputPending = true; schedule(); };
+const wake = () => { invoke('clock', 2); schedule(); };
 function watchLoss() {
   const generation = device.generation();
   device.lost().then(() => enqueue(async () => {
@@ -123,31 +123,30 @@ async function dispatch(data) {
       put(bytes); invoke('make');
       // Only a game that registers sound fetches it (`SOUND` is the build's).
       if (SOUND) heard = (await import('./sound-worker.mjs')).worker(wasm, pointer, tickRate);
-      canvas.width = facts.width; canvas.height = facts.height;
-      await device.attach(0, canvas); invoke('attach', 0, facts.width, facts.height, facts.ratio);
-      held = options.held ?? false; last = performance.now(); await draw(1, false); watchLoss(); wake(); return SOUND ? { ...state(), sound: true } : state();
+      invoke('attach', 0, facts.width, facts.height, facts.ratio); [canvas.width, canvas.height] = pixels();
+      await device.attach(0, canvas);
+      held = options.held ?? false; await draw(1, false); watchLoss(); wake(); return SOUND ? { ...state(), sound: true } : state();
     }
     case 'input':
-      put(encode({ at: wasm.next_tick(pointer), player: 0, kind: data.kind }, input)); invoke('input'); inputPending = true; wake(); return;
+      put(encode({ at: wasm.next_tick(pointer), player: 0, kind: data.kind }, input)); invoke('input'); schedule(); return;
     case 'advance':
       if (suspended) throw Error('session suspended; fix: resume before advancing');
       if (!held) throw Error('clock live; fix: hold it before explicit advance');
       if (!Number.isSafeInteger(data.n) || data.n < 0) throw Error('invalid tick count; fix: use a nonnegative integer');
-      advance(data.n); inputPending = false; return state();
+      advance(data.n); return state();
     case 'draw': return draw(data.phase);
     case 'resize': {
       const { width, height, ratio } = data.facts;
-      if (width > raw.limits.maxTextureDimension2D || height > raw.limits.maxTextureDimension2D) throw Error('size exceeds device limit; fix: use a smaller surface');
-      invoke('resize', 0, width, height, ratio); await device.resize(0, width, height);
+      invoke('resize', 0, width, height, ratio); await device.resize(0, ...pixels());
       if (!held) { await draw(1, false); wake(); } return;
     }
     case 'clock':
       if (!['held', 'live'].includes(data.value)) throw Error('unknown clock; fix: choose held or live');
-      stopCallback(); held = data.value === 'held'; last = performance.now(); remainder = 0; resting = false; wake(); return state();
-    case 'suspend': stopCallback(); suspended = data.value; last = performance.now(); remainder = 0; resting = false; if (!suspended) wake(); return state();
+      stopCallback(); held = data.value === 'held'; invoke('clock', 3); schedule(); return state();
+    case 'suspend': stopCallback(); suspended = data.value; invoke('clock', 3); if (!suspended) schedule(); return state();
     case 'state': return state();
     case 'save': invoke('save'); return [...output()];
-    case 'load': put(Uint8Array.from(data.bytes)); invoke('load'); inputPending = false; SOUND && heard?.take(); wake(); return state();
+    case 'load': put(Uint8Array.from(data.bytes)); invoke('load'); SOUND && heard?.take(); wake(); return state();
     case 'barrier': return;
     case 'stop': stopCallback(); device.free(); wasm.session_free(pointer); return;
     // Test message seam.

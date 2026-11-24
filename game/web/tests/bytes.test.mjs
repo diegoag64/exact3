@@ -51,9 +51,9 @@ import {
 
 describe('delivery byte table', () => {
   test('refuses zero or two session call drivers', () => {
-    assert.doesNotThrow(() => assertOneCallDriver(['<exact_game_web::Session>::call_driver']));
+    assert.doesNotThrow(() => assertOneCallDriver(['<exact_game_session::Session>::call_driver']));
     assert.throws(() => assertOneCallDriver([]), /one Session call driver/);
-    assert.throws(() => assertOneCallDriver(['<exact_game_web::Session>::call_driver', '<exact_game_web::Session>::call_driver']), /one Session call driver/);
+    assert.throws(() => assertOneCallDriver(['<exact_game_session::Session>::call_driver', '<exact_game_session::Session>::call_driver']), /one Session call driver/);
   });
 
   test('refuses a seeded ordered-map body over its ceiling', () => {

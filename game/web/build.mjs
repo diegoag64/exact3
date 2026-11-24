@@ -163,7 +163,7 @@ export function assertOrderedSpatialOnly(names) {
   assert.deepEqual(other, [], `non-spatial ordered map bodies linked: ${other.join(', ')}`);
 }
 export const refusalSources = [
-  ['game/data/src/refusal.rs', 3], ['game/web/src/refusal.rs', 60], ['game/2d/src/refusal.rs', 33],
+  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 65], ['game/2d/src/refusal.rs', 33],
   ['game/render-core/src/refusal.rs', 55], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 11],
   ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
@@ -179,7 +179,7 @@ export function refusalTable(source, expected = 14) {
 }
 /** A game nothing reads the deliveries of links no delivery queue: making a reader installs it. */
 export function assertNoDeliveryQueue(game, names) {
-  const found = names.filter(name => name.includes('exact_game_web::deliver::'));
+  const found = names.filter(name => name.includes('exact_game_session::deliver::'));
   assert.deepEqual(found, [], `${game} makes no reader and its wasm links the delivery queue (${found.length} functions); fix: reach the queue only from Session::reader`);
 }
 /** A game's page JavaScript with every `SOUND` gate deleted whole, the form a silent game's bundles must equal. */
@@ -188,7 +188,7 @@ export function withoutSound(source) {
   assert(!/(?<!`)\bSOUND\b(?!`)/.test(out), 'a SOUND gate is in no form withoutSound deletes; fix: write it as `SOUND && call;`, `if (SOUND …) statement;`, `const x = SOUND …;` or `SOUND ? { … } : value`');
   return out;
 }
-export function assertOneCallDriver(names) { assert.equal(names.filter(name => name.includes('exact_game_web::Session>::call_driver')).length, 1, 'delivery must have one Session call driver'); }
+export function assertOneCallDriver(names) { assert.equal(names.filter(name => name.includes('exact_game_session::Session>::call_driver')).length, 1, 'delivery must have one Session call driver'); }
 export function functionKind(name) {
   if (name.includes('alloc::collections::btree')) return 'ordered map';
   if (name.includes('core::slice::sort')) return 'slice sort';

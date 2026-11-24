@@ -2,7 +2,7 @@
 //! a display that only counts, and the example programs.
 #![allow(dead_code)]
 
-use exact_game_core::{Game, Identity, Player};
+use exact_game_core::{Game, Player};
 use exact_game_native::{shared, Bindings, Command, Display, Event, Gpu, Note, Options};
 use exact_game_native::{Renderer, Renewal, Screen, Seed, Shared, Shown, Start, Time};
 use exact_gpu_device::{Capabilities, Command as Do, Device, Frame, PresentTarget, Reply};
@@ -40,7 +40,7 @@ pub fn drift_as<G: Game<Args = DriftArgs>>(args: DriftArgs) -> Options<G> {
     ] {
         bindings.bind_action(Player(0), action, key).unwrap();
     }
-    let start = Start::new(Identity::default(), args);
+    let start = Start::new(exact_game_web_fixture::IDENTITY, args);
     let start = start
         .seed(exact_game_drift::SEED)
         .producers(drift_producers);
@@ -64,7 +64,7 @@ pub fn lantern_with(paused: bool) -> Options<exact_game_lantern_field::LanternFi
         ..Default::default()
     };
     let producers: fn(&mut Renderer) = |r| r.add(exact_game_lantern_field::sprites());
-    let start = Start::new(Identity::default(), args);
+    let start = Start::new(exact_game_lantern_field::IDENTITY, args);
     let start = start.seed(0x1a17_3f13).producers(producers);
     let bindings = exact_game_lantern_field::bindings();
     Options {
@@ -655,8 +655,8 @@ pub fn adapter(test: &str) -> bool {
 }
 
 /// The first drift body's position on x.
-pub fn first_x<G: Game>(host: &exact_game_native::Host<G>) -> f32 {
-    let world = host.sim().world();
+pub fn first_x(world: &exact_game_native::World) -> f32 {
+    let world = world.sim().world();
     let first = world
         .query::<&exact_game_drift::Body>()
         .iter()

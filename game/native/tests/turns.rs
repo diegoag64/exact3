@@ -8,7 +8,7 @@ use common::*;
 use exact_game_core::Game;
 use exact_game_core::PointerPhase;
 use exact_game_input::PointerButton;
-use exact_game_native::{shared, Display, Event, Gpu, Host, Next, Note, Renewal, Seed, Side};
+use exact_game_native::{shared, Display, Event, Gpu, Next, Note, Renewal, Seed, Side};
 use exact_game_native::{Summary, World, VIEW};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -38,11 +38,7 @@ const STILL: DriftArgs = DriftArgs {
     panic_at: 0,
 };
 
-fn world(
-    args: DriftArgs,
-    seed: Option<Seed>,
-    display: Box<dyn Display>,
-) -> Result<World<Drift>, String> {
+fn world(args: DriftArgs, seed: Option<Seed>, display: Box<dyn Display>) -> Result<World, String> {
     world_of(drift(args), seed, display)
 }
 
@@ -50,14 +46,14 @@ fn world_of<G: Game>(
     options: exact_game_native::Options<G>,
     seed: Option<Seed>,
     display: Box<dyn Display>,
-) -> Result<World<G>, String> {
-    let mut host = Host::seeded_new(options.start, seed)?;
-    host.attach(VIEW, [544.0, 544.0], 1.0)?;
-    World::new(host, options.bindings, display)
+) -> Result<World, String> {
+    let mut session = options.start.session(seed)?;
+    session.attach(VIEW, [544.0, 544.0], 1.0)?;
+    Ok(World::new(session, options.bindings, display)?.seeded(seed))
 }
 
 /// Runs a world in simulated time until `time` closes it.
-fn simulate<G: Game>(world: World<G>, time: Simulated) -> Result<Summary, String> {
+fn simulate(mut world: World, time: Simulated) -> Result<Summary, String> {
     let (_events, rx) = mpsc::channel();
     match world.run_by(rx, time) {
         Note::Closed(summary) => Ok(summary),
@@ -66,7 +62,7 @@ fn simulate<G: Game>(world: World<G>, time: Simulated) -> Result<Summary, String
 }
 
 /// Turns until the world rests, at most a second of turns; the turns' answers.
-fn settle(world: &mut World<Drift>, now: &mut Duration) -> Result<Vec<Next>, String> {
+fn settle(world: &mut World, now: &mut Duration) -> Result<Vec<Next>, String> {
     let mut turns = vec![];
     for _ in 0..60 {
         *now += TICK;
@@ -79,7 +75,7 @@ fn settle(world: &mut World<Drift>, now: &mut Duration) -> Result<Vec<Next>, Str
 }
 
 /// The same size again: the view's target is made again and a frame is wanted.
-fn touch(world: &mut World<Drift>) -> Check {
+fn touch(world: &mut World) -> Check {
     world.apply(Event::Size([544, 544], 1.0))
 }
 
@@ -162,7 +158,7 @@ fn covered(seed: Option<Seed>) -> Check {
     let mut world = world_moving(seed, &count)?;
     for hide in [Event::Visible(false), zero()] {
         world.apply(hide)?;
-        let (submitted, ticked) = (count.frames(), world.host.sim().tick().0);
+        let (submitted, ticked) = (count.frames(), world.sim().tick().0);
         for _ in 0..120 {
             now += TICK / 2;
             let next = world.turn(now)?;
@@ -171,7 +167,7 @@ fn covered(seed: Option<Seed>) -> Check {
                 "a moving covered world's turn gave {next:?}"
             );
         }
-        let ran = world.host.sim().tick().0 - ticked;
+        let ran = world.sim().tick().0 - ticked;
         ensure!(
             (59..=61).contains(&ran) && count.frames() == submitted,
             "covered for a second, a moving world ran {ran} ticks and submitted {} frames",
@@ -187,7 +183,7 @@ fn zero() -> Event {
     Event::Size([0, 0], 1.0)
 }
 
-fn world_moving(seed: Option<Seed>, count: &Count) -> Result<World<Drift>, String> {
+fn world_moving(seed: Option<Seed>, count: &Count) -> Result<World, String> {
     world(DriftArgs::default(), seed, Box::new(count.clone()))
 }
 
@@ -244,7 +240,7 @@ fn on_display<G: Game<Args = DriftArgs>>(
     world.apply(Event::Period(p))?;
     world.timing = true;
     // One tick first, so that a moving world has motion to show at every turn.
-    world.host.advance(1);
+    world.session.advance(1)?;
     let summary = simulate(world, time)?;
     let holding = holding.lock().unwrap().clone();
     Ok((count, summary, holding))
@@ -598,7 +594,7 @@ fn unreachable(seed: Option<Seed>) -> Check {
     let (events, rx) = mpsc::channel::<Event>();
     drop(events);
     // Seeded, the world turns until the simulated time gives up on it.
-    let world = world(DriftArgs::default(), seed, Box::new(Count::default()))?;
+    let mut world = world(DriftArgs::default(), seed, Box::new(Count::default()))?;
     let note = world.run_by(rx, Simulated::new(Duration::from_secs(10), vec![]));
     let turns = match &note {
         Note::Closed(summary) => summary.turns,

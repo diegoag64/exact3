@@ -168,10 +168,21 @@ fn at(translation: Vec3) -> Pose {
         ..Pose::IDENTITY
     }
 }
+/// The game's identity (LLP 1183.000 F7), which its saves carry and a load checks:
+/// the number of its logic, which changes when a change makes an older save mean
+/// something else. It reads no simulation content. Its page and its window give
+/// this one.
+pub const IDENTITY: Identity = Identity {
+    logic: 0x736f_756e_6401,
+    content: 0,
+};
 impl WebGame for Sounding {
     fn producers(r: &mut Renderer) {
         r.add(exact_game_drift::sprites());
         r.add(exact_game_drift::meshes());
+    }
+    fn identity() -> Identity {
+        IDENTITY
     }
 }
 exact_game_web::export!(Sounding);

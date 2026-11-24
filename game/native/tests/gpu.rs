@@ -7,7 +7,7 @@ mod common;
 use common::*;
 use exact_game_core::Game;
 use exact_game_native::{
-    held, Command, Display, Event, Gpu, Host, Next, Options, Seed, Shown, World, VIEW,
+    held, Command, Display, Event, Gpu, Next, Options, Seed, Shown, World, VIEW,
 };
 use exact_gpu_device::Frame;
 use std::collections::BTreeMap;
@@ -68,8 +68,8 @@ fn picture<G: Game>(
     command: &Command,
     colours: &[[u8; 4]],
 ) -> Result<held::Drawn, String> {
-    let (world, drawn) = held::run(options, command)?;
-    held::write(command, &world, &drawn)?;
+    let (mut world, drawn) = held::run(options, command)?;
+    held::write(command, &mut world, &drawn)?;
     let picture = drawn.picture.clone().ok_or("no picture was read back")?;
     agrees(&picture, &drawn, colours)?;
     let (size, shot) = unpng(&std::fs::read(command.screenshot.as_ref().unwrap()).unwrap());
@@ -270,8 +270,8 @@ fn loss(trouble: Trouble, seed: Option<Seed>) -> Check {
         rest: true,
         ..DriftArgs::default()
     });
-    let mut host = Host::seeded_new(options.start, seed)?;
-    host.attach(VIEW, [544.0, 544.0], 1.0)?;
+    let mut session = options.start.session(seed)?;
+    session.attach(VIEW, [544.0, 544.0], 1.0)?;
     let (cause, pictures) = (
         Arc::new(Mutex::new(Trouble::Nothing)),
         Arc::new(Mutex::new(vec![])),
@@ -283,9 +283,9 @@ fn loss(trouble: Trouble, seed: Option<Seed>) -> Check {
         trouble: cause.clone(),
         pictures: pictures.clone(),
     };
-    let mut world = World::new(host, options.bindings, Box::new(display))?;
+    let mut world = World::new(session, options.bindings, Box::new(display))?.seeded(seed);
     let (mut now, step) = (Duration::ZERO, Duration::from_nanos(16_666_667));
-    let mut settle = |world: &mut World<Drift>| -> Check {
+    let mut settle = |world: &mut World| -> Check {
         for _ in 0..60 {
             now += step;
             if world.turn(now)? == Next::Wait {
@@ -417,8 +417,8 @@ fn pictures(rest: bool, lose_at: u32, seed: Option<Seed>) -> Result<Pictures, St
         rest,
         ..DriftArgs::default()
     });
-    let mut host = Host::seeded_new(options.start, seed)?;
-    host.attach(VIEW, [544.0, 544.0], 1.0)?;
+    let mut session = options.start.session(seed)?;
+    session.attach(VIEW, [544.0, 544.0], 1.0)?;
     let time = Simulated::new(Duration::from_millis(400), vec![]);
     let mut gpu = Gpu::offscreen([544, 544])?;
     gpu.seed = seed;
@@ -429,9 +429,9 @@ fn pictures(rest: bool, lose_at: u32, seed: Option<Seed>) -> Result<Pictures, St
         now: time.now.clone(),
         pictures: pictures.clone(),
     };
-    let mut world = World::new(host, options.bindings, Box::new(display))?;
+    let mut world = World::new(session, options.bindings, Box::new(display))?.seeded(seed);
     world.apply(Event::Period(Duration::from_millis(20)))?;
-    world.host.advance(1);
+    world.session.advance(1)?;
     let (_events, rx) = std::sync::mpsc::channel();
     match world.run_by(rx, time) {
         exact_game_native::Note::Closed(_) => {}

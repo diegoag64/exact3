@@ -178,6 +178,12 @@ impl WebGame for Probe {
         r.add(DrawProbe::<ProbeDraw>::new("probe"));
         r.add(DrawProbe::<OverflowDraw>::new(LONG_NAME));
     }
+    fn identity() -> Identity {
+        Identity {
+            logic: 0x7072_6f62_6501,
+            content: 0,
+        }
+    }
 }
 
 exact_game_web::export!(Probe);

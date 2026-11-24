@@ -627,16 +627,26 @@ What goes wrong: constructing with `Scenario::named` but no start is refused as 
 
 The one thing to know is that `export!` supplies the wasm ABI, while the JavaScript shell owns the browser clock, device, surface, and raw event mapping.
 
-Implement `WebGame::producers`, then invoke `exact_game_web::export!(Game)` once. The current shell does not read `Bindings`. Its keyboard table is `ArrowRight/KeyD → right`, `ArrowLeft/KeyA → left`, and `Space → gust`; pointer events are forwarded as raw `Pointer` input. Keep that table synchronized manually with the actions your tick reads.
+Implement `WebGame::producers` and `WebGame::identity`, which has no default (the window's start gives the same identity), then invoke `exact_game_web::export!(Game)` once. The current shell does not read `Bindings`. Its keyboard table is `ArrowRight/KeyD → right`, `ArrowLeft/KeyA → left`, and `Space → gust`; pointer events are forwarded as raw `Pointer` input. Keep that table synchronized manually with the actions your tick reads.
 
 A page opened with a live clock advances from `performance.now()`. Switch to `game.clock("held")` before deterministic `advance(n)`. Build delivery with `bun game/web/build.mjs --check`. It uses `nightly-2026-08-21`, rebuilds `std` for size, and uses immediate-abort panics. The nightly Brotli record is 154,255 bytes and the hard ceiling is 163,840; the build prints the measured raw, gzip, and Brotli bytes and refuses a moved record.
 
 ```rust
 use exact_game_web::{Renderer, WebGame};
 
+/// The game's identity, which a save carries and a load checks: the number of its
+/// logic; it reads no simulation content. Its page and its window give this one.
+pub const IDENTITY: Identity = Identity {
+    logic: 0x6775_6964_6501,
+    content: 0,
+};
+
 impl WebGame for GuideGame {
     fn producers(renderer: &mut Renderer) {
         renderer.add(sprites());
+    }
+    fn identity() -> Identity {
+        IDENTITY
     }
 }
 
@@ -658,8 +668,7 @@ use exact_game_native::Options;
 
 /// `fn main() -> std::process::ExitCode { exact_game_native::run(window()) }`
 pub fn window() -> Options<GuideGame> {
-    // The guide's game reads no simulation content; its logic digest is not published.
-    let start = exact_game_native::Start::new(Identity::default(), GuideArgs::default());
+    let start = exact_game_native::Start::new(IDENTITY, GuideArgs::default());
     let start = start.seed(11).producers(|r| r.add(sprites()));
     Options {
         title: "Guide",

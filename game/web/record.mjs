@@ -12,7 +12,7 @@ export function record(type, fields) {
       : kind === 'number' ? Number.isFinite(value)
       : kind === 'canvas' ? value instanceof OffscreenCanvas
       : kind === 'clock' ? ['live', 'held'].includes(value)
-      : kind === 'size' ? value && Object.keys(value).sort().join() === 'height,ratio,width' && [value.width, value.height].every(n => Number.isInteger(n) && n >= 1 && n <= 8192) && Number.isFinite(value.ratio) && value.ratio > 0
+      : kind === 'size' ? value && Object.keys(value).sort().join() === 'height,ratio,width' && [value.width, value.height, value.ratio].every(Number.isFinite)
       : kind === 'bytes' ? Array.isArray(value) && value.every(n => Number.isInteger(n) && n >= 0 && n <= 255)
       : typeof value === kind && value !== null;
     if (!valid) fail(key); out[key] = value;

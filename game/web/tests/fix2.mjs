@@ -44,7 +44,8 @@ async function encoderCase({ schema, bodies, surfaceOnly }) {
     const creation = index => encodeWire({ commands: [{ name: 'CreateBuffer', handle: { index, generation: d.generation() }, desc: { size: 4n, usage: 8 } }], bytes: new Uint8Array() }, schema, schema.record);
     d.submit_bytes(3n, creation(900000));
     // Resize makes the queued frame stage too: it must not copy its arena twice.
-    check(w.resize(p, 0, 544, 544, 2) === 0, 'queued resize'); w.advance(p, 1n);
+    // A resize takes CSS pixels at a ratio: 272 at 2 keeps the canvas's 544 pixels.
+    check(w.resize(p, 0, 272, 272, 2) === 0, 'queued resize'); w.advance(p, 1n);
     b.draw(4n, 0, 0.25); const length = w.output_len(p);
     const queuedCopies = copies, queuedBytes = copied;
     const oldMemory = w.memory.buffer; w.allocate(p, oldMemory.byteLength + 1024 * 1024);

@@ -1,8 +1,8 @@
 //! The native host (LLP 1183 D10, §8 S0 c): one world in a window.
 //!
 //! The window's event loop runs on the main thread and only forwards plain values
-//! ([`Event`]) down a channel. A world thread owns the [`Host`] (the `Sim`, the
-//! `Renderer`, the view), the device and the surface; it waits for the display,
+//! ([`Event`]) down a channel. A world thread owns the session (the `Sim`, the
+//! `Renderer`, the view, the clock), the device and the surface; it waits for the display,
 //! then admits input, ticks, encodes and presents, serially, and sends one
 //! [`Note`] back when it ends. A
 //! resize is a value like any other: the world applies the last size of a turn
@@ -13,20 +13,19 @@
 //! agent or a check gets the same frames from every run of one script.
 #![forbid(unsafe_code)]
 
-mod clock;
 mod display;
 pub mod held;
-mod host;
+mod start;
 mod window;
 mod world;
 
-pub use clock::Clock;
 pub use display::{shared, Gpu, Renewal, Screen, Shared, Surfaces};
 pub use exact_game_input::Bindings;
-pub use exact_game_render_core::Renderer;
-pub use host::{Host, Seat, Start};
+pub use exact_game_session::{Clock, Reader, Renderer, Session};
+pub use start::Start;
 pub use window::Side;
-pub use world::{Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed, World, VIEW};
+pub use world::{Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed};
+pub use world::{World, VIEW};
 
 use exact_game_core::Game;
 use std::path::PathBuf;
@@ -46,6 +45,23 @@ macro_rules! seeds {
             fn named(name: &str) -> Option<Seed> {
                 [$(Seed::$seed),*].into_iter().find(|s| format!("{s:?}") == name)
             }
+
+            /// The session's seed of the same mutation, for those the session makes.
+            #[cfg(debug_assertions)]
+            pub(crate) fn shared(self) -> Option<exact_game_session::Seed> {
+                use exact_game_session::Seed as S;
+                Some(match self {
+                    Seed::WallPhase => S::WallPhase,
+                    Seed::TargetInPoints => S::TargetInPoints,
+                    Seed::ResizeIgnoresScale => S::ResizeIgnoresScale,
+                    Seed::LoadStartsOver => S::LoadStartsOver,
+                    Seed::IdentityDropped => S::IdentityDropped,
+                    Seed::LoadAnyIdentity => S::LoadAnyIdentity,
+                    Seed::CapsTheSum => S::CapsTheSum,
+                    Seed::ReadsGoBack => S::ReadsGoBack,
+                    _ => return None,
+                })
+            }
         }
     };
 }
@@ -59,7 +75,8 @@ seeds! {
     PollsAtRest, ContactKeepsPress, ResumeUnchecked, StaleOutcome, ReadbackDone, RenewsUnasked,
     RenewalFailureKept, RetiredKept, QueuedKept, ConstructionDrops, ClosesEarly, WaitsAfterEncode,
     BlitTransposed, HoldKept, OutcomeDropped, TicksTwice, TicksSkipped, HeldSkipsReady,
-    InputDropped, MailboxUnpaced, AcquireLossStops, StaleAcquire, RestsOwed,
+    InputDropped, MailboxUnpaced, AcquireLossStops, StaleAcquire, RestsOwed, QueueAlways,
+    HeldMakesTwice,
 }
 
 /// What a game gives the host: its title, its start, its bindings and its view's
@@ -150,7 +167,7 @@ pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
     let started = Instant::now();
     let result = Command::parse(std::env::args().skip(1)).and_then(|command| match command {
         Command { held: true, .. } if !command.window => held::run(&options, &command)
-            .and_then(|(world, drawn)| held::write(&command, &world, &drawn))
+            .and_then(|(mut world, drawn)| held::write(&command, &mut world, &drawn))
             .map(|out| print!("{out}")),
         Command {
             offscreen: true, ..
@@ -225,9 +242,11 @@ pub(crate) fn report(note: Note, started: Instant) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts the world thread. The display, the world and its device are made there;
-/// `tell` carries the world's notes to the window's thread.
-pub(crate) fn spawn<G: Game<Args: Send>>(
+/// Starts the world thread. The display, the world and its device are made there,
+/// once each; `tell` carries the world's notes to the window's thread. A start's
+/// consumer is made there too, and served by the world's loop.
+#[doc(hidden)]
+pub fn spawn<G: Game<Args: Send>>(
     options: Options<G>,
     command: &Command,
     display: impl FnOnce([u32; 2]) -> Result<Box<dyn Display>, String> + Send + 'static,
@@ -241,16 +260,25 @@ pub(crate) fn spawn<G: Game<Args: Send>>(
     let (seed, timing, command) = (command.seed, command.seconds.is_some(), command.clone());
     let body = move || {
         let note = world::caught(|| {
-            let display = display(Host::<G>::pixels(points, scale)?)?;
+            let twice = cfg!(debug_assertions) && seed == Some(Seed::HeldMakesTwice);
+            let made = twice.then(|| options.start.session(seed)).transpose()?;
+            // The display's size is the session's rule, read without a world.
+            let display = display(start::sized(seed).pixels(points, scale)?)?;
+            drop(made);
             if command.held {
                 let window = Some((display, &events));
-                let (world, drawn) = held::run_on(&options, &command, window, &mut Instant::now())?;
-                print!("{}", held::write(&command, &world, &drawn)?);
+                let (mut world, drawn) =
+                    held::run_on(&options, &command, window, &mut Instant::now())?;
+                print!("{}", held::write(&command, &mut world, &drawn)?);
                 return Ok(Note::Closed(Summary::default()));
             }
-            let mut host = Host::seeded_new(options.start, seed)?;
-            host.attach(VIEW, points, scale)?;
-            let mut world = World::new(host, options.bindings, display)?;
+            let mut session = options.start.session(seed)?;
+            session.attach(VIEW, points, scale)?;
+            let mut world = World::new(session, options.bindings, display)?.seeded(seed);
+            if let Some(consumer) = options.start.consumes() {
+                let consumer = world.session.read(|_| consumer())?;
+                world.consume(consumer);
+            }
             world.timing = timing;
             Ok(world.run(events))
         });

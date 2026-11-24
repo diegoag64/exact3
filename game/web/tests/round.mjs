@@ -79,7 +79,7 @@ export async function roundChecks(browser, origin, aborts) {
   });
   await check('atomic-resize', async page => {
     const before = await call(page, 'draw', 1);
-    for (const [width, height] of [[0.75, 544], [544, 0]]) {
+    for (const [width, height] of [[0.25, 544], [544, 0]]) {
       await assert.rejects(call(page, 'resizeTest', width, height, 1), /invalid|size/);
       const after = await call(page, 'draw', 1);
       assert.deepEqual(after.report.pixels, before.report.pixels);

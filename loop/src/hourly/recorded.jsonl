@@ -500,3 +500,4 @@
 {"command":"prepare: cargo build -p exact-cli --bin exact\ncheck: cd apps/navigation-forms || exit; status=0; ../../target/debug/exact test --json || status=$?; ../../target/debug/exact verify --json || status=$?; exit \"$status\"","seconds":0.094,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test web/tests/navigation-forms-browser.test.mjs","build_prepare":"bun install --frozen-lockfile && CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli --bin exact","seconds":75,"build_seconds":0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-tiles","seconds":1.6,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-session","seconds":0.405,"build_seconds":0.0,"evidence":"apportioned"}

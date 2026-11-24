@@ -9,7 +9,7 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 exact-game-core.workspace = true
-exact-game-render-core.workspace = true
+exact-game-session.workspace = true
 exact-gpu-device.workspace = true
 
 [lints.rust]

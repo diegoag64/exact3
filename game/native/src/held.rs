@@ -1,7 +1,7 @@
 //! A held run: a script drives the world with no window and no clock, so two runs
 //! of one script draw the same frames, and the picture is drawn offscreen.
 use crate::world::{Display, Event, Held, Shown, Time, World, VIEW};
-use crate::{Command, Gpu, Host, Options, Seed};
+use crate::{Command, Gpu, Options, Seed};
 use exact_game_core::Tick;
 use exact_game_core::{data, Game, InputEvent, InputKind, Player, Pointer, PointerPhase as Phase};
 use exact_game_input::PointerButton;
@@ -190,7 +190,7 @@ impl Display for () {
 /// the script, drawing at each `draw` and at phase 1 after the last tick. The
 /// picture is drawn on the GPU when a screenshot or a report asks for it. A world
 /// that stays paused is refused with how to resume it.
-pub fn run<G: Game>(options: &Options<G>, command: &Command) -> Result<(World<G>, Drawn), String> {
+pub fn run<G: Game>(options: &Options<G>, command: &Command) -> Result<(World, Drawn), String> {
     run_on(options, command, None, &mut Instant::now())
 }
 
@@ -203,34 +203,39 @@ pub fn run_on<G: Game>(
     command: &Command,
     window: Option<(Box<dyn Display>, &Receiver<Event>)>,
     time: &mut dyn Time,
-) -> Result<(World<G>, Drawn), String> {
+) -> Result<(World, Drawn), String> {
     let (display, events) = window.unzip();
     let text = command.input.as_deref().map(read).transpose()?;
     let lines = script(&String::from_utf8_lossy(&text.unwrap_or_default()))?;
     let mut lines = lines.into_iter().peekable();
-    let mut host = Host::seeded_new(options.start.clone(), command.seed)?;
+    let mut session = options.start.session(command.seed)?;
+    let seeded = |seed| cfg!(debug_assertions) && command.seed == Some(seed);
     let held = match &command.load {
         Some(path) => {
             let bytes = read(path)?;
-            host.load(&bytes)?;
-            let unchecked = host.seeded(Seed::ResumeUnchecked);
-            resume_data(path, &bytes, host.sim().tick().0, unchecked)?
+            session.load(&bytes)?;
+            let unchecked = seeded(Seed::ResumeUnchecked);
+            let tick = session.next_tick().map_or(0, |t| t.0);
+            resume_data(path, &bytes, tick, unchecked)?
         }
         None => vec![],
     };
-    let size = command.size.unwrap_or(options.size);
-    host.attach(VIEW, size, command.scale.unwrap_or(1.0))?;
+    let (size, scale) = (
+        command.size.unwrap_or(options.size),
+        command.scale.unwrap_or(1.0),
+    );
+    session.attach(VIEW, size, scale)?;
     let display: Box<dyn Display> = match (
         display,
         command.screenshot.is_some() || command.report.is_some(),
     ) {
         (Some(display), _) => display,
-        (None, true) => Box::new(Gpu::offscreen(host.seat(VIEW)?.view.size_pixels())?),
+        (None, true) => Box::new(Gpu::offscreen(session.pixels(size, scale)?)?),
         (None, false) => Box::new(()),
     };
-    let mut world = World::new(host, options.bindings.clone(), display)?;
+    let mut world = World::new(session, options.bindings.clone(), display)?.seeded(command.seed);
     world.resume(held);
-    let now = |world: &World<G>| world.host.sim().tick().0;
+    let now = |world: &World| world.sim().tick().0;
     let (start, end) = (now(&world), now(&world) + command.ticks);
     if let Some((at, _)) = lines.next_if(|(at, _)| *at < start) {
         return Err(format!(
@@ -238,11 +243,11 @@ pub fn run_on<G: Game>(
         ));
     }
     let mut frames = vec![];
-    let mut draw = |world: &mut World<G>, phase: f32, read: bool| {
+    let mut draw = |world: &mut World, phase: f32, read: bool| {
         let (mut frame, tick) = (None, now(world));
         let (deadline, skips) = (
             time.now() + Duration::from_secs(10),
-            world.host.seeded(Seed::HeldSkipsReady),
+            world.is(Seed::HeldSkipsReady),
         );
         while time.now() < deadline {
             if skips || world.display.ready()? {
@@ -279,7 +284,7 @@ pub fn run_on<G: Game>(
                         player: Player(0),
                         kind,
                     };
-                    world.host.input(event).map_err(|e| e.to_string())?;
+                    world.session.input(event)?;
                 }
             }
         }
@@ -288,8 +293,8 @@ pub fn run_on<G: Game>(
         if at >= end {
             break;
         }
-        world.host.advance(next - at);
-        if now(&world) == at && !world.host.seeded(Seed::PausedEndsQuietly) {
+        world.session.advance(next - at)?;
+        if now(&world) == at && !world.is(Seed::PausedEndsQuietly) {
             let args = data::encode(options.start.args());
             let args: String = args.iter().map(|b| format!("{b:02x}")).collect();
             return Err(format!("the world is paused at tick {at}, so the {} ticks asked for cannot run; fix: resume it in the script with a line `{at} args <hex>` whose arguments clear the game's pause (the run started with `{args}`)", end - at));
@@ -304,7 +309,7 @@ pub fn run_on<G: Game>(
         ));
     }
     let picture = draw(&mut world, 1.0, true)?;
-    let (report, hash) = (world.host.report(VIEW, 1.0)?, world.host.sim().hash());
+    let (report, hash) = (world.session.report(VIEW, 1.0)?, world.session.hash()?);
     let drawn = Drawn {
         frames,
         picture,
@@ -380,24 +385,20 @@ pub fn png(pixels: &[u8], [width, height]: [u32; 2], flipped: bool) -> Vec<u8> {
 }
 
 /// Writes what a held command asks for; returns what goes to standard output.
-pub fn write<G: Game>(
-    command: &Command,
-    world: &World<G>,
-    drawn: &Drawn,
-) -> Result<String, String> {
+pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<String, String> {
     let write = |path: &Path, bytes: &[u8]| {
         std::fs::write(path, bytes)
             .map_err(|e| format!("{}: {e}; fix: name a writable path", path.display()))
     };
     if let (Some(path), Some(picture)) = (&command.screenshot, &drawn.picture) {
-        let flipped = world.host.seeded(Seed::ScreenshotFlipped);
+        let flipped = world.is(Seed::ScreenshotFlipped);
         write(path, &png(picture, drawn.report.pixels, flipped))?;
     }
     if let Some(path) = &command.report {
         write(path, json(drawn).as_bytes())?;
     }
     if let Some(path) = &command.save {
-        let (save, tick) = (world.host.sim().save(), world.host.sim().tick().0);
+        let (save, tick) = (world.session.save()?, world.sim().tick().0);
         write(path, &save)?;
         write(
             &devices(path),

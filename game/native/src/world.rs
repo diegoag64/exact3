@@ -1,13 +1,22 @@
 //! The world's side: plain events in, then the world ticked, drawn and presented,
 //! serially, on a thread of its own.
-use crate::{Clock, Host, Seed};
-use exact_game_core::{Game, InputEvent, Player, Pointer, PointerPhase as Phase, Tick, ViewId};
+use crate::Seed;
+use exact_game_core::{InputEvent, Player, Pointer, PointerPhase as Phase, Sim, Tick, ViewId};
 use exact_game_input::{Bindings, ConnectionId, Device, Hub, PointerButton, RawEvent};
+use exact_game_session::{Reader, Session, Turn, Unread};
 use exact_gpu_device::Frame;
 use exact_gpu_wgpu::Presented;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
+
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+
+fn nanos(time: Duration) -> u64 {
+    time.as_secs()
+        .saturating_mul(NANOS_PER_SECOND)
+        .saturating_add(u64::from(time.subsec_nanos()))
+}
 
 /// The one view a native host draws.
 pub const VIEW: ViewId = ViewId(0);
@@ -33,6 +42,9 @@ pub enum Event {
     Period(Duration),
     /// The window asks to be drawn: a frame owed is drawn, a shown one is not.
     Redraw,
+    /// The app left the foreground (true) or came back: a suspended world does not
+    /// tick or draw, and the time away is not played (LLP 1183.000 F8).
+    Suspend(bool),
     Close,
 }
 
@@ -60,6 +72,8 @@ pub struct Timed {
     /// The tick that input read then is stamped with, and the ticks run when the
     /// frame was drawn: the frame shows the input of every tick before the second.
     pub ticks: [u64; 2],
+    /// The phase the frame was drawn at.
+    pub phase: f32,
 }
 
 /// What a live world did, for a timing report. Only a timing run (`--seconds`)
@@ -168,7 +182,7 @@ fn units(points: f64, away: bool) -> i32 {
 }
 
 /// Runs `f`, turning a panic into its message. A refusal is shown here on standard
-/// error; a panic was shown by the panic hook. Either is shown once.
+/// error; a panic, by the panic hook too.
 pub(crate) fn caught<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let text = |p: &dyn std::any::Any| -> Option<String> {
         let text = p.downcast_ref::<String>().cloned();
@@ -199,12 +213,11 @@ pub enum Next {
 /// What holds of a world between turns.
 #[derive(Default)]
 struct On {
-    resting: bool,
-    input: bool,
     /// A frame was drawn that did not reach the screen.
     owed: bool,
     covered: bool,
     minimised: bool,
+    suspended: bool,
     closed: bool,
     /// The display's period, and the last size given, not yet followed.
     period: Duration,
@@ -215,45 +228,110 @@ struct On {
     acquired: Option<(Presented, u64)>,
 }
 
-/// A world: the host, player zero's devices under the game's bindings, a clock
-/// and where it presents. A repaint is owed from a frame that was not presented
-/// until one is.
-pub struct World<G: Game> {
-    pub host: Host<G>,
+/// What a window's loop hands what left the world, once a turn, after the ticks
+/// it ran are confirmed: a sound device, say. It is made on the world's thread.
+pub type Consumer = Box<dyn FnMut(&Sim, Unread<'_>)>;
+
+/// A world: the session, player zero's devices under the game's bindings, and
+/// where it presents. A repaint is owed from a frame that was not presented until
+/// one is.
+pub struct World {
+    pub session: Session,
     pub display: Box<dyn Display>,
     /// Keep each frame's times (a bounded timing run).
     pub timing: bool,
     hub: Hub,
-    clock: Clock,
     held: Vec<Held>,
     on: On,
     summary: Summary,
+    consumer: Option<(Reader, Consumer)>,
+    turned: Option<Turn>,
+    #[doc(hidden)]
+    pub seed: Option<Seed>,
 }
 
-impl<G: Game> World<G> {
+impl World {
+    /// The world `session` holds, with a view attached, under `bindings`, shown on
+    /// `display`.
     pub fn new(
-        host: Host<G>,
+        session: Session,
         bindings: Bindings,
         display: Box<dyn Display>,
     ) -> Result<Self, String> {
-        let clock = Clock::live(host.sim().world().hz(), 4);
-        // The start is an input: the clock runs at least until the first tick.
-        let mut on = On::default();
-        (on.input, on.period) = (true, Duration::from_nanos(16_666_667));
+        let on = On {
+            period: Duration::from_nanos(16_666_667),
+            ..On::default()
+        };
         let (hub, held, summary) = (Hub::new(bindings), vec![], Summary::default());
         let mut world = World {
-            host,
+            session,
             display,
             timing: false,
             hub,
-            clock,
             held,
             on,
             summary,
+            consumer: None,
+            turned: None,
+            seed: None,
         };
         world.summary.display = world.display.describe();
-        world.join(world.host.sim().tick())?;
+        world.join(world.sim().tick())?;
         Ok(world)
+    }
+
+    #[doc(hidden)]
+    pub fn seeded(self, seed: Option<Seed>) -> Self {
+        World { seed, ..self }
+    }
+
+    pub(crate) fn is(&self, seed: Seed) -> bool {
+        cfg!(debug_assertions) && self.seed == Some(seed)
+    }
+
+    /// The world the session holds.
+    ///
+    /// # Panics
+    /// Once a panic poisoned the session.
+    pub fn sim(&self) -> &Sim {
+        self.session.sim().expect("a world, not poisoned")
+    }
+
+    /// Makes a reader of what leaves the world (LLP 1183.000 F2): each confirmed
+    /// message and cue, once, as the browser's shell gives it.
+    pub fn reader(&mut self) -> Reader {
+        self.session.reader()
+    }
+
+    /// Installs what the loop hands each turn's deliveries to; it reads through a
+    /// reader of its own. A world given none makes no reader and keeps nothing.
+    pub fn consume(&mut self, consumer: Consumer) {
+        self.consumer = Some((self.session.reader(), consumer));
+    }
+
+    /// Hands the consumer, if there is one, what it has not read.
+    fn serve(&mut self) -> Result<(), String> {
+        if self.is(Seed::QueueAlways) && self.consumer.is_none() {
+            self.session.reader();
+        }
+        if let Some((reader, consumer)) = &mut self.consumer {
+            self.session.take(reader, &mut **consumer)?;
+        }
+        Ok(())
+    }
+
+    /// What the last turn's reading of the live clock did; none if it read none.
+    pub fn turned(&self) -> Option<Turn> {
+        self.turned
+    }
+
+    /// Hands `reader` what it has not read, in order.
+    pub fn read(
+        &mut self,
+        reader: &Reader,
+        f: &mut dyn FnMut(&Sim, Unread<'_>),
+    ) -> Result<(), String> {
+        Ok(self.session.take(reader, f)?)
     }
 
     fn join(&mut self, at: Tick) -> Result<(), String> {
@@ -280,7 +358,7 @@ impl<G: Game> World<G> {
             RawEvent::PointerButton { button, down } => (Held::Button(*button), *down),
             RawEvent::Pointer(pointer) => {
                 let at = self.held.iter().position(|h| matches!(h, Held::Contact(_)));
-                let moves = !self.host.seeded(Seed::ContactKeepsPress);
+                let moves = !self.is(Seed::ContactKeepsPress);
                 match (at, pointer.phase) {
                     (None, Phase::Down) => self.held.push(Held::Contact(*pointer)),
                     (Some(at), Phase::Up | Phase::Cancel) => drop(self.held.remove(at)),
@@ -298,10 +376,10 @@ impl<G: Game> World<G> {
     /// Translates a device event through the bindings, stamped with the next tick,
     /// and keeps what is held.
     fn admit(&mut self, event: Event) -> Result<Vec<InputEvent>, String> {
-        let at = Tick(self.host.sim().tick().0 + u64::from(self.host.seeded(Seed::StampLate)));
-        let away = self.host.seeded(Seed::PointerRoundsAway);
-        let seat = self.host.seat(VIEW)?;
-        let scale = [seat.scale as f64, 1.0][usize::from(self.host.seeded(Seed::PointerInPixels))];
+        let at = Tick(self.sim().tick().0 + u64::from(self.is(Seed::StampLate)));
+        let away = self.is(Seed::PointerRoundsAway);
+        let seat = self.session.seat(VIEW)?;
+        let scale = [seat.scale as f64, 1.0][usize::from(self.is(Seed::PointerInPixels))];
         let view_size = [seat.size.width, seat.size.height].map(|v| units(v as f64, away) as u32);
         let (id, raw) = match event {
             Event::Key(code, down) => (KEYS, RawEvent::Key { code, down }),
@@ -317,7 +395,7 @@ impl<G: Game> World<G> {
                 };
                 (MOUSE, RawEvent::Pointer(pointer))
             }
-            Event::Focus(false) if !self.host.seeded(Seed::FocusKeepsHeld) => {
+            Event::Focus(false) if !self.is(Seed::FocusKeepsHeld) => {
                 self.held.clear();
                 let mut released = self.hub.lost(KEYS, at);
                 released.extend(self.hub.lost(MOUSE, at));
@@ -344,15 +422,22 @@ impl<G: Game> World<G> {
             Event::Period(period) => self.on.period = period,
             Event::Redraw => {}
             Event::Close => self.on.closed = true,
+            Event::Suspend(on) => {
+                self.on.suspended = on;
+                self.session.stop();
+                self.session.wake();
+                if on {
+                    self.apply(Event::Focus(false))?;
+                }
+            }
             event => {
                 let pointer = matches!(event, Event::Pointer(..));
-                if pointer && !self.host.seeded(Seed::PointerBeforeSize) {
+                if pointer && !self.is(Seed::PointerBeforeSize) {
                     self.follow()?;
                 }
-                let dropped = self.host.seeded(Seed::InputDropped);
+                let dropped = self.is(Seed::InputDropped);
                 for event in self.admit(event)?.into_iter().filter(|_| !dropped) {
-                    self.on.input = true;
-                    self.host.input(event).map_err(|e| e.to_string())?;
+                    self.session.input(event)?;
                 }
             }
         }
@@ -370,7 +455,7 @@ impl<G: Game> World<G> {
                 Held::Contact(pointer) => (MOUSE, RawEvent::Pointer(pointer)),
             };
             self.keep(&raw);
-            self.hub.raw(id, raw, self.host.sim().tick());
+            self.hub.raw(id, raw, self.sim().tick());
         }
     }
 
@@ -378,37 +463,40 @@ impl<G: Game> World<G> {
     pub fn follow(&mut self) -> Result<(), String> {
         if let Some((pixels, scale)) = self.on.size.take() {
             let points = pixels.map(|v| (v as f64 / scale) as f32);
-            self.host.resize(VIEW, points, scale as f32)?;
-            let pixels = self.host.seat(VIEW)?.view.size_pixels();
+            let pixels = self.session.resize(VIEW, points, scale as f32)?;
             self.display.resize(pixels)?;
             self.on.owed = true;
         }
         Ok(())
     }
 
-    /// Draws the view at `phase`: what the host made or retired, then the frame.
-    /// `inspect` sees the frame first. A loss rebuilds the host and shows nothing.
-    /// A refused frame takes nothing from the host.
+    /// Draws the view at `phase`: what the host made or retired, then the frame,
+    /// in one submission. `inspect` sees the frame first, without what was made. A
+    /// loss rebuilds the host and shows nothing. A refused frame takes nothing from
+    /// the host.
     pub fn draw(
         &mut self,
         phase: f32,
         read: bool,
         inspect: &mut dyn FnMut(&Frame),
     ) -> Result<Shown, String> {
-        let take = self.host.seeded(Seed::TakeBeforeCheck);
-        let early = take.then(|| self.host.made());
-        let frame = self.host.frame(VIEW, phase)?;
-        let made = early.unwrap_or_else(|| self.host.made());
-        inspect(&frame);
-        let mut shown = Shown::Done(None);
-        if !made.commands.is_empty() {
-            shown = self.display.show(made, false)?;
+        if self.is(Seed::TakeBeforeCheck) {
+            self.session.made();
         }
-        if let Shown::Done(_) = shown {
-            shown = self.display.show(frame, read)?;
+        let (mut frame, made) = self.session.frame(VIEW, phase)?;
+        if made == 0 {
+            inspect(&frame);
+        } else {
+            let commands = frame.commands.split_off(made);
+            let bytes = std::mem::take(&mut frame.bytes);
+            let drawn = Frame { commands, bytes };
+            inspect(&drawn);
+            frame.commands.extend(drawn.commands);
+            frame.bytes = drawn.bytes;
         }
-        if let (Shown::Lost(generation), false) = (&shown, self.host.seeded(Seed::RebuildSkipped)) {
-            self.host.rebuild(*generation)?;
+        let shown = self.display.show(frame, read)?;
+        if let (Shown::Lost(generation), false) = (&shown, self.is(Seed::RebuildSkipped)) {
+            self.session.rebuild(*generation)?;
         }
         Ok(shown)
     }
@@ -422,14 +510,19 @@ impl<G: Game> World<G> {
             return Ok(Next::Stop);
         }
         self.follow()?;
+        self.turned = None;
         self.summary.turns += 1;
-        let always = self.host.seeded(Seed::AlwaysDraws);
-        let seen = self.host.seeded(Seed::CoveredDraws);
+        if self.on.suspended {
+            self.summary.idle += 1;
+            return Ok(Next::Wait);
+        }
+        let always = self.is(Seed::AlwaysDraws);
+        let seen = self.is(Seed::CoveredDraws);
         // A wait for the display that held nothing, or whose texture a configure
         // since discarded, owes the frame, drawn at the next; ticks run anyway. A
         // device lost there owes it too, and the draw recovers the device.
         let ready = self.display.ready()?;
-        let stale = !self.host.seeded(Seed::StaleAcquire);
+        let stale = !self.is(Seed::StaleAcquire);
         let stale =
             stale && matches!(self.on.acquired, Some((_, at)) if at != self.display.configured());
         let acquired = self.on.acquired.take().map_or(Presented::Shown, |a| a.0);
@@ -439,31 +532,34 @@ impl<G: Game> World<G> {
         let owed = always || (self.on.owed && shows);
         // A view that cannot be shown keeps the stamp of its last frame, so what it
         // wants says nothing of motion: a world at rest stays at rest until it can.
-        let wants = shows && self.host.wants_frame(VIEW);
-        if self.on.resting && !self.on.input && !owed && !wants {
+        let wants = shows && self.session.wants_frame(VIEW)?;
+        let resting = self.session.clock().resting();
+        if resting && !self.session.nudged() && !owed && !wants {
             self.summary.idle += 1;
             return Ok(Next::Wait);
         }
-        if std::mem::take(&mut self.on.resting) {
-            self.clock.stop();
-        }
         let start = self.on.start.take().unwrap_or(now);
-        let read = self.host.sim().tick().0;
-        let (started, (due, phase)) = (Instant::now(), self.clock.due(now));
-        if due > 0 && !(failed && self.host.seeded(Seed::TicksSkipped)) {
-            let twice = u64::from(failed && self.host.seeded(Seed::TicksTwice));
-            self.host.advance(due * (1 + twice));
-            self.on.input = false;
+        let read = self.sim().tick().0;
+        let started = Instant::now();
+        if failed && self.is(Seed::TicksSkipped) {
+            self.session.stop();
         }
-        let (wants, mut shown, mut encoded) = (self.host.wants_frame(VIEW), None, Duration::ZERO);
+        let turn = self.session.live(nanos(now))?;
+        if failed && self.is(Seed::TicksTwice) {
+            self.session.advance(turn.ticks)?;
+        }
+        self.turned = Some(turn);
+        self.serve()?;
+        let (due, phase, wants) = (turn.ticks, turn.phase, turn.draw);
+        let (mut shown, mut encoded) = (None, Duration::ZERO);
         if shows && !failed && (owed || wants) {
             shown = Some(self.draw(phase, false, &mut |_| encoded = started.elapsed())?);
         }
         let done = matches!(shown, Some(Shown::Done(_)));
-        let assumed = self.host.seeded(Seed::PresentAssumed);
+        let assumed = self.is(Seed::PresentAssumed);
         self.on.owed = (self.on.owed || shown.is_some()) && !done && !assumed;
         if done && self.timing {
-            let (ticks, encode) = ([read, self.host.sim().tick().0], encoded);
+            let (ticks, encode) = ([read, self.sim().tick().0], encoded);
             let (read, presented) = (now, now);
             self.summary.times.push(Timed {
                 start,
@@ -471,20 +567,23 @@ impl<G: Game> World<G> {
                 presented,
                 encode,
                 ticks,
+                phase,
             });
         }
         self.summary.frames += u64::from(done);
         self.summary.first = self.summary.first.or(done.then(Instant::now));
         self.summary.idle += u64::from(due == 0 && !done);
         let again = acquired == Presented::Again || matches!(shown, Some(Shown::Again));
-        let owed = self.on.owed && shows && !self.host.seeded(Seed::RestsOwed);
+        let owed = self.on.owed && shows && !self.is(Seed::RestsOwed);
         Ok(match shown {
             Some(Shown::Done(_) | Shown::Lost(_)) => Next::Frame,
             _ if again => Next::Sleep(self.on.period),
             _ if owed => Next::Frame,
-            _ if wants || self.on.input || always => Next::Sleep(self.clock.until_next()),
+            _ if always || !self.session.rest(wants) => {
+                Next::Sleep(self.session.clock().until_next())
+            }
             _ => {
-                (self.on.resting, self.summary.resting) = (true, self.summary.resting + 1);
+                self.summary.resting += 1;
                 Next::Wait
             }
         })
@@ -493,7 +592,7 @@ impl<G: Game> World<G> {
     /// Runs turns on the machine's clock until a close, or until no sender is
     /// left; at rest it blocks on events. A panic or a refusal stops the world and
     /// is returned once, as its message.
-    pub fn run(self, events: Receiver<Event>) -> Note {
+    pub fn run(mut self, events: Receiver<Event>) -> Note {
         self.run_by(events, Instant::now())
     }
 
@@ -519,13 +618,13 @@ impl<G: Game> World<G> {
     /// after the acquire (a renewal the turn takes) is not drawn to by that
     /// turn: it ticks, owes the repaint, and the next turn acquires on the new
     /// surface before it reads input.
-    pub fn run_by(mut self, events: Receiver<Event>, mut time: impl Time) -> Note {
+    pub fn run_by(&mut self, events: Receiver<Event>, mut time: impl Time) -> Note {
         let (mut timer, mut next) = (None::<Duration>, Next::Sleep(Duration::ZERO));
         loop {
             let turn = caught(|| {
-                let by_ticks = self.host.seeded(Seed::PacedByTicks);
-                let period = [self.on.period, self.clock.period()][usize::from(by_ticks)];
-                let unpaced = self.host.seeded(Seed::MailboxUnpaced);
+                let by_ticks = self.is(Seed::PacedByTicks);
+                let period = [self.on.period, self.session.clock().period()][usize::from(by_ticks)];
+                let unpaced = self.is(Seed::MailboxUnpaced);
                 let paced = !by_ticks && (self.display.paced() || unpaced);
                 let now = time.now();
                 let until = match next {
@@ -537,25 +636,25 @@ impl<G: Game> World<G> {
                     }
                     Next::Sleep(wait) => Some(now.saturating_add(wait)),
                 };
-                let until = [until, Some(now)][usize::from(self.host.seeded(Seed::PollsAtRest))];
-                let kept = self.host.seeded(Seed::IgnoresDisconnect);
+                let until = [until, Some(now)][usize::from(self.is(Seed::PollsAtRest))];
+                let kept = self.is(Seed::IgnoresDisconnect);
                 if !self.take(&events, &mut time, until, next == Next::Frame)? && !kept {
                     return Ok(false);
                 }
                 let hidden = |on: &On| on.covered || on.minimised;
-                let late = self.host.seeded(Seed::WaitsAfterEncode);
-                let draws = next != Next::Wait || self.on.input || self.on.owed;
+                let late = self.is(Seed::WaitsAfterEncode);
+                let draws = next != Next::Wait || self.session.nudged() || self.on.owed;
                 // A size that came during the wait discards the texture held: it is
                 // followed, and the texture acquired again, before input is read.
                 let mut acquires = draws && !(hidden(&self.on) || late || by_ticks);
                 while std::mem::take(&mut acquires) {
                     self.follow()?;
                     let acquired = Some((self.display.acquire()?, self.display.configured()));
-                    self.on.acquired = acquired.filter(|_| !self.host.seeded(Seed::OutcomeDropped));
+                    self.on.acquired = acquired.filter(|_| !self.is(Seed::OutcomeDropped));
                     if !self.take(&events, &mut time, Some(Duration::ZERO), false)? && !kept {
                         return Ok(false);
                     }
-                    let stale = self.host.seeded(Seed::StaleAcquire);
+                    let stale = self.is(Seed::StaleAcquire);
                     acquires = self.on.size.is_some() && !hidden(&self.on) && !stale;
                 }
                 let frames = self.summary.times.len();
@@ -564,7 +663,7 @@ impl<G: Game> World<G> {
                     timed.presented = time.now();
                 }
                 self.on.start = (next == Next::Frame).then(|| time.now());
-                if !self.host.seeded(Seed::HoldKept) {
+                if !self.is(Seed::HoldKept) {
                     self.display.release()?;
                 }
                 Ok(true)
@@ -572,13 +671,11 @@ impl<G: Game> World<G> {
             match turn {
                 Ok(true) => {}
                 Ok(false) => {
-                    self.summary.ticks = self.host.sim().tick().0;
+                    self.summary.ticks = self.session.next_tick().map_or(0, |t| t.0);
                     self.summary.period = self.on.period;
-                    return Note::Closed(self.summary);
+                    return Note::Closed(std::mem::take(&mut self.summary));
                 }
-                Err(message) if !self.host.seeded(Seed::PanicKeepsTicking) => {
-                    return Note::Stopped(message)
-                }
+                Err(message) if !self.is(Seed::PanicKeepsTicking) => return Note::Stopped(message),
                 Err(_) => {}
             }
         }

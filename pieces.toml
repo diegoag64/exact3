@@ -1922,6 +1922,15 @@ interface = "game/tiles/src/lib.rs"
 ceiling = 1100
 grow = []
 
+# One session both hosts hold: a world, its renderer, views, clock, deliveries and poison.
+[[piece]]
+path = "game/session"
+check = "cargo test --manifest-path game/session/Cargo.toml"
+seeded = "cargo test --manifest-path game/session/Cargo.toml seeded_"
+interface = "game/session/src/lib.rs"
+ceiling = 1650
+grow = []
+
 # Pure steering: behaviours, blends and schooling over the spatial index.
 [[piece]]
 path = "game/steer"

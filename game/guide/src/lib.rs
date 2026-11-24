@@ -486,9 +486,19 @@ pub fn scenario() -> Scenario {
 // guide:page
 use exact_game_web::{Renderer, WebGame};
 
+/// The game's identity, which a save carries and a load checks: the number of its
+/// logic; it reads no simulation content. Its page and its window give this one.
+pub const IDENTITY: Identity = Identity {
+    logic: 0x6775_6964_6501,
+    content: 0,
+};
+
 impl WebGame for GuideGame {
     fn producers(renderer: &mut Renderer) {
         renderer.add(sprites());
+    }
+    fn identity() -> Identity {
+        IDENTITY
     }
 }
 
@@ -500,8 +510,7 @@ use exact_game_native::Options;
 
 /// `fn main() -> std::process::ExitCode { exact_game_native::run(window()) }`
 pub fn window() -> Options<GuideGame> {
-    // The guide's game reads no simulation content; its logic digest is not published.
-    let start = exact_game_native::Start::new(Identity::default(), GuideArgs::default());
+    let start = exact_game_native::Start::new(IDENTITY, GuideArgs::default());
     let start = start.seed(11).producers(|r| r.add(sprites()));
     Options {
         title: "Guide",

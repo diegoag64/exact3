@@ -97,10 +97,21 @@ fn at(p: Vec2) -> Pose {
         ..Pose::IDENTITY
     }
 }
+/// The game's identity (LLP 1183.000 F7), which its saves carry and a load checks:
+/// the number of its logic, which changes when a change makes an older save mean
+/// something else. It reads no simulation content. Its page and its window give
+/// this one.
+pub const IDENTITY: Identity = Identity {
+    logic: 0x6472_6966_7401,
+    content: 0,
+};
 impl WebGame for Drift {
     fn producers(r: &mut Renderer) {
         r.add(exact_game_drift::sprites());
         r.add(exact_game_drift::meshes());
+    }
+    fn identity() -> Identity {
+        IDENTITY
     }
     #[rustfmt::skip]    fn inspect(sim: &Sim) -> String {
         let w = sim.world(); let x = w.query::<&Body>().iter().next().map_or(0., |(_, b)| b.position.x);

@@ -192,6 +192,12 @@ impl WebGame for Probe {
     fn producers(r: &mut Renderer) {
         r.add(Sprites::without_atlas().shapes());
     }
+    fn identity() -> Identity {
+        Identity {
+            logic: 0x7072_6f62_6501,
+            content: 0,
+        }
+    }
 }
 
 exact_game_web::export!(Probe);

@@ -1,29 +1,53 @@
-//! Web boundary refusals: one declaration feeds development sentences and delivery data.
+//! The session's refusals: one declaration feeds the sentences a development build
+//! and a native host show and the typed data a delivery carries (the page names it
+//! from the table the build writes).
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
-use exact_game_core::data::refusal::{Argument, Refusal};
+use exact_game_core::data::refusal::{Argument, Refusal as Data};
 use exact_game_core::{data::DecodeError, LinkRule, LoadError, Refused, SimError};
 const SAVE_VERSION: u32 = 5;
-pub(crate) struct WebRefusal {
+
+/// A call refused, and why: its code, and in a development build or on a native
+/// host its sentence, which names the fix. A delivery's page carries the typed data
+/// and makes the sentence from the build's table.
+#[derive(Debug)]
+pub struct Refusal {
+    #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+    pub code: &'static str,
     #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
     pub sentence: String,
     #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
-    pub data: Refusal,
+    pub data: Data,
 }
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
-impl std::fmt::Display for WebRefusal {
+impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.sentence)
     }
 }
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+impl From<Refusal> for String {
+    /// The code, then the sentence: `E0106: invalid size; fix: …`.
+    fn from(r: Refusal) -> String {
+        format!("{}: {}", r.code, r.sentence)
+    }
+}
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
-impl From<WebRefusal> for Argument {
-    fn from(r: WebRefusal) -> Self {
+impl From<Refusal> for Argument {
+    fn from(r: Refusal) -> Self {
         Self::Nested(Box::new(r.data))
     }
 }
-#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
-impl WebRefusal {
-    pub(crate) fn write_into(&self, out: &mut Vec<u8>) {
+impl Refusal {
+    /// The refusal's code, as the build's table names it.
+    pub fn code(&self) -> &'static str {
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        return self.code;
+        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+        self.data.code
+    }
+    /// Writes the typed data a delivery's page reads.
+    #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+    pub fn write_into(&self, out: &mut Vec<u8>) {
         out.clear();
         let _ = self.data.write::<()>(|b| {
             out.extend_from_slice(b);
@@ -33,20 +57,22 @@ impl WebRefusal {
 }
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
 #[inline(never)]
-fn make_data(code: &'static str, args: &mut [Option<Argument>]) -> Refusal {
+fn make_data(code: &'static str, args: &mut [Option<Argument>]) -> Data {
     let mut arguments = Vec::new();
     for arg in args {
         if let Some(arg) = arg.take() {
             arguments.push(arg);
         }
     }
-    Refusal { code, arguments }
+    Data { code, arguments }
 }
 macro_rules! refusals {
-    ($( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
-        $( #[allow(dead_code)] pub(crate) fn $name($($arg: $ty),*) -> WebRefusal {
+    ($vis:vis, $( $name:ident ($($arg:ident : $ty:ty),*) = $code:literal : $message:literal; )*) => {
+        $( #[allow(dead_code)] #[doc(hidden)] $vis fn $name($($arg: $ty),*) -> Refusal {
             let _ = ($(&$arg),*);
-            WebRefusal {
+            Refusal {
+                #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+                code: $code,
                 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
                 sentence: format!($message),
                 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
@@ -55,25 +81,23 @@ macro_rules! refusals {
         } )*
     };
 }
-// The web build reads these declarations for the sidecar so both profiles render the same sentence.
-refusals! {
+// The web build reads these declarations for the page's table, so both profiles show the same sentence.
+refusals! { pub(crate),
     panicked() = "E0001": "game panicked; fix: open a new session from a save";
     stopped() = "E0003": "the game stopped; run the development build to read why";
+    panicked_with(text: String) = "E0004": "{text}; poisoned; fix: open a new session from a save";
     receipt_overflow() = "E0002": "refusal receipt exceeded 1,024 bytes; fix: see the console or reproduce in a development build";
-    world_absent() = "E0100": "world absent; fix: call make first";
-    alloc_failed() = "E0101": "input allocation failed; fix: send fewer bytes";
-    world_exists() = "E0102": "world exists; fix: use load or a new session";
-    missing_seed() = "E0103": "missing seed; fix: append eight seed bytes";
-    bad_args(error: WebRefusal) = "E0104": "{error}; fix: encode game arguments";
-    invalid_size() = "E0106": "invalid size; fix: use finite positive dimensions within 8192 pixels";
+    bad_args(error: Refusal) = "E0104": "{error}; fix: encode game arguments";
+    view_attached() = "E0105": "the view is attached; fix: resize it, or detach it first";
+    invalid_size() = "E0106": "invalid size; fix: give a finite positive scale and points that make 1 to 8192 pixels a side, rounded";
     view_absent() = "E0107": "view absent; fix: attach this view";
-    one_view() = "E0108": "one view supported; fix: detach view zero first";
     targets_exhausted() = "E0109": "target ids exhausted; fix: open a new session";
-    bad_input(error: WebRefusal) = "E0110": "{error}; fix: encode one InputEvent";
     invalid_frame_phase() = "E0112": "invalid phase; fix: use 0 through 1";
     invalid_report_phase() = "E0113": "invalid phase; fix: use 0 through 1";
-    load_failed(error: WebRefusal) = "E0114": "{error}; fix: load a compatible save";
+    load_failed(error: Refusal) = "E0114": "{error}; fix: load a compatible save";
     stale_generation() = "E0115": "stale generation; fix: recover the device first";
+    load_identity(logic: u64, content: u64) = "E0116": "the save is of the game with logic {logic:#018x} and content {content:#018x}, which is not this game; fix: load a save this game wrote";
+    nothing_held() = "E0118": "no checkpoint is held; fix: hold one first";
     reader_foreign() = "E0117": "the reader was made by another session; fix: take with a reader this session's `reader` made";
     decode_end(at: usize) = "E0120": "the bytes end at offset {at}, inside a value";
     decode_invalid(at: usize, what: &'static str) = "E0121": "offset {at} does not hold {what}";
@@ -106,7 +130,7 @@ refusals! {
     load_unknown_capability(name: String) = "E0155": "the save holds state of the capability `{name}`, which this game does not register";
     load_unknown_storage(id: u64, storage: u8) = "E0156": "{id:#018x} is stored in form {storage}, which this build does not read";
     load_mismatch(what: &'static str, saved: u32, current: u32) = "E0157": "the save's {what} is {saved}; the game registers {current}";
-    load_links(index: u32, generation: u32, rule: WebRefusal) = "E0158": "the save's parent relation is broken at {index}v{generation}: {rule}; a save this engine wrote holds no such row";
+    load_links(index: u32, generation: u32, rule: Refusal) = "E0158": "the save's parent relation is broken at {index}v{generation}: {rule}; a save this engine wrote holds no such row";
     load_content(content_id: u64, content: &'static str, saved: u64, current: u64) = "E0159": "the content `{content}` has digest {current:#018x}, but the save names {saved:#018x}; use the content that wrote the save, or start a new game";
     load_saved_content(resource_id: u64, resource: &'static str) = "E0169": "the resource `{resource}` is content in the save and an ordinary resource in this build; register it as content in both builds, or migrate the save";
     load_saved_resource(resource_id: u64, resource: &'static str) = "E0170": "the resource `{resource}` is an ordinary resource in the save and content in this build; register it as content in both builds, or migrate the save";
@@ -116,11 +140,21 @@ refusals! {
     refused_restore_other() = "E0163": "the checkpoint belongs to another history: `open` it, or restore the simulation it was taken from";
     refused_confirm_ahead(through: u64, now: u64) = "E0164": "tick {through} has not run (the next is {now}), so it cannot be confirmed";
     refused_delivery_other() = "E0165": "the delivery was made for another history: make one with `Delivery::new` for this simulation's lifetime";
-    refused_arguments(error: WebRefusal) = "E0166": "an event of arguments does not decode as the game's `Args` ({error}): queue the bytes `data::encode` gives for a value of that type, or call `set_args`";
+    refused_arguments(error: Refusal) = "E0166": "an event of arguments does not decode as the game's `Args` ({error}): queue the bytes `data::encode` gives for a value of that type, or call `set_args`";
+}
+// What the browser's shell refuses of its own.
+refusals! { pub,
+    world_absent() = "E0100": "world absent; fix: call make first";
+    alloc_failed() = "E0101": "input allocation failed; fix: send fewer bytes";
+    world_exists() = "E0102": "world exists; fix: use load or a new session";
+    missing_seed() = "E0103": "missing seed; fix: append eight seed bytes";
+    one_view() = "E0108": "one view supported; fix: detach view zero first";
+    bad_input(error: Refusal) = "E0110": "{error}; fix: encode one InputEvent";
+    invalid_time() = "E0119": "invalid time; fix: give finite milliseconds since a fixed start";
 }
 
 #[rustfmt::skip]
-pub(crate) fn decode_error(error: DecodeError) -> WebRefusal { match error {
+pub fn decode_error(error: DecodeError) -> Refusal { match error {
     DecodeError::End { at } => decode_end(at),
     DecodeError::Invalid { at, what } => decode_invalid(at, what),
     DecodeError::UnknownField { ty, tag } => decode_unknown_field(ty, tag),
@@ -130,7 +164,7 @@ pub(crate) fn decode_error(error: DecodeError) -> WebRefusal { match error {
     DecodeError::Reshaped { ty } => decode_reshaped(ty),
 } }
 #[rustfmt::skip]
-pub(crate) fn sim_error(error: SimError) -> WebRefusal { match error {
+pub(crate) fn sim_error(error: SimError) -> Refusal { match error {
     SimError::DuplicateId { name, other } => sim_duplicate_id(name, other),
     SimError::DuplicateList { name } => sim_duplicate_list(name),
     SimError::DerivedReadsNothing { name } => sim_derived_reads_nothing(name),
@@ -141,7 +175,7 @@ pub(crate) fn sim_error(error: SimError) -> WebRefusal { match error {
     SimError::Content { id, why } => sim_content(id, why),
 } }
 #[rustfmt::skip]
-pub(crate) fn link_rule(rule: LinkRule) -> WebRefusal { match rule {
+fn link_rule(rule: LinkRule) -> Refusal { match rule {
     LinkRule::Dead(e) => link_dead(e.index, e.generation),
     LinkRule::NotReciprocal => link_not_reciprocal(),
     LinkRule::NotAnEnd => link_not_an_end(),
@@ -150,7 +184,7 @@ pub(crate) fn link_rule(rule: LinkRule) -> WebRefusal { match rule {
     _ => link_other(),
 } }
 #[rustfmt::skip]
-pub(crate) fn load_error(error: LoadError) -> WebRefusal { match error {
+pub(crate) fn load_error(error: LoadError) -> Refusal { match error {
     LoadError::NotASave => load_not_a_save(),
     LoadError::Version { saved } => load_version(saved, SAVE_VERSION),
     LoadError::Chance { saved, current } => load_chance(saved, current),
@@ -168,7 +202,7 @@ pub(crate) fn load_error(error: LoadError) -> WebRefusal { match error {
     LoadError::Links { entity, rule } => load_links(entity.index, entity.generation, link_rule(rule)),
 } }
 #[rustfmt::skip]
-pub(crate) fn refused_error(error: Refused) -> WebRefusal { match error {
+pub(crate) fn refused_error(error: Refused) -> Refusal { match error {
     Refused::PressLimit { player, action } => refused_press_limit(player.0, action),
     Refused::InputBeforeNow { at, now } => refused_input_before_now(at.0, now.0),
     Refused::RestoreConfirmed { checkpoint, confirmed } => refused_restore_confirmed(checkpoint.0, confirmed.0),

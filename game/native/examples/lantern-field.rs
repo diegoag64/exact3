@@ -1,7 +1,6 @@
 //! Lantern Field in a window: `cargo run -p exact-game-native --example lantern-field`.
 //! WASD moves the keeper; Space or a click rings the bell.
-use exact_game_core::Identity;
-use exact_game_lantern_field::{bindings, sprites, Args, LanternField};
+use exact_game_lantern_field::{bindings, sprites, Args, LanternField, IDENTITY};
 use exact_game_native::{run, Options, Renderer, Start};
 
 fn producers(renderer: &mut Renderer) {
@@ -13,8 +12,7 @@ fn main() -> std::process::ExitCode {
         moths: 200,
         ..Args::default()
     };
-    // The game reads no simulation content; its logic digest is not yet published.
-    let start = Start::new(Identity::default(), args)
+    let start = Start::new(IDENTITY, args)
         .seed(0x1a17_3f13)
         .producers(producers);
     let size = [960.0, 640.0];

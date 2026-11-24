@@ -8,7 +8,7 @@
 mod common;
 
 use common::*;
-use exact_game_native::{Event, Host, Note, Seed, Summary, World, VIEW};
+use exact_game_native::{Event, Note, Seed, Summary, World, VIEW};
 use exact_gpu_wgpu::Presented;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -67,12 +67,12 @@ fn on_panel(run: Run, seed: Option<Seed>) -> Result<(Board, Summary, u64), Strin
         rest: run.rest,
         ..DriftArgs::default()
     });
-    let mut host = Host::seeded_new(options.start, seed)?;
-    host.attach(VIEW, [544.0, 544.0], 1.0)?;
-    let mut world = World::new(host, options.bindings, Box::new(gpu))?;
+    let mut session = options.start.session(seed)?;
+    session.attach(VIEW, [544.0, 544.0], 1.0)?;
+    let mut world = World::new(session, options.bindings, Box::new(gpu))?.seeded(seed);
     world.apply(Event::Period(PERIOD))?;
     world.timing = true;
-    world.host.advance(1);
+    world.session.advance(1)?;
     let (_events, rx) = mpsc::channel();
     let summary = match world.run_by(rx, main) {
         Note::Closed(summary) => summary,
@@ -185,11 +185,11 @@ fn resized_count(seed: Option<Seed>) -> Check {
         ..count
     };
     let options = drift(DriftArgs::default());
-    let mut host = Host::seeded_new(options.start, seed)?;
-    host.attach(VIEW, [544.0, 544.0], 1.0)?;
-    let mut world = World::new(host, options.bindings, Box::new(count.clone()))?;
+    let mut session = options.start.session(seed)?;
+    session.attach(VIEW, [544.0, 544.0], 1.0)?;
+    let mut world = World::new(session, options.bindings, Box::new(count.clone()))?.seeded(seed);
     world.apply(Event::Period(PERIOD))?;
-    world.host.advance(1);
+    world.session.advance(1)?;
     let (_events, rx) = mpsc::channel();
     if let note @ (Note::Stopped(_) | Note::Renew | Note::Retired) = world.run_by(rx, time) {
         return Err(format!("the world ended with {note:?}"));

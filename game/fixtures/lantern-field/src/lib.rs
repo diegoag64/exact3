@@ -863,9 +863,20 @@ pub fn scenarios_seeded(seeded: Seeded) -> Vec<exact_game_scenario::Scenario> {
     ]
 }
 
+/// The game's identity (LLP 1183.000 F7), which its saves carry and a load checks:
+/// the number of its logic, which changes when a change makes an older save mean
+/// something else. It reads no simulation content. Its page and its window give
+/// this one.
+pub const IDENTITY: Identity = Identity {
+    logic: 0x6c61_6e74_6501,
+    content: 0,
+};
 impl WebGame for LanternField {
     fn producers(renderer: &mut Renderer) {
         renderer.add(sprites());
+    }
+    fn identity() -> Identity {
+        IDENTITY
     }
 
     fn inspect(sim: &Sim) -> String {

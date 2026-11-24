@@ -94,7 +94,7 @@ fn save(s: &mut Session, saved: &mut Vec<u8>) {
 }
 fn load(s: &mut Session, saved: &mut Vec<u8>) {
     s.bytes.clone_from(saved);
-    assert_eq!(s.load::<Sounding>(), 0, "{}", s.message);
+    assert_eq!(s.load(), 0, "{}", s.message);
 }
 fn hold(s: &mut Session, _: &mut Vec<u8>) {
     assert_eq!(s.hold(), 0);

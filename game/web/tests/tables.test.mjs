@@ -91,7 +91,7 @@ describe('a refusal from the audio thread', () => {
 describe('a silent game links none of a reader', () => {
   test('a wasm that links the delivery queue is refused', () => {
     assertNoDeliveryQueue('drift', ['<exact_game_web::Session>::advance', 'session_free']);
-    assert.throws(() => assertNoDeliveryQueue('drift', ['<exact_game_web::deliver::Deliveries>::deliver']), /drift makes no reader and its wasm links the delivery queue/);
+    assert.throws(() => assertNoDeliveryQueue('drift', ['<exact_game_session::deliver::Deliveries>::deliver']), /drift makes no reader and its wasm links the delivery queue/);
   });
   test('the sound glue is deleted whole, in each form it is written in', async () => {
     for (const name of ['host.mjs', 'worker.mjs']) {

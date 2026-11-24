@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use exact_game_native::{Display, Event, Host, Next, Note, Seed, Side, World, VIEW};
+use exact_game_native::{Display, Event, Next, Note, Seed, Side, World, VIEW};
 use exact_gpu_device::{Command as Do, Frame, Handle, Kind, PresentTarget, SurfaceId};
 use exact_gpu_wgpu::Presented;
 use std::sync::{mpsc, Arc, Mutex};
@@ -126,17 +126,17 @@ const TICK: Duration = Duration::from_nanos(16_666_667);
 fn still(
     seed: Option<Seed>,
     display: Box<dyn exact_game_native::Display>,
-) -> Result<World<Drift>, String> {
+) -> Result<World, String> {
     let options = drift(DriftArgs {
         rest: true,
         ..DriftArgs::default()
     });
-    let mut host = Host::seeded_new(options.start, seed)?;
-    host.attach(VIEW, [544.0, 544.0], 1.0)?;
-    World::new(host, options.bindings, display)
+    let mut session = options.start.session(seed)?;
+    session.attach(VIEW, [544.0, 544.0], 1.0)?;
+    Ok(World::new(session, options.bindings, display)?.seeded(seed))
 }
 
-fn settle(world: &mut World<Drift>, now: &mut Duration) -> Check {
+fn settle(world: &mut World, now: &mut Duration) -> Check {
     for _ in 0..120 {
         *now += TICK;
         if world.turn(*now)? == Next::Wait {
@@ -148,7 +148,7 @@ fn settle(world: &mut World<Drift>, now: &mut Duration) -> Check {
 
 /// Loses the surface at the next present, and turns until the world asks for one.
 fn lose(
-    world: &mut World<Drift>,
+    world: &mut World,
     now: &mut Duration,
     board: &Arc<Mutex<Board>>,
     notes: &mpsc::Receiver<Note>,
@@ -291,12 +291,12 @@ fn on_panel(
     let main = Main::new(time, (notes, surfaces), || 1);
     let renews = main.renews.clone();
     let options = drift(args);
-    let mut host = Host::seeded_new(options.start, seed)?;
-    host.attach(VIEW, [544.0, 544.0], 1.0)?;
-    let mut world = World::new(host, options.bindings, Box::new(gpu))?;
+    let mut session = options.start.session(seed)?;
+    session.attach(VIEW, [544.0, 544.0], 1.0)?;
+    let mut world = World::new(session, options.bindings, Box::new(gpu))?.seeded(seed);
     world.apply(Event::Period(period))?;
     world.timing = true;
-    world.host.advance(1);
+    world.session.advance(1)?;
     let (_events, rx) = mpsc::channel();
     let summary = match world.run_by(rx, main) {
         Note::Closed(summary) => summary,
