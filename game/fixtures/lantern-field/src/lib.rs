@@ -12,7 +12,10 @@ use exact_game_core::math::{Pose, Vec2, Vec3};
 use exact_game_core::*;
 use exact_game_input::{AxisConfig, Bindings};
 use exact_game_physics_kinematic::{self as kinematic, touching, Character};
+use exact_game_post::{Post, ViewPost, Vignette};
 use exact_game_render_core::Place;
+#[cfg(exact_post_seed)]
+use exact_game_render_core::RenderFault;
 use exact_game_spatial::{self as spatial, Extent, Filter, Grid, Layers, Within};
 use exact_game_steer::{
     blend_priority, blend_weighted, flee, school_each_buffered, seek, wander,
@@ -211,6 +214,7 @@ impl Game for LanternField {
             .pause("paused")
             .list(list())
             .list(exact_game_2d::list())
+            .list(exact_game_post::list())
             .list(exact_game_render_core::list());
         // The seed: sound registered, and no sound hook exported; the page build refuses it.
         #[cfg(exact_sound_seed = "unhooked")]
@@ -321,6 +325,15 @@ impl Game for LanternField {
     }
 
     fn view(w: &Read, v: &mut ViewTick) {
+        let (mut dark, mut total) = (0u32, 0u32);
+        w.query::<&Lantern>().for_each(|lantern| {
+            total += 1;
+            dark += u32::from(lantern.fuel == 0);
+        });
+        v.post(Vignette {
+            strength: dark as f32 / total.max(1) as f32,
+            ..Vignette::default()
+        });
         let mut keeper = None;
         w.query::<&Keeper>().for_each_entity(|e, _| {
             if keeper.is_none() {
@@ -874,6 +887,9 @@ pub const IDENTITY: Identity = Identity {
 impl WebGame for LanternField {
     fn producers(renderer: &mut Renderer) {
         renderer.add(sprites());
+        renderer.add(Post::new().effect::<Vignette>());
+        #[cfg(exact_post_seed)]
+        renderer.inject(RenderFault::PostSkipped);
     }
     fn identity() -> Identity {
         IDENTITY
@@ -882,14 +898,20 @@ impl WebGame for LanternField {
     fn inspect(sim: &Sim) -> String {
         let w = sim.world();
         let round = w.resource::<Round>();
-        let mut moths = 0usize;
+        let (mut moths, mut dark, mut lanterns) = (0usize, 0usize, 0usize);
         w.query::<&Moth>().for_each(|_| moths += 1);
+        w.query::<&Lantern>().for_each(|lantern| {
+            dark += usize::from(lantern.fuel == 0);
+            lanterns += 1;
+        });
         format!(
-            "{{\"tick\":{},\"score\":{},\"left\":{},\"moths\":{}}}",
+            "{{\"tick\":{},\"score\":{},\"left\":{},\"moths\":{},\"dark\":{},\"lanterns\":{}}}",
             sim.tick().0,
             round.score_ticks / HZ as u64,
             round.ticks_left,
-            moths
+            moths,
+            dark,
+            lanterns
         )
     }
 }

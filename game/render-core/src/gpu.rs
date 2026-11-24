@@ -20,6 +20,11 @@ pub const HANDLE_BASE: u32 = 1 << 20;
 /// of this format and the view's size in pixels, usable as a render attachment.
 pub const TARGET_FORMAT: Format = Format::Rgba8Unorm;
 
+/// The format of a target that carries linear light from one pass to the next
+/// ([`crate::PassTarget::Linear`]): renderable, blendable and filterable on every
+/// WebGPU device, and keeping values above one and below an 8-bit level.
+pub const LINEAR_FORMAT: Format = Format::Rgba16Float;
+
 /// How many textures of earlier passes one pass may read.
 pub const MAX_READS: usize = 4;
 
@@ -105,10 +110,10 @@ struct Made {
     buffers: [Option<(Handle<Buffer>, u32)>; 3],
     /// The core's group with each generation as the tick now, and the producer's.
     groups: Option<([Handle<BindGroup>; 2], Handle<BindGroup>)>,
-    /// The input group of each pipeline that has one, and the views it holds.
-    /// Bounded by the pipelines registered for this producer.
-    inputs: KeyMap<u32, (Handle<BindGroup>, Vec<Handle<TextureView>>)>,
+    inputs: Vec<((u32, u32), Inputs)>,
 }
+
+type Inputs = (Handle<BindGroup>, Vec<Handle<TextureView>>);
 
 /// A buffer, and its size in bytes.
 type Sized = (Handle<Buffer>, u64);
@@ -134,6 +139,7 @@ struct Named {
     view: Handle<TextureView>,
     size: [u32; 2],
     depth: bool,
+    format: Format,
     attachment: Option<(Handle<Texture>, Handle<TextureView>)>,
 }
 
@@ -149,7 +155,13 @@ pub(crate) struct Gpu {
     /// Bounded by pixel sizes among the renderer's attached targets.
     depths: KeyMap<[u32; 2], (Handle<Texture>, Handle<TextureView>)>,
     /// Bounded by the named pass targets declared in the renderer's pass schedule.
-    named: Vec<(&'static str, Named)>,
+    named: Vec<((u32, &'static str), Named)>,
+    #[cfg(debug_assertions)]
+    named_made: u64,
+    #[cfg(debug_assertions)]
+    named_released: u64,
+    #[cfg(debug_assertions)]
+    named_visited: u64,
 }
 
 fn storage(binding: u32, visibility: Stages) -> BindingLayout {
@@ -182,6 +194,12 @@ impl Gpu {
             targets: KeyMap::new(),
             depths: KeyMap::new(),
             named: Vec::new(),
+            #[cfg(debug_assertions)]
+            named_made: 0,
+            #[cfg(debug_assertions)]
+            named_released: 0,
+            #[cfg(debug_assertions)]
+            named_visited: 0,
         }
     }
 
@@ -549,7 +567,7 @@ impl Gpu {
             geometry,
             buffers: [None; 3],
             groups: None,
-            inputs: KeyMap::new(),
+            inputs: Vec::new(),
         }
     }
 
@@ -595,7 +613,10 @@ impl Gpu {
         };
         let targets = match pipeline.role {
             Role::Color => vec![ColorTarget {
-                format: TARGET_FORMAT,
+                format: match pipeline.linear {
+                    true => LINEAR_FORMAT,
+                    false => TARGET_FORMAT,
+                },
                 blend,
                 write_mask: 15,
             }],
@@ -631,7 +652,10 @@ impl Gpu {
             layout,
             shader,
             vertex_entry: w.arena(pipeline.vertex.as_bytes()),
-            fragment_entry: pipeline.fragment.map(|entry| w.arena(entry.as_bytes())),
+            fragment_entry: pipeline
+                .fragment
+                .as_ref()
+                .map(|entry| w.arena(entry.as_bytes())),
             vertices,
             targets,
             depth: Some(depth),
@@ -739,48 +763,31 @@ impl Gpu {
     }
 
     /// The view of the texture a schedule names, made when there is none of that
-    /// name, size and kind. A group that held the one before goes with it.
+    /// name, size and format. A group that held the one before goes with it.
     #[inline(never)]
     pub fn named(
         &mut self,
         w: &mut Writer,
+        view_id: u32,
         name: &'static str,
         size: [u32; 2],
-        depth: bool,
+        format: Format,
     ) -> (Handle<TextureView>, Handle<TextureView>) {
         let shared = self.fault(RenderFault::SharedDepth);
-        if let Some((_, n)) = self
-            .named
-            .iter()
-            .find(|(k, n)| *k == name && n.size == size && n.depth == depth)
-        {
+        let depth = format == Format::Depth32Float;
+        if let Some((_, n)) = self.named.iter().find(|(key, named)| {
+            *key == (view_id, name) && named.size == size && named.format == format
+        }) {
             return (n.view, n.attachment.map_or(n.view, |p| p.1));
         }
-        if let Some(pos) = self.named.iter().position(|(k, _)| *k == name) {
+        if let Some(pos) = self
+            .named
+            .iter()
+            .position(|(key, _)| *key == (view_id, name))
+        {
             let (_, old) = self.named.swap_remove(pos);
-            for made in &mut self.made {
-                made.inputs.retain(|_, (group, views)| {
-                    let held = views.contains(&old.view);
-                    if held {
-                        w.destroy(Kind::BindGroup, *group);
-                    }
-                    !held
-                });
-            }
-            w.destroy(Kind::TextureView, old.view);
-            w.destroy(Kind::Texture, old.texture);
-            if let Some((texture, view)) = old.attachment {
-                if !shared {
-                    w.destroy(Kind::TextureView, view);
-                    w.destroy(Kind::Texture, texture);
-                }
-            }
+            self.retire_named(w, old, false);
         }
-        let format = if depth {
-            Format::Depth32Float
-        } else {
-            TARGET_FORMAT
-        };
         let (texture, view) = self.make_texture(
             w,
             size,
@@ -808,18 +815,23 @@ impl Gpu {
             view,
             size,
             depth,
+            format,
             attachment,
         };
-        self.named.push((name, named));
+        self.named.push(((view_id, name), named));
+        #[cfg(debug_assertions)]
+        {
+            self.named_made += 1;
+        }
         self.sweep(w);
         (view, attachment.map_or(view, |pair| pair.1))
     }
 
     /// The texture a schedule named, if a pass has drawn into one of that name.
-    pub fn texture(&self, name: &str) -> Option<Handle<Texture>> {
+    pub fn texture(&self, view: u32, name: &str) -> Option<Handle<Texture>> {
         self.named
             .iter()
-            .find(|(k, _)| *k == name)
+            .find(|(key, _)| key.0 == view && key.1 == name)
             .map(|(_, n)| n.texture)
     }
 
@@ -832,32 +844,61 @@ impl Gpu {
     pub fn inputs(
         &mut self,
         w: &mut Writer,
+        view: u32,
         i: usize,
         p: u32,
         pipeline: &Pipeline,
         name: &'static str,
     ) {
-        let mut views = Vec::with_capacity(pipeline.samples.len());
-        for &(_, texture, kind) in &pipeline.samples {
-            let named = self
-                .named
+        let resolve = |texture: &'static str, kind: Sampled| {
+            self.named
                 .iter()
-                .find(|(k, _)| *k == texture)
+                .find(|(key, _)| key.0 == view && key.1 == texture)
                 .map(|(_, n)| n)
-                .filter(|named| named.depth == (kind == Sampled::Depth));
-            let Some(named) = named else {
+                .filter(|named| named.depth == (kind == Sampled::Depth))
+        };
+        for &(_, texture, kind) in &pipeline.samples {
+            if resolve(texture, kind).is_none() {
                 crate::refusal::gpu_missing_sample(
                     name,
                     texture,
                     crate::refusal::sampled_name(kind),
                 );
-            };
-            views.push(named.view);
+            }
         }
-        if (self.made[i].inputs.get(p)).is_some_and(|(_, held)| *held == views) {
+        if self.fault(RenderFault::PostInputsAllocateBeforeCompare) {
+            let seeded: Vec<_> = pipeline
+                .samples
+                .iter()
+                .map(|&(_, texture, kind)| resolve(texture, kind).unwrap().view)
+                .collect();
+            std::hint::black_box(seeded);
+        }
+        let key = (view, p);
+        let at = self.made[i]
+            .inputs
+            .iter()
+            .position(|(held, _)| *held == key);
+        if at.is_some_and(|at| {
+            let held = &self.made[i].inputs[at].1 .1;
+            held.len() == pipeline.samples.len()
+                && pipeline
+                    .samples
+                    .iter()
+                    .zip(held)
+                    .all(|(&(_, texture, kind), held)| {
+                        resolve(texture, kind).unwrap().view == *held
+                    })
+        }) {
             return;
         }
-        if let Some((old, _)) = self.made[i].inputs.remove(p) {
+        let views: Vec<_> = pipeline
+            .samples
+            .iter()
+            .map(|&(_, texture, kind)| resolve(texture, kind).unwrap().view)
+            .collect();
+        if let Some(at) = at {
+            let (_, (old, _)) = self.made[i].inputs.swap_remove(at);
             w.destroy(Kind::BindGroup, old);
         }
         let group = self.handle();
@@ -872,7 +913,57 @@ impl Gpu {
             });
         }
         w.push(Command::CreateBindGroup(group, layout, entries));
-        self.made[i].inputs.set(p, (group, views));
+        self.made[i].inputs.push((key, (group, views)));
+    }
+
+    pub fn release_named(&mut self, w: &mut Writer, view: u32) {
+        let mut at = 0;
+        while at < self.named.len() {
+            #[cfg(debug_assertions)]
+            {
+                self.named_visited += 1;
+            }
+            if self.named[at].0 .0 != view {
+                at += 1;
+                continue;
+            }
+            let (_, old) = self.named.swap_remove(at);
+            self.retire_named(w, old, true);
+        }
+        self.sweep(w);
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn named_counts(&self) -> (u64, u64, u64) {
+        (self.named_made, self.named_released, self.named_visited)
+    }
+
+    fn retire_named(&mut self, w: &mut Writer, old: Named, view_removed: bool) {
+        #[cfg(debug_assertions)]
+        {
+            self.named_released += 1;
+        }
+        for made in &mut self.made {
+            made.inputs.retain(|(_, (group, views))| {
+                let held = views.contains(&old.view)
+                    || (view_removed
+                        && old
+                            .attachment
+                            .is_some_and(|(_, depth)| views.contains(&depth)));
+                if held {
+                    w.destroy(Kind::BindGroup, *group);
+                }
+                !held
+            });
+        }
+        w.destroy(Kind::TextureView, old.view);
+        w.destroy(Kind::Texture, old.texture);
+        if let Some((texture, depth)) = old.attachment {
+            if view_removed || !self.fault(RenderFault::SharedDepth) {
+                w.destroy(Kind::TextureView, depth);
+                w.destroy(Kind::Texture, texture);
+            }
+        }
     }
 
     /// The textures a producer's own group holds, which a pass it draws in
@@ -883,10 +974,11 @@ impl Gpu {
 
     /// What writes one producer's draws of one pass, with generation `now` as the
     /// tick now.
-    pub fn emit<'a>(&'a self, w: &'a mut Writer, i: usize, now: usize) -> Emit<'a> {
+    pub fn emit<'a>(&'a self, w: &'a mut Writer, view: u32, i: usize, now: usize) -> Emit<'a> {
         Emit {
             w,
             made: &self.made[i],
+            view,
             now,
             bound: (false, None, None),
         }
@@ -899,6 +991,7 @@ pub(crate) struct Emit<'a> {
     w: &'a mut Writer,
     made: &'a Made,
     now: usize,
+    view: u32,
     /// Whether the groups are set, and the pipeline and the geometry that are.
     bound: (bool, Option<u32>, Option<u32>),
 }
@@ -926,7 +1019,12 @@ impl Emit<'_> {
         if self.bound.1 != Some(pipeline) {
             let (handle, _) = self.made.pipelines[pipeline as usize];
             self.w.push(Command::SetPipeline(handle));
-            if let Some((inputs, _)) = self.made.inputs.get(pipeline) {
+            if let Some((_, (inputs, _))) = self
+                .made
+                .inputs
+                .iter()
+                .find(|(key, _)| *key == (self.view, pipeline))
+            {
                 self.w.push(Command::SetBindGroup(INPUT_GROUP, *inputs));
             }
         }

@@ -314,6 +314,15 @@ A game-provided `GlyphSet` is an RGBA image plus one cell, finite advance, and p
 
 Pixel-art grids are attached by `ViewId` and are off by default. `PixelArt::new([320, 180]).integer_scale(bars)` chooses the largest whole surface multiple and centres it. `.snapping()` rounds camera and look placement on the virtual grid at draw time. `.parallax(layer, factor)` scales camera translation for that producer's layer, where `1` is the world and `0` is fixed to the view. Register the path with `Sprites::pixel_art(options.clone())`, then call `options.attach(&mut renderer, view.id())` for each pixel-art view. World poses and interpolation stay unchanged, and an ordinary view of the same world keeps ordinary projection.
 
+A view declares full-screen effects with `view.post` in the order they run. Register
+only the effect types the game uses: `exact_game_post::list()` and
+`Post::new().effect::<Vignette>()` install `Vignette`; `grade_list`,
+`tone_map_list`, and `outline_list` register the other built-ins when used. An
+effect receives and returns linear-light colour. The post wrapper performs the
+piecewise sRGB conversion once into the chain and once out, so an identity chain
+returns every colour byte exactly. `Outline` reads geometry that supplies a
+depth-only pipeline; a sprite-only view has no such depth and remains unchanged.
+
 Write a `Track` once when its cause happens instead of rewriting a look every tick. Today the only built-in look fields that directly take tracks are `audio::Voice.gain` and `audio::Voice.pitch`; `gain_track` and `pitch_track` set them. Built-in `Sprite`, `Shape`, and `Number` have no tracked fields. A custom look may hold tracks, but its producer must evaluate them. Declare its track fields with `tracks: [Flash(alpha, scale), Glow(0)]` instead of `looks:`. The macro generates the development-only `Look::until` as their latest finite deadline; it returns `None` for an empty field list or an end beyond the tick range. Name every field: tracks before a semicolon and ordinary fields after it, for example `tracks: [Flash(alpha, scale; tint)]`. An omitted field fails compilation by name; track types are checked in both profiles. Full type paths match, and a type listed in both sections is emitted once. Ordinary `looks: [Still]` declarations retain their empty implementation and `None` deadline.
 
 `each::<C>` reruns for an owner when its supplied row, membership, settings, or a recorded read changes. `out.resource` records a resource read. `global` likewise reruns when one of its recorded reads or the settings changes. Only `each_always` reruns every present. A read made while no scope is running belongs to the whole present, so a change reruns every scope. One scope owns all looks it declares for that owner; do not declare the same look of one owner from two scopes.

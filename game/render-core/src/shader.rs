@@ -1,7 +1,8 @@
 //! The core's shader text. Every producer's shader is this text followed by its own.
 
 /// Group 0, and the functions a producer's vertex stage draws with.
-pub(crate) const PRELUDE: &str = r#"struct ExactGlobals {
+const PRELUDE: [&str; 2] = [
+    r#"struct ExactGlobals {
     // The pass's camera: world to clip space.
     view_proj: mat4x4f,
     // The size of the pass's target, in pixels.
@@ -10,7 +11,8 @@ pub(crate) const PRELUDE: &str = r#"struct ExactGlobals {
     instance_base: u32,
     // The matrix each texture the pass reads was drawn through, in the order the
     // pass names them.
-    reads: array<mat4x4f, EXACT_MAX_READS>,
+    reads: array<mat4x4f, "#,
+    r#">,
 }
 struct ExactRecord {
     pose: u32,
@@ -73,7 +75,8 @@ fn exact_world(pose: ExactPose, local: vec3f) -> vec3f {
 fn exact_clip(world: vec3f) -> vec4f {
     return exact_globals.view_proj * vec4f(world, 1.0);
 }
-"#;
+"#,
+];
 
 /// A shader the renderer assembles: a producer's name, and the whole text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,18 +87,17 @@ pub struct Shader {
 
 impl Shader {
     pub(crate) fn assemble(name: &'static str, text: &str) -> Shader {
-        Shader {
-            name,
-            text: format!(
-                "{}\n{text}",
-                PRELUDE.replace("EXACT_MAX_READS", &crate::MAX_READS.to_string())
-            ),
-        }
+        let mut source = String::from(PRELUDE[0]);
+        source.push_str(&crate::MAX_READS.to_string());
+        source.push_str(PRELUDE[1]);
+        source.push('\n');
+        source.push_str(text);
+        Shader { name, text: source }
     }
 
     /// The line of a producer's own text that a line of the whole text is, from
     /// one; zero for a line of the core's. A diagnostic names the producer's line.
     pub fn line(&self, whole: usize) -> usize {
-        whole.saturating_sub(PRELUDE.lines().count() + 1)
+        whole.saturating_sub(PRELUDE.iter().map(|part| part.lines().count()).sum())
     }
 }

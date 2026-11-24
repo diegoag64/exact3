@@ -512,3 +512,4 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-sound","seconds":0.325,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene","seconds":0.439,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene-text --lib --test acceptance --test values --test names --test refusals --test delivery --test bake","seconds":0.468,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --tests","seconds":1.493,"build_seconds":0.0,"evidence":"apportioned"}

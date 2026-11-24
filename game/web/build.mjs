@@ -7,6 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { rolldown } from 'rolldown';
 import { minifySync } from 'rolldown/utils';
 import { inspectWasm } from '../../gpu/ring/tests/wasm-bytes.mjs';
+import { assertNoPost } from '../post/tests/linked.mjs';
+import { stripNames, ledger, compareLedger, assertNoOrderedMap } from './build-ledger.mjs';
 
 const DEFAULT_DIST = resolve(process.env.GAME_WEB_DIST ?? 'game/web/dist');
 /** The web delivery's compiler (LLP 1183 D12): a pinned nightly, std rebuilt for size, panics that abort at once. */
@@ -92,6 +94,7 @@ export const deliveryRefusalMarkers = [
   ['lantern field scale refusal', 'use 1 for the normal field'],
   ['audio batch refusal', 'a batch is missing'],
   ['audio ratio refusal', 'is a finite ratio from 0 up to 256'],
+  ['unlisted effect refusal', 'to its Post registration'],
 ];
 export function assertNoRefusalSentences(wasm, markers = deliveryRefusalMarkers) {
   const found = markers.filter(([, text]) => wasm.includes(Buffer.from(text))).map(([name]) => name);
@@ -111,8 +114,8 @@ export function assertNothingDescriptive(names, wasm) {
 // Stable deliveries additionally retain panic-message type names; each list only falls.
 export const namesHeld = ['Args', 'Entity', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Sprite', 'Tint', 'Vec2', 'Vec3'];
 export const namesHeldStable = ['Args', 'Body', 'Drifter', 'Entity', 'InHierarchy', 'Mesh', 'PartTint', 'Pose', 'Quat', 'Reach', 'Receipt', 'Sprite', 'Tint', 'Transform', 'Vec2', 'Vec3', 'Wind', 'WorldMatrix', 'WorldPose'];
-export const lanternNamesHeld = ['Args', 'Entity', 'Number', 'Pose', 'Quat', 'Shape', 'Sprite', 'Text', 'Vec2', 'Vec3', 'WorldPose'];
-export const lanternNamesHeldStable = ['Args', 'Entity', 'InHierarchy', 'Keeper', 'Lantern', 'Moth', 'None', 'Number', 'Pose', 'Quat', 'Round', 'Shape', 'Sprite', 'Text', 'Transform', 'Vec2', 'Vec3', 'WorldMatrix', 'WorldPose'];
+export const lanternNamesHeld = ['Args', 'Entity', 'Number', 'Pose', 'Quat', 'Shape', 'Sprite', 'Text', 'Vec2', 'Vec3', 'Vignette', 'WorldPose'];
+export const lanternNamesHeldStable = ['Args', 'Entity', 'InHierarchy', 'Keeper', 'Lantern', 'Moth', 'None', 'Number', 'Pose', 'Quat', 'Round', 'Shape', 'Sprite', 'Text', 'Transform', 'Vec2', 'Vec3', 'Vignette', 'WorldMatrix', 'WorldPose'];
 export const soundingNamesHeld = namesHeld;
 export const soundingNamesHeldStable = ['Args', 'Body', 'Drifter', 'Ears', 'Entity', 'InHierarchy', 'Mesh', 'Orbit', 'PartTint', 'Pose', 'Quat', 'Reach', 'Sprite', 'Tint', 'Transform', 'Vec2', 'Vec3', 'Wind', 'WorldMatrix', 'WorldPose'];
 /** A delivery holds none of the names the sidecar owns but those listed, and each listed one until it goes. */
@@ -166,7 +169,7 @@ export function assertOrderedSpatialOnly(names) {
 }
 export const refusalSources = [
   ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 65], ['game/2d/src/refusal.rs', 33],
-  ['game/render-core/src/refusal.rs', 55], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
+  ['game/render-core/src/refusal.rs', 57], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 11],
   ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 10], ['game/input/src/refusal.rs', 3], ['game/fixtures/lantern-field/src/refusal.rs', 2], ['game/audio/src/refusal.rs', 33],
 ];
@@ -302,22 +305,11 @@ export function serve(port = 8000, root = DEFAULT_DIST, seen = () => {}) {
     return new Response(body, { headers: { 'Content-Type': ({ '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.html': 'text/html' })[extname(file)] ?? 'application/octet-stream' } });
   } });
 }
-function stripNames(bytes) {
-  let at = 8;
-  const chunks = [bytes.subarray(0, at)];
-  while (at < bytes.length) {
-    const begin = at, id = bytes[at++]; let length = 0, shift = 0, byte;
-    do { byte = bytes[at++]; length += (byte & 127) * 2 ** shift; shift += 7; } while (byte & 128);
-    at += length; assert(at <= bytes.length, 'wasm section length');
-    if (id !== 0) chunks.push(bytes.subarray(begin, at));
-  }
-  return Buffer.concat(chunks);
-}
 export async function build(argv = process.argv) {
   const game = selectGame(argv), dist = resolve(process.env.GAME_WEB_DIST ?? game.dist);
   const development = argv.includes('--development'), seeded = argv.includes('--seed');
   const seed = seeded ? argv[argv.indexOf('--seed') + 1] : '';
-  if (seeded) assertSeed(seed, (await import('./tests/browser.mjs')).seeds);
+  if (seeded) assertSeed(seed, [...(await import('./tests/browser.mjs')).seeds, ...(game.name === 'lantern-field' ? ['post-picture'] : [])]);
   const available = execFileSync('df', ['-k', homedir()], { encoding: 'utf8' }).trim().split('\n').at(-1).split(/\s+/)[3];
   assert(Number(available) >= 15 * 1024 * 1024, 'under 15 GiB free; fix: remove this lane’s target directories and stop');
   let rustLines = 0, shippedJsLines = 0, buildJsLines = 0;
@@ -325,6 +317,7 @@ export async function build(argv = process.argv) {
     if (/^(dist|target)\/|(^|\/)tests\/|^check.mjs$/.test(file)) continue;
     const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
     if (file.endsWith('.rs')) rustLines += lines;
+    else if (file === 'build-ledger.mjs') assert(lines <= 90, 'ledger source ceiling: 90 lines');
     else if (file === 'build.mjs') buildJsLines += lines;
     else shippedJsLines += lines;
   }
@@ -359,7 +352,7 @@ export async function build(argv = process.argv) {
   const flags = [...remaps.map(([a, b]) => `--remap-path-prefix=${a}=${b}`), ...(toolchain.nightly ? NIGHTLY_RUSTC : [])];
   const env = { ...base, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f'), CARGO_TARGET_DIR: resolve(target), CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z' };
   const { soundCfg } = await import('./tests/heard.mjs');
-  const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
+  const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked', 'post-picture': 'exact_post_seed' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
   if (cfg) env.CARGO_ENCODED_RUSTFLAGS += `\x1f--cfg=${cfg}`;
   // The registration is read natively (the schema): a seed's cfg reaches it too, built apart.
   const schemaEnv = cfg ? { ...native, CARGO_ENCODED_RUSTFLAGS: `--cfg=${cfg}`, CARGO_TARGET_DIR: resolve('game/target/web-seeded-native') } : native;
@@ -473,14 +466,22 @@ export async function build(argv = process.argv) {
   const total = bytes.reduce((sum, b) => ({ raw: sum.raw + b.raw, gzip: sum.gzip + b.gzip, brotli: sum.brotli + b.brotli }), { raw: 0, gzip: 0, brotli: 0 });
   const accounting = inspectWasm(named);
   const names = execFileSync('c++filt', { input: accounting.functions.map(f => f.name).join('\n') + '\n', encoding: 'utf8' }).trim().split('\n');
+  if (!development && game.name !== 'lantern-field') assertNoPost(names, wasm);
   assertOneCallDriver(names);
   if (!development) assertNothingDescriptive(names, wasm);
   if (!heard) assertNoDeliveryQueue(game.name, names);
   const kinds = {};
   accounting.functions.forEach((f, i) => { const k = functionKind(names[i]); kinds[k] ??= { bytes: 0, functions: 0 }; kinds[k].bytes += f.bytes; kinds[k].functions++; });
   if (!development) { if (game.name === 'lantern-field') assertOrderedSpatialOnly(names); assertKindCeilings(kinds, game.allowances(toolchain)); }
+  const recordKind = game.recordKind(toolchain), wasmLedger = ledger(named, accounting, names);
+  if (!development) assertNoOrderedMap(wasmLedger.functions);
+  const ledgers = JSON.parse(await readFile('game/web/bytes-ledger-recorded.json', 'utf8'));
+  // `--record-ledger` makes this delivery the reference the next build's changes are read against.
+  if (argv.includes('--record-ledger') && recordKind && !seed) { const { functions: _f, ...reference } = wasmLedger; ledgers[recordKind] = reference; await writeFile('game/web/bytes-ledger-recorded.json', JSON.stringify(ledgers, null, 2) + '\n'); }
+  const ledgerDelta = compareLedger(wasmLedger, ledgers[recordKind], recordKind);
+  await writeFile(`${dist}/ledger.json`, JSON.stringify({ ...wasmLedger, delta: ledgerDelta }, null, 2) + '\n');
   // A seeded build is a mutation the browser check must refuse, not a delivery, and says so.
-  const byteTable = { game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor: `Bun ${Bun.version} gzipSync and brotliCompressSync defaults` };
+  const byteTable = { game: game.name, profile, toolchain: { name: toolchain.name, version: toolchain.version }, seed: seed || null, files: bytes, total, onRefusal, ...(sourceModules ? { sourceModules } : {}), ...(mixer ? { mixer } : {}), ceiling: game.ceiling, within: total.brotli <= game.ceiling, shaders: game.shaders, ledger: { file: 'ledger.json', total: wasmLedger.total, rows: wasmLedger.rows, delta: ledgerDelta }, functionBodies: kinds, codeBytes: accounting.codeBodies, dataBytes: accounting.dataBytes, compressor: `Bun ${Bun.version} gzipSync and brotliCompressSync defaults` };
   await verifyByteTable(dist, byteTable);
   await writeFile(`${dist}/bytes.json`, JSON.stringify(byteTable, null, 2) + '\n');
   if (argv.includes('--check') && game.name !== 'lantern-field') {
@@ -523,7 +524,6 @@ export async function build(argv = process.argv) {
       for (const entry of ['./check/host.mjs', './check/worker.mjs']) { const b = await bundleJs(entry, checkSources), emitted = b.chunks.map(c => c.file); for (const c of b.chunks) { assertMinifiedJs(c.file, c.code, emitted); await writeFile(`${dist}/check/${c.file}`, c.code); } if (entry.endsWith('worker.mjs')) assertWorkerWasmUrl(b.main.code, true); }
     }
   }
-  const recordKind = game.recordKind(toolchain);
   const recorded = recordKind && recordedRow(JSON.parse(await readFile(RECORD, 'utf8')), recordKind, total.brotli);
   if (argv.includes('--check') && recorded && !seed) assertRecorded(total.brotli, recorded, recordKind, game.ceiling);
   const result = { build: 'plain exports', game: game.name, profile, toolchain: `${toolchain.name} (${toolchain.version})`, seed: seed || null, bytes: total, ceiling: game.ceiling, recorded: recorded ? recorded.total + recorded.grow.reduce((n, g) => n + g.bytes, 0) : null, source: { rustLines, jsLines, shippedJsLines, buildJsLines } };
@@ -532,7 +532,7 @@ export async function build(argv = process.argv) {
   return { game, dist };
 }
 if (import.meta.main) {
-  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log('usage: bun game/web/build.mjs [--game drift|lantern-field|sounding] [--development] [--toolchain stable|nightly] [--check] [--bytes] [--serve]');
+  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log('usage: bun game/web/build.mjs [--game drift|lantern-field|sounding] [--development] [--toolchain stable|nightly] [--check] [--bytes] [--record-ledger] [--serve]');
   else {
     const { game, dist } = await build();
     if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);

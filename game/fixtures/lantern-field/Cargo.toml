@@ -22,6 +22,7 @@ exact-game-collide.workspace = true
 exact-game-core.workspace = true
 exact-game-input.workspace = true
 exact-game-physics-kinematic.workspace = true
+exact-game-post.workspace = true
 exact-game-render-core.workspace = true
 exact-game-replay.workspace = true
 exact-game-scenario.workspace = true
@@ -33,4 +34,4 @@ exact-game-web.workspace = true
 exact-gpu-device.workspace = true
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_sound_seed, values("unhooked"))', 'cfg(exact_architecture)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_sound_seed, values("unhooked"))', 'cfg(exact_architecture)', 'cfg(exact_post_seed)'] }

@@ -81,6 +81,21 @@ pub enum Owner {
     },
 }
 
+impl Owner {
+    /// The ordinal encoded by `ViewTick::ordered_instance` for `channel`.
+    #[doc(hidden)]
+    pub fn ordered_ordinal(&self, channel: &str) -> Option<u32> {
+        let Self::Instance { key, .. } = self else {
+            return None;
+        };
+        let length = u32::from_le_bytes(key.get(..4)?.try_into().ok()?) as usize;
+        let name = key.get(4..4 + length)?;
+        let ordinal = key.get(4 + length..8 + length)?;
+        (name == channel.as_bytes())
+            .then(|| u32::from_le_bytes(ordinal.try_into().expect("four ordinal bytes")))
+    }
+}
+
 /// What a present did to a look row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {

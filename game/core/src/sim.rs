@@ -404,6 +404,11 @@ fn pause_prefix(f: Option<&'static str>, s: &Shape) -> Result<Option<Vec<Shape>>
 }
 
 impl Sim {
+    /// The registered name of a component, resource or look id.
+    #[doc(hidden)]
+    pub fn registered_name(&self, id: u64) -> Option<&'static str> {
+        self.world.schema.name(id)
+    }
     /// Describes a game without setup or capability construction. Invalid
     /// registration is refused with its registration error.
     pub fn describe<G: Game>() -> Description {

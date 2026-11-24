@@ -228,6 +228,17 @@ impl Run {
     pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
         self.writer.clear();
         key.write(&mut self.writer);
+        self.instance_bytes()
+    }
+
+    pub(crate) fn ordered_instance(&mut self, channel: &str, ordinal: u32) -> Instance<'_> {
+        self.writer.clear();
+        self.writer.str(channel);
+        self.writer.u32(ordinal);
+        self.instance_bytes()
+    }
+
+    fn instance_bytes(&mut self) -> Instance<'_> {
         self.key_used = self.key_used.max(self.writer.as_bytes().len());
         self.key_peak = self.key_peak.max(self.key_used);
         let owner = self

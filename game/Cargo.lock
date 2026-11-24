@@ -624,6 +624,7 @@ dependencies = [
  "exact-game-core",
  "exact-game-input",
  "exact-game-physics-kinematic",
+ "exact-game-post",
  "exact-game-render-core",
  "exact-game-replay",
  "exact-game-scenario",
@@ -698,6 +699,21 @@ dependencies = [
  "exact-game-data",
  "exact-game-math",
  "exact-game-spatial",
+]
+
+[[package]]
+name = "exact-game-post"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-derive",
+ "exact-game-drift",
+ "exact-game-render-core",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
+ "pollster",
 ]
 
 [[package]]

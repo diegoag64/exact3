@@ -80,6 +80,7 @@ grow = [
   [1, "The tile crate's rows and the store and core rows add writers that each build in their own workspace's build directory."],
   [1, "The session crate's rows and the web, native and core rows add writers that each build in their own workspace's build directory."],
   [3, "The player, encoder and device crates' rows and the native and audio rows add writers that each build in their own workspace's build directory."],
+  [1, "The post crate's rows and the render core, spatial and web rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

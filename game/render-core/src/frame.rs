@@ -8,7 +8,7 @@ use crate::renderer::{RenderFault, Renderer, Seat};
 use crate::view::ViewMath;
 use exact_game_core::{Camera, Sim, Tick, View, ViewId};
 use exact_gpu_device::{
-    ColorAttachment, ColorLoad, Command, DepthAttachment, DepthLoad, Frame, PassDesc,
+    ColorAttachment, ColorLoad, Command, DepthAttachment, DepthLoad, Format, Frame, PassDesc,
     PresentTarget, Scalar, Store as Keep,
 };
 
@@ -36,6 +36,10 @@ pub enum PassTarget {
     /// size in pixels, drawn against a depth texture of its own. A later pass
     /// may read the colour.
     Color(&'static str, [u32; 2]),
+    /// A colour texture of [`crate::LINEAR_FORMAT`], otherwise as `Color`: it
+    /// carries linear light from one pass to the next, drawn by pipelines made
+    /// with [`crate::Pipeline::linear`].
+    Linear(&'static str, [u32; 2]),
 }
 
 /// One pass of a schedule. It is made by [`ScheduledPass::color`] or
@@ -73,6 +77,7 @@ pub struct ScheduledPass {
     /// [`crate::MAX_READS`]. Its uniforms carry the matrix each was drawn through,
     /// in this order.
     pub reads: &'static [&'static str],
+    pub(crate) post: Option<u32>,
 }
 
 impl ScheduledPass {
@@ -87,6 +92,7 @@ impl ScheduledPass {
             clear_color: Some([0.0, 0.0, 0.0, 1.0]),
             clear_depth: true,
             reads: &[],
+            post: None,
         }
     }
 
@@ -126,6 +132,13 @@ impl ScheduledPass {
         self.reads = reads;
         self
     }
+
+    /// Makes this the full-screen pass for one effect declaration ordinal.
+    #[doc(hidden)]
+    pub const fn effect(mut self, ordinal: u32) -> ScheduledPass {
+        self.post = Some(ordinal);
+        self
+    }
 }
 
 /// The schedule [`Renderer::frame`] runs: one colour pass over a cleared, reversed
@@ -153,7 +166,22 @@ pub struct LookReport {
     pixel_grid: Option<([u32; 2], [u32; 4])>,
     /// Each record the view draws, in the order drawn.
     pub seen: Vec<Seen>,
+    /// Full-screen effects in the order this view runs them.
+    pub effects: Vec<EffectReport>,
     pub totals: Totals,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectReport {
+    pub name: &'static str,
+    pub parameters: Vec<ParameterReport>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParameterReport {
+    pub name: &'static str,
+    pub stepped: bool,
+    pub value: [f32; 4],
 }
 
 impl LookReport {
@@ -253,13 +281,16 @@ impl Renderer {
     #[inline(never)]
     fn plan(&self, passes: &[ScheduledPass], scopes: &[Scope]) -> Vec<Vec<Plan>> {
         // Both lists are bounded by the declared pass targets (never ordered).
-        let mut targets: Vec<(&'static str, (bool, [u32; 2]))> = Vec::new();
+        // A target's kind is 0 for depth, 1 for colour and 2 for linear colour.
+        let mut targets: Vec<(&'static str, (u8, [u32; 2]))> = Vec::new();
         let mut drawn: Vec<&'static str> = Vec::new();
         for pass in passes {
             let name = pass.name;
             let own = match pass.target {
                 PassTarget::View => None,
-                PassTarget::Color(target, size) | PassTarget::Depth(target, size) => {
+                PassTarget::Color(target, size)
+                | PassTarget::Depth(target, size)
+                | PassTarget::Linear(target, size) => {
                     let depth = matches!(pass.target, PassTarget::Depth(..));
                     if (pass.role == Role::DepthOnly) != depth {
                         crate::refusal::pass_role_target(name, target);
@@ -267,15 +298,17 @@ impl Renderer {
                     if !size.into_iter().all(|n| n > 0) {
                         crate::refusal::pass_target_empty(name, target);
                     }
+                    let kind =
+                        u8::from(!depth) + u8::from(matches!(pass.target, PassTarget::Linear(..)));
                     let prior = match targets.iter_mut().find(|(k, _)| *k == target) {
-                        Some((_, v)) => Some(core::mem::replace(v, (depth, size))),
+                        Some((_, v)) => Some(core::mem::replace(v, (kind, size))),
                         None => {
-                            targets.push((target, (depth, size)));
+                            targets.push((target, (kind, size)));
                             None
                         }
                     };
                     if !self.fault(RenderFault::TargetAliases)
-                        && prior.is_some_and(|p| p != (depth, size))
+                        && prior.is_some_and(|p| p != (kind, size))
                     {
                         crate::refusal::pass_target_redeclared(name, target);
                     }
@@ -329,7 +362,7 @@ impl Renderer {
                         let declared = targets
                             .iter()
                             .find(|(k, _)| k == texture)
-                            .map(|(_, (d, _))| *d);
+                            .map(|(_, (kind, _))| *kind == 0);
                         if declared != Some(*kind == Sampled::Depth) {
                             crate::refusal::pass_sample_kind(
                                 pass.name,
@@ -375,7 +408,11 @@ impl Renderer {
     /// When the simulation presented or the view ran since the last sync, when
     /// `phase` is outside `0..=1`, and when the view has no size or no camera.
     pub fn frame(&mut self, sim: &Sim, view: &View, phase: f32, target: PresentTarget) -> Frame {
-        self.frame_scheduled(sim, view, phase, target, &SCHEDULE)
+        if let Some((_, hooks)) = self.post {
+            (hooks.frame)(self, sim, view, phase, target)
+        } else {
+            self.frame_scheduled(sim, view, phase, target, &SCHEDULE)
+        }
     }
 
     /// As [`Renderer::frame`], through the passes given, in their order. Each
@@ -402,6 +439,9 @@ impl Renderer {
         let math = self.view_math(id, &facts, phase);
         let mut w = self.writer(arena);
         let reserved = w.bytes.capacity();
+        if let Some((_, hooks)) = self.post {
+            (hooks.prepare)(self, &mut w, id, passes);
+        }
         if self.fault(RenderFault::PrepareBeforeCheck) {
             self.gpu.prepare(
                 &mut w,
@@ -451,11 +491,19 @@ impl Renderer {
             let depth_only = pass.role == Role::DepthOnly;
             let (colour, depth, size) = match pass.target {
                 PassTarget::View => (color, self.gpu.depth(&mut w, facts.pixels), facts.pixels),
-                PassTarget::Depth(name, size) => {
-                    (color, self.gpu.named(&mut w, name, size, true).1, size)
-                }
-                PassTarget::Color(name, size) => {
-                    let (colour, depth) = self.gpu.named(&mut w, name, size, false);
+                PassTarget::Depth(name, size) => (
+                    color,
+                    self.gpu
+                        .named(&mut w, id.0, name, size, Format::Depth32Float)
+                        .1,
+                    size,
+                ),
+                PassTarget::Color(name, size) | PassTarget::Linear(name, size) => {
+                    let format = match pass.target {
+                        PassTarget::Linear(..) => crate::LINEAR_FORMAT,
+                        _ => crate::TARGET_FORMAT,
+                    };
+                    let (colour, depth) = self.gpu.named(&mut w, id.0, name, size, format);
                     (colour, depth, size)
                 }
             };
@@ -468,7 +516,11 @@ impl Renderer {
             for float in matrix {
                 put_u32(float.to_bits());
             }
-            let globals_size = if matches!(pass.target, PassTarget::View) {
+            let globals_size = if pass.post.is_some() {
+                facts.pixels
+            } else if matches!(pass.target, PassTarget::View)
+                || matches!(pass.name, "post.scene" | "post.depth")
+            {
                 math.virtual_size()
             } else {
                 size
@@ -480,7 +532,7 @@ impl Renderer {
             let mut reads = Vec::new();
             for name in pass.reads {
                 let made = drawn.iter().find(|(made, _)| made == name);
-                let texture = self.gpu.texture(name);
+                let texture = self.gpu.texture(id.0, name);
                 let (_, through) = made.expect("a validated earlier pass");
                 let texture = texture.expect("a prepared texture");
                 if reads.len() < 2 || !self.fault(RenderFault::ReadsTwoMatrices) {
@@ -513,7 +565,8 @@ impl Renderer {
                     pipelines.dedup();
                     for p in pipelines {
                         let pipeline = &registered.pipelines[p as usize];
-                        self.gpu.inputs(&mut w, i, p, pipeline, registered.name);
+                        self.gpu
+                            .inputs(&mut w, id.0, i, p, pipeline, registered.name);
                     }
                 }
                 for texture in self.gpu.reads(i) {
@@ -576,7 +629,7 @@ impl Renderer {
                 pixel.begin_pass(id, &mut w, &math, pass, n);
             }
             for plan in &planned[n] {
-                let mut emit = self.gpu.emit(&mut w, plan.producer, now);
+                let mut emit = self.gpu.emit(&mut w, id.0, plan.producer, now);
                 for batch in &plan.batches {
                     emit.batch(
                         batch.pipeline,
@@ -590,7 +643,10 @@ impl Renderer {
             }
             w.push(Command::EndRenderPass);
             self.counters.passes += 1;
-            if let PassTarget::Depth(name, _) | PassTarget::Color(name, _) = pass.target {
+            if let PassTarget::Depth(name, _)
+            | PassTarget::Color(name, _)
+            | PassTarget::Linear(name, _) = pass.target
+            {
                 drawn.retain(|(made, _)| *made != name);
                 drawn.push((name, matrix));
             }
@@ -598,7 +654,11 @@ impl Renderer {
         let key = Gpu::key(&target).0;
         w.push(Command::Present { target });
         self.counters.frame_bytes += w.written;
-        let moving = self.poses.moving() || facts.before.is_some_and(|b| b != facts.camera);
+        let post_moving = self
+            .post
+            .is_some_and(|(post, _)| self.slots[post].producer.view_moving(id));
+        let moving =
+            self.poses.moving() || facts.before.is_some_and(|b| b != facts.camera) || post_moving;
         let epoch = self.epoch;
         let seat = self
             .seats
@@ -643,6 +703,9 @@ impl Renderer {
     /// As [`Renderer::frame`].
     pub fn wants_frame(&self, sim: &Sim, view: &View) -> bool {
         let (seat, _) = self.seat(sim, view);
+        if self.fault(RenderFault::PostAlwaysWantsFrame) && !seat.schedule.is_empty() {
+            return true;
+        }
         if seat.rig_moving {
             return true;
         }
@@ -658,7 +721,12 @@ impl Renderer {
     /// # Panics
     /// As [`Renderer::frame`].
     pub fn report(&self, sim: &Sim, view: &View, phase: f32) -> LookReport {
-        self.report_scheduled(sim, view, phase, &SCHEDULE)
+        let (seat, _) = self.seat(sim, view);
+        let passes = seat
+            .schedule
+            .first()
+            .map_or(&SCHEDULE[..], |_| &seat.schedule);
+        self.report_scheduled(sim, view, phase, passes)
     }
 
     /// As [`Renderer::report`], of a frame through the passes given: its totals
@@ -679,7 +747,7 @@ impl Renderer {
             .and_then(|pixel| pixel.report_grid(id, &math));
         let pair = |slot: u32| self.poses.pair(slot);
         let all = self.fault(RenderFault::PassNamesIgnored);
-        let (mut seen, mut totals) = (Vec::new(), Totals::default());
+        let (mut seen, mut effects, mut totals) = (Vec::new(), Vec::new(), Totals::default());
         for slot in &self.slots {
             for scope in &self.scopes(id) {
                 if slot.store.len(*scope) == 0 {
@@ -709,6 +777,7 @@ impl Renderer {
                     phase,
                     producer: slot.registered.name,
                     seen: &mut seen,
+                    effects: &mut effects,
                 };
                 slot.producer.report(&math, &mut reported);
             }
@@ -721,6 +790,7 @@ impl Renderer {
             pixels: facts.pixels,
             pixel_grid,
             seen,
+            effects,
             totals,
         }
     }

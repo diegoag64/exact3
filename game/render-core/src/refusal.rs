@@ -125,4 +125,6 @@ refusals! {
     pixel_fit(vw: u32, vh: u32, sw: u32, sh: u32) = "E0272": "the {sw} by {sh} surface cannot fit the {vw} by {vh} virtual view at a whole scale: lower the virtual size or raise the surface size";
     pixel_perspective() = "E0273": "pixel snapping needs an orthographic camera: use Lens::orthographic or turn snapping off";
     pixel_missing() = "E0274": "pixel-art options were attached without a registered pixel-art producer: add the producer's pixel-art path first";
+    post_unlisted(name: &'static str) = "E0275": "post effect `{name}` is not listed in this renderer; add `.effect::<{name}>()` to its Post registration";
+    post_shadowed(effect: &'static str, name: &'static str) = "E0276": "effect `{effect}` declares `{name}` in a function, and its module declares `{name}`: rename one, since a module declaration's references are namespaced by name";
 }

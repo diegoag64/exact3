@@ -9,12 +9,8 @@
     ]
   },
   "stable": {
-    "total": 176271,
-    "grow": [
-      {"bytes": 582, "for": "What the 2D crate's per-view options and its refused-sync handling left inside the allowance (506), and a control refusal's name carried as an argument (74)."},
-      {"bytes": 1167, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."},
-      {"bytes": 1910, "for": "One session under both shells: the live clock the worker no longer computes (633 on drift nightly: the live and clock exports and Clock::reading), a load's identity read alone and checked (232), and the session's guard around every call into the game with the target's pixels handed back to the page (the rest)."}
-    ]
+    "total": 179851,
+    "grow": []
   },
   "lantern-field": {
     "total": 211230,
@@ -22,7 +18,8 @@
       {"bytes": 3134, "for": "world-space SCORE text label in lantern-field"},
       {"bytes": 1587, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."},
       {"bytes": 1327, "for": "One session under both shells: the live clock the worker no longer computes (633 on drift nightly: the live and clock exports and Clock::reading), a load's identity read alone and checked (232), and the session's guard around every call into the game with the target's pixels handed back to the page (the rest)."},
-      {"bytes": 584, "for": "What the content lane left inside the allowance (about 380), and a typed guard's row address computed from its component's layout in place of a run-time lookup (about 200)."}
+      {"bytes": 584, "for": "What the content lane left inside the allowance (about 380), and a typed guard's row address computed from its component's layout in place of a run-time lookup (about 200)."},
+      {"bytes": 4786, "for": "post effects on the first game's page: the schedule composed from what a view names, two targets between effects and one vignette, less the spatial index's ordered maps"}
     ]
   },
   "lantern-field-stable": {
@@ -32,12 +29,15 @@
       {"bytes": 617, "for": "Collision's derived state and hierarchy links are written through the engine's door, so a scene cannot write them."},
       {"bytes": 1408, "for": "A change reads its own row at the slot its present recorded, and its record is found from its entity index and written in place; a present compares a value as it is staged and tests a small group's members' rows; a frame's byte arena is reserved at what the last frame wrote. The entry also takes in what earlier lanes had left inside the 512-byte allowance."},
       {"bytes": 1630, "for": "One session under both shells: the live clock the worker no longer computes (633 on drift nightly: the live and clock exports and Clock::reading), a load's identity read alone and checked (232), and the session's guard around every call into the game with the target's pixels handed back to the page (the rest)."},
-      {"bytes": 562, "for": "What the content lane left inside the allowance (about 380), and a typed guard's row address computed from its component's layout in place of a run-time lookup (about 200)."}
+      {"bytes": 562, "for": "What the content lane left inside the allowance (about 380), and a typed guard's row address computed from its component's layout in place of a run-time lookup (about 200)."},
+      {"bytes": 5537, "for": "post effects on the first game's page: the schedule composed from what a view names, two targets between effects and one vignette, less the spatial index's ordered maps"}
     ]
   },
   "sounding-nightly": {
     "total": 204417,
-    "grow": []
+    "grow": [
+      {"bytes": 766, "for": "post effects on the first game's page: the schedule composed from what a view names, two targets between effects and one vignette, less the spatial index's ordered maps"}
+    ]
   },
   "sounding-stable": {
     "total": 235516,

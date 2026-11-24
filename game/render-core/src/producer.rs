@@ -13,8 +13,9 @@ use crate::view::ViewMath;
 use crate::RenderCounters;
 use exact_game_core::data::KeySet;
 use exact_game_core::math::Pose;
-use exact_game_core::{Look, LookChange, Looks, Owner};
+use exact_game_core::{Look, LookChange, Looks, Owner, ViewId};
 use exact_gpu_device::{Filter, VertexFormat};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// A producer's one view-wide pixel grid.
@@ -39,6 +40,22 @@ pub trait Producer: 'static {
     /// records name them: writes wake those views, or every view for world records.
     /// Geometry is tracked by the scopes whose validated batches draw it.
     fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>);
+    #[doc(hidden)]
+    fn schedule(
+        &mut self,
+        _view: ViewId,
+        _pixels: [u32; 2],
+        _reversed: bool,
+        _skipped: bool,
+    ) -> Option<Vec<ScheduledPass>> {
+        None
+    }
+    #[doc(hidden)]
+    fn view_moving(&self, _view: ViewId) -> bool {
+        false
+    }
+    #[doc(hidden)]
+    fn forget_view(&mut self, _view: ViewId) {}
     /// Draws its batches for one pass in one role. It is called for a pass it
     /// takes part in ([`Registrar::passes`]): once for the world's records, and
     /// once for the view's overlay when that has any.
@@ -95,9 +112,9 @@ pub const INPUT_GROUP: u32 = 2;
 pub struct Pipeline {
     pub role: Role,
     /// The vertex stage's entry point in the producer's shader text.
-    pub vertex: &'static str,
+    pub vertex: Cow<'static, str>,
     /// The fragment stage's. `None` draws depth alone.
-    pub fragment: Option<&'static str>,
+    pub fragment: Option<Cow<'static, str>>,
     /// The attributes of the vertices it reads, at locations from zero. A batch
     /// draws it with geometry of this layout.
     pub layout: Vec<VertexFormat>,
@@ -107,26 +124,41 @@ pub struct Pipeline {
     /// Each texture of an earlier pass it samples: its binding in
     /// [`INPUT_GROUP`], the name the schedule gave the texture, and its kind.
     pub samples: Vec<(u32, &'static str, Sampled)>,
+    /// Whether it draws into a [`crate::LINEAR_FORMAT`] target rather than one of
+    /// [`crate::TARGET_FORMAT`].
+    pub linear: bool,
 }
 
 impl Pipeline {
     /// An opaque pipeline that writes depth and no colour, from vertices of
     /// `layout`, and samples no pass.
-    pub fn new(role: Role, vertex: &'static str, layout: &[VertexFormat]) -> Pipeline {
+    pub fn new(
+        role: Role,
+        vertex: impl Into<Cow<'static, str>>,
+        layout: &[VertexFormat],
+    ) -> Pipeline {
         Pipeline {
             role,
-            vertex,
+            vertex: vertex.into(),
             fragment: None,
             layout: layout.to_vec(),
             blend: Blend::Opaque,
             depth_write: true,
             samples: Vec::new(),
+            linear: false,
         }
     }
 
+    /// Draws into a target of [`crate::LINEAR_FORMAT`]: a pass whose target is
+    /// [`crate::PassTarget::Linear`].
+    pub fn linear(mut self) -> Pipeline {
+        self.linear = true;
+        self
+    }
+
     /// Draws colour through a fragment stage.
-    pub fn fragment(mut self, entry: &'static str) -> Pipeline {
-        self.fragment = Some(entry);
+    pub fn fragment(mut self, entry: impl Into<Cow<'static, str>>) -> Pipeline {
+        self.fragment = Some(entry.into());
         self
     }
 
@@ -222,6 +254,7 @@ pub(crate) struct Registered {
     /// The passes it named; empty when it named none.
     pub passes: Vec<&'static str>,
     pub pixel: Option<(PixelInit, PixelConfig)>,
+    pub post: Option<&'static crate::post::PostHooks>,
 }
 
 impl Registered {
@@ -229,6 +262,9 @@ impl Registered {
     /// role, and it named the pass or named none. `all` is a seeded fault: the
     /// names count for nothing.
     pub fn draws(&self, pass: &ScheduledPass, all: bool) -> bool {
+        if pass.post.is_some() {
+            return self.post.is_some();
+        }
         let named = all || self.passes.is_empty() || self.passes.contains(&pass.name);
         named
             && self
@@ -366,6 +402,13 @@ impl Registrar<'_> {
     pub fn passes(&mut self, names: &[&'static str]) {
         self.registered.passes.extend(names);
     }
+
+    /// Declares that this producer's view-local records compose the frame's post
+    /// passes, in record order. A renderer accepts at most one such producer.
+    pub fn post(&mut self) {
+        self.registered.post = Some(&crate::post::HOOKS);
+        self.passes(&["post"]);
+    }
 }
 
 /// The looks of one producer that changed since it last read them.
@@ -381,9 +424,19 @@ pub struct Changes<'a> {
     pub(crate) search: bool,
     pub(crate) moved: &'a [(Owner, Pose)],
     pub(crate) pose: Option<&'a dyn Fn(&Owner) -> Pose>,
+    pub(crate) tick: exact_game_core::Tick,
+    pub(crate) starts_over: bool,
 }
 
 impl<'a> Changes<'a> {
+    /// The presented tick whose view declarations are being synchronized.
+    pub fn tick(&self) -> exact_game_core::Tick {
+        self.tick
+    }
+    /// The presentation store was restored, loaded or otherwise rebuilt.
+    pub fn starts_over(&self) -> bool {
+        self.starts_over
+    }
     /// Owners with records of this producer whose pose changed, once per owner.
     pub fn changed_poses(&self) -> impl Iterator<Item = (&Owner, &Pose)> {
         self.moved.iter().map(|(owner, pose)| (owner, pose))
@@ -404,6 +457,39 @@ impl<'a> Changes<'a> {
         let value =
             |row: &'a LookRow<'a>| row.value(self.looks, self.search).filter(|_| !self.gone);
         rows.map(move |row| (row.key().0, value(row)))
+    }
+
+    /// Changed look rows in declaration order. Capability code uses this when
+    /// order itself is the interface, as it is for a view's post effects.
+    pub fn ordered(&'a self) -> impl Iterator<Item = OrderedChange<'a>> + 'a {
+        self.rows.iter().map(move |row| OrderedChange {
+            row,
+            gone: self.gone,
+        })
+    }
+}
+
+/// One changed look row in its declaration order.
+pub struct OrderedChange<'a> {
+    row: &'a LookRow<'a>,
+    gone: bool,
+}
+
+impl<'a> OrderedChange<'a> {
+    /// The changed declaration's owner and look id.
+    pub fn key(&self) -> (&'a Owner, u64) {
+        self.row.key()
+    }
+
+    /// Its value now and at the preceding presented tick.
+    pub fn pair<L: Look>(&self) -> Option<(&'a L, Option<&'a L>)> {
+        if self.gone {
+            return None;
+        }
+        match *self.row {
+            LookRow::Changed(change) => change.value::<L>(),
+            LookRow::Known(..) => None,
+        }
     }
 }
 
@@ -834,10 +920,30 @@ impl Pass<'_> {
         self.pass.name
     }
 
+    /// What the pass draws into.
+    pub fn target(&self) -> crate::PassTarget {
+        self.pass.target
+    }
+
+    /// This full-screen pass's effect ordinal, when it is a post pass.
+    pub fn post(&self) -> Option<u32> {
+        self.pass.post
+    }
+
+    /// Whether the pass reads the named target.
+    pub fn reads(&self, name: &str) -> bool {
+        self.pass.reads.contains(&name)
+    }
+
     /// How many of the producer's records this call draws: the world's, or the
     /// view's overlay.
     pub fn records(&self) -> u32 {
         self.store.len(self.scope)
+    }
+
+    /// The view whose records this call draws; `None` for world records.
+    pub fn view(&self) -> Option<exact_game_core::ViewId> {
+        self.scope
     }
 
     /// Draws a batch: one device draw for each chunk of the order its records
@@ -998,9 +1104,24 @@ pub struct Reported<'a> {
     pub(crate) phase: f32,
     pub(crate) producer: &'static str,
     pub(crate) seen: &'a mut Vec<Seen>,
+    pub(crate) effects: &'a mut Vec<crate::EffectReport>,
 }
 
 impl Reported<'_> {
+    /// Reports every effect record in draw order.
+    pub fn each_effect(
+        &mut self,
+        mut effect: impl FnMut(&Record, &[u8], f32) -> crate::EffectReport,
+    ) {
+        for (_, record) in self.store.drawn(self.scope) {
+            let payload = record
+                .payload
+                .map(|payload| self.store.payloads.mirror.get(payload.index))
+                .unwrap_or(&[]);
+            self.effects.push(effect(record, payload, self.phase));
+        }
+    }
+
     /// Calls `place` with each record in draw order, and reports it where `place`
     /// says it lands. `None` reports nothing: the view does not show the record.
     pub fn each(&mut self, mut place: impl FnMut(&Posed<'_>) -> Option<Placed>) {

@@ -1940,6 +1940,15 @@ interface = "game/session/src/lib.rs"
 ceiling = 1650
 grow = []
 
+# Post effects a view names: the schedule composed from them, their parameters and the built-in effects.
+[[piece]]
+path = "game/post"
+check = "cargo test --manifest-path game/post/Cargo.toml"
+seeded = "cargo test --manifest-path game/post/Cargo.toml seeded_"
+interface = "game/post/src/lib.rs"
+ceiling = 1000
+grow = []
+
 # The audio thread's player: batches in, a tick rendered at a time on the audio clock.
 [[piece]]
 path = "game/player"

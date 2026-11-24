@@ -447,6 +447,11 @@ impl View {
     pub fn rig_moving(&self) -> bool {
         self.kept.moving
     }
+    /// The presentation generation this view is attached to.
+    #[doc(hidden)]
+    pub fn presentation_generation(&self) -> Option<&crate::Lifetime> {
+        self.kept.generation.as_ref()
+    }
     /// Resets rig motion and cuts the next displayed camera.
     pub fn cut_rig(&mut self) {
         if let Some(rig) = &mut self.kept.rig {
@@ -548,6 +553,7 @@ impl View {
         ViewTick {
             view: self,
             run: Run::new((u32::MAX, u32::MAX)),
+            ordered: 0,
             camera: None,
             cut: false,
         }
@@ -596,6 +602,7 @@ pub struct ViewReport {
 pub struct ViewTick<'a> {
     view: &'a mut View,
     run: Run,
+    ordered: u32,
     camera: Option<Camera>,
     cut: bool,
 }
@@ -636,6 +643,15 @@ impl ViewTick<'_> {
     /// A look instance of this view alone, under a key.
     pub fn instance<K: Key + ?Sized>(&mut self, key: &K) -> Instance<'_> {
         self.run.instance(key)
+    }
+
+    /// A look instance keyed by its place in this run's ordered declaration
+    /// sequence. Omitting calls replaces the prior sequence; repeated look types
+    /// remain distinct.
+    pub fn ordered_instance(&mut self, channel: &str) -> Instance<'_> {
+        let ordinal = self.ordered;
+        self.ordered = self.ordered.wrapping_add(1);
+        self.run.ordered_instance(channel, ordinal)
     }
 
     /// Installs this type once, retaining its motion on subsequent runs.
@@ -707,3 +723,39 @@ impl ViewTick<'_> {
 #[cfg(all(test, debug_assertions))]
 #[path = "tests/rig.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod ordered_tests {
+    use super::*;
+    use crate::{components, Data};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Data)]
+    struct A(u32);
+    #[derive(Clone, Copy, Debug, PartialEq, Data)]
+    struct B(u32);
+    components! { looks: [A, B], }
+
+    fn declare(view: &mut View, reversed: bool) -> ViewReport {
+        let mut tick = view.tick();
+        if reversed {
+            tick.ordered_instance("post").look(B(2));
+            tick.ordered_instance("post").look(A(1));
+        } else {
+            tick.ordered_instance("post").look(A(1));
+            tick.ordered_instance("post").look(A(2));
+        }
+        let run = tick.run;
+        view.apply(run, false, false)
+    }
+
+    #[test]
+    fn ordered_declarations_keep_repeated_types_and_publish_reordering() {
+        let mut view = View::default();
+        assert_eq!(declare(&mut view, false).added, 2);
+        assert_eq!(view.looks.instances::<A>().count(), 2);
+        let report = declare(&mut view, true);
+        assert_eq!((report.added, report.removed), (1, 1));
+        assert_eq!(view.looks.instances::<A>().count(), 1);
+        assert_eq!(view.looks.instances::<B>().count(), 1);
+    }
+}

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { describe, test } from 'bun:test';
+import { assertNoPost } from '../../post/tests/linked.mjs';
 import {
   splitFixtureDirect,
   splitFixtureShared,
@@ -64,6 +65,14 @@ test('build help spellings print usage without building', async () => {
 });
 
 describe('delivery byte table', () => {
+  test('refuses post capability, shared post code and shader seeds in an effect-free page', () => {
+    const bytes = Buffer.alloc(0);
+    assertNoPost(['exact_game_render_core::renderer::Renderer::frame', '<alloc::raw_vec::RawVec<exact_game_render_core::frame::ParameterReport> as core::ops::drop::Drop>::drop'], bytes);
+    for (const name of ['exact_game_post::Post', 'exact_game_render_core::post::prepare', 'exact_game_render_core::snippet::ShaderSnippet', 'exact_game_render_core::snippet::unregistered_helper', '<exact_game_render_core::gpu::Gpu>::release_named', '<exact_game_core::Owner>::ordered_ordinal']) {
+      assert.throws(() => assertNoPost([name], bytes), /effect-free wasm links post code/);
+    }
+    assert.throws(() => assertNoPost([], Buffer.from('struct PostPayload')), /effect-free wasm links post code/);
+  });
   test('refuses zero or two session call drivers', () => {
     assert.doesNotThrow(() => assertOneCallDriver(['<exact_game_session::Session>::call_driver']));
     assert.throws(() => assertOneCallDriver([]), /one Session call driver/);
@@ -147,7 +156,7 @@ test('all refusal tables parse every declaration and refuse missing or duplicate
   const [, d2Source] = parsed[2], [, renderSource] = parsed[3], [, steerSource] = parsed[6];
   assert.throws(() => refusalTable(d2Source.replace('E0213', 'E99999'), 33), /expected 33 refusals/);
   assert.throws(() => refusalTable(d2Source.replace('E0213', 'E0212'), 33), /unique/);
-  assert.throws(() => refusalTable(renderSource.replace('E0221', 'E0220'), 55), /unique/);
+  assert.throws(() => refusalTable(renderSource.replace('E0221', 'E0220'), 57), /unique/);
   assert.throws(() => refusalTable(steerSource.replace('E0341', 'E0340'), 18), /unique/);
 });
 
@@ -673,6 +682,8 @@ describe('delivery JavaScript bundling and minification', () => {
     const filesToCopy = [
       'package.json',
       'game/web/build.mjs',
+      'game/web/build-ledger.mjs',
+      'game/post/tests/linked.mjs',
       'game/web/host.mjs',
       'game/web/worker.mjs',
       'game/web/refusal.mjs',

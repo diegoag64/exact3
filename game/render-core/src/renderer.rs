@@ -59,6 +59,10 @@ pub struct RenderCounters {
     pub arenas_grown: u64,
     pub draws: u64,
     pub passes: u64,
+    pub named_targets_made: u64,
+    pub named_targets_released: u64,
+    /// Named targets examined while retiring a view, in development builds.
+    pub named_targets_visited: u64,
 }
 
 /// A behaviour broken on purpose, for a check to refuse (LLP 1177.010 W1). A fault
@@ -152,6 +156,18 @@ pub enum RenderFault {
     ArenaUnreserved,
     /// A view's frame reserves what the last frame of any view wrote.
     ArenaShared,
+    /// A composed schedule omits every effect.
+    PostSkipped,
+    /// A composed schedule runs effects in reverse declaration order.
+    PostReversed,
+    /// A composed schedule discards its targets before every frame.
+    PostTargetsEveryFrame,
+    /// A view with effects asks for a frame while nothing changed.
+    PostAlwaysWantsFrame,
+    /// An effect-free frame scans and sweeps every retained post target.
+    PostSweepEveryFrame,
+    /// Sampling pipelines allocate their retained view list before comparing it.
+    PostInputsAllocateBeforeCompare,
 }
 
 /// One producer, what it registered and its records.
@@ -177,12 +193,14 @@ pub(crate) struct Seat {
     pub camera: Option<Camera>,
     pub before: Option<Camera>,
     pub rig_moving: bool,
+    pub presentation: Option<Lifetime>,
     /// Advances when a read changed what the view alone shows.
     pub epoch: u64,
     /// The last frame drawn for the view.
     pub stamp: Option<Stamp>,
     /// The bytes the view's last frame wrote, reserved for its next.
     pub arena: usize,
+    pub schedule: Vec<crate::ScheduledPass>,
 }
 
 /// Turns one world's changed poses and looks into frames of device commands. It is
@@ -191,9 +209,11 @@ pub struct Renderer {
     pub(crate) identity: u64,
     pub(crate) capabilities: Capabilities,
     pub(crate) slots: Vec<Slot>,
+    /// The optional producer that installs post scheduling.
+    pub(crate) post: Option<(usize, &'static crate::post::PostHooks)>,
     /// The producer that draws each look, by the look's id.
     /// Bounded by the look kinds registered by the renderer's capability crates.
-    producer_of: KeyMap<u64, u32>,
+    pub(crate) producer_of: KeyMap<u64, u32>,
     pub(crate) poses: Poses,
     /// What the renderer has read of the simulation: its history, its revision,
     /// its tick and its look store's serial.
@@ -217,6 +237,7 @@ pub struct Renderer {
     moved_entities: Vec<u32>,
     faults: u64,
     pub(crate) pixel: Option<Box<dyn PixelHook>>,
+    pub(crate) retired_post_views: Vec<u32>,
 }
 
 impl Renderer {
@@ -229,6 +250,7 @@ impl Renderer {
             identity,
             capabilities,
             slots: Vec::new(),
+            post: None,
             producer_of: KeyMap::new(),
             poses: Poses::default(),
             lifetime: None,
@@ -247,6 +269,7 @@ impl Renderer {
             moved_entities: Vec::new(),
             faults: 0,
             pixel: None,
+            retired_post_views: Vec::new(),
         }
     }
 
@@ -300,6 +323,10 @@ impl Renderer {
         producer.register(&mut Registrar {
             registered: &mut registered,
         });
+        if let Some(hooks) = registered.post {
+            assert!(self.post.is_none(), "add one post producer to the renderer");
+            self.post = Some((self.slots.len(), hooks));
+        }
         let name = registered.name;
         if name.is_empty() {
             crate::refusal::producer_unnamed();
@@ -340,9 +367,10 @@ impl Renderer {
         self.slots.iter().map(|slot| slot.shader.clone()).collect()
     }
 
-    /// Whether a fault was injected. A release build has none.
+    /// Whether a fault was injected. A delivery build has none unless it is a
+    /// seeded check build.
     pub(crate) fn fault(&self, fault: RenderFault) -> bool {
-        cfg!(debug_assertions) && self.faults & (1 << fault as u32) != 0
+        cfg!(any(debug_assertions, exact_post_seed)) && self.faults & (1 << fault as u32) != 0
     }
 
     /// Breaks a behaviour on purpose, for a check to refuse.
@@ -368,6 +396,14 @@ impl Renderer {
             } else {
                 exact_game_core::data::SortFault::None
             });
+    }
+
+    /// Breaks the browser post picture in its seeded release build.
+    #[doc(hidden)]
+    #[cfg(all(not(debug_assertions), exact_post_seed))]
+    pub fn inject(&mut self, fault: RenderFault) {
+        assert_eq!(fault, RenderFault::PostSkipped);
+        self.faults |= 1 << fault as u32;
     }
 
     /// The seat a view is kept under.
@@ -601,7 +637,7 @@ impl Renderer {
         self.revision = world.revision();
         let since = same.then_some(self.serial);
         let mut known = std::mem::take(&mut self.known);
-        self.read_looks(None, looks, since, &mut known, over);
+        self.read_looks(None, looks, since, &mut known, over, sim.tick());
         self.known = known;
         (self.serial, self.tick) = (looks.serial(), sim.tick());
     }
@@ -612,25 +648,31 @@ impl Renderer {
         let mut seat = self.seats.remove(ViewKey(id)).unwrap_or_default();
         let before = self.counters;
         let (looks, whole) = (view.looks(), self.fault(RenderFault::OverlayReadWhole));
-        if seat.serial != Some(looks.serial())
-            || whole
-            || self
-                .slots
-                .iter()
-                .any(|s| s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok())
-        {
-            let since = seat.serial.filter(|_| !whole);
-            self.read_looks(Some(id), looks, since, &mut seat.known, false);
+        let (reset, changed) = self.post.map_or((false, true), |(_, hooks)| {
+            (hooks.check)(self, sim, view, &mut seat)
+        });
+        let was = (seat.pixels, seat.camera, seat.before);
+        seat.pixels = view.size_pixels();
+        let moved = self
+            .slots
+            .iter()
+            .any(|s| s.moved.binary_search_by_key(&Some(id), |m| m.0).is_ok());
+        if seat.serial != Some(looks.serial()) || whole || moved || reset {
+            let since = seat.serial.filter(|_| !whole && !reset);
+            self.read_looks(Some(id), looks, since, &mut seat.known, false, sim.tick());
             seat.serial = Some(looks.serial());
         }
-        let was = (seat.pixels, seat.camera, seat.before);
         seat.tick = Some(sim.tick());
-        seat.pixels = view.size_pixels();
         (seat.camera, seat.before) = view
             .camera()
             .map_or((None, None), |(now, before)| (Some(*now), before.copied()));
         seat.rig_moving = view.rig_moving();
-        if self.counters != before || was != (seat.pixels, seat.camera, seat.before) {
+        if let Some((_, hooks)) = self.post {
+            (hooks.schedule)(self, id, &mut seat);
+        }
+        if (self.counters != before && (changed || moved))
+            || was != (seat.pixels, seat.camera, seat.before)
+        {
             seat.epoch += 1;
         }
         self.seats.set(ViewKey(id), seat);
@@ -647,6 +689,7 @@ impl Renderer {
         since: Option<u64>,
         known: &mut OrderedSet<(Owner, u64)>,
         breaks: bool,
+        tick: Tick,
     ) {
         let over = since.is_none_or(|since| looks.starts_over(since));
         let given = match over {
@@ -670,8 +713,7 @@ impl Renderer {
         }
         if over {
             for rows in &mut rows.by {
-                let sort = &mut self.sort;
-                exact_game_core::data::shared_sort_by_with(rows, sort, |a, b| {
+                exact_game_core::data::shared_sort_by_with(rows, &mut self.sort, |a, b| {
                     a.order().cmp(&b.order())
                 });
                 rows.dedup_by(|a, b| a.key() == b.key());
@@ -680,13 +722,15 @@ impl Renderer {
         // With no changed look, a producer is still synced when one of its owners moved.
         if rows.by.iter().all(Vec::is_empty)
             && rows.placed.is_empty()
-            && self.slots.iter().all(|slot| slot.moved.is_empty())
+            && self.slots.iter().all(|slot| {
+                slot.moved.is_empty() && !(scope.is_some() && slot.registered.post.is_some())
+            })
             && !self.fault(RenderFault::ProbeEveryMover)
         {
             self.reorder_scope(scope);
             return;
         }
-        self.draw_looks(scope, looks, rows, breaks, false);
+        self.draw_looks(scope, looks, rows, breaks, (false, over), tick);
         self.reorder_scope(scope);
     }
 
@@ -707,8 +751,10 @@ impl Renderer {
         looks: &'a Looks,
         rows: Rows<'a>,
         breaks: bool,
-        gone: bool,
+        state: (bool, bool),
+        tick: Tick,
     ) {
+        let (gone, starts_over) = state;
         let Rows { mut by, mut placed } = rows;
         by.resize_with(self.slots.len(), Vec::new);
         for owner in &placed {
@@ -786,7 +832,10 @@ impl Renderer {
                     }
                 }
             }
-            if rows.is_empty() && moved.is_empty() {
+            if rows.is_empty()
+                && moved.is_empty()
+                && !(scope.is_some() && slot.registered.post.is_some())
+            {
                 continue;
             }
             slot.store.tie_by_slot = tie_by_slot;
@@ -798,6 +847,8 @@ impl Renderer {
                 moved: &moved,
                 pose: (slot.registered.wants_poses || slot.registered.pose_order.is_some())
                     .then_some(&pose as &dyn Fn(&Owner) -> Pose),
+                tick,
+                starts_over,
             };
             let mut records = Records {
                 store: &mut slot.store,
@@ -893,11 +944,21 @@ impl Renderer {
         let Some(seat) = seat.filter(|_| !self.fault(RenderFault::ForgetKeeps)) else {
             return;
         };
+        if let Some((_, hooks)) = self.post {
+            (hooks.forget)(self, view, &seat);
+        }
         let mut rows = Rows::new();
         for (owner, look) in seat.known.iter() {
             rows.push(&self.producer_of, LookRow::Known(owner, *look));
         }
-        self.draw_looks(Some(view), &Looks::default(), rows, false, true);
+        self.draw_looks(
+            Some(view),
+            &Looks::default(),
+            rows,
+            false,
+            (true, true),
+            self.tick,
+        );
         // What a producer left of the view goes too.
         for (producer, slot) in self.slots.iter_mut().enumerate() {
             for key in slot.store.keys(Some(view)) {
@@ -938,6 +999,14 @@ impl Renderer {
             let (v, l, w, s) = self.poses.counters();
             (counters.pose_set_visits, counters.pose_set_lookups) = (v, l);
             (counters.pose_mirror_writes, counters.free_run_steps) = (w, s);
+        }
+        #[cfg(debug_assertions)]
+        {
+            (
+                counters.named_targets_made,
+                counters.named_targets_released,
+                counters.named_targets_visited,
+            ) = self.gpu.named_counts();
         }
         counters
     }

@@ -123,6 +123,60 @@ async function pageRefusal(browser, url, trigger, expected, label) {
   }
 }
 
+// The "SCORE" label: lit, near the top edge, and the same at every tick.
+const LABEL = { x: 400, y: 0, width: 80, height: 40 };
+
+/** The label's RGBA, read from the canvas the delivery drew. */
+async function labelPixels(page, draw) {
+  assert.deepEqual([draw.report.pixels[0], draw.report.pixels[1]], [640, 360]);
+  const png = await page.locator('canvas').screenshot();
+  const pixels = await page.evaluate(async ({ encoded, box }) => {
+    const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    if (image.width !== 640 || image.height !== 360) throw Error(`canvas is ${image.width} by ${image.height}`);
+    const canvas = new OffscreenCanvas(image.width, image.height), context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    return Array.from(context.getImageData(box.x, box.y, box.width, box.height).data);
+  }, { encoded: png.toString('base64'), box: LABEL });
+  return { png, pixels };
+}
+
+const decode = byte => (byte / 255 > 0.04045 ? ((byte / 255 + 0.055) / 1.055) ** 2.4 : byte / 255 / 12.92);
+const encode = x => Math.round(255 * Math.min(1, x > 0.0031308 ? 1.055 * x ** (1 / 2.4) - 0.055 : x * 12.92));
+
+/**
+ * Each label pixel lit with no effect (strength 0 at tick 0, where the vignette is the identity) against the
+ * same pixel once the lanterns are dark: the default vignette blends it toward black in linear light by the
+ * strength times smoothstep(0.44, 0.72) of its distance from the centre, aspect-corrected.
+ */
+async function checkPost(page, profile) {
+  const pictures = [];
+  for (const ticks of [0, 6000]) {
+    if (ticks) await call(page, 'advance', ticks);
+    const draw = await call(page, 'draw', 1), state = await call(page, 'state');
+    const a = await labelPixels(page, draw), b = await labelPixels(page, await call(page, 'draw', 1));
+    assert(a.png.equals(b.png), `${profile} held post picture repeats at strength ${state.game.dark}/${state.game.lanterns}`);
+    pictures.push({ strength: state.game.dark / state.game.lanterns, pixels: a.pixels });
+  }
+  const [plain, closed] = pictures, strength = closed.strength;
+  assert.equal(plain.strength, 0, `${profile} the first picture has no vignette`);
+  assert(strength >= 0.5, `${profile} vignette closes as lanterns darken: strength ${strength}`);
+  let lit = 0, matched = 0, miss;
+  for (let y = 0; y < LABEL.height; y++) for (let x = 0; x < LABEL.width; x++) {
+    const at = 4 * (y * LABEL.width + x), before = plain.pixels.slice(at, at + 3), after = closed.pixels.slice(at, at + 3);
+    if (Math.min(...before) < 250) continue;
+    const q = [((LABEL.x + x + 0.5) / 640 - 0.5) * (640 / 360), (LABEL.y + y + 0.5) / 360 - 0.5];
+    const t = Math.min(1, Math.max(0, (Math.hypot(...q) - 0.44) / 0.28)), edge = t * t * (3 - 2 * t);
+    const want = before.map(c => encode(decode(c) * (1 - strength * edge)));
+    lit += 1;
+    if (want.every((w, c) => Math.abs(w - after[c]) <= 3)) matched += 1;
+    else miss ??= { x: LABEL.x + x, y: LABEL.y + y, before, after, want };
+  }
+  assert(lit >= 50, `${profile} the label is lit with no effect: ${lit} pixels`);
+  assert(matched >= 0.9 * lit, `${profile} the vignette did not darken lit pixels near the edge as its arithmetic gives: ${matched} of ${lit} match at strength ${strength}, first miss ${JSON.stringify(miss)}`);
+  return { strength, lit, matched, miss: miss ?? null };
+}
+
 async function runProfile(browser, origin, profile) {
   const sentences = {}, codes = {};
   for (const c of CASES) {
@@ -147,12 +201,13 @@ async function runProfile(browser, origin, profile) {
   try {
     await drive.goto(`${origin}/index.html?held`);
     await drive.evaluate(() => window.game);
+    const post = await checkPost(drive, profile);
     const ticks = profile === 'development' ? 60 : 600;
     const world = await call(drive, 'advance', ticks);
     const pic = await call(drive, 'draw', 1);
     assert.equal(String(pic.report.tick), String(world.tick), `${profile} Lantern Field picture tick`);
     assert(pic.report.rectangles?.length > 0 && pic.report.colours?.length > 0, `${profile} Lantern Field drawn report`);
-    return { sentences, codes, drive: { tick: world.tick, rectangles: pic.report.rectangles.length, colours: pic.report.colours.length } };
+    return { sentences, codes, post, drive: { tick: world.tick, rectangles: pic.report.rectangles.length, colours: pic.report.colours.length } };
   } finally {
     await drive.close();
   }
@@ -174,7 +229,9 @@ try {
   server = serve(0, directory);
   const origin = `http://127.0.0.1:${server.port}`;
   const results = {};
-  const plans = only === 'nightly'
+  const plans = only === 'development'
+    ? [['development', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--development', '--check']]]
+    : only === 'nightly'
     ? [['nightly', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--check', ...(seed ? ['--seed', seed] : [])]]]
     : only === 'stable'
       ? [['stable', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--toolchain', 'stable', '--check', ...(seed ? ['--seed', seed] : [])]]]
@@ -195,7 +252,8 @@ try {
   if (results.development && results.stable) {
     assert.deepEqual(results.stable.sentences, results.development.sentences, 'stable capability refusals match development');
   }
-  console.log(JSON.stringify({ status: 'PASS', seed, profiles: Object.keys(results), cases: CASES.length, elapsedMs: Math.round(performance.now() - started) }));
+  const post = Object.fromEntries(Object.entries(results).map(([profile, result]) => [profile, result.post]));
+  console.log(JSON.stringify({ status: 'PASS', seed, profiles: Object.keys(results), post, cases: CASES.length, elapsedMs: Math.round(performance.now() - started) }));
 } catch (error) {
   console.error(JSON.stringify({ status: 'FAIL', seed, reason: String(error) }));
   process.exitCode = 1;

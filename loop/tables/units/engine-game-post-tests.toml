@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --tests"
+measured_ms = 1493
+budget_ms = 3000
+readings_ms = [1204, 1372, 1235, 1240, 1493]
+
+gate = true
+
+paths = ["game/post", "game/render-core", "game/2d", "game/core"]
+
+reason = "The drawn pictures of each effect, of a chain in linear light, of parameter transitions and restores, and the namespacing of an effect's shader block changes to the post crate, to the renderer's schedule and snippets, and to what a view declares."

@@ -6,13 +6,13 @@ use crate::members::{sides, Cost, Item, Members};
 use crate::query::Scratch;
 use crate::shape::{axes, axis, finite, Aabb, Round, Wide};
 use crate::{Extent, Layers, Offset, Seed, Work};
+use exact_game_core::data::KeyMap;
 use exact_game_core::engine::{self, EngineKey};
 use exact_game_core::math::{Pose, Quat, Vec3};
 use exact_game_core::{Entity, Revision, World, WorldMatrix, WorldPose};
 #[cfg(debug_assertions)]
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 
 /// A cell's coordinates: a point `p` is in the cell `floor(p / size)` on each axis.
 pub(crate) type Key = [i32; 3];
@@ -22,6 +22,25 @@ pub(crate) type Key = [i32; 3];
 /// grid holds is small enough that a cell is many times the spacing of the `f64`
 /// values near it, and every count of cells fits in 64 bits.
 pub(crate) const LIMIT: i32 = 1 << 18;
+
+#[derive(Default)]
+struct Axis(KeyMap<i32, u32>);
+
+impl Clone for Axis {
+    fn clone(&self) -> Self {
+        let mut result = Self::default();
+        for (key, count) in self.0.iter() {
+            result.0.set(key, *count);
+        }
+        result
+    }
+}
+
+impl PartialEq for Axis {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.iter().eq(other.0.iter())
+    }
+}
 
 /// One entity as the index holds it.
 #[derive(Clone, Copy, Debug)]
@@ -66,7 +85,7 @@ pub(crate) struct Index {
     spots: Vec<Vec<u32>>,
     /// For each axis, how many cells that hold an entity lie at each coordinate:
     /// so the least and greatest are those of the cells held now.
-    axes: [BTreeMap<i32, u32>; 3],
+    axes: [Axis; 3],
     /// Scratch of the refresh.
     changed: Vec<Entity>,
     marked: Vec<u32>,
@@ -537,7 +556,11 @@ impl Index {
 #[cfg(all(test, not(debug_assertions), target_pointer_width = "64"))]
 #[test]
 fn release_index_has_no_work_counter_storage() {
-    assert_eq!(std::mem::size_of::<Index>(), 744);
+    assert_eq!(std::mem::size_of::<Axis>(), 112);
+    assert_eq!(
+        std::mem::size_of::<Index>() - std::mem::size_of::<[Axis; 3]>(),
+        672
+    );
 }
 
 /// What [`Index::place`] does to each set an entry is in.
@@ -591,20 +614,27 @@ fn alter(set: &mut Members, edit: Edit, at: u32, item: Item, mask: u32, kept: Ke
 }
 
 /// The least and greatest cells the counts of each axis hold.
-fn bounds(axes: &[BTreeMap<i32, u32>; 3]) -> Option<(Key, Key)> {
-    let ends = |i: usize| Some((*axes[i].first_key_value()?.0, *axes[i].last_key_value()?.0));
+fn bounds(axes: &[Axis; 3]) -> Option<(Key, Key)> {
+    let ends = |i: usize| {
+        Some((
+            axes[i].0.first_key_value()?.0,
+            axes[i].0.predecessor(i32::MAX)?.0,
+        ))
+    };
     let (x, y, z) = (ends(0)?, ends(1)?, ends(2)?);
     Some(([x.0, y.0, z.0], [x.1, y.1, z.1]))
 }
 
 /// Counts a cell that comes to hold an entity, or holds none any more, at its
 /// coordinate on each axis.
-fn occupy(axes: &mut [BTreeMap<i32, u32>; 3], key: Key, add: bool) {
+fn occupy(axes: &mut [Axis; 3], key: Key, add: bool) {
     for (axis, at) in axes.iter_mut().zip(key) {
-        let n = axis.entry(at).or_insert(0);
-        *n = if add { *n + 1 } else { *n - 1 };
-        if *n == 0 {
-            axis.remove(&at);
+        let n = axis.0.get(at).copied().unwrap_or(0);
+        let n = if add { n + 1 } else { n - 1 };
+        if n == 0 {
+            axis.0.erase(at);
+        } else {
+            axis.0.set(at, n);
         }
     }
 }

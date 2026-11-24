@@ -100,6 +100,13 @@ struct PixelClear {
     )>,
 }
 
+fn pixel_scene(pass: &ScheduledPass) -> bool {
+    matches!(pass.name, "post.scene" | "post.depth")
+        || (pass.post.is_none()
+            && pass.role == Role::Color
+            && matches!(pass.target, crate::frame::PassTarget::View))
+}
+
 pub(crate) struct PixelRuntime {
     producer: usize,
     allow_integer_scale: bool,
@@ -323,7 +330,7 @@ impl PixelHook for PixelRuntime {
         self.prepare_clears(gpu, w, passes.len());
         let clear = self.clear.as_ref().expect("pixel clear prepared");
         for (n, pass) in passes.iter().enumerate() {
-            if pass.role == Role::Color && matches!(pass.target, crate::frame::PassTarget::View) {
+            if pixel_scene(pass) {
                 if let Some(colour) = pass.clear_color {
                     let mut bytes = [0u8; 16];
                     for (at, value) in colour.into_iter().enumerate() {
@@ -346,15 +353,13 @@ impl PixelHook for PixelRuntime {
         let Some(pixel) = self.find(view).filter(|p| p.integer_scale) else {
             return;
         };
-        if !matches!(pass.target, crate::frame::PassTarget::View) {
+        if !pixel_scene(pass) {
             return;
         }
         let first_clear = pass.role == Role::Color
             && pass.clear_color.is_some()
             && !passes[..n].iter().any(|earlier| {
-                earlier.role == Role::Color
-                    && earlier.clear_color.is_some()
-                    && matches!(earlier.target, crate::frame::PassTarget::View)
+                earlier.role == Role::Color && earlier.clear_color.is_some() && pixel_scene(earlier)
             });
         *clear = first_clear.then_some([
             pixel.bars[0] as f32 / 255.0,
@@ -372,9 +377,7 @@ impl PixelHook for PixelRuntime {
         pass: &ScheduledPass,
         n: usize,
     ) {
-        if !self.find(view).is_some_and(|p| p.integer_scale)
-            || !matches!(pass.target, crate::frame::PassTarget::View)
-        {
+        if !self.find(view).is_some_and(|p| p.integer_scale) || !pixel_scene(pass) {
             return;
         }
         let [x, y, width, height] = math.viewport();

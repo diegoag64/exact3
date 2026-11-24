@@ -62,23 +62,29 @@ mod mirror;
 mod order;
 mod pixel;
 mod poses;
+mod post;
 mod producer;
 mod records;
 pub mod refusal;
 mod renderer;
 mod shader;
+mod snippet;
 mod view;
 
 pub use exact_gpu_device::{Filter, VertexFormat};
-pub use frame::{LookReport, PassCamera, PassTarget, ScheduledPass, Totals, SCHEDULE};
-pub use gpu::{HANDLE_BASE, MAX_READS, TARGET_FORMAT};
+pub use frame::{
+    EffectReport, LookReport, ParameterReport, PassCamera, PassTarget, ScheduledPass, Totals,
+    SCHEDULE,
+};
+pub use gpu::{HANDLE_BASE, LINEAR_FORMAT, MAX_READS, TARGET_FORMAT};
 pub use looks::{list, Place};
 pub use producer::{
-    Batch, Blend, Changes, Draw, GeometryId, Pass, PayloadId, Pipeline, PipelineId, PixelView,
-    Placed, PoseRange, Posed, Producer, Records, Registrar, Reported, Role, Sampled, Seen,
-    INPUT_GROUP, PRODUCER_GROUP,
+    Batch, Blend, Changes, Draw, GeometryId, OrderedChange, Pass, PayloadId, Pipeline, PipelineId,
+    PixelView, Placed, PoseRange, Posed, Producer, Records, Registrar, Reported, Role, Sampled,
+    Seen, INPUT_GROUP, PRODUCER_GROUP,
 };
 pub use records::Record;
 pub use renderer::{RenderCounters, RenderFault, Renderer};
 pub use shader::Shader;
+pub use snippet::{validate_shader, FieldBlend, ShaderSnippet, SnippetField, SnippetValue};
 pub use view::{ViewMath, ORTHOGRAPHIC_DEPTH};
