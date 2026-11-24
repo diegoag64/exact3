@@ -1258,3 +1258,9 @@ mod tests {
         assert_eq!(k.radio_value(2), "on");
     }
 }
+
+mod focus;
+pub use focus::{
+    resolve_focus_gaps, FocusGap, FocusHistory, FocusIdentity, FocusMembers, FocusOrder,
+    FocusPolicy, FocusQuery, FormerFocusTree,
+};

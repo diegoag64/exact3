@@ -3,10 +3,11 @@
 use crate::{
     entries::{Binding, Entries},
     rank::{Path, Ranks, Work},
-    wire::{self, node_flags, policy, Fact, HeldGroup},
+    wire::{self, group_key, node_flags, policy, Fact, GroupKey, HeldGroup, Owners},
     Child, Key, Node, Position, Publication, Scope, Snapshot,
 };
-use exact_scene::{flag, Header, Item, Revision, Table};
+use exact_kernel::{resolve_focus_gaps, FocusGap, FormerFocusTree, ROLE_KEYS};
+use exact_scene::{flag, Header, Item, Kind, Revision, Role, Table};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LOCAL_GATE: u32 =
@@ -18,24 +19,27 @@ pub struct Applied {
     roots: Vec<Key>,
     entries: Entries,
     positions: BTreeMap<Key, Position>,
-    gaps: BTreeMap<Key, Position>,
+    gaps: BTreeMap<Key, FocusGap<Key>>,
     ranks: Ranks,
-    groups: BTreeMap<Key, HeldGroup>,
-    members: BTreeMap<Key, Key>,
+    groups: BTreeMap<GroupKey, HeldGroup>,
+    members: Owners,
     #[cfg(debug_assertions)]
     rank_work: [usize; 4],
     #[cfg(debug_assertions)]
     publication_work: [usize; 4],
+    #[cfg(debug_assertions)]
+    member_work: [usize; 3],
 }
 
 #[derive(Default)]
 struct Patch {
     gone: BTreeSet<Key>,
     ranks: BTreeMap<Key, i64>,
-    groups: BTreeMap<Key, Option<Edit>>,
+    groups: BTreeMap<GroupKey, Option<Edit>>,
     positions: BTreeMap<Key, Position>,
-    gaps: BTreeMap<Key, Position>,
+    gaps: BTreeMap<Key, FocusGap<Key>>,
     gap_work: GapWork,
+    member_work: MemberWork,
     entries: BTreeMap<u64, Option<Binding>>,
     local_gates: BTreeSet<Key>,
     branches: BTreeSet<Key>,
@@ -61,16 +65,16 @@ impl Applied {
         let revision = &publication.scene;
         let whole = revision.header.whole != 0;
         self.check_header(&revision.header)?;
-        match (publication.focus_expected, publication.focus.is_empty()) {
-            (true, true) => {
-                return Err("missing focus extension; republish the whole revision".into())
-            }
-            (false, false) => {
-                return Err("unexpected focus extension; republish the whole revision".into())
-            }
-            _ => {}
+        if publication.focus_extent != publication.focus.len() {
+            let reason = match (publication.focus_extent, publication.focus.len()) {
+                (_, 0) => "missing focus extension",
+                (0, _) => "unexpected focus extension",
+                _ => "focus extension differs from the declared extent",
+            };
+            return Err(format!("{reason}; republish the whole revision"));
         }
         let mut patch = self.prepare(revision, &publication.focus)?;
+        let previous_scope = self.active_root();
         let mut work = Work::default();
         let mut affected: BTreeSet<_> = patch
             .ranks
@@ -110,23 +114,20 @@ impl Applied {
         {
             let [ancestry, siblings] = patch.gap_work.counts;
             self.publication_work = [0, usize::from(!focus_only), ancestry, siblings];
+            self.member_work = patch.member_work.counts;
         }
         if whole {
             self.ranks = Ranks::default();
             self.groups.clear();
-            self.members.clear();
+            self.members = Owners::default();
             self.positions.clear();
             self.roots.clear();
             self.entries = Entries::default();
         }
         for key in patch.gone {
             self.positions.remove(&key);
-            if self.groups.contains_key(&key) {
-                patch.groups.insert(key, None);
-            }
         }
         self.positions.extend(patch.positions);
-        self.gaps = patch.gaps;
         for &root in &revision.children[..revision.header.roots as usize] {
             let key = self.node_key(root).expect("the applied root has a record");
             self.positions.remove(&key);
@@ -138,6 +139,11 @@ impl Applied {
             .iter()
             .filter_map(|&root| self.node_key(root))
             .collect();
+        if self.active_root() == previous_scope {
+            self.gaps = patch.gaps;
+        } else {
+            self.gaps.clear();
+        }
         work.receipts(
             patch.ranks.len()
                 + revision.nodes.len()
@@ -228,6 +234,7 @@ impl Applied {
             .children
             .get(..revision.header.roots as usize)
             .ok_or_else(|| refuse("has a truncated root list"))?;
+        let mut changed_children = BTreeMap::new();
         for &root in roots {
             if let Some(key) = after(root) {
                 if !whole && self.positions.contains_key(&key) {
@@ -259,6 +266,12 @@ impl Applied {
                 .get(offset..end)
                 .ok_or_else(|| refuse("has a truncated child list"))?;
             if old.is_none_or(|old| old.children != children) {
+                if !whole && !self.groups.is_empty() && (old.is_some() || !children.is_empty()) {
+                    changed_children.insert(
+                        key,
+                        (old.map_or(&[][..], |old| old.children.as_slice()), children),
+                    );
+                }
                 for (slot, &child) in children.iter().enumerate() {
                     if let Some(child) = after(child) {
                         let position = Position { parent: key, slot: slot as u32 };
@@ -286,25 +299,26 @@ impl Applied {
                         return Err(refuse("has a rank row for an invalid or duplicate owner"));
                     }
                 }
-                Fact::RemoveComposite(key) => {
+                Fact::RemoveComposite(id) => {
                     if whole
-                        || !exists(key)
-                        || !self.groups.contains_key(&key)
-                        || patch.groups.insert(key, None).is_some()
+                        || !exists(id.0)
+                        || !self.groups.contains_key(&id)
+                        || patch.groups.insert(id, None).is_some()
                     {
                         return Err(refuse("removes a composite that is absent or duplicated"));
                     }
-                    patch.branches.insert(key);
+                    patch.branches.insert(id.0);
                 }
                 Fact::Composite { key, policy, preferred, start, removed, insert } => {
-                    let old = (!whole).then(|| self.groups.get(&key)).flatten();
+                    let id = group_key(key, policy);
+                    let old = (!whole).then(|| self.groups.get(&id)).flatten();
                     let len = old.map_or(0, |group| group.members.len() as usize);
                     let end = start
                         .checked_add(removed)
                         .filter(|&end| end <= len)
                         .ok_or_else(|| refuse("splices outside a composite order"))?;
                     let edit = Edit { policy, preferred, start, end, insert };
-                    if !exists(key) || patch.groups.insert(key, Some(edit)).is_some() {
+                    if !exists(key) || patch.groups.insert(id, Some(edit)).is_some() {
                         return Err(refuse(
                             "has a composite row for an invalid or duplicate owner",
                         ));
@@ -315,17 +329,26 @@ impl Applied {
                 }
             }
         }
-        let replaces = |key: Key, owner: Key| {
-            let at =
-                || self.member_position(owner, key).map(|slot| Position { parent: owner, slot });
-
-            patch.gone.contains(&owner)
-                || patch.groups.get(&owner).is_some_and(|edit| {
-                    edit.as_ref().is_none_or(|edit| at().is_some_and(|at| edit.removes(at)))
+        for &owner in &patch.gone {
+            for id in [(owner, false), (owner, true)] {
+                if self.groups.contains_key(&id) {
+                    patch.groups.entry(id).or_insert(None);
+                }
+            }
+        }
+        let replaces = |key: Key, id: GroupKey| {
+            patch.gone.contains(&id.0)
+                || patch.groups.get(&id).is_some_and(|edit| {
+                    edit.as_ref().is_none_or(|edit| {
+                        self.groups
+                            .get(&id)
+                            .and_then(|group| group.members.position(key))
+                            .is_some_and(|slot| edit.removes(Position { parent: id.0, slot }))
+                    })
                 })
         };
         for key in &patch.gone {
-            if self.members.get(key).is_some_and(|&owner| !replaces(*key, owner)) {
+            if self.members.of(*key).into_iter().flatten().any(|owner| !replaces(*key, owner)) {
                 return Err(refuse("keeps a removed composite member in its order"));
             }
         }
@@ -333,12 +356,38 @@ impl Applied {
             if roots.contains(&(key as u32)) {
                 return None;
             }
-            patch
+            let position = patch
                 .positions
                 .get(&key)
                 .or_else(|| (!whole).then(|| self.positions.get(&key)).flatten())
                 .copied()
-                .filter(|position| exists(position.parent))
+                .filter(|position| exists(position.parent))?;
+            let child = if let Some(parent) = upserts.get(&(position.parent as u32)) {
+                (position.slot < parent.children_count)
+                    .then(|| {
+                        revision
+                            .children
+                            .get(parent.children_offset as usize + position.slot as usize)
+                    })
+                    .flatten()
+            } else {
+                self.item(position.parent)?.children.get(position.slot as usize)
+            };
+            (child == Some(&(key as u32))).then_some(position)
+        };
+        let path = |mut key| {
+            let mut order = vec![];
+            let mut seen = BTreeSet::new();
+            while let Some(at) = position(key) {
+                if !seen.insert(key) {
+                    return None;
+                }
+                order.push(at.slot as usize);
+                key = at.parent;
+            }
+            order.push(roots.iter().position(|&id| id == key as u32)?);
+            order.reverse();
+            Some(order)
         };
         let parent = |key| position(key).map(|p| p.parent);
         let descendant = |member: Key, owner: Key| {
@@ -355,40 +404,234 @@ impl Applied {
             }
             false
         };
-        for &key in patch.positions.keys() {
-            if let Some(&owner) = (!whole).then(|| self.members.get(&key)).flatten() {
-                if !replaces(key, owner) && !descendant(key, owner) {
-                    return Err(refuse("moves a composite member without editing its order"));
+        if !whole {
+            let mut moved: Vec<_> = patch
+                .positions
+                .keys()
+                .copied()
+                .chain(roots.iter().filter_map(|&id| after(id)))
+                .filter(|key| self.positions.get(key).map(|pos| pos.parent) != parent(*key))
+                .collect();
+            let mut seen = BTreeSet::new();
+            while let Some(key) = moved.pop() {
+                if !seen.insert(key) {
+                    continue;
+                }
+                for owner in self.members.of(key).into_iter().flatten() {
+                    if !owner.1 && !replaces(key, owner) && !descendant(key, owner.0) {
+                        return Err(refuse("moves a composite member without editing its order"));
+                    }
+                }
+                if let Some(item) = self.item(key) {
+                    moved.extend(item.children.iter().filter_map(|&id| self.node_key(id)));
                 }
             }
         }
-        let mut added = BTreeSet::new();
-        for (&owner, edit) in &patch.groups {
+        let radio = |key: Key| {
+            upserts
+                .get(&(key as u32))
+                .map(|node| node.kind)
+                .or_else(|| self.item(key).map(|item| item.node.kind))
+                .and_then(Kind::of)
+                == Some(Kind::Radio)
+        };
+        for node in &revision.nodes {
+            let key = node.key();
+            if let Some(owner) = self.members.primary(key).filter(|_| !whole) {
+                if owner.1 && !replaces(key, owner) && !radio(key) {
+                    return Err(refuse("keeps a non-radio in a radio peer order"));
+                }
+            }
+        }
+        let roles: BTreeMap<_, _> = revision
+            .removals
+            .iter()
+            .filter(|row| row.table == Table::Authored as u32)
+            .map(|row| (row.key as u32, None))
+            .chain(revision.roles.iter().map(|row| (row.node, Role::of(row.role))))
+            .collect();
+        let record = |key: Key| {
+            upserts.get(&(key as u32)).copied().or_else(|| self.item(key).map(|item| &item.node))
+        };
+        let authored_role = |key: Key| {
+            roles.get(&(key as u32)).copied().unwrap_or_else(|| {
+                (!whole && self.item(key).is_some())
+                    .then(|| self.scene.row::<exact_scene::Authored>(key as u32))
+                    .flatten()
+                    .and_then(|(row, _)| Role::of(row.role))
+            })
+        };
+        let menu = |owner: Key| authored_role(owner) == Some(Role::Menu);
+        if !whole {
+            for &id in roles.keys() {
+                if let Some(owner) = after(id) {
+                    if self
+                        .groups
+                        .get(&(owner, false))
+                        .is_some_and(|group| group.policy & policy::FALLBACK != 0)
+                        && !patch.groups.contains_key(&(owner, false))
+                        && !menu(owner)
+                    {
+                        return Err(refuse("keeps a menu key order on a non-menu owner"));
+                    }
+                }
+            }
+        }
+        let mut added = BTreeMap::new();
+        for (&id, edit) in &patch.groups {
             let Some(edit) = edit else { continue };
+            let (owner, peer) = id;
+            let valid = |member| {
+                exists(member) && if peer { radio(member) } else { descendant(member, owner) }
+            };
+            if peer && !radio(owner) {
+                return Err(refuse("has a non-radio owner for a radio peer order"));
+            }
+            if edit.policy & policy::FALLBACK != 0 && !menu(owner) {
+                return Err(refuse("has a menu key order for a non-menu owner"));
+            }
+            let owner_slot = Owners::slot(edit.policy);
+            if let Some(old) = self.groups.get(&id).filter(|_| !whole) {
+                if Owners::slot(old.policy) != owner_slot
+                    && (edit.start != 0 || edit.end != old.members.len() as usize)
+                {
+                    return Err(refuse("changes membership class without replacing its order"));
+                }
+            }
             for &member in &edit.insert {
-                let held = (!whole).then(|| self.members.get(&member)).flatten();
-                if member == owner
-                    || !exists(member)
-                    || !descendant(member, owner)
-                    || !added.insert(member)
-                    || held.is_some_and(|&owner| !replaces(member, owner))
+                let held = self.members.of(member)[owner_slot].filter(|_| !whole);
+                if !valid(member)
+                    || added.insert((member, owner_slot), id).is_some()
+                    || held.is_some_and(|owner| !replaces(member, owner))
                 {
                     return Err(refuse("has an invalid or duplicate composite member"));
                 }
             }
-            let preference = edit.preferred;
-            if preference != 0
-                && !edit.insert.contains(&preference)
-                && (whole
-                    || !self.members.get(&preference).is_some_and(|&group| {
-                        group == owner && !replaces(preference, group) && exists(preference)
-                    }))
-            {
+            if !edit.insert.is_empty() || edit.start != edit.end {
+                let old = self.groups.get(&id).filter(|_| !whole);
+                let before =
+                    edit.start.checked_sub(1).and_then(|slot| old?.members.at(slot as u32));
+                let after = old.and_then(|group| group.members.at(edit.end as u32));
+                let mut previous = None;
+                for member in before.into_iter().chain(edit.insert.iter().copied()).chain(after) {
+                    let next = path(member)
+                        .ok_or_else(|| refuse("has a member outside base scene order"))?;
+                    if previous.is_some_and(|previous| previous >= next) {
+                        return Err(refuse("inserts members out of base scene order"));
+                    }
+                    previous = Some(next);
+                }
+            }
+            let includes = |member| {
+                edit.insert.contains(&member)
+                    || (!whole
+                        && self.members.of(member)[owner_slot] == Some(id)
+                        && !replaces(member, id)
+                        && exists(member))
+            };
+            if peer && !includes(owner) {
+                return Err(refuse("omits the owner from its radio peer order"));
+            }
+            if edit.preferred != 0 && !includes(edit.preferred) {
                 return Err(refuse("prefers a key outside its composite order"));
             }
         }
-        for (&owner, edit) in &patch.groups {
-            if let Some(group) = self.groups.get(&owner).filter(|_| !whole) {
+        let mut affected_groups = BTreeSet::new();
+        for (&owner, &(before, children)) in &changed_children {
+            if self.groups.contains_key(&(owner, false)) {
+                affected_groups.insert((owner, false));
+            }
+            // A child that leaves this list may still belong to a held focus order.
+            for key in before
+                .iter()
+                .map(|&id| self.node_key(id))
+                .chain(children.iter().map(|&id| after(id)))
+            {
+                patch.member_work.count(0);
+                if let Some(key) = key {
+                    affected_groups.extend(self.members.of(key).into_iter().flatten());
+                }
+            }
+        }
+        for id in affected_groups {
+            let (owner, peer) = id;
+            let old = &self.groups[&id];
+            let (start, end, insert) = match patch.groups.get(&id) {
+                Some(None) => (0, old.members.len() as usize, &[][..]),
+                Some(Some(edit)) => (edit.start, edit.end, edit.insert.as_slice()),
+                None => (0, 0, &[][..]),
+            };
+            let members =
+                (0..start)
+                    .map(|slot| old.members.at(slot as u32).expect("retained composite prefix"))
+                    .chain(insert.iter().copied())
+                    .chain((end..old.members.len() as usize).map(|slot| {
+                        old.members.at(slot as u32).expect("retained composite suffix")
+                    }));
+            let mut seen = BTreeSet::new();
+            let mut previous = None;
+            for member in members {
+                patch.member_work.count(1);
+                if !peer && !descendant(member, owner) {
+                    return Err(refuse("leaves a composite member outside its owner"));
+                }
+                let next =
+                    path(member).ok_or_else(|| refuse("has a member outside base scene order"))?;
+                if previous.is_some_and(|previous| previous >= next) {
+                    return Err(refuse("leaves members out of base scene order"));
+                }
+                previous = Some(next);
+                seen.insert(member);
+            }
+            let Some(&(_, children)) = changed_children.get(&owner).filter(|_| !peer) else {
+                continue;
+            };
+            let Some(role) = authored_role(owner) else { continue };
+            let toolbar = role == Role::Toolbar;
+            let row = ROLE_KEYS.iter().find(|row| row.role == role.name());
+            if !toolbar && row.is_none() {
+                continue;
+            }
+            for &child in children {
+                patch.member_work.count(2);
+                let Some(child) = after(child) else { continue };
+                let Some(node) = record(child) else { continue };
+                if radio(child)
+                    || node.flags & (flag::FOCUSABLE | node_flags::TAB_STOP) == 0
+                    || node.flags
+                        & (flag::DISABLED
+                            | node_flags::ARIA_DISABLED
+                            | node_flags::HIDDEN
+                            | node_flags::INERT)
+                        != 0
+                {
+                    continue;
+                }
+                let child_role = authored_role(child);
+                let member_role = child_role.map(Role::name).unwrap_or("");
+                let required = if let Some(row) = row {
+                    let nested = row.descendants
+                        && ROLE_KEYS.iter().any(|row| row.descendants && row.role == member_role);
+                    !nested
+                        && (row.member_roles.iter().any(|member| {
+                            member.strip_suffix('*').map_or(member_role == *member, |prefix| {
+                                member_role.starts_with(prefix)
+                            })
+                        }) || (row.member_tags.contains(&"button")
+                            && Kind::of(node.kind) == Some(Kind::Button)))
+                } else {
+                    let primary = added.get(&(child, 0)).copied().or_else(|| {
+                        self.members.of(child)[0].filter(|&owner| !replaces(child, owner))
+                    });
+                    node.flags & flag::FOCUSABLE != 0 && primary.is_none_or(|primary| primary == id)
+                };
+                if required && !seen.contains(&child) {
+                    return Err(refuse("omits an eligible scene child from its composite order"));
+                }
+            }
+        }
+        for (&id, edit) in &patch.groups {
+            if let Some(group) = self.groups.get(&id).filter(|_| !whole) {
                 let range = removal_range(group, edit.as_ref());
                 patch.branches.extend(range.filter_map(|slot| group.members.at(slot)));
             }
@@ -397,82 +640,35 @@ impl Applied {
             }
         }
         let successor = |id, parent| {
-            self.node_key(id)
-                .filter(|&key| exists(key))
-                .and_then(position)
-                .filter(|pos| pos.parent == parent)
-                .map(|pos| pos.slot)
+            let key = after(id)?;
+            position(key).filter(|pos| pos.parent == parent)?;
+            Some(key)
         };
-        let child_count =
-            |parent: Key| upserts.get(&(parent as u32)).map(|node| node.children_count);
-        let (gaps, work) = self.former_gaps(&patch.gone, successor, child_count);
-        patch.gaps = gaps;
+        let gone = if whole {
+            self.positions.keys().copied().filter(|&key| !exists(key)).collect()
+        } else {
+            patch.gone.clone()
+        };
+        let mut work = GapWork::default();
+        patch.gaps = resolve_focus_gaps(self, &self.gaps, gone, exists, successor, |ancestry| {
+            if ancestry {
+                work.ancestry()
+            } else {
+                work.sibling()
+            }
+        });
         patch.gap_work = work;
         Ok(patch)
     }
 
-    fn former_gaps(
-        &self,
-        gone: &BTreeSet<Key>,
-        successor: impl Fn(u32, Key) -> Option<u32>,
-        child_count: impl Fn(Key) -> Option<u32>,
-    ) -> (BTreeMap<Key, Position>, GapWork) {
-        let mut work = GapWork::default();
-        let mut highest = BTreeMap::<Key, Option<Position>>::new();
-        for &key in gone {
-            let mut trail = Vec::new();
-            let mut current = key;
-            let position = loop {
-                if let Some(&found) = highest.get(&current) {
-                    break found;
-                }
-                work.ancestry();
-                trail.push(current);
-                let Some(&position) = self.positions.get(&current) else { break None };
-                if !gone.contains(&position.parent) {
-                    break Some(position);
-                }
-                current = position.parent;
-            };
-            highest.extend(trail.into_iter().map(|node| (node, position)));
-        }
-        let mut old_slots = BTreeMap::<Key, BTreeMap<u32, Vec<Key>>>::new();
-        for (removed, position) in highest {
-            if let Some(Position { parent, slot }) = position {
-                old_slots.entry(parent).or_default().entry(slot).or_default().push(removed);
-            }
-        }
-        let mut gaps = BTreeMap::new();
-        for (parent, slots) in old_slots {
-            let children = &self.item(parent).expect("old parent had a record").children;
-            let end = child_count(parent).unwrap_or(children.len() as u32);
-            let mut cursor = 0;
-            let mut last = None;
-            for (slot, keys) in slots {
-                if last.is_none_or(|(prior, _)| prior < slot) {
-                    cursor = cursor.max(slot as usize);
-                    last = children[cursor..].iter().find_map(|&id| {
-                        let old = cursor;
-                        cursor += 1;
-                        work.sibling();
-                        successor(id, parent).map(|new| (old as u32, new))
-                    });
-                }
-                let slot = last.map_or(end, |(_, slot)| slot);
-                gaps.extend(keys.into_iter().map(|key| (key, Position { parent, slot })));
-            }
-        }
-        (gaps, work)
-    }
-
-    fn install_groups(&mut self, edits: BTreeMap<Key, Option<Edit>>) {
+    fn install_groups(&mut self, edits: BTreeMap<GroupKey, Option<Edit>>) {
         for (&owner, edit) in &edits {
             if let Some(group) = self.groups.get_mut(&owner) {
                 let range = removal_range(group, edit.as_ref());
                 for slot in range.rev() {
                     let member = group.members.at(slot).expect("validated member removal");
                     group.members.remove(member);
-                    self.members.remove(&member);
+                    self.members.remove(member, group.policy);
                     #[cfg(debug_assertions)]
                     {
                         self.publication_work[0] += 1;
@@ -489,7 +685,7 @@ impl Applied {
             (group.preferred, group.policy) = (preferred, policy);
             for (offset, member) in insert.into_iter().enumerate() {
                 group.members.insert((start + offset) as u32, member);
-                self.members.insert(member, owner);
+                self.members.insert(member, owner, policy);
                 #[cfg(debug_assertions)]
                 {
                     self.publication_work[0] += 1;
@@ -518,10 +714,18 @@ impl Applied {
         Some(Path { root: key, edges })
     }
 
+    fn group(&self, key: Key) -> Option<&HeldGroup> {
+        self.groups.get(&(key, true)).or_else(|| self.groups.get(&(key, false)))
+    }
+
+    fn role_group(&self, key: Key) -> Option<&HeldGroup> {
+        self.groups.get(&(key, false))
+    }
+
     fn rank_scope(&self, mut key: Key, work: &mut Work) -> Option<Key> {
         let record = self.item(key)?.node;
         let flags = record.flags;
-        if !self.groups.contains_key(&key)
+        if self.group(key).is_none()
             && flags & node_flags::SCOPE == 0
             && (flags & (node_flags::HIDDEN | flag::DISABLED) != 0
                 || flags & (node_flags::TAB_STOP | flag::FOCUSABLE) == 0)
@@ -532,7 +736,9 @@ impl Applied {
         let mut nested = None;
         loop {
             let flags = self.item(key)?.node.flags;
-            if flags & node_flags::INERT != 0 || self.members.contains_key(&key) {
+            if flags & node_flags::INERT != 0
+                || self.members.primary(key).is_some_and(|owner| owner.0 != key)
+            {
                 return None;
             }
             if key != origin && flags & node_flags::SCOPE != 0 {
@@ -549,9 +755,18 @@ impl Applied {
         }
     }
 
+    fn active_root(&self) -> Option<Key> {
+        self.entries.scope().unwrap_or_else(|| self.roots.first().copied())
+    }
+
+    /// Supersede any former position after a keyboard landing commits.
+    pub fn accepted_focus(&mut self) {
+        self.gaps.clear();
+    }
+
     /// Whether an accepted arrow move also activates its member.
     pub fn activates_on_arrow(&self, group: Key) -> bool {
-        self.groups.get(&group).is_some_and(|group| group.policy & policy::ACTIVATE != 0)
+        self.group(group).is_some_and(|group| group.policy & policy::ACTIVATE != 0)
     }
 
     #[cfg(debug_assertions)]
@@ -560,14 +775,31 @@ impl Applied {
     }
 
     #[cfg(debug_assertions)]
+    pub fn member_work(&self) -> [usize; 3] {
+        self.member_work
+    }
+
+    #[cfg(debug_assertions)]
     pub fn rank_work(&self) -> [usize; 4] {
         self.rank_work
     }
 }
 
+impl FormerFocusTree for Applied {
+    type Key = Key;
+
+    fn position(&self, key: Key) -> Option<(Key, usize)> {
+        self.positions.get(&key).map(|position| (position.parent, position.slot as usize))
+    }
+
+    fn children(&self, parent: Key) -> &[u32] {
+        &self.item(parent).expect("former parent has a record").children
+    }
+}
+
 impl Snapshot for Applied {
     fn scope(&self) -> Option<Scope> {
-        let root = self.entries.scope().unwrap_or_else(|| self.roots.first().copied())?;
+        let root = self.active_root()?;
         Some(Scope { root, ranks: self.ranks.count(root) })
     }
 
@@ -576,17 +808,23 @@ impl Snapshot for Applied {
         let flags = item.node.flags;
         let rank = self.ranks.value(key);
         let tab_index = if flags & node_flags::NEGATIVE != 0 { -1 } else { rank };
-        let composite = self
-            .groups
-            .get(&key)
-            .map(|group| group.compose(self.member_position(key, group.preferred)));
+        let peer = self.groups.get(&(key, true));
+        let group = peer.or_else(|| self.role_group(key));
+        let compose = |group: &HeldGroup| group.compose(group.members.position(group.preferred));
+        let composite = group.map(compose);
+        let [exclusive, fallback] = self.members.of(key);
+        let member_of = exclusive.or(fallback);
+        let peer_group = member_of.filter(|id| id.1).map(|id| id.0);
         Some(Node {
             position: self.positions.get(&key).copied(),
-            member_of: self.members.get(&key).copied(),
-            structural_children: self
-                .groups
-                .get(&key)
-                .is_some_and(|group| group.policy & policy::STRUCTURAL != 0),
+            member_of: member_of.map(|id| id.0).filter(|&owner| owner != key),
+            fallback_member_of: exclusive.and(fallback).map(|id| id.0),
+            peer_group,
+            multiple_preferred: group
+                .is_some_and(|group| group.policy & policy::MULTIPLE_PREFERRED != 0),
+            preferred: flags & node_flags::PREFERRED != 0,
+            structural_children: group.is_some_and(|group| group.policy & policy::STRUCTURAL != 0),
+            role_composite: peer.and_then(|_| self.role_group(key)).map(compose),
             children: item.children.len() as u32,
             focusable: flags & (flag::FOCUSABLE | node_flags::TAB_STOP) != 0,
             editable: flags & flag::EDITABLE != 0,
@@ -615,15 +853,29 @@ impl Snapshot for Applied {
     }
 
     fn member(&self, group: Key, slot: u32) -> Option<Key> {
-        self.groups.get(&group)?.members.at(slot)
+        self.group(group)?.members.at(slot)
     }
 
     fn member_position(&self, group: Key, key: Key) -> Option<u32> {
-        self.groups.get(&group)?.members.position(key)
+        self.group(group)?.members.position(key)
+    }
+
+    fn role_member(&self, group: Key, slot: u32) -> Option<Key> {
+        self.role_group(group)?.members.at(slot)
+    }
+
+    fn role_member_position(&self, group: Key, key: Key) -> Option<u32> {
+        self.role_group(group)?.members.position(key)
     }
 
     fn removed_position(&self, key: Key) -> Option<Position> {
-        self.gaps.get(&key).copied()
+        let gap = self.gaps.get(&key)?;
+        let slot = if let Some(anchor) = gap.successor {
+            self.positions.get(&anchor)?.slot
+        } else {
+            self.item(gap.parent)?.children.len() as u32
+        };
+        Some(Position { parent: gap.parent, slot })
     }
 }
 
@@ -635,6 +887,21 @@ fn removal_range(group: &HeldGroup, edit: Option<&Edit>) -> std::ops::Range<u32>
 struct GapWork {
     #[cfg(debug_assertions)]
     counts: [usize; 2],
+}
+
+#[derive(Default)]
+struct MemberWork {
+    #[cfg(debug_assertions)]
+    counts: [usize; 3],
+}
+
+impl MemberWork {
+    fn count(&mut self, _kind: usize) {
+        #[cfg(debug_assertions)]
+        {
+            self.counts[_kind] += 1;
+        }
+    }
 }
 
 impl GapWork {

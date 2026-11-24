@@ -260,6 +260,14 @@ impl Snapshot for Reader<'_> {
         self.tree.member_positions.get(&(group, key)).copied()
     }
 
+    fn role_member(&self, owner: Key, slot: u32) -> Option<Key> {
+        self.member(owner, slot)
+    }
+
+    fn role_member_position(&self, owner: Key, key: Key) -> Option<u32> {
+        self.member_position(owner, key)
+    }
+
     fn removed_position(&self, key: Key) -> Option<Position> {
         self.read(Some(key));
         if matches!(self.seed, Seed::ForgetRemoval) {

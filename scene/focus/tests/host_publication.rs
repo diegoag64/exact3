@@ -19,7 +19,7 @@ fn awaited_host_publishes_authored_focus_order() {
     let second = u64::from(second.id) | (u64::from(second.key.generation) << 32);
     let scene = Host::new(7).unwrap().next(kernel, &Facts::default()).unwrap().unwrap();
     let mut applied = Applied::default();
-    applied.apply(&Publication { scene, focus: vec![], focus_expected: false }).unwrap();
+    applied.apply(&Publication { scene, focus: vec![], focus_extent: 0 }).unwrap();
     assert_eq!(
         find(&applied, Query::First, |_| true),
         Ok(Some(Target::Mounted(second))),

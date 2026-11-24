@@ -21,6 +21,10 @@ pub struct Position {
 pub struct Node {
     pub position: Option<Position>,
     pub member_of: Option<Key>,
+    pub fallback_member_of: Option<Key>,
+    pub peer_group: Option<Key>,
+    pub multiple_preferred: bool,
+    pub preferred: bool,
     pub structural_children: bool,
     pub children: u32,
     pub focusable: bool,
@@ -33,6 +37,7 @@ pub struct Node {
     pub tab_index: i64,
     pub nested_ranks: Option<u32>,
     pub composite: Option<Composite>,
+    pub role_composite: Option<Composite>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +56,7 @@ pub struct Composite {
     pub wrap: bool,
     pub ends: bool,
     pub aria_disabled_focusable: bool,
+    pub unprojected: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,7 +72,7 @@ pub enum Child {
 }
 
 /// A validated projection. Rank lists contain reachable positive entries in
-/// scope-local order. Members name structural descendants in policy order.
+/// scope-local order. Members name structural descendants or peers in policy order.
 pub trait Snapshot {
     fn scope(&self) -> Option<Scope>;
     fn node(&self, key: Key) -> Option<Node>;
@@ -75,6 +81,8 @@ pub trait Snapshot {
     fn rank_position(&self, scope: Scope, key: Key) -> Option<u32>;
     fn member(&self, group: Key, slot: u32) -> Option<Key>;
     fn member_position(&self, group: Key, key: Key) -> Option<u32>;
+    fn role_member(&self, group: Key, slot: u32) -> Option<Key>;
+    fn role_member_position(&self, group: Key, key: Key) -> Option<u32>;
     fn removed_position(&self, key: Key) -> Option<Position>;
 }
 
@@ -113,6 +121,7 @@ pub enum ReadError {
     MissingRank(u32),
     MissingMember(Position),
     InvalidRemoval(Key),
+    Unprojected(Key),
 }
 
 type Answer = Result<Option<Target>, ReadError>;
@@ -200,6 +209,7 @@ impl<S: Snapshot, F: FnMut(Target) -> bool> Reader<'_, S, F> {
                 return Err(ReadError::OutsideScope(original));
             }
             if at.node.inert
+                || at.node.peer_group.is_some()
                 || member_of == Some(at.key())
                 || (removed && at.node.composite.is_some() && at.target != anchor.target)
             {
@@ -243,7 +253,10 @@ impl<S: Snapshot, F: FnMut(Target) -> bool> Reader<'_, S, F> {
                 )
             }
         };
-        let (mut scope, mut at, force_tree) = self.enclosing(at, removed)?;
+        let (mut scope, mut at, mut force_tree) = self.enclosing(at, removed)?;
+        if let Some(owner) = at.node.peer_group.filter(|&owner| owner != at.key()) {
+            (scope, at, force_tree) = self.enclosing(self.load(owner)?, false)?;
+        }
         let mut gap = removed && at.target == Target::Mounted(key);
         let mut structural = force_tree || !self.sequential(at);
         if !self.backward && !gap {
@@ -392,35 +405,61 @@ impl<S: Snapshot, F: FnMut(Target) -> bool> Reader<'_, S, F> {
             return Ok(self.offer(at));
         };
         let id = at.key();
+        if group.unprojected {
+            return Ok(None);
+        }
         if let Some(slot) = group.preferred {
-            if let Some(target) = self.try_member(id, group, slot, true)? {
+            if let Some(target) = self.try_member(id, group, slot, true, None)? {
                 return Ok(Some(target));
             }
         }
-        for slot in (0..group.len).filter(|slot| Some(*slot) != group.preferred) {
-            if let Some(target) = self.try_member(id, group, slot, true)? {
-                return Ok(Some(target));
+        let passes: &[Option<bool>] =
+            if at.node.multiple_preferred { &[Some(true), Some(false)] } else { &[None] };
+        for &preferred in passes {
+            for slot in (0..group.len).filter(|slot| Some(*slot) != group.preferred) {
+                if let Some(target) = self.try_member(id, group, slot, true, preferred)? {
+                    return Ok(Some(target));
+                }
             }
         }
         Ok(None)
     }
 
-    fn try_member(&mut self, id: Key, group: Composite, slot: u32, sequential: bool) -> Answer {
+    fn try_member(
+        &mut self,
+        id: Key,
+        group: Composite,
+        slot: u32,
+        sequential: bool,
+        preferred: Option<bool>,
+    ) -> Answer {
         let position = Position { parent: id, slot };
-        let key = self.snapshot.member(id, slot).ok_or(ReadError::MissingMember(position))?;
+        let member = if sequential {
+            self.snapshot.member(id, slot)
+        } else {
+            self.snapshot.role_member(id, slot)
+        };
+        let key = member.ok_or(ReadError::MissingMember(position))?;
         let at = self.load(key)?;
+        let peer = at.node.peer_group == Some(id);
         if !self.open(at)
             || at.node.disabled
             || at.node.hidden
-            || (at.node.aria_disabled && !group.aria_disabled_focusable)
-            || (sequential && at.node.tab_index < 0)
+            || (at.node.aria_disabled && (sequential || !group.aria_disabled_focusable))
+            || (sequential && (at.node.tab_index < 0 || (!peer && at.node.member_of != Some(id))))
+            || preferred.is_some_and(|preferred| at.node.preferred != preferred)
         {
             return Ok(None);
         }
         let mut current = at;
         loop {
-            let parent = current.node.position.ok_or(ReadError::MissingMember(position))?.parent;
-            if parent == id {
+            if peer && current.key() == self.root.root {
+                return Ok(self.offer(at));
+            }
+            let Some(parent) = current.node.position.map(|p| p.parent) else {
+                return if peer { Ok(None) } else { Err(ReadError::MissingMember(position)) };
+            };
+            if !peer && parent == id {
                 break;
             }
             current = self.load(parent)?;
@@ -428,25 +467,38 @@ impl<S: Snapshot, F: FnMut(Target) -> bool> Reader<'_, S, F> {
                 return Ok(None);
             }
         }
+        if !sequential && !group.aria_disabled_focusable {
+            return Ok((self.land)(at.target).then_some(at.target));
+        }
         self.entry(at)
     }
 
     fn rove(&mut self, key: Key, query: Query) -> Answer {
         let mut at = self.load(key)?;
-        let mut member = None;
-        let mut policy = None;
-        let mut inert = false;
+        if let Some(owner) = at.node.peer_group {
+            let group = self.load(owner)?.node.composite;
+            let slot = self.snapshot.member_position(owner, key);
+            return match (group, slot) {
+                (Some(group), Some(slot)) => {
+                    self.members(owner, group, slot, query, false, true).unwrap_or(Ok(None))
+                }
+                _ => Ok(None),
+            };
+        }
+        let owners = [at.node.member_of, at.node.fallback_member_of];
+        let mut policies = [None; 2];
         loop {
             if at.node.boundary && at.key() != self.root.root {
                 return Err(ReadError::OutsideScope(key));
             }
-            inert |= at.node.inert;
-            if let Some((owner, _)) = member {
-                if owner == at.key() {
-                    policy = at.node.composite;
+            for (owner, policy) in owners.into_iter().zip(&mut policies) {
+                if owner == Some(at.key()) {
+                    *policy =
+                        at.node.role_composite.or(at.node.composite).map(|group| (group, false));
                 }
-            } else {
-                member = at.node.member_of.map(|owner| (owner, at.key()));
+                if let Some((_, blocked)) = policy {
+                    *blocked |= at.node.inert;
+                }
             }
             if at.key() == self.root.root {
                 break;
@@ -454,15 +506,31 @@ impl<S: Snapshot, F: FnMut(Target) -> bool> Reader<'_, S, F> {
             let position = at.node.position.ok_or(ReadError::OutsideScope(key))?;
             at = self.load(position.parent)?;
         }
-        if let (false, Some((id, member)), Some(group)) = (inert, member, policy) {
-            if let Some(slot) = self.snapshot.member_position(id, member) {
-                return self.members(id, group, slot, query);
+        let mut candidates = [(owners[0], policies[0]), (owners[1], policies[1])];
+        if policies[0].is_some_and(|(group, _)| group.aria_disabled_focusable) {
+            candidates.swap(0, 1);
+        }
+        for (owner, policy) in candidates {
+            if let (Some(owner), Some((group, blocked))) = (owner, policy) {
+                if let Some(slot) = self.snapshot.role_member_position(owner, key) {
+                    if let Some(answer) = self.members(owner, group, slot, query, blocked, false) {
+                        return answer;
+                    }
+                }
             }
         }
         Ok(None)
     }
 
-    fn members(&mut self, id: Key, group: Composite, slot: u32, query: Query) -> Answer {
+    fn members(
+        &mut self,
+        id: Key,
+        group: Composite,
+        slot: u32,
+        query: Query,
+        blocked: bool,
+        peer: bool,
+    ) -> Option<Answer> {
         let (reverse, first, wrap) = match query {
             Query::Home(_) if group.ends => (false, 0..group.len, 0..0),
             Query::End(_) if group.ends => (true, 0..group.len, 0..0),
@@ -472,23 +540,46 @@ impl<S: Snapshot, F: FnMut(Target) -> bool> Reader<'_, S, F> {
                     Arrow::Up if group.axis != Axis::Horizontal => false,
                     Arrow::Right if group.axis != Axis::Vertical => direction == Direction::Ltr,
                     Arrow::Left if group.axis != Axis::Vertical => direction == Direction::Rtl,
-                    _ => return Ok(None),
+                    _ => return None,
                 };
                 let before = 0..slot;
                 let after = slot + 1..group.len;
                 let (first, wrap) = if forward { (after, before) } else { (before, after) };
                 (!forward, first, if group.wrap { wrap } else { 0..0 })
             }
-            _ => return Ok(None),
+            _ => return None,
         };
+        if blocked {
+            return Some(Ok(None));
+        }
+        if group.unprojected {
+            return Some(Err(ReadError::Unprojected(id)));
+        }
         for mut range in [first, wrap] {
             while let Some(slot) = if reverse { range.next_back() } else { range.next() } {
-                if let Some(target) = self.try_member(id, group, slot, false)? {
-                    return Ok(Some(target));
+                if peer {
+                    let position = Position { parent: id, slot };
+                    let answer = (|| {
+                        let key = self
+                            .snapshot
+                            .member(id, slot)
+                            .ok_or(ReadError::MissingMember(position))?;
+                        let at = self.load(key)?;
+                        Ok((!at.node.disabled).then_some(at.target))
+                    })();
+                    match answer {
+                        Ok(None) => continue,
+                        Ok(Some(target)) => return Some(Ok((self.land)(target).then_some(target))),
+                        Err(error) => return Some(Err(error)),
+                    }
+                }
+                let answer = self.try_member(id, group, slot, false, None);
+                if answer != Ok(None) {
+                    return Some(answer);
                 }
             }
         }
-        Ok(None)
+        Some(Ok(None))
     }
 
     fn step(&self, scope: Scope, mut at: At, gap: bool) -> Result<Option<At>, ReadError> {

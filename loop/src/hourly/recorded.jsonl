@@ -513,4 +513,11 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene","seconds":0.439,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene-text --lib --test acceptance --test values --test names --test refusals --test delivery --test bake","seconds":0.468,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --tests","seconds":1.493,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-scene-focus --lib awaited_direct_inline_role_marks_the_owner_unprojected -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-scene-focus --test publication generated::generated_ -- --include-ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-scene-focus --test publication awaited_random_generator_builds_image_members -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-scene-focus --test publication awaited_native_href_view_is_focusable_in_both_readers -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-scene-focus --test publication awaited_presentation_excludes_tabs_outside_the_selected_root -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --release -p exact-scene-focus --test publication random_structural_focus_publications_agree -- --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-scene-focus --test publication awaited_scope_flag_edit_skips_unchanged_nested_owners -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"prepare: bun install --frozen-lockfile\ncheck: bun test web/tests/navigation-forms-browser.test.mjs","build_prepare":"cargo build --locked -p exact-cli --bin exact","seconds":75,"build_seconds":0,"evidence":"apportioned"}

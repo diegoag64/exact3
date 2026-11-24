@@ -254,10 +254,6 @@ fn generated(seed: u64) -> Tree {
         let key = 40 - ordinal;
         let parent = parents[((bits >> 20) as usize) % parents.len()];
         let node = Node {
-            position: None,
-            member_of: None,
-            structural_children: false,
-            children: 0,
             focusable: bits & 1 != 0,
             editable: bits & 2 != 0,
             disabled: bits & 12 == 12,
@@ -267,7 +263,7 @@ fn generated(seed: u64) -> Tree {
             boundary: bits & 3584 == 3584,
             tab_index: ((bits >> 14) % 5) as i64 - 1,
             nested_ranks: ((bits >> 28) & 7 == 6).then_some(0),
-            composite: None,
+            ..Node::default()
         };
         tree.add(key, Some(parent), node);
         parents.push(key);
@@ -335,22 +331,7 @@ fn expected(tree: &Tree, query: Query) -> Result<Vec<Key>, ReadError> {
     }
 
     fn suitable(node: Node) -> bool {
-        let Node {
-            position: _,
-            member_of: _,
-            structural_children: _,
-            children: _,
-            focusable,
-            editable: _,
-            disabled,
-            aria_disabled: _,
-            hidden,
-            inert: _,
-            boundary: _,
-            tab_index,
-            nested_ranks: _,
-            composite: _,
-        } = node;
+        let Node { focusable, disabled, hidden, tab_index, .. } = node;
         focusable && !disabled && !hidden && tab_index >= 0
     }
 
@@ -529,6 +510,7 @@ fn toolbar() -> Composite {
         wrap: true,
         ends: true,
         aria_disabled_focusable: true,
+        unprojected: false,
     }
 }
 

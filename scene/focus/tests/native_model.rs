@@ -134,6 +134,7 @@ fn repeated_arrow(seed: Seed) -> Result<(), &'static str> {
         wrap: false,
         ends: true,
         aria_disabled_focusable: false,
+        unprojected: false,
     };
     let mut tree = Tree { active: Some(1), ..Tree::default() };
     tree.add(1, None, Node { composite: Some(group), ..control() });

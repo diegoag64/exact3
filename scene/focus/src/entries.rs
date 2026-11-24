@@ -10,6 +10,7 @@ pub(crate) struct Binding {
     pub(crate) key: Option<Key>,
     order: u32,
     selected: bool,
+    presented: bool,
 }
 
 #[derive(Default)]
@@ -28,7 +29,13 @@ impl Binding {
         let selected = entry.stack().is_some();
         #[cfg(not(exact_native))]
         let selected = false;
-        Self { node: entry.node, key, order: entry.order, selected }
+        Self {
+            node: entry.node,
+            key,
+            order: entry.order,
+            selected,
+            presented: entry.node != 0 || entry.outlet != 0,
+        }
     }
 }
 
@@ -118,7 +125,9 @@ impl Entries {
             }
             if let Some(next) = next {
                 let order = (next.order, visit);
-                self.order.insert(order);
+                if next.presented {
+                    self.order.insert(order);
+                }
                 if next.selected {
                     self.selected.insert(order);
                 }

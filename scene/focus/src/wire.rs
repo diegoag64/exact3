@@ -1,4 +1,5 @@
 use crate::{members::Members, Axis, Composite, Key};
+use std::collections::BTreeMap;
 
 include!(concat!(env!("OUT_DIR"), "/scene-focus.rs"));
 
@@ -10,7 +11,44 @@ const POLICY: u32 = policy::VERTICAL
     | policy::CONTAINER
     | policy::DISCOVERABLE
     | policy::ACTIVATE
-    | policy::STRUCTURAL;
+    | policy::STRUCTURAL
+    | policy::PEER
+    | policy::MULTIPLE_PREFERRED
+    | policy::FALLBACK
+    | policy::UNPROJECTED;
+
+/// One mounted node can carry a structural role order and a native peer order.
+pub(crate) type GroupKey = (Key, bool);
+
+pub(crate) fn group_key(key: Key, policy: u32) -> GroupKey {
+    (key, policy & policy::PEER != 0)
+}
+
+#[derive(Default)]
+pub(crate) struct Owners([BTreeMap<Key, GroupKey>; 2]);
+
+impl Owners {
+    pub(crate) fn slot(policy: u32) -> usize {
+        usize::from(policy & policy::FALLBACK != 0)
+    }
+
+    pub(crate) fn of(&self, member: Key) -> [Option<GroupKey>; 2] {
+        self.0.each_ref().map(|owners| owners.get(&member).copied())
+    }
+
+    pub(crate) fn primary(&self, member: Key) -> Option<GroupKey> {
+        let [exclusive, fallback] = self.of(member);
+        exclusive.or(fallback)
+    }
+
+    pub(crate) fn remove(&mut self, member: Key, policy: u32) {
+        self.0[Self::slot(policy)].remove(&member);
+    }
+
+    pub(crate) fn insert(&mut self, member: Key, owner: GroupKey, policy: u32) {
+        self.0[Self::slot(policy)].insert(member, owner);
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Group {
@@ -42,6 +80,7 @@ impl HeldGroup {
             wrap: self.policy & policy::WRAP != 0,
             ends: self.policy & policy::ENDS != 0,
             aria_disabled_focusable: self.policy & policy::DISCOVERABLE != 0,
+            unprojected: self.policy & policy::UNPROJECTED != 0,
         }
     }
 }
@@ -56,20 +95,20 @@ pub(crate) enum Fact {
         removed: usize,
         insert: Vec<Key>,
     },
-    RemoveComposite(Key),
+    RemoveComposite(GroupKey),
 }
 
 impl Fact {
     /// One contiguous splice carries any member order change. A policy change
     /// alone sends an empty splice.
-    pub(crate) fn group(key: Key, old: &[Key], new: &Group) -> Self {
+    pub(crate) fn group(key: Key, old: &[Key], new: &Group, replace: bool) -> Self {
         let new_order = new.members.as_slice();
-        let start = old.iter().zip(new_order).take_while(|(a, b)| a == b).count();
+        let start = old.iter().zip(new_order).take_while(|(a, b)| !replace && a == b).count();
         let end = old[start..]
             .iter()
             .rev()
             .zip(new_order[start..].iter().rev())
-            .take_while(|(a, b)| a == b)
+            .take_while(|(a, b)| !replace && a == b)
             .count();
         Self::Composite {
             key,
@@ -106,8 +145,9 @@ pub(crate) fn encode(facts: &[Fact]) -> Result<Vec<u8>, String> {
                     FocusMember::new(*member).write(&mut output);
                 }
             }
-            Fact::RemoveComposite(key) => {
-                FocusRow::new(REMOVE_COMPOSITE, 0, *key).write(&mut output);
+            Fact::RemoveComposite((key, peer)) => {
+                let kind = if *peer { REMOVE_COMPOSITE | policy::PEER } else { REMOVE_COMPOSITE };
+                FocusRow::new(kind, 0, *key).write(&mut output);
             }
         }
     }
@@ -151,7 +191,9 @@ pub(crate) fn decode(mut input: &[u8]) -> Result<Vec<Fact>, String> {
             COMPOSITE
                 if kind & !(KIND | POLICY) == 0
                     && kind & (policy::VERTICAL | policy::BOTH)
-                        != (policy::VERTICAL | policy::BOTH) =>
+                        != (policy::VERTICAL | policy::BOTH)
+                    && kind & (policy::PEER | policy::FALLBACK)
+                        != (policy::PEER | policy::FALLBACK) =>
             {
                 let FocusComposite { preferred, start, removed } = FocusComposite::read(&mut body)
                     .ok_or_else(|| malformed("has a truncated composite"))?;
@@ -171,8 +213,8 @@ pub(crate) fn decode(mut input: &[u8]) -> Result<Vec<Fact>, String> {
                     insert,
                 }
             }
-            REMOVE_COMPOSITE if kind == REMOVE_COMPOSITE && body.is_empty() => {
-                Fact::RemoveComposite(owner)
+            REMOVE_COMPOSITE if kind & !policy::PEER == REMOVE_COMPOSITE && body.is_empty() => {
+                Fact::RemoveComposite(group_key(owner, kind))
             }
             _ => return Err(malformed("has an unknown or malformed row")),
         };

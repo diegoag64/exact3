@@ -272,7 +272,7 @@ fn button_bytes(
     let expected = serde_json::to_vec(reference).unwrap();
     let mut actual = serde_json::to_vec(&publication.scene).unwrap();
     actual.extend(&publication.focus);
-    if actual != expected || publication.focus_expected {
+    if actual != expected || publication.focus_extent != 0 {
         return Err("a fact changed the button-only publication");
     }
     Ok(())
@@ -286,7 +286,7 @@ fn seeded_no_fact_changes_the_whole_button_publication() {
     let mut seed = expected.clone();
     seed.focus = first(ranked.kernel(), &Facts::default()).focus;
     assert_eq!(seed.focus.len(), 32);
-    seed.focus_expected = true;
+    seed.focus_extent = seed.focus.len();
     let mut applied = Applied::default();
     applied.apply(&seed).unwrap();
     assert_eq!(applied.scope().unwrap().ranks, 1);
@@ -512,3 +512,17 @@ mod regressions;
 
 #[path = "publication/generated.rs"]
 mod generated;
+
+#[path = "publication/shipped.rs"]
+mod shipped;
+#[path = "publication/widened.rs"]
+mod widened;
+
+#[path = "publication/random.rs"]
+mod random;
+
+#[path = "publication/changed_members.rs"]
+mod changed_members;
+
+#[path = "publication/awaited.rs"]
+mod awaited;

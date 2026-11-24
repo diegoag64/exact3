@@ -63,6 +63,7 @@ fn projection(members: u32, named: ViewId, disabled: u32, aria_disabled: Option<
         wrap: true,
         ends: true,
         aria_disabled_focusable: true,
+        unprojected: false,
     };
     tree.add(1, Some(root), Node { composite: Some(composite), ..Node::default() });
     for id in 2..members + 2 {

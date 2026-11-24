@@ -11,8 +11,8 @@ pub struct Publication {
     pub scene: Revision,
     /// The extension bytes, empty when no focus fact changed.
     pub focus: Vec<u8>,
-    /// Presence travels with the publication even when its payload is lost.
-    pub focus_expected: bool,
+    /// The expected extent travels with the base revision.
+    pub focus_extent: usize,
 }
 
 pub struct Publisher {
@@ -61,7 +61,7 @@ impl Publisher {
             .checked_add(1)
             .ok_or("focus revision sequence exhausted; restart the session")?;
         let core = self.core.publish(kernel, facts)?;
-        let change = self.focus.collect(kernel, self.core.snapshot(), core.as_ref());
+        let change = self.focus.collect(kernel, &self.core, core.as_ref());
         let mut change = self.recover(change)?;
         if core.is_none() && change.bytes.is_empty() && change.flags.is_empty() {
             self.focus.accept(change);
@@ -87,12 +87,17 @@ impl Publisher {
         self.sequence = revision;
         let focus = std::mem::take(&mut change.bytes);
         self.flight = Some(Flight { core_revision, roots, focus: change });
-        Ok(Some(Publication { scene, focus_expected: !focus.is_empty(), focus }))
+        Ok(Some(Publication { scene, focus_extent: focus.len(), focus }))
     }
 
     #[cfg(debug_assertions)]
     pub fn group_work(&self) -> [usize; 4] {
         self.focus.group_work
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn group_kernel_calls(&self) -> usize {
+        self.focus.group_kernel_calls
     }
 
     fn recover<T>(&mut self, result: Result<T, String>) -> Result<T, String> {

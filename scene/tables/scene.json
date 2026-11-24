@@ -3195,8 +3195,9 @@
       "composite": 2,
       "remove_composite": 3
     },
-    "policy": ["vertical", "both", "wrap", "ends", "container", "discoverable", "activate", "structural"],
+    "policy": ["vertical", "both", "wrap", "ends", "container", "discoverable", "activate", "structural", "peer", "multiple_preferred", "fallback", "unprojected"],
     "node_flags": {
+      "preferred": 25,
       "scope": 26,
       "hidden": 27,
       "inert": 28,

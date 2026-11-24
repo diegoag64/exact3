@@ -284,6 +284,7 @@ mod cost {
     #[derive(Debug)]
     struct Counts {
         producer: [usize; 4],
+        kernel_calls: usize,
         apply: [usize; 4],
         rank: [usize; 4],
     }
@@ -291,15 +292,21 @@ mod cost {
     fn counts(publisher: &Publisher, applied: &Applied) -> Counts {
         Counts {
             producer: publisher.group_work(),
+            kernel_calls: publisher.group_kernel_calls(),
             apply: applied.publication_work(),
             rank: applied.rank_work(),
         }
     }
 
     fn check(name: &str, k: usize, counts: &Counts) -> Result<(), &'static str> {
-        let group = [counts.producer[0], counts.producer[3], counts.apply[0]];
-        if group != [k; 3] {
+        if counts.kernel_calls != usize::from(k > 0) {
+            return Err("group work reaches an owner outside the edit");
+        }
+        if counts.producer[3] != k || counts.apply[0] != k || (k == 0 && counts.producer[0] != 0) {
             return Err("member work differs from the changed member count");
+        }
+        if name == "orientation" && (counts.producer[1] != 0 || counts.producer[2] != 0) {
+            return Err("orientation must leave retained child edges alone");
         }
         if name == "rank" && (counts.apply[1], counts.rank) != (0, [1, 0, 1, 0]) {
             return Err("a rank change must update one value without applying the base scene");
@@ -323,7 +330,10 @@ mod cost {
         let mut children = tab_ids(runner.kernel());
         let added = 100_000;
         children.insert(size / 2, added);
+        let mut replaced = tab_ids(runner.kernel());
+        replaced[size / 2] = added + 1;
         let changes = [
+            ("orientation", vec![prop(tabs, PropId::AccessibilityOrientation, "vertical")], 0),
             ("label", vec![prop(tab, PropId::AccessibilityLabel, "Updated")], 0),
             ("rank", vec![prop(tab, PropId::TabIndex, 3i64)], 0),
             (
@@ -336,6 +346,16 @@ mod cost {
                 1,
             ),
             ("remove", vec![Op::DestroyView { id: added }], 1),
+            (
+                "replace",
+                vec![
+                    Op::DestroyView { id: tab },
+                    Op::CreateView { id: added + 1, node_type: NodeType::Pressable },
+                    prop(added + 1, PropId::AccessibilityRole, "tab"),
+                    Op::SetChildren { id: tabs, children: replaced },
+                ],
+                2,
+            ),
         ];
 
         changes.into_iter().map(|(name, ops, k)| {
@@ -384,6 +404,108 @@ mod cost {
     }
 
     #[test]
+    fn one_member_queries_only_its_owner_with_unrelated_groups_present() {
+        for size in [8, 64, 512] {
+            let mut runner = page(0, size, 0, false, 2);
+            let kernel = runner.kernel();
+            let root = id(kernel, "page");
+            let tabs = id(kernel, "tabs");
+            let mut children = kernel.node(root).unwrap().children();
+            let available = 200_000;
+            let mut ops = Vec::new();
+            for index in 0..size as u32 {
+                let radio = available + 3 * index;
+                let menu = radio + 1;
+                let item = radio + 2;
+                ops.extend([
+                    Op::CreateView { id: radio, node_type: NodeType::Control },
+                    prop(radio, PropId::Type, "radio"),
+                    prop(radio, PropId::Name, format!("other{index}")),
+                    Op::CreateView { id: menu, node_type: NodeType::View },
+                    prop(menu, PropId::AccessibilityRole, "menu"),
+                    Op::CreateView { id: item, node_type: NodeType::Pressable },
+                    prop(item, PropId::AccessibilityRole, "menuitem"),
+                    Op::SetChildren { id: menu, children: vec![item] },
+                ]);
+                children.extend([radio, menu]);
+            }
+            ops.push(Op::SetChildren { id: root, children });
+            apply(runner.kernel_mut(), &ops);
+            let mut publisher = Publisher::new(7, 1).unwrap();
+            let mut applied = Applied::default();
+            settle(&mut publisher, &mut applied, runner.kernel());
+
+            apply(runner.kernel_mut(), &[prop(tabs, PropId::AccessibilityLabel, "Tabs")]);
+            settle(&mut publisher, &mut applied, runner.kernel());
+            check("label", 0, &counts(&publisher, &applied)).unwrap();
+
+            let mut members = tab_ids(runner.kernel());
+            let new_tab = available - 1;
+            members.push(new_tab);
+            apply(
+                runner.kernel_mut(),
+                &[
+                    Op::CreateView { id: new_tab, node_type: NodeType::Pressable },
+                    prop(new_tab, PropId::AccessibilityRole, "tab"),
+                    Op::SetChildren { id: tabs, children: members },
+                ],
+            );
+            let start = Instant::now();
+            settle(&mut publisher, &mut applied, runner.kernel());
+            let elapsed = start.elapsed();
+            let measured = counts(&publisher, &applied);
+            eprintln!(
+                "{size} tabs and {size} unrelated radios and menus: {measured:?}, {elapsed:?}"
+            );
+            check("insert", 1, &measured).unwrap();
+            assert_eq!(
+                measured.producer[0],
+                2 * size + 1,
+                "visits the affected members and their labels"
+            );
+        }
+    }
+
+    #[test]
+    fn a_radio_rename_only_reads_the_affected_names() {
+        for size in [8, 64, 512] {
+            let mut source = String::from(concat!(
+                "component App\n  view\n    column\n",
+                "      input type=\"radio\" name=\"old\" aria-label=\"One\" testId=\"one\"\n",
+                "      column\n",
+                "        input type=\"radio\" name=\"old\" aria-label=\"Two\" testId=\"two\"\n",
+                "      input type=\"radio\" name=\"new\" aria-label=\"Three\" testId=\"three\"\n",
+            ));
+            for item in 0..size {
+                source += &format!(
+                    "      input type=\"radio\" name=\"other{item}\" aria-label=\"Other {item}\"\n"
+                );
+            }
+            let mut runner = boot(&source);
+            let mut publisher = Publisher::new(7, 1).unwrap();
+            let mut applied = Applied::default();
+            settle(&mut publisher, &mut applied, runner.kernel());
+            let two = id(runner.kernel(), "two");
+            apply(runner.kernel_mut(), &[prop(two, PropId::Name, "new")]);
+            let kernel = runner.kernel();
+            let start = Instant::now();
+            settle(&mut publisher, &mut applied, kernel);
+            let elapsed = start.elapsed();
+            let measured = counts(&publisher, &applied);
+            eprintln!("{size} unrelated radios, rename: {measured:?}, {elapsed:?}");
+            let query = Query::Arrow(key(kernel, two), Arrow::Right, Direction::Ltr);
+            let want = kernel.radio_step(two, true).map(|id| Target::Mounted(key(kernel, id)));
+            assert_eq!(find(&applied, query, |_| true), Ok(want));
+            assert_eq!(measured.kernel_calls, 2, "rename asks the old and new name only");
+            assert_eq!(measured.producer[0], 3, "rename reads three affected radios");
+            assert!(
+                measured.producer[1] <= 12,
+                "rename reads at most four edges per affected radio"
+            );
+        }
+    }
+
+    #[test]
     fn seeded_group_rebuild_is_refused_by_the_same_bound() {
         for size in [8, 64, 512] {
             let runner = page(0, size, 0, false, 2);
@@ -393,7 +515,7 @@ mod cost {
             let counts = counts(&rebuilt, &applied);
             let error = check("label", 0, &counts).unwrap_err();
             eprintln!("{size} members, {counts:?}: {error}");
-            assert_eq!(error, "member work differs from the changed member count");
+            assert_eq!(error, "group work reaches an owner outside the edit");
         }
     }
 
@@ -453,6 +575,7 @@ fn restore_from_gap(size: usize, seed: bool) -> Result<(), String> {
         let stamp = revision.scene.header.revision;
         revision = first(kernel, &Facts::default());
         revision.scene.header.revision = stamp;
+        applied = Applied::default();
     }
     applied.apply(&revision)?;
     let ids = kernel.node(row).unwrap().children();
@@ -486,5 +609,32 @@ fn seeded_rebuild_loses_the_former_gap() {
         let error = restore_from_gap(size, true).unwrap_err();
         eprintln!("{size} retained controls: {error}");
         assert!(error.contains("former gap") && error.contains("MissingNode"));
+    }
+}
+
+#[test]
+fn menu_keys_keep_the_kernel_fallback_around_a_nested_radio_group() {
+    let runner = boot(concat!(
+        "component App\n  view\n    column role=\"menu\"\n",
+        "      button \"Before\" role=\"menuitem\" testId=\"before\"\n",
+        "      column role=\"radiogroup\"\n",
+        "        button \"One\" role=\"radio\" testId=\"one\"\n",
+        "        button \"Two\" role=\"radio\" testId=\"two\"\n",
+        "      button \"After\" role=\"menuitem\" testId=\"after\"\n",
+    ));
+    let kernel = runner.kernel();
+    let mut applied = Applied::default();
+    applied.apply(&first(kernel, &Facts::default())).unwrap();
+    let before = id(kernel, "before");
+    let one = id(kernel, "one");
+    let two = id(kernel, "two");
+    for (source, command, query) in [
+        (before, "ArrowDown", Query::Arrow(key(kernel, before), Arrow::Down, Direction::Ltr)),
+        (one, "Home", Query::Home(key(kernel, one))),
+        (two, "End", Query::End(key(kernel, two))),
+    ] {
+        let expected = kernel.role_step_order(source, command, None).unwrap();
+        let want = expected.order.first().map(|&id| Target::Mounted(key(kernel, id)));
+        assert_eq!(find(&applied, query, |_| true), Ok(want), "{command}");
     }
 }
