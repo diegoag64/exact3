@@ -44,6 +44,14 @@ macro_rules! counts {
 }
 
 counts! {
+    /// Row addresses resolved through the runtime component layout.
+    row_layout_reads = RowLayoutReads;
+    /// Column holds acquired by queries and single-row or page readers.
+    holds_taken = HoldsTaken;
+    /// Bytes of derived row values written by the marked-column pass.
+    derived_bytes_written = DerivedBytesWritten;
+    /// Presence words written while deriving a column's marked rows.
+    derived_presence_writes = DerivedPresenceWrites;
     /// Persistent directory nodes released after a restore.
     paged_retired = PagedRetired;
     /// Paged resource leaves rehashed.
@@ -113,6 +121,10 @@ impl Counters {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
+    /// Typed guards resolve every read through the runtime row layout.
+    DynamicRowLayout,
+    /// Derivation rewrites presence even when all selected rows already exist.
+    RewriteDerivedPresence,
     /// A lending reader copies the row its writer can hold mutably.
     ReadCurrentRow,
     /// Scratch discards its capacity before each tick.

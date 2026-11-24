@@ -337,6 +337,7 @@ impl<'w, Q: Fetch> Query<'w, Q> {
             .chain(filters.map(|slot| (slot, false)))
         {
             let column = plan.held(slot);
+            column.shared.work.add(Count::HoldsTaken, 1);
             match column.holds.acquire(ROWS, mutable, self.at, &shape, true) {
                 Ok(hold) => self.holds[held] = (slot, hold),
                 Err(conflict) => {

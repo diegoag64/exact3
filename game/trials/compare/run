@@ -17,6 +17,7 @@
 # - report: the tables, with each margin met or missed.
 #
 # At most four build jobs. Readings land in CMP_TARGET/readings.
+# CMP_BASELINE optionally names a starting build to read after each pair.
 set -eu
 : "${EXACT2:?set EXACT2 to an exact2 checkout}"
 : "${CMP_TARGET:?set CMP_TARGET to a directory outside every checkout}"
@@ -119,8 +120,12 @@ cell() {
 	name=$1
 	shift
 	for run in 1 2 3; do
+		uptime >"$readings/load-$name-run$run.txt"
 		"$exact2_bin" "$@" >"$readings/exact2-$name-run$run.txt"
 		"$exact3_bin" "$@" >"$readings/exact3-$name-run$run.txt"
+		if [ -n "${CMP_BASELINE:-}" ]; then
+			"$CMP_BASELINE" "$@" >"$readings/baseline-$name-run$run.txt"
+		fi
 	done
 }
 

@@ -35,7 +35,7 @@ impl<C> Deref for Ref<'_, C> {
         // SAFETY: the row is present and of `C`, and this guard's hold keeps every
         // writer away from it. The row is reached through the page table, so it is
         // read where it is now; a page a write replaced stays alive while a hold is.
-        unsafe { &*self.column.row(self.index).cast() }
+        unsafe { &*self.column.row_as::<C>(self.index) }
     }
 }
 
@@ -104,7 +104,7 @@ impl<C> Deref for Mut<'_, C> {
         // page; after it, the page is this store's own until the guard ends.
         unsafe {
             if self.written.is_null() {
-                &*self.column.row(self.index).cast()
+                &*self.column.row_as::<C>(self.index)
             } else {
                 &*self.written
             }

@@ -278,3 +278,73 @@ pub fn count(cell: Cell) {
         line(&format!("count:{name}"), [median, max as f64]);
     }
 }
+
+/// One settled tick, with all work charged to the tick that caused it.
+pub fn count_once(n: u32) {
+    if !Counters::COUNTED {
+        panic!("run count-once in a development build");
+    }
+    let mut d = Driver::start(Cell::cubes(n), false);
+    d.ticks(WARM);
+    d.sim.reset_counters();
+    d.tick();
+    let c = d.sim.counters();
+    for (name, value) in [
+        ("rows_written", c.rows_written()),
+        ("rows_marked", c.rows_marked()),
+        ("pages_prepared", c.pages_prepared()),
+        ("derived_bytes_written", c.derived_bytes_written()),
+        ("derived_presence_writes", c.derived_presence_writes()),
+        ("row_layout_reads", c.row_layout_reads()),
+        ("holds_taken", c.holds_taken()),
+        ("row_marks_probed", c.row_marks_probed()),
+        ("pages_copied", c.pages_copied()),
+    ] {
+        line(name, [value]);
+    }
+}
+
+/// A long steady run for a function profiler, without the setup or held phases.
+pub fn profile(n: u32, ticks: usize) {
+    let mut d = Driver::start(Cell::cubes(n), false);
+    d.ticks(WARM);
+    line("tick", [nanos(&d.ticks(ticks))]);
+}
+
+/// The same cube arithmetic over packed columns, without store bookkeeping.
+/// The resulting transforms must encode exactly as the simulation's do.
+pub fn arithmetic(n: u32) {
+    use crate::cubes::Spin;
+    use exact_game_core::{data::encode, Transform};
+    let mut d = Driver::start(Cell::cubes(n), false);
+    let (spins, mut poses): (Vec<Spin>, Vec<Transform>) = d
+        .sim
+        .world()
+        .query::<(&Spin, &Transform)>()
+        .iter()
+        .map(|(_, (spin, pose))| (*spin, *pose))
+        .unzip();
+    let mut measured = Vec::with_capacity(MEASURED);
+    for tick in 0..WARM + MEASURED {
+        let start = Instant::now();
+        for (spin, pose) in spins.iter().zip(&mut poses) {
+            pose.0.rotation = (spin.step * pose.0.rotation).normalize();
+        }
+        std::hint::black_box(&poses);
+        let ns = start.elapsed().as_nanos() as u64;
+        if tick >= WARM {
+            measured.push(ns);
+        }
+    }
+    d.sim.step((WARM + MEASURED) as u64);
+    let mut i = 0;
+    d.sim
+        .world()
+        .query::<(&Spin, &Transform)>()
+        .for_each(|(_, pose)| {
+            assert_eq!(encode(pose), encode(&poses[i]));
+            i += 1;
+        });
+    assert_eq!(i, poses.len());
+    line("arithmetic", measured);
+}

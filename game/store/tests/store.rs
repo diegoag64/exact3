@@ -536,6 +536,107 @@ fn a_column_set_from_anothers_marked_rows_a_page_at_a_time() {
     assert!(before.get::<Speed>(all[64]).is_none());
 }
 
+#[cfg(debug_assertions)]
+fn typed_guard_reads(fault: Option<Fault>) -> Result<(), String> {
+    // A typed traversal reads no runtime row layouts, at either size. Its
+    // mutable dereferences still mark each row and prepare each page once.
+    for n in [64u32, 512] {
+        let mut s = store(64);
+        let entities: Vec<_> = (0..n).map(|i| s.spawn(Place(i))).collect();
+        let held = s.capture();
+        if let Some(fault) = fault {
+            s.work().inject(fault);
+        }
+        s.work().reset();
+        s.query::<&mut Place>().for_each(|mut value| {
+            let next = value.0 + 1;
+            value.0 = next;
+        });
+        let c = s.work().counters();
+        if c.row_layout_reads() != 0 {
+            return Err(format!(
+                "{n} rows: {} runtime layouts, bound 0",
+                c.row_layout_reads()
+            ));
+        }
+        assert_eq!(c.rows_marked(), u64::from(n));
+        assert_eq!(c.pages_prepared(), u64::from(n / 64));
+        assert_eq!(c.pages_copied(), u64::from(n / 64));
+        let before = Store::open(&held);
+        for (i, entity) in entities.into_iter().enumerate() {
+            assert_eq!(s.require::<Place>(entity).0, i as u32 + 1);
+            assert_eq!(before.require::<Place>(entity).0, i as u32);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn typed_guards_read_without_resolving_the_runtime_layout() {
+    typed_guard_reads(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_runtime_layout_reads_are_refused() {
+    let refusal = typed_guard_reads(Some(Fault::DynamicRowLayout)).unwrap_err();
+    eprintln!("refused: {refusal}");
+    assert!(refusal.contains("64 rows: 64 runtime layouts, bound 0"));
+}
+
+#[cfg(debug_assertions)]
+fn derived_presence(fault: Option<Fault>) -> Result<(), String> {
+    // Existing rows need zero presence writes, independently of the changed
+    // values. Marks and values retain their per-row meaning.
+    for n in [64u32, 512] {
+        let mut s = store(64);
+        for i in 0..n {
+            let e = s.spawn(Place(i));
+            s.insert(e, Speed(-1.0));
+        }
+        let held = s.capture();
+        if let Some(fault) = fault {
+            s.work().inject(fault);
+        }
+        let since = s.revision();
+        s.work().reset();
+        s.derive_marked::<Place, Speed>(Revision(0), |_, _, _| {}, |p| Speed(p.0 as f32));
+        let c = s.work().counters();
+        if c.derived_presence_writes() != 0 {
+            return Err(format!(
+                "{n} rows: {} presence writes, bound 0",
+                c.derived_presence_writes()
+            ));
+        }
+        assert_eq!(c.rows_written(), u64::from(n));
+        assert_eq!(c.rows_marked(), u64::from(n));
+        assert_eq!(c.pages_prepared(), u64::from(n / 64));
+        assert_eq!(c.derived_bytes_written(), u64::from(n) * 4);
+        assert_eq!(s.changed::<Speed>(since).count(), n as usize);
+        let before = Store::open(&held);
+        s.query::<(&Place, &Speed)>().for_each_entity(|e, (p, v)| {
+            assert_eq!(v.0, p.0 as f32);
+            assert_eq!(before.require::<Speed>(e).0, -1.0);
+        });
+    }
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn deriving_existing_rows_keeps_their_presence_words() {
+    derived_presence(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_redundant_derived_presence_is_refused() {
+    let refusal = derived_presence(Some(Fault::RewriteDerivedPresence)).unwrap_err();
+    eprintln!("refused: {refusal}");
+    assert!(refusal.contains("64 rows: 64 presence writes, bound 0"));
+}
+
 #[test]
 fn a_column_set_from_itself_is_refused() {
     let mut store = store(64);

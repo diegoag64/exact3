@@ -192,6 +192,7 @@ impl Column {
     /// it, naming the component and both source lines.
     pub(crate) fn reading(&self, at: At, what: &str) -> Reading<'_> {
         self.shared.whole();
+        self.work().add(Count::HoldsTaken, 1);
         let check = !self.work().fault(Fault::NoHoldCheck);
         match self.holds.acquire(ROWS, false, at, &Shape::ALL, check) {
             Ok(hold) => Reading(self, hold),
@@ -244,10 +245,32 @@ impl Column {
     /// The row is present.
     #[inline]
     pub(crate) unsafe fn row(&self, index: u32) -> *mut u8 {
+        self.work().add(Count::RowLayoutReads, 1);
         let (page, row) = self.split(index);
         self.table
             .kind
             .row(self.table.slots.get_unchecked(page).get().ptr, row)
+    }
+
+    /// The address of a row with its layout fixed by the caller's type.
+    ///
+    /// # Safety
+    /// The row is present and `C` is this column's component.
+    #[inline]
+    pub(crate) unsafe fn row_as<C>(&self, index: u32) -> *mut C {
+        if self.work().fault(Fault::DynamicRowLayout) {
+            return self.row(index).cast();
+        }
+        let (page, row) = self.split(index);
+        // SAFETY: the present row has a page in the live table, of `C`'s layout.
+        self.table
+            .slots
+            .get_unchecked(page)
+            .get()
+            .ptr
+            .add(offset_of::<C>())
+            .cast::<C>()
+            .add(row)
     }
 
     /// The first index at or after `from` whose row is absent.
@@ -793,6 +816,7 @@ impl Store {
         self.columns[s].close();
         let pages = self.columns[s].pages() * (self.columns[s].newest.get() > since.0) as usize;
         for page in 0..pages {
+            self.work().add(Count::MarkPagesProbed, 1);
             let from = &self.columns[s];
             let Some(side) = from
                 .sides
@@ -803,6 +827,7 @@ impl Store {
             };
             let all = 0u64.wrapping_sub((side.floor.get() > since.0) as u64);
             for (word, marks) in words.iter_mut().zip(side.marks.chunks(64)) {
+                from.work().add(Count::RowMarksProbed, marks.len() as u64);
                 *word = all | marks.iter().rev().fold(0, bit);
             }
             pick(self, page, words);
@@ -820,6 +845,8 @@ impl Store {
                 // SAFETY: `prepare` named this page: these are its rows, its marks
                 // and its presence word.
                 let ((at, marks), mask) = (to.hot.get(), unsafe { &Kind::mask(to.page(page))[i] });
+                let insert =
+                    rows & !mask.get() != 0 || to.work().fault(Fault::RewriteDerivedPresence);
                 while rows != 0 {
                     let row = i * 64 + rows.trailing_zeros() as usize;
                     rows &= rows - 1;
@@ -833,8 +860,13 @@ impl Store {
                     // set after the row is written.
                     unsafe { at.add(offset_of::<D>()).cast::<D>().add(row).write(value) };
                     unsafe { (*marks.add(row)).set(to.shared.advance()) };
-                    mask.set(mask.get() | 1 << (row % 64));
+                    if insert {
+                        mask.set(mask.get() | 1 << (row % 64));
+                        to.work().add(Count::DerivedPresenceWrites, 1);
+                    }
                     to.work().add(Count::RowsWritten, 1);
+                    to.work()
+                        .add(Count::DerivedBytesWritten, std::mem::size_of::<D>() as u64);
                     to.work().add(Count::RowsMarked, 1);
                     #[cfg(debug_assertions)]
                     to.did(to.index(page, row), crate::How::Inserted, seen);

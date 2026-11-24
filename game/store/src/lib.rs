@@ -526,6 +526,7 @@ impl Store {
         self.writable(column, mutable);
         let at = Location::caller();
         let check = !self.shared.work.fault(Fault::NoHoldCheck);
+        self.shared.work.add(Count::HoldsTaken, 1);
         match column
             .holds
             .acquire(entity.index, mutable, at, &Shape::ALL, check)

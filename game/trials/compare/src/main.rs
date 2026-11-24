@@ -4,6 +4,9 @@
 //!   cell's readings (release build).
 //! - `count cubes <n>`, `count forest <trees> <kind>`: its counted work
 //!   (development build).
+//! - `count-once <n>`: one settled cubes tick's rows, pages, bytes and holds.
+//! - `profile <n> <ticks>`: a steady cubes run for a function profiler.
+//! - `arithmetic <n>`: the cube arithmetic in packed columns, checked bit for bit.
 //! - `agree-cubes <n>`, `agree-forest <trees>`: the lines after the fixed script.
 //! - `report <readings>`: the tables and the margins; exits 1 if the ports
 //!   disagree, and lists every margin met or missed.
@@ -65,6 +68,9 @@ fn main() {
         Some("cubes" | "forest") => drive::cell(cell(&args)),
         Some("checkpoint") => drive::checkpoint(number(1)),
         Some("count") => drive::count(cell(&args[1..])),
+        Some("count-once") => drive::count_once(number(1)),
+        Some("profile") => drive::profile(number(1), number(2) as usize),
+        Some("arithmetic") => drive::arithmetic(number(1)),
         Some("agree-cubes") => print!(
             "{}",
             agree::cubes(CubesArgs {
@@ -141,7 +147,8 @@ fn main() {
         },
         _ => panic!(
             "usage: cubes <n> | forest <trees> <day|night|fell> | checkpoint <entities> | \
-             count <cubes|forest> … | agree-cubes <n> | agree-forest <trees> | report <dir> | \
+             count <cubes|forest> … | count-once <n> | profile <n> <ticks> | arithmetic <n> | \
+             agree-cubes <n> | agree-forest <trees> | report <dir> | \
              frame <n> <cell> | frame-coverage <n> <file> … | frame-mask <file> <w> <h> | \
              frame-report <dir>"
         ),
