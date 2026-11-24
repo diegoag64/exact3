@@ -144,7 +144,10 @@ pub use runner::{
     BACKGROUND, JOURNAL_RING, MAX_CLOCK_MS, PICKED, QUEUE_BOUND, RESIZE_UNDELIVERED,
     TIMER_FIRE_LIMIT, VIRTUAL_FRAME_MS,
 };
-pub use runner::{AppState, Forma, LiveApplied, LiveRefusal, Place};
+pub use runner::{
+    AppState, Forma, LiveApplied, LiveRefusal, Place, ScheduledOccurrence, ScheduledSource,
+    ScheduledStep,
+};
 pub use runner::{CallHow, WakeHow};
 pub use runner::{ModuleIdentity, ModuleInstance};
 pub use upload::{UPLOAD_PROGRESS, UPLOAD_SENDING};

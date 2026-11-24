@@ -701,3 +701,16 @@ fn every_action_ending_survives_a_single_turn_until_the_host_drains_it() {
         assert_eq!(ended[id]["outcome"], "completed");
     }
 }
+
+#[test]
+fn reading_a_scheduled_deadline_does_not_warm_a_cold_module() {
+    let mut plan = plan("100");
+    plan.modules[0].live = true;
+    let mut r = boot(plan);
+    assert!(r.extensions.polls.is_empty());
+    r.extensions.substitutes.get_mut().clear();
+
+    assert_eq!(r.next_scheduled_due_ms(), None);
+    assert!(r.step_scheduled(10.0, 20.0).unwrap().is_none());
+    assert!(r.extensions.substitutes.borrow().is_empty());
+}

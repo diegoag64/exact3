@@ -14,15 +14,15 @@
 use super::*;
 
 impl<D: DataSource> Runner<D> {
-    /// D8's table, over the commit's settled state, at the commit's time:
-    /// a false gate drops its timer; a gate that turns true arms it from
-    /// now; a changed key re-arms it from now; anything else leaves it as
-    /// it was (an `every` keeps its phase, a spent `after` stays spent).
+    /// A false gate drops its timer. A newly true gate or changed key arms from this commit's time.
+    /// An unchanged gate and key preserve the arm (LLP 1092 D8).
     pub(super) fn gate_step(&mut self) -> Result<(), RunnerError> {
         // A sequence's gate, key and arguments (LLP 1125 D2).
         self.sequence_step()?;
         let mut seen = Vec::new();
         for (i, row) in self.plan.timers.iter().enumerate() {
+            #[cfg(test)]
+            self.clock.timer_visits.gate(i);
             if !row.gated && !row.keyed {
                 continue;
             }

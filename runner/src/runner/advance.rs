@@ -7,6 +7,8 @@ use super::*;
 
 mod data_timers;
 mod inputs;
+mod step;
+pub use step::{ScheduledOccurrence, ScheduledSource, ScheduledStep};
 
 /// How the runner's clock moves: whether the host presents frames, and the
 /// host's live clock when one owns it (D1; none is a seek clock).
@@ -26,6 +28,8 @@ pub(super) struct Clock {
     instant: Option<f64>,
     pub(super) trace: Option<Vec<super::trace::Ran>>,
     pub(super) untraced_change: bool,
+    #[cfg(test)]
+    pub(super) timer_visits: TimerVisits,
     /// When the commit running started, or the input or reply it serves
     /// arrived
     started: f64,
@@ -35,6 +39,26 @@ pub(super) struct Clock {
     data: data_timers::DataTimers,
     /// Inputs waiting on the work due by their arrival (`inputs.rs`)
     held: std::collections::VecDeque<inputs::Held>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct TimerVisits {
+    pub(super) due_row: usize,
+    pub(super) selection: usize,
+    pub(super) checkpoint: usize,
+    pub(super) gates: usize,
+}
+
+#[cfg(test)]
+impl TimerVisits {
+    pub(super) fn checkpoint(&mut self, rows: usize) {
+        self.checkpoint += rows - usize::from(self.due_row < rows);
+    }
+
+    pub(super) fn gate(&mut self, row: usize) {
+        self.gates += usize::from(row != self.due_row);
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -514,30 +538,7 @@ impl<D: DataSource> Runner<D> {
                     needs_apply: true,
                 };
             }
-            // The earliest due timer, deterministic by index on ties.
-            let due = self
-                .timers
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| {
-                    timers || (self.plan.timers[*i].change && !self.wake_stops_timers())
-                })
-                .filter(|(i, _)| frames || !self.plan.timers[*i].frame)
-                .map(|(i, _)| (i, self.timer_execution(i)))
-                .filter(|(_, at)| *at <= now_ms)
-                .min_by(|(ia, a), (ib, b)| {
-                    a.total_cmp(b)
-                        .then_with(|| {
-                            (self.plan.timers[*ia].wait == 4)
-                                .cmp(&(self.plan.timers[*ib].wait == 4))
-                        })
-                        .then_with(|| {
-                            self.timers[*ia]
-                                .next_ms
-                                .total_cmp(&self.timers[*ib].next_ms)
-                        })
-                        .then(ia.cmp(ib))
-                });
+            let due = self.due_timer(now_ms, timers, frames, |i| self.timer_execution(i));
             // A sequence's end is a timer after every task (LLP 1125 D2): its
             // index is the last; its own wake (a fill, the count-in's end)
             // comes after everything due at the same time (D3).
@@ -741,17 +742,7 @@ impl<D: DataSource> Runner<D> {
                 if at_limit {
                     return fire_limit(self.now_ms, receipts);
                 }
-                let nominal = self.timers[i].next_ms;
-                let action = self.plan.timers[i].action;
-                let result = self.fire_timer(i, nominal, at, if live { now_ms } else { at }, false);
-                if result.is_err() {
-                    let what = format!(
-                        "timer {} ({})",
-                        i,
-                        self.plan.str(self.plan.action(action).name)
-                    );
-                    self.log_outcome(&what, &result);
-                }
+                let result = self.run_due_timer(i, at, if live { now_ms } else { at });
                 change = self.plan.timers[i].change;
                 result
             } else if let Some(at) = wake {
@@ -926,7 +917,105 @@ fn stopped_advance(now_ms: f64, receipts: Vec<Timed>, error: Option<RunnerError>
 
 #[cfg(test)]
 mod tests {
-    use super::beat_after;
+    use super::{beat_after, Runner};
+
+    fn retained_timer_visits(retained: usize) -> [usize; 3] {
+        use std::fmt::Write;
+
+        let mut source = String::from(
+            "component App
+  state fired = 0
+  action tick
+    fired = fired + 1
+  task due mount
+    after(10, tick)
+",
+        );
+        for row in 0..retained {
+            writeln!(
+                source,
+                "  task retained{row} mount
+    after(1000, tick)"
+            )
+            .unwrap();
+        }
+        source.push_str(
+            r#"  view
+    text "timer"
+"#,
+        );
+        let mut runner = Runner::boot(
+            contract::compile(&source).unwrap(),
+            (),
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        assert_eq!(runner.tasks().len(), retained + 1);
+        runner.clock.timer_visits = Default::default();
+        let started = std::time::Instant::now();
+        let step = runner.step_scheduled(10.0, 10.0).unwrap().unwrap();
+        let elapsed = started.elapsed();
+        assert!(step.result.unwrap().is_some());
+        assert_eq!(runner.slot("fired"), Some(&exact_plan::Value::Number(1.0)));
+        let visits = &runner.clock.timer_visits;
+        let retained_visits = [visits.selection, visits.checkpoint, visits.gates];
+        assert_eq!(runner.next_scheduled_due_ms(), Some(1000.0));
+        println!(
+            "{retained} retained timers: selection {}, checkpoint {}, gates {}, {elapsed:?}",
+            retained_visits[0], retained_visits[1], retained_visits[2]
+        );
+        retained_visits
+    }
+
+    #[test]
+    fn reading_the_deadline_does_not_record_visits() {
+        let source = r#"component App
+  state count = 0
+  action tick
+    count = count + 1
+  task first mount
+    after(10, tick)
+  task second mount
+    after(20, tick)
+  view
+    text "timer""#;
+        let mut runner = Runner::boot(
+            contract::compile(source).unwrap(),
+            (),
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let visits = runner.clock.timer_visits.selection;
+        assert_eq!(runner.next_scheduled_due_ms(), Some(10.0));
+        assert_eq!(runner.next_scheduled_due_ms(), Some(10.0));
+        assert_eq!(runner.clock.timer_visits.selection, visits);
+
+        for due in [10.0, 20.0] {
+            let step = runner.step_scheduled(due, due + 1.0).unwrap().unwrap();
+            assert!(step.result.unwrap().is_some());
+        }
+        assert_eq!(runner.clock.timer_visits.selection, visits + 2);
+        assert_eq!(runner.next_scheduled_due_ms(), None);
+        assert_eq!(runner.clock.timer_visits.selection, visits + 2);
+    }
+
+    #[test]
+    fn measure_scheduled_step_timer_visits() {
+        for retained in [8, 64, 512] {
+            retained_timer_visits(retained);
+        }
+    }
+
+    #[test]
+    #[ignore = "awaited: selecting and spending one deadline visits zero unchanged timer rows"]
+    fn scheduled_step_visits_no_unchanged_timer_rows() {
+        let readings = [8, 64, 512].map(retained_timer_visits);
+        assert_eq!(readings, [[0; 3]; 3], "selection, checkpoint, gates");
+    }
 
     #[test]
     fn the_next_beat_is_strictly_after_the_time_whatever_the_rounding() {

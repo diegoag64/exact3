@@ -7,7 +7,7 @@
 mod admission;
 pub use admission::reconciliation_failure;
 mod advance;
-pub use advance::head_precedes;
+pub use advance::{head_precedes, ScheduledOccurrence, ScheduledSource, ScheduledStep};
 mod capture;
 mod native_timers;
 mod retirement;

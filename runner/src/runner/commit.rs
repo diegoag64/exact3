@@ -120,8 +120,8 @@ impl<D: DataSource> Runner<D> {
         self.derives_evaluated = 0;
         self.copied_at_checkpoint = self.store.copied_bytes();
         let store = self.store.checkpoint();
-        // What the presence backend moved since the last commit shows in
-        // this one (LLP 1133.010 D5); a refused commit puts it back.
+        #[cfg(test)]
+        self.clock.timer_visits.checkpoint(self.timers.len());
         self.adopt_presence();
         self.turn = Some(self.spare_turn.take().unwrap_or_default());
         Checkpoint {

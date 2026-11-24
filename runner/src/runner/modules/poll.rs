@@ -61,19 +61,71 @@ impl<D: DataSource> Runner<D> {
     /// polled too: their batches are taken on the session clock (LLP
     /// 1133.013 §9).
     fn polled(&self) -> Vec<(String, f64)> {
-        (self.plan.modules.iter())
-            .filter(|m| m.live && !m.send)
-            .filter(|m| self.route(m) != Route::Substitute || self.substitute_polls(m))
-            .filter_map(|m| {
-                let key = self.key(m);
-                if self.extensions.failed.contains(&key) || self.poll_ended(&key) {
+        self.plan
+            .modules
+            .iter()
+            .filter_map(|row| self.polled_source(row))
+            .collect()
+    }
+
+    #[inline]
+    fn polled_source(&self, row: &ModulesRow) -> Option<(String, f64)> {
+        if !row.live
+            || row.send
+            || (self.route(row) == Route::Substitute && !self.substitute_polls(row))
+        {
+            return None;
+        }
+        let key = self.key(row);
+        if self.extensions.failed.contains(&key) || self.poll_ended(&key) {
+            return None;
+        }
+        let last = *self.extensions.polls.get(&key)?;
+        let period = self.poll_period(row)?;
+        Some((key, last + period))
+    }
+
+    pub(in crate::runner) fn scheduled_polls(
+        &self,
+        cutoff_ms: f64,
+    ) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.plan
+            .modules
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, row)| {
+                // Recording the first ask has already read this row's substitute.
+                if !self
+                    .extensions
+                    .substitutes
+                    .borrow()
+                    .contains_key(&row.substitute.0)
+                {
                     return None;
                 }
-                let last = *self.extensions.polls.get(&key)?;
-                let period = self.poll_period(m)?;
-                Some((key, last + period))
+                let (key, due) = self.polled_source(row)?;
+                if due > cutoff_ms {
+                    return None;
+                }
+                // This key already names a declared source. Match pending requests
+                // directly so looking up a deadline leaves other rows cold.
+                let asking = self.pending.iter().any(|p| {
+                    p.keepable
+                        .as_ref()
+                        .and_then(|r| poll_request_key(&r.body))
+                        .as_deref()
+                        == Some(key.as_str())
+                });
+                (!asking).then_some((i, due))
             })
-            .collect()
+    }
+
+    pub(in crate::runner) fn run_poll_row(
+        &mut self,
+        row: usize,
+    ) -> Result<Option<CommitReceipt>, RunnerError> {
+        let key = self.key(&self.plan.modules[row]);
+        self.run_poll(key)
     }
 
     /// A polled source was asked now.
@@ -149,12 +201,17 @@ impl<D: DataSource> Runner<D> {
             .collect();
         let mut receipts = Vec::new();
         for key in due {
-            self.extensions.polls.insert(key.clone(), self.now_ms);
-            self.log(format!("poll {key}"));
-            receipts.extend(self.changed(&key)?);
+            receipts.extend(self.run_poll(key)?);
         }
         receipts.extend(self.ask_stale()?);
         Ok(receipts)
+    }
+
+    #[inline]
+    fn run_poll(&mut self, key: String) -> Result<Option<CommitReceipt>, RunnerError> {
+        self.extensions.polls.insert(key.clone(), self.now_ms);
+        self.log(format!("poll {key}"));
+        self.changed(&key)
     }
 
     /// Whether a polled source's ask is in flight, or a stale answer's
@@ -162,4 +219,18 @@ impl<D: DataSource> Runner<D> {
     pub fn polls_asking(&self) -> bool {
         self.polled().iter().any(|(key, _)| self.asking(key)) || self.stale_asking()
     }
+}
+
+// A declared poll key needs no plan lookup after decoding the request.
+fn poll_request_key(body: &[u8]) -> Option<String> {
+    let value: Json = serde_json::from_slice(body).ok()?;
+    let owner = value["owner"]
+        .as_str()
+        .map(|name| format!("#{name}"))
+        .unwrap_or_default();
+    Some(format!(
+        "{}.{}{owner}",
+        value.get("extension")?.as_str()?,
+        value.get("source")?.as_str()?
+    ))
 }
