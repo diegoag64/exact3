@@ -134,8 +134,7 @@ impl LayoutTree {
             )
         };
         paragraph(
-            arena,
-            slot,
+            (arena, slot),
             measurer,
             &mut Vec::new(),
             &mut None,
@@ -167,8 +166,7 @@ impl LayoutTree {
 /// The ordinary measurement path shared by the solver and the equality proof.
 #[inline(never)]
 pub(super) fn paragraph<'a>(
-    arena: &'a NodeArena,
-    slot: u32,
+    (arena, slot): (&'a NodeArena, u32),
     measurer: &mut dyn TextMeasurer,
     runs: &mut Vec<TextRun<'a>>,
     runs_slot: &mut Option<u32>,

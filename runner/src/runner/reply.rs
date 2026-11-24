@@ -606,6 +606,10 @@ impl<D: DataSource> Runner<D> {
     /// Bind a numbered subscription's ticket to its issuing construction.
     /// The carrier retains this delivery capability with the issued work.
     /// Transport control messages and unnumbered streams use `fulfill`.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Return the original message to the carrier for retry without allocating"
+    )]
     pub fn bind_subscription(
         &self,
         ticket: u64,
@@ -636,6 +640,10 @@ impl<D: DataSource> Runner<D> {
         })
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "Return the original message to the carrier for retry without allocating"
+    )]
     fn fulfill_subscription(
         &mut self,
         ticket: u64,

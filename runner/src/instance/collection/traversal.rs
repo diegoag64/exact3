@@ -511,10 +511,10 @@ fn find_collection<'a>(
                 let mut branch = None;
                 if let Some((arena, target)) = path {
                     let mut child = target;
-                    loop {
-                        let Some(parent) = arena.parent(child) else {
-                            break;
-                        };
+                    // Keep the direct child on the target path. Its recorded row
+                    // position lets the search continue through a single mounted
+                    // row when this node owns a collection.
+                    while let Some(parent) = arena.parent(child) {
                         if arena.local_id(parent) == node.view {
                             branch = Some((arena, child));
                             break;

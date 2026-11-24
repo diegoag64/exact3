@@ -513,3 +513,4 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene","seconds":0.439,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-scene-text --lib --test acceptance --test values --test names --test refusals --test delivery --test bake","seconds":0.468,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --tests","seconds":1.493,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"prepare: bun install --frozen-lockfile\ncheck: bun test web/tests/navigation-forms-browser.test.mjs","build_prepare":"cargo build --locked -p exact-cli --bin exact","seconds":75,"build_seconds":0,"evidence":"apportioned"}

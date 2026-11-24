@@ -4,11 +4,12 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cdpBrowser } from '../../tools/browser/launch.mjs';
+import { tool } from '../../tools/browser/paths.mjs';
 import { documentFor } from './routes-publication.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const app = join(root, 'apps/navigation-forms');
-const exact = join(root, 'target/debug/exact');
+const exact = tool(root, 'exact', ['--locked', '-p', 'exact-cli', '--bin', 'exact']);
 const inventory = Bun.TOML.parse(readFileSync(join(app, 'slice.toml'), 'utf8')).reply;
 const replies = Object.fromEntries(inventory.map(row => [row.name, {
   ...row, content: readFileSync(join(app, row.body), 'utf8'),

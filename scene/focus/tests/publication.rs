@@ -59,7 +59,9 @@ fn first(kernel: &Kernel, facts: &Facts<'_>) -> Publication {
     Publisher::new(7, 1).unwrap().publish(kernel, facts).unwrap().unwrap()
 }
 
-fn selected_state(kernel: &mut Kernel) -> (Vec<(u64, String)>, Vec<(u64, String)>) {
+type VisitStack = Vec<(u64, String)>;
+
+fn selected_state(kernel: &mut Kernel) -> (VisitStack, VisitStack) {
     let (outlet, page, sheet) = (id(kernel, "outlet"), id(kernel, "page"), id(kernel, "sheet"));
     kernel
         .apply(
@@ -105,9 +107,7 @@ fn changes(kernel: &Kernel) -> [Vec<Op>; 6] {
     ]
 }
 
-fn initial(
-    runner: &mut Runner<()>,
-) -> (Publisher, Applied, Vec<(u64, String)>, Vec<(u64, String)>) {
+fn initial(runner: &mut Runner<()>) -> (Publisher, Applied, VisitStack, VisitStack) {
     let (home, covered) = selected_state(runner.kernel_mut());
     let mut publisher = Publisher::new(7, 1).unwrap();
     let mut applied = Applied::default();

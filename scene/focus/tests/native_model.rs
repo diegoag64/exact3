@@ -261,9 +261,11 @@ fn awaited_refused_landing_report() {
     assert_eq!(refused_report(Seed::None), Ok(()));
 }
 
+type NativeFailure = (fn(Seed) -> Result<(), &'static str>, Seed, &'static str);
+
 #[test]
 fn seeded_native_failures_are_refused_by_their_acceptance_paths() {
-    let cases: [(fn(Seed) -> Result<(), &'static str>, Seed, &str); 6] = [
+    let cases: [NativeFailure; 6] = [
         (reuse, Seed::FollowCell, "focused cell must resign before rebind"),
         (restore, Seed::FallbackOffscreen, "offscreen invoker was lost"),
         (repeated_arrow, Seed::RestartArrow, "second arrow restarted at the applied descendant"),

@@ -319,7 +319,7 @@ fn generated(size: usize, variation: usize) -> Runner<()> {
         "          button \"Local later rank\" tabindex=5\n",
         "          button \"Local earlier rank\" tabindex=1\n",
     );
-    if variation % 2 != 0 {
+    if !variation.is_multiple_of(2) {
         source += "        input type=\"text\" aria-label=\"Editor\"\n";
     }
     source += concat!(
@@ -481,7 +481,7 @@ fn run(size: usize, variation: usize, seed: Seed) -> Result<(usize, usize), Stri
         (vec![], true),
         (vec![], false),
     ];
-    if variation % 2 != 0 {
+    if !variation.is_multiple_of(2) {
         steps[9..13].rotate_left(2);
     }
     if variation % 3 == 1 {

@@ -244,8 +244,8 @@ fn missing_and_inactive_current_keys_are_refused() {
 }
 
 fn generated(seed: u64) -> Tree {
-    let mut tree = Tree { active: (seed % 19 != 0).then_some(1), ..Tree::default() };
-    tree.add(1, None, if seed % 7 == 0 { control() } else { Node::default() });
+    let mut tree = Tree { active: (!seed.is_multiple_of(19)).then_some(1), ..Tree::default() };
+    tree.add(1, None, if seed.is_multiple_of(7) { control() } else { Node::default() });
     let mut state = seed;
     let mut parents = vec![1];
     for ordinal in 0..19 {

@@ -369,7 +369,7 @@ fn native_controls_in_each_layout_shape_match_a_fresh_kernel() {
         .into_iter()
         .enumerate()
     {
-        for shape in 0..7 {
+        for (shape, count) in counts[case].iter_mut().enumerate() {
             for width in [128., 149., 170., 191.] {
                 let offer = Offer::definite(width, 240.);
                 let host = Host::new(behavior);
@@ -412,7 +412,7 @@ fn native_controls_in_each_layout_shape_match_a_fresh_kernel() {
                             "{behavior:?} shape {shape} width {width} step {step}: {error}"
                         ));
                     }
-                    counts[case][shape] += 1;
+                    *count += 1;
                 }
             }
         }

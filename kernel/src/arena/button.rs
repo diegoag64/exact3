@@ -2,65 +2,6 @@
 use super::*;
 use crate::{ButtonFaceStyle, ButtonImagePlacement, ControlKind, PressFace};
 
-#[derive(Clone)]
-pub(crate) struct ButtonInputs {
-    env: crate::Env,
-    neutral_tab_root: Option<f32>,
-    neutral_bar_symbol: Option<(f32, f32)>,
-    neutral_role_floor: bool,
-    neutral_menu_row: bool,
-    segment: Option<crate::SegmentPlace>,
-    /// A list row's inset (LLP 1138), which the face's padding takes.
-    row_inset: Option<[f32; 2]>,
-    nodes: Vec<ButtonNode>,
-}
-
-#[derive(Clone)]
-struct ButtonNode {
-    key: NodeKey,
-    kind: NodeType,
-    style: Rc<StyleProps>,
-    props: PropList,
-    // Shared, so a trial's copy of the engine tree copies a pointer.
-    inherited: std::sync::Arc<InheritedStyle>,
-    paragraph: Option<ParagraphStamp>,
-    /// Raster metadata changes the face without a prop or style write.
-    intrinsic: Option<(f32, f32)>,
-}
-
-impl ButtonInputs {
-    pub(crate) fn matches(&self, arena: &NodeArena, slot: u32) -> bool {
-        if self.env != *arena.env_of(slot)
-            || self.neutral_tab_root != arena.neutral_tab_root(slot)
-            || self.neutral_bar_symbol != arena.neutral_bar_symbol(slot)
-            || self.neutral_role_floor != arena.neutral_role_floor(slot)
-            || self.neutral_menu_row != arena.neutral_menu_row(slot)
-            || self.segment != arena.segment_place(slot)
-            || self.row_inset != crate::rows::row_inset(arena, slot)
-        {
-            return false;
-        }
-        let slots = arena.subtree(slot);
-        self.nodes.len() == slots.len()
-            && self.nodes.iter().zip(slots).all(|(held, s)| {
-                held.key == arena.key(s)
-                    && held.kind == arena.node_type(s)
-                    && (Rc::ptr_eq(&held.style, &arena.styles[s as usize])
-                        || *held.style == *arena.style(s))
-                    && held.props == *arena.props(s)
-                    && held.paragraph == arena.paragraph_stamp(s)
-                    && held.intrinsic
-                        == arena
-                            .intrinsic(s)
-                            .filter(|_| arena.node_type(s) == NodeType::Image)
-                    && held
-                        .inherited
-                        .changed_mask(&arena.computed_inherited(s))
-                        .is_empty()
-            })
-    }
-}
-
 const TITLE_ROWS: &[StyleId] = &[
     StyleId::FontSize,
     StyleId::FontWeight,
@@ -347,33 +288,6 @@ impl NodeArena {
         (!words.is_empty()).then(|| words.to_owned())
     }
 
-    pub(crate) fn button_inputs(&self, slot: u32) -> ButtonInputs {
-        ButtonInputs {
-            env: self.env_of(slot).into_owned(),
-            neutral_tab_root: self.neutral_tab_root(slot),
-            neutral_bar_symbol: self.neutral_bar_symbol(slot),
-            neutral_role_floor: self.neutral_role_floor(slot),
-            neutral_menu_row: self.neutral_menu_row(slot),
-            segment: self.segment_place(slot),
-            row_inset: crate::rows::row_inset(self, slot),
-            nodes: self
-                .subtree(slot)
-                .into_iter()
-                .map(|s| ButtonNode {
-                    key: self.key(s),
-                    kind: self.node_type(s),
-                    style: self.styles[s as usize].clone(),
-                    props: self.props(s).clone(),
-                    inherited: std::sync::Arc::new(self.computed_inherited(s)),
-                    paragraph: self.paragraph_stamp(s),
-                    intrinsic: self
-                        .intrinsic(s)
-                        .filter(|_| self.node_type(s) == NodeType::Image),
-                })
-                .collect(),
-        }
-    }
-
     pub(crate) fn button_face_style(&self, slot: u32) -> Option<ButtonFaceStyle> {
         let mut face = self.button_face_style_unresolved(slot)?;
         face.resolve_geometry(
@@ -518,15 +432,6 @@ impl NodeArena {
             image_gap: own.mask.has(gap_row).then_some(gap),
             segment: self.segment_place(slot),
         })
-    }
-}
-
-impl crate::style::wide::Colors for ButtonInputs {
-    fn colors(&self, m: &mut crate::style::wide::WideMark) {
-        for node in &self.nodes {
-            node.style.colors(m);
-            node.inherited.colors(m);
-        }
     }
 }
 

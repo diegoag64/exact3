@@ -1245,8 +1245,7 @@ impl LayoutTree {
                         metrics
                     } else {
                         let Some(mut metrics) = measurement::paragraph(
-                            arena,
-                            slot,
+                            (arena, slot),
                             measurer,
                             &mut runs,
                             &mut runs_slot,
@@ -1256,6 +1255,7 @@ impl LayoutTree {
                         ) else {
                             return Size::ZERO;
                         };
+
                         if !metrics.is_valid() {
                             invalid_metrics.get_or_insert_with(|| arena.local_id(slot));
                             return Size::ZERO;

@@ -139,7 +139,7 @@ impl TextMeasurer for Host {
         let provisional = match schedule.phase {
             Phase::Decline => return None,
             Phase::AtWidth(w) if request.width != AxisOffer::Definite(w) => return None,
-            Phase::Mixed if hash % 7 == 0 => return None,
+            Phase::Mixed if hash.is_multiple_of(7) => return None,
             Phase::Mixed => hash % 7 == 1,
             Phase::Provisional => true,
             _ => false,

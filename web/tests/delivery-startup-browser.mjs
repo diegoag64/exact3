@@ -5,14 +5,13 @@ import {join} from 'node:path';
 import {cdpBrowser, suiteBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
 import './delivery-cold-scroll-browser.test.mjs';
+
 const modes = ['release', 'development'];
 const read = id => `document.querySelector('[data-testid="${id}"]:not([inert] *)')`;
-
 function once(text, anchor, replacement) {
   expect(text.split(anchor).length - 1, anchor).toBe(1);
   return text.replace(anchor, () => replacement);
 }
-
 function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeClock, dropKeys, countScroll, countHold}) {
   const stats = self.startup = {order: [], boundaries: [], requests: [], replies: [], aborts: [], clicks: [], errors: [],
     decodes:0, tasks:0, scheduled:0, identity:crypto.randomUUID(), shown:[]};
@@ -31,12 +30,16 @@ function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeC
   }
   const nativeTimer = setTimeout.bind(self);
   if (fakeClock) {
-    stats.clockNow = 100;
-    stats.wakes = [];
+    Object.assign(stats, {clockNow:100, wakes:new Set(), peakWakes:0});
     self.exactClock = {
       now: () => stats.clockNow,
-      clear() {},
-      set(run, delay) { stats.wakes.push(delay); stats.wake = run; },
+      clear: wake => stats.wakes.delete(wake),
+      set(run, delay) {
+        const wake = {run, delay};
+        stats.wakes.add(wake);
+        stats.peakWakes = Math.max(stats.peakWakes, stats.wakes.size);
+        return wake;
+      },
     };
   }
   if (dropKeys) addEventListener('keydown', event => {
@@ -152,7 +155,6 @@ function observe({hold, preAdopt, dropTap, throwPath, journal, historyGap, fakeC
     });
   };
 }
-
 function stableScroll(node) {
   const offset = () => node ? node.scrollTop : scrollY;
   return new Promise(done => {
@@ -166,7 +168,6 @@ function stableScroll(node) {
     requestAnimationFrame(sample);
   });
 }
-
 function checkOrSeed(check, seed, failure) {
   if (seed) {
     expect(check).toThrow(failure);
@@ -175,7 +176,6 @@ function checkOrSeed(check, seed, failure) {
     check();
   }
 }
-
 const pause = 'cold=startupBoundary();';
 const current = "if(!startupAccepts(entry))return;";
 const earlyTake = 'launch?.take(entry.resource,request,forced,routeTop()[2])';
@@ -236,13 +236,11 @@ const seeds = {
     'function activate(){try{', 'function activate(){try{startClock();'),
   missingExit: html => once(html, "addEventListener('pagehide',pageExit);", ''),
 };
-
 function refuseFirst(html) {
   const turn = 'function turn(body,retry){';
   return once(html, turn, turn +
     'const change=body;body=()=>{change();if(startup.refuse)throw Error("first turn refused");};');
 }
-
 function gapPublication(html) {
   // Let the browser parse and operate on the trunk document before its inline script runs.
   const start = '<script>(()=>{';
@@ -254,7 +252,6 @@ function gapPublication(html) {
     'const script=document.createElement("script");script.textContent=' + script +
     ';document.body.append(script);};document.currentScript.remove();' + html.slice(end);
 }
-
 function beforeActivation(html, seed, countAdoption = false) {
   if (seed && seeds[seed]) html = seeds[seed](html);
   if (countAdoption) html = once(html, 'function activate(){try{',
@@ -903,23 +900,26 @@ describe('cold shell', () => {
         });
       }
     }, 25000);
-
     test(`${engine} ${mode} samples the clock before adoption and arms after it`, async () => {
-      for (const seed of [undefined, 'lateClock']) {
-        await platformJourney(engine, mode, {seed, fakeClock:true}, async ({page, wait}) => {
-          expect(await page.evaluate('startup.wakes')).toEqual([]);
-          await page.evaluate('startup.clockNow=600;startup.resume()');
-          await wait('armed clock', 'startup.wakes.length === 1');
-          expect(await page.evaluate('startup.wakes')).toEqual([300]);
-          await page.evaluate('startup.clockNow=900;startup.wake()');
-          const elapsed = Number(await page.getByTestId('elapsed').textContent());
-          checkOrSeed(() => expect(elapsed, 'elapsed uses the setup origin').toBe(800),
-            seed, 'elapsed uses the setup origin');
-          if (seed) expect(elapsed).toBe(300);
+      for (const seed of [undefined, 'lateClock']) await platformJourney(engine, mode, {seed, fakeClock:true}, async ({page, wait}) => {
+        expect(await page.evaluate('startup.peakWakes')).toBe(0);
+        await page.evaluate('startup.clockNow=600;startup.resume()');
+        await wait('live clock registration', 'startup.wakes.size > 0');
+        const delay = await page.evaluate(() => {
+          const wake = startup.wakes.values().next().value;
+          startup.wakes.delete(wake);
+          startup.clockNow = 900;
+          wake.run();
+          return wake.delay;
         });
-      }
+        expect(delay, 'live clock delay').toBe(300);
+        const elapsed = Number(await page.getByTestId('elapsed').textContent());
+        expect(await page.evaluate('startup.peakWakes'), 'at most one clock registration is live').toBe(1);
+        checkOrSeed(() => expect(elapsed, 'elapsed uses the setup origin').toBe(800),
+          seed, 'elapsed uses the setup origin');
+        if (seed) expect(elapsed).toBe(300);
+      });
     }, 25000);
-
     test(`${engine} ${mode} keeps native navigation during held adoption`, async () => {
       await platformJourney(engine, mode, {historyGap:true}, async ({page, wait}) => {
         const identity = await page.evaluate('startup.identity');

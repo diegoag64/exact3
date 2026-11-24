@@ -788,7 +788,7 @@ impl<D: DataSource> Runner<D> {
                 Err(why) => self.log(format!("scrollIntoView refused: {why}")),
             }
         }
-        let result = (|| {
+        let mut apply = || {
             #[cfg(all(exact_canvas_draw, exact_native))]
             {
                 let checked = self.check_canvas_cancel(first_command);
@@ -819,9 +819,9 @@ impl<D: DataSource> Runner<D> {
                 checked?;
             }
             self.update()
-        })();
-        // Commands are journaled only once the update committed: a refused
-        // update drops them with the rest of the commit.
+        };
+        let result = apply();
+        // Journal commands only after the update commits.
         if result.is_ok() {
             #[cfg(debug_assertions)]
             if let Some(writes) = &mut self.assignment_writes {

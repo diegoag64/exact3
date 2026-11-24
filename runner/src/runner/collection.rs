@@ -5,6 +5,8 @@ use crate::instance::collection::{
     AnchorCorrection, CollectionFeedback, CollectionFill, CollectionSnapshot, ListAxis,
 };
 
+type CollectionFeedbackInputs<Rows> = (ListAxis, u64, u64, f64, Rows);
+
 impl<D: DataSource> Runner<D> {
     /// Mounted collection metadata for a host's post-commit layout/measurement.
     pub fn collections(&self) -> Vec<CollectionSnapshot> {
@@ -25,17 +27,15 @@ impl<D: DataSource> Runner<D> {
         self.tree.as_ref().and_then(|tree| tree.collection(view))
     }
     /// Metadata and the wrappers for a collection report.
+    ///
+    /// A bounds report can identify a descendant and carries the total height.
+    /// Other reports identify the collection itself and carry an extent of zero.
+    /// Row wrappers are returned in mounted order.
     pub fn collection_feedback_inputs(
         &self,
         view: ViewId,
         bounds: bool,
-    ) -> Option<(
-        ListAxis,
-        u64,
-        u64,
-        f64,
-        impl ExactSizeIterator<Item = (ViewId, u64)> + '_,
-    )> {
+    ) -> Option<CollectionFeedbackInputs<impl ExactSizeIterator<Item = (ViewId, u64)> + '_>> {
         let tree = self.tree.as_ref()?;
         let collection = if bounds {
             tree.collection_on_path(self.kernel.arena(), view)?

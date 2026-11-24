@@ -244,7 +244,7 @@ fn a_reused_native_arm_refuses_the_old_construction() {
     ));
     assert_eq!(replacement.now_ms(), 0.);
     assert_eq!(count(&replacement, "a"), 0.);
-    assert_eq!(replacement.native_timers(), [current.clone()]);
+    assert_eq!(replacement.native_timers(), std::slice::from_ref(&current));
     let live = replacement.completion_scope();
     let fired = replacement
         .fire_native_timer(&live, current.index, current.generation, 100.)

@@ -1,16 +1,18 @@
 use super::*;
 
+type SlotValue = (String, String);
+
 #[derive(Default)]
 pub(super) struct EncodedSlots {
     sequence: Option<u64>,
-    values: Vec<(String, String)>,
+    values: Vec<SlotValue>,
 }
 
 impl EncodedSlots {
     pub(super) fn changed<'a>(
         &'a self,
-        previous: Option<&'a [(String, String)]>,
-    ) -> (&'a [(String, String)], &'a [(String, String)]) {
+        previous: Option<&'a [SlotValue]>,
+    ) -> (&'a [SlotValue], &'a [SlotValue]) {
         match previous {
             Some(before) => (before, &self.values),
             None => (&self.values, &[]),
@@ -33,7 +35,7 @@ pub(super) struct Work {
 
 impl<S: Answering> Interim<S> {
     #[inline(never)]
-    pub(super) fn refresh_slots(&mut self, _before: bool) -> Option<Vec<(String, String)>> {
+    pub(super) fn refresh_slots(&mut self, _before: bool) -> Option<Vec<SlotValue>> {
         // Each snapshot uses the turn's value encoder. Capture masks the written
         // record at its boundary, independently of the slot snapshots.
         let sequence = self.runner.as_ref().map(Runner::seq);
@@ -88,9 +90,7 @@ impl<S: Answering> Interim<S> {
     pub fn retained_slot_storage(&self) -> [usize; 3] {
         let values = &self.encoded_slots.values;
         let mut json = 0usize;
-        let mut heap = values
-            .capacity()
-            .saturating_mul(size_of::<(String, String)>());
+        let mut heap = values.capacity().saturating_mul(size_of::<SlotValue>());
         for (name, value) in values {
             json = json.saturating_add(value.len());
             heap = heap
