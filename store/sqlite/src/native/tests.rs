@@ -223,6 +223,10 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
     // visited. A commit executes BEGIN, the epoch read and COMMIT, plus one
     // statement per entry, one stamp if strict and one PRAGMA on a mode change.
     // A single WAL checkpoint may precede BEGIN when the log passes its bound.
+    // Where rusqlite is built with `extra_check`, as another crate of the
+    // workspace asks and as these tests do, it looks a PRAGMA's name up before
+    // the update: two statements more at a mode change, which are counted apart
+    // by their text and allowed at no other commit.
     const SCAN: &str = range_query!("+k ASC");
     for retained in [128_u32, 1024] {
         let temp = tempfile::tempdir().unwrap();
@@ -324,25 +328,51 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
         use std::sync::atomic::Ordering;
 
         type Commit = fn(&mut Sqlite, &Batch, Durability) -> Result<(), Refusal>;
-        let statements = trace_count(&mut store.db, TraceEventCodes::SQLITE_TRACE_STMT, |_| 1);
+        let names = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let named = names.clone();
+        let statements = trace_count(
+            &mut store.db,
+            TraceEventCodes::SQLITE_TRACE_STMT,
+            move |event| match event {
+                rusqlite::trace::TraceEvent::Stmt(_, sql) if sql.contains("pragma_list") => {
+                    named.fetch_add(1, Ordering::Relaxed);
+                    0
+                }
+                _ => 1,
+            },
+        );
         let mut commits = Vec::new();
+        let mut checks = Vec::new();
         for mode in [Durability::Relaxed, Durability::Strict] {
-            for commit in [Sqlite::commit as Commit, |store, batch, mode| {
-                let _: i64 = scalar(&store.db, "SELECT count(*) FROM kv")?;
-                store.commit(batch, mode)
-            }] {
-                let bound = 3
-                    + batch.entries().count()
-                    + usize::from(mode == Durability::Strict)
-                    + usize::from(mode != store.durability);
+            for commit in [
+                Sqlite::commit as Commit,
+                |store, batch, mode| {
+                    let _: i64 = scalar(&store.db, "SELECT count(*) FROM kv")?;
+                    store.commit(batch, mode)
+                },
+                |store, batch, mode| {
+                    // A store that names its mode at a commit that does not change it.
+                    let word = ["FULL", "NORMAL"][usize::from(mode == Durability::Relaxed)];
+                    store
+                        .db
+                        .pragma_update(None, "synchronous", word)
+                        .refusal()?;
+                    store.commit(batch, mode)
+                },
+            ] {
+                let changed = usize::from(mode != store.durability);
+                let bound =
+                    3 + batch.entries().count() + usize::from(mode == Durability::Strict) + changed;
                 for sql in [GET, PUT, DELETE] {
                     steps(&store.db, sql);
                 }
                 statements.store(0, Ordering::Relaxed);
+                names.store(0, Ordering::Relaxed);
                 let commit_start = Instant::now();
                 commit(&mut store, &batch, mode).unwrap();
                 let elapsed = commit_start.elapsed();
                 let count = statements.load(Ordering::Relaxed);
+                checks.push((names.load(Ordering::Relaxed), 2 * changed));
                 let row_steps: i32 = [GET, PUT, DELETE]
                     .into_iter()
                     .map(|sql| steps(&store.db, sql))
@@ -352,7 +382,7 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
                 commits.push((count, bound, row_steps, elapsed));
             }
         }
-        for [normal, seeded] in commits.as_chunks::<2>().0 {
+        for [normal, seeded, naming] in commits.as_chunks::<3>().0 {
             assert!(
                 normal.0 <= normal.1,
                 "commit used {} statements, limit {}",
@@ -366,13 +396,34 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
                 seeded.0,
                 seeded.1
             );
+            assert_eq!(
+                naming.0,
+                naming.1 + 1,
+                "mode naming seed used {} statements, limit {}",
+                naming.0,
+                naming.1
+            );
+        }
+        for [normal, seeded, naming] in checks.as_chunks::<3>().0 {
+            for (looked, limit) in [normal, seeded] {
+                assert!(
+                    looked <= limit,
+                    "commit looked a PRAGMA's name up in {looked} statements, limit {limit}"
+                );
+            }
+            assert!(
+                naming.0 > naming.1,
+                "a mode named at a commit that did not change it was accepted: {} statements of the name's lookup, limit {}",
+                naming.0,
+                naming.1
+            );
         }
         let space = store.space().unwrap();
         assert!(space.disk > 0 && space.reclaimable <= space.disk);
         let low = ranges.iter().min().unwrap();
         let high = ranges.iter().max().unwrap();
         println!(
-            "{retained} retained: get {get}, many {many}, {} ranges {low}–{high}, commit {commits:?}, rejected sort {scan}, {:?}",
+            "{retained} retained: get {get}, many {many}, {} ranges {low}–{high}, commit {commits:?}, name lookups {checks:?}, rejected sort {scan}, {:?}",
             ranges.len(), started.elapsed()
         );
     }

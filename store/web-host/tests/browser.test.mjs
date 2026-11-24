@@ -414,7 +414,8 @@ for (const engine of engines) {
 // each seed is refused by its case in the words of its own fault, and the stub owner, which
 // opens and never yields, is refused by every case that needs an owner. The cases take their
 // bounds from the engine's clock, read first and printed as the least, the middle and the
-// most of its readings in ms, over `EXACT_STORE_OWNER_CLOCK` workers where that is set.
+// most of its readings in ms, over `EXACT_STORE_OWNER_CLOCK` workers where that is set, behind
+// the profile's first open, which is printed and is none of them.
 // Safari's automation session is one window, so it runs none of this.
 const ownerModule = process.env.EXACT_STORE_OWNER ?? '/owner.mjs';
 for (const engine of engines.slice(0, 3)) {
@@ -472,7 +473,9 @@ for (const engine of engines.slice(0, 3)) {
 // three pages sampled from a seed of the hour, which is printed. A row is explored whole, and
 // refused by its name where it is cut, unless the list states its cap: the line printed names
 // each row with its states, whole or capped. The rows of `moved` are whole, each by name, and
-// a row cut at a cap it does not state is seen refused.
+// a row cut at a cap it does not state is seen refused. The timeout ends a hang and is no
+// budget: an hour, seven times the 475 s the check takes beside a load of twice a machine's
+// cores, and the least the hourly tier gives a whole row before it ends one.
 test('the owner holds its laws in wider interleavings', async () => {
   const make = load(await Bun.file(new URL('../owner.mjs', import.meta.url)).text()), sum = {states: 0, interleavings: 0}, whole = {}, capped = {}, faults = [];
   for (const [title, scenario, cap] of wide) {
@@ -492,7 +495,7 @@ test('the owner holds its laws in wider interleavings', async () => {
   if (faults.length) throw Error(faults.join('\n'));
   if (sampled.found.size) throw Error(`seed ${seed}:\n${told(sampled.found)}`);
   expect(sum.states).toBeGreaterThan(100000);
-}, 900_000);
+}, 3_600_000);
 
 // A name is made only once the module and the options are accepted (INTERFACE.md), in the
 // memory fallback as in the origin's files: a refused open of a new name leaves nothing

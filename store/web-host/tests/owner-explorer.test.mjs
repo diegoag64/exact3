@@ -249,6 +249,11 @@ test('the owner holds its laws in every interleaving to the bound', async () => 
 }, 120000);
 
 // Run by the hourly leg, where this file is imported: each row named, whole and crippled.
+// A crippled generator is explored whole, since no schedule of an outcome is a claim about
+// every state it reaches and a search cut short reads none of what it had not come to; its
+// row as it stands is explored once, for the outcome it must reach to show anything. The
+// timeout ends a hang and is no budget: twenty times the 42 s the check takes beside a
+// load of twice a machine's cores, so its verdict is not the machine's speed.
 (import.meta.main ? test.skip : test)('a generator that cannot reach an outcome is under that outcome\'s floor', async () => {
   const make = load(text), faults = [], named = new Set(), reached = new Map();
   for (const [title, less, marks] of crippled) {
@@ -262,7 +267,7 @@ test('the owner holds its laws in every interleaving to the bound', async () => 
   }
   for (const mark of outcomes) if (!named.has(mark)) faults.push(`no crippled generator is named for ${mark}`);
   if (faults.length) throw Error(faults.join('\n'));
-}, 120000);
+}, 840000);
 
 test('schedules sampled beyond the bound hold the laws', async () => {
   const seed = Number(process.env.EXACT_STORE_OWNER_SEED ?? 20261122), make = load(text);

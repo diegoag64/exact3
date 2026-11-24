@@ -7,7 +7,9 @@
 // message its owner posted, a request for the lock, the lock's holder, a gate reached. What
 // an owner must do at once is read in the page's log, which notes it as it is done. What it
 // must do at a bound of its own is read behind `after`, a timer of the page armed after the
-// owner's for as long, which the page runs after it. An operation a case needs slow or never
+// owner's for as long, which the page runs after it, and no wait for a state spans a bound
+// of the owner's: the bound is waited out first, so the wait is one answer of a worker's or
+// one event of the engine's. An operation a case needs slow or never
 // answered is held at the rig's gate, and a worker whose end must lag is held until the case
 // releases it. A wait that is cut short is a failure, never a pass, and its bound and the
 // owner's bounds that are not a case's subject are taken from the engine's clock, read first.
@@ -54,13 +56,17 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // Four times their sum bounds a wait for a state, and an owner's `closing` and `opening`
   // are four times the close and the open where the owner's own defaults are less, so no
   // real close or open meets a bound. From 20 samples it reads the other operations too.
+  // The profile's first open is read before them and is none of them: an engine makes the
+  // origin's directory once, in eleven seconds where that was read, and no case's grant is
+  // that open, so no wait of a case is four times it.
   clock ??= () => read ??= (async () => {
     const on = await page(false);
     try {
+      const first = await call(on, 'clock', `${dev ? 'dev-' : ''}${tag}-first`, path, 1, false);
       const times = await call(on, 'clock', `${dev ? 'dev-' : ''}${tag}-clock`, path, samples, samples >= 20);
       const most = Object.fromEntries(Object.entries(times).map(([name, list]) => [name, Math.max(0, ...list)]));
       const three = list => list.length ? [Math.min(...list), list.toSorted((a, b) => a - b)[list.length >> 1], Math.max(...list)].map(Math.round) : undefined;
-      return {open: most.made, close: most.close, readings: Object.fromEntries(Object.entries(times).map(([name, list]) => [name, three(list)]))};
+      return {open: most.made, close: most.close, readings: {first: Math.round(first.made[0]), ...Object.fromEntries(Object.entries(times).map(([name, list]) => [name, three(list)]))}};
     } finally { await on.close().catch(() => {}); }
   })();
   let bounds = {};
@@ -234,6 +240,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await waits(b, name, 'B did not wait while A could be seen');
     await call(a, 'gate', 'close');
     await call(a, 'signal', 'hide');
+    await call(a, 'after', 50);
     await reached(a, 'close', 'a hidden owner did not begin to yield');
     await call(a, 'signal', 'focus');
     await call(a, 'pass');
@@ -260,6 +267,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     if ((await call(a, 'log')).asked.length !== 2) throw Error('A did not ask again on resume');
     await granted(a, 'A asked again on resume and was not granted the store');
     await call(a, 'signal', 'hide');
+    await call(a, 'after', 50);
     await lost(a, 'a hidden owner kept the store past its grace');
     await free(b, name, 'a hidden page that yielded kept its lock or a request');
     await call(a, 'signal', 'show');
@@ -379,6 +387,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     if (commits(log) !== 2 || log.events.length !== 1) throw Error(`the grace's timer yielded a store its page was looking at: its worker was posted ${log.posted}`);
     await call(a, 'signal', 'show');
     await call(a, 'signal', 'hide');
+    await call(a, 'after', grace);
     await lost(a, 'hidden again, the owner kept the store past its grace');
     return said(await call(a, 'log'));
   }
@@ -419,6 +428,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await call(a, 'pass');
     await call(a, 'after', silent);
     if (!(await call(a, 'log')).events.length) throw Error(`A's open was never answered and its owner did not notice in ${silent} ms`);
+    await call(a, 'after', 200);
     const log = await settles(a, log => log.events.at(-1)?.owned, 'A was not granted the store behind an open that was never answered');
     // An open that outlasts a doubled bound is ended there too: each attempt is one worker
     // and one `HostFailure`, and the last is granted.
@@ -440,6 +450,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     // The owner hears the engine's event and answers what was owed in that one task.
     const owed = (await call(a, 'sent'))[0].answer;
     if (owed !== 'unknown') throw Error(`a request to a worker that failed was left ${owed}`);
+    await call(a, 'after', 200);
     const log = await settles(a, log => log.events.at(-1)?.owned && log.events.length > 1, 'A did not ask again behind a worker that failed');
     await reads(a, [1], 'A does not read its row under the grant behind a failed worker');
     if (said(log) !== 'true,false,true' || log.workers.length !== 2) throw Error(`behind a worker that failed A said ${said(log)} over ${log.workers.length} workers`);
@@ -458,6 +469,10 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     // so a sound owner's are no shorter than its bound and twice its bound.
     await call(a, 'after', opening);
     if ((await call(a, 'log')).asked.length < 2) throw Error('A did not ask again behind a worker that failed in its open');
+    // The owner's second wait is waited out too, behind the word of the second failure, so
+    // each wait for a word is one worker's failure and no wait of the owner's.
+    await settles(a, log => log.events.length > 1, 'A asked again behind a worker that failed in its open and was told nothing of it');
+    await call(a, 'after', 2 * opening);
     const log = await settles(a, log => log.events.length > 2, 'A asked again behind a worker that failed in its open and was told nothing of the next');
     const apart = [0, 1].map(at => Math.round(log.asked[at + 1] - log.events[at].at));
     if (apart[0] < opening - 5) throw Error(`A asked again ${apart[0]} ms behind a worker that failed in its open, sooner than its bound of ${opening}`);
@@ -487,14 +502,22 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // A destroy behind a close that did not reply: the owner ends that worker and starts one
   // more, whose destroy meets the lease of the first, which lags its end, and is sent again.
   // The close is held at the gate, and the first worker goes on until the second's destroy
-  // has been answered once.
+  // has been answered once. The owner's bound on the close is waited out behind `after`, and
+  // the destroy is then read as posted. Its first answer is a new worker's, however long that
+  // takes to start: the wait for it ends at that answer or at the owner's own bound on a
+  // reply, which answers the destroy, and no clock of the case's stands for either.
   async function destroyLagged(name, a, b, kinds) {
-    await start(a, name, {closing: 60, lag: true, ...bounds, opening: 1e8, ...kinds.a});
+    const closing = 60, silent = 10000;
+    await start(a, name, {lag: true, opening: 1e8, closing, silent, ...kinds.a});
     await granted(a, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
     await call(a, 'gate', 'close');
     await call(a, 'destroys');
-    await settles(a, log => log.answered.includes('destroy'), 'a destroy behind a close that did not reply was not posted to a second worker and answered');
+    await call(a, 'after', closing);
+    const {workers} = await call(a, 'log');
+    if (workers.length !== 2 || !workers[1].includes('destroy')) throw Error(`a destroy behind a close that did not reply was not posted to a second worker ${closing} ms later: its workers were posted ${JSON.stringify(workers)}`);
+    const first = await settles(a, log => log.answered.includes('destroy') || log.destroyed !== 'pending', 'a destroy posted to a second worker was answered by nothing, the worker or its owner\'s bound', silent + wait);
+    if (!first.answered.includes('destroy')) throw Error(`a destroy posted to a second worker was not answered by it: at its bound the owner answered ${first.destroyed}`);
     await call(a, 'release');
     const log = await settles(a, log => log.destroyed !== 'pending', 'a destroy behind a close that did not reply was not answered'), answered = log.destroyed;
     if (answered !== 'ok' || log.workers.length !== 2 || log.ended.length !== 2) {
@@ -814,6 +837,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
       ['an owner that does not bound an open\'s reply', 'silentOpen', {a: {silent: 1e9}}, 'was never answered and its owner did not notice'],
       ['an owner that does not bound a destroy\'s reply', 'destroySilent', {a: {silent: 1e9}}, 'left its page with no answer'],
       ['an owner that does not send a Busy destroy again', 'destroyLagged', {a: {opening: 0}}, 'was answered Busy'],
+      ['an owner that does not bound the reply of a destroy\'s close', 'destroyLagged', {a: {closing: 1e9}}, 'was not posted to a second worker 60 ms later'],
       ['a worker whose failure its owner is not told', 'failedWorker', {a: {seed: 'mute'}}, 'was left pending'],
       ...mutants.map(([title, name, , , words], index) => [title, name, {a: {module: `/mutant/${index}.mjs`}, b: {module: `/mutant/${index}.mjs`}}, words]),
       ['an owner that asks the store\'s space before every request', 'law', {a: {module: '/tests/owner-eager.mjs'}}, 'posted 35 messages'],
