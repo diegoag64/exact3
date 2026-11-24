@@ -223,10 +223,9 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
     // visited. A commit executes BEGIN, the epoch read and COMMIT, plus one
     // statement per entry, one stamp if strict and one PRAGMA on a mode change.
     // A single WAL checkpoint may precede BEGIN when the log passes its bound.
-    // Where rusqlite is built with `extra_check`, as another crate of the
-    // workspace asks and as these tests do, it looks a PRAGMA's name up before
-    // the update: two statements more at a mode change, which are counted apart
-    // by their text and allowed at no other commit.
+    // Every statement the connection runs is counted, so a PRAGMA set through
+    // rusqlite's checked call, which looks the name up first in the build these
+    // tests take, is over the bound by the lookup's two statements.
     const SCAN: &str = range_query!("+k ASC");
     for retained in [128_u32, 1024] {
         let temp = tempfile::tempdir().unwrap();
@@ -324,98 +323,93 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
             Operation::Delete(other.to_vec()),
         ])
         .unwrap();
-        use rusqlite::trace::TraceEventCodes;
         use std::sync::atomic::Ordering;
 
         type Commit = fn(&mut Sqlite, &Batch, Durability) -> Result<(), Refusal>;
-        let names = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let named = names.clone();
-        let statements = trace_count(
-            &mut store.db,
-            TraceEventCodes::SQLITE_TRACE_STMT,
-            move |event| match event {
-                rusqlite::trace::TraceEvent::Stmt(_, sql) if sql.contains("pragma_list") => {
-                    named.fetch_add(1, Ordering::Relaxed);
-                    0
-                }
-                _ => 1,
-            },
-        );
+        let [statements, lookups] = statement_counts(&mut store.db);
         let mut commits = Vec::new();
-        let mut checks = Vec::new();
-        for mode in [Durability::Relaxed, Durability::Strict] {
-            for commit in [
-                Sqlite::commit as Commit,
-                |store, batch, mode| {
-                    let _: i64 = scalar(&store.db, "SELECT count(*) FROM kv")?;
-                    store.commit(batch, mode)
-                },
-                |store, batch, mode| {
-                    // A store that names its mode at a commit that does not change it.
+        for commit in [
+            Sqlite::commit as Commit,
+            |store, batch, mode| {
+                let _: i64 = scalar(&store.db, "SELECT count(*) FROM kv")?;
+                store.commit(batch, mode)
+            },
+            |store, batch, mode| {
+                // A store that names its mode at every commit.
+                let word = ["FULL", "NORMAL"][usize::from(mode == Durability::Relaxed)];
+                let named = format!("PRAGMA synchronous={word}");
+                store.db.execute_batch(&named).refusal()?;
+                store.commit(batch, mode)
+            },
+            |store, batch, mode| {
+                // A store that changes its mode through the binding's checked call.
+                if store.durability != mode {
                     let word = ["FULL", "NORMAL"][usize::from(mode == Durability::Relaxed)];
                     store
                         .db
                         .pragma_update(None, "synchronous", word)
                         .refusal()?;
-                    store.commit(batch, mode)
-                },
-            ] {
-                let changed = usize::from(mode != store.durability);
-                let bound =
-                    3 + batch.entries().count() + usize::from(mode == Durability::Strict) + changed;
-                for sql in [GET, PUT, DELETE] {
-                    steps(&store.db, sql);
+                    store.durability = mode;
                 }
-                statements.store(0, Ordering::Relaxed);
-                names.store(0, Ordering::Relaxed);
-                let commit_start = Instant::now();
-                commit(&mut store, &batch, mode).unwrap();
-                let elapsed = commit_start.elapsed();
-                let count = statements.load(Ordering::Relaxed);
-                checks.push((names.load(Ordering::Relaxed), 2 * changed));
-                let row_steps: i32 = [GET, PUT, DELETE]
-                    .into_iter()
-                    .map(|sql| steps(&store.db, sql))
-                    .sum();
-                let row_bound = if mode == Durability::Strict { 80 } else { 40 };
-                assert!(row_steps <= row_bound + 40 * batch.entries().count() as i32);
-                commits.push((count, bound, row_steps, elapsed));
+                store.commit(batch, mode)
+            },
+        ] {
+            // The store is relaxed here: each mode is met at a change and at none.
+            for mode in [Durability::Strict, Durability::Relaxed] {
+                for changed in [1, 0] {
+                    assert_eq!(usize::from(mode != store.durability), changed);
+                    let bound = 3
+                        + batch.entries().count()
+                        + usize::from(mode == Durability::Strict)
+                        + changed;
+                    for sql in [GET, PUT, DELETE] {
+                        steps(&store.db, sql);
+                    }
+                    statements.store(0, Ordering::Relaxed);
+                    lookups.store(0, Ordering::Relaxed);
+                    let commit_start = Instant::now();
+                    commit(&mut store, &batch, mode).unwrap();
+                    let elapsed = commit_start.elapsed();
+                    let count = statements.load(Ordering::Relaxed);
+                    let looked = lookups.load(Ordering::Relaxed);
+                    let synchronous: i64 = scalar(&store.db, "PRAGMA synchronous").unwrap();
+                    assert_eq!(synchronous, 1 + i64::from(mode == Durability::Strict));
+                    let row_steps: i32 = [GET, PUT, DELETE]
+                        .into_iter()
+                        .map(|sql| steps(&store.db, sql))
+                        .sum();
+                    let row_bound = if mode == Durability::Strict { 80 } else { 40 };
+                    assert!(row_steps <= row_bound + 40 * batch.entries().count() as i32);
+                    commits.push((count, bound, looked, changed, row_steps, elapsed));
+                }
             }
         }
-        for [normal, seeded, naming] in commits.as_chunks::<3>().0 {
+        let [normal, seeded, naming, checked] = commits.as_chunks::<4>().0 else {
+            panic!("four kinds of commit were run");
+        };
+        for (count, bound, looked, changed, ..) in normal {
             assert!(
-                normal.0 <= normal.1,
-                "commit used {} statements, limit {}",
-                normal.0,
-                normal.1
-            );
-            assert_eq!(
-                seeded.0,
-                seeded.1 + 1,
-                "commit count seed used {} statements, limit {}",
-                seeded.0,
-                seeded.1
-            );
-            assert_eq!(
-                naming.0,
-                naming.1 + 1,
-                "mode naming seed used {} statements, limit {}",
-                naming.0,
-                naming.1
+                count <= bound && *looked == 0,
+                "a commit with {changed} mode changes used {count} statements, limit {bound}, {looked} of them a PRAGMA name's lookup"
             );
         }
-        for [normal, seeded, naming] in checks.as_chunks::<3>().0 {
-            for (looked, limit) in [normal, seeded] {
-                assert!(
-                    looked <= limit,
-                    "commit looked a PRAGMA's name up in {looked} statements, limit {limit}"
-                );
-            }
-            assert!(
-                naming.0 > naming.1,
-                "a mode named at a commit that did not change it was accepted: {} statements of the name's lookup, limit {}",
-                naming.0,
-                naming.1
+        for ((count, bound, ..), (named, limit, looked, ..)) in seeded.iter().zip(naming) {
+            assert_eq!(
+                *count,
+                bound + 1,
+                "commit count seed used {count} statements, limit {bound}"
+            );
+            assert_eq!(
+                (*named, *looked),
+                (limit + 1, 0),
+                "mode naming seed used {named} statements, limit {limit}"
+            );
+        }
+        for (count, bound, looked, changed, ..) in checked {
+            assert_eq!(
+                (*count, *looked),
+                (bound + 2 * changed, 2 * changed),
+                "a mode set through the checked call at {changed} mode changes used {count} statements, limit {bound}"
             );
         }
         let space = store.space().unwrap();
@@ -423,7 +417,7 @@ fn seeded_sqlite_work_follows_requests_and_rows_visited() {
         let low = ranges.iter().min().unwrap();
         let high = ranges.iter().max().unwrap();
         println!(
-            "{retained} retained: get {get}, many {many}, {} ranges {low}–{high}, commit {commits:?}, name lookups {checks:?}, rejected sort {scan}, {:?}",
+            "{retained} retained: get {get}, many {many}, {} ranges {low}–{high}, commits as (statements, limit, name lookups, mode changes, row steps, time) {commits:?}, rejected sort {scan}, {:?}",
             ranges.len(), started.elapsed()
         );
     }
@@ -722,6 +716,56 @@ fn trace_count(
     )
     .unwrap();
     total
+}
+
+/// Counts every statement the connection runs, and apart those of a PRAGMA name's lookup.
+#[cfg(debug_assertions)]
+fn statement_counts(db: &mut Connection) -> [std::sync::Arc<std::sync::atomic::AtomicUsize>; 2] {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    let lookups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let looked = lookups.clone();
+    let statements = trace_count(db, TraceEventCodes::SQLITE_TRACE_STMT, move |event| {
+        if matches!(event, TraceEvent::Stmt(_, sql) if sql.contains("pragma_list")) {
+            looked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        1
+    });
+    [statements, lookups]
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_creation_sends_six_statements_and_looks_no_name_up() {
+    use std::sync::atomic::Ordering;
+
+    // BEGIN, the table, the application's identity, the format, the epoch and COMMIT.
+    const BOUND: usize = 6;
+    let counted = |prepare: fn(&Connection)| {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut db = connect(&dir.join(STAGED[0]), RW | OpenFlags::SQLITE_OPEN_CREATE).unwrap();
+        let [statements, lookups] = statement_counts(&mut db);
+        prepare(&db);
+        create(db, dir, 1, |_| {}).unwrap();
+        assert_eq!(store_exists(&dir.join(FILE)), Ok(true));
+        (
+            statements.load(Ordering::Relaxed),
+            lookups.load(Ordering::Relaxed),
+        )
+    };
+    let (statements, lookups) = counted(|_| {});
+    assert!(
+        statements <= BOUND && lookups == 0,
+        "creation used {statements} statements, limit {BOUND}, {lookups} of them a PRAGMA name's lookup"
+    );
+    // A store that sets its format through the binding's checked call.
+    let seeded = counted(|db| db.pragma_update(None, "user_version", FORMAT).unwrap());
+    assert_eq!(
+        seeded,
+        (statements + 3, 2),
+        "a format set through the checked call was accepted"
+    );
+    println!("creation: {statements} statements, {lookups} name lookups, seeded {seeded:?}");
 }
 
 #[cfg(debug_assertions)]

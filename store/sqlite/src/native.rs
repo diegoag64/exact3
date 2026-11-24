@@ -112,7 +112,8 @@ fn open(dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<Sqlite, Refusa
                 sync_directory(parent)?;
                 stage("parent synced");
             }
-            create(dir, epoch, stage)?;
+            let staged = connect(&dir.join(STAGED[0]), RW | OpenFlags::SQLITE_OPEN_CREATE)?;
+            create(staged, dir, epoch, stage)?;
         }
         sync_directory(dir)
     };
@@ -167,22 +168,24 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, Refusal> {
     Ok(db)
 }
 
-fn create(dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<(), Refusal> {
-    let path = dir.join(STAGED[0]);
-    let mut db = connect(&path, RW | OpenFlags::SQLITE_OPEN_CREATE)?;
+/// Makes the staged database a store and publishes it.
+fn create(db: Connection, dir: &Path, epoch: Epoch, stage: impl Fn(&str)) -> Result<(), Refusal> {
     stage("created");
-    let tx = db.transaction().refusal()?;
+    let tx = db.unchecked_transaction().refusal()?;
     tx.execute_batch(CREATE).refusal()?;
-    tx.pragma_update(None, "application_id", APPLICATION_ID)
-        .refusal()?;
-    tx.pragma_update(None, "user_version", FORMAT).refusal()?;
+    // Not `pragma_update`: rusqlite first looks the name up, in two statements more,
+    // wherever any crate of the build turns its `extra_check` feature on.
+    let identity = format!("PRAGMA application_id={APPLICATION_ID}");
+    tx.execute_batch(&identity).refusal()?;
+    let format = format!("PRAGMA user_version={FORMAT}");
+    tx.execute_batch(&format).refusal()?;
     write_epoch(&tx, epoch, 0)?;
     stage("uncommitted");
     tx.commit().refusal()?;
     stage("committed");
     close(db)?;
     stage("closed");
-    let renamed = fs::rename(path, dir.join(FILE));
+    let renamed = fs::rename(dir.join(STAGED[0]), dir.join(FILE));
     renamed.map(|()| stage("renamed")).map_err(io_refusal)
 }
 
@@ -352,10 +355,11 @@ impl Sqlite {
     fn write_batch(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         if self.durability != durability {
             let mode = match durability {
-                Durability::Strict => "FULL",
-                Durability::Relaxed => "NORMAL",
+                Durability::Strict => "PRAGMA synchronous=FULL",
+                Durability::Relaxed => "PRAGMA synchronous=NORMAL",
             };
-            self.db.pragma_update(None, "synchronous", mode).refusal()?;
+            // As at creation: one statement in every build.
+            self.db.execute_batch(mode).refusal()?;
             self.durability = durability;
         }
         let tx = admitted(&mut self.db, &self.dir, self.wal_limit)?;
