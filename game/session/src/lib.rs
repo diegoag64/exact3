@@ -122,6 +122,22 @@ pub enum Seed {
     RebindKeepsAxes,
     /// Resume data is told the hub unchecked.
     ResumeDataUnchecked,
+    /// Resume data made under other bindings is resumed as if made under these.
+    ResumeIgnoresBindings,
+    /// Resume data is checked after the rules start over.
+    ResumeChecksLate,
+    /// A restored world is not reconciled with the hub.
+    RestoreCallsNobody,
+    /// A reconciliation presses what the hub holds and the world does not.
+    ReconcilePresses,
+    /// A reconciliation leaves the world's axes as they are.
+    ReconcileSkipsAxes,
+    /// A reconciliation leaves the world's contacts as they are.
+    ReconcileSkipsContacts,
+    /// Device rules are installed as if the world were reconciled with them.
+    InstalledSettled,
+    /// The rules keep one pointer read for every view.
+    OnePointer,
 }
 /// Where a world comes from: the game's identity (the digests of its logic and its
 /// simulation content, LLP 1183.000 F7), its arguments in the core's encoding, its
@@ -292,10 +308,16 @@ pub struct Session {
     queue: Option<Box<dyn std::any::Any>>,
     // Installed by `devices`, so a session no host gives device events links none.
     devices: Option<Box<dyn std::any::Any>>,
+    // Installed with them: reconciles a restored world with them (`rewound`), or
+    // before a tick one a load left due.
+    restored: Option<Restored>,
     /// A seeded failure; a release build ignores it.
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
+
+/// What the device rules do after a rewind (`true`) and before each tick.
+type Restored = fn(&mut Session, bool) -> Result<(), Refusal>;
 
 /// Runs `$body` with `$s` as one call of the session. A poisoned session refuses
 /// it. Natively a panic in it is caught: the session stays poisoned and the call
@@ -348,6 +370,7 @@ impl Session {
             deliver: deliver::NEW,
             queue: None,
             devices: None,
+            restored: None,
             seed: None,
         }
     }
@@ -433,6 +456,7 @@ impl Session {
             #[cfg(web_seed_devices)]
             {
                 s.devices = Some(devices::installed(Bindings::new(), &sim));
+                s.restored = Some(devices::restored);
             }
             s.clock = Clock::rated(sim.world().hz());
             s.clock.seed = s.seed;
@@ -656,15 +680,24 @@ impl Session {
     pub fn advance(&mut self, n: u64) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
-            s.advance_by(n);
-            Ok(())
+            s.advance_by(n)
         })
     }
 
-    fn advance_by(&mut self, n: u64) {
+    fn advance_by(&mut self, n: u64) -> Result<(), Refusal> {
+        self.follow(false)?;
         self.sync(n);
         self.nudged &= n == 0;
         self.deliver();
+        Ok(())
+    }
+
+    /// Reconciles a restored world with the device rules, if they are installed.
+    fn follow(&mut self, rewound: bool) -> Result<(), Refusal> {
+        match self.restored {
+            Some(restored) if !self.seeded(Seed::RestoreCallsNobody) => restored(self, rewound),
+            _ => Ok(()),
+        }
     }
 
     /// Reads the live clock at `now` (time since any fixed start) and runs the ticks
@@ -675,7 +708,7 @@ impl Session {
             s.ready()?;
             let (ticks, phase) = s.clock.due(now);
             if ticks > 0 {
-                s.advance_by(ticks);
+                s.advance_by(ticks)?;
             }
             let draw = s.wanting();
             Ok(Turn { ticks, phase, draw })
@@ -949,6 +982,7 @@ impl Session {
         call!(self, |s| {
             s.ready()?;
             deliver::rewind(s)?;
+            s.follow(true)?;
             s.sync(0);
             Ok(())
         })

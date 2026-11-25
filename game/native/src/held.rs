@@ -95,12 +95,14 @@ pub fn script(text: &str) -> Result<Vec<(u64, Line)>, String> {
 
 /// Where a save's resume data is: beside it, with `.devices` added to its name.
 /// Its first line, `resume <digest> <tick> <count>`, names the save it was written
-/// with and how many lines follow; then one line each, `key <Code>`,
+/// with and how many lines follow; then one line each, `bindings <digest>` (of the
+/// bindings it was held under, first), `key <Code>`,
 /// `button <Name>`, `contact <x> <y> <width> <height>` (in sixty-fourths of a
 /// point), and for each pad in the order it joined `pad <index> joined <player>`,
 /// then `pad <index> button <Name>` and `pad <index> axis <Name> <value>` (its last
 /// raw value), so that a run that loads the save releases them as the run that
-/// wrote it would have. Resume data with no `pad` line holds no pad.
+/// wrote it would have. Resume data with no `pad` line holds no pad; `action` and
+/// `axis` lines, which older data has, are read and ignored.
 pub fn devices(save: &Path) -> PathBuf {
     let mut path = save.as_os_str().to_owned();
     path.push(".devices");
@@ -122,6 +124,7 @@ fn resume_text(save: &[u8], tick: u64, held: &[Held], pads: bool) -> String {
             Held::Pad(i, Player(p)) => format!("pad {i} joined {p}\n"),
             Held::PadButton(i, b) => format!("pad {i} button {}\n", b.as_str()),
             Held::PadAxis(i, a, v) => format!("pad {i} axis {} {v}\n", a.as_str()),
+            Held::Bindings(digest) => format!("bindings {digest:016x}\n"),
         };
     }
     text
@@ -151,9 +154,12 @@ fn resume_data(path: &Path, bytes: &[u8], tick: u64, unchecked: bool) -> Result<
         ["pad", i, "joined", p] => Some(Held::Pad(i.parse().ok()?, Player(p.parse().ok()?))),
         ["pad", i, "button", b] => Some(Held::PadButton(i.parse().ok()?, PadButton::parse(b)?)),
         ["pad", i, "axis", a, v] => Some(Held::PadAxis(i.parse().ok()?, Axis::parse(a)?, axis(v)?)),
+        ["bindings", digest] => Some(Held::Bindings(u64::from_str_radix(digest, 16).ok()?)),
         _ => None,
     };
-    let held: Vec<Held> = lines
+    let lines: Vec<&str> = lines.collect();
+    let older = |text: &&&str| matches!(text.split_whitespace().next(), Some("action" | "axis"));
+    let held: Vec<Held> = (lines.iter().filter(|text| !older(text)))
         .map(|text| held(&text.split_whitespace().collect::<Vec<_>>()).ok_or(text))
         .collect::<Result<_, _>>()
         .map_err(|text| refuse(format!("has `{text}`, which is not a control held")))?;
@@ -165,8 +171,8 @@ fn resume_data(path: &Path, bytes: &[u8], tick: u64, unchecked: bool) -> Result<
             format!("is stale: it was written with a save at tick {at}, and this save is at tick {tick}")
         }
         ["resume", digest, _, _] if digest != ours => format!("is another save's: it was written with a save of digest {digest}, and this one's is {ours}"),
-        ["resume", _, _, count] if n(count) == Some(held.len() as i64) => return Ok(held),
-        ["resume", _, _, count] => format!("lists {} controls held where its first line says {count}", held.len()),
+        ["resume", _, _, count] if n(count) == Some(lines.len() as i64) => return Ok(held),
+        ["resume", _, _, count] => format!("lists {} controls held where its first line says {count}", lines.len()),
         _ => "does not begin `resume <digest> <tick> <count>`".into(),
     };
     Err(refuse(why))

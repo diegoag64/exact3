@@ -677,6 +677,24 @@ fn resume_refusals(seed: Option<Seed>) -> Check {
     Ok(())
 }
 
+/// Older resume data, which lists the actions and axes held as well, still reads:
+/// those lines are counted and ignored.
+#[test]
+fn ten_older_resume_data_with_actions_and_axes_reads() {
+    let save = saved(HELD_BEFORE, 30, None).unwrap();
+    let text = std::fs::read_to_string(held::devices(&save)).unwrap();
+    let (head, rest) = text.split_once('\n').unwrap();
+    let (head, count) = head.rsplit_once(' ').unwrap();
+    let count = count.parse::<u32>().unwrap() + 2;
+    let older = format!("{head} {count}\n{rest}action 0 right\naxis 0 steer\n");
+    std::fs::write(held::devices(&save), older).unwrap();
+    let command = exact_game_native::Command {
+        load: Some(save),
+        ..held(1)
+    };
+    held::run(&drift_with_button(), &command).unwrap();
+}
+
 #[test]
 fn ten_a_load_refuses_resume_data_that_is_not_its_saves() {
     resume_refusals(None).unwrap();

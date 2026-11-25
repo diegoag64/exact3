@@ -204,6 +204,39 @@ impl Pending {
     }
 }
 
+impl crate::Sim {
+    /// What input holds between ticks, as the events that make it, stamped with the
+    /// next tick: each player's actions down (`Pressed`) and axes at their values
+    /// (`Axis`), each contact (`Pointer`, `Down` in its view, at no position), then
+    /// the events not yet admitted, in the order they will be. For a host that
+    /// reconciles its devices with a restored world; a tick cannot reach it.
+    pub fn holding(&self) -> Vec<InputEvent> {
+        let (pending, at) = (&self.input.pending, self.tick());
+        let mut out = vec![];
+        let mut push = |player, kind| out.push(InputEvent { at, player, kind });
+        for held in &pending.held {
+            for action in &held.actions {
+                push(held.player, InputKind::Pressed(action.clone()));
+            }
+            for axis in &held.axes {
+                push(held.player, InputKind::Axis(axis.name.clone(), axis.value));
+            }
+        }
+        for &ContactState(player, view, _) in &pending.contacts {
+            let pointer = Pointer {
+                position: [0; 2],
+                view_size: [0; 2],
+                view,
+                phase: PointerPhase::Down,
+                ray: None,
+            };
+            push(player, InputKind::Pointer(pointer));
+        }
+        out.extend(pending.queue.iter().cloned());
+        out
+    }
+}
+
 /// Input as a tick reads it. What was pressed or released in one tick is that
 /// tick's alone, and is never saved. Within one player's action, axis or pointer
 /// view, events apply in host queue order: press then release is not held;

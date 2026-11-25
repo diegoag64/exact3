@@ -324,7 +324,7 @@ fn resume_data_that_lists_no_pad_resumes_none() {
     let mut second = session(None, &bindings).unwrap();
     second.load(&save).unwrap();
     second.resume(vec![Held::Key("KeyD".into())]).unwrap();
-    assert_eq!(second.held(), [Held::Key("KeyD".into())]);
+    assert_eq!(&second.held()[1..], [Held::Key("KeyD".into())]);
     let absent = second.device(D::Pad(0, Pad::Button(GamepadButton::South, true)));
     assert_eq!(absent.expect_err("a pad not resumed").code(), "E0182");
 }
@@ -350,7 +350,7 @@ fn checked(seed: Option<Seed>) -> Check {
         }
     }
     match session.held() {
-        [Held::Key(code)] if code == "KeyD" => Ok(()),
+        [Held::Bindings(_), Held::Key(code)] if code == "KeyD" => Ok(()),
         held => Err(format!("refused resume data left {held:?} held")),
     }
 }

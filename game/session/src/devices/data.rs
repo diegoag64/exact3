@@ -1,10 +1,12 @@
 //! The plain data a host gives the device rules and keeps of them: a device event,
-//! and what is held as a save's resume data keeps it, with how a raw event leaves
-//! it, how a hub is told it again, and how resume data is checked.
-use super::{pad, pad_absent, pad_joined, KEYS, MOUSE};
+//! and what is held as a save's resume data keeps it, with how a raw event or an
+//! input leaves it, how a hub is told it again, and how resume data is checked.
+use super::{axis_twice, axis_unheld, contacts_two, named_late, pad, pad_absent, pad_joined};
+use super::{KEYS, MOUSE};
 use crate::{Refusal, Session};
+use exact_game_core::data::Hasher;
 use exact_game_core::{Player, Pointer, PointerPhase as Phase, ViewId};
-use exact_game_input::{ConnectionId, Control, Hub, RawEvent};
+use exact_game_input::{AxisConfig, Bindings, ConnectionId, Control, Hub, RawEvent};
 use exact_game_input::{GamepadAxis, GamepadButton, PointerButton};
 
 /// One event of a device, as a host reads it: plain data, never saved or hashed.
@@ -43,11 +45,14 @@ pub enum Pad {
 }
 
 /// What the device rules hold, one entry each, as they last read it: what a save's
-/// resume data keeps so that a load knows it. Pads are listed in the order they
-/// joined, each before what it holds. Resume data written before pads were held
-/// lists none, and resumes none.
+/// resume data keeps so that a load knows it. The bindings it was made under come
+/// first, then the controls held, each pad in the order it joined before its own.
+/// Resume data written before pads were held lists none, and resumes none; data
+/// that names no bindings is read as made under the bindings it is resumed under.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Held {
+    /// The digest of the bindings the data was made under.
+    Bindings(u64),
     Key(String),
     Button(PointerButton),
     /// The pointer's contact as last read: its position and its view's size, in
@@ -108,7 +113,7 @@ impl Held {
             }
             Held::PadButton(i, button) => (pad(i), RawEvent::GamepadButton { button, down: true }),
             Held::PadAxis(i, axis, value) => (pad(i), RawEvent::GamepadAxis { axis, value }),
-            Held::Pad(..) => return None,
+            Held::Pad(..) | Held::Bindings(_) => return None,
         })
     }
 
@@ -120,24 +125,53 @@ impl Held {
             Held::Button(button) => hub.down(MOUSE, &Control::PointerButton(*button)),
             Held::PadButton(i, button) => hub.down(pad(*i), &Control::GamepadButton(*button)),
             Held::PadAxis(i, axis, _) => hub.axis(pad(*i), *axis) != 0.0,
-            Held::Contact(_) | Held::Pad(..) => true,
+            _ => true,
         }
     }
 }
 
-/// Refuses resume data that joins a pad twice, or holds a control of a pad it has
-/// not joined before.
+/// Refuses resume data that joins a pad twice, holds a control of a pad it has not
+/// joined before, holds an axis at two values or at zero or no number, holds two
+/// contacts, or names its bindings anywhere but first.
 pub(super) fn check(held: &[Held]) -> Result<(), Refusal> {
     let mut joined = vec![];
-    for held in held {
-        match (held, held.pad()) {
+    for (n, held_now) in held.iter().enumerate() {
+        let before = &held[..n];
+        match (held_now, held_now.pad()) {
             (Held::Pad(i, _), _) if joined.contains(i) => return Err(pad_joined(*i)),
             (Held::Pad(i, _), _) => joined.push(*i),
             (_, Some(i)) if !joined.contains(&i) => return Err(pad_absent(i)),
+            (Held::PadAxis(i, a, v), _) if !v.is_finite() || *v == 0.0 => {
+                return Err(axis_unheld(*i, a.as_str().into()))
+            }
+            (Held::PadAxis(i, a, _), _) if before.iter().any(|h| h.same(held_now)) => {
+                return Err(axis_twice(*i, a.as_str().into()))
+            }
+            (Held::Contact(_), _) if before.iter().any(|h| matches!(h, Held::Contact(_))) => {
+                return Err(contacts_two())
+            }
+            (Held::Bindings(_), _) if n > 0 => return Err(named_late()),
             _ => {}
         }
     }
     Ok(())
+}
+
+/// The digest resume data names `bindings` by: each binding's player, target,
+/// controls and axis shaping, in their canonical order. A dead zone of `-0.0`
+/// shapes as `0.0` and hashes as it.
+pub(super) fn digest(bindings: &Bindings) -> u64 {
+    let mut hash = Hasher::default();
+    bindings.each(|player, target, controls, axis| {
+        hash.u64(u64::from(player.0));
+        hash.str(target);
+        hash.u64(controls.len() as u64);
+        controls.iter().for_each(|control| hash.str(control));
+        let shaping = |a: AxisConfig| [a.dead_zone + 0.0, a.scale].map(f32::to_bits);
+        let shaping = axis.map_or([u32::MAX; 2], shaping);
+        hash.u64(u64::from(shaping[0]) << 32 | u64::from(shaping[1]));
+    });
+    hash.finish()
 }
 
 impl Session {

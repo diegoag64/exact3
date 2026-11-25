@@ -464,6 +464,45 @@ impl Hub {
         let conn = self.conns.iter().find(|c| c.0 == id);
         conn.map_or(0.0, |c| c.axis(axis))
     }
+    /// What the hub holds, as the events that make it, stamped `at`: each player's
+    /// actions down (`Pressed`) and axes away from zero (`Axis`), then each contact
+    /// whose events it admits (`Pointer`, as last read).
+    pub fn holding(&self, at: Tick) -> Vec<InputEvent> {
+        let mut out = vec![];
+        let mut push = |player, kind| out.push(InputEvent { at, player, kind });
+        for (&player, PlayerState(actions, axes, _)) in self.players.iter() {
+            for action in actions {
+                push(player, InputKind::Pressed(action.clone()));
+            }
+            for (name, value) in axes {
+                push(player, InputKind::Axis(name.clone(), *value));
+            }
+        }
+        for &(player, pointer, owned) in self.contacts.values() {
+            if owned {
+                push(player, InputKind::Pointer(pointer));
+            }
+        }
+        out
+    }
+    /// Lets go of `player`'s action `name` with no event, as a rebinding lets go of
+    /// what it changes: each control bound to it reads as up until it is released
+    /// and pressed again. For a host whose world does not hold what the hub does.
+    pub fn let_go(&mut self, player: Player, name: &str) {
+        let entries = &self.bindings.entries;
+        let target = |e: &&crate::bindings::Entry| e.0 == player && e.1 == name;
+        let channels: Vec<String> = entries
+            .iter()
+            .filter(target)
+            .flat_map(|e| e.2.channels())
+            .collect();
+        for conn in self.conns.iter_mut().filter(|c| c.2 == Some(player)) {
+            for (control, on) in &mut conn.3 {
+                *on &= !channels.iter().any(|c| c == control.channel());
+            }
+        }
+        drop(self.sync(player, self.last_tick.unwrap_or_default()));
+    }
     /// Releases a lost connection once; panics on a stale tick before changing state.
     pub fn lost(&mut self, id: ConnectionId, at: Tick) -> Vec<InputEvent> {
         if let Err(HubError::OutOfOrder(at, last)) = self.order(at) {

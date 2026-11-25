@@ -137,6 +137,14 @@ fn a_session_without_device_rules_refuses_every_device_event() {
 // What is held survives a load, a rewind and a rebuilt device, with no second
 // press admitted.
 
+/// What `session` holds after the digest of its bindings, which leads it.
+pub fn holding(session: &Session) -> &[Held] {
+    match session.held() {
+        [Held::Bindings(_), rest @ ..] => rest,
+        all => all,
+    }
+}
+
 fn key(session: &mut Session, down: bool) -> Check {
     Ok(session.device(D::Key("KeyD".into(), down))?)
 }
@@ -169,7 +177,7 @@ fn load(seed: Option<Seed>) -> Check {
     key(&mut first, true)?;
     first.advance(2)?;
     let (save, held) = (first.save()?, first.held().to_vec());
-    if held != [Held::Key("KeyD".into())] {
+    if holding(&first) != [Held::Key("KeyD".into())] {
         return Err(format!("the save holds {held:?}"));
     }
     let (_, unbroken) = after(&mut first, |s| key(s, false))?;
@@ -205,7 +213,7 @@ fn load_forgets(seed: Option<Seed>) -> Check {
     session.advance(2)?;
     session.load(&save)?;
     let (got, _) = after(&mut session, |s| key(s, false))?;
-    match got.is_empty() && session.held().is_empty() {
+    match got.is_empty() && holding(&session).is_empty() {
         true => Ok(()),
         false => Err(format!("a load kept what was held before it: {got:?}")),
     }
@@ -225,13 +233,13 @@ fn seeded_a_load_that_keeps_the_rules_of_the_world_it_replaced_is_refused() {
     );
 }
 
-/// D pressed at tick 0, a checkpoint at 1, A pressed at 3 and the world rewound to
-/// 1: D's release at 1 is admitted once, A's press is not admitted again, and the
-/// world hashes as one released at 1 that never went back.
+/// D pressed at tick 0, a checkpoint at 1, A pressed at 3, the world rewound to 1
+/// and a tick run: D's release at 2 is admitted once, A's press is not admitted
+/// again, and the world hashes as one released at 2 that never went back.
 fn rewind(seed: Option<Seed>) -> Check {
     let mut unbroken = session(None, script::bindings())?;
     key(&mut unbroken, true)?;
-    unbroken.advance(1)?;
+    unbroken.advance(2)?;
     let (_, want) = after(&mut unbroken, |s| key(s, false))?;
     let mut session = session(seed, script::bindings())?;
     key(&mut session, true)?;
@@ -242,9 +250,10 @@ fn rewind(seed: Option<Seed>) -> Check {
     session.advance(1)?;
     let (got, hash) = after(&mut session, |s| {
         s.rewind()?;
+        s.advance(1)?;
         key(s, false)
     })?;
-    if got != release(1) || hash != want {
+    if got != release(2) || hash != want {
         return Err(format!(
             "after a rewind, admitted {got:?} and hashes {hash:016x}; one that never went back {want:016x}"
         ));
@@ -299,12 +308,12 @@ fn contact(seed: Option<Seed>) -> Check {
     let mut session = session(seed, script::bindings())?;
     session.device(script::page([10.0, 20.0], PointerPhase::Down))?;
     session.device(script::page([30.0, 40.0], PointerPhase::Move))?;
-    match session.held() {
+    match holding(&session) {
         [Held::Contact(pointer)] if pointer.position == [30 * 64, 40 * 64] => {}
         held => return Err(format!("a contact dragged to (30, 40) is held as {held:?}")),
     }
     session.device(script::page([30.0, 40.0], PointerPhase::Up))?;
-    match session.held().is_empty() {
+    match holding(&session).is_empty() {
         true => Ok(()),
         false => Err("a contact that ended is held".into()),
     }

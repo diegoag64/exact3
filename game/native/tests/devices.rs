@@ -126,8 +126,9 @@ fn seeded_a_window_pointer_in_pixels_is_refused() {
     );
 }
 
-/// A game that states no bindings takes no device input; one that states empty
-/// bindings takes a pointer's contact, which a loss of focus cancels, and no key.
+/// A game that states no bindings takes no device input, a rebinding included; one
+/// that states empty bindings takes a pointer's contact, which a loss of focus
+/// cancels, and no key.
 fn stated(seed: Option<Seed>) -> Check {
     for (bindings, want) in [(None, 0), (Some(Bindings::new()), 2)] {
         let world = World::new(session()?, bindings.clone(), Box::new(()))?;
@@ -136,6 +137,7 @@ fn stated(seed: Option<Seed>) -> Check {
         world.apply(Event::Pointer([20.0, 20.0], PointerPhase::Down))?;
         world.apply(Event::Key("KeyD".into(), true))?;
         world.apply(Event::Focus(false))?;
+        world.apply(Event::Rebind(Bindings::new()))?;
         world.session.advance(1)?;
         let got = admitted(&mut world.session)?;
         if got.len() != want {

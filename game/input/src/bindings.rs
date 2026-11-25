@@ -322,6 +322,20 @@ impl Bindings {
         }
         out
     }
+    /// Each binding in canonical order, as plain parts: its player, its target, the
+    /// names of the controls it reads (an action's one, an axis's source, a
+    /// composite's four keys), and an axis's shaping (none for an action).
+    pub fn each(&self, mut f: impl FnMut(Player, &str, &[&str], Option<AxisConfig>)) {
+        for Entry(player, target, kind) in &self.entries {
+            match kind {
+                EntryKind::Action(c) => f(*player, target, &[c.as_str()], None),
+                EntryKind::Axis(s, c) => f(*player, target, &[s.as_str()], Some(*c)),
+                EntryKind::Composite(k, c) => {
+                    f(*player, target, &[&k[0], &k[1], &k[2], &k[3]], Some(*c))
+                }
+            }
+        }
+    }
     pub fn bind_action(&mut self, p: Player, a: &str, c: &str) -> Result<&mut Self, BindingError> {
         self.insert(Entry(p, a.into(), EntryKind::Action(Control::parse(c)?)))
     }

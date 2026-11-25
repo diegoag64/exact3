@@ -409,7 +409,7 @@ impl World {
     /// next tick; a game that states no bindings is handed none. A pointer is in
     /// pixels of the view, at the view's scale.
     fn admit(&mut self, event: Event) -> Result<(), String> {
-        if !self.takes && !matches!(event, Event::Rebind(_)) {
+        if !self.takes {
             return Ok(());
         }
         let device = match event {

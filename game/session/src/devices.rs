@@ -1,17 +1,17 @@
 //! The rules between a device event and the inputs a world admits (LLP 1183.000 F3,
 //! F5): player zero's keyboard and pointer and each gamepad as connections of one
 //! hub under the game's bindings, the tick an event is stamped with, a pointer in
-//! view units, what is held, the release when focus is lost, and what is kept
-//! across a load (a new lifetime) or a rewind (a stamp earlier than the last). A
-//! host that takes device events installs them ([`Session::devices`]); a page links
-//! none of it.
+//! view units, what is held, the release when focus is lost, and the world restored
+//! (a load, a rewind) reconciled with the hub. A host that takes device events
+//! installs them ([`Session::devices`]); a page links none of it.
 #[cfg(not(target_arch = "wasm32"))]
 use crate::panicked;
 #[cfg(any(test, all(target_arch = "wasm32", not(debug_assertions))))]
 use crate::refusal::make_data;
 use crate::{refusal, Refusal, Seed, Session};
 pub use data::{At, DeviceEvent, Held, Pad};
-use exact_game_core::{InputEvent, Lifetime, Player, Pointer, PointerPhase as Phase, Sim, Tick};
+use exact_game_core::{InputEvent, InputKind as K, Lifetime, Player, Pointer};
+use exact_game_core::{PointerPhase as Phase, Sim, Tick};
 pub use exact_game_input::{Bindings, GamepadAxis, GamepadButton, PointerButton};
 use exact_game_input::{ConnectionId, Device, Hub, HubError, HubFault, RawEvent};
 use std::any::Any;
@@ -28,15 +28,21 @@ fn pad(index: u32) -> ConnectionId {
     ConnectionId(3 + u64::from(index))
 }
 
-/// What a session that takes device events keeps: the hub, what is held (the pads
-/// joined among it), the world's lifetime, the last event's tick, and the seed.
+/// What a session that takes device events keeps: the hub, its bindings' digest,
+/// what is held (the pads joined among it), the world's lifetime, and the seed.
 struct Devices {
     hub: Hub,
+    digest: u64,
     held: Vec<Held>,
     /// What the hub made of one event, reused so a pointer's move allocates nothing.
     out: Vec<InputEvent>,
     world: Lifetime,
-    last: Tick,
+    /// Where a contact the hub no longer holds is cancelled: the pointer last read
+    /// in each view, in this world's lifetime.
+    pointers: Vec<Pointer>,
+    /// The world was restored or the rules installed, and the two are not yet
+    /// reconciled.
+    due: bool,
     seed: Option<Seed>,
 }
 
@@ -46,24 +52,69 @@ impl Devices {
     }
 
     /// Starts the hub over at `at`, the keyboard and the pointer joined, and tells
-    /// it `held`, admitting nothing unless `admit` (a seed): the world holds it.
+    /// it the controls `held`, admitting nothing unless `admit` (a seed).
     fn restart(&mut self, at: Tick, held: Vec<Held>, admit: bool) {
         self.hub = Hub::new(self.hub.bindings().clone());
-        self.held.clear();
+        self.held = vec![Held::Bindings(self.digest)];
         self.connect(KEYS, Device::keyboard("keys"), Player(0), at);
         self.connect(MOUSE, Device::pointer("mouse"), Player(0), at);
         let as_read = self.seeded(Seed::ContactResumedAsRead);
         let one = self.seeded(Seed::PadsResumedOnePlayer);
         for held in held {
-            if let Held::Pad(i, player) = held {
-                let player = [player, Player(0)][usize::from(one)];
-                self.connect(pad(i), Device::gamepad("pad"), player, at);
-            } else if let Some((id, raw)) = held.told(as_read) {
+            let told = held.told(as_read);
+            match held {
+                Held::Bindings(_) => continue,
+                Held::Pad(i, player) => {
+                    let player = [player, Player(0)][usize::from(one)];
+                    self.connect(pad(i), Device::gamepad("pad"), player, at);
+                }
+                Held::Contact(pointer) => self.read(pointer),
+                _ => {}
+            }
+            self.held.push(held);
+            if let Some((id, raw)) = told {
                 let made = self.hub.raw(id, raw, at);
                 self.out.extend(made.into_iter().filter(|_| admit));
             }
-            self.held.push(held);
         }
+    }
+
+    /// Admits at `at`, once, what takes the world (`Sim::holding`) to what the hub
+    /// holds: a release, an axis's value, a contact's cancel where the pointer was
+    /// last read in its view. Nothing is pressed: what only the hub holds, it lets go of.
+    fn reconcile(&mut self, world: Vec<InputEvent>, at: Tick) {
+        let world = world.into_iter().filter(|e| e.at <= at);
+        let mut all: Vec<_> = world.map(|e| (false, e)).collect();
+        all.extend(self.hub.holding(at).into_iter().map(|e| (true, e)));
+        all.sort_by(|a, b| stream(&a.1).0.cmp(&stream(&b.1).0));
+        use Seed::{ReconcilePresses as Presses, ReconcileSkipsAxes as Axes};
+        let [presses, axes] = [Presses, Axes].map(|seed| self.seeded(seed));
+        let contacts = self.seeded(Seed::ReconcileSkipsContacts);
+        for events in all.chunk_by(|a, b| stream(&a.1).0 == stream(&b.1).0) {
+            let last = |of_hub| events.iter().rev().find(|e| e.0 == of_hub);
+            let value = |of_hub| last(of_hub).map_or([0.0; 2], |e| stream(&e.1).1);
+            let (to, player) = (value(true), events[0].1.player);
+            let kind = match &events[0].1.kind {
+                _ if to.map(f32::to_bits) == value(false).map(f32::to_bits) => continue,
+                K::Pressed(n) | K::Released(n) if to[0] == 0.0 => K::Released(n.clone()),
+                K::Pressed(n) | K::Released(n) if presses => K::Pressed(n.clone()),
+                K::Pressed(n) | K::Released(n) => {
+                    self.hub.let_go(player, n);
+                    continue;
+                }
+                K::Axis(n, _) if !axes => K::Axis(n.clone(), to),
+                K::Pointer(p) if to[0] == 0.0 && !contacts => {
+                    let read = self.pointers.iter().find(|read| read.view == p.view);
+                    let mut cancel = *read.unwrap_or(p);
+                    cancel.phase = Phase::Cancel;
+                    K::Pointer(cancel)
+                }
+                _ => continue,
+            };
+            self.out.push(InputEvent { at, player, kind });
+        }
+        let hub = &self.hub;
+        self.held.retain(|held| held.kept(hub));
     }
 
     fn connect(&mut self, id: ConnectionId, device: Device, player: Player, at: Tick) {
@@ -106,6 +157,7 @@ impl Devices {
             }
             return;
         };
+        self.read(*pointer);
         let at = self.held.iter().position(|h| matches!(h, Held::Contact(_)));
         let pressed = self.seeded(Seed::ContactKeepsPress);
         match (at, pointer.phase) {
@@ -114,6 +166,14 @@ impl Devices {
             (Some(at), _) if !pressed => self.held[at] = Held::Contact(*pointer),
             _ => {}
         }
+    }
+
+    /// Keeps `pointer` as the last read in its view.
+    fn read(&mut self, pointer: Pointer) {
+        let one = self.seeded(Seed::OnePointer);
+        self.pointers
+            .retain(|read| !one && read.view != pointer.view);
+        self.pointers.push(pointer);
     }
 
     /// A gamepad's event: a refusal for a pad that joins twice or is not joined.
@@ -156,19 +216,20 @@ impl Devices {
     }
 }
 
-/// Device rules under `bindings` for `sim`, holding nothing.
+/// Device rules under `bindings` for `sim`, holding nothing, and due to reconcile
+/// `sim` with that: a world loaded before them may hold what no control does.
 pub(crate) fn installed(bindings: Bindings, sim: &Sim) -> Box<dyn Any> {
-    let (hub, held, out, seed) = (Hub::new(bindings), vec![], vec![], None);
-    let (world, last) = (sim.lifetime().clone(), sim.tick());
     let mut rules = Devices {
-        hub,
-        held,
-        out,
-        world,
-        last,
-        seed,
+        digest: data::digest(&bindings),
+        hub: Hub::new(bindings),
+        held: vec![],
+        out: vec![],
+        world: sim.lifetime().clone(),
+        pointers: vec![],
+        due: true,
+        seed: None,
     };
-    rules.restart(last, vec![], false);
+    rules.restart(sim.tick(), vec![], false);
     Box::new(rules)
 }
 
@@ -178,6 +239,34 @@ pub(crate) fn forget(s: &mut Session) {
     let at = s.stamp();
     if let Ok(rules) = s.rules() {
         rules.restart(at, rules.pads(), false);
+    }
+}
+
+/// Called after each rewind (`rewound`: the hub starts over from what the devices
+/// hold now) and before each tick: reconciles the world if it is due.
+pub(crate) fn restored(s: &mut Session, rewound: bool) -> Result<(), Refusal> {
+    let (at, rules) = (s.stamp(), s.rules()?);
+    if rewound {
+        let forgets = rules.seeded(Seed::RewindForgetsHeld);
+        let kept = |h: &Held| !forgets || matches!(h, Held::Pad(..));
+        let held = std::mem::take(&mut rules.held);
+        rules.restart(at, held.into_iter().filter(kept).collect(), false);
+        rules.due = true;
+    }
+    s.admit()
+}
+
+/// The stream an input is of (a player's action, axis, or contact in a view) and
+/// what it leaves there: an action or a contact 1 while held, an axis its value.
+fn stream(event: &InputEvent) -> ((Player, u8, &str, u32), [f32; 2]) {
+    let (p, held) = (event.player, |on: bool| [f32::from(u8::from(on)), 0.0]);
+    let on = |c: &Pointer| !matches!(c.phase, Phase::Up | Phase::Cancel);
+    match &event.kind {
+        K::Pressed(n) => ((p, 0, n, 0), held(true)),
+        K::Released(n) => ((p, 0, n, 0), held(false)),
+        K::Axis(n, value) => ((p, 1, n, 0), *value),
+        K::Pointer(c) => ((p, 2, "", c.view), held(on(c))),
+        _ => ((p, 3, "", 0), held(false)),
     }
 }
 
@@ -193,6 +282,10 @@ crate::refusal::refusals! { pub(crate),
     pad_joined(index: u32) = "E0181": "gamepad {index} is joined; fix: leave it before it joins again";
     pad_absent(index: u32) = "E0182": "gamepad {index} is not joined; fix: join it first";
     bindings_refused(error: String) = "E0183": "{error}";
+    axis_twice(index: u32, axis: String) = "E0185": "resume data holds gamepad {index}'s axis {axis} at two values; fix: keep its last value alone";
+    axis_unheld(index: u32, axis: String) = "E0186": "resume data holds gamepad {index}'s axis {axis} at zero or at no number; fix: list an axis only while it is away from zero";
+    contacts_two() = "E0187": "resume data holds two contacts; fix: keep the last, since the rules keep one";
+    named_late() = "E0188": "resume data names its bindings after what they held, or twice; fix: name them once, first";
 }
 
 fn hub_refused(error: HubError) -> Refusal {
@@ -201,8 +294,7 @@ fn hub_refused(error: HubError) -> Refusal {
 
 impl Session {
     /// The device rules, following the world first: a load starts them over with
-    /// the pads joined (the host resumes what its save held), and a rewind keeps
-    /// what is held.
+    /// the pads joined, and the loaded world is due to be reconciled.
     fn rules(&mut self) -> Result<&mut Devices, Refusal> {
         let (at, seed) = (self.stamp(), self.seed);
         let sim = self.sim.as_ref().expect("checked ready");
@@ -211,15 +303,10 @@ impl Session {
         rules.seed = seed;
         if rules.world != *sim.lifetime() && !rules.seeded(Seed::LoadKeepsDevices) {
             rules.world = sim.lifetime().clone();
+            rules.pointers.clear();
             rules.restart(at, rules.pads(), false);
-        } else if at < rules.last {
-            let held = match rules.seeded(Seed::RewindForgetsHeld) {
-                true => rules.pads(),
-                false => std::mem::take(&mut rules.held),
-            };
-            rules.restart(at, held, false);
+            rules.due = true;
         }
-        rules.last = at;
         Ok(rules)
     }
 
@@ -236,29 +323,40 @@ impl Session {
         Tick(next + u64::from(self.seeded(Seed::StampLate)))
     }
 
-    /// Admits what the hub made of an event, at the tick it was stamped with.
+    /// Admits what the hub made of an event, at the tick it was stamped with, and
+    /// then, if the world is due, what reconciling it with the hub makes.
     fn admit(&mut self) -> Result<(), Refusal> {
-        let mut out = std::mem::take(&mut self.rules()?.out);
-        for event in out.drain(..) {
-            let admitted = self.sim_mut().input(event);
-            admitted.map_err(refusal::refused_error)?;
-            self.nudged = true;
+        loop {
+            let mut out = std::mem::take(&mut self.rules()?.out);
+            for event in out.drain(..) {
+                let admitted = self.sim_mut().input(event);
+                admitted.map_err(refusal::refused_error)?;
+                self.nudged = true;
+            }
+            let (at, rules) = (self.stamp(), self.rules()?);
+            rules.out = out;
+            if !std::mem::take(&mut rules.due) {
+                return Ok(());
+            }
+            let world = self.sim.as_ref().expect("checked ready").holding();
+            self.rules()?.reconcile(world, at);
         }
-        self.rules()?.out = out;
-        Ok(())
     }
 
     /// Installs the device rules under `bindings`, the game's statement of them:
-    /// from now on the session takes device events, and nothing is held. A session
-    /// none are installed on refuses every device event.
+    /// from now on the session takes device events, and nothing is held, so what
+    /// the world holds is reconciled with that by the next resume, device event or
+    /// tick. A session none are installed on refuses every device event.
     pub fn devices(&mut self, bindings: Bindings) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             let sim = s.sim.as_ref().expect("checked ready");
             s.devices = Some(installed(bindings, sim));
+            s.restored = Some(restored);
             if s.seeded(Seed::HubScansAll) {
                 s.rules()?.hub.inject_fault(HubFault::ScanAll);
             }
+            s.rules()?.due &= !s.seeded(Seed::InstalledSettled);
             Ok(())
         })
     }
@@ -310,9 +408,10 @@ impl Session {
     pub fn rebind(&mut self, bindings: Bindings) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
-            let at = s.stamp();
-            let rules = s.rules()?;
+            let (at, rules) = (s.stamp(), s.rules()?);
             let released = rules.hub.rebind(bindings, at).map_err(hub_refused)?;
+            rules.digest = data::digest(rules.hub.bindings());
+            rules.held[0] = Held::Bindings(rules.digest);
             let dropped = rules.seeded(Seed::RebindDropsReleases);
             rules.out.extend(released.into_iter().filter(|_| !dropped));
             let (hub, axes) = (&rules.hub, rules.seeded(Seed::RebindKeepsAxes));
@@ -328,20 +427,34 @@ impl Session {
         self.rules_ref().map_or(&[], |rules| &rules.held)
     }
 
-    /// Starts the rules over and tells them what a save's resume data says was held,
-    /// as the rules of the run that saved last read it. The world already holds what
-    /// they pressed, so nothing is admitted. Refuses resume data that joins a pad
-    /// twice or holds a control of a pad it has not joined, changing nothing.
+    /// Starts the rules over, tells them the controls a save's resume data holds and
+    /// reconciles the world with them: under the same bindings nothing is admitted.
+    /// Data made under other bindings tells them nothing, so at the next tick what
+    /// the world holds is released, its contact cancelled where the data has it
+    /// and its axes zeroed. Refuses contradictory data before changing anything.
     pub fn resume(&mut self, held: Vec<Held>) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
-            let at = s.stamp();
-            let rules = s.rules()?;
-            if !rules.seeded(Seed::ResumeDataUnchecked) {
+            let late = s.seeded(Seed::ResumeChecksLate);
+            if !late && !s.seeded(Seed::ResumeDataUnchecked) {
                 data::check(&held)?;
             }
-            let admits = rules.seeded(Seed::ResumeAdmits);
-            rules.restart(at, held, admits);
+            let (at, rules) = (s.stamp(), s.rules()?);
+            if late {
+                data::check(&held)?;
+            }
+            let other = matches!(held.first(), Some(Held::Bindings(d)) if *d != rules.digest);
+            if other && !rules.seeded(Seed::ResumeIgnoresBindings) {
+                let contact = held.iter().find(|h| matches!(h, Held::Contact(_)));
+                if let Some(Held::Contact(pointer)) = contact {
+                    rules.read(*pointer);
+                }
+                rules.restart(at, rules.pads(), false);
+            } else {
+                let admits = rules.seeded(Seed::ResumeAdmits);
+                rules.restart(at, held, admits);
+            }
+            rules.due = true;
             s.admit()
         })
     }
