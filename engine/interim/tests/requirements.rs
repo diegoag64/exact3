@@ -58,8 +58,20 @@ fn requirements_refuse_a_router_without_either_binding_installer() {
         Some("missing links: router; supply these capability links")
     );
 }
+// A 65-deep derive chain in the corpus compiles in about 2 MiB of stack
+// unoptimized, which a test thread does not have once this test's own frames
+// are below it. The compiler's command runs on an 8 MiB thread, so this does.
 #[test]
 fn every_compiling_corpus_plan_admits_exactly_its_links_and_refuses_each_removal() {
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(corpus_plans_admit_their_links)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn corpus_plans_admit_their_links() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = vec![];
     for directory in ["apps", "contract/corpus", "contract/reference"] {
