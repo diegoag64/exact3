@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 import { browserMissing } from '../../../tools/browser/agent-playwright.mjs';
 import { tool } from '../../../tools/browser/paths.mjs';
-import { mutant, mutants, ownerSuite } from './owner-cases.mjs';
+import { mutant, mutants, ownerSuite, stalls } from './owner-cases.mjs';
 import { explore, load, sample } from './owner-model.mjs';
 import { moved, told, unwhole, WHOLE, wide } from './owner-explorer.test.mjs';
 
@@ -412,12 +412,19 @@ for (const engine of engines) {
 // One page owns the store and yields it (INTERFACE.md, "The owner in the page"): two pages of
 // one profile in each engine, on the release and the development module. Every case passes,
 // each seed is refused by its case in the words of its own fault, and the stub owner, which
-// opens and never yields, is refused by every case that needs an owner. The cases take their
-// bounds from the engine's clock, read first and printed as the least, the middle and the
+// opens and never yields, is refused by every case that needs an owner. A seed and the stub
+// are refused behind an event: one refused only where a wait hung to its guard fails by name.
+// No case takes a bound from the engine's clock, which is read first and printed as the least, the middle and the
 // most of its readings in ms, over `EXACT_STORE_OWNER_CLOCK` workers where that is set, behind
 // the profile's first open, which is printed and is none of them.
 // Safari's automation session is one window, so it runs none of this.
+// `EXACT_STORE_OWNER_STALL=ms,one,seed` runs them on a machine that stalls (`stalls` in
+// `owner-cases.mjs`): one in `one` (500 unless stated) of the test's calls to a page, of a
+// worker's replies and of its ends is held back `ms`, behind a clock that read no stall. The
+// verdicts are the same; the line printed says the seed, of the hour unless stated, and how
+// many were held.
 const ownerModule = process.env.EXACT_STORE_OWNER ?? '/owner.mjs';
+const [stallMs, stallOne, stallSeed] = (process.env.EXACT_STORE_OWNER_STALL ?? '').split(',').map(Number);
 for (const engine of engines.slice(0, 3)) {
   test(`${engine} pages hand the byte store over, and seeded owners are refused`, async () => {
     const missing = await browserMissing(engine);
@@ -428,6 +435,7 @@ for (const engine of engines.slice(0, 3)) {
       console.log(`${engine}: skipped, ${missing}`);
       return;
     }
+    const stall = stallMs > 0 ? stalls(stallMs, stallOne || 500, stallSeed || Date.now() % 2 ** 31) : undefined;
     let site, browser;
     try {
       site = server();
@@ -436,7 +444,11 @@ for (const engine of engines.slice(0, 3)) {
       // Every seed's text is in the owner exactly once, or the check fails here, by its name.
       const text = await Bun.file(new URL('../owner.mjs', import.meta.url)).text();
       mutants.forEach((_, index) => mutant(text, index));
-      const refused = (suite, name, kinds) => suite.run(name, kinds).then(() => 'passed', error => error.message);
+      // A refusal is behind an event. A wait that hung to its guard is none: it is refused here.
+      const refused = (suite, name, kinds) => suite.run(name, kinds).then(() => 'passed', error => {
+        if (error.hung) throw Error(`${name} refused ${JSON.stringify(kinds)} only by a wait that hung: ${error.message}`);
+        return error.message;
+      });
       // Chromium says why a page was not kept in its back/forward cache, over its protocol.
       const reasons = engine !== 'chromium' ? undefined : async page => {
         const session = await context.newCDPSession(page), said = [];
@@ -445,10 +457,10 @@ for (const engine of engines.slice(0, 3)) {
         return () => said;
       };
       for (const dev of [false, true]) {
-        const suite = ownerSuite({context, origin, dev, tag: engine, module: ownerModule, reasons, fetched: () => fetches, samples: Number(process.env.EXACT_STORE_OWNER_CLOCK ?? 2)});
+        const suite = ownerSuite({context, origin, dev, tag: engine, module: ownerModule, stall, reasons, fetched: () => fetches, samples: Number(process.env.EXACT_STORE_OWNER_CLOCK ?? 2)});
         const sound = {}, seeds = {}, stub = {}, clock = (await suite.clock()).readings;
         for (const name of suite.names) sound[name] = await suite.run(name);
-        const quick = ownerSuite({context, origin, dev, tag: `${engine}-seeded`, module: ownerModule, wait: 1500, clock: suite.clock});
+        const quick = ownerSuite({context, origin, dev, tag: `${engine}-seeded`, module: ownerModule, stall});
         for (const [title, name, kinds, words] of suite.seeds) {
           seeds[title] = await refused(quick, name, kinds);
           if (!seeds[title].includes(words)) throw Error(`${title} was not refused by ${name} for its own reason: ${seeds[title]}`);
@@ -457,14 +469,25 @@ for (const engine of engines.slice(0, 3)) {
           stub[name] = await refused(quick, name, {a: {module: '/tests/owner-stub.mjs'}});
           if (stub[name] === 'passed') throw Error(`the stub owner, which never yields, passed ${name}`);
         }
+        // The seed of that refusal: a case that reads nothing behind the stub's not yielding
+        // refuses it only where its wait hangs, here to a guard of 300 ms, and says so.
+        const short = ownerSuite({context, origin, dev, tag: `${engine}-hung`, module: ownerModule, hang: 300, stall});
+        const hung = await short.run('refusedBarrier', {a: {module: '/tests/owner-stub.mjs'}}).then(() => 'passed', error => error.hung ?? error.message);
+        if (hung !== true) throw Error(`the stub owner in a case that orders nothing was not refused by a wait that hung: ${hung}`);
         result[dev ? 'development' : 'release'] = {clock, sound, seeds, stub};
       }
+      if (stall) result.stall = {ms: stall.ms, one: stall.one, seed: stall.seed, held: stall.held + stall.pages};
       console.log(`${engine} owner checks ${JSON.stringify(result)}`);
+    } catch (error) {
+      if (stall) error.message += ` (EXACT_STORE_OWNER_STALL=${stall.ms},${stall.one},${stall.seed}, ${stall.held + stall.pages} held)`;
+      throw error;
     } finally {
       await browser?.close();
       site?.stop(true);
     }
-  }, 900_000);
+  // The timeout ends a hang in a call that has no guard of its own, and is no budget: an
+  // hour, as below, where the three engines take one to four minutes each.
+  }, 3_600_000);
 }
 
 // The owner's explorer beyond its own unit's bound (`owner-explorer.test.mjs`, whose three

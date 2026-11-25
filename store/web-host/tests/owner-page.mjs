@@ -12,8 +12,14 @@ addEventListener('pageshow', event => shown.push(event.persisted));
 // A wait on the page's own timers: a timer the owner armed before this one, for no longer,
 // has run when it ends, and so has all that the owner did when its timer ran.
 const after = ms => sleep(ms).then(() => sleep(0));
+// A machine that stalls (`stalls` in `owner-cases.mjs`): one in `one` of the replies and
+// failures of an owner's worker, and of the ends of one, is held back `ms`, drawn from `seed`.
+const stall = (([ms, one, seed]) => ({ms, one, drawn: seed >>> 0}))((query.get('stall') ?? '0,1,0').split(',').map(Number));
+window.stalled = 0;
+const stalled = () => stall.ms > 0 && (stall.drawn = Math.imul(stall.drawn, 1103515245) + 12345 >>> 0, (stall.drawn >>> 16) % stall.one === 0) && ++window.stalled > 0;
 // What the owner does at once is noted as it does it: each word it posts on the store's
-// channel, in `said`, and the time of each request it makes for the lock, in `asked`.
+// channel, in `said`, and the time of each request it makes for the lock, in `asked`. The
+// time of each grant of the lock to it is in `got`.
 const Channel = BroadcastChannel, held = navigator.locks;
 let locks = held;
 globalThis.BroadcastChannel = class extends Channel {
@@ -24,7 +30,11 @@ globalThis.BroadcastChannel = class extends Channel {
   }
 };
 Object.defineProperty(navigator, 'locks', {configurable: true, value: {
-  request: (...args) => (log?.asked.push(stamp()), locks.request(...args)),
+  request(name, options, grant) {
+    const mine = log;
+    mine?.asked.push(stamp());
+    return locks.request(name, options, lock => (mine?.got.push(stamp()), grant(lock)));
+  },
   query: () => held.query(),
 }});
 
@@ -79,7 +89,13 @@ let store, log, sent = [];
 // is a worker that fails without a word.
 function worker({path, seed, lag, barrier, busy}) {
   const real = new Worker(new URL(path, location.href), {type: 'module'});
-  let behind;
+  let behind, last;
+  // What the worker says reaches the owner in the order it was said, behind any of it held.
+  const held = run => {
+    const hold = stalled() ? sleep(stall.ms) : last;
+    if (!hold) return run();
+    const mine = last = Promise.all([last, hold]).then(run).finally(() => { if (last === mine) last = undefined; });
+  };
   const mine = log, ops = new Map(), own = [], port = {
     onmessage: null,
     onerror: null,
@@ -108,19 +124,22 @@ function worker({path, seed, lag, barrier, busy}) {
     terminate() {
       mine.ended.push(stamp());
       if (lag) mine.release = () => real.terminate();
+      else if (stalled()) setTimeout(() => real.terminate(), stall.ms);
       else real.terminate();
     },
   };
-  real.onmessage = event => {
+  real.onmessage = event => held(() => {
     if (event.data.loose) mine.loose += event.data.loose;
     if (event.data.id === undefined) return;
     mine.answered.push(ops.get(event.data.id));
     port.onmessage?.(event);
-  };
+  });
   real.onerror = event => {
     event.preventDefault();
-    mine.failed++;
-    if (seed !== 'mute') port.onerror?.(event);
+    held(() => {
+      mine.failed++;
+      if (seed !== 'mute') port.onerror?.(event);
+    });
   };
   mine.real = real;
   mine.workers.push(own);
@@ -149,7 +168,7 @@ window.rig = {
   // `gate` holds the first of that operation from the owner's first worker on.
   async start(name, {module = '/owner.mjs', path = '/worker.mjs', seed, lag, slow, barrier, busy, gate, ...options} = {}) {
     seeds[seed]?.();
-    const mine = log = {posted: [], answered: [], workers: [], at: {}, ended: [], events: [], said: [], asked: [], failed: 0, loose: 0, gate};
+    const mine = log = {posted: [], answered: [], workers: [], at: {}, ended: [], events: [], said: [], asked: [], got: [], failed: 0, loose: 0, gate};
     sent = [];
     const {owner} = await import(module);
     store = owner(name, () => worker({path, seed, lag, barrier, busy}), {...options,
@@ -159,16 +178,17 @@ window.rig = {
   // `workers` are the operations each worker the owner started was posted, and `answered` the operations replied to.
   // `said`, `asked` and `failed` are above; `destroyed` is how `destroys` was answered.
   log: () => ({posted: log.posted, answered: log.answered, workers: log.workers, at: log.at, ended: log.ended, events: log.events, gate: log.gate, loose: log.loose,
-    said: log.said, asked: log.asked, failed: log.failed, destroyed: log.destroyed}),
+    said: log.said, asked: log.asked, got: log.got, failed: log.failed, destroyed: log.destroyed}),
   after,
-  // Waits until the page's last word is `owned`, and says whether it came.
-  async until(owned, ms = 5000) {
+  // Waits until the page's last word is `owned`, and says whether it came: false where a
+  // grant was refused, and null where `ms` ended a wait that hung.
+  async until(owned, ms) {
     for (const end = performance.now() + ms; performance.now() < end; await sleep(5)) {
       const last = log.events.at(-1);
       if (last && last.owned === owned && !last.refusal) return true;
       if (owned && last?.refusal) return false;
     }
-    return false;
+    return null;
   },
   gate(op) { log.gate = op; },
   pass() { log.gate = undefined; log.pass(); },

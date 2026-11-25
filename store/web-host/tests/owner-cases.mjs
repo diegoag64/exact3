@@ -3,18 +3,38 @@
 // A case throws what it refuses. `kinds` are the options each page's owner is started
 // with: a seed is the sound owner under a platform, a worker or a bound that breaks one rule.
 //
-// No case rests on an engine's speed. A case waits for a state: a word the page was told, a
-// message its owner posted, a request for the lock, the lock's holder, a gate reached. What
-// an owner must do at once is read in the page's log, which notes it as it is done. What it
-// must do at a bound of its own is read behind `after`, a timer of the page armed after the
-// owner's for as long, which the page runs after it, and no wait for a state spans a bound
-// of the owner's: the bound is waited out first, so the wait is one answer of a worker's or
-// one event of the engine's. An operation a case needs slow or never
-// answered is held at the rig's gate, and a worker whose end must lag is held until the case
-// releases it. A wait that is cut short is a failure, never a pass, and its bound and the
-// owner's bounds that are not a case's subject are taken from the engine's clock, read first.
+// No verdict rests on the machine's speed. What must happen is waited for until it does: a
+// word the page was told, a message its owner posted, a request for the lock, the lock's
+// holder, a gate reached, a worker's answer. Such a wait ends at its event, and `guard` ends
+// one that hangs: it is no bound a sound owner can meet by being slow, and no seed and no
+// stub is refused by it, which the error of a wait that hung says (`hung`) and the check
+// refuses. What must not happen is never read after a span of time: it is
+// read behind an event that could only come after it. What an owner must do at once is in
+// the page's log, which notes it as it is done, behind a word the page's own listener
+// heard after its owner; what it must do at a bound of its own is read behind `after`, a
+// timer of the page armed after the owner's for as long, which the page runs after it. An
+// operation a case needs slow or never answered is held at the rig's gate, and a worker
+// whose end must lag is held until the case releases it. Two signals that no timer of the
+// owner's may fall between are one task of the page. An owner's bounds that are not a
+// case's subject are `bounds`, which no run reaches, and where a bound is the subject, an
+// owner that meets it early because a worker was slow goes round again and the case reads
+// the rounds.
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const call = (page, method, ...args) => page.evaluate(([method, args]) => window.rig[method](...args), [method, args]);
+const guard = 120000;
+const bounds = {closing: 1e8, opening: 1e8, silent: 1e8};
+
+// A machine that stalls (`EXACT_STORE_OWNER_STALL=ms,one,seed` in `browser.test.mjs`): one in
+// `one` of the test's calls to a page, of the replies and failures of an owner's worker and
+// of the ends of one is held back `ms`, drawn from `seed`. The engine's clock is not held: it
+// reads a quick machine, and what it read is then wrong by as much as a stall. `held` is how
+// many calls of the test's were held, and `pages` is each page's count of its own.
+export function stalls(ms, one, seed) {
+  let drawn = seed >>> 0, serial = 0;
+  const stall = {ms, one, seed, held: 0, pages: 0,
+    next: () => (drawn = Math.imul(drawn, 1103515245) + 12345 >>> 0, (drawn >>> 16) % one === 0 && ++stall.held > 0),
+    page: () => `stall=${ms},${one},${seed + 7919 * ++serial}&`};
+  return stall;
+}
 
 // Seeds that are the sound owner with one expression changed: its title, the case that
 // refuses it, the text and what replaces it, and the words of its own refusal. The check's
@@ -48,18 +68,21 @@ export function mutant(text, index) {
   return text.replace(from, () => to);
 }
 
-export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wait = 5000, samples = 2, clock, reasons = async () => () => null, fetched = () => 0}) {
+export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', samples = 2, hang = guard, stall, reasons = async () => () => null, fetched = () => 0}) {
   const path = `${dev ? '/dev' : ''}/worker.mjs`;
+  const call = async (page, method, ...args) => {
+    if (stall?.next()) await sleep(stall.ms);
+    return page.evaluate(([method, args]) => window.rig[method](...args), [method, args]);
+  };
   let serial = 0, read;
-  // The engine's clock (the page's `clock`): the slowest of `samples` readings, in ms, of a
-  // new worker's open of a new name, which is what a case's first grant is, and of a close.
-  // Four times their sum bounds a wait for a state, and an owner's `closing` and `opening`
-  // are four times the close and the open where the owner's own defaults are less, so no
-  // real close or open meets a bound. From 20 samples it reads the other operations too.
-  // The profile's first open is read before them and is none of them: an engine makes the
-  // origin's directory once, in eleven seconds where that was read, and no case's grant is
-  // that open, so no wait of a case is four times it.
-  clock ??= () => read ??= (async () => {
+  // A wait that hung: `hang` is the guard, unless the check states one to see such a refusal.
+  const hung = message => Object.assign(Error(message), {hung: true});
+  // The engine's clock (the page's `clock`), a reading and no bound of any case: `samples`
+  // readings, in ms, of a new worker's open of a new name, which is what a case's first
+  // grant is, and of a close; from 20 samples, the other operations too. The profile's
+  // first open is read before them and is none of them: an engine makes the origin's
+  // directory once.
+  const clock = () => read ??= (async () => {
     const on = await page(false);
     try {
       const first = await call(on, 'clock', `${dev ? 'dev-' : ''}${tag}-first`, path, 1, false);
@@ -69,21 +92,24 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
       return {open: most.made, close: most.close, readings: {first: Math.round(first.made[0]), ...Object.fromEntries(Object.entries(times).map(([name, list]) => [name, three(list)]))}};
     } finally { await on.close().catch(() => {}); }
   })();
-  let bounds = {};
   async function page(focused, auto) {
     const made = await context.newPage();
-    await made.goto(`${origin}owner?${focused ? 'focused&' : ''}${auto ?? ''}`);
+    // The driver's own limit on a page's load is the guard too.
+    made.setDefaultTimeout(guard);
+    await made.goto(`${origin}owner?${focused ? 'focused&' : ''}${stall?.page() ?? ''}${auto ?? ''}`);
     await made.waitForFunction(() => window.rig);
     return made;
   }
   const start = (on, name, kind, more) => call(on, 'start', name, {module, path, ...bounds, ...more, ...kind});
-  const granted = async (on, reason, ms = wait) => {
-    if (await call(on, 'until', true, ms)) return;
+  // A grant is refused at a word that is a refusal, and hung where no word came.
+  const granted = async (on, reason) => {
+    const came = await call(on, 'until', true, hang);
+    if (came) return;
     const {events, posted} = await call(on, 'log');
-    throw Error(`${reason} (its owner said ${JSON.stringify(events.slice(-2))} and posted ${posted.slice(-4)})`);
+    throw Object.assign(Error(`${reason} (its owner said ${JSON.stringify(events.slice(-2))} and posted ${posted.slice(-4)})`), {hung: came === null});
   };
   const lost = async (on, reason) => {
-    if (!await call(on, 'until', false, wait)) throw Error(reason);
+    if (!await call(on, 'until', false, hang)) throw hung(reason);
   };
   const reads = async (on, keys, reason) => {
     const read = await call(on, 'has', keys), missing = keys.filter((_, at) => read.found[at] !== true);
@@ -91,42 +117,45 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     return read.ms / keys.length;
   };
   const lock = name => `exact-store:${name}`;
-  // Waits, within the bound, until the page's log passes `test`, and returns that log.
-  const settles = async (on, test, reason, ms = wait) => {
-    for (const end = performance.now() + ms; ; await sleep(10)) {
+  // Waits until the page's log passes `test`, and returns that log.
+  const settles = async (on, test, reason) => {
+    for (const end = performance.now() + hang; ; await sleep(10)) {
       const log = await call(on, 'log');
       if (await test(log)) return log;
-      if (performance.now() > end) throw Error(`${reason} (its owner said ${JSON.stringify(log.events.slice(-3))} and posted ${log.posted.slice(-4)})`);
+      if (performance.now() > end) throw hung(`${reason} (its owner said ${JSON.stringify(log.events.slice(-3))} and posted ${log.posted.slice(-4)})`);
     }
   };
   const reached = (on, op, reason) => settles(on, log => log.gate === `${op} reached`, reason);
   const said = log => log.events.map(event => event.refusal ?? event.owned).join();
   const commits = log => log.posted.filter(op => op === 'commit').length;
-  // The page has its one request for the lock pending behind the owner: it has asked, and
-  // was told nothing.
+  // The page has its one request for the lock pending behind the owner's, which is held: it
+  // has asked, was granted nothing and was told nothing. A page granted the lock did not
+  // wait, whatever its worker then says, and its grant is the event that says so.
   const waits = async (on, name, reason) => {
-    const log = await settles(on, async log => log.events.length > 0 || (await call(on, 'locks', lock(name))).pending > 0, `${reason}: it did not wait for the lock`);
+    const behind = async () => (({held, pending}) => held === 1 && pending > 0)(await call(on, 'locks', lock(name)));
+    const log = await settles(on, async log => log.events.length > 0 || log.got.length > 0 || await behind(), `${reason}: it did not ask for the lock`);
+    if (log.got.length) throw Error(`${reason}: it was granted the lock`);
     if (log.events.length) throw Error(`${reason}: it was told ${JSON.stringify(log.events)}`);
   };
   // The page's rig, which listens behind its owner, has heard another page ask: the owner
   // heard it first.
   const asked = (on, reason) => settles(on, () => call(on, 'heard').then(heard => heard.includes('ask')), reason);
   const free = async (on, name, reason) => {
-    for (const end = performance.now() + wait; ; await sleep(10)) {
+    for (const end = performance.now() + hang; ; await sleep(10)) {
       const locks = await call(on, 'locks', lock(name));
       if (!locks.held && !locks.pending) return;
-      if (performance.now() > end) throw Error(`${reason}: the lock has ${JSON.stringify(locks)}`);
+      if (performance.now() > end) throw hung(`${reason}: the lock has ${JSON.stringify(locks)}`);
     }
   };
   // Each case has a fresh name and two fresh pages: A, which has the focus, and B, which is
   // visible and does not.
   async function pair(run, kinds = {}) {
-    const {open, close} = await clock();
-    bounds = {closing: Math.max(1000, Math.ceil(4 * close)), opening: Math.max(2000, Math.ceil(4 * open))};
-    wait = Math.max(wait, Math.ceil(4 * (open + close)));
     const name = `${dev ? 'dev-' : ''}${tag}-${++serial}`, a = await page(true), b = await page(false);
     try { return await run(name, a, b, kinds); }
-    finally { await Promise.all([a, b].map(each => each.close().catch(() => {}))); }
+    finally {
+      for (const each of stall ? [a, b] : []) stall.pages += await each.evaluate(() => window.stalled ?? 0).catch(() => 0);
+      await Promise.all([a, b].map(each => each.close().catch(() => {})));
+    }
   }
 
   // With no owner, the lease excludes: a second page's worker at the same epoch is `Busy`
@@ -144,7 +173,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   }
 
   // The store follows the focus. A commits strict batches, relaxed ones behind them and a
-  // relaxed batch whose reply the worker holds; B gains the focus and reads all of them.
+  // relaxed batch whose reply is still owed; B gains the focus and reads all of them.
   async function handover(name, a, b, kinds) {
     await start(a, name, kinds.a, {slow: true});
     await granted(a, 'A was not granted a store nobody held');
@@ -159,17 +188,22 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     }
     await start(b, name, kinds.b);
     await waits(b, name, 'B did not wait while A had the focus');
+    // The last batch is held at the gate, with the yield's barrier and close behind it, until
+    // A has heard the ask: its reply is owed as the yield begins, however quick the worker.
+    await call(a, 'gate', 'commit');
     await call(a, 'post', 30000, 1, 6400, false);
-    const held = (await call(a, 'sent'))[0].answer, before = commits(await call(a, 'log'));
+    const before = commits(await call(a, 'log'));
     await call(a, 'listen', lock(name));
     await call(a, 'signal', 'blur');
     const since = await call(b, 'signal', 'focus');
     await asked(a, 'B gained the focus and did not ask');
     // An owner without the focus posts its barrier as it hears the ask.
     if (commits(await call(a, 'log')) === before) throw Error('B gained the focus and asked: A kept it when asked');
+    const held = (await call(a, 'sent'))[0].answer;
+    await call(a, 'pass');
     await granted(b, 'B gained the focus and was not granted the store A yielded');
     const answered = (await call(a, 'sent'))[0].answer;
-    if (held !== 'pending' || answered !== 'ok') throw Error(`the batch whose reply was to be held was ${held} when B asked and then ${answered}`);
+    if (held !== 'pending' || answered !== 'ok') throw Error(`the batch whose reply was owed when B asked was ${held} then and ${answered} behind the yield`);
     const read = await reads(b, keys, 'after the handover B does not read rows A was acknowledged');
     const [from, to] = [await call(a, 'log'), await call(b, 'log')];
     if (from.events.at(-1).owned) throw Error('A was not told it lost the store');
@@ -202,14 +236,23 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     if ((await call(b, 'log')).said.length !== quiet) throw Error('B, hidden with its request pending, said it could be seen');
     await call(b, 'signal', 'show');
     await waits(b, name, 'B, shown again, did not wait while A could be seen');
-    const before = commits(await call(a, 'log'));
+    const before = commits(await call(a, 'log')), seen = list => list.filter(word => word === 'seen').length;
+    const answers = seen((await call(b, 'log')).said);
     await call(a, 'listen', lock(name));
+    await call(b, 'listen', lock(name));
     await call(a, 'signal', 'blur');
-    await settles(a, () => call(a, 'heard').then(heard => heard.includes('seen')), 'B, seen without the focus, did not answer an owner that said it had the store');
+    // B's rig hears `owned` behind its owner, which answers as it hears.
+    await settles(b, () => call(b, 'heard').then(heard => heard.includes('owned')), 'A, seen without the focus, was not heard to say it had the store');
+    if (seen((await call(b, 'log')).said) === answers) throw Error('B, seen without the focus, did not answer an owner that said it had the store');
+    await settles(a, () => call(a, 'heard').then(heard => heard.includes('seen')), 'B\'s answer to an owner that said it had the store was not heard');
     // A yield posts its barrier as the word is heard, and A's owner heard it before its rig.
     if (commits(await call(a, 'log')) !== before) throw Error('A, which could be seen, yielded to a page without the focus');
     const hidden = await call(a, 'signal', 'hide');
-    await granted(b, 'a hidden owner kept the store from a page that could be seen');
+    // Hidden, A posts its barrier and says `owned` again, and B answers again: behind that
+    // answer, which A's owner heard first, the yield's barrier is posted too.
+    await settles(a, () => call(a, 'heard').then(heard => seen(heard) > 1), 'B did not answer a hidden owner that said it had the store');
+    if (commits(await call(a, 'log')) !== before + 2) throw Error('a hidden owner kept the store from a page that could be seen');
+    await granted(b, 'B was not granted the store a hidden owner yielded');
     after.shownFirst = (await call(b, 'log')).events[0].at - hidden;
     await reads(b, [1, 2], 'B does not read what a hidden owner was acknowledged');
     const {loose} = await call(a, 'log');
@@ -233,7 +276,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // A is hidden, and shown again with the focus while its close is in flight: the yield
   // ends, B is granted, A asks again and B, which has no focus, gives the store back.
   async function shownAgain(name, a, b, kinds) {
-    await start(a, name, kinds.a, {grace: 50, closing: 1e8});
+    await start(a, name, kinds.a, {grace: 50});
     await granted(a, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
     await start(b, name, kinds.b);
@@ -350,7 +393,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     const told = {};
     for (const [round, barrier, late] of [['taken'], ['refused', 'Busy'], ['behind', undefined, true]]) {
       await call(a, 'signal', 'focus');
-      await start(a, `${name}-${round}`, kinds.a, {grace: 60000, barrier});
+      await start(a, `${name}-${round}`, kinds.a, {grace: 1e8, barrier});
       await granted(a, 'A was not granted a store nobody held');
       await call(a, 'put', 1, 1, false);
       // The hide and the batch behind it are one task of the page: no reply comes between them.
@@ -378,8 +421,8 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await start(a, name, kinds.a, {grace});
     await granted(a, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
-    await call(a, 'signal', 'hide');
-    await call(a, 'signal', 'seen');
+    // The hide and the page seen again are one task of the page: no timer runs between them.
+    await a.evaluate(() => (window.rig.signal('hide'), void window.rig.signal('seen')));
     // The grace's timer has run: a yield posts its barrier at once, behind the page's
     // commit and the barrier of the hide.
     await call(a, 'after', grace);
@@ -418,10 +461,11 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
 
   // An open that is never answered: the worker is ended behind the owner's back while its
   // open waits. At the bound the owner ends it, tells the page, releases the lock and asks again.
-  // The bound is one and a half times the engine's slowest open, so the open behind it,
-  // whose bound is doubled, has three times that.
+  // An open behind it that outlasts its bound, which is doubled each time, is ended there
+  // too, and one whose worker was ended in its open can meet that worker's lease: each such
+  // round is one worker and one word, and the last is granted.
   async function silentOpen(name, a, b, kinds) {
-    const silent = Math.max(300, Math.ceil(1.5 * (await clock()).open));
+    const silent = 300;
     await start(a, name, kinds.a, {silent, opening: 200, gate: 'open'});
     await reached(a, 'open', 'A did not post an open');
     await call(a, 'kill');
@@ -430,17 +474,17 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     if (!(await call(a, 'log')).events.length) throw Error(`A's open was never answered and its owner did not notice in ${silent} ms`);
     await call(a, 'after', 200);
     const log = await settles(a, log => log.events.at(-1)?.owned, 'A was not granted the store behind an open that was never answered');
-    // An open that outlasts a doubled bound is ended there too: each attempt is one worker
-    // and one `HostFailure`, and the last is granted.
     const failures = log.events.length - 1;
-    if (!/^(HostFailure,)+true$/.test(said(log)) || log.workers.length !== failures + 1 || log.ended.length !== failures) {
+    if (!/^HostFailure,((HostFailure|Busy),)*true$/.test(said(log)) || log.workers.length !== failures + 1 || log.ended.length !== failures) {
       throw Error(`behind an open that was never answered A said ${said(log)} over ${log.workers.length} workers`);
     }
     return said(log);
   }
 
   // A worker that fails under a grant, by the engine's own `error` event: the reply owed is
-  // unknown, the page is told once, and the owner asks again and opens a new worker.
+  // unknown, the page is told once, and the owner asks again and opens a new worker. Where
+  // the failed worker's lease outlasts the new grant's `opening`, that grant is given up as
+  // `Busy` and asked for again: one worker and one word each.
   async function failedWorker(name, a, b, kinds) {
     await start(a, name, kinds.a, {path: `${dev ? '/dev' : ''}/tests/failing-worker.mjs`, opening: 200});
     await granted(a, 'A was not granted a store nobody held');
@@ -453,8 +497,8 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await call(a, 'after', 200);
     const log = await settles(a, log => log.events.at(-1)?.owned && log.events.length > 1, 'A did not ask again behind a worker that failed');
     await reads(a, [1], 'A does not read its row under the grant behind a failed worker');
-    if (said(log) !== 'true,false,true' || log.workers.length !== 2) throw Error(`behind a worker that failed A said ${said(log)} over ${log.workers.length} workers`);
-    return said(log);
+    if (!/^true,false,(Busy,)*true$/.test(said(log)) || log.workers.length !== log.events.length - 1) throw Error(`behind a worker that failed A said ${said(log)} over ${log.workers.length} workers`);
+    return said(log).replaceAll('Busy,', '');
   }
 
   // A worker that fails in a grant's open, as one whose script does not load: the grant is
@@ -473,15 +517,16 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     // each wait for a word is one worker's failure and no wait of the owner's.
     await settles(a, log => log.events.length > 1, 'A asked again behind a worker that failed in its open and was told nothing of it');
     await call(a, 'after', 2 * opening);
-    const log = await settles(a, log => log.events.length > 2, 'A asked again behind a worker that failed in its open and was told nothing of the next');
+    // The first three words are read, however many more the owner was told by then.
+    const log = await settles(a, log => log.events.length > 2, 'A asked again behind a worker that failed in its open and was told nothing of the next'), three = said({events: log.events.slice(0, 3)});
     const apart = [0, 1].map(at => Math.round(log.asked[at + 1] - log.events[at].at));
     if (apart[0] < opening - 5) throw Error(`A asked again ${apart[0]} ms behind a worker that failed in its open, sooner than its bound of ${opening}`);
-    if (said(log) !== 'HostFailure,HostFailure,HostFailure' || apart[1] < 2 * opening - 5) {
-      throw Error(`behind a worker that failed in its open A said ${said(log)} and asked again ${apart} ms behind the first two, where the wait behind a second failure is doubled`);
+    if (three !== 'HostFailure,HostFailure,HostFailure' || apart[1] < 2 * opening - 5) {
+      throw Error(`behind a worker that failed in its open A said ${three} and asked again ${apart} ms behind the first two, where the wait behind a second failure is doubled`);
     }
     await call(a, 'end');
     await free(a, name, 'ended behind a worker that failed in its open, A left the lock');
-    return {said: said(first), apart};
+    return {said: said({events: first.events.slice(0, 1)}), apart};
   }
 
   // A worker that fails at a destroy's close: the destroy goes on in one more worker.
@@ -504,11 +549,10 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // The close is held at the gate, and the first worker goes on until the second's destroy
   // has been answered once. The owner's bound on the close is waited out behind `after`, and
   // the destroy is then read as posted. Its first answer is a new worker's, however long that
-  // takes to start: the wait for it ends at that answer or at the owner's own bound on a
-  // reply, which answers the destroy, and no clock of the case's stands for either.
+  // takes to start: the wait for it ends at that answer, or where that worker fails.
   async function destroyLagged(name, a, b, kinds) {
-    const closing = 60, silent = 10000;
-    await start(a, name, {lag: true, opening: 1e8, closing, silent, ...kinds.a});
+    const closing = 60;
+    await start(a, name, {lag: true, closing, ...kinds.a});
     await granted(a, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
     await call(a, 'gate', 'close');
@@ -516,8 +560,8 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await call(a, 'after', closing);
     const {workers} = await call(a, 'log');
     if (workers.length !== 2 || !workers[1].includes('destroy')) throw Error(`a destroy behind a close that did not reply was not posted to a second worker ${closing} ms later: its workers were posted ${JSON.stringify(workers)}`);
-    const first = await settles(a, log => log.answered.includes('destroy') || log.destroyed !== 'pending', 'a destroy posted to a second worker was answered by nothing, the worker or its owner\'s bound', silent + wait);
-    if (!first.answered.includes('destroy')) throw Error(`a destroy posted to a second worker was not answered by it: at its bound the owner answered ${first.destroyed}`);
+    const first = await settles(a, log => log.answered.includes('destroy') || log.destroyed !== 'pending', 'a destroy posted to a second worker was not answered');
+    if (!first.answered.includes('destroy')) throw Error(`a destroy posted to a second worker was not answered by it: its owner answered ${first.destroyed}`);
     await call(a, 'release');
     const log = await settles(a, log => log.destroyed !== 'pending', 'a destroy behind a close that did not reply was not answered'), answered = log.destroyed;
     if (answered !== 'ok' || log.workers.length !== 2 || log.ended.length !== 2) {
@@ -533,10 +577,12 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // A destroy that is never answered: at the bound it is unknown, the owner is ended and
   // the lock released. Nothing reached the worker, so the store is whole.
   async function destroySilent(name, a, b, kinds) {
-    // The bound is the open's too, so it is three times the engine's slowest open.
-    const silent = Math.max(1000, Math.ceil(3 * (await clock()).open));
-    await start(a, name, {...bounds, silent, ...kinds.a});
-    await granted(a, 'A was not granted a store nobody held');
+    // The bound is the open's too. An open that outlasts it is given up and asked for again
+    // after `opening`, with the bound doubled, until one is granted: the destroy's bound is
+    // then the one stated, and the grant is whichever word says `owned`.
+    const silent = 1000;
+    await start(a, name, {silent, opening: 200, ...kinds.a});
+    await settles(a, log => log.events.at(-1)?.owned, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
     await start(b, name, kinds.b);
     await call(a, 'gate', 'destroy');
@@ -553,7 +599,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // `end()` while a yield is in flight: when that yield completes, the owner, which is
   // ending, asks for nothing, on the channel or of the lock.
   async function endsInYield(name, a, b, kinds) {
-    await start(a, name, kinds.a, {closing: 1e8});
+    await start(a, name, kinds.a);
     await granted(a, 'A was not granted a store nobody held');
     await start(b, name, kinds.b);
     await waits(b, name, 'B did not wait while A had the focus');
@@ -564,9 +610,13 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await call(b, 'signal', 'blur');
     await call(a, 'signal', 'focus');
     await call(b, 'listen', lock(name));
-    const quiet = await call(a, 'log'), ended = call(a, 'end');
-    await call(a, 'pass');
-    await ended;
+    // The end and the close let through are one task of the page, in that order.
+    const quiet = await call(a, 'log');
+    await a.evaluate(() => {
+      const ended = window.rig.end();
+      window.rig.pass();
+      return ended;
+    });
     // An owner that is ending asks for nothing: what it posted and asked is in its own log.
     const mine = await call(a, 'log');
     if (mine.said.length !== quiet.said.length || mine.asked.length !== quiet.asked.length) {
@@ -615,7 +665,8 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   }
 
   // An owner that stops. A's worker is ended with no close, at a freeze, and A's page is
-  // closed with no event, `times` each: B is granted and opens within the bounded retry.
+  // closed with no event, `times` each: B is granted and opens, sending its open again while
+  // the lease of A's worker outlasts it.
   // Once the end of A's worker lags its lock, as a browser's close of an ended page's
   // handles can, until B's first open there has been answered `Busy` and sent again.
   async function stops(name, a, b, kinds, times = 20) {
@@ -627,7 +678,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
         await start(from, name, kinds.a, {lag: lagged});
         await granted(from, `A was not granted the store in round ${round}`);
         await call(from, 'put', round);
-        await start(b, name, kinds.b, lagged ? {opening: 1e8} : {});
+        await start(b, name, kinds.b);
         await waits(b, name, `B did not wait while A had the store in round ${round}`);
         const began = performance.now(), stopped = `B was granted the lock of an owner that stopped and did not open (round ${round}, ${closed ? 'a closed page' : lagged ? 'a worker whose end lagged' : 'a frozen page'})`;
         if (closed) await from.close({runBeforeUnload: false});
@@ -655,7 +706,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
   // while A is away, and A asks again when it is shown. Then the cache, by events the page
   // dispatches: A lets go at `pagehide` and asks again at `pageshow`.
   async function navigation(name, unused, b, kinds) {
-    const a = await page(true, `auto=${name}&options=${encodeURIComponent(JSON.stringify({module, path, ...kinds.a}))}`);
+    const a = await page(true, `auto=${name}&options=${encodeURIComponent(JSON.stringify({module, path, ...bounds, ...kinds.a}))}`);
     try {
       const engine = await reasons(a);
       await granted(a, 'a page that opens its store as it loads was not granted it');
@@ -687,7 +738,7 @@ export function ownerSuite({context, origin, dev, tag, module = '/owner.mjs', wa
     await start(a, name, kinds.a);
     await granted(a, 'A was not granted a store nobody held');
     await call(a, 'put', 1);
-    await start(b, name, kinds.b, {opening: 1e8});
+    await start(b, name, kinds.b);
     // B waits for the lock, or, where A holds none, has it and a worker whose open is `Busy`.
     const waiting = async () => (await call(b, 'locks', lock(name))).pending === 1;
     await settles(b, async log => log.workers.length > 0 || await waiting(), 'B neither waited for the lock nor was granted it');
