@@ -3,6 +3,7 @@ import { frameSchema } from './frame-schema.mjs';
 import { encodeFrame,decodeFrame } from './tests/frame-codec.mjs';
 import { WebDevice,fixture } from './check/exact_gpu_web.js';
 import { decodeReplies } from './replies.mjs';
+import { hash } from './ring.mjs';
 const assert=(ok,why)=>{if(!ok)throw Error(why);};
 function checksum(bytes) {
   let h=0xcbf29ce484222325n;for(const b of bytes.subarray(0,-8))h=BigInt.asUintN(64,(h^BigInt(b))*0x100000001b3n);
@@ -24,6 +25,13 @@ function corpus(bytes,allCuts=false) {
   for(const end of allCuts?Array.from({length:bytes.length-8},(_,i)=>i):[0,8,16,bytes.length-9])cases.push({name:`truncated:${end}`,bytes:checksum(new Uint8Array([...bytes.subarray(0,end),...new Uint8Array(8)]))});
   const trailing=new Uint8Array(bytes.length+1);trailing.set(bytes.subarray(0,-8));cases.push({name:'trailing',bytes:checksum(trailing)});
   return cases.map(c=>({...c,arenaLength:decodeFrame(bytes,true).bytes.length}));
+}
+function live(c) {
+  const bytes=c.bytes.slice(),view=new DataView(bytes.buffer);
+  if(bytes.length>=8)view.setUint32(4,frameSchema.version+0x80000000,true);
+  const end=bytes.length-8,headers=end-c.arenaLength;
+  if(headers>=8)view.setBigUint64(end,hash(bytes.subarray(0,headers)),true);
+  return bytes;
 }
 async function drain(d,id) {
   const all=[];
@@ -58,8 +66,8 @@ async function entry(mode,seed='',steady=false) {
     [GPURenderPassEncoder.prototype,['setPipeline','setBindGroup','setVertexBuffer','setIndexBuffer','setViewport','setScissorRect','draw','drawIndexed','drawIndirect','drawIndexedIndirect','end']]])for(const name of names){const f=proto[name];proto[name]=function(...args){calls++;return f.apply(this,args);};restores.push(()=>proto[name]=f);}
   try {
     for(const [i,c] of frames.entries()) {
-      const id=BigInt(i+2),token=mode==='encoded'?await d.encode_fixture(1,steady?17:0,4):null;
-      if(token){Object.assign(testAccess(d).encoded.get(token),{bytes:c.bytes,arenaLength:c.arenaLength});if(testAccess(d).validator)testAccess(d).validator.prepare=()=>null;}
+      const id=BigInt(i+2),token=mode!=='bytes'?await d.encode_fixture(1,steady?17:0,4):null;
+      if(token){Object.assign(testAccess(d).encoded.get(token),{bytes:mode==='live'?live(c):c.bytes,arenaLength:c.arenaLength});if(testAccess(d).validator)testAccess(d).validator.prepare=()=>null;}
       const before=calls;
       if(token)d.submit_encoded(id,token);else d.submit_bytes(id,c.bytes);
       const replies=await drain(d,id);
@@ -76,5 +84,5 @@ async function entry(mode,seed='',steady=false) {
   } finally {restores.forEach(f=>f());}
   return {cases:frames.length,replies:frames.length,partialCases,zeroCalls:mode==='bytes',usableAfterEach:true,repaired:true};
 }
-export async function malformed(seed=''){return {bytes:await entry('bytes',seed),encoded:await entry('encoded',seed),steadyBytes:await entry('bytes',seed,true),steadyEncoded:await entry('encoded',seed,true)};}
+export async function malformed(seed=''){return {bytes:await entry('bytes',seed),encoded:await entry('encoded',seed),live:await entry('live',seed),steadyBytes:await entry('bytes',seed,true),steadyEncoded:await entry('encoded',seed,true),steadyLive:await entry('live',seed,true)};}
 window.malformedChecks=malformed;

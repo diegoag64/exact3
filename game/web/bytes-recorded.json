@@ -5,30 +5,44 @@
   },
   "stable": {
     "total": 173123,
-    "grow": []
+    "grow": [
+      {"bytes": 661, "for": "a live frame's wire and the ring's kept plans"}
+    ]
   },
   "lantern-field": {
     "total": 209841,
-    "grow": []
+    "grow": [
+      {"bytes": 646, "for": "a live frame's wire and the ring's kept plans"}
+    ]
   },
   "lantern-field-stable": {
     "total": 248514,
-    "grow": []
+    "grow": [
+      {"bytes": 611, "for": "a live frame's wire and the ring's kept plans"}
+    ]
   },
   "sounding-nightly": {
     "total": 194061,
-    "grow": []
+    "grow": [
+      {"bytes": 514, "for": "a live frame's wire and the ring's kept plans"}
+    ]
   },
   "sounding-stable": {
     "total": 226721,
-    "grow": []
+    "grow": [
+      {"bytes": 633, "for": "a live frame's wire and the ring's kept plans"}
+    ]
   },
   "belfry-nightly": {
     "total": 265725,
-    "grow": []
+    "grow": [
+      {"bytes": 618, "for": "a live frame's wire and the ring's kept plans"}
+    ]
   },
   "belfry-stable": {
     "total": 308156,
-    "grow": []
+    "grow": [
+      {"bytes": 779, "for": "a live frame's wire and the ring's kept plans"}
+    ]
   }
 }

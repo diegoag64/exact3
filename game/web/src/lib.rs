@@ -220,7 +220,7 @@ impl Session {
         let done = self
             .session
             .detach(ViewId(id))
-            .map(|frame| self.encode(frame));
+            .map(|frame| self.encode(frame, false));
         self.code(done)
     }
 
@@ -319,9 +319,10 @@ impl Session {
         self.code(done)
     }
 
-    /// Leaves `frame` encoded in the output, for the binding to submit.
+    /// Leaves `frame` encoded in the output, for the binding to submit: in the
+    /// live form when `live`, which is read only in the worker that made it.
     #[doc(hidden)]
-    pub fn encode(&mut self, frame: Frame) {
+    pub fn encode(&mut self, frame: Frame, live: bool) {
         use Command::*;
         self.arena = frame.bytes.len() as u32;
         self.staged = frame.commands.iter().any(|c| {
@@ -338,7 +339,11 @@ impl Session {
                     | CreateRenderPipeline(..)
             )
         });
-        self.output = exact_gpu_device::encode(&frame);
+        if live {
+            frame.encode_live(&mut self.output);
+        } else {
+            self.output = exact_gpu_device::encode(&frame);
+        }
     }
 
     /// Encodes what was made since the last frame, then the frame, for the binding
@@ -346,7 +351,7 @@ impl Session {
     #[inline]
     pub fn frame(&mut self, id: u32, phase: f32) -> u32 {
         let done = self.session.frame(ViewId(id), phase);
-        let done = done.map(|(frame, _)| self.encode(frame));
+        let done = done.map(|(frame, _)| self.encode(frame, cfg!(target_arch = "wasm32")));
         self.code(done)
     }
     /// Reports the renderer's rectangles and visible colour counts, without advancing.

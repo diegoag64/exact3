@@ -1,5 +1,5 @@
 import { decodeRefusal } from './refusal.mjs';
-import { bindEncoder, encodeWire } from './ring/ring.mjs';
+import { bindEncoder, encodeWire, recordedFrame } from './ring/ring.mjs';
 import { decodeReplies } from './ring/shared/replies.mjs';
 import { decodeReport, encode } from './wire.mjs';
 import { record } from './record.mjs';
@@ -75,7 +75,7 @@ const advance = n => { invoke('advance', BigInt(n)); ran(n); };
 const turn = () => { const o = output(), v = new DataView(o.buffer, o.byteOffset, o.byteLength); return { draw: o[0] & 1, rest: o[0] & 2, phase: v.getFloat32(1, true), ticks: v.getUint32(5, true) }; };
 async function draw(phase, inspect = true) {
   submitFrame(++submission, 0, phase);
-  const digest = inspect ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', output()))].map(b => b.toString(16).padStart(2, '0')).join('') : null;
+  const digest = inspect ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', recordedFrame(output(), wasm.output_arena_len(pointer))))].map(b => b.toString(16).padStart(2, '0')).join('') : null;
   if (!await drain()) return;
   if (!inspect) return;
   invoke('report', 0, phase); const report = decodeReport(output()), s = state();

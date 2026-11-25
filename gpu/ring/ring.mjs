@@ -5,6 +5,7 @@ const visitCommand=readCommand;
 const fail = why => { throw Error(`${why}; fix: validate a complete frame in the current generation`); };
 const number = value => { const n=Number(value); if(!Number.isSafeInteger(n)) fail('integer exceeds JavaScript range'); return n; };
 const bytesOf = input => ArrayBuffer.isView(input) ? new Uint8Array(input.buffer,input.byteOffset,input.byteLength) : new Uint8Array(input);
+const equal = (a,b) => { if(a.length!==b.length)return false;for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;return true; };
 export function hash(bytes) {
   let lo=0x84222325, hi=0xcbf29ce4;
   for(const byte of bytes) {
@@ -41,7 +42,9 @@ class FrameReader {
     this.bytes=bytesOf(input);this.view=new DataView(this.bytes.buffer,this.bytes.byteOffset,this.bytes.byteLength);this.at=0;this.end=this.bytes.length-8;
     if(this.bytes.length<32)fail('truncated frame');
     if(!encoded&&this.view.getBigUint64(this.end,true)!==hash(this.bytes.subarray(0,this.end)))fail('checksum mismatch');
-    if(String.fromCharCode(...this.blob(4))!==frameMagic||this.u32()!==frameVersion)fail('wire version');
+    if(String.fromCharCode(...this.blob(4))!==frameMagic)fail('wire version');
+    const version=this.u32();this.live=version===(frameVersion+0x80000000);
+    if(version!==frameVersion&&!(encoded&&this.live))fail('wire version');
   }
   fail(why){fail(why);}
   safe(n){return number(n);}
@@ -56,6 +59,18 @@ class FrameReader {
 }
 Object.freeze(FrameReader.prototype);
 Object.freeze(FrameReader);
+/** A drawing comparison records the whole frame, removing only the local mark.
+ * The caller supplies the arena length from the encoder that owns these bytes.
+ */
+export function recordedFrame(input,arenaLength) {
+  const bytes=bytesOf(input),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  if(view.getUint32(4,true)===frameVersion)return bytes;
+  const r=new FrameReader(bytes,true),end=r.end-arenaLength-8;
+  r.take(end-r.at);if(r.length()!==arenaLength)fail('encoder arena length');
+  if(view.getBigUint64(r.end,true)!==hash(bytes.subarray(0,r.at)))fail('checksum mismatch');
+  const out=bytes.slice(),v=new DataView(out.buffer);v.setUint32(4,frameVersion,true);
+  v.setBigUint64(r.end,hash(out.subarray(0,r.end)),true);return out;
+}
 const choice=v=>v.name.replace(/([a-z])([A-Z])/g,'$1-$2').toLowerCase();
 const format=v=>v.name.toLowerCase().replace('srgb','-srgb');
 const scalar=v=>{const b=new ArrayBuffer(4),d=new DataView(b);d.setUint32(0,v,true);return d.getFloat32(0,true);};
@@ -83,6 +98,7 @@ export function bindEncoder(raw,module,options={}) {
 export class RingDevice {
   #raw;#epoch;#validator;#request;#objects;#surfaces;#replies;#waiting;#staged;#tasks;#dead;#closed;#loss;#recovery;
   #encoded=new WeakMap();
+  #plan;#previous;
   #module;
   // Test seam.
   /** Builds a local fixture token. No bytes or encoder memory are exposed to its caller. */
@@ -128,7 +144,7 @@ export class RingDevice {
   #watch(raw) {
     this.#loss=raw.lost.then(()=>{
       if(this.#raw!==raw||this.#dead||this.#closed)return;
-      this.#dead=true;this.#encoded=new WeakMap();
+      this.#dead=true;this.#encoded=new WeakMap();this.#plan=this.#previous=null;
       const pending=[...(this.#staged?[this.#staged]:[]),...this.#waiting];
       this.#staged=null;this.#waiting=[];this.#validator?.finish(false);
       for(const p of pending)this.#reply(p.id,{name:'Refused',refusal:{command_index:0,reason:'device lost before commit; fix: recover and resubmit'}});
@@ -176,9 +192,15 @@ export class RingDevice {
   #encodedFrame(work) {
     const r=new FrameReader(work.bytes,true),count=r.length(),end=r.end-work.encoded.arenaLength-8;
     if(end<r.at||count>(end-r.at)/4)fail('encoder frame bounds');
-    r.at=end;const bytes=r.blob(r.length());if(r.at!==r.end)fail('trailing bytes');
+    r.at=end;const length=r.length();
+    if(length!==work.encoded.arenaLength)fail('encoder arena length');
+    const header=r.bytes.subarray(0,r.at),checksum=r.view.getBigUint64(r.end,true);
+    const matches=p=>r.live&&p?.checksum===checksum&&equal(header,p.header);
+    const plan=matches(this.#plan)?this.#plan:matches(this.#previous)?this.#previous:null;
+    if(r.live&&!plan&&checksum!==hash(header))fail('checksum mismatch');
+    const bytes=r.blob(length);if(r.at!==r.end)fail('trailing bytes');
     r.at=16;r.end=end;
-    return {reader:r,commands:[],count,bytes,direct:true,staging:work.encoded.staging};
+    return {reader:r,commands:[],count,bytes,direct:true,staging:work.encoded.staging,header,checksum,plan};
   }
   #visit(r,s) {visitCommand(r.u32(),r,s);}
   #checkCommand(c,s,overlay) {
@@ -239,7 +261,13 @@ export class RingDevice {
       const refusal=this.#validator?.prepare(bytes,id);
       if(refusal){this.#reply(id,{name:'Refused',refusal});return;}
       work.objects=staged;work.ready=false;
-      if(work.encoded){work.frame=this.#encodedFrame(work);this.#finish(work);return;}
+      if(work.encoded){
+        const frame=work.frame=this.#encodedFrame(work);
+        if(frame.plan)work.resume=()=>frame.plan.run(frame.bytes,id,work);
+        work.previous=frame.plan===this.#plan?this.#previous:this.#plan;
+        this.#plan=this.#previous=null;this.#finish(work);return;
+      }
+      this.#plan=this.#previous=null;
       const frame=this.#scan(bytes);this.#preflight(frame);work.frame=frame;
       const scopes=[];
       for(const c of frame.commands) {
@@ -291,6 +319,15 @@ export class RingDevice {
         if(kind==='RenderPipeline')this.#reply(work.id,{name:'PipelineReady',handle:{index,generation:entry.generation}});
       }
       this.#validator?.finish(true);work.committed=true;this.#reply(work.id,{name:'Committed'});
+      const frame=work.frame;
+      // Only an uninterrupted local stream retains resolved handles. A byte-for-byte
+      // header match includes the arena length; payload bytes remain this turn's.
+      // Two layouts cover alternating upload ranges without an unbounded cache.
+      if(frame.reader.live&&!frame.staging&&!frame.commands.some(c=>c&&['Destroy','ReadTexture'].includes(c.name))){
+        this.#plan=frame.plan??{header:frame.header.slice(),checksum:frame.checksum,run:work.resume};
+        this.#previous=work.previous;
+        work.previous=null;
+      }
     } catch(e) {
       for(const entries of work.objects.values())for(const entry of entries.values())entry.value?.destroy?.();
       this.#validator?.finish(false);this.#reply(work.id,{name:'Fault',command_index:null,reason:`${e}; frame may have run part-way; applied ${work.written??0} write bytes and ${work.submitted??0} command buffers; creations unpublished; fix: repair the frame before resubmitting`});
@@ -339,7 +376,7 @@ export class RingDevice {
   #execute(frame,id,staged=new Map(),scopes=[],work={}) {
     const get=(kind,h)=>this.#lookup(kind,h,staged).value;let encoder,passId;
     const overlay=frame.direct?new Map():staged;
-    const s={frame,index:0,run:true,pass:null,direct:frame.direct,defer:frame.staging?[]:null,ref:(kind,index,g)=>this.#reference(kind,index,g,overlay)};
+    const s={frame,index:0,run:true,pass:null,direct:frame.direct,defer:frame.direct?[]:null,ref:(kind,index,g)=>this.#reference(kind,index,g,overlay)};
     const textures=new Map();
     const flush=()=>{if(encoder){this.#raw.queue.submit([encoder.finish()]);work.submitted=(work.submitted??0)+1;encoder=undefined;}};
     const abandon=()=>{if(s.pass&&typeof s.pass.end==='function')try{s.pass.end();}catch{}s.pass=null;encoder=undefined;};
@@ -376,7 +413,7 @@ export class RingDevice {
       const pass=s.pass;this.#checkCommand(c,s,overlay);s.pass=pass;
       this.#preflightCommand(c,frame,textures,this.#raw.limits,h=>textures.get(h.index)??this.#lookup('Texture',h,staged).desc);
       if(createKind(c)) {
-        if(!s.defer)fail('encoder creation metadata');
+        if(!frame.staging)fail('encoder creation metadata');
         this.#stage(c,frame,staged,scopes,s.index);this.#insert(overlay,createKind(c),c.handle.index,staged.get(createKind(c)).get(c.handle.index));return;
       }
       if(s.defer){s.defer.push(()=>command(c));if(c.name==='BeginRenderPass')s.pass=true;if(c.name==='EndRenderPass')s.pass=null;}
@@ -387,7 +424,10 @@ export class RingDevice {
       for(;s.index<frame.count;s.index++)this.#visit(r,s);
       if(r.at!==r.end)fail('trailing command bytes');
       if(s.pass)fail('unterminated render pass');
-      return ()=>{try{if(s.defer)for(const action of s.defer)action();flush();}catch(e){abandon();throw e;}};
+      return (bytes=frame.bytes,next=id,nextWork=work)=>{
+        frame.bytes=bytes;id=next;work=nextWork;
+        try{for(const action of s.defer)action();flush();}catch(e){abandon();throw e;}
+      };
     }
     for(;s.index<frame.offsets.length;s.index++){r.at=frame.offsets[s.index];this.#visit(r,s);}
     flush();}catch(e){abandon();throw e;}
@@ -431,5 +471,5 @@ export class RingDevice {
     }catch(e){raw?.destroy();throw e;}
     finally{if(this.#recovery===attempt)this.#recovery=null;}
   }
-  free(){if(this.#closed)return;this.#closed=true;this.#recovery=null;this.#encoded=new WeakMap();this.#raw.destroy();this.#validator?.free();this.#validator=null;this.#objects.clear();this.#waiting=[];this.#staged=null;}
+  free(){if(this.#closed)return;this.#closed=true;this.#recovery=null;this.#plan=this.#previous=null;this.#encoded=new WeakMap();this.#raw.destroy();this.#validator?.free();this.#validator=null;this.#objects.clear();this.#waiting=[];this.#staged=null;}
 }

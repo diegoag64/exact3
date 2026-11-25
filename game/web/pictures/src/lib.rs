@@ -60,7 +60,8 @@ pub fn absent(s: &mut Session) -> u32 {
 /// arrival to the device, encoded, which draws nothing (`Session::upload`).
 pub fn upload(s: &mut Session) -> u32 {
     let done = s.shared().upload();
-    let done = done.map(|frame| s.encode(frame));
+    // An upload is submitted as bytes and its digest compared across hosts: the recorded form.
+    let done = done.map(|frame| s.encode(frame, false));
     s.done(done)
 }
 

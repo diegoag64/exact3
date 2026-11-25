@@ -17,7 +17,9 @@ const requestFrame = cb => testingClock ? 0 : requestAnimationFrame(cb);
 const nativeAdvance = advance;
 `);
   worker = worker.replaceAll('performance.now()', 'clockNow()').replace('fakeTime : clockNow()', 'fakeTime : performance.now()').replaceAll('requestAnimationFrame(now =>', 'requestFrame(now =>');
-  worker = worker.replace('const digest = inspect ?', 'if (inspect) counts.frame = [...output()]; const digest = inspect ?');
+  // A recording owns a copy for inspection; it is outside the ring's handoff.
+  const capture = '(() => { counts.recording = true; try { const frame = recordedFrame(output(), wasm.output_arena_len(pointer)); counts.frame = [...frame]; return frame; } finally { counts.recording = false; } })()';
+  worker = worker.replace('recordedFrame(output(), wasm.output_arena_len(pointer))', capture);
   worker = worker.replace('async function live(now) {', 'async function live(now) { counts.callbacks++;');
   worker = worker.replace('if (!turned.rest) schedule();', `if (counts.wakeCallbacks?.length < 2) counts.wakeCallbacks.push({ ticks: counts.ticks - counts.wakeStart, time: now });
   if (captureResume === 'next') { counts.firstResumed = state(); held = true; captureResume = false; }
@@ -34,8 +36,14 @@ const nativeAdvance = advance;
   worker = worker.replace('held = options.held ?? false;', `
       const slice = Uint8Array.prototype.slice;
       Uint8Array.prototype.slice = function(...args) {
-        if (this.buffer === wasm.memory.buffer) { counts.copies++; counts.copied += this.byteLength; }
-        return slice.apply(this, args);
+        const result = slice.apply(this, args);
+        if (!counts.recording && this.buffer === wasm.memory.buffer) {
+          const end = wasm.output(pointer) + wasm.output_len(pointer) - 8, start = end - wasm.output_arena_len(pointer);
+          const first = Math.trunc(Number(args[0]) || 0), from = this.byteOffset + Math.min(this.length, first < 0 ? Math.max(0, this.length + first) : first);
+          const bytes = Math.max(0, Math.min(end, from + result.length) - Math.max(start, from));
+          if (bytes) { counts.copies++; counts.copied += bytes; }
+        }
+        return result;
       };
       const submit = submitFrame, poll = device.poll.bind(device);
       submitFrame = (...args) => { counts.submits++; const result = submit(...args); counts.arena = wasm.output_arena_len(pointer); return result; };
@@ -90,6 +98,7 @@ const nativeAdvance = advance;
       return { blocks, framesPerBlock: 50, warmup: 100, includes: 'advance + frame + synchronous submit; GPU drain outside timing' };
     }`);
   const replace = (from, to) => { if (!worker.includes(from)) throw Error(`seed source missing: ${seed}`); worker = worker.replace(from, to); };
+  if (seed === 'live-capture') replace(capture, '(counts.frame = output().slice())');
   // The clock is the session's: a seed is a worker that ticks or draws by its own reckoning.
   if (seed === 'rest-wake') replace("invoke('live', now);", "advance(1); invoke('live', now);");
   if (seed === 'held-recovery') replace('if (!held) await draw(1, false); watchLoss();', 'await draw(1, false); watchLoss();');

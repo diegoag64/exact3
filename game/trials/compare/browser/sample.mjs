@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { cp, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { chromium } from '../../../../tools/browser/launch.mjs';
+import { Steps } from '../../../web/tests/steps.mjs';
+import { serve } from '../../../web/build.mjs';
+
+const [source, named, output, cell = '5'] = process.argv.slice(2);
+assert(source && named && output, 'pass a built page, its named wasm and an output path');
+const dist = resolve(`game/trials/compare/browser/target/sample-${process.pid}`);
+await mkdir(dist, { recursive: true }); await cp(source, dist, { recursive: true });
+await copyFile(named, `${dist}/fixture.wasm`);
+let worker = await readFile(`${dist}/worker.mjs`, 'utf8');
+const seam = 'for (let i = 0; i < warm + frames; i++) {';
+assert.equal(worker.split(seam).length, 2);
+worker = worker.replace(seam, `postMessage({ ready: true }); await new Promise(resolve => onmessage = resolve); ${seam}`);
+await writeFile(`${dist}/worker.mjs`, worker);
+const args = JSON.parse(await readFile(`${dist}/arguments.json`, 'utf8'))[Number(cell)];
+const server = serve(0, dist), steps = new Steps(), selected = chromium({ needs: ['gpu'] });
+assert(!selected.unavailable, selected.unavailable);
+try {
+  await steps.launch(selected.executable, 'profile');
+  const page = await steps.browser.newPage(), cdp = await steps.browser.contexts()[0].newCDPSession(page);
+  let session, next = 0; const pending = new Map();
+  cdp.on('Target.attachedToTarget', event => { if (event.targetInfo.type === 'worker') session = event.sessionId; });
+  cdp.on('Target.receivedMessageFromTarget', event => {
+    const message = JSON.parse(event.message); pending.get(message.id)?.(message); pending.delete(message.id);
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++next; pending.set(id, reply => reply.error ? reject(Error(JSON.stringify(reply.error))) : resolve(reply.result));
+    cdp.send('Target.sendMessageToTarget', { sessionId: session, message: JSON.stringify({ id, method, params }) }).catch(reject);
+  });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: false });
+  await page.goto(`http://127.0.0.1:${server.port}`);
+  await page.evaluate(args => {
+    const worker = window.worker = new Worker('./worker.mjs', { type: 'module' });
+    window.ready = false;
+    window.result = new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => data.ready ? window.ready = true : data.error ? reject(Error(data.error)) : resolve(data);
+      worker.onerror = event => reject(Error(event.message));
+    });
+    const canvas = document.querySelector('canvas').transferControlToOffscreen();
+    worker.postMessage({ canvas, args, warm: 60, frames: 600, seed: '' }, [canvas]);
+  }, args);
+  await page.waitForFunction(() => window.ready, null, { timeout: 60000 });
+  await send('Profiler.enable'); await send('Profiler.setSamplingInterval', { interval: 100 }); await send('Profiler.start');
+  await page.evaluate(() => window.worker.postMessage('run'));
+  await page.evaluate(() => window.result);
+  const { profile } = await send('Profiler.stop');
+  await writeFile(output, JSON.stringify(profile));
+  const names = execFileSync('c++filt', { input: profile.nodes.map(n => n.callFrame.functionName || '(anonymous)').join('\n'), encoding: 'utf8' }).trim().split('\n');
+  const byId = new Map(profile.nodes.map((node, i) => [node.id, { ...node, name: names[i] }])), parents = new Map();
+  for (const node of profile.nodes) for (const child of node.children ?? []) parents.set(child, node.id);
+  const own = new Map(), inclusive = new Map();
+  for (let i = 0; i < profile.samples.length; i++) {
+    const id = profile.samples[i], dt = profile.timeDeltas[i];
+    own.set(id, (own.get(id) ?? 0) + dt);
+    for (let at = id; at; at = parents.get(at)) inclusive.set(at, (inclusive.get(at) ?? 0) + dt);
+  }
+  assert(profile.samples.length > 0);
+  for (const [id, us] of [...own].sort((a, b) => b[1] - a[1]).slice(0, 35)) {
+    console.log(JSON.stringify({ selfUs: us, inclusiveUs: inclusive.get(id), function: byId.get(id).name }));
+  }
+} finally { if (steps.child) await steps.close('cleanup'); server.stop(true); await rm(dist, { recursive: true, force: true }); }

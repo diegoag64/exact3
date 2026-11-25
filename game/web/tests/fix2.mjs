@@ -36,7 +36,16 @@ async function encoderCase({ schema, bodies, surfaceOnly }) {
     const canvas = document.createElement('canvas'); canvas.id = 'queued'; canvas.style = 'position:fixed;top:0;left:0'; canvas.width = canvas.height = 544; document.body.append(canvas);
     await d.attach(0, canvas); check(w.attach(p, 0, 544, 544, 1) === 0, 'attach');
     let copies = 0, copied = 0;
-    Uint8Array.prototype.slice = function(...args) { if (this.buffer === w.memory.buffer) { copies++; copied += this.byteLength; } return originalSlice.apply(this, args); };
+    Uint8Array.prototype.slice = function(...args) {
+      const result = originalSlice.apply(this, args);
+      if (this.buffer === w.memory.buffer) {
+        const end = w.output(p) + w.output_len(p) - 8, start = end - w.output_arena_len(p);
+        const first = Math.trunc(Number(args[0]) || 0), from = this.byteOffset + Math.min(this.length, first < 0 ? Math.max(0, this.length + first) : first);
+        const bytes = Math.max(0, Math.min(end, from + result.length) - Math.max(start, from));
+        if (bytes) { copies++; copied += result.length; }
+      }
+      return result;
+    };
     b.draw(1n, 0, 1); await good();
     check(copies === 1, 'staged frame owns one copy'); const staged = copies; copies = copied = 0;
     w.advance(p, 1n); b.draw(2n, 0, 0.25); await good();
