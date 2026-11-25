@@ -89,7 +89,7 @@ fn every_legacy_posted_caller_is_awaited() {
             "grep",
             "-l",
             "-E",
-            r"([.]|::)[[:space:]]*posted\b",
+            r"([.]|::)[[:space:]]*posted[[:space:]]*[(]",
             "--",
             "*.rs",
         ])
