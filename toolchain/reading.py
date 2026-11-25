@@ -76,7 +76,8 @@ def sandbox(root):
     """Deny checkout reads, while allowing only this run and system runtime files."""
     libc = ctypes.CDLL(None, use_errno=True)
     create, add, restrict = 444, 445, 446  # Linux x86_64 Landlock syscalls.
-    handled = (1 << 13) - 1
+    refer = 1 << 13  # The bootstrap commits an archive from staging to its cache.
+    handled = refer | (refer - 1)
     readonly = (1 << 0) | (1 << 2) | (1 << 3)
     class Rules(ctypes.Structure):
         _fields_ = [("handled", ctypes.c_uint64)]
@@ -92,7 +93,7 @@ def sandbox(root):
     fd = checked(libc.syscall(create, ctypes.byref(rules), ctypes.sizeof(rules), 0))
     allowed = [(root, handled)]
     allowed += [(Path(p), readonly) for p in ("/usr", "/lib", "/lib64", "/etc", "/proc", "/sys")]
-    allowed += [(Path("/dev"), handled)]
+    allowed += [(Path("/dev"), handled & ~refer)]
     # A present browser is a platform prerequisite, outside the toolchain.
     chrome = os.environ.get("CHROME")
     if chrome:
@@ -176,10 +177,13 @@ def main():
                 if canary.returncode == 0 or b"Permission denied" not in canary.stderr:
                     raise RuntimeError("checkout isolation canary failed")
                 (root / "home/canary").write_text("allowed")
-                positive = subprocess.run(["/bin/cat", str(root / "home/canary")], env=env, capture_output=True,
-                                          preexec_fn=lambda: sandbox(root), timeout=10)
+                move_canary = ("import os\n"
+                               "os.rename('home/canary', 'tmp/canary')\n"
+                               "print(open('tmp/canary').read(), end='')")
+                positive = subprocess.run([sys.executable, "-c", move_canary], cwd=root, env=env,
+                                          capture_output=True, preexec_fn=lambda: sandbox(root), timeout=10)
                 if positive.returncode or positive.stdout != b"allowed":
-                    raise RuntimeError("sandbox denies its own working files")
+                    raise RuntimeError("sandbox denies a rename between its own working directories")
                 for mode, app_name in (("cold", "app-a"), ("warm", "app-b")):
                     app = root / app_name; app.mkdir()
                     (app / "app.json").write_text(json.dumps({"name": "Hello", "toolchain": "sha256:" + digest}))
