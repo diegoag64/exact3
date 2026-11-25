@@ -20,6 +20,7 @@ pub(crate) fn script(
     authored: Option<&Plan>,
 ) -> Checked<()> {
     use crate::active::events;
+    crate::commands::share_dialog_copies(plan, authored)?;
     plan.facts
         .length_stops
         .get_or_init(|| census.length_stops.clone());

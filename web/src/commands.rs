@@ -1,6 +1,8 @@
 //! Browser commands validate their declared target before a turn commits.
 use crate::plan::Plan;
+use crate::projection::props::idref;
 use exact_plan::{Code, Opcode};
+use std::{cell::Cell, rc::Rc};
 
 const ROWS: &[(&str, &str)] = &[("showModal", "dialog")];
 const HELPER: &str = "let dialogCommands=[],dialogEffects=[];function prepareDialogs(){dialogEffects=dialogCommands.map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});}function releaseDialogs(){for(const e of dialogEffects)if(!e.open)e.showModal();}";
@@ -22,6 +24,47 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 pub(crate) fn browser(plan: &Plan) -> bool {
     selected(plan).browser
 }
+
+#[derive(Clone)]
+pub(crate) struct HandlerSite {
+    node: usize,
+    body: Code,
+    captures_row: Rc<Cell<bool>>,
+}
+
+pub(crate) fn handler_body(
+    plan: &Plan,
+    census: &mut crate::census::Census,
+    scope: &crate::expr::Scope,
+    handler: &exact_plan::HandlersRow,
+    node: exact_plan::NodesId,
+    site: &str,
+) -> (String, bool) {
+    let command_scope = browser(plan).then(|| {
+        let mut command_scope = if handler.args.len != 0 {
+            scope.with_command_args(handler.args)
+        } else {
+            scope.clone()
+        };
+        command_scope.command_site = Some(HandlerSite {
+            node: node.0 as usize,
+            body: plan.action(handler.action).body,
+            captures_row: Rc::default(),
+        });
+        command_scope
+    });
+    let body = census.expression(
+        plan,
+        plan.action(handler.action).body,
+        command_scope.as_ref().unwrap_or(scope),
+        site,
+    );
+    let captures_row = command_scope
+        .and_then(|scope| scope.command_site)
+        .is_some_and(|site| site.captures_row.get());
+    (body, captures_row)
+}
+
 pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
     plan.facts.commands.get_or_init(|| {
         let mut seen = Selection::default();
@@ -59,11 +102,77 @@ fn reached<'a>(plan: &'a Plan, codes: Vec<Code>) -> impl Iterator<Item = &'a str
         .filter(|i| i.op == Opcode::Command)
         .map(|i| plan.str(exact_plan::StrId(i.args[0] as u32)))
 }
+pub(crate) fn show_modal(plan: &Plan, i: &exact_runner::machine::Instruction) -> bool {
+    i.op == Opcode::Command && plan.str(exact_plan::StrId(i.args[0] as u32)) == "showModal"
+}
+
+pub(crate) fn prove_row_ids(plan: &Plan) {
+    if !selected(plan).dialog {
+        return;
+    }
+    let mut proof = Plan::new(plan);
+    proof.idref_sources = plan.idref_sources;
+    for (site, node) in plan.view_nodes() {
+        if node.handlers.len == 0 || !idref::repeated_site(plan, site) {
+            continue;
+        }
+        let mut scope = idref::site_scope(plan, node.parent, node.arm);
+        scope.turns = true;
+        for id in node.handlers.iter() {
+            let handler = plan.handler(id);
+            let body = plan.action(handler.action).body;
+            if !body_shows_dialog(plan, body) {
+                continue;
+            }
+            let mut scope = scope.with_command_args(handler.args);
+            let captures_row = Rc::new(Cell::new(false));
+            scope.command_site = Some(HandlerSite {
+                node: site,
+                body,
+                captures_row: captures_row.clone(),
+            });
+            let _ = crate::expr::collect_with_sites(&proof, body, &scope);
+            if captures_row.get() {
+                plan.facts.dialog_row_handlers.borrow_mut().insert(id.0);
+            }
+        }
+    }
+    plan.facts
+        .dialog_row_ids
+        .replace(proof.facts.dialog_row_ids.into_inner());
+    if let Some(copies) = proof.facts.dialog_copies.into_inner() {
+        plan.facts.dialog_copies.get_or_init(|| copies);
+    }
+}
+
+fn body_shows_dialog(plan: &Plan, body: Code) -> bool {
+    exact_runner::vm::instructions(plan.code(body))
+        .flatten()
+        .any(|i| show_modal(plan, &i))
+}
+
+fn can_remove_dialog(plan: &Plan, body: Code, dialog: usize) -> bool {
+    let writes = crate::active::access(plan, body, Opcode::StoreSlot);
+    if writes.is_empty() {
+        return false;
+    }
+    let inputs = idref::arms(plan, dialog)
+        .into_iter()
+        .flat_map(|arm| {
+            let region = plan.region(plan.arm(arm).region);
+            [region.subject, region.key]
+        })
+        .collect();
+    crate::active::walk(plan, inputs)
+        .iter()
+        .any(|op| op.op == Opcode::LoadSlot && writes.contains(&(op.args[0] as u32)))
+}
+
 pub(crate) fn lower(
     plan: &Plan,
     name: &str,
     args: &[String],
-    site: Option<usize>,
+    handler: Option<&HandlerSite>,
 ) -> Result<String, String> {
     if name == "setScheme" {
         let [value] = args else {
@@ -80,7 +189,7 @@ pub(crate) fn lower(
     match (name, args) {
         ("focus", [id]) => {
             if let Ok(name) = serde_json::from_str::<String>(id) {
-                crate::focus::validate(plan, site, &name)?;
+                crate::focus::validate(plan, handler.map(|site| site.node), &name)?;
             }
             return Ok(format!("browserCommands.push([focusById,{id},k]);"));
         }
@@ -97,18 +206,30 @@ pub(crate) fn lower(
         return Err(format!("browser Command {name} needs one target id"));
     };
     let target: String = serde_json::from_str(argument)
-        .map_err(|_| format!("browser Command {name} needs a constant target id"))?;
-    let site = crate::projection::props::target_site(plan, None, &target)?;
-    let node = plan.node(exact_plan::NodesId(site as u32));
-    let (element, _) = crate::projection::nodes::plan_element(plan, &node)?;
-    if element != *tag
-        || node.arm.is_some()
-        || crate::admission::repeated(plan, node.parent, node.arm)
-    {
-        return Err(format!(
-            "browser Command {name} target {target:?} needs one unconditional {tag} element"
+        .map_err(|_| format!("browser Command {name} needs a constant target id. Pass a literal id or a component prop that expands to one."))?;
+    let dialog = idref::command_target(plan, handler.map(|site| site.node), &target, tag)?;
+    if dialog.scoped {
+        let handler =
+            handler.ok_or("browser Command showModal in a dialog copy needs its own handler")?;
+        if can_remove_dialog(plan, handler.body, dialog.site) {
+            return Err(format!("browser Command showModal target {target:?} may be removed by this handler. Keep its arm and row unchanged while opening it."));
+        }
+        plan.facts.scoped_dialog.set(true);
+        let id = if idref::repeated_site(plan, dialog.site) {
+            handler.captures_row.set(true);
+            plan.facts
+                .dialog_row_ids
+                .borrow_mut()
+                .insert(dialog.site, target.clone());
+            idref::instance_id(plan, dialog.site, &target)
+        } else {
+            argument.clone()
+        };
+        return Ok(format!(
+            "browserCommands.push([openBrowserDialog,{id},true]);"
         ));
     }
+    plan.facts.unscoped_dialog.set(true);
     Ok(if selected(plan).ordered() {
         format!("browserCommands.push([openBrowserDialog,{argument}]);")
     } else {
@@ -122,9 +243,25 @@ impl Selection {
     }
 }
 
+pub(crate) fn share_dialog_copies(plan: &Plan, authored: Option<&Plan>) -> Result<(), String> {
+    if let Some(authored) = authored.filter(|_| selected(plan).dialog) {
+        idref::share_dialog_copies(plan, authored)?;
+        plan.facts
+            .dialog_row_ids
+            .replace(authored.facts.dialog_row_ids.borrow().clone());
+        plan.facts
+            .dialog_row_handlers
+            .replace(authored.facts.dialog_row_handlers.borrow().clone());
+    }
+    Ok(())
+}
+
 pub(crate) fn turn_template(plan: &Plan, template: &str) -> Result<String, String> {
     let selection = selected(plan);
-    let (begin, prepare, effects) = match (selection.dialog, selection.ordered()) {
+    let (begin, prepare, effects) = match (
+        selection.dialog,
+        selection.ordered() || plan.facts.scoped_dialog.get(),
+    ) {
         (true, true) => ("", "prepareBrowserDialogs();", ""),
         (true, false) => (
             "dialogCommands=[];",
@@ -146,16 +283,31 @@ pub(crate) fn turn_template(plan: &Plan, template: &str) -> Result<String, Strin
 
 pub(crate) fn wire(plan: &Plan, runtime: String, development: bool) -> Result<String, String> {
     let selection = selected(plan);
+    let scoped = plan.facts.scoped_dialog.get();
     if selection.dialog && plan.facts.cold_region.is_some() {
         return Err("browser Command showModal needs the live dialog transaction".into());
     }
     let mut script = String::new();
     if selection.dialog {
-        script.push_str(if selection.ordered() {
-            include_str!("focus-dialog.js")
+        if scoped || selection.ordered() {
+            script.push_str(&crate::routes::select_template(
+                include_str!("focus-dialog.js"),
+                "scoped-dialog",
+                scoped,
+            ));
+            if scoped
+                && !selection.ordered()
+                && (plan.facts.unscoped_dialog.get()
+                    || plan
+                        .timers
+                        .iter()
+                        .any(|timer| body_shows_dialog(plan, plan.action(timer.action).body)))
+            {
+                script.push_str("const dialogCommands={push(id){browserCommands.push([openBrowserDialog,id]);}};");
+            }
         } else {
-            HELPER
-        });
+            script.push_str(HELPER);
+        }
     }
     if selection.focus {
         script.push_str(&crate::focus::runtime(development)?);
@@ -163,7 +315,7 @@ pub(crate) fn wire(plan: &Plan, runtime: String, development: bool) -> Result<St
     if selection.blur {
         script.push_str(include_str!("blur-target.js"));
     }
-    if selection.ordered() {
+    if scoped || selection.ordered() {
         script.push_str(include_str!("focus-turn.js"));
     }
     script.push_str(&runtime);

@@ -43,11 +43,24 @@ pub(crate) fn site_scope(
         .map(|a| Scope::at_arm(plan, *a))
         .unwrap_or_default()
 }
-pub(super) fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
+pub(crate) fn repeated_site(plan: &crate::plan::Plan, site: usize) -> bool {
     let n = plan.node(exact_plan::NodesId(site as u32));
     crate::admission::repeated(plan, n.parent, n.arm)
 }
-pub(super) fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
+pub(crate) fn repeated_id(plan: &Plan, site: usize) -> Option<String> {
+    plan.facts
+        .dialog_row_ids
+        .borrow()
+        .get(&site)
+        .cloned()
+        .or_else(|| {
+            repeated_site(plan, site)
+                .then(|| literal(plan, site, PropId::Id))
+                .flatten()
+        })
+}
+
+pub(crate) fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
     let depth = arms(plan, site)
         .iter()
         .filter(|a| {
@@ -296,11 +309,18 @@ fn parent(plan: &Plan, site: usize) -> Option<usize> {
     parent.map(|parent| parent.0 as usize)
 }
 
-fn dialog_copy(plan: &Plan, source: usize, target: usize, name: &str) -> Result<(), String> {
+fn dialog_copy(plan: &Plan, source: usize, target: usize) -> Option<Vec<exact_plan::ArmsId>> {
     let context = arms(plan, target);
-    if context != arms(plan, source) {
-        return Err(conditional_target(name));
-    }
+    (context == arms(plan, source)).then_some(context)
+}
+
+fn native_dialog_command(
+    plan: &Plan,
+    source: usize,
+    target: usize,
+    name: &str,
+) -> Result<(), String> {
+    let context = dialog_copy(plan, source, target).ok_or_else(|| conditional_target(name))?;
     // A routed component can mount inside its visit's guard. Its own
     // declaration and button must be unconditional inside that visit.
     let rows: Vec<_> = context
@@ -349,6 +369,130 @@ fn text_constant(plan: &Plan, site: usize, code: Code) -> Option<String> {
     }
 }
 
+#[derive(PartialEq, serde::Deserialize)]
+pub(crate) struct ComponentCopy {
+    component: String,
+    chain: Vec<serde_json::Value>,
+}
+
+fn component_copies<'a>(plan: &'a Plan<'_>) -> Result<&'a std::rc::Rc<[ComponentCopy]>, String> {
+    if let Some(copies) = plan.facts.dialog_copies.get() {
+        return Ok(copies);
+    }
+    #[derive(serde::Deserialize)]
+    struct Sites {
+        nodes: Vec<ComponentCopy>,
+    }
+    let map = plan
+        .idref_sources
+        .ok_or("showModal needs mapped component copies")?;
+    let copies: Sites = serde_json::from_str(&map.json(&plan.encode()))
+        .map_err(|why| format!("showModal needs mapped component copies: {why}"))?;
+    Ok(plan.facts.dialog_copies.get_or_init(|| copies.nodes.into()))
+}
+
+pub(crate) fn share_dialog_copies(plan: &Plan, authored: &Plan) -> Result<(), String> {
+    if authored.idref_sources.is_some() {
+        let copies = component_copies(authored)?;
+        plan.facts.dialog_copies.get_or_init(|| copies.clone());
+    }
+    Ok(())
+}
+
+pub(crate) struct DialogTarget {
+    pub site: usize,
+    pub scoped: bool,
+}
+
+pub(crate) fn command_target(
+    plan: &Plan,
+    source: Option<usize>,
+    name: &str,
+    tag: &str,
+) -> Result<DialogTarget, String> {
+    let subject = format!("browser Command showModal target {name:?}");
+    let matches_tag = |site| {
+        let node = plan.node(NodesId(site as u32));
+        crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(element, _)| element == tag)
+    };
+    let non_dialog = || format!("{subject} must name a dialog. Give that id to a dialog.");
+    let outside = || {
+        format!("{subject} is outside the handler's dialog copy. Put the dialog in the component that opens it.")
+    };
+    let Some(source) =
+        source.filter(|_| plan.idref_sources.is_some() || plan.facts.dialog_copies.get().is_some())
+    else {
+        let target = target_site(plan, None, name)?;
+        if !matches_tag(target) {
+            return Err(non_dialog());
+        }
+        if !arms(plan, target).is_empty() {
+            return Err(outside());
+        }
+        return Ok(DialogTarget {
+            site: target,
+            scoped: false,
+        });
+    };
+    let copies = component_copies(plan)?;
+    let sites = declarations(plan)
+        .constants
+        .get(name)
+        .map_or(&[][..], Vec::as_slice);
+    let own = |site| {
+        copies
+            .get(site)
+            .is_some_and(|copy| Some(copy) == copies.get(source))
+    };
+    if let Ok(site) = existing_target(plan, None, name) {
+        if own(site) && matches_tag(site) && arms(plan, site).is_empty() {
+            if !sites.is_empty() {
+                unique_constant(plan, name)?;
+            }
+            return Ok(DialogTarget {
+                site,
+                scoped: false,
+            });
+        }
+    }
+    let mut dialogs = sites
+        .iter()
+        .copied()
+        .filter(|&site| own(site) && matches_tag(site));
+    if let Some(site) = dialogs.next() {
+        if dialogs.next().is_some() {
+            return Err(format!("{subject} is declared by more than one dialog in this copy. Give each dialog a distinct id."));
+        }
+        if arms(plan, site).is_empty() {
+            // Standalone ids share one DOM namespace, including across component copies.
+            target_site(plan, None, name)?;
+            return Ok(DialogTarget {
+                site,
+                scoped: false,
+            });
+        }
+        if dialog_copy(plan, source, site).is_some() {
+            if !repeated_site(plan, site) {
+                if sites.iter().filter(|&&site| matches_tag(site)).count() > 1 {
+                    return Err(format!("{subject} is shared by more than one dialog copy. Give each copy a distinct id."));
+                }
+                unique_constant(plan, name)?;
+            }
+            return Ok(DialogTarget { site, scoped: true });
+        }
+        return Err(outside());
+    }
+    if sites.iter().any(|&site| matches_tag(site)) {
+        return Err(outside());
+    }
+    if !sites.is_empty() {
+        return Err(non_dialog());
+    }
+    Err(format!(
+        "{subject} needs a matching dialog. Declare a dialog with that constant id."
+    ))
+}
+
 pub(crate) fn target_site(plan: &Plan, from: Option<usize>, name: &str) -> Result<usize, String> {
     let existing = existing_target(plan, from, name);
     if existing.is_ok() || from.is_some() || !declarations(plan).constants.contains_key(name) {
@@ -371,7 +515,7 @@ pub(super) fn reference_target(
         let binding = binding(plan, site, id).ok_or("reference binding is absent")?;
         if text_constant(plan, site, binding.expr).is_some() {
             let target = unique_constant(plan, name)?;
-            dialog_copy(plan, site, target, name)?;
+            native_dialog_command(plan, site, target, name)?;
             return Ok(target);
         }
     }
@@ -415,13 +559,11 @@ pub(super) fn expression(
         let mut values = Vec::new();
         for name in text.split_ascii_whitespace() {
             let target = reference_target(plan, site, id, name)?;
-            values.push(
-                if repeated_site(plan, target) && literal(plan, target, PropId::Id).is_some() {
-                    instance_id(plan, target, name)
-                } else {
-                    quote(name)
-                },
-            );
+            values.push(if repeated_id(plan, target).is_some() {
+                instance_id(plan, target, name)
+            } else {
+                quote(name)
+            });
         }
         Ok(if values.is_empty() {
             "\"\"".into()

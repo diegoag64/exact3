@@ -154,15 +154,19 @@ impl Census {
         scope: &crate::expr::Scope,
         site: &str,
     ) -> String {
-        let (value, errors) = crate::expr::collect(plan, code, scope);
+        let (value, errors) = crate::expr::collect_with_sites(plan, code, scope);
         #[cfg(test)]
         let errors = if self.first_expression_refusal {
             errors.into_iter().take(1).collect()
         } else {
             errors
         };
-        for why in errors {
-            self.refuse(site, why);
+        for error in errors {
+            if let Some((call, handler)) = error.dialog.zip(site.strip_prefix("handler:")) {
+                self.refuse(format!("dialog:{handler}:{call}"), error.message);
+            } else {
+                self.refuse(site, error.message);
+            }
         }
         value
     }
@@ -178,6 +182,9 @@ impl Census {
             .map(|((site, _), d)| {
                 let mut d = d.clone();
                 let (kind, id) = site.split_once(':').unwrap_or((site, ""));
+                let (id, call) = id
+                    .split_once(':')
+                    .map_or((id, None), |(id, call)| (id, call.parse::<usize>().ok()));
                 let id = id.parse::<usize>().ok();
                 let node = id.and_then(|id| match kind {
                     "node" => Some(id),
@@ -185,7 +192,7 @@ impl Census {
                         .nodes
                         .iter()
                         .position(|n| n.bindings.iter().any(|b| b.0 as usize == id)),
-                    "handler" => plan
+                    "handler" | "dialog" => plan
                         .nodes
                         .iter()
                         .position(|n| n.handlers.iter().any(|h| h.0 as usize == id)),
@@ -193,6 +200,16 @@ impl Census {
                 });
                 d.range = d
                     .range
+                    .or_else(|| {
+                        let call = call?;
+                        let handler = plan.handler(exact_plan::HandlersId(id? as u32));
+                        crate::provenance::dialog_call(
+                            map,
+                            plan.str(plan.action(handler.action).name),
+                            call,
+                            app,
+                        )
+                    })
                     .or_else(|| node.and_then(|n| crate::provenance::range(map, n, app).ok()))
                     .or_else(|| {
                         id.and_then(|i| match kind {

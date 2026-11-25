@@ -81,8 +81,11 @@ pub(crate) fn validate(plan: &Plan, from: Option<usize>, id: &str) -> Result<(),
     let mut nearest = 0;
     let mut same_row_mounted = 0usize;
     let mut mounted = 0usize;
+    let aliases = plan.facts.dialog_row_ids.borrow();
     for site in 0..plan.nodes.len() {
-        if props::literal(plan, site, PropId::Id).as_deref() != Some(id) || !reachable(plan, site) {
+        let named = aliases.get(&site).map(String::as_str) == Some(id)
+            || props::literal(plan, site, PropId::Id).as_deref() == Some(id);
+        if !named || !reachable(plan, site) {
             continue;
         }
         let target = row_sites(plan, site);
@@ -116,7 +119,7 @@ pub(crate) fn row(plan: &Plan, site: usize) -> String {
     if !crate::admission::repeated(plan, node.parent, node.arm) {
         return String::new();
     }
-    let alias = props::literal(plan, site, PropId::Id)
+    let alias = props::idref::repeated_id(plan, site)
         .map_or_else(|| "null".into(), |id| crate::resource::quote(&id));
     format!(",focus:[{alias},k]")
 }

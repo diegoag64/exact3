@@ -1,11 +1,12 @@
 import {afterAll, beforeAll, expect, test} from 'bun:test';
 import {createHash} from 'node:crypto';
-import {copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {resolve} from 'node:path';
+import {basename, resolve} from 'node:path';
 import {brotliCompressSync, constants as compression} from 'node:zlib';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady} from './support/browser.mjs';
+import {byTestId, dialogCopySource, frameOfDialogs, openDialogs, registerDialogRegressions} from './support/dialog-regressions.mjs';
 
 const modes = ['release', 'development'];
 const kinds = ['input', 'textarea', 'button', 'row', 'mounted', 'absent', 'disabled', 'hidden', 'aria-hidden'];
@@ -87,7 +88,7 @@ afterAll(async () => {
   if (temp) rmSync(temp, {recursive: true, force: true});
 });
 
-async function publish(mode, source, exact = publisher, {fragment, refused} = {}) {
+async function publish(mode, source, exact = publisher, {fragment, refused, inspect} = {}) {
   const key = JSON.stringify([exact, mode, source, fragment]);
   if (built.has(key)) return built.get(key);
   const dir = mkdtempSync(resolve(temp, "page-"));
@@ -101,6 +102,7 @@ async function publish(mode, source, exact = publisher, {fragment, refused} = {}
   const result = await new Response(command.stdout).json();
   const status = await command.exited;
   const messages = result.findings.map(finding => finding.message).join("\n");
+  if (inspect) return {status, result, outputExists: existsSync(output), file: basename(dir) + '/app.contract'};
   if (refused) {
     expect(status, 'ambiguous focus target must refuse publication').not.toBe(0);
     expect(messages).toMatch(refused);
@@ -798,6 +800,10 @@ test('publication selects only the requested helpers and records their bytes', a
     const script = Array.from(html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g), match=>match[1]).join('');
     return {script:size(script), document:size(html)};
   };
+  const dialog = replaceOnce(dialogCopySource, '      Pane(prefix=`${prefix}-activity`)\n', '');
+  const dialogControl = replaceOnce(dialog, '    showModal(`${prefix}-confirmation`)\n', '');
+  const byteCount = {raw:expect.any(Number), brotli:expect.any(Number)};
+  const scopedBytes = [];
   for (const mode of modes) {
     const focus = focusSource('input');
     const blur = blurSource().replace(' retainFocus=true', '');
@@ -808,15 +814,24 @@ test('publication selects only the requested helpers and records their bytes', a
       ['blur', blur, blur.replaceAll('blur()', 'events = events'), 'function blurActive('],
       ['retainFocus', retain, editorSource('input', false), 'button[data-exact-retain-focus]'],
       ['textarea', textarea, editorSource('input', false), 'function writeTextarea('],
+      ['scopedDialog', dialog, dialogControl, 'r.getRootNode().getElementById(id)'],
     ]) {
       const enabled = (await publish(mode, yes)).html;
       const disabled = (await publish(mode, no)).html;
       expect(enabled).toContain(marker);
       expect(disabled).not.toContain(marker);
       const withFeature = measure(enabled), without = measure(disabled);
-      console.info('FOCUS_BYTES=' + JSON.stringify({mode, name, withFeature, without}));
+      const reading = {mode, name, withFeature, without};
+      if (name === 'scopedDialog') scopedBytes.push(reading);
+      console.info('FOCUS_BYTES=' + JSON.stringify(reading));
     }
   }
+  expect(scopedBytes, 'both modes record raw and Brotli bytes for the scoped dialog and its control')
+    .toEqual(modes.map(mode => ({
+      mode, name:'scopedDialog',
+      withFeature:{script:byteCount, document:byteCount},
+      without:{script:byteCount, document:byteCount},
+    })));
 });
 
 
@@ -1127,6 +1142,302 @@ for (const mode of modes) {
           .replace('<head>', '<head><script>globalThis.recoveryScans=0;</script>');
         return new Response(html, {headers:{'content-type':'text/html'}});
       }});
+    }
+  });
+}
+
+const workspace = 'panes-workspace';
+const dialogRelations = async p => (await frameOfDialogs(p)).map(([name,id,open,popover,...refs]) =>
+  [name, open, popover, refs.length, refs.every(ref => ref === id)]);
+const activeDialogOpener = `typeof document.querySelector('${byTestId(workspace + '-open')}')?.onclick==='function'`;
+const dialogScene = async p => [
+  await dialogRelations(p),
+  await p.evaluate(`[...document.querySelectorAll('[data-testid$="-count"],[data-testid$="-draft"]')]
+    .map(node => [node.dataset.testid, node.textContent])`),
+];
+
+async function pressDialogOpener(p) {
+  await p.evaluate(`document.querySelector('${byTestId(workspace + '-open')}').focus()`);
+  expect(await activeTestId(p)).toBe(workspace + '-open');
+  await key(p, 'Enter', 'Enter', 13);
+}
+
+async function checkOwnDialog(p, prefix) {
+  const dialog = (await frameOfDialogs(p)).find(([name]) => name === prefix + '-dialog');
+  expect(dialog, 'both native close buttons name their own dialog').toEqual([
+    prefix + '-dialog', expect.any(String), false, null, expect.any(String), expect.any(String),
+  ]);
+  expect(dialog.slice(4)).toEqual([dialog[1], dialog[1]]);
+  await press(p, byTestId(prefix + '-open'));
+  expect(await openDialogs(p), 'the press opens only its own dialog').toEqual([dialog[1]]);
+}
+
+const refusalCases = [
+  ['another component copy', '"right-confirmation"', 'dialog', 'left',
+    `browser Command showModal target "right-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
+  ['another row', '"left-confirmation"', 'row', 'left',
+    `browser Command showModal target "left-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
+  ['another arm', '"left-confirmation"', 'arm', 'left',
+    `browser Command showModal target "left-confirmation" is outside the handler's dialog copy. Put the dialog in the component that opens it.`],
+  ['two dialog declarations', '"left-confirmation"', 'duplicate', 'left',
+    'browser Command showModal target "left-confirmation" is declared by more than one dialog in this copy. Give each dialog a distinct id.'],
+  ['state argument', 'target', 'dialog', 'left',
+    'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.'],
+  ['row argument', 'item', 'rowArgument', 'left',
+    'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.'],
+  ['call argument', 'target.trim()', 'dialog', 'left',
+    'browser Command showModal needs a constant target id. Pass a literal id or a component prop that expands to one.'],
+  ['non-dialog target', '"left-confirmation"', 'column', 'left',
+    'browser Command showModal target "left-confirmation" must name a dialog. Give that id to a dialog.'],
+];
+
+function dialogRefusalSource(argument, layout, left) {
+  const dialog = 'dialog id=`${prefix}-confirmation`';
+  const button = layout === 'rowArgument' ? 'button "Open" press=confirm(item)' : 'button "Open" press=confirm';
+  const view = {
+    dialog: [button, dialog],
+    row: [button, 'for item in rows key=item', '  ' + dialog],
+    arm: ['if visible', '  ' + button, 'else', '  ' + dialog],
+    duplicate: [button, dialog, dialog],
+    rowArgument: ['for item in rows key=item', '  ' + button, '  ' + dialog],
+    column: [button, dialog.replace('dialog', 'column')],
+  }[layout];
+  return `component App
+  view
+    column
+      Pane(prefix="${left}")
+      Other()
+
+component Pane
+  props
+    prefix: string
+  state target = "left-confirmation"
+  state rows = ["left-confirmation"]
+  state visible = true
+  action confirm${layout === 'rowArgument' ? '(item: string)' : ''}
+    showModal(${argument})
+  view
+    column
+${view.map(line => '      ' + line).join('\n')}
+
+component Other
+  view
+    dialog id="right-confirmation"
+`;
+}
+
+registerDialogRegressions({modes, page, publish, publisher, press, replaceOnce});
+
+for (const mode of modes) {
+  test(`${mode} a nested pane opens and closes only its own dialog`, async () => {
+    const cold = await page(mode, dialogCopySource, dialogRelations, {cold:true});
+    expect(cold).toEqual([
+      ['panes-workspace-dialog', false, null, 2, true],
+      ['panes-activity-dialog', false, null, 2, true],
+    ]);
+    const settled = await page(mode, dialogCopySource, async p => {
+      await fixtureReady(p, 'the dialog opener is active', activeDialogOpener);
+      expect(await dialogRelations(p), 'activation keeps the baked dialog relationships').toEqual(cold);
+      expect(await p.evaluate("document.querySelector('[data-testid=authored-dialog-marker]').textContent")).toBe('/*scoped-dialog{*/');
+      await checkOwnDialog(p, workspace);
+      await key(p, 'Escape', 'Escape', 27);
+      await fixtureReady(p, 'Escape closes the dialog', 'document.querySelectorAll("dialog[open]").length===0');
+      await checkOwnDialog(p, workspace);
+      await press(p, byTestId(workspace + '-cancel'));
+      expect(await openDialogs(p), 'the cancel command closes its dialog').toEqual([]);
+      await checkOwnDialog(p, workspace);
+      await press(p, byTestId(workspace + '-clear'));
+      expect(await openDialogs(p), 'the destructive command closes its dialog').toEqual([]);
+      expect(await p.evaluate(`document.querySelector('${byTestId(workspace + '-draft')}').textContent`)).toBe('cleared');
+      expect(await p.evaluate(`document.querySelector('${byTestId('panes-activity-draft')}').textContent`)).toBe('draft');
+      return dialogScene(p);
+    });
+    const rebuilt = replaceOnce(replaceOnce(dialogCopySource, 'state cleared = false',
+      'state cleared = prefix == "panes-workspace"'), 'state count = 0',
+      'state count = prefix == "panes-workspace" ? 3 : 0');
+    expect(await page(mode, rebuilt, dialogScene, {cold:true}), 'the settled dialog and draft agree with a rebuild')
+      .toEqual(settled);
+  });
+
+  test(`${mode} the dialog assertion detects a lookup redirected to a sibling copy`, async () => {
+    await page(mode, dialogCopySource, async p => {
+      await fixtureReady(p, 'the dialog opener is active', activeDialogOpener);
+      await p.evaluate(`(() => {
+        const other = document.querySelector('[data-testid=panes-activity-dialog]');
+        const lookup = Document.prototype.getElementById;
+        Document.prototype.getElementById = function(id) {
+          return id.startsWith('panes-workspace-confirmation') ? other : lookup.call(this, id);
+        };
+      })()`);
+      await expect(checkOwnDialog(p, workspace)).rejects.toThrow('the press opens only its own dialog');
+      expect(await openDialogs(p)).toHaveLength(1);
+      expect(await p.evaluate("document.querySelector('[data-testid=panes-activity-dialog]').open")).toBe(true);
+    });
+  });
+
+  test(`${mode} repeated visits open distinct dialogs`, async () => {
+    await page(mode, dialogCopySource, async p => {
+      await fixtureReady(p, 'the dialog opener is active', activeDialogOpener);
+      const ids = [];
+      for (let visit = 1; visit <= 2; visit++) {
+        await press(p, byTestId('push-visit'));
+        await fixtureReady(p, `pushed visit ${visit} is mounted`, `document.querySelectorAll('[data-testid=pushed-workspace-dialog]').length===${visit}`);
+        const [id, index] = await p.evaluate(`(() => {
+          const dialogs = [...document.querySelectorAll('[data-testid=pushed-workspace-dialog]')];
+          const buttons = [...document.querySelectorAll('[data-testid=pushed-workspace-open]')];
+          const index = buttons.findLastIndex(b => b.checkVisibility() && !b.closest('[inert]'));
+          return [dialogs[index]?.id, index];
+        })()`);
+        expect(id, 'the shown visit has a dialog').toEqual(expect.any(String));
+        await p.evaluate(`document.querySelectorAll('[data-testid=pushed-workspace-open]')[${index}].scrollIntoView()`);
+        const point = await p.evaluate(`(() => {
+          const {x, y, width, height} = document.querySelectorAll('[data-testid=pushed-workspace-open]')[${index}].getBoundingClientRect();
+          return {x:x+width/2, y:y+height/2};
+        })()`);
+        await pointer(p, point, 'mouse');
+        expect(await openDialogs(p), 'the shown visit opens its keyed dialog').toEqual([id]);
+        await key(p, 'Escape', 'Escape', 27);
+        await fixtureReady(p, 'Escape closes the visit dialog', 'document.querySelectorAll("dialog[open]").length===0');
+        ids.push(id);
+      }
+      expect(new Set(ids).size, 'two visits resolve to different DOM ids').toBe(2);
+      expect((await frameOfDialogs(p)).filter(([name]) => name === 'pushed-workspace-dialog')
+        .map(([, id, open]) => [id, open])).toEqual(ids.map(id => [id, false]));
+      await press(p, byTestId('pop-visit'));
+      await fixtureReady(p, 'Back shows the retained visit', "document.querySelectorAll('[data-testid=pushed-workspace-open]').length===1");
+      await checkOwnDialog(p, 'pushed-workspace');
+      expect(await openDialogs(p)).toEqual([ids[0]]);
+    });
+  });
+
+  for (const [kind, argument, layout, left, message] of refusalCases) {
+    test(`${mode} a dialog command refuses ${kind} at the call`, async () => {
+      const source = dialogRefusalSource(argument, layout, left);
+      const {status, result, outputExists, file} = await publish(mode, source, publisher, {inspect:true});
+      const start = source.indexOf('showModal(');
+      expect(result.findings.map(({id, message, range}) => ({id, message, range})), 'the call names the fix at its own range').toEqual([
+        {id:'web.static-required', message, range:{file, start, end:start + 'showModal'.length, line:14, column:5}},
+      ]);
+      expect(status).toBe(1);
+      expect(outputExists).toBe(false);
+    });
+  }
+
+  test(`${mode} open, popover and missing targets keep the prior turn`, async () => {
+    const source = replaceOnce(dialogCopySource, '  action clear\n', `  state divisor = 0
+  action abort
+    count = count + 1
+    showModal(\`${'${prefix}'}-confirmation\`)
+    count = 1 / divisor
+  action clear
+`);
+    const withAbort = replaceOnce(source, '      button "Open"', `      button "Abort" press=abort testId=\`${'${prefix}'}-abort\`
+      button "Open"`);
+    await page(mode, withAbort, async p => {
+      await fixtureReady(p, 'the dialog opener is active', activeDialogOpener);
+      const opener = byTestId(workspace + '-open');
+      const selector = byTestId(workspace + '-dialog');
+      const count = () => p.evaluate(`document.querySelector('${byTestId(workspace + '-count')}').textContent`);
+      const id = await p.evaluate(`document.querySelector('${selector}').id`);
+      await press(p, byTestId(workspace + '-abort'));
+      expect(await count(), 'an aborted body leaves its write and modal uncommitted').toBe('0');
+      expect(await openDialogs(p)).toEqual([]);
+      for (const state of ['open', 'popover', 'missing', 'wrong element']) {
+        await p.evaluate(`(() => {
+          const node = document.querySelector('${selector}');
+          if ('${state}' === 'open') node.show();
+          if ('${state}' === 'popover') { node.setAttribute('popover', 'manual'); node.showPopover(); }
+          if (['missing', 'wrong element'].includes('${state}')) node.removeAttribute('id');
+          if ('${state}' === 'wrong element') document.querySelector('${opener}').id = ${JSON.stringify(id)};
+        })()`);
+        const browserState = () => p.evaluate(`(() => {
+          const node = document.querySelector('${selector}');
+          return [node.id, node.open, node.matches(':popover-open')];
+        })()`);
+        const before = await browserState();
+        await pressDialogOpener(p);
+        expect(await count(), `${state} target leaves the state write uncommitted`).toBe('0');
+        expect(await browserState()).toEqual(before);
+        await p.evaluate(`(() => {
+          const node = document.querySelector('${selector}');
+          node.close();
+          if (node.hasAttribute('popover')) { node.hidePopover(); node.removeAttribute('popover'); }
+          document.querySelector('${opener}').removeAttribute('id');
+          node.id = ${JSON.stringify(id)};
+        })()`);
+      }
+      await checkOwnDialog(p, workspace);
+      expect(await count(), 'a later accepted press commits once').toBe('1');
+    });
+  });
+
+  test(`${mode} the refusal assertion detects skipping dialog validation`, async () => {
+    await page(mode, dialogCopySource, async p => {
+      await fixtureReady(p, 'the dialog opener is active', activeDialogOpener);
+      await p.evaluate("document.querySelector('[data-testid=panes-workspace-dialog]').show()");
+      await pressDialogOpener(p);
+      const count = await p.evaluate("document.querySelector('[data-testid=panes-workspace-count]').textContent");
+      const unchanged = () => expect(count, 'open target leaves the state write uncommitted').toBe('0');
+      expect(unchanged).toThrow('open target leaves the state write uncommitted');
+      expect(count).toBe('1');
+    }, {seed:patch('prepareBrowserDialogs();',
+      'for(const effect of browserCommands)effect[1]=r.getRootNode().getElementById(effect[1]);')});
+  });
+
+  test(`${mode} a dialog lookup does constant work across unrelated rows`, async () => {
+    const cases = ['', 'blur()', 'focus("dialog-probe")'].flatMap(command =>
+      [8,64].map(rows => [rows,command,false]));
+    for (const [rows, command, seeded] of [...cases, [64,'',true]]) {
+      const source = dialogCopySource.replace('[0, 1, 2, 3, 4, 5, 6, 7]', JSON.stringify(Array.from({length:rows}, (_, i) => i)));
+      const selected = command
+        ? replaceOnce(replaceOnce(source, '    count = count + 1\n', `    count = count + 1\n    ${command}\n`),
+          '      button "Push visit"', '      input id="dialog-probe" aria-label="Focus probe"\n      button "Push visit"')
+        : source;
+      await page(mode, selected, async p => {
+        await fixtureReady(p, 'the dialog opener is active', activeDialogOpener);
+        expect(await p.evaluate('document.querySelectorAll("[data-testid=unrelated-row]").length')).toBe(rows);
+        const target = (await frameOfDialogs(p)).find(([name]) => name === workspace + '-dialog')[1];
+        const point = await pointerAt(p, byTestId(workspace + '-open'));
+        await p.evaluate(`(() => {
+          globalThis.dialogWork = {lookups:0, keys:0, scans:0, opens:0};
+          const lookup = Document.prototype.getElementById;
+          Document.prototype.getElementById = function(id) {
+            dialogWork.lookups++;
+            if (id.startsWith('panes-workspace-confirmation')) {
+              dialogWork.keys += JSON.parse(decodeURIComponent(id.slice(id.indexOf(':') + 1))).length;
+              if (${seeded}) document.querySelectorAll('dialog[data-testid]');
+            }
+            return lookup.call(this, id);
+          };
+          const methods = ['querySelector', 'querySelectorAll', 'getElementsByName',
+            'getElementsByClassName', 'getElementsByTagName', 'getElementsByTagNameNS'];
+          for (const proto of [Document.prototype, Element.prototype, DocumentFragment.prototype]) {
+            for (const method of methods) {
+              const query = proto[method];
+              if (!query) continue;
+              proto[method] = function(...args) {
+                dialogWork.scans++;
+                return query.apply(this, args);
+              };
+            }
+          }
+          const open = HTMLDialogElement.prototype.showModal;
+          HTMLDialogElement.prototype.showModal = function() {
+            dialogWork.opens++;
+            return open.call(this);
+          };
+        })()`);
+        const start = performance.now();
+        await pointer(p, point, 'mouse');
+        const ms = performance.now() - start;
+        const counted = await p.evaluate('dialogWork');
+        expect(await openDialogs(p), 'the measured press opens its own dialog').toEqual([target]);
+        console.log(`${mode} ${rows} unrelated rows, command=${command || 'showModal'}, seeded=${seeded}, ${ms.toFixed(2)} ms, ${JSON.stringify(counted)}`);
+        const bound = () => expect(counted, 'one id lookup, one native modal open, zero scans')
+          .toEqual({lookups:1, keys:2, scans:0, opens:1});
+        if (seeded) expect(bound).toThrow('one id lookup, one native modal open, zero scans');
+        else bound();
+      });
     }
   });
 }

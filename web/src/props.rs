@@ -779,8 +779,8 @@ pub(crate) fn expression_scoped(
         let (name, printer) = row(id, tag, ns)?;
         return idref::expression(plan, site, id, value, name, printer, scope, retained);
     }
-    if id == PropId::Id && repeated_site(plan, site) {
-        if let Some(name) = literal(plan, site, id) {
+    if id == PropId::Id {
+        if let Some(name) = idref::repeated_id(plan, site) {
             return Ok(format!("id:{}", instance_id(plan, site, &name)));
         }
     }
@@ -990,7 +990,7 @@ pub(crate) fn attribute_at(
         ));
     }
     let target_id = |target: usize, name: &str| -> Result<String, String> {
-        if !repeated_site(plan, target) || literal(plan, target, PropId::Id).is_none() {
+        if idref::repeated_id(plan, target).is_none() {
             return Ok(name.into());
         }
         fn find(
@@ -1042,7 +1042,7 @@ pub(crate) fn attribute_at(
             super::escape(&resolved.join(" "))
         ));
     }
-    if id == PropId::Id && repeated_site(plan, site) && literal(plan, site, id).is_some() {
+    if id == PropId::Id && idref::repeated_id(plan, site).is_some() {
         return Ok(format!(
             " id=\"{}\"",
             super::escape(&format!(

@@ -17,3 +17,69 @@ fn modal_commands_publish_through_the_transaction_boundary() {
         std::fs::write(path, html).unwrap();
     }
 }
+
+#[test]
+fn a_refused_modal_command_names_the_called_actions_file() {
+    let temp = tempfile::tempdir().unwrap();
+    // The publisher refuses sources outside the app's canonical directory.
+    let root = temp.path().canonicalize().unwrap();
+    let app = root.join("dialog-call");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        include_str!("../../apps/hello/app.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        "use Pane from \"./pane.contract\"\ncomponent App\n  view\n    Pane()\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("pane.contract"),
+        r#"component Pane
+  members "./reveal.contract"
+  state target = "confirm"
+  action confirm
+    reveal()
+    showModal("confirm")
+  view
+    column
+      button "Open" press=confirm
+      dialog id="confirm"
+        text "Confirmation"
+"#,
+    )
+    .unwrap();
+    let callee = "members Pane\n  action reveal\n    showModal(target)\n";
+    std::fs::write(app.join("reveal.contract"), callee).unwrap();
+
+    let start = callee.find("showModal").unwrap();
+    let range = exact_diag::Range::in_text(
+        "dialog-call/reveal.contract",
+        callee,
+        start,
+        start + "showModal".len(),
+    );
+    for development in [false, true] {
+        let out = root.join(if development { "dev" } else { "release" });
+        let result = build(&Build {
+            app: app.clone(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 1, "{:?}", result.findings);
+        assert!(!out.exists());
+        let [finding] = result.findings.as_slice() else {
+            panic!("one refused call: {:?}", result.findings);
+        };
+        assert_eq!(finding.id, "web.static-required");
+        assert!(finding.message.contains("needs a constant target id"));
+        assert_eq!(
+            finding.range.as_ref(),
+            Some(&range),
+            "the refusal must name the inlined call in its own file"
+        );
+    }
+}

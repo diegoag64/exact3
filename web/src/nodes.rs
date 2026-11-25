@@ -272,7 +272,7 @@ pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
                 b.kind == exact_plan::BindingKind::Prop
                     && (b.id == PropId::AlertPart as u16
                         || (b.id == PropId::Id as u16
-                            && super::props::literal(plan, site, PropId::Id).is_some()))
+                            && super::props::idref::repeated_id(plan, site).is_some()))
             })
     })
 }

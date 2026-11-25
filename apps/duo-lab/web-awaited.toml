@@ -1,7 +1,1 @@
 # Each row counts errors by diagnostic ID and leading subject in each publication mode.
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "id reference"
-release = 4
-development = 4

@@ -686,21 +686,8 @@ fn nested(
             }
             let site = format!("handler:{}", id.0);
             let action = plan.action(h.action);
-            let command_scope = crate::commands::browser(plan).then(|| {
-                let mut command_scope = if h.args.len != 0 {
-                    scope.with_command_args(h.args)
-                } else {
-                    scope.clone()
-                };
-                command_scope.command_site = Some(node_site.0 as usize);
-                command_scope
-            });
-            let mut body = census.expression(
-                plan,
-                action.body,
-                command_scope.as_ref().unwrap_or(scope),
-                &site,
-            );
+            let (mut body, captures_row) =
+                crate::commands::handler_body(plan, census, scope, h, node_site, &site);
             use exact_plan::EventKind::{Intersect, Reachstart};
             let in_window = match h.event {
                 Reachstart => crate::list_window::pitch(plan, node_site).is_some(),
@@ -817,6 +804,9 @@ fn nested(
                     )
                 }
             };
+            if captures_row {
+                press = format!("(($ids)=>{press})($ids.slice())");
+            }
             if node.handlers.len > 1 {
                 handlers.push(format!(
                     "{{press:{press}{}}}",

@@ -232,7 +232,16 @@ fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
         return None;
     }
     let slot = crate::resource::slots(plan).binary_search(&slot).ok()?;
-    let handler = plan.handler(plan.node(NodesId(button as u32)).handlers.iter().next()?);
+    let handler_id = plan.node(NodesId(button as u32)).handlers.iter().next()?;
+    if plan
+        .facts
+        .dialog_row_handlers
+        .borrow()
+        .contains(&handler_id.0)
+    {
+        return None;
+    }
+    let handler = plan.handler(handler_id);
     if handler.event != EventKind::Press
         || handler.args.len != plan.action(handler.action).params.len
     {

@@ -294,6 +294,9 @@ fn project_plan<'p>(
     }
     census.live_style |= plan.facts.local_style_turn();
     let live = live || plan.facts.local_style_turn();
+    if live {
+        crate::commands::prove_row_ids(&plan);
+    }
     let plan = &plan;
     if census.development {
         (census.sites, census.selections) =

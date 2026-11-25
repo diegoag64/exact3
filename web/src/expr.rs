@@ -163,7 +163,7 @@ pub(crate) struct Scope {
     pub alternatives: bool,
     pub(crate) dimension_strings: bool,
     pub(crate) finite_items: bool,
-    pub(crate) command_site: Option<usize>,
+    pub(crate) command_site: Option<crate::commands::HandlerSite>,
     startup: bool,
     prove_id_text: bool,
     command_args: Option<exact_plan::ArgsRange>,
@@ -541,12 +541,33 @@ pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
 }
 
 /// Continue past refused values while retaining the compiled result shape.
+#[derive(Debug)]
+pub(crate) struct CollectedError {
+    pub message: String,
+    pub dialog: Option<usize>,
+}
+
 pub(crate) fn collect(plan: &Plan, code: Code, scope: &Scope) -> (String, Vec<String>) {
+    let (value, errors) = collect_with_sites(plan, code, scope);
+    (
+        value,
+        errors.into_iter().map(|error| error.message).collect(),
+    )
+}
+
+pub(crate) fn collect_with_sites(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+) -> (String, Vec<CollectedError>) {
     let mut errors = vec![];
     let value = match lower_checked(plan, code, scope, Some(&mut errors), &mut false, None) {
         Ok(value) => value.js,
         Err(why) => {
-            errors.push(why);
+            errors.push(CollectedError {
+                message: why,
+                dialog: None,
+            });
             "undefined".into()
         }
     };
@@ -669,7 +690,7 @@ fn lower_checked(
     plan: &Plan,
     code: Code,
     scope: &Scope,
-    mut errors: Option<&mut Vec<String>>,
+    mut errors: Option<&mut Vec<CollectedError>>,
     traps: &mut bool,
     mut navigation: Option<&mut Navigation<'_>>,
 ) -> Checked<Entry> {
@@ -700,10 +721,8 @@ fn lower_checked(
         && ops.iter().any(|i| i.op == Opcode::BindLocal)
         && ops.iter().any(|i| i.op == Opcode::Concat)
         && plan.actions.iter().any(|a| a.body == code);
-    let prove_id_text = scope.prove_id_text
-        || ops.iter().any(|i| {
-            i.op == Opcode::Command && plan.str(exact_plan::StrId(i.args[0] as u32)) == "showModal"
-        });
+    let prove_id_text =
+        scope.prove_id_text || ops.iter().any(|i| crate::commands::show_modal(plan, i));
     for (at, i) in ops.iter().enumerate() {
         loop {
             if joins
@@ -1310,7 +1329,7 @@ fn lower_checked(
                         plan,
                         command,
                         &args,
-                        scope.command_site,
+                        scope.command_site.as_ref(),
                     )?);
                     None
                 }
@@ -1326,7 +1345,10 @@ fn lower_checked(
                             .checked_sub(id as usize * 2)
                             .ok_or("refused operation arguments")?,
                     );
-                    errors.as_mut().unwrap().push(unlowered());
+                    errors.as_mut().unwrap().push(CollectedError {
+                        message: unlowered(),
+                        dialog: None,
+                    });
                     Some(entry("undefined".into(), true))
                 }
                 _ => return Err(unlowered()),
@@ -1337,7 +1359,13 @@ fn lower_checked(
             Err(e) => match errors.as_mut() {
                 None => return Err(e),
                 Some(errors) => {
-                    errors.push(e);
+                    let dialog = crate::commands::show_modal(plan, i).then(|| {
+                        ops[..at]
+                            .iter()
+                            .filter(|op| crate::commands::show_modal(plan, op))
+                            .count()
+                    });
+                    errors.push(CollectedError { message: e, dialog });
                     match i.op {
                         Opcode::StoreSlot | Opcode::Refresh | Opcode::Send | Opcode::Command => {
                             statements.push(';');
