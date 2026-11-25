@@ -65,15 +65,13 @@ const historyEntry=()=>navigation.currentEntry,current=()=>record??=readRecord()
 function readRecord(){
   const state=historyEntry().getState();
   if(!state)return /*continuation{*/{}/*}else{*//*route-scroll{*/state===void 0&&fresh||{}/*}else{*/{}/*}route-scroll*//*}continuation*/;
-  /*private-paths{*/const local=typeof state.scope==='string'&&state.scope.startsWith(scopeKey);
-  if(local&&state.pathMark===pathMark)return state;/*}else{*/if(typeof state.scope==='string'&&state.scope.startsWith(scopeKey))return state;/*}private-paths*/
-  /*route-scroll{*/if(/*private-paths{*/!local&&/*}else{*//*}private-paths*/!published&&!location.hash)foreign=true;/*}else{*//*}route-scroll*/
-  const {scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,/*private-paths{*/pathMark:mark,/*}else{*//*}private-paths*/...host}=state;
-  return /*private-paths{*/local?{...host,scope,router,kept,visitState}:/*}else{*//*}private-paths*/host;
+  if(typeof state.scope==='string'&&state.scope.startsWith(scopeKey))return state;
+  /*route-scroll{*/if(!published&&!location.hash)foreign=true;/*}else{*//*}route-scroll*/
+  const {scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}=state;
+  return host;
 }
 function writeRecord(fields){
-  const old=published?record=readRecord():current()/*private-paths{*/;if(!fields&&(!old.scope||old.pathMark===pathMark))return;
-  const /*}else{*/,/*}private-paths*/state={/*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*/...old,...fields/*private-paths{*/,pathMark/*}else{*//*}private-paths*/};
+  const old=published?record=readRecord():current(),state={/*cold-continuation{*/scope:routeScope,/*}else{*//*}cold-continuation*/...old,...fields};
   /*owner-kept{*//*}else{*/delete state.kept;/*}owner-kept*/delete state.visitState;
   writing=true;
   try{navigation.updateCurrentEntry({state});if(record===old)record=state;}finally{writing=false;}
@@ -81,8 +79,8 @@ function writeRecord(fields){
 /*startup{*/let routeScope;const routeAddress=()=>location.pathname+location.search;/*}else{*/const start=current(),routeScope=start.scope||scopeKey+crypto.randomUUID(),routeAddress=()=>location.pathname+location.search;/*}startup*/
 function stamp(url,push){
   if(url){history[push?'pushState':'replaceState'](null,'',/*startup{*//*continuation{*/url+(!published||traversing===true?location.hash:'')/*}else{*/published?url:url+location.hash/*}continuation*//*}else{*//*continuation{*/url+(traversing===true?location.hash:'')/*}else{*/published?url:url+location.hash/*}continuation*//*}startup*/);record=null;}
-  else if(routeTop()[2]!==routeAddress())return/*private-paths{*/ writeRecord()/*}else{*//*}private-paths*/;
-  /*stamp-skip{*/if(!url&&published&&current().router===nav/*private-paths{*/&&record.pathMark===pathMark/*}else{*//*}private-paths*//*owner-kept{*/&&!keptVersion/*}else{*//*}owner-kept*/)return;
+  else if(routeTop()[2]!==routeAddress())return;
+  /*stamp-skip{*/if(!url&&published&&current().router===nav/*owner-kept{*/&&!keptVersion/*}else{*//*}owner-kept*/)return;
   /*}else{*//*}stamp-skip*//*owner-kept{*/const router=nav,version=keptVersion,kept=keptCopy();/*}else{*//*}owner-kept*/
   writeRecord({scope:routeScope,router:nav/*owner-kept{*/,kept/*}else{*//*}owner-kept*/});
   /*owner-kept{*/if(keptVersion===version){

@@ -24,7 +24,8 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     let plan = Plan::new(&plan);
     let retained = crate::route_scroll::enabled(&plan);
     let focus = include_str!("route-focus.js");
-    let source = scroll_session(&plan, &scroll_kinds(&plan), retained, true, false, focus).unwrap();
+    let kinds = scroll_kinds(&plan);
+    let source = scroll_session(&plan, &kinds, retained, true, false, false, focus).unwrap();
     let emitted = session(&plan, false, false, false).unwrap();
     assert!(emitted.contains("function routeHeading(node)"));
     for &(anchor, _) in PLAIN_HEADING {

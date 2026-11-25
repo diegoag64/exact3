@@ -98,12 +98,13 @@ export function move(T, nav, op, raw, destination) {
 export const SCALAR_SCHEMA = { roots: [['count','number']], exclusions: [] };
 function publicationFacts(routes, form, schema, rules) {
   const {roots, exclusions = [], query = [], ownInitial = {}, sensitiveField = false} = schema;
-  const ownNames = Object.keys(ownInitial), ownKeys = sensitiveField ? [] : ownNames;
+  const sensitive = sensitiveField || exclusions.length > 0;
+  const ownNames = Object.keys(ownInitial), ownKeys = sensitive ? [] : ownNames;
   const layout = rules.kept === 'form' && form === 'scalar' && roots.length > exclusions.length
     ? rules.seed === 'slot-count' ? roots.length : [roots, exclusions]
     : ownKeys.length ? schema.own ?? ownKeys : null;
-  return { T: table(routes), publication: JSON.stringify([routes, query, form, layout]),
-    sensitiveField, ownInitial, ownNames, ownKeys };
+  return { T: table(routes), publication: JSON.stringify([routes, query, form, layout, sensitive]),
+    sensitiveField: sensitive, ownInitial, ownNames, ownKeys };
 }
 // `initial` declares session slots and `ownInitial` declares the slots each visit owns.
 // Only the current rule uses the form to decide how values are kept.

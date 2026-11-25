@@ -91,7 +91,6 @@ function initialize(historyAudit) {
       const result = updateCurrentEntry.call(this,options);
       for (const [key,value] of Object.entries(options.state)) {
         if (presentation.has(key)) continue;
-        if (key === 'pathMark' && typeof value === 'string' && /^(?:\d+(?:\|\d+)*)?$/.test(value)) continue;
         if (key === 'kept' && value && Object.values(value).every(row => Array.isArray(row) &&
           row.length <= 1 && row.every(local => local === 0 || local === 1))) continue;
         const bytes = encoder.encode(typeof value === 'string' ? value : JSON.stringify(value));

@@ -143,28 +143,30 @@ fn path_helpers_follow_sensitivity_repetition_and_scroll() {
     let with_row = |source: &str| source.replace("            text root\n", ROW);
     let ordinary_row = with_row(&ordinary);
     let sensitive_row = with_row(PUBLICATION);
-    for (source, marker, filter) in [
+    let with_scroll = sensitive_row.replace(
+        "              text item\n",
+        "              scroll height=100 overflow=\"auto\"\n                text item\n",
+    );
+    for (source, filter, scroll) in [
         (&ordinary_row[..], false, false),
-        (PUBLICATION, true, false),
-        (&sensitive_row, true, true),
+        (PUBLICATION, false, false),
+        (&sensitive_row, true, false),
+        (&with_scroll, true, true),
     ] {
         for development in [false, true] {
             let compiled = contract::compile(&format!("{source}{DRAFT_COMPONENT}")).unwrap();
-            let html =
-                crate::routes::session(&Plan::new(&compiled), development, false, false).unwrap();
-            assert_eq!(html.contains("pathMark"), marker);
+            let mut plan = Plan::new(&compiled);
+            plan.facts.development = development;
+            let html = crate::routes::session(&plan, false, false, false).unwrap();
             for helper in [
                 "function publicPath",
-                "function routeSavePaths",
-                "const routePaths",
-                "function routePresentation",
+                "function savePaths",
+                "const captures",
+                "const entryPaths",
             ] {
                 assert_eq!(html.contains(helper), filter, "{helper}");
             }
-            assert!(
-                !html.contains("scroll.nodes.filter"),
-                "a focus-only page has no scroller filter"
-            );
+            assert_eq!(html.contains("scroll.nodes.filter"), scroll);
         }
     }
 }

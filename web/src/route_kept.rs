@@ -181,7 +181,7 @@ pub(crate) fn build_note(
     let mut message = String::from(
         "Kept values are off for this publication because it contains a sensitive field (LLP 1172.007.000 D1).",
     );
-    if crate::route_scroll::path_rules(plan).1 {
+    if crate::route_scroll::path_rules(plan).is_some() {
         message.push_str(" A focus or scroll path is kept only for the document's life when an enclosing repetition belongs to neither the router's stack nor its tabs.");
     }
     let mut note = exact_diag::Diagnostic::new(id, message);

@@ -11,15 +11,16 @@
 "protected/index.html" = [50842, 14537]
 "routes/1.html" = [51060, 14576]
 
+# A sensitive publication carries the saved-path rule version in its scope key. The new digits change Brotli size.
 [route_requests.controls.development]
-"filler-2/index.html" = [64471, 17314]
-"filler-3/index.html" = [64471, 17314]
-"filler-4/index.html" = [64471, 17314]
-"filler-5/index.html" = [64471, 17314]
-"filler-6/index.html" = [64471, 17314]
-"filler-7/index.html" = [64471, 17314]
-"index.html" = [64471, 17314]
-"routes/1.html" = [67870, 18155]
+"filler-2/index.html" = [64471, 17315]
+"filler-3/index.html" = [64471, 17315]
+"filler-4/index.html" = [64471, 17315]
+"filler-5/index.html" = [64471, 17315]
+"filler-6/index.html" = [64471, 17315]
+"filler-7/index.html" = [64471, 17315]
+"index.html" = [64471, 17315]
+"routes/1.html" = [67870, 18168]
 
 [route_requests.legacy.development]
 "filler-2/index.html" = [58318, 15869]
@@ -180,7 +181,7 @@
 # carries its own route URL, formatter and transport instead of borrowing them.
 # SHA-256 of the differing span, ordinary then early, at the fixture origin.
 [route_requests.ordinary_launch_differences]
-controls = ["668831f22f6307d6f6d32c6d8712c6ec6a4a5b0369ff09f46e9998ce287589ca", "6c015400ffde7628d509f7a77936b53832bc5ded714b828f7009c09fbb6e0746"]
+controls = ["3890ed1b7202f7c0f802876c3acd2f52ff63b3cee4b1e554cd0a974a134ab7f7", "02bee36e7aa1bb51dd3c55f3fc9235170465d962deee155647f07c84a0df0546"]
 legacy = ["061df18171148a7aea9552b370b1a69221d3b41de8977dc039263d7ae8d04caf", "d62d877b94f6b59af7aaae8b098e4783510f645ce5eb692ed4d7c5dda09693d5"]
 owners64 = ["b0c3b2253256f49819c52595d4d3a41df5747e92e15d7bb2dbb56d6b7ca3f834", "83d6e7570b9e737b71fc5781d4d8b70cbe5ec788e2edc31b7317b36d6c8ed226"]
 owners8 = ["64c9329560a55e98c7e124ebe205ecf867cf310d8d94fad6c34b4317c18daa18", "898a28cfcfc3b30c636ddf45291009cdfa3bf729a133ea60c1a5033d834d09aa"]

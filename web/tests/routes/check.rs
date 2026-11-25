@@ -573,8 +573,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // The first-link checks read departing records, restored presentation and canonical writes.
 // The departure check counts entries and distinguishes URL writes from record writes.
 // Private row key journeys, their stopped-path seeds and awaited rows add 83 lines.
-// Recorded paths add legacy-entry, writer, helper-selection and placement checks.
-const ROUTES_CHECK_CEILING: usize = 20872;
+// Foreign-scope journeys replace the marker and cleaning-write checks.
+const ROUTES_CHECK_CEILING: usize = 20792;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

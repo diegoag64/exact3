@@ -1282,7 +1282,7 @@ export function historyCommitTests({test, tab, afterAll}) {
         server.stop();
       }
     };
-    if (typeof name === 'function') return open((page, origin, server) => name({page, origin, frame, toolbar, wait, server, site: base => join(base,mode,options.fixture), root}));
+    if (typeof name === 'function') return open((page, origin, server) => name({page, origin, frame, toolbar, wait, server, site: base => join(base,mode,options.fixture), root, mode}));
     if (name === 'reload-restore') return reloadRestore(open,options.variant);
     if (name === 'repeat-restore') return repeatRestore(open,options.variant);
     if (name === 'mounted-visit') return open(page=>mountedVisit(page, {...options,mode}, {frame,toolbar,click}));

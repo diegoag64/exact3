@@ -1,3 +1,5 @@
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
 import assert from 'node:assert/strict';
 
 export async function privacyHistoryPage(engine, source) {
@@ -347,83 +349,32 @@ async function recordedPaths(context, kind) {
   assert.deepEqual(page.errors(),[]);
 }
 
-function observeLegacyPlacement() {
+// The old and ordinary publications have the same route layout and no kept slots.
+function scopeFrom(root, mode, fixture) {
+  const html=readFileSync(join(root,mode,fixture,'index.html'),'utf8');
+  const keys=[...new Set(Array.from(html.matchAll(/const scopeKey="([0-9a-f]{16})";/g),match=>match[1]))];
+  assert.equal(keys.length,1,'the publication carries one scope fingerprint');
+  return keys[0];
+}
+
+function observeRowOffsets() {
+  const values=window.rowOffsets=[], stamps=window.pathStamps=[];
+  const update=navigation.updateCurrentEntry;
+  navigation.updateCurrentEntry=function(options){
+    const result=update.call(this,options);
+    stamps.push({key:navigation.currentEntry.key,state:structuredClone(options.state)});
+    return result;
+  };
   const left=Object.getOwnPropertyDescriptor(Element.prototype,'scrollLeft');
   Object.defineProperty(Element.prototype,'scrollLeft',{...left,set(value){
-    if(this.dataset.testid==='strip') {
-      const state=navigation.currentEntry.getState();
-      (matrix.legacyPlacements??=[]).push({value,marked:typeof state?.pathMark==='string',focus:JSON.stringify(state?.focus)});
-    }
+    if(this.dataset.testid==='strip')values.push(value);
     left.set.call(this,value);
   }});
-}
-
-async function stageLegacy(page, marked) {
-  const state=await page.evaluate(`(${legacyPresentation})()`);
-  assert.ok(state.focus.some(key=>key.includes(rowKeyValue)),'the legacy focus path ends at the keyed row button');
-  assert.ok(state.scroll.nodes[0][0].some(key=>key.includes(rowKeyValue)),'the legacy scroller path reaches the keyed row');
-  if(marked)state.pathMark='another-publication';
-  await page.evaluate(`{
-    const state=${JSON.stringify(state)},update=navigation.updateCurrentEntry;
-    const save=()=>update.call(navigation,{state});
-    save();
-    navigation.addEventListener('navigate',save,{once:true});
-    addEventListener('pagehide',()=>navigation.removeEventListener('navigate',save),{once:true});
-    matrix.legacyPlacements=[];
-  }`);
-  return state;
-}
-
-async function checkLegacyArrival(page, cache=false, marked=false) {
-  assert.notEqual(await page.evaluate('document.activeElement.dataset.testid'),'inside','the earlier row focus is ignored');
-  const samples=await page.evaluate('matrix.legacyPlacements');
-  assert.ok(samples?.length,'the scroller placement ran');
-  const [sample]=samples;
-  assert.deepEqual([sample.value,sample.marked,Boolean(sample.focus?.includes(rowKeyValue))],
-    cache?[0,marked,true]:[0,true,false],'the first scroller placement ignores an earlier record');
-  assert.ok(samples.every(({value})=>value!==49),'the legacy scroller offset is never written');
-  assert.equal(await page.evaluate("matrix.node('strip').scrollLeft"),0,'the earlier row scroller stays at its origin');
-  assert.deepEqual(page.errors(),[]);
-}
-
-async function oldRecordedPaths({page, frame, toolbar, origin}, leg='no memory', marked=false) {
-  const original=await page.evaluate('matrix.token');
-  const earlier=await stageLegacy(page,marked);
-  if(leg==='cache') {
-    await page.navigate(origin+'/__outside');
-    await toolbar(page,-1);
-    assert.equal(await page.evaluate('matrix.token=== '+JSON.stringify(original)+' && matrix.returns.includes(true)'),true,
-      'the cached document resumes');
-    await checkLegacyArrival(page,true,marked);
-    await click(page,'public');
-    await excludesPaths(page,'on the next write after a cached return');
-    return;
-  }
-  if(leg==='new documents') {
-    await page.navigate(origin+'/?q=forward');
-    const far=await page.evaluate('matrix.token');
-    assert.notEqual(far,original,'Forward opens a new document');
-    await stageLegacy(page,marked);
-    await toolbar(page,-1);
-    assert.notEqual(await page.evaluate('matrix.token'),original,'Back opens a new document');
-    await checkLegacyArrival(page);
-    await toolbar(page,1);
-    assert.notEqual(await page.evaluate('matrix.token'),far,'Forward opens the other document afresh');
-    await checkLegacyArrival(page);
-    return;
-  }
-  await click(page,'public');
-  assert.equal(await contains(page,rowKeyValue),true,'the earlier departure left an unmarked path');
-  if(leg==='reload before Back') {
-    const far=await page.evaluate('matrix.token');
-    await page.reload();
-    await frame(page);
-    assert.notEqual(await page.evaluate('matrix.token'),far,'the far entry reload loses the document record');
-  }
-  await toolbar(page,-1);
-  assert.deepEqual(await page.evaluate(`(${legacyPresentation})().focus`),earlier.focus,
-    'the saved legacy focus path still resolves to the row button');
-  await checkLegacyArrival(page);
+  const scrollTo=Element.prototype.scrollTo;
+  Element.prototype.scrollTo=function(left,...rest){
+    if(this.dataset.testid==='strip')values.push(typeof left==='object'?left.left:left);
+    return scrollTo.call(this,left,...rest);
+  };
 }
 
 function legacyPresentation() {
@@ -433,151 +384,103 @@ function legacyPresentation() {
     return keys;
   };
   const state = navigation.currentEntry.getState();
-  delete state.pathMark;
   const visit = state.router.stack.at(-1)[0];
   return {...state, focus:path(matrix.node('inside')), focusVisit:visit, focusFrame:null,
     scroll:{visit,window:[0,0],nodes:[[path(matrix.node('strip')),49,0,null]]}};
 }
 
-async function legacyRouterRegion({page, frame, toolbar}, back) {
-  const value = JSON.stringify(rowKeyValue);
-  const legacy = await page.evaluate(`(()=>{
-    const state=(${legacyPresentation})();
-    const path=state.focus, index=path.findIndex(key=>key.includes('['));
-    const key=path[index], at=key.indexOf('['), [[region]]=JSON.parse(key.slice(at));
-    if(!Number.isInteger(region))throw Error('the stack has a region id');
-    state.focus=[...path.slice(0,index),key.slice(0,at)+JSON.stringify([[region,${value}]])];
-    state.scroll.nodes=[[(() => {
-      const keys=[];
-      for(let n=matrix.node('public-scroll');n?.dataset.k;n=n.parentElement)keys.unshift(n.dataset.k);
-      return keys;
-    })(),0,83,region]];
-    return state;
-  })()`);
-  if (back) {
-    await page.evaluate(`(()=>{
-      const update=navigation.updateCurrentEntry, key=navigation.currentEntry.key;
-      navigation.updateCurrentEntry=function({state}){
-        if(navigation.currentEntry.key===key)state=${JSON.stringify(legacy)};
-        return update.call(this,{state});
-      };
-    })()`);
-    await click(page,'public');
-    await page.evaluate('delete navigation.updateCurrentEntry');
-    assert.equal(await contains(page,rowKeyValue),true,'the departed entry holds the earlier region id and key');
-    await toolbar(page,-1);
-  } else {
-    await page.call('Page.addScriptToEvaluateOnNewDocument',{
-      source:`navigation.updateCurrentEntry({state:${JSON.stringify(legacy)}});`,
-    });
+const routeFields=['focus','focusVisit','focusFrame','scroll'];
+const arrival = page => page.evaluate(`({
+  address:location.pathname+location.search, key:navigation.currentEntry.key,
+  state:navigation.currentEntry.getState(), focus:document.activeElement.dataset.testid??null,
+  offset:matrix.node('strip')?.scrollLeft??null, writes:rowOffsets, token:matrix.token,
+})`);
+
+async function assertFirstStamp(page, entry, earlier, key) {
+  const state=await page.evaluate(`pathStamps.find(write=>write.key===${JSON.stringify(entry)}
+    && write.state.scope?.startsWith(${JSON.stringify(key)}))?.state`);
+  assert.ok(state,'the current publication stamps the entry');
+  assertNewScope(state,earlier,key);
+}
+
+function assertNewScope(state, earlier, key) {
+  assert.equal(JSON.stringify(state).includes(rowKeyValue),false,'the first stamp drops the earlier typed key');
+  assert.equal(state.scope.slice(0,16),key,'the entry is stamped by the current publication');
+  assert.notEqual(state.scope,earlier.scope,'the earlier scope is foreign');
+  for(const field of routeFields)
+    assert.equal(Object.hasOwn(state,field),false,`the first stamp drops the earlier ${field} field`);
+}
+
+async function oldRecordedPaths({page,frame,toolbar,origin,wait,root,mode}, leg, seed=false) {
+  const key=scopeFrom(root,mode,'private-paths-legacy');
+  const unversioned=scopeFrom(root,mode,'private-paths-ordinary');
+  const original=await arrival(page);
+  await type(page,'password','before returning to the typed row');
+  await type(page,'password',rowKeyValue);
+  await page.evaluate('document.activeElement.blur()');
+  const earlier=await page.evaluate(`(${legacyPresentation})()`);
+  earlier.scope=(seed?key:unversioned)+earlier.scope.slice(16);
+  assert.ok(earlier.focus.some(part=>part.includes(rowKeyValue)),'the earlier focus path reaches the typed row');
+  assert.ok(earlier.scroll.nodes[0][0].some(part=>part.includes(rowKeyValue)),'the earlier scroller path reaches the typed row');
+  const write=`navigation.updateCurrentEntry({state:${JSON.stringify(earlier)}});`;
+  if(leg==='reload') {
+    await page.call('Page.addScriptToEvaluateOnNewDocument',{source:write});
     await page.reload();
-    await frame(page);
+  } else {
+    // Write after the capture listener has run, as a separate entry writer.
+    await page.evaluate(`{
+      const save=()=>{${write}};
+      save();
+      navigation.addEventListener('navigate',save,{once:true});
+      addEventListener('pagehide',()=>navigation.removeEventListener('navigate',save),{once:true});
+      rowOffsets.length=pathStamps.length=0;
+    }`);
+    if(leg==='Back')await click(page,'public');
+    else await page.navigate(origin+'/__outside');
+    const departing=await page.evaluate(`navigation.entries().find(entry=>entry.key===${JSON.stringify(original.key)}).getState()`);
+    assert.equal(departing.scope,earlier.scope,'the departing entry still has the earlier scope');
+    assert.deepEqual(departing.focus,earlier.focus,'the departing entry still has the earlier focus');
+    assert.deepEqual(departing.scroll,earlier.scroll,'the departing entry still has the earlier offset');
+    await toolbar(page,-1);
   }
-  assert.deepEqual([
-    await contains(page,rowKeyValue),await page.evaluate("matrix.node('public-scroll').scrollTop"),
-  ],[false,0],'an earlier router-numbered path is neither retained nor restored');
+  await frame(page);
+  if(leg==='cache') {
+    assert.ok(await wait(page,'matrix.returns.includes(true)'),'the earlier entry returns from the cache');
+    assert.equal((await arrival(page)).token,original.token,'the cached document resumes');
+  } else {
+    assert.equal((await arrival(page)).token===original.token,leg==='Back','the requested document transition ran');
+  }
+  const restored=await arrival(page);
+  assert.ok(restored.writes.every(value=>value!==49),'the earlier scroller offset is never written');
+  assert.equal(restored.offset,0,'the earlier scroller stays at its origin');
+  assert.equal(restored.focus,leg==='Back'?'heading':original.focus,'focus lands as it does for a foreign entry');
+  assert.deepEqual([restored.key,restored.address],[original.key,original.address],'the earlier entry opens at its own address');
+  if(leg==='cache') {
+    assert.equal(restored.state.scope,earlier.scope,'cache return leaves the record until the first stamp');
+    // Returning the document does not itself stamp an entry. Depart with neither focus nor
+    // changed route to capture, so the first stamp can be inspected before taking another path.
+    await page.evaluate("document.activeElement.blur();matrix.node('password').value='after return';matrix.node('password').dispatchEvent(new InputEvent('input',{bubbles:true}));");
+  }
+  await assertFirstStamp(page,original.key,earlier,key);
+  assertNewScope((await arrival(page)).state,earlier,key);
   assert.deepEqual(page.errors(),[]);
 }
 
-async function legacyColdDeparture({page, wait}, focused, address='/') {
-  await type(page,'draft',rowKeyValue);
-  assert.equal(await page.evaluate('location.pathname+location.search'),address,'the departure starts at the supplied address');
-  await page.evaluate(focused ? `matrix.node('${focused}').focus()` : "matrix.node('draft').blur()");
-  assert.equal(await page.evaluate("document.activeElement.dataset.testid ?? 'body'"),focused||'body',
-    'the first link starts with the intended focus');
-  const key=await page.evaluate('navigation.currentEntry.key');
-  await click(page,'detail');
-  assert.equal(await wait(page,"matrix.node('update') && location.pathname==='/detail'"),true,
-    'the first deferred link commits in the current document');
-  const state=await page.evaluate(`navigation.entries().find(entry=>entry.key===${JSON.stringify(key)}).getState()`);
-  assert.ok(state?.scope,'the deferred link departs from the earlier record');
-  assert.equal(JSON.stringify(state).includes(rowKeyValue),false,'cold departure drops the earlier keyed paths');
-  assert.deepEqual(page.errors(),[]);
-}
-
-const coldLegacySeed = {
-  name:'legacy deferred departure', anchor:'const start=current()', before:true,
-  code:`{
-    const row=matrix.node('strip'),keys=[];
-    for(let node=row;node?.dataset.k;node=node.parentElement)keys.unshift(node.dataset.k);
-    if(!keys.some(key=>key.includes(${JSON.stringify(rowKeyValue)})))throw Error('the cold row has the typed key');
-    navigation.updateCurrentEntry({state:{scope:scopeKey+'legacy',focus:keys,focusVisit:0,focusFrame:null,
-      scroll:{visit:0,window:[0,0],nodes:[[keys,49,0,null]]}}});
-  }`,
-};
-
-const fullColdLegacySeed = {
-  ...coldLegacySeed,
-  code:coldLegacySeed.code
-    .replace("navigation.updateCurrentEntry", `const visit=[0,'home','/','home',[],''];
-      const router={tab:'home',tabs:[['home',[visit]]],next:1,stack:[visit]};
-      navigation.updateCurrentEntry`)
-    .replace("scope:scopeKey+'legacy',", "scope:scopeKey+'legacy',router,"),
-};
-
-function holdStartupDeparture() {
-  if (!sessionStorage.legacyStartup) return;
-  const held = new Promise((_,reject)=>{
-    matrix.abortStartup=()=>reject(new DOMException('staying on the page','AbortError'));
-  });
-  navigation.addEventListener('navigate',event=>{
-    matrix.heldStartup=event.signal;
-    matrix.crossDocument=!event.destination.sameDocument;
-    event.intercept({precommitHandler:()=>held});
-  },{once:true});
-  const attempt=navigation.navigate('/__outside');
-  attempt.committed.catch(()=>{});
-  matrix.startupOutcome=attempt.finished.then(()=>null,error=>error.name);
-}
-
-async function legacyHeldStartup({page, frame, wait, server}, leg) {
-  if(leg==='ordinary')server.hold=true;
-  const legacy=await page.evaluate(`(${legacyPresentation})()`);
-  assert.ok(legacy.focus.some(key=>key.includes(rowKeyValue)),'the held startup starts with a real keyed path');
+async function scalarLegacyPaths({page,frame,root,mode}, seed=false) {
+  const key=scopeFrom(root,mode,'scalar-password');
+  const unversioned=scopeFrom(root,mode,'scalar-password-ordinary');
+  const original=await arrival(page);
+  const earlier={...original.state,scope:(seed?key:unversioned)+original.state.scope.slice(16),
+    focus:[rowKeyValue],focusVisit:0,focusFrame:null,scroll:{visit:0,window:[0,0],nodes:[]}};
   await page.call('Page.addScriptToEvaluateOnNewDocument',{
-    source:`sessionStorage.legacyStartup='1';navigation.updateCurrentEntry({state:${JSON.stringify(legacy)}});`,
+    source:`navigation.updateCurrentEntry({state:${JSON.stringify(earlier)}});`,
   });
   await page.reload();
-  assert.equal(await wait(page,"matrix.startupActivated && matrix.crossDocument && !matrix.heldStartup.aborted"),true,
-    'a real cross-document departure is held across startup');
   await frame(page);
-  if (leg==='placement') assert.equal(await page.evaluate("matrix.node('strip').scrollLeft"),0,
-    'held startup never places the earlier scroll offset');
-  await page.evaluate('void matrix.abortStartup()');
-  assert.equal(await page.evaluate('matrix.startupOutcome'),'AbortError','the person stays after a real abort');
-  const key=await page.evaluate('navigation.currentEntry.key');
-  if (leg==='ordinary') {
-    assert.equal(await contains(page,rowKeyValue),true,'the held departure leaves the entry untouched before the turn');
-    await type(page,'password','ordinary turn after abort');
-    assert.equal(await page.evaluate('navigation.currentEntry.key'),key,'the ordinary turn keeps the current entry');
-    assert.equal(await page.evaluate('location.pathname'),'/','the ordinary turn does not navigate');
-  } else {
-    await click(page,'public');
-    assert.equal(await page.evaluate('location.pathname'),'/detail','the first post-abort action commits');
-  }
-  const state=await page.evaluate(`navigation.entries().find(entry=>entry.key===${JSON.stringify(key)}).getState()`);
-  assert.equal(JSON.stringify(state).includes(rowKeyValue),false,'the first post-abort write drops the earlier paths');
-  assert.deepEqual(page.errors(),[]);
-}
-
-const pathMarker = page => page.evaluate('navigation.currentEntry.getState().pathMark');
-
-async function foreignMarker({page}) {
-  await type(page,'password',rowKeyValue);
-  await page.evaluate(`{
-    const state=navigation.currentEntry.getState(), legacy=(${legacyPresentation})();
-    navigation.updateCurrentEntry({state:{...legacy,scope:'foreign',pathMark:state.pathMark}});
-    matrix.firstRouteWrite=undefined;
-  }`);
-  assert.equal(await contains(page,rowKeyValue),true,'the foreign record starts with a resolvable keyed path');
-  const marker=await pathMarker(page);
-  assert.equal(typeof marker,'string','the foreign record starts with this publication’s marker value');
-  await type(page,'password','first local write');
-  const write=await page.evaluate('matrix.firstRouteWrite');
-  assert.ok(write,'the ordinary turn writes the entry');
-  assert.equal(write.inherited,false,'the first route write does not inherit the foreign marker');
-  assert.equal(write.stamped,marker,'the first route write supplies its own marker');
-  await excludesPaths(page,'after the first route write');
+  const renewed=await arrival(page);
+  assert.deepEqual([renewed.address,renewed.focus],[original.address,original.focus],'the scalar entry opens fresh at its address');
+  await assertFirstStamp(page,original.key,earlier,key);
+  assertNewScope(renewed.state,earlier,key);
   assert.deepEqual(page.errors(),[]);
 }
 
@@ -600,41 +503,6 @@ async function secondCaptureWriter(context) {
   assert.equal(await page.evaluate('location.pathname'),'/detail','the authored push commits');
   await toolbar(page,-1);
   assert.equal(await page.evaluate('document.activeElement.dataset.testid'),'public','Back restores the second writer’s public focus');
-  assert.deepEqual(page.errors(),[]);
-}
-
-async function markedPublicScroll({page, frame, toolbar}) {
-  await page.evaluate("matrix.node('public-scroll').scrollTop=83;matrix.node('public').focus({preventScroll:true})");
-  await frame(page);
-  await click(page,'public');
-  await toolbar(page,-1);
-  await page.reload();
-  await frame(page);
-  assert.deepEqual(await page.evaluate(`[
-    typeof navigation.currentEntry.getState().pathMark,
-    matrix.node('public-scroll').scrollTop,
-  ]`),['string',83],'a marked record restores the declared visit scroller');
-}
-
-async function scalarLegacyPaths({page, frame}) {
-  const legacy=await page.evaluate(`(()=>{
-    const state=navigation.currentEntry.getState();
-    delete state.pathMark;
-    state.focus=[${JSON.stringify(rowKeyValue)}];
-    state.focusVisit=0;
-    state.focusFrame=null;
-    state.scroll={visit:0,window:[0,0],nodes:[]};
-    return state;
-  })()`);
-  await page.call('Page.addScriptToEvaluateOnNewDocument',{
-    source:`navigation.updateCurrentEntry({state:${JSON.stringify(legacy)}});`,
-  });
-  await page.reload();
-  await frame(page);
-  assert.deepEqual(await page.evaluate(`(()=>{
-    const state=navigation.currentEntry.getState();
-    return [typeof state.pathMark,...['focus','focusVisit','focusFrame','scroll'].map(key=>Object.hasOwn(state,key))];
-  })()`),['string',false,false,false,false],'the scalar entry stamps its marker and drops all earlier paths');
   assert.deepEqual(page.errors(),[]);
 }
 
@@ -712,48 +580,136 @@ async function replacementPresentation(context, kind) {
   assert.deepEqual(page.errors(),[]);
 }
 
-const awaitedWriter = 'a writer that does not apply the rule keeps the marker';
 const awaitedReplacement = "another writer's replacement of an entry";
 
-async function keptMarker(context, writer, seed=false) {
-  const {page, frame, toolbar, server, site, root}=context;
-  const original=await page.evaluate('navigation.currentEntry.getState()');
-  assert.equal(typeof original.pathMark,'string','the starting publication writes a marker');
-  assert.equal(await contains(page,rowKeyValue),false,'the starting entry carries no typed path');
-  const earlier=process.env.EXACT_PATH_MAIN_CASES;
-  if(writer==='ordinary'||earlier) {
-    const sensitive=site(root);
-    server.site=writer==='ordinary'?sensitive.replace(/private-paths-stack$/, 'private-paths-ordinary'):site(earlier);
-    await page.reload();
-    await frame(page);
-    assert.deepEqual(await page.evaluate('[(navigation.currentEntry.getState()).scope,matrix.node("password").type]'),
-      [original.scope,writer==='ordinary'?'text':'password'],'the earlier publication keeps the exact scope');
-    await typedRow(context,'focus');
-    await click(page,'inside');
-    assert.equal(await page.evaluate('location.pathname'),'/detail','the ordinary writer captures at an authored push');
-    await toolbar(page,-1);
-    server.site=sensitive;
-  } else {
-    await typedRow(context,'focus');
-    await page.evaluate(`{
-      const state=navigation.currentEntry.getState(), capture=(${legacyPresentation})();
-      const {focus,focusVisit,focusFrame,scroll}=capture;
-      navigation.updateCurrentEntry({state:{...state,focus,focusVisit,focusFrame,scroll}});
-    }`);
-  }
-  assert.equal(await pathMarker(page),original.pathMark,'the earlier writer keeps the marker');
-  assert.equal(await contains(page,rowKeyValue),true,'the earlier writer records a real keyed path');
-  if(seed)await page.evaluate(`{
-    const state=navigation.currentEntry.getState();
-    delete state.pathMark;
-    navigation.updateCurrentEntry({state});
-  }`);
+async function publicationWriter(context, writer, seed=false) {
+  const {page, frame, toolbar, server, site, root, mode}=context;
+  const sensitive=site(root);
+  const ordinary=join(root,mode,'private-paths-ordinary');
+  const earlier=process.env.EXACT_PATH_EARLIER_CASES;
+  const original=await arrival(page);
+  const key=scopeFrom(root,mode,'private-paths-stack');
+  const unversioned=scopeFrom(root,mode,'private-paths-ordinary');
+  server.site=writer==='earlier'&&earlier ? site(earlier) : ordinary;
   await page.reload();
   await frame(page);
-  assert.equal(await page.evaluate("matrix.node('password').type"),'password','the sensitive publication opens again');
-  const kept=await page.evaluate('JSON.stringify(navigation.currentEntry.getState())');
-  assert.equal(kept.includes(rowKeyValue),false,awaitedWriter);
+  if(writer==='earlier'&&!earlier)await page.evaluate("matrix.node('password').type='password'");
+  const written=await arrival(page);
+  assert.equal(await page.evaluate("matrix.node('password').type"),writer==='earlier'?'password':'text');
+  assert.equal(written.state.scope.slice(0,16),unversioned,'the earlier writer stamps its own publication scope');
+  await typedRow(context,'focus');
+  await click(page,'inside');
+  assert.equal(await page.evaluate('location.pathname'),'/detail','the earlier writer departs through the keyed row');
+  await toolbar(page,-1);
+  const raw=await arrival(page);
+  assert.equal(raw.key,original.key,'the writers visit the same browser entry');
+  assert.ok(JSON.stringify(raw.state.focus).includes(rowKeyValue),'the earlier writer captures the typed focus path');
+  assert.ok(JSON.stringify(raw.state.scroll).includes(rowKeyValue),'the earlier writer captures the typed scroller path');
+  server.site=sensitive;
+  if(seed)server.seed=html=>attachProbeForScope(html,unversioned);
+  await page.reload();
+  await frame(page);
+  assertNewScope((await arrival(page)).state,raw.state,key);
+  await assertFirstStamp(page,original.key,raw.state,key);
+  assert.equal(await page.evaluate("matrix.node('strip').scrollLeft"),0,'the versioned publication starts the row scroller at its origin');
+  assert.ok((await arrival(page)).writes.every(value=>value!==70),'the versioned publication never places the old offset');
   assert.deepEqual(page.errors(),[]);
+}
+
+function attachProbeForScope(html, prefix) {
+  const scope=/const scopeKey="[0-9a-f]{16}";/g;
+  assert.equal([...html.matchAll(scope)].length,1,'the scope seed has one fingerprint');
+  return html.replace(scope,`const scopeKey="${prefix}";`);
+}
+
+async function unversionedReload({page, frame, toolbar, server, site, root, mode}, seed=false) {
+  await click(page,'public');
+  await toolbar(page,-1);
+  await click(page,'public');
+  const original=await arrival(page);
+  assert.equal(original.state.router.stack.length,2,'the versioned entry has a saved root and detail');
+  assert.ok(original.state.router.next>2,'the previous visit advances the saved counter past a fresh open');
+  const earlier=process.env.EXACT_PATH_EARLIER_CASES;
+  server.site=earlier?site(earlier):join(root,mode,'private-paths-ordinary');
+  if(seed)server.seed=html=>attachProbeForScope(html,scopeFrom(root,mode,'private-paths-stack'));
+  await page.reload();
+  await frame(page);
+  const opened=await arrival(page);
+  assert.deepEqual([opened.key,opened.address],[original.key,original.address],'the writer opens the requested entry');
+  assert.notEqual(opened.state.router.next,original.state.router.next,'the unversioned writer does not adopt the saved router');
+  assert.notEqual(opened.state.scope,original.state.scope,'the versioned scope is foreign to the earlier writer');
+  assert.equal(opened.state.scope.slice(0,16),scopeFrom(root,mode,'private-paths-ordinary'),
+    'the earlier publication stamps its own scope');
+  assert.deepEqual(page.errors(),[]);
+}
+
+async function focusOnlyPaths({page,toolbar}) {
+  assert.equal(await page.evaluate("matrix.text('path-marker')"),'/*private-rows{*/','the optional template leaves authored text intact');
+  assert.equal(await page.evaluate("matrix.node('strip').tagName"),'DIV','the focus-only publication has no declared scroller');
+  await type(page,'password',rowKeyValue);
+  await page.evaluate("matrix.node('inside').focus({preventScroll:true})");
+  await click(page,'inside');
+  await excludesPaths(page,'after a focus-only departure');
+  await toolbar(page,-1);
+  assert.equal(await page.evaluate('document.activeElement.dataset.testid'),'inside','the focus-only capture restores in memory');
+  assert.deepEqual(page.errors(),[]);
+}
+
+async function refusedCapture(context, prior, retained) {
+  const {page,frame,toolbar}=context;
+  await type(page,'password',rowKeyValue);
+  if(prior) {
+    await page.evaluate("matrix.node('inside').focus({preventScroll:true})");
+    await click(page,'inside');
+    await toolbar(page,-1);
+    assert.equal(await page.evaluate('document.activeElement.dataset.testid'),'inside','the earlier capture is in memory');
+  }
+  const key=await page.evaluate('navigation.currentEntry.key');
+  if(retained)await page.evaluate(`matrix.countCapture(${retained})`);
+  const refusal=await page.evaluate(`(()=>{
+    const update=navigation.updateCurrentEntry;
+    let failure;
+    navigation.updateCurrentEntry=function() {
+      navigation.updateCurrentEntry=update;
+      try { update.call(this,{state:{uncloneable:()=>{}}}); }
+      catch(error) { failure=error.name; throw error; }
+    };
+    matrix.node('public').focus({preventScroll:true});
+    matrix.node('public').click();
+    return {failure,key:navigation.currentEntry.key,address:location.pathname};
+  })()`);
+  assert.deepEqual(refusal,{failure:'DataCloneError',key,address:'/'},'the browser rejects the capture write');
+  if(retained) {
+    const work=await page.evaluate('matrix.captureWork()');
+    console.info('HISTORY_CAPTURE_REFUSAL_WORK',JSON.stringify({retained,...work}));
+    const [reads,stores,deletes]=work.counts;
+    assert.ok(reads<=1&&stores+deletes<=2,'a refused replacement reads at most one capture and changes it at most twice');
+  }
+  await page.evaluate('document.activeElement.blur()');
+  await click(page,'public');
+  assert.equal(await page.evaluate('location.pathname'),'/detail','the next write and departure succeed');
+  await toolbar(page,-1);
+  await frame(page);
+  assert.equal(await page.evaluate('navigation.currentEntry.key'),key,'Back returns to the same entry after the refusal');
+  assert.equal(await page.evaluate('document.activeElement.dataset.testid'),prior?'inside':'heading',
+    prior?'a refused capture keeps the earlier focus':'a refused first capture leaves no new opener');
+}
+
+function countCapture(attachProbe, html) {
+  return attachProbe(html,'const captures=new Map();',`
+    matrix.countCapture=size=>{
+      for(let i=0;i<size;i++)captures.set('retained:'+i,{});
+      const methods=['get','set','delete'],counts=[0,0,0],start=performance.now();
+      for(const [i,method] of methods.entries())captures[method]=function(...args){
+        counts[i]++;
+        return Map.prototype[method].apply(this,args);
+      };
+      matrix.captureWork=()=>{
+        for(const method of methods)delete captures[method];
+        return {counts,ms:performance.now()-start};
+      };
+    };
+  `);
 }
 
 async function replacedCapture(context) {
@@ -776,8 +732,9 @@ async function replacedCapture(context) {
   await click(page,'public');
   await toolbar(page,-1);
   await frame(page);
-  assert.equal(await page.evaluate('document.activeElement.dataset.testid'),'inside',awaitedReplacement);
   assert.deepEqual(page.errors(),[]);
+  assert.equal(await page.evaluate('navigation.currentEntry.key'),entry,'Back returns to the replaced entry');
+  assert.equal(await page.evaluate('document.activeElement.dataset.testid'),'inside',awaitedReplacement);
 }
 
 async function compactRowPath({page, frame, toolbar}) {
@@ -1202,39 +1159,28 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
         ['a','focus','stack'], ['b','scroll','stack'], ['c','fetched','fetched'], ['d','reload','windowed'],
         ['e','clear','stack'], ['g','stack','stack'], ['g','tabs','tabs'],
       ].map(([letter,kind,fixture])=>[`${letter} ${kind}`,fixture,context=>recordedPaths(context,kind)]),
-      ['f legacy','legacy',oldRecordedPaths,{init:observeLegacyPlacement}],
-      ['f legacy different marker','legacy',context=>oldRecordedPaths(context,'no memory',true),{init:observeLegacyPlacement}],
       ['h compact','stack',compactRowPath],
     ];
     const engines = [undefined, 'firefox', ...(process.platform==='darwin'?['webkit']:[])];
-    for (const back of [false,true]) record(context=>legacyRouterRegion(context,back),mode,
-      {fixture:'private-paths-stack'},`path marker legacy router region ${back?'Back':'reload'}/${mode}`);
-    if (mode==='release') for (const focused of [false,true]) record(context=>legacyColdDeparture(context,focused?'detail':false),mode,
-      {fixture:'split-private-paths-cold',continuationSeed:coldLegacySeed},`path marker cold ${focused?'link':'body'} focus/${mode}`);
-    if (mode==='release') for (const [fixture,focus,path] of [
-      ['split-private-paths-focus',false,'/'], ['split-private-paths-cold','row-button','/?undeclared=1'],
-    ]) record(context=>legacyColdDeparture(context,focus,path),mode,
-      {fixture,path,continuationSeed:fullColdLegacySeed},`path marker untouched entry ${focus?'noncanonical':'body focus'}/${mode}`);
-    const foreignProbe=html=>attachProbe(html,'writing=true;',
-      'matrix.firstRouteWrite??={inherited:Object.hasOwn(old,"pathMark"),stamped:state.pathMark};',true);
-    record(foreignMarker,mode,{fixture:'private-paths-stack',seed:foreignProbe},`path marker foreign read/${mode}`);
-    record(secondCaptureWriter,mode,{fixture:'private-paths-stack'},`path marker nested writer/${mode}`);
-    if(process.env.EXACT_PATH_MAIN_CASES)
-      record(secondCaptureWriter,mode,{fixture:'private-paths-stack',root:process.env.EXACT_PATH_MAIN_CASES},
-        `path marker nested writer main/${mode}`);
-    for (const leg of ['placement','write','ordinary']) record(context=>legacyHeldStartup(context,leg),mode,
-      {fixture:'private-paths-startup',init:()=>{
-        const fetchNative=window.fetch;
-        window.fetch=(url,options)=>fetchNative.call(window,new URL(url,location.href).pathname,options);
-      },seed:html=>attachProbe(attachProbe(html,'!startupBoundary(activate))activate();',
-        `queueMicrotask(${holdStartupDeparture});`),'adopt(r,view());adoption=undefined;',
-        'matrix.startupActivated=true;')},`path marker held startup ${leg}/${mode}`);
-    record(markedPublicScroll,mode,{fixture:'private-paths-stack'},`path marker public scroll reload/${mode}`);
-    record(scalarLegacyPaths,mode,scalarOptions,`path marker scalar legacy paths/${mode}`);
+    const scopeOptions={fixture:'private-paths-legacy',init:observeRowOffsets};
+    for(const leg of ['reload','Back','new document','cache']) {
+      const options={...scopeOptions,cache:leg==='cache'};
+      record(context=>oldRecordedPaths(context,leg),mode,options,`saved path scope earlier ${leg}/${mode}`);
+    }
+    test(`history commits saved path scope earlier Back seed/${mode}`,()=>assert.rejects(
+      ()=>run(context=>oldRecordedPaths(context,'Back',true),mode,scopeOptions),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the earlier scroller offset is never written'),deadline);
+    const scalarScope={...scalarOptions,init:observeRowOffsets};
+    record(scalarLegacyPaths,mode,scalarScope,`saved path scope scalar/${mode}`);
+    test(`history commits saved path scope scalar seed/${mode}`,()=>assert.rejects(
+      ()=>run(context=>scalarLegacyPaths(context,true),mode,scalarScope),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the first stamp drops the earlier typed key'),deadline);
+    record(secondCaptureWriter,mode,{fixture:'private-paths-stack'},`presentation record nested writer/${mode}`);
+    record(focusOnlyPaths,mode,{fixture:'private-paths-focus'},`recorded private paths focus only/${mode}`);
     record(standaloneTabs,mode,{fixture:'private-paths-standalone-tabs'},`standalone router tabs presentation/${mode}`);
     test(`history commits standalone router tabs seed/${mode}`,async()=>{
       const seed=html=>attachProbe(html,'function publicPath(path){',
-        "if(path.some(key=>key.includes('['+pathMark.split('|')[0]+',')))return false;");
+        "if(path.some(key=>key.includes('[')))return false;");
       await assert.rejects(()=>run(standaloneTabs,mode,{fixture:'private-paths-standalone-tabs',seed}),
         error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='standalone router tabs persist the opener and scroller');
     },deadline);
@@ -1254,27 +1200,52 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
     for (const [name,journey,code,assertion] of [
       ['external write',context=>externalPresentation(context,false),"if(!navigationType)return;",
         'Back restores the focus another writer saved'],
-      ['same visit',context=>replacementPresentation(context,'same'),"if(navigationType==='replace')routePaths.delete(historyEntry().key);",
+      ['same visit',context=>replacementPresentation(context,'same'),"if(navigationType==='replace')captures.delete(historyEntry().key);",
         'a same-visit replacement keeps its recorded opener'],
     ]) test(`history commits presentation record writer ${name} seed/${mode}`,async()=>{
       const seed=html=>attachProbe(html,"if(!navigationType||navigationType==='replace'){",code);
       await assert.rejects(()=>run(journey,mode,{fixture:'private-paths-replacement',seed}),
         error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion);
     },deadline);
+    const writerOptions={fixture:'private-paths-stack',init:observeRowOffsets};
     for(const [label,writer] of [['A1','earlier'],['A2','ordinary']]) {
-      const options={fixture:'private-paths-stack'};
-      record(context=>keptMarker(context,writer),mode,options,`path marker awaited ${label}/${mode}`);
-      test(`history commits path marker awaited ${label} seed/${mode}`,
-        ()=>run(context=>keptMarker(context,writer,true),mode,options),deadline);
+      record(context=>publicationWriter(context,writer),mode,writerOptions,`saved path scope ${label}/${mode}`);
+      test(`history commits saved path scope ${label} seed/${mode}`,()=>assert.rejects(
+        ()=>run(context=>publicationWriter(context,writer,true),mode,writerOptions),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the first stamp drops the earlier typed key'),deadline);
     }
+    record(unversionedReload,mode,writerOptions,`saved path scope unversioned reader/${mode}`);
+    test(`history commits saved path scope unversioned reader seed/${mode}`,()=>assert.rejects(
+      ()=>run(context=>unversionedReload(context,true),mode,writerOptions),
+      error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the unversioned writer does not adopt the saved router'),deadline);
     const replacedOptions={fixture:'private-paths-stack'};
-    record(replacedCapture,mode,replacedOptions,`path marker awaited C1/${mode}`);
-    test(`history commits path marker awaited C1 seed/${mode}`,()=>run(replacedCapture,mode,{
+    record(replacedCapture,mode,replacedOptions,`presentation record replacement without capture/${mode}`);
+    test(`history commits presentation record replacement without capture seed/${mode}`,()=>run(replacedCapture,mode,{
       ...replacedOptions,
       seed:html=>attachProbe(html,'const node=document.activeElement,focus=routePath(node);','if(matrix.replacing)return;',true),
     }),deadline);
-    if(process.env.EXACT_PATH_MAIN_CASES)
-      record(replacedCapture,mode,{...replacedOptions,root:process.env.EXACT_PATH_MAIN_CASES},`path marker C1 main/${mode}`);
+    const refusalOptions={fixture:'private-paths-focus'};
+    for(const [prior,label,assertion] of [
+      [true,'refused capture','a refused capture keeps the earlier focus'],
+      [false,'refused first capture','a refused first capture leaves no new opener'],
+    ]) {
+      const journey=context=>refusedCapture(context,prior);
+      record(journey,mode,refusalOptions,`recorded private paths ${label}/${mode}`);
+      const seed=html=>attachProbe(html,'if(prior)captures.set(key,prior);else captures.delete(key);','throw error;',true);
+      test(`history commits recorded private paths ${label} seed/${mode}`,()=>assert.rejects(
+        ()=>run(journey,mode,{...refusalOptions,seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion),deadline);
+    }
+    if(mode==='dev') {
+      const count=html=>countCapture(attachProbe,html);
+      for(const size of [8,64])test(`history commits refused capture work ${size}`,
+        ()=>run(context=>refusedCapture(context,true,size),mode,{...refusalOptions,seed:count}),deadline);
+      const seed=html=>attachProbe(count(html),'if(prior)captures.set(key,prior);',
+        "for(let i=0;i<64;i++)captures.get('retained:'+i);",true);
+      test('history commits refused capture excess work seed',()=>assert.rejects(
+        ()=>run(context=>refusedCapture(context,true,64),mode,{...refusalOptions,seed}),
+        error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='a refused replacement reads at most one capture and changes it at most twice'),deadline);
+    }
     const replacedVisit=context=>replacementPresentation(context,'saved');
     const changedVisitOptions={fixture:'private-paths-changed-visit'};
     record(replacedVisit,mode,changedVisitOptions,`authored replacement changes the visit/${mode}`);
@@ -1284,8 +1255,8 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
     for (const [label,fixture,journey,options] of pathJourneys) for (const engine of engines) {
       record(journey,mode,{fixture:`private-paths-${fixture}`,engine,...options},`recorded private paths ${[label,engine,mode].filter(Boolean).join('/')}`);
     }
-    const pathsProbe = html => attachProbe(html,'const routePaths=new Map();',
-      'matrix.savedPaths=()=>routePaths.get(historyEntry().key);');
+    const pathsProbe = html => attachProbe(html,'const captures=new Map();',
+      'matrix.savedPaths=()=>captures.get(historyEntry().key);');
     const checkPath=(label,journey,fixture,seed,assertion,options={})=>test(`history commits recorded private paths ${label}/${mode}`,()=>{
       const attempt=()=>run(journey,mode,{fixture:`private-paths-${fixture}`,seed,...options});
       return assertion ? assert.rejects(attempt,error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]===assertion) : attempt();
@@ -1296,8 +1267,8 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
           String.raw`if(Array.isArray(path))path=path.map(key=>typeof key==='string'?key.replace(/"(?:[^"\\]|\\.)*"/g,'""'):key);`),
         'recorded paths exclude the typed key after a router key with bracket text departs'],
       ['second capture',recapturedPaths,'stack',pathsProbe,
-        html=>attachProbe(html,'routePaths.set(key,{...routePaths.get(key),...fields});',
-          'if(fields.focus&&publicPath(fields.focus))delete routePaths.get(key).focus;'),
+        html=>attachProbe(html,'captures.set(key,{...prior,...fields});',
+          'if(fields.focus&&publicPath(fields.focus))delete captures.get(key).focus;'),
         'a second capture keeps the public path in memory and state'],
     ]) {
       checkPath(`new ${label}`,journey,fixture,probe);
@@ -1306,32 +1277,7 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
     record(refusedRecordedPaths,mode,{fixture:'private-paths-stack'},`recorded private paths refusal and abort/${mode}`);
     record(cachedRecordedPaths,mode,{fixture:'private-paths-stack',cache:true},`recorded private paths cache/${mode}`);
     checkPath('no memory seed',context=>recordedPaths(context,'focus'),'stack',
-      html=>attachProbe(html,'function routePresentation(){','return current();'),'same-document Back restores row focus');
-    for(const leg of ['new documents','cache','reload before Back']) for(const marked of [false,true])
-      record(context=>oldRecordedPaths(context,leg,marked),mode,
-        {fixture:'private-paths-legacy',init:observeLegacyPlacement,cache:leg==='cache'},
-        `recorded private paths f legacy ${leg}${marked?' different marker':''}/${mode}`);
-    for (const [field,assertion] of [
-      ['focus','the earlier row focus is ignored'],
-      ['scroll','the legacy scroller offset is never written'],
-    ]) {
-      const seed=html=>attachProbe(attachProbe(html,'if(local&&state.pathMark===pathMark)return state;',
-        `if(local&&state.pathMark!==pathMark&&state.${field})matrix.legacyValue={${field}:state.${field},focusVisit:state.focusVisit,focusFrame:state.focusFrame};`,
-        true),'function routePresentation(){','if(matrix.legacyValue)return matrix.legacyValue;');
-      checkPath(`legacy ${field} reader seed`,oldRecordedPaths,'legacy',seed,assertion,{init:observeLegacyPlacement});
-    }
-    const lateCleaning=html=>attachProbe(html,'if(local&&state.pathMark===pathMark)return state;',`
-      if(local&&state.pathMark!==pathMark&&state.focus) {
-        requestAnimationFrame(()=>requestAnimationFrame(()=>{
-          const entry=navigation.currentEntry.getState();
-          for(const key of pathFields)delete entry[key];
-          navigation.updateCurrentEntry({state:entry});
-        }));
-        return state;
-      }
-    `,true);
-    checkPath('late cleaning seed',context=>oldRecordedPaths(context,'reload before Back'),'legacy',lateCleaning,
-      'the first scroller placement ignores an earlier record',{init:observeLegacyPlacement});
+      html=>attachProbe(html,'const entryPaths=()=>','current()||'),'same-document Back restores row focus');
     const barePrefix=html=>{
       const parts=html.split(String.raw`^[\w-]*r`);
       assert.equal(parts.length,2,'one emitted compact path prefix');

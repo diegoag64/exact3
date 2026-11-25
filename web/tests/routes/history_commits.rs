@@ -87,6 +87,23 @@ fn publish_history_commit_matrix() {
     );
     let scalar = include_str!("history-commits-scalar.contract");
     let password = include_str!("history-commits-scalar-password.contract");
+    let ordinary_password = [
+        "section-login ONE-TIME-CODE",
+        "section-checkout billing cc-number",
+        "new-password",
+        "current-password webauthn",
+        "off",
+    ]
+    .into_iter()
+    .fold(
+        password.replace("type=\"password\"", "type=\"text\""),
+        |source, token| {
+            source.replace(
+                &format!("autocomplete=\"{token}\""),
+                "autocomplete=\"name\"",
+            )
+        },
+    );
     let computed_type = password
         .replace(
             "type=\"password\" value=draft",
@@ -112,6 +129,7 @@ fn publish_history_commit_matrix() {
     );
     let paths = include_str!("private-paths.contract");
     let paths_focus = paths
+        .replace("/*private-paths{*/", "/*private-rows{*/")
         .replace(
             "scroll height=68 width=150 overflow-y=\"auto\"",
             "column height=68 width=150",
@@ -201,24 +219,6 @@ fn publish_history_commit_matrix() {
         ),
         )
         .replace("[draft] key=key", "[rowKey] key=key");
-    let paths_startup = paths_fetched
-        .replace(
-            "state draft = \"initial\"",
-            "state draft = \"RowKeyProbe-N7q4\"",
-        )
-        .replace("[rowKey] key=key", "[draft] key=key")
-        .replace(
-            "              text \"Window extent\" height=1700 min-height=1700",
-            &format!(
-                "{}              text answerLabel height=1700 min-height=1700",
-                "              text \"Retained\" testId=\"startup-row\"\n".repeat(450)
-            ),
-        )
-        .replace(
-            "  derive rowKey",
-            "  derive answerLabel = fetched.id\n  derive rowKey",
-        )
-        .replace(" when draft != \"initial\"", "");
     let (declarations, view) = password.split_once("  view\n").unwrap();
     let padding = 8..64;
     let slots = padding
@@ -269,27 +269,6 @@ component Stack
     let saved_push = saved_move("push");
     let saved_replace = saved_move("replace");
     let cold_visit = include_str!("cold-visit.contract");
-    let paths_cold = cold_visit.replace(
-        "        link href=",
-        concat!(
-            "        for key in [draft] key=key\n",
-            "          scroll width=100 height=44 overflow-x=\"auto\" testId=\"strip\"\n",
-            "            text \"Extent\" width=360 min-width=360\n",
-            "        button press=update testId=\"row-button\"\n",
-            "          text \"Row button\"\n",
-            "        link href=",
-        ),
-    );
-    let paths_cold_focus = paths_cold.replace(
-        concat!(
-            "          scroll width=100 height=44 overflow-x=\"auto\" testId=\"strip\"\n",
-            "            text \"Extent\" width=360 min-width=360\n",
-        ),
-        concat!(
-            "          button press=update testId=\"strip\"\n",
-            "            text \"Row\"\n",
-        ),
-    );
     let cold_visit_graph = cold_visit
         .replace(
             "  action edit",
@@ -488,6 +467,7 @@ component Stack
         ("scalar-object", &object),
         ("scalar-marker", &marker),
         ("scalar-password", password),
+        ("scalar-password-ordinary", &ordinary_password),
         ("scalar-password-many", &password_many),
         (
             "visit-write-graph",
@@ -499,9 +479,6 @@ component Stack
         ("private-paths-stack", paths),
         ("private-paths-focus", &paths_focus),
         ("private-paths-ordinary", &paths_ordinary),
-        ("private-paths-startup", &paths_startup),
-        ("split-private-paths-cold", &paths_cold),
-        ("split-private-paths-focus", &paths_cold_focus),
         ("private-paths-tabs", &paths_tabbed),
         ("private-paths-standalone-tabs", &paths_standalone_tabs),
         ("private-paths-replacement", &paths_replacement),

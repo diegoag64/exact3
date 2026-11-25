@@ -1,5 +1,5 @@
 //! Pattern documents and their URL projection (LLP 1172.011).
-use crate::route_scroll::{scroll_kinds, scroll_session};
+use crate::route_scroll::{private_paths, scroll_kinds, scroll_session};
 use crate::{
     active::events::replace_once,
     census::Census,
@@ -1040,12 +1040,14 @@ pub(crate) fn session(
     let kinds = scroll_kinds(plan);
     let routed_input = input(plan);
     let place_scroll_in_task = redo || routed_input || router_store;
+    let private = private_paths(plan);
     let mut source = scroll_session(
         plan,
         &kinds,
         crate::route_scroll::enabled(plan),
         place_scroll_in_task,
         routed_input || router_store && authored_shorten,
+        private,
         include_str!("route-focus.js"),
     )?;
     if !plan.nodes.iter().any(|node| entry_frame(plan, &node)) {
@@ -1106,7 +1108,11 @@ pub(crate) fn session(
     let row = |r: &RoutesRow| (text(r.name), text(r.pattern), parent(r), r.tab, r.notfound);
     let routes: Vec<_> = plan.routes.iter().map(row).collect();
     let query: Vec<_> = plan.query_params.iter().map(|q| text(q.name)).collect();
-    let key = json!([routes, query, expanded, null]);
+    // When the capture rule changes, advance its version so older entries of every
+    // sensitive publication become foreign.
+    const SAVED_PATH_RULE_VERSION: u32 = 1;
+    let version = private.then_some(SAVED_PATH_RULE_VERSION);
+    let key = json!([routes, query, expanded, version]);
     let source = kept::session(plan, &source, key, plan.facts.development)?;
     let source = select_template(&source, "redo", redo);
     let source = select_template(&source, "saved-router", redo && saved_router);
