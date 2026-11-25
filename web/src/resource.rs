@@ -268,6 +268,7 @@ fn nested(
     let outlet_literal =
         outlet_code.and_then(|code| crate::routes::split::literal_value(plan, code));
     let outlet = outlet_code.map_or(Ok(String::new()), |code| expr(plan, code))?;
+    let document_root = crate::bindings::containing_node(plan, parent, arm).is_none();
     for (id, node) in plan.nodes_at(parent, arm) {
         let shape = plan
             .facts
@@ -288,7 +289,6 @@ fn nested(
             crate::active::events::reach::admit(plan, id),
             (),
         );
-        let mut tokens = std::collections::BTreeMap::new();
         let element_result = crate::projection::nodes::plan_element(plan, &node);
         let invalid_element = element_result.is_err();
         let (element, namespace) = census.take(
@@ -312,8 +312,9 @@ fn nested(
             && tag == "button"
             && mode::style(plan, &node, StyleId::Appearance).is_some();
         census.editable_button_layout |= editable_button;
-        let (mut attrs, mut styles, mut text, mut press, mut inert) =
-            (vec![], vec![], None, "null".to_string(), String::new());
+        let (mut attrs, mut text, mut press, mut inert) =
+            (vec![], None, "null".to_string(), String::new());
+        let mut style_parts = crate::bindings::styles::Parts::default();
         let mut split_key = None;
         let mut always_shown = false;
         let split_modal = split && crate::routes::split::modal(plan, id);
@@ -361,14 +362,12 @@ fn nested(
             attrs.push("'data-route-frame':k".into());
         }
         let mut scroll_frame = String::new();
-        let mut link_ink = None;
-        let mut live_styles = Vec::new();
         let default_css = crate::projection::nodes::default_css(
             NodeType::from_wire(node.node_type).ok_or("node kind beyond the schema")?,
             mode::style(plan, &node, StyleId::OverflowY).is_some(),
         );
         if !default_css.is_empty() {
-            styles.push(quote(default_css));
+            style_parts.static_css.push(quote(default_css));
         }
         if node.node_type == NodeType::Head as u8 {
             attrs.push("'data-head':true".into());
@@ -395,15 +394,26 @@ fn nested(
             base.push_str(&format!("color:var({ink},{fallback});"));
         }
         if !base.is_empty() {
-            styles.push(quote(&base));
+            style_parts.static_css.push(quote(&base));
         }
         let omitted_color = census.paint.is_some()
             && census
                 .sites
                 .get(id)
                 .is_some_and(|site| crate::paint_edit::direct_omitted_color(site).is_some());
-        let mut paint_parts = Vec::new();
-        let mut declared = exact_kernel::StyleMask::EMPTY;
+        let style_site = crate::bindings::styles::Site {
+            scope,
+            tuples: &tuples,
+            tag,
+            ink,
+            demand,
+            node_site,
+            shaped: shape.is_some(),
+            declares_defaults: heading.is_some() || pressable,
+            omitted_color,
+            root_background: parent.is_none(),
+            document_root,
+        };
         for id in node.bindings.iter() {
             let b = plan.binding(id);
             if props::native_focus_hint(&b) {
@@ -425,89 +435,7 @@ fn nested(
                     }
                 };
                 if b.kind == BindingKind::Style {
-                    if crate::mode::pin(&b) {
-                        return Ok(());
-                    }
-                    if !crate::projection::nodes::keep_style(tag, b.id, b.written) {
-                        return Ok(());
-                    }
-                    if !crate::projection::STYLES
-                        .iter()
-                        .any(|(s, ..)| *s as u16 == b.id)
-                    {
-                        if let Some(name) = StyleId::from_bit(b.id.into())
-                            .and_then(crate::projection::styles::local_inset_name)
-                        {
-                            return Err(format!("style {name} projection"));
-                        }
-                        return Err(format!("resource style {} projection", b.id));
-                    }
-                    if census.pointer.binding(id.0) {
-                        declared.set(StyleId::from_bit(b.id as u32).expect("validated style"));
-                        return Ok(());
-                    }
-                    if link_color(plan, &b, tag) {
-                        let native = exact_plan::Value::str("LinkText");
-                        let (color, _) = mode::leaf(plan, &b, &native, &[0].into(), census)?;
-                        let color = demand.color(plan, ink, color.text, None)?;
-                        let inherit = demand.color(plan, ink, "color:inherit;".into(), None)?;
-                        let value = read(census);
-                        let value = keep(census, value)?;
-                        let ink = format!(
-                            "((v)=>{{if(v==='inherit')return '{inherit}';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",
-                            quote(&color)
-                        );
-                        link_ink = Some(ink.clone());
-                        styles.push(ink);
-                        census.record(format!("binding {}", id.0), "script");
-                        return Ok(());
-                    }
-                    let mut color_scope = scope.clone();
-                    color_scope.dimension_strings = crate::bindings::length(&b);
-                    color_scope.root_background =
-                        parent.is_none() && b.id == StyleId::BackgroundColor as u16;
-                    let (css, _) = crate::expr::finite(plan, b.expr, &color_scope, &mut |value| {
-                        let (css, themed) = crate::mode::leaf(plan, &b, value, &tuples, census)?;
-                        census.root_height |= parent.is_none() && css.root_height;
-                        census.paired_paint |= css.paired
-                            && (!shadow_binding(&b) || census.mounted_shadows.contains(&node_site));
-                        if themed {
-                            let name = exact_kernel::StyleId::from_bit(b.id as u32).unwrap().name();
-                            tokens.insert(name, value.text().to_string());
-                        }
-                        let css = if b.id == StyleId::TextColor as u16 {
-                            demand.color(plan, ink, css.text, themed.then_some((&b, value)))?
-                        } else {
-                            css.text
-                        };
-                        Ok(quote(&css))
-                    })?;
-                    if heading.is_some() || pressable {
-                        declared.set(
-                            exact_kernel::StyleId::from_bit(b.id as u32).expect("validated style"),
-                        );
-                    }
-                    let literal = serde_json::from_str::<String>(&css).is_ok();
-                    if let Some(edit) = &mut census.shadow_edit {
-                        if shadow_binding(&b) {
-                            edit.used = true;
-                            if !literal {
-                                edit.alternatives.insert(id.0, css.clone());
-                            }
-                        }
-                    }
-                    if literal {
-                        if census.paint.is_some()
-                            && (omitted_color || crate::paint_edit::eligible(&b))
-                        {
-                            paint_parts.push((id.0 as usize, styles.len()));
-                        }
-                        styles.push(css);
-                    } else {
-                        live_styles.push(crate::bindings::value(
-                            plan, b.expr, scope, &site, css, census,
-                        )?);
-                    }
+                    style_site.binding(plan, id, &b, census, &mut style_parts)?;
                 } else if b.kind == BindingKind::Prop {
                     let prop = PropId::from_wire(b.id).ok_or("unknown property")?;
                     if split && crate::routes::split::owns_property(plan, node_site, prop) {
@@ -618,6 +546,14 @@ fn nested(
         if crate::control::readonly(plan, id, &node) {
             attrs.push("readonly:''".into());
         }
+        let crate::bindings::styles::Parts {
+            static_css: mut styles,
+            live_css: live_styles,
+            declared,
+            tokens,
+            link_ink,
+            paint_parts,
+        } = style_parts;
         let layout = census
             .layout_defaults
             .mark(heading.is_some(), pressable, declared);

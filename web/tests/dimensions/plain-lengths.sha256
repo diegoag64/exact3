@@ -1,0 +1,10 @@
+# Export 58e9909ee with git archive and build exact-cli in that source directory.
+# In an app directory named plain-lengths, use plain-lengths.contract as app.contract and MANIFEST from dimensions.rs as app.json.
+# Run the exported exact --static-web build APP --out OUT twice, adding --dev the second time.
+# In each output, run find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum.
+# Prefix each file with release/ or development/ for the corresponding output.
+eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265  release/404.html
+bcbbf6f6c8de2913e4b05b847443c7c3e38d0d32828969056472467dbd644362  release/index.html
+eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265  development/404.html
+a3ff75e7856071ecc5d7e6cd09ff44976195fbfd1d6c3cc7808717049b8d63d8  development/index.html
+3343c6e14cc53b5f8c5becd43df60c4646262bcaa51395c41086fe61c585250e  development/provenance.json

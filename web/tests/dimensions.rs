@@ -1,5 +1,8 @@
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
-use exact_kernel::{style::Rect, Dimension, Env, RowValue, StyleId, StyleProps, StyleValue};
+use exact_kernel::{
+    style::Rect, wire::Op, Dimension, Env, Kernel, NodeType, Offer, RowValue, StyleId, StyleProps,
+    StyleValue,
+};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -23,6 +26,8 @@ const FORMS: &[(&str, &str)] = &[
         "fallback",
         "calc(env(viewport-segment-left 1 0, env(-exact-layout-margins-inset-left)) + 5px)",
     ),
+    ("fallback-local", "env(viewport-segment-left 1 0, var(--exact-safe-area-inset-left))"),
+    ("fallback-number", "env(viewport-segment-left 1 0, 41px)"),
     ("percent", "25%"),
     (
         "nested",
@@ -58,14 +63,17 @@ fn html(dir: &Path) -> String {
     fs::read_to_string(dir.join("site/index.html")).unwrap()
 }
 
-fn env() -> Env {
-    Env {
+fn env(segmented: bool) -> Env {
+    let env = Env {
         viewport_width: 1000.,
         viewport_height: 800.,
         ..Default::default()
     }
-    .with_insets(11., 13., 17., 19.)
-    .with_segments(
+    .with_insets(11., 13., 17., 19.);
+    if !segmented {
+        return env;
+    }
+    env.with_segments(
         2,
         1,
         vec![
@@ -85,16 +93,65 @@ fn env() -> Env {
     )
 }
 
-fn expected(row: StyleId, value: &str, env: &Env) -> Result<f32, String> {
+fn dimension_style(row: StyleId, value: &str) -> Result<StyleProps, String> {
     let mut style = StyleProps::default();
     style
         .set_dynamic(row, &StyleValue::Text(value.into()))
         .map_err(|err| format!("{err:?}"))?;
+    Ok(style)
+}
+
+fn kernel_length(env: Env, style: StyleProps, nested: bool) -> (Kernel, u32) {
+    let mut kernel = Kernel::with_monospace();
+    kernel.set_env(env.clone()).unwrap();
+    kernel
+        .set_segments(env.cols, env.rows, env.segments)
+        .unwrap();
+    let tested = if nested { 2 } else { 1 };
+    let mut ops = (1..=tested)
+        .map(|id| Op::CreateView {
+            id,
+            node_type: NodeType::View,
+        })
+        .collect::<Vec<_>>();
+    if nested {
+        let mut holder = dimension_style(StyleId::Height, "600px").unwrap();
+        holder
+            .set_dynamic(StyleId::Width, &StyleValue::Number(600.))
+            .unwrap();
+        ops.extend([
+            Op::SetStyle {
+                id: 1,
+                patch: Box::new(holder),
+            },
+            Op::SetChildren {
+                id: 1,
+                children: vec![tested],
+            },
+        ]);
+    }
+    ops.extend([
+        Op::SetStyle {
+            id: tested,
+            patch: Box::new(style),
+        },
+        Op::AttachRoot { id: 1 },
+    ]);
+    kernel.apply(0, 1, &ops).unwrap();
+    kernel
+        .compute_layout(1, Offer::definite(1000., 800.))
+        .unwrap();
+    (kernel, tested)
+}
+
+fn expected(row: StyleId, text: &str, env: &Env) -> Result<f32, String> {
+    let mut style = dimension_style(row, text)?;
     let RowValue::Dimension(value) = style.get(row) else {
         panic!("{} changed codec", row.name())
     };
     assert!(!matches!(value, Dimension::Auto));
-    let resolved = value.at_basis(env, BASIS);
+    let (kernel, site) = kernel_length(env.clone(), style.clone(), true);
+    let resolved = value.at_basis(&kernel.env_of(site), BASIS);
     let admits_negative = style.set_dynamic(row, &StyleValue::Number(-1.)).is_ok();
     Ok(if admits_negative {
         resolved
@@ -125,14 +182,17 @@ fn property(row: StyleId) -> &'static str {
         .unwrap_or_else(|| panic!("dimension {} has no CSS probe", row.name()))
 }
 
-fn node(row: StyleId, declaration: &str, id: &str) -> String {
+fn svg_tag(row: StyleId) -> Option<&'static str> {
     use StyleId::*;
-    if matches!(row, Cx | Cy | R | X | Y | Rx | Ry) {
-        let tag = if matches!(row, Cx | Cy | R) {
-            "circle"
-        } else {
-            "rect"
-        };
+    match row {
+        Cx | Cy | R => Some("circle"),
+        X | Y | Rx | Ry => Some("rect"),
+        _ => None,
+    }
+}
+
+fn node(row: StyleId, declaration: &str, id: &str) -> String {
+    if let Some(tag) = svg_tag(row) {
         format!("      svg width=600 height=600\n        {tag} testId=\"{id}\" {declaration}\n")
     } else {
         format!("      box testId=\"{id}\" {declaration}\n")
@@ -157,14 +217,37 @@ fn dimension_rows() -> Vec<StyleId> {
 
 #[test]
 fn dimensions_from_the_schema() {
+    if std::env::var("EXACT_STRICT_LOCAL_INSETS").as_deref() != Ok("1") {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "dimensions_from_the_schema", "--nocapture"])
+            .env("EXACT_STRICT_LOCAL_INSETS", "1")
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "schema dimension oracle under strict local insets"
+        );
+        return;
+    }
     exact_kernel::style::link_segments();
     let rows = dimension_rows();
-    let environment = env();
+    let environment = env(true);
     let mut failures = Vec::new();
     let mut browser = BTreeMap::<String, Vec<Value>>::new();
     for (mode, development) in [("release", false), ("development", true)] {
         let (mut accepted, mut refused, mut omitted) = (0, 0, 0);
-        for &(form, value) in FORMS {
+        let fallback_needs_both = |form: &str| form.starts_with("fallback");
+        for (form, value, segmented) in FORMS.iter().flat_map(|&(form, value)| {
+            [true, false]
+                .into_iter()
+                .filter(move |&segmented| segmented || fallback_needs_both(form))
+                .map(move |segmented| (form, value, segmented))
+        }) {
+            let environment = if segmented {
+                environment.clone()
+            } else {
+                env(false)
+            };
             let mut source = fixture_start();
             let mut probes = Vec::new();
             for &row in &rows {
@@ -215,7 +298,7 @@ fn dimensions_from_the_schema() {
                 browser
                     .entry(mode.into())
                     .or_default()
-                    .push(json!({"form": form, "html": html(dir.path()), "probes": probes}));
+                    .push(json!({"form": form, "segmented": segmented, "html": html(dir.path()), "probes": probes}));
             } else {
                 failures.push(format!(
                     "{mode} {form}: {}",
@@ -227,9 +310,9 @@ fn dimensions_from_the_schema() {
             "DIMENSION_MATRIX {mode} rows={} accepted={accepted} refused={refused} omitted={omitted}",
             rows.len()
         );
-        if accepted < 375 || refused < 115 {
+        if accepted < 650 || refused < 115 {
             failures.push(format!(
-                "{mode}: need at least 375 accepted and 115 refused cases"
+                "{mode}: need at least 650 accepted and 115 refused cases"
             ));
         }
     }
@@ -312,7 +395,7 @@ fn bound_schema_fixture(selected: bool) -> (String, [Vec<Value>; 2]) {
 "#
     );
     let mut probes = [Vec::new(), Vec::new()];
-    let environment = env();
+    let environment = env(true);
     for row in dimension_rows()
         .into_iter()
         .filter(|row| excluded(row.name()).is_none())
@@ -370,47 +453,234 @@ fn shared_condition_fixture(count: usize, selected: bool) -> String {
     )
 }
 
-const PERCENT_FALLBACK: &str = r#"component Dimensions
-  view
-    column height="env(viewport-segment-height 1 0, 50%)" testId="holder"
-"#;
+fn enclosing_choice(count: usize, mask: usize, written: bool, property: &str) -> String {
+    let mut source = String::from("component Dimensions\n");
+    let mut interpolation = String::new();
+    for i in 0..count {
+        let selected = mask & (1 << i) != 0;
+        source.push_str(&format!(
+            "  state flag{i} = {selected}\n  derive part{i} = flag{i} ? \"1\" : \"bad\"\n"
+        ));
+        interpolation.push_str(&format!("${{part{i}}}"));
+    }
+    let mut choice = format!("`{interpolation}px`");
+    for i in (0..count).rev() {
+        choice = format!("(flag{i} ? {choice} : \"20px\")");
+    }
+    if written {
+        source.push_str("  action toggle\n");
+        for i in 0..count {
+            source.push_str(&format!("    flag{i} = not flag{i}\n"));
+        }
+    }
+    source.push_str(&format!(
+        "  view\n    column testId=\"holder\"\n      box testId=\"length\" {property}={choice} flex-shrink=0\n"
+    ));
+    if written {
+        source.push_str("      button press=toggle testId=\"toggle\"\n        text \"Toggle\"\n");
+    }
+    source
+}
 
-#[test]
-fn authored_markers_with_plain_lengths_select_no_dimension_carrier() {
-    let source = include_str!("dimensions/plain-lengths.contract");
-    for development in [false, true] {
-        let (dir, result) = publish(source, development);
-        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        let document = html(dir.path());
-        assert!(document.contains("authored env( and calc("));
-        assert!(document.contains("padding-left:8px"));
-        assert!(!document.contains("--exact-safe-area-inset-"));
-        if !development {
-            assert!(!document.contains("<script"));
+fn immutable_length(selected: bool, property: &str) -> String {
+    format!(
+        "component Dimensions\n  state flag = {selected}\n  view\n    column testId=\"holder\"\n      box testId=\"length\" {property}=(flag ? \"12px\" : \"20px\") flex-shrink=0\n"
+    )
+}
+
+fn constant_arm(kind: &str) -> String {
+    let mut source = String::from(
+        "component Dimensions\n  state count = 0\n  action bump\n    count = count + 1\n  view\n    column testId=\"holder\"\n      button press=bump\n        text `${count}`\n",
+    );
+    let (arm, indent) = match kind {
+        "when" => ("      if false\n", 8),
+        "each" => ("      for row in (true ? [] : [0]) key=row\n", 8),
+        "match-some" => ("      match some(2)\n        case some(v)\n          text \"Selected\" testId=\"selected\"\n        case none\n", 10),
+        "match-none" => ("      match (false ? some(2) : none)\n        case some(v)\n", 10),
+        _ => unreachable!(),
+    };
+    if kind == "each" {
+        source.push_str(
+            "      box testId=\"control-length\" height=(count == 0 ? \"30px\" : \"40px\")\n",
+        );
+    }
+    source.push_str(arm);
+    source.push_str(&format!(
+        "{}box testId=\"unselected\" width=(count == 0 ? \"137px\" : \"139px\")\n",
+        " ".repeat(indent)
+    ));
+    if kind == "match-none" {
+        source.push_str("        case none\n          text \"Selected\" testId=\"selected\"\n");
+    }
+    source
+}
+
+fn region_percent(depth: usize) -> String {
+    let (mut source, indent) = if depth == 0 {
+        ("component Dimensions\n  view\n".into(), "    ".to_owned())
+    } else {
+        let mut source = String::from(
+            "component Dimensions\n  state on = true\n  action toggle\n    on = not on\n  view\n    column width=600 height=600 testId=\"holder\"\n      button press=toggle testId=\"toggle\" height=20\n        text \"Toggle\"\n",
+        );
+        for i in 0..depth {
+            source.push_str(&format!("{}if on\n", " ".repeat(6 + i * 2)));
+        }
+        (source, " ".repeat(6 + 2 * depth))
+    };
+    let (id, length) = if depth == 0 {
+        ("holder", r#""env(viewport-segment-height 1 0, 50%)""#)
+    } else {
+        (
+            "percent",
+            r#"(on ? "env(viewport-segment-height 1 0, 50%)" : "40px")"#,
+        )
+    };
+    source.push_str(&format!(
+        "{indent}box testId=\"{id}\" height={length} flex-shrink=0\n"
+    ));
+    source
+}
+
+fn virtualized_row(selected: bool, kind: &str) -> String {
+    let list = match kind {
+        "flat" => "virtualized=false",
+        "window" => "virtualized=true estimated-item-height=32",
+        "wrapped-window" => "virtualized=true estimated-item-height=32",
+        "projected" => "virtualized=true",
+        _ => unreachable!(),
+    };
+    let (viewport, wrapper, indent) = match kind {
+        "wrapped-window" => ("64", "          column height=32\n", "  "),
+        "projected" => (r#""64px""#, "", ""),
+        _ => ("64", "", ""),
+    };
+    format!(
+        r#"component Dimensions
+  state count = {count}
+  action toggle
+    count = 1 - count
+  view
+    column width=600 testId="holder"
+      button press=toggle testId="toggle"
+        text "Toggle"
+      list appearance="none" {list} height={viewport}
+        for row in [0] key=row
+{wrapper}{indent}          box testId="list-row" width=(count == 1 ? "60px" : "30px") height=32
+"#,
+        count = usize::from(selected)
+    )
+}
+
+const EOF_FORMS: &[(&str, &str)] = &[
+    ("comment", "env(safe-area-inset-left, 8px) /* open"),
+    ("function", "env(safe-area-inset-left, 8px"),
+    ("paren", "env(safe-area-inset-left, (8px"),
+    ("bracket", "env(safe-area-inset-left, [8px"),
+    ("brace", "env(safe-area-inset-left, {8px"),
+    ("string", r#"env(safe-area-inset-left, "8px"#),
+    ("escape", r#"env(safe-area-inset-left, "8px\"#),
+];
+
+fn eof_length(row: StyleId, value: &str, bound: bool) -> String {
+    let css = property(row);
+    let sibling = if row == StyleId::Height {
+        "min-height"
+    } else {
+        "height"
+    };
+    let value = json!(value);
+    let mut source = "component Dimensions\n".to_string();
+    let declaration = if bound {
+        source.push_str("  state on = false\n  action toggle\n    on = not on\n");
+        format!("(on ? {value} : \"30px\")")
+    } else {
+        value.to_string()
+    };
+    source.push_str("  view\n    column width=600 height=600 testId=\"holder\"\n");
+    let declaration = if svg_tag(row).is_some() {
+        format!("{css}={declaration}")
+    } else {
+        let successor = if bound {
+            r#"(on ? "37px" : "31px")"#
+        } else {
+            "37"
+        };
+        format!("{css}={declaration} {sibling}={successor} flex-shrink=0")
+    };
+    source.push_str(&node(row, &declaration, "eof"));
+    if bound {
+        source.push_str("      button press=toggle testId=\"toggle\"\n        text \"Toggle\"\n");
+    }
+    source
+}
+
+fn publication_digests(root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) {
+    use sha2::{Digest, Sha256};
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            publication_digests(root, &path, files);
+        } else {
+            let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+            files.insert(
+                name.replace('\\', "/"),
+                format!("{:x}", Sha256::digest(fs::read(path).unwrap())),
+            );
         }
     }
 }
 
-#[test]
-fn a_provably_dead_arm_does_not_select_bound_length_code() {
-    let source = r#"component Dimensions
-  state count = 0
-  derive length = count == 0 ? "137px" : "139px"
-  action increment
-    count = count + 1
-  view
-    column testId="holder"
-      button press=increment
-        text `${count}`
-      if false
-        box width=length
-"#;
-    for development in [false, true] {
-        let (dir, result) = publish(source, development);
+fn plain_length_publications(source: &str) -> BTreeMap<String, String> {
+    let mut files_by_mode = BTreeMap::new();
+    for (mode, development) in [("release", false), ("development", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("plain-lengths");
+        fs::create_dir(&app).unwrap();
+        fs::write(app.join("app.json"), MANIFEST).unwrap();
+        fs::write(app.join("app.contract"), source).unwrap();
+        let site = dir.path().join("site");
+        let result = build(&app, &site, development);
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-        assert!(
-            !html(dir.path()).contains("137px"),
-            "dead arm selected length code"
+        let mut files = BTreeMap::new();
+        publication_digests(&site, &site, &mut files);
+        files_by_mode.extend(
+            files
+                .into_iter()
+                .map(|(name, digest)| (format!("{mode}/{name}"), digest)),
+        );
+    }
+    files_by_mode
+}
+
+#[test]
+fn plain_lengths_match_the_complete_prior_publications() {
+    let source = include_str!("dimensions/plain-lengths.contract");
+    let expected = include_str!("dimensions/plain-lengths.sha256")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let (digest, name) = line.split_once("  ").unwrap();
+            (name.to_owned(), digest.to_owned())
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        plain_length_publications(source),
+        expected,
+        "plain-length publication paths and SHA-256 digests"
+    );
+    let anchor = "padding-left=\"8px\"";
+    assert_eq!(source.matches(anchor).count(), 1);
+    let seeded = plain_length_publications(&source.replacen(anchor, "padding-left=\"9px\"", 1));
+    assert!(
+        seeded.keys().eq(expected.keys()),
+        "the byte seed preserves the path set"
+    );
+    for mode in ["release", "development"] {
+        let path = format!("{mode}/index.html");
+        assert_ne!(
+            seeded[&path], expected[&path],
+            "{path} detects the changed length"
         );
     }
 }
@@ -425,9 +695,9 @@ component Dimensions
 "#
     .to_owned();
     for (id, fallback) in [
-        ("comment", "8px /* <probe> */"),
-        ("string", r#""<probe>""#),
-        ("tokens", "<probe>"),
+        ("comment", "8px /* </style><probe id=intruder></probe> */"),
+        ("string", r#""</style><probe id=intruder></probe>""#),
+        ("tokens", "</style><probe id=intruder></probe>"),
     ] {
         let value = format!("env(safe-area-inset-left, {fallback})");
         source.push_str(&format!(
@@ -435,20 +705,19 @@ component Dimensions
             json!(value)
         ));
     }
-    source.push_str(r#"      box testId="attribute" width="env(safe-area-inset-left, \"<probe>\")"
+    source.push_str(r#"      box testId="attribute" width="env(safe-area-inset-left, \"</style><probe id=intruder></probe>\")"
       box testId="pointer-inset" width=(viewport.pointer == "coarse" ? "calc(var(--exact-safe-area-inset-left) + 8px)" : "30px")
 "#);
     source
 }
 
 #[test]
-fn review_dimensions_publish_with_their_css_context_and_reachable_values() {
+fn dimension_pages_publish_with_their_css_context_and_reachable_values() {
     let mut pages = BTreeMap::new();
     let mut failures = Vec::new();
     for (mode, development) in [("release", false), ("development", true)] {
         let mut cases = vec![
             ("pointer".into(), pointer_fixture()),
-            ("percent".into(), PERCENT_FALLBACK.into()),
             (
                 "local".into(),
                 format!(
@@ -487,14 +756,9 @@ fn review_dimensions_publish_with_their_css_context_and_reachable_values() {
                 if !document.contains("data-exact-pointer") {
                     failures.push(format!("{name}: missing pointer dimension stylesheet"));
                 }
-                if document.contains("<probe>") {
-                    failures.push(format!("{name}: raw opening angle bracket in pointer CSS"));
+                if document.contains("</style><probe id=intruder></probe>") {
+                    failures.push(format!("{name}: unescaped style end tag payload"));
                 }
-            }
-            if case == "percent" && !document.contains("html{height:100%;height:100dvh}") {
-                failures.push(format!(
-                    "{name}: fallback percentage has no definite root height"
-                ));
             }
             if case == "local" {
                 for edge in ["top", "right", "bottom", "left"] {
@@ -508,7 +772,197 @@ fn review_dimensions_publish_with_their_css_context_and_reachable_values() {
             pages.insert(name, document);
         }
     }
-    if let Some(path) = std::env::var_os("EXACT_DIMENSION_REVIEWS") {
+    if let Some(path) = std::env::var_os("EXACT_DIMENSION_PAGES") {
+        fs::write(path, serde_json::to_vec(&pages).unwrap()).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn generated_length_contexts() {
+    exact_kernel::style::link_segments();
+    let mut pages = BTreeMap::new();
+    let mut failures = Vec::new();
+    for (mode, development) in [("release", false), ("development", true)] {
+        let mut accepted = 0;
+        let mut refused = 0;
+        let mut publish_case = |case: String, source: String, diagnostic: Option<&str>| {
+            let name = format!("{mode}-{case}");
+            let (dir, result) = publish(&source, development);
+            if result.exit_code == 0 {
+                let document = html(dir.path());
+                if diagnostic.is_some() {
+                    failures.push(format!(
+                        "{name}: published instead of naming {}",
+                        diagnostic.unwrap()
+                    ));
+                } else {
+                    accepted += 1;
+                }
+                if !development
+                    && (case.starts_with("immutable-")
+                        || case.starts_with("enclosing-") && case.contains("-false-"))
+                    && document.contains("<script")
+                {
+                    failures.push(format!("{name}: immutable length selected activation"));
+                }
+                if case.starts_with("dead-")
+                    && (document.contains("137px") || document.contains("139px"))
+                {
+                    failures.push(format!("{name}: dead arm selected length code"));
+                }
+                if matches!(case.as_str(), "region-1" | "region-2")
+                    && document.contains("html{height:100%;height:100dvh}")
+                {
+                    failures.push(format!(
+                        "{name}: nested percentage selected document-root CSS"
+                    ));
+                }
+                pages.insert(name, json!(document));
+            } else if diagnostic.is_some_and(|name| {
+                !dir.path().join("site").exists()
+                    && result
+                        .findings
+                        .iter()
+                        .any(|finding| finding.message.contains(name) && !finding.fixes.is_empty())
+            }) {
+                refused += 1;
+            } else {
+                failures.push(format!(
+                    "{name}: {}",
+                    result
+                        .findings
+                        .iter()
+                        .map(|finding| finding.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        };
+        for row in dimension_rows()
+            .into_iter()
+            .filter(|row| excluded(row.name()).is_none())
+        {
+            let css = property(row);
+            for &(form, value) in EOF_FORMS {
+                for bound in [false, true] {
+                    publish_case(
+                        format!("eof-{css}-{form}-{bound}"),
+                        eof_length(row, value, bound),
+                        (form != "comment").then_some(css),
+                    );
+                }
+            }
+        }
+        for (name, variable, property) in [
+            ("external", "var(--external, 41px)", "--external"),
+            (
+                "nested",
+                "env(safe-area-inset-left, var(--external, 41px))",
+                "--external",
+            ),
+            (
+                "local-with-default",
+                "var(--exact-safe-area-inset-left, 41px)",
+                "--exact-safe-area-inset-left",
+            ),
+        ] {
+            for bound in [false, true] {
+                let value = format!("env(viewport-segment-left 1 0, {variable})");
+                publish_case(
+                    format!("fallback-{name}-{bound}"),
+                    eof_length(StyleId::PaddingLeft, &value, bound),
+                    Some(property),
+                );
+            }
+        }
+        for (name, reader) in [("external", "var"), ("nested", "env")] {
+            let fallback = if reader == "var" {
+                "var(${name}, 41px)"
+            } else {
+                "env(safe-area-inset-left, var(${name}, 41px))"
+            };
+            let source = format!(
+                r#"component Dimensions
+  state on = false
+  derive name = "--external"
+  derive length = `env(viewport-segment-left 1 0, {fallback})`
+  action toggle
+    on = not on
+  view
+    column testId="holder"
+      button press=toggle
+        text "Toggle"
+      box padding-left=(on ? length : "30px")
+"#
+            );
+            publish_case(
+                format!("fallback-interpolated-{name}"),
+                source,
+                Some("--external"),
+            );
+        }
+        for count in [1, 3] {
+            for mask in 0..1 << count {
+                for written in [false, true] {
+                    for css in ["width", "padding-left"] {
+                        publish_case(
+                            format!("enclosing-{count}-{mask}-{written}-{css}"),
+                            enclosing_choice(count, mask, written, css),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        for kind in ["when", "each", "match-some", "match-none"] {
+            publish_case(format!("dead-{kind}"), constant_arm(kind), None);
+        }
+        for selected in [false, true] {
+            for css in ["width", "padding-left"] {
+                publish_case(
+                    format!("immutable-{selected}-{css}"),
+                    immutable_length(selected, css),
+                    None,
+                );
+            }
+        }
+        for depth in 0..=2 {
+            publish_case(format!("region-{depth}"), region_percent(depth), None);
+        }
+        for kind in ["flat", "window", "wrapped-window", "projected"] {
+            for selected in [false, true] {
+                publish_case(
+                    format!("list-{kind}-{selected}"),
+                    virtualized_row(selected, kind),
+                    None,
+                );
+            }
+        }
+        println!("DIMENSION_CONTEXT {mode} accepted={accepted} refused={refused}");
+        if accepted < 145 || refused < 524 {
+            failures.push(format!(
+                "{mode}: need at least 145 accepted and 524 refused contexts"
+            ));
+        }
+    }
+    for mode in ["release", "development"] {
+        let percentages = (0..=2)
+            .filter_map(|depth| {
+                let document = pages.get(&format!("{mode}-region-{depth}"))?;
+                let heights = [false, true].map(|segmented| {
+                    let style =
+                        dimension_style(StyleId::Height, "env(viewport-segment-height 1 0, 50%)")
+                            .unwrap();
+                    let (kernel, tested) = kernel_length(env(segmented), style, depth > 0);
+                    kernel.node(tested).unwrap().frame.height
+                });
+                Some(json!({"depth": depth, "html": document, "heights": heights}))
+            })
+            .collect::<Vec<_>>();
+        pages.insert(format!("{mode}-percentages"), json!(percentages));
+    }
+    if let Some(path) = std::env::var_os("EXACT_DIMENSION_CONTEXTS") {
         fs::write(path, serde_json::to_vec(&pages).unwrap()).unwrap();
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -530,7 +984,15 @@ fn bound_dimensions_publish_before_and_after_the_derive_changes() {
                     json!({"html": html(dir.path()), "probes": probes[usize::from(selected)]}),
                 );
             } else {
-                failures.push(format!("{name}: {:?}", result.findings));
+                failures.push(format!(
+                    "{name}: {}",
+                    result
+                        .findings
+                        .iter()
+                        .map(|finding| finding.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
             }
         }
         for shell in ["standalone", "scroller", "one-route", "two-routes"] {
@@ -541,7 +1003,15 @@ fn bound_dimensions_publish_before_and_after_the_derive_changes() {
                     if result.exit_code == 0 {
                         pages.insert(name, json!(html(dir.path())));
                     } else {
-                        failures.push(format!("{name}: {:?}", result.findings));
+                        failures.push(format!(
+                            "{name}: {}",
+                            result
+                                .findings
+                                .iter()
+                                .map(|finding| finding.message.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
                     }
                 }
             }

@@ -24,6 +24,7 @@ fn interpolated_lengths_check_each_reachable_string_once() {
     fn examined(parts: usize, shared: bool, equal: bool) -> Vec<String> {
         use std::fmt::Write;
         let mut source = "component Lengths\n  state flag = false\n".to_owned();
+        let mut action = "  action toggle\n    flag = not flag\n".to_owned();
         let mut text = "calc(10px".to_owned();
         for i in 0..parts {
             let flag = if shared {
@@ -31,6 +32,7 @@ fn interpolated_lengths_check_each_reachable_string_once() {
             } else {
                 let flag = format!("flag{i}");
                 writeln!(source, "  state {flag} = false").unwrap();
+                writeln!(action, "    {flag} = not {flag}").unwrap();
                 flag
             };
             let no = if equal { 1 } else { 0 };
@@ -41,7 +43,11 @@ fn interpolated_lengths_check_each_reachable_string_once() {
             .unwrap();
             write!(text, "${{part{i}}}").unwrap();
         }
-        writeln!(source, "  view\n    box width=`{text})`").unwrap();
+        writeln!(
+            source,
+            "{action}  view\n    column\n      box width=`{text})`\n      button press=toggle\n        text \"Toggle\""
+        )
+        .unwrap();
         let compiled = contract::compile(&source).unwrap();
         let plan = crate::plan::Plan::new(&compiled);
         let code = plan

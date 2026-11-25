@@ -618,16 +618,28 @@ pub(crate) fn finite(
     scope: &Scope,
     map: &mut impl FnMut(&Value) -> Checked<String>,
 ) -> Checked<(String, bool)> {
-    fn visit(value: Entry, map: &mut impl FnMut(&Value) -> Checked<String>) -> Checked<String> {
-        if let Some(choice) = value.choice {
-            let (condition, yes, no) = *choice;
-            Ok(format!(
-                "({condition}?{}:{})",
-                visit(yes, map)?,
-                visit(no, map)?
-            ))
-        } else if let Some(value) = value.value {
-            map(&value)
+    fn visit<'a>(
+        value: &'a Entry,
+        dimension: bool,
+        path: &mut BTreeMap<&'a str, bool>,
+        map: &mut impl FnMut(&Value) -> Checked<String>,
+    ) -> Checked<String> {
+        if let Some((condition, yes, no)) = value.choice.as_deref() {
+            if dimension {
+                if let Some(&test) = path.get(condition.as_str()) {
+                    return visit(if test { yes } else { no }, dimension, path, map);
+                }
+                path.insert(condition, true);
+            }
+            let yes = visit(yes, dimension, path, map)?;
+            if dimension {
+                path.insert(condition, false);
+            }
+            let no = visit(no, dimension, path, map)?;
+            path.remove(condition.as_str());
+            Ok(format!("({condition}?{yes}:{no})"))
+        } else if let Some(value) = &value.value {
+            map(value)
         } else {
             Err("value needs finite constant alternatives; replace the unbounded result with literal arms".into())
         }
@@ -638,7 +650,7 @@ pub(crate) fn finite(
     let value = lower_checked(plan, code, &scope, None, &mut traps, None)?;
     if scope.dimension_strings {
         let mut checked = BTreeMap::<String, String>::new();
-        let js = visit(value, &mut |value| {
+        let js = visit(&value, true, &mut BTreeMap::new(), &mut |value| {
             let Some(text) = value.as_str() else {
                 return map(value);
             };
@@ -651,7 +663,7 @@ pub(crate) fn finite(
         })?;
         Ok((js, traps))
     } else {
-        Ok((visit(value, map)?, traps))
+        Ok((visit(&value, false, &mut BTreeMap::new(), map)?, traps))
     }
 }
 
@@ -768,18 +780,19 @@ fn lower_checked(
                         result.carried = yes.carried && no.carried;
                         result.forwards = yes.forwards && no.forwards;
                         if pure {
-                            result = match (scope.finite_items, test.value) {
-                                (true, Some(Value::Bool(true))) => yes,
-                                (true, Some(Value::Bool(false))) => no,
-                                _ => {
-                                    let choice = match test.negates {
-                                        Some(positive) => (positive, no, yes),
-                                        None => (condition, yes, no),
-                                    };
-                                    result.choice = Some(Box::new(choice));
-                                    result
-                                }
-                            };
+                            result =
+                                match (scope.finite_items || scope.dimension_strings, test.value) {
+                                    (true, Some(Value::Bool(true))) => yes,
+                                    (true, Some(Value::Bool(false))) => no,
+                                    _ => {
+                                        let choice = match test.negates {
+                                            Some(positive) => (positive, no, yes),
+                                            None => (condition, yes, no),
+                                        };
+                                        result.choice = Some(Box::new(choice));
+                                        result
+                                    }
+                                };
                         }
                         stack.push(result);
                     }
@@ -943,6 +956,13 @@ fn lower_checked(
                     })
                 }
                 Opcode::LoadSlot => {
+                    if scope.dimension_strings && crate::bindings::fixed_slot(plan, id) {
+                        let init = plan.slots[id as usize].init;
+                        if let Some(value) = constant(plan, init, &Scope::default()).and_then(known)
+                        {
+                            return Ok(Some(value));
+                        }
+                    }
                     let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
                     Some(Entry {
                         option,
@@ -987,6 +1007,7 @@ fn lower_checked(
                 }
                 Opcode::None => Some(Entry {
                     option: true,
+                    value: scope.finite_items.then_some(Value::NONE),
                     ..entry("null".into(), false)
                 }),
                 Opcode::Some => {
@@ -996,7 +1017,10 @@ fn lower_checked(
                     }
                     Some(Entry {
                         option: true,
-                        value: None,
+                        value: scope
+                            .finite_items
+                            .then(|| value.value.map(Value::some))
+                            .flatten(),
                         ..value
                     })
                 }

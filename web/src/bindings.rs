@@ -4,6 +4,8 @@ use exact_plan::{ArmsId, Code, NodesId, Opcode};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "binding-members.rs"]
 mod members;
+#[path = "binding-styles.rs"]
+pub(crate) mod styles;
 
 pub(crate) fn length(binding: &exact_plan::BindingsRow) -> bool {
     use crate::projection::styles::{disposition, Disposition, Printer};
@@ -16,11 +18,31 @@ pub(crate) fn live_length(plan: &Plan, binding: &exact_plan::BindingsRow) -> boo
     length(binding) && crate::active::depends(plan, binding.expr)
 }
 
+pub(crate) fn fixed_slot(plan: &Plan, id: u32) -> bool {
+    let slot = &plan.slots[id as usize];
+    slot.owner.is_none()
+        && !slot.persist
+        && plan.router != Some(exact_plan::SlotsId(id))
+        && !crate::active::writable(plan).contains(&id)
+}
+
+pub(crate) fn fixed_length(plan: &Plan, binding: &exact_plan::BindingsRow) -> bool {
+    if !length(binding) {
+        return false;
+    }
+    let slots = crate::active::access(plan, binding.expr, Opcode::LoadSlot);
+    !slots.is_empty() && slots.iter().all(|&id| fixed_slot(plan, id))
+}
+
 pub(crate) fn dead_length_arms<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<ArmsId> {
     use exact_plan::{RegionKind, Value};
     plan.facts.dead_length_arms.get_or_init(|| {
         let mut dead = BTreeSet::new();
-        if plan.bindings.iter().any(|b| live_length(plan, &b)) {
+        if plan
+            .bindings
+            .iter()
+            .any(|b| live_length(plan, &b) || fixed_length(plan, &b))
+        {
             let constants = Plan::new(plan);
             let scope = Scope::default();
             for region in &plan.regions {
@@ -30,6 +52,9 @@ pub(crate) fn dead_length_arms<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<ArmsId> {
                 ) {
                     (RegionKind::When, Some(Value::Bool(test))) => Some(usize::from(!test)),
                     (RegionKind::Each, Some(Value::List(items))) if items.is_empty() => None,
+                    (RegionKind::Match, Some(Value::Option(value))) => {
+                        Some(usize::from(value.is_none()))
+                    }
                     _ => continue,
                 };
                 dead.extend(
@@ -67,37 +92,29 @@ pub(crate) fn dead_length_site(plan: &Plan, node: &exact_plan::NodesRow) -> bool
     }
 }
 
+pub(crate) fn containing_node(
+    plan: &Plan,
+    mut parent: Option<NodesId>,
+    mut arm: Option<ArmsId>,
+) -> Option<NodesId> {
+    while parent.is_none() {
+        let region = plan.region(plan.arm(arm?).region);
+        (parent, arm) = (region.parent, region.arm);
+    }
+    parent
+}
+
 pub(crate) fn reachable_length(plan: &Plan) -> bool {
-    use exact_kernel::{NodeType, PropId};
-    let constants = Plan::new(plan);
-    plan.nodes.iter().enumerate().any(|(site, node)| {
+    use exact_kernel::NodeType;
+    plan.nodes.iter().any(|node| {
         node.bindings
             .iter()
             .any(|id| live_length(plan, &plan.binding(id)))
             && !dead_length_site(plan, &node)
-            && std::iter::successors(Some((site, node)), |(_, node)| {
-                let id = node.parent.or_else(|| {
-                    let mut arm = node.arm;
-                    while let Some(id) = arm {
-                        let region = plan.region(plan.arm(id).region);
-                        if region.parent.is_some() {
-                            return region.parent;
-                        }
-                        arm = region.arm;
-                    }
-                    None
-                })?;
-                Some((id.0 as usize, plan.node(id)))
+            && std::iter::successors(Some(node), |node| {
+                containing_node(plan, node.parent, node.arm).map(|id| plan.node(id))
             })
-            .all(|(site, node)| match NodeType::from_wire(node.node_type) {
-                Some(NodeType::Head) => false,
-                Some(NodeType::List) => {
-                    !crate::projection::props::binding(plan, site, PropId::Virtualized)
-                        .and_then(|b| crate::expr::constant(&constants, b.expr, &Scope::default()))
-                        .is_some_and(|v| matches!(v, exact_plan::Value::Bool(true)))
-                }
-                _ => true,
-            })
+            .all(|node| node.node_type != NodeType::Head as u8)
     })
 }
 
@@ -1225,3 +1242,34 @@ fn viewport_members(source: &str) -> Result<String, String> {
 #[cfg(test)]
 #[path = "binding_members_tests.rs"]
 mod membership_tests;
+
+#[cfg(test)]
+mod length_tests {
+    use super::*;
+
+    #[test]
+    fn a_windowed_row_reaches_live_length_selection() {
+        for virtualized in [false, true] {
+            let compiled = contract::compile(&format!(
+                r#"component Dimensions
+  state wide = false
+  action toggle
+    wide = not wide
+  view
+    column
+      button press=toggle
+        text "Toggle"
+      list virtualized={virtualized} height=64
+        for row in [0] key=row
+          box width=(wide ? "60px" : "30px") height=32
+"#
+            ))
+            .expect("the length is the row's only live style");
+            let plan = Plan::new(&compiled);
+            assert!(
+                reachable_length(&plan),
+                "virtualized={virtualized}: a mounted row's bound length must select live style"
+            );
+        }
+    }
+}

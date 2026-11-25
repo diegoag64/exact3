@@ -30,6 +30,7 @@ pub(crate) fn html_css(css: &str, context: HtmlCss) -> Cow<'_, str> {
 struct LengthReads {
     percent: bool,
     local_inset: bool,
+    invalid: Option<String>,
 }
 
 impl LengthReads {
@@ -54,11 +55,26 @@ impl LengthReads {
             };
             let _ = parser.parse_nested_block(|nested| {
                 if var {
-                    self.local_inset |= nested
-                        .try_parse(|p| p.expect_ident_cloned())
-                        .ok()
-                        .and_then(|name| Edge::from_name(name.strip_prefix(LOCAL_PREFIX)?))
-                        .is_some();
+                    let invalid = match nested.try_parse(|p| p.expect_ident_cloned()) {
+                        Ok(name)
+                            if name
+                                .strip_prefix(LOCAL_PREFIX)
+                                .and_then(Edge::from_name)
+                                .is_some() =>
+                        {
+                            self.local_inset = true;
+                            (!nested.is_exhausted()).then(|| {
+                                format!("{name} is always defined; remove its var() fallback")
+                            })
+                        }
+                        Ok(name) => Some(format!(
+                            "unmapped custom property {name}; use a declared token or an Exact local inset"
+                        )),
+                        Err(_) => Some("var() needs a custom property name".into()),
+                    };
+                    if self.invalid.is_none() {
+                        self.invalid = invalid;
+                    }
                 }
                 self.record(nested);
                 Ok::<_, cssparser::ParseError<'_, ()>>(())
@@ -69,6 +85,59 @@ impl LengthReads {
 
 pub(crate) fn reads_local_inset(css: &str) -> bool {
     LengthReads::of(css).local_inset
+}
+
+enum LengthEnd {
+    Boundary,
+    OpenComment,
+    Invalid,
+}
+
+// A separator must have the same token boundary after a length as it has alone.
+// CSS Syntax treats EOF as an implicit end for comments and nested values.
+fn length_end(css: &str) -> LengthEnd {
+    let probe = format!("{css};");
+    let mut input = ParserInput::new(&probe);
+    let mut parser = Parser::new(&mut input);
+    while let Ok(token) = parser.next_including_whitespace_and_comments().cloned() {
+        let at_end = parser.position().byte_index() == probe.len();
+        match token {
+            Token::Semicolon if at_end => return LengthEnd::Boundary,
+            Token::Comment(_) if at_end => return LengthEnd::OpenComment,
+            Token::Semicolon => break,
+            token if token.is_parse_error() => break,
+            _ => {}
+        }
+    }
+    LengthEnd::Invalid
+}
+
+fn comparison_css(
+    plan: &crate::plan::Plan,
+    id: StyleId,
+    mut css: String,
+) -> Result<String, String> {
+    let property = css_name(id);
+    let end = match length_end(&css) {
+        LengthEnd::OpenComment => {
+            css.push_str("*/");
+            length_end(&css)
+        }
+        end => end,
+    };
+    if !matches!(end, LengthEnd::Boundary) {
+        return Err(format!(
+            "{property}: close the CSS function, block or string before the end of the length"
+        ));
+    }
+    let reads = LengthReads::of(&css);
+    if let Some(reason) = reads.invalid {
+        return Err(format!("{property}: {reason}"));
+    }
+    if reads.local_inset {
+        plan.facts.local_insets.set(true);
+    }
+    Ok(css)
 }
 
 pub(crate) fn local_insets(css: &mut String, selector: &str) {
@@ -380,12 +449,6 @@ pub(crate) fn declaration(
         ));
     };
     let text = value(style, id, printer, plan)?;
-    if matches!(style.get(id), RowValue::Dimension(Dimension::Compare(_)))
-        && !plan.facts.local_insets.get()
-        && reads_local_inset(&text)
-    {
-        plan.facts.local_insets.set(true);
-    }
     // Symbol ink already reads the computed colour; currentcolor must not reset it.
     if id == StyleId::TintColor && (text.eq_ignore_ascii_case("currentcolor") || text == "unset") {
         return Ok(String::new());
@@ -472,7 +535,7 @@ pub(crate) fn value(
             Dimension::Compare(calculation) => {
                 let mut css = String::new();
                 exact_kernel::style::env::browser_css(calculation, &mut css);
-                css
+                comparison_css(plan, id, css)?
             }
         },
         (Printer::LineHeight, RowValue::LineHeight(line)) => line.css(),

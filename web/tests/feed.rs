@@ -221,6 +221,10 @@ fn feed_refuses_a_live_style_without_constant_typed_conversion() {
         .unwrap()
         .replace("  state enabled", "  state size = 100\n  state enabled")
         .replace(
+            "    enabled = not enabled",
+            "    enabled = not enabled\n    size = size + 1",
+        )
+        .replace(
             "text `${feed.length}` testId=\"count\"",
             "text `${feed.length}` testId=\"count\" width=size",
         );
