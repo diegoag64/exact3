@@ -1,14 +1,24 @@
 use crate::{
-    capsule::{digest, error, FrameData},
-    Capsule, Error, Frame, Header, Record,
+    capsule::{digest, FrameData},
+    cause, refusal, Capsule, Error, Frame, Header, Record,
 };
-use exact_game_core::{Identity, Player, Sim, Tick};
-use exact_game_data::{self as data, Reader, Writer};
-use std::collections::BTreeMap;
+use exact_game_core::{Identity, InputEvent, Player, Sim, Tick};
+use exact_game_data::{self as data, Data, Reader, Writer};
 #[cfg(test)]
 use std::{cell::Cell, rc::Rc};
 
+/// A value of the capsule's bytes that does not decode.
+fn malformed(e: data::DecodeError) -> Error {
+    refusal::malformed(cause::decode(e))
+}
+
 pub(crate) const MAGIC: &[u8; 8] = b"EX3CAP04";
+/// The most bytes a capsule may hold: a larger one is refused before any of it is read.
+/// Saved checkpoints are optional parts, so a recording keeps under it by saving fewer.
+pub const MAX_CAPSULE_BYTES: usize = 16 << 20;
+/// The fewest bytes an input event takes: its target tick, its player, its kind's tag and
+/// the length of the shortest kind's payload. A test holds it to the declaration.
+pub(crate) const LEAST_EVENT: usize = 17;
 #[derive(Clone)]
 pub(crate) struct Part {
     pub tag: u16,
@@ -30,32 +40,36 @@ pub(crate) struct CodecOptions {
     pub folds: Option<Rc<Cell<u64>>>,
     #[cfg(test)]
     pub stop_after_folds: Option<u64>,
+    /// The seed the malformed-capsule check refuses: a reader that trusts a count.
+    #[cfg(debug_assertions)]
+    pub trust_counts: bool,
 }
 pub(crate) fn parts(source: &[u8]) -> Result<Vec<Part>, Error> {
     parts_with(source, &CodecOptions::default())
 }
 fn parts_with(source: &[u8], _options: &CodecOptions) -> Result<Vec<Part>, Error> {
+    if source.len() > MAX_CAPSULE_BYTES {
+        return Err(refusal::capsule_size(source.len(), MAX_CAPSULE_BYTES));
+    }
     let mut r = Reader::new(source);
-    if r.take(8).map_err(error)? != MAGIC {
-        return Err(error(
-            "unknown capsule format; use a reader for this version",
-        ));
+    if r.take(8).map_err(malformed)? != MAGIC {
+        return Err(refusal::format());
     }
     let mut out = vec![];
     while !r.is_empty() {
         let offset = r.position();
-        let tag = r.u16().map_err(error)?;
-        let required = r.bool().map_err(error)?;
-        let bytes = r.bytes().map_err(error)?.to_vec();
+        let tag = r.u16().map_err(malformed)?;
+        let required = r.bool().map_err(malformed)?;
+        let bytes = r.bytes().map_err(malformed)?.to_vec();
         if tag == 255 {
             if !r.is_empty() && !crate::fault!(_options, TrailingParts) {
-                return Err(error("bytes after the end record; remove the suffix"));
+                return Err(refusal::suffix());
             }
             if !required
-                || (data::decode::<u64>(&bytes).map_err(error)? != digest(&source[..offset])
+                || (data::decode::<u64>(&bytes).map_err(malformed)? != digest(&source[..offset])
                     && !crate::fault!(_options, IgnoreDigest))
             {
-                return Err(error("capsule end digest differs; repair its bytes"));
+                return Err(refusal::end_digest());
             }
         }
         out.push(Part {
@@ -66,6 +80,42 @@ fn parts_with(source: &[u8], _options: &CodecOptions) -> Result<Vec<Part>, Error
     }
     Ok(out)
 }
+/// A count read from the bytes, refused where the bytes left cannot hold that many values of
+/// at least `least` bytes each, and at any count but zero where the values hold nothing.
+pub(crate) fn count(r: &mut Reader<'_>, least: usize) -> Result<usize, Error> {
+    let at = r.position();
+    let count = r.u32().map_err(malformed)? as usize;
+    let left = r.rest().len();
+    if count > 0 && least == 0 {
+        return Err(refusal::nothing_held(count, at));
+    }
+    if count > left / least.max(1) {
+        return Err(refusal::count(count, at, left));
+    }
+    Ok(count)
+}
+
+/// A frame's ordinal and events, read as the derived `FrameData` is, with its count bounded
+/// by the bytes left before any event is read.
+pub(crate) fn frame_data(bytes: &[u8], _options: &CodecOptions) -> Result<FrameData, Error> {
+    let mut r = Reader::new(bytes);
+    let ordinal = r.u64().map_err(malformed)?;
+    #[cfg(debug_assertions)]
+    let count = if _options.trust_counts {
+        r.u32().map_err(malformed)? as usize
+    } else {
+        count(&mut r, LEAST_EVENT)?
+    };
+    #[cfg(not(debug_assertions))]
+    let count = count(&mut r, LEAST_EVENT)?;
+    let mut events = Vec::with_capacity(count);
+    for _ in 0..count {
+        events.push(InputEvent::decode(&mut r).map_err(malformed)?);
+    }
+    r.finish().map_err(malformed)?;
+    Ok(FrameData(ordinal, events))
+}
+
 impl Capsule {
     pub(crate) fn parts(&self) -> Vec<Part> {
         let h = &self.header;
@@ -126,7 +176,7 @@ impl Capsule {
                 }
             }
         }
-        for bytes in self.checkpoints.values() {
+        for (_, bytes) in &self.checkpoints {
             out.push(Part {
                 tag: 30,
                 required: false,
@@ -152,6 +202,17 @@ impl Capsule {
         .write(&mut w);
         w.into_bytes()
     }
+    /// The reader with its count check removed: the seed the malformed-capsule check refuses.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    #[allow(clippy::needless_update)]
+    pub fn decode_trusting_counts(bytes: &[u8]) -> Result<Self, Error> {
+        let options = CodecOptions {
+            trust_counts: true,
+            ..Default::default()
+        };
+        Self::decode_with(bytes, options)
+    }
     /// Refuses missing facts, reordered or duplicated frames, broken chains and
     /// trailing bytes. Unknown optional parts remain covered by the end digest.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
@@ -160,18 +221,18 @@ impl Capsule {
     pub(crate) fn decode_with(bytes: &[u8], _options: CodecOptions) -> Result<Self, Error> {
         let all = parts_with(bytes, &_options)?;
         if all.last().map(|p| p.tag) != Some(255) && !crate::fault!(_options, TrailingParts) {
-            return Err(error("missing end record"));
+            return Err(refusal::missing_end());
         }
-        let mut headers = BTreeMap::new();
+        let mut headers: [Option<Vec<u8>>; 14] = Default::default();
         let (mut records, mut checkpoints, mut starting_save) =
-            (Vec::<Record>::new(), BTreeMap::new(), None);
+            (Vec::<Record>::new(), Vec::<(Tick, Vec<u8>)>::new(), None);
         let mut chain_seen = true;
         for p in all {
             let tag = p.tag;
             match tag {
                 1..=11 | 13 if records.is_empty() => {
-                    if !p.required || headers.insert(tag, p.bytes).is_some() {
-                        return Err(error("duplicate or optional header fact"));
+                    if !p.required || headers[tag as usize].replace(p.bytes).is_some() {
+                        return Err(refusal::header_fact());
                     }
                 }
                 12 if starting_save.is_none() && records.is_empty() && p.required => {
@@ -179,7 +240,7 @@ impl Capsule {
                 }
                 20 if p.required => {
                     records.push(Record {
-                        tick: data::decode(&p.bytes).map_err(error)?,
+                        tick: data::decode(&p.bytes).map_err(malformed)?,
                         frames: vec![],
                         hash: None,
                         emitted: None,
@@ -188,12 +249,10 @@ impl Capsule {
                     chain_seen = false;
                 }
                 21..=25 | 256..=511 if p.required && !chain_seen => {
-                    let r = records
-                        .last_mut()
-                        .ok_or_else(|| error("a frame needs its tick first"))?;
+                    let r = records.last_mut().ok_or_else(refusal::frame_first)?;
                     let tick = r.tick;
                     let payload = if matches!(tag, 21 | 22 | 256..=511) {
-                        Some(data::decode::<FrameData>(&p.bytes).map_err(error)?)
+                        Some(frame_data(&p.bytes, &_options)?)
                     } else {
                         None
                     };
@@ -209,13 +268,13 @@ impl Capsule {
                             events: payload.unwrap().1,
                         }),
                         23 if r.hash.is_none() => {
-                            r.hash = Some(data::decode(&p.bytes).map_err(error)?)
+                            r.hash = Some(data::decode(&p.bytes).map_err(malformed)?)
                         }
                         24 if r.emitted.is_none() => {
-                            r.emitted = Some(data::decode(&p.bytes).map_err(error)?)
+                            r.emitted = Some(data::decode(&p.bytes).map_err(malformed)?)
                         }
                         25 => {
-                            r.chain = data::decode(&p.bytes).map_err(error)?;
+                            r.chain = data::decode(&p.bytes).map_err(malformed)?;
                             chain_seen = true;
                         }
                         256..=511 => r.frames.push(Frame::Player {
@@ -224,42 +283,43 @@ impl Capsule {
                             player: Player((tag - 256) as u8),
                             events: payload.unwrap().1,
                         }),
-                        _ => return Err(error("duplicate tick fact")),
+                        _ => return Err(refusal::tick_fact()),
                     }
                 }
                 30 if !p.required => {
-                    let tick = Sim::inspect(&p.bytes).map_err(error)?.tick;
-                    if checkpoints.insert(tick, p.bytes).is_some() {
-                        return Err(error("duplicate saved checkpoint"));
+                    let tick = Sim::inspect(&p.bytes)
+                        .map_err(|e| refusal::checkpoint(cause::load(e)))?
+                        .tick;
+                    match checkpoints.binary_search_by_key(&tick, |(t, _)| *t) {
+                        Ok(_) => return Err(refusal::duplicate_checkpoint()),
+                        Err(at) => checkpoints.insert(at, (tick, p.bytes)),
                     }
                 }
                 255 => {}
                 _ if p.required || matches!(tag, 1..=13 | 20..=25 | 30 | 255..=511) => {
-                    return Err(error(format!(
-                        "unknown required or misplaced part {tag}; use the matching reader"
-                    )))
+                    return Err(refusal::unknown_part(tag))
                 }
                 _ => {}
             }
         }
-        let mut take = |tag| {
-            headers
-                .remove(&tag)
-                .ok_or_else(|| error(format!("missing header part {tag}")))
+        let mut take = |tag: u16| {
+            headers[tag as usize]
+                .take()
+                .ok_or_else(|| refusal::missing_header(tag))
         };
         let header = Header {
-            identity: data::decode::<Identity>(&take(1)?).map_err(error)?,
+            identity: data::decode::<Identity>(&take(1)?).map_err(malformed)?,
             schema: take(2)?,
             input_shapes: take(3)?,
-            tick_rate: data::decode(&take(4)?).map_err(error)?,
-            seed: data::decode(&take(5)?).map_err(error)?,
-            chance: data::decode(&take(6)?).map_err(error)?,
+            tick_rate: data::decode(&take(4)?).map_err(malformed)?,
+            seed: data::decode(&take(5)?).map_err(malformed)?,
+            chance: data::decode(&take(6)?).map_err(malformed)?,
             initial_arguments: take(7)?,
-            start_tick: data::decode::<Tick>(&take(8)?).map_err(error)?,
-            end_tick: data::decode(&take(9)?).map_err(error)?,
-            hash_every: data::decode(&take(10)?).map_err(error)?,
-            checkpoint_every: data::decode(&take(11)?).map_err(error)?,
-            chain_version: data::decode(&take(13)?).map_err(error)?,
+            start_tick: data::decode::<Tick>(&take(8)?).map_err(malformed)?,
+            end_tick: data::decode(&take(9)?).map_err(malformed)?,
+            hash_every: data::decode(&take(10)?).map_err(malformed)?,
+            checkpoint_every: data::decode(&take(11)?).map_err(malformed)?,
+            chain_version: data::decode(&take(13)?).map_err(malformed)?,
         };
         let capsule = Self {
             #[cfg(test)]

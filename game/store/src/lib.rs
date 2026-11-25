@@ -808,13 +808,16 @@ impl Store {
     /// [`Store::restore`] installs it whole, so a load that is refused at any
     /// point leaves this store as it was. An index is alive only where it has a
     /// generation, and the allocator is refused unless every index it has given
-    /// out has one.
+    /// out has one. That its bytes hold a generation for every index is checked
+    /// before any page is made, so what a load holds is bounded by its bytes.
     pub fn decode_allocator(&self, r: &mut Reader) -> Result<Capture, DecodeError> {
         self.shared.whole();
         let (len, work) = (r.u32()?, &self.shared.work);
-        let generations = Table::decode(&self.generations.table.kind, r, len, None, work)?;
+        let kind = &self.generations.table.kind;
+        let each = Some(std::mem::size_of::<u32>());
+        let generations = Table::decode(kind, r, len, None, each, work)?;
         let within = (&generations, "a generation for every entity that is alive");
-        let alive = Table::decode(&self.alive.table.kind, r, len, Some(within), work)?;
+        let alive = Table::decode(&self.alive.table.kind, r, len, Some(within), None, work)?;
         if generations.len() as u32 != len {
             return Err(DecodeError::Invalid {
                 at: r.position(),
@@ -848,7 +851,8 @@ impl Store {
             return Err(DecodeError::Invalid { at, what });
         }
         let alive = (&into.alive, "rows of entities that are alive");
-        let rows = Table::decode(&table.kind, r, into.len, Some(alive), &self.shared.work)?;
+        let work = &self.shared.work;
+        let rows = Table::decode(&table.kind, r, into.len, Some(alive), None, work)?;
         into.tables[slot] = rows;
         Ok(())
     }

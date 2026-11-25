@@ -598,7 +598,9 @@ impl Runner {
             .lines
             .iter()
             .any(|line| matches!(line, Line::Step(Step::RecordReplay)))
-            .then(|| Recorder::start(&sim, 1));
+            .then(|| Recorder::start(&sim, 1))
+            .transpose()
+            .map_err(|error| format!("recording refused ({}): {error}", error.code()))?;
         let mut delivery = Delivery::new(sim.lifetime());
         let delivered = sim
             .deliver(&mut delivery, Policy::Live)
@@ -618,7 +620,7 @@ impl Runner {
         let recorder = if scenario.fault == Some(ScenarioFault::RecordAfterInitialDelivery) {
             recorder.map(|old| {
                 drop(old);
-                Recorder::start(&sim, 1)
+                Recorder::start(&sim, 1).expect("the start it replaces was admitted")
             })
         } else {
             recorder

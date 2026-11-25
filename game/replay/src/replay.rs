@@ -1,14 +1,22 @@
 use crate::{
-    capsule::{error, schema},
-    fault, Capsule, Error, Recorder,
+    capsule::{schema, shapes},
+    cause, fault, refusal, Capsule, Error, Recorder,
 };
 use exact_game_core::{
     Checkpoint, Content, Delivery, Game, Identity, LoadError, Outbound, Policy, Sim, Tick,
 };
-use std::collections::BTreeMap;
-
-/// Playback retains validated checkpoints at 64-tick boundaries.
+/// Playback keeps a validated checkpoint at every boundary on its spacing, which starts at
+/// the first multiple of the capsule's hash interval at or above these 64 ticks (under 128),
+/// until it holds [`CHECKPOINT_CAP`].
 pub const CHECKPOINT_INTERVAL: u64 = 64;
+/// The most checkpoints playback keeps. When it would keep one more, the spacing doubles
+/// and each checkpoint off a multiple of it is released; the start's is always kept, and a
+/// saved checkpoint a seek loads is kept only on the spacing. The spacing is a multiple of
+/// the hash interval, so every multiple of it is a boundary playback validates. Memory is
+/// bounded however far playback runs, and no two kept checkpoints are further apart than
+/// the larger of the first spacing and a thirty-second of the ticks played, which a backward
+/// seek plays fewer ticks than.
+pub const CHECKPOINT_CAP: usize = 64;
 #[derive(Default)]
 pub(crate) struct OpenOptions {
     pub source: Option<Content>,
@@ -17,18 +25,21 @@ pub(crate) struct OpenOptions {
     pub fault: crate::Fault,
     #[cfg(test)]
     pub shape_fault: u8,
+    /// Counts the checkpoints opening a replay opens.
+    #[cfg(test)]
+    pub opens: Option<std::rc::Rc<std::cell::Cell<u64>>>,
 }
 
 /// Runs a capsule's recorded input without trusting its recorded hashes and
 /// records the observed run. A divergence search can compare the two capsules.
 pub fn replay_recording<G: Game>(capsule: &Capsule, identity: Identity) -> Result<Capsule, Error> {
     let mut replay = Replay::open::<G>(capsule, identity)?;
-    let mut recorder = Recorder::start(&replay.sim, 1);
+    let mut recorder = Recorder::start(&replay.sim, 1)?;
     while replay.sim.tick() < capsule.end_tick() {
         let record = capsule.record(replay.sim.tick());
         for frame in record.frames {
             for event in frame.events() {
-                replay.sim.input(event.clone()).map_err(error)?;
+                replay.sim.input(event.clone()).map_err(cause::call)?;
             }
         }
         replay.sim.step(1);
@@ -42,7 +53,11 @@ pub fn replay_recording<G: Game>(capsule: &Capsule, identity: Identity) -> Resul
 pub struct Replay {
     pub(crate) capsule: Capsule,
     sim: Sim,
-    checkpoints: BTreeMap<Tick, Checkpoint>,
+    /// Kept checkpoints in tick order, each once; the start's is first.
+    checkpoints: Vec<(Tick, Checkpoint)>,
+    /// Ticks between kept boundaries: a multiple of the hash interval, doubled at each
+    /// release.
+    spacing: u64,
     load: fn(&[u8], Option<&Content>) -> Result<Sim, LoadError>,
     source: Option<Content>,
     pub(crate) ticks_stepped: u64,
@@ -76,6 +91,8 @@ impl Replay {
                 fault: crate::Fault::None,
                 #[cfg(test)]
                 shape_fault: 0,
+                #[cfg(test)]
+                opens: None,
             },
         )
     }
@@ -87,95 +104,110 @@ impl Replay {
         let h = &capsule.header;
         let d = Sim::describe::<G>();
         if h.identity != identity && !fault!(_options, IgnoreIdentity) {
-            return Err(error(
-                "capsule identity differs from the running build; use the recorded build",
-            ));
+            return Err(refusal::identity());
         }
         if h.schema != schema(&d) && !fault!(_options, IgnoreSchema) {
-            return Err(error("capsule schema differs; use the recorded schema"));
+            return Err(refusal::schema());
         }
         if !fault!(_options, IgnoreShapes) {
             #[cfg(test)]
             let mode = _options.shape_fault;
             #[cfg(not(test))]
             let mode = 0;
-            input_shapes(&h.input_shapes, &d.input_shapes, mode)?;
+            input_shapes(&h.input_shapes, &d.input_shapes, &shapes(&d), mode)?;
         }
         if h.chance != d.chance && !fault!(_options, IgnoreChance) {
-            return Err(error("capsule chance id differs; use the recorded mix"));
+            return Err(refusal::chance());
         }
         if h.tick_rate != d.tick_rate && !fault!(_options, IgnoreRate) {
-            return Err(error("capsule rate differs; use the recorded registration"));
+            return Err(refusal::rate());
         }
-        let args = exact_game_data::decode::<G::Args>(&h.initial_arguments).map_err(error)?;
+        let args = exact_game_data::decode::<G::Args>(&h.initial_arguments)
+            .map_err(|e| refusal::malformed(cause::decode(e)))?;
         for bytes in capsule
             .starting_save
             .iter()
-            .chain(capsule.checkpoints.values())
+            .chain(capsule.checkpoints.iter().map(|(_, bytes)| bytes))
         {
-            let saved = Sim::inspect(bytes).map_err(error)?;
+            let saved = Sim::inspect(bytes).map_err(load)?;
             if saved.identity != identity && !fault!(_options, IgnoreIdentity) {
-                return Err(error(
-                    "saved checkpoint identity differs from the running build",
-                ));
+                return Err(refusal::checkpoint_identity());
             }
             if (schema(&saved.description) != h.schema && !fault!(_options, IgnoreSchema))
                 || (saved.description.tick_rate != h.tick_rate && !fault!(_options, IgnoreRate))
             {
-                return Err(error("saved checkpoint schema or rate differs"));
+                return Err(refusal::checkpoint_schema());
             }
             if saved.tick == h.start_tick
                 && saved.arguments != h.initial_arguments
                 && !fault!(_options, IgnoreStartingArguments)
             {
-                return Err(error(
-                    "starting arguments differ from the header; use the matching starting save",
-                ));
+                return Err(refusal::starting_arguments());
             }
             if saved.seed != h.seed || saved.tick < h.start_tick || saved.tick > h.end_tick {
-                return Err(error("saved checkpoint seed or tick differs"));
+                return Err(refusal::checkpoint_seed());
             }
         }
         if fault!(_options, DefaultSetup) {
-            let _ = Sim::new::<G>(G::Args::default(), h.seed, identity).map_err(error)?;
+            let _ = Sim::new::<G>(G::Args::default(), h.seed, identity).map_err(registration)?;
         }
         let load = |bytes: &[u8], source: Option<&Content>| match source {
             Some(source) => Sim::load_with::<G>(bytes, source),
             None => Sim::load::<G>(bytes),
         };
         let mut sim = match &capsule.starting_save {
-            Some(bytes) => load(bytes, _options.source.as_ref()).map_err(error)?,
+            Some(bytes) => load(bytes, _options.source.as_ref()).map_err(self::load)?,
             None => match &_options.source {
                 Some(source) => {
                     Sim::new_with::<G>(args, h.seed, identity, source, &_options.starts)
                 }
                 None => Sim::new::<G>(args, h.seed, identity),
             }
-            .map_err(error)?,
+            .map_err(registration)?,
         };
         if sim.tick() != h.start_tick {
-            return Err(error("starting save tick differs"));
+            return Err(refusal::starting_tick());
         }
-        let checkpoints = BTreeMap::from([(sim.tick(), sim.checkpoint())]);
+        let checkpoints = vec![(sim.tick(), sim.checkpoint())];
         let good = sim.checkpoint();
-        for r in &capsule.records {
-            let mut probe = good.open();
+        // Each record's events are admitted alone, as if queued at the start: one probe,
+        // restored to the start after each record that queued any.
+        let mut probe: Option<(Sim, Checkpoint)> = None;
+        for r in capsule.records.iter().filter(|r| !r.frames.is_empty()) {
+            if fault!(_options, OpenPerRecord) {
+                probe = None;
+            }
+            let (probe, start) = probe.get_or_insert_with(|| {
+                #[cfg(test)]
+                if let Some(opens) = &_options.opens {
+                    opens.set(opens.get() + 1);
+                }
+                let mut probe = good.open();
+                let start = probe.checkpoint();
+                (probe, start)
+            });
             for f in &r.frames {
                 f.validate()?;
                 for e in f.events() {
                     if !fault!(_options, AcceptArguments) {
                         probe.input(e.clone()).map_err(|e| {
-                            error(format!("{} at tick {}: {e}", f.name(), r.tick.0))
+                            refusal::frame_input(f.name(), r.tick.0, cause::refused(e))
                         })?;
                     }
                 }
             }
+            probe.restore(start).map_err(cause::call)?;
         }
 
         Ok(Self {
             capsule: capsule.clone(),
             sim,
             checkpoints,
+            spacing: if fault!(_options, UnalignedSpacing) {
+                CHECKPOINT_INTERVAL
+            } else {
+                CHECKPOINT_INTERVAL.div_ceil(h.hash_every) * h.hash_every
+            },
             load,
             source: _options.source,
             ticks_stepped: 0,
@@ -197,14 +229,11 @@ impl Replay {
         if let Some(e) = &self.halted {
             return Err(e.clone());
         }
-        self.sim.deliver(delivery, policy).map_err(error)
+        self.sim.deliver(delivery, policy).map_err(cause::call)
     }
     fn bounds(&self, target: Tick) -> Result<(), Error> {
         if target < self.capsule.header.start_tick || target > self.capsule.end_tick() {
-            return Err(error(format!(
-                "tick {} is outside this capsule; choose a recorded boundary",
-                target.0
-            )));
+            return Err(refusal::outside(target.0));
         }
         Ok(())
     }
@@ -225,7 +254,7 @@ impl Replay {
                 result
             }
             Err(_) => {
-                let e = error(format!("playback callback panicked at tick {}; seek to a validated checkpoint as a new history", self.sim.tick().0));
+                let e = refusal::callback_panicked(self.sim.tick().0);
                 if !fault!(self, KeepPoison) {
                     self.sim = self.good.open();
                 }
@@ -237,13 +266,13 @@ impl Replay {
     fn step_inner(&mut self, target: Tick) -> Result<(), Error> {
         self.bounds(target)?;
         if target < self.sim.tick() {
-            return Err(error("target is before playback; use seek"));
+            return Err(refusal::before_playback());
         }
         while self.sim.tick() < target {
             let r = self.capsule.record(self.sim.tick());
             for f in &r.frames {
                 for e in f.events() {
-                    self.sim.input(e.clone()).map_err(error)?;
+                    self.sim.input(e.clone()).map_err(cause::call)?;
                 }
             }
             self.sim.step(1);
@@ -251,18 +280,19 @@ impl Replay {
             if r.hash.is_some_and(|h| h != self.sim.hash())
                 || r.emitted.is_some_and(|h| h != self.sim.emitted_digest())
             {
-                return Err(error(format!("replay hash or emitted digest differs at tick {}; use the recorded build and inputs", r.tick.0)));
+                return Err(refusal::hash_differs(r.tick.0));
             }
             if r.hash.is_some() {
                 self.good = self.sim.checkpoint();
             }
+            let tick = self.sim.tick();
             if r.hash.is_some()
-                && (self.sim.tick().0 - self.capsule.header.start_tick.0)
-                    .is_multiple_of(CHECKPOINT_INTERVAL)
+                && (tick.0 - self.capsule.header.start_tick.0).is_multiple_of(self.spacing)
             {
-                self.checkpoints
-                    .entry(self.sim.tick())
-                    .or_insert_with(|| self.sim.checkpoint());
+                if let Err(at) = self.kept(tick) {
+                    let checkpoint = self.sim.checkpoint();
+                    self.keep(at, tick, checkpoint);
+                }
             }
         }
         Ok(())
@@ -277,25 +307,30 @@ impl Replay {
         self.step_to(target)
     }
     fn restore_nearest(&mut self, target: Tick) -> Result<(), Error> {
-        let kept = *self
-            .checkpoints
-            .range(..=target)
-            .next_back()
-            .expect("start checkpoint")
-            .0;
-        let saved = self.capsule.checkpoints.range(..=target).next_back();
-        if let Some((tick, bytes)) = saved.filter(|(tick, _)| **tick > kept) {
-            let mut loaded = (self.load)(bytes, self.source.as_ref()).map_err(error)?;
+        let kept = self.checkpoints[at_or_before(&self.checkpoints, target)].0;
+        let saved = &self.capsule.checkpoints;
+        let saved = saved
+            .get(at_or_before(saved, target))
+            .filter(|(t, _)| *t > kept);
+        if let Some((tick, bytes)) = saved {
+            let mut loaded = (self.load)(bytes, self.source.as_ref()).map_err(load)?;
             let r = self.capsule.record(Tick(tick.0 - 1));
             if r.hash != Some(loaded.hash()) || r.emitted != Some(loaded.emitted_digest()) {
-                return Err(error(
-                    "checkpoint hash differs; seek to an earlier validated checkpoint",
-                ));
+                return Err(refusal::checkpoint_hash());
             }
-            self.checkpoints.insert(*tick, loaded.checkpoint());
+            let start = self.capsule.header.start_tick.0;
+            if (tick.0 - start).is_multiple_of(self.spacing) || fault!(self, SavedOffSpacing) {
+                let checkpoint = loaded.checkpoint();
+                match self.kept(*tick) {
+                    Ok(at) => self.checkpoints[at].1 = checkpoint,
+                    Err(at) => self.keep(at, *tick, checkpoint),
+                }
+            }
             self.sim = loaded;
         } else {
-            self.sim = self.checkpoints[&kept].open();
+            self.sim = self.checkpoints[at_or_before(&self.checkpoints, target)]
+                .1
+                .open();
         }
         self.good = self.sim.checkpoint();
         self.halted = None;
@@ -303,19 +338,38 @@ impl Replay {
             let mut delivery = Delivery::new(self.sim.lifetime());
             self.sim
                 .deliver(&mut delivery, Policy::Live)
-                .map_err(error)?;
+                .map_err(cause::call)?;
         }
         Ok(())
     }
     pub(crate) fn save_at(&mut self, target: Tick) -> Result<Vec<u8>, Error> {
         self.bounds(target)?;
         if fault!(self, SearchFromStart) {
-            self.sim = self.checkpoints[&self.capsule.header.start_tick].open();
+            self.sim = self.checkpoints[0].1.open();
         } else {
             self.restore_nearest(target)?;
         }
         self.step_to(target)?;
         Ok(self.sim.save())
+    }
+    /// Where a checkpoint at `tick` is kept, or where it would be.
+    fn kept(&self, tick: Tick) -> Result<usize, usize> {
+        self.checkpoints.binary_search_by_key(&tick, |(t, _)| *t)
+    }
+    /// Keeps a checkpoint at its place, then releases checkpoints by [`CHECKPOINT_CAP`]'s rule.
+    fn keep(&mut self, at: usize, tick: Tick, checkpoint: Checkpoint) {
+        self.checkpoints.insert(at, (tick, checkpoint));
+        let start = self.capsule.header.start_tick.0;
+        while self.checkpoints.len() > CHECKPOINT_CAP && !fault!(self, KeepReplayCheckpoints) {
+            self.spacing = self.spacing.saturating_mul(2);
+            let spacing = self.spacing;
+            self.checkpoints
+                .retain(|(t, _)| (t.0 - start).is_multiple_of(spacing));
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn kept_checkpoints(&self) -> Vec<Tick> {
+        self.checkpoints.iter().map(|(t, _)| *t).collect()
     }
     /// A new history with captured output; refuses takeover while playback is halted.
     pub fn take_over(mut self) -> Result<Sim, Error> {
@@ -326,111 +380,139 @@ impl Replay {
     }
 }
 
-fn input_shapes(
+fn load(e: LoadError) -> Error {
+    refusal::load(cause::load(e))
+}
+fn registration(e: exact_game_core::SimError) -> Error {
+    refusal::registration(cause::sim(e))
+}
+
+/// The index of the last of a tick-ordered list at or before `target`, or `usize::MAX`
+/// where none is (so `get` finds nothing).
+fn at_or_before<T>(list: &[(Tick, T)], target: Tick) -> usize {
+    list.partition_point(|(t, _)| *t <= target).wrapping_sub(1)
+}
+
+/// A capsule's input contract against this build's (its input `shape`, and `current`, its
+/// input metadata, `capsule::shapes`): the
+/// declared inputs' shapes in their declared order; each variant by its tag, in declared
+/// order, and by its fingerprint, which a delivery keeps where it holds no names. A name is
+/// compared only where both sides hold one. Metadata written before fingerprints opens only
+/// where both sides hold every name. A refusal names the first input that differs by its id
+/// or fingerprint, and by its name where a side holds it.
+pub(crate) fn input_shapes(
     recorded: &[u8],
-    current: &exact_game_core::data::Shape,
+    shape: &exact_game_core::data::Shape,
+    current: &[u8],
     _mode: u8,
 ) -> Result<(), Error> {
-    use exact_game_core::data::{Reader, Shape, Writer};
-    fn malformed(e: impl std::fmt::Display) -> Error {
-        error(format!(
-            "capsule input shapes do not decode ({e}); use the recorded build"
-        ))
+    use crate::events::Inputs;
+    use exact_game_core::data::{variant_id, Field, Shape};
+    /// An input: its id, and its name where this build holds one.
+    type At<'a> = (u64, &'a str);
+    fn malformed(e: exact_game_core::data::DecodeError) -> Error {
+        refusal::shapes_malformed(cause::decode(e))
     }
-    fn names(r: &mut Reader<'_>) -> Result<Vec<(u64, u32, String)>, Error> {
-        let mut names = Vec::new();
-        while !r.is_empty() {
-            let id = r.u64().map_err(malformed)?;
-            for _ in 0..r.count().map_err(malformed)? {
-                names.push((
-                    id,
-                    r.u32().map_err(malformed)?,
-                    r.str().map_err(malformed)?.to_owned(),
-                ));
-            }
+    fn changed((id, name): At<'_>) -> Error {
+        match name {
+            "" => refusal::shape_changed_id(id),
+            _ => refusal::shape_changed(id, name.to_owned()),
         }
-        Ok(names)
     }
-    fn fields(
-        a: &[exact_game_core::data::Field],
-        b: &[exact_game_core::data::Field],
-        name: &str,
-    ) -> Result<(), Error> {
+    fn fields(a: &[Field], b: &[Field], at: At<'_>) -> Result<(), Error> {
         if a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.tag != b.tag) {
-            return Err(changed(name));
+            return Err(changed(at));
         }
         for (a, b) in a.iter().zip(b) {
-            same(&a.shape, &b.shape, name)?;
+            same(&a.shape, &b.shape, at)?;
         }
         Ok(())
     }
-    fn changed(name: &str) -> Error {
-        error(format!(
-            "capsule input shape changes `{name}`; use the recorded build"
-        ))
-    }
-    fn same(a: &Shape, b: &Shape, name: &str) -> Result<(), Error> {
+    fn same(a: &Shape, b: &Shape, at: At<'_>) -> Result<(), Error> {
         match (a, b) {
             (Shape::Record(a), Shape::Record(b)) if a.id == b.id => {
-                fields(&a.fields, &b.fields, b.name)
+                fields(&a.fields, &b.fields, (b.id, b.name))
             }
             (Shape::Enum(a), Shape::Enum(b)) if a.id == b.id => {
                 for v in &a.variants {
-                    let current = b
-                        .variants
-                        .iter()
-                        .find(|c| c.tag == v.tag)
-                        .ok_or_else(|| changed(b.name))?;
-                    fields(&v.fields, &current.fields, current.name)?;
+                    let id = variant_id(a.id, v.tag);
+                    let current = b.variants.iter().find(|c| c.tag == v.tag);
+                    let current = current.ok_or_else(|| refusal::shape_variant_id(id))?;
+                    fields(&v.fields, &current.fields, (id, current.name))?;
                 }
                 Ok(())
             }
             (Shape::Seq(a, _), Shape::Seq(b, _)) | (Shape::Option(a), Shape::Option(b)) => {
-                same(a, b, name)
+                same(a, b, at)
             }
-            (Shape::Array(a, n), Shape::Array(b, m)) if n == m => same(a, b, name),
+            (Shape::Array(a, n), Shape::Array(b, m)) if n == m => same(a, b, at),
             _ if a == b => Ok(()),
-            _ => Err(changed(name)),
+            _ => Err(changed(at)),
         }
     }
-    let mut r = Reader::new(recorded);
-    let saved = Shape::decode(&mut r).map_err(malformed)?;
-    let saved_names = names(&mut r)?;
-    let mut w = Writer::new();
-    current.encode(&mut w);
-    crate::events::names(current, &mut w);
+    let saved = Inputs::read(recorded, malformed)?;
     #[cfg(test)]
-    if _mode == 1 && recorded != w.as_bytes() {
-        return Err(changed("input codec"));
+    if _mode == 1 && recorded != current {
+        return Err(changed((0, "input codec")));
     }
-    let bytes = w.into_bytes();
-    let mut r = Reader::new(&bytes);
-    Shape::decode(&mut r).map_err(malformed)?;
-    let current_names = names(&mut r)?;
-    for (id, tag, name) in &saved_names {
-        match current_names.iter().find(|n| n.0 == *id && n.1 == *tag) {
-            Some((_, _, current)) if current == name => {}
-            Some(_) => return Err(changed(name)),
-            None => {
-                return Err(error(format!(
-                "capsule input shape has variant {name} this build lacks; use the recorded build"
-            )))
+    let now = Inputs::read(current, malformed)?;
+    // The seeds: names compared where one side holds none (3), fingerprints not compared (4).
+    let either = |name: &str| name.is_empty() && _mode != 3;
+    for (id, variants) in &saved.enums {
+        let declared = now.enums.iter().find(|(e, _)| e == id).map(|(_, v)| &v[..]);
+        let declared = declared.unwrap_or_default();
+        let mut after = None;
+        for v in variants {
+            let input = variant_id(*id, v.tag);
+            let Some(at) = declared.iter().position(|n| n.tag == v.tag) else {
+                return Err(match v.name.as_str() {
+                    "" => refusal::shape_variant_id(input),
+                    name => refusal::shape_variant(input, name.to_owned()),
+                });
+            };
+            let n = &declared[at];
+            if after.is_some_and(|before| at < before) {
+                return Err(changed((input, &n.name)));
+            }
+            after = Some(at);
+            if v.print != 0 && n.print != 0 {
+                if v.print != n.print && _mode != 4 {
+                    let by_print = declared.iter().find(|d| d.print == v.print);
+                    let name = match v.name.as_str() {
+                        "" => by_print.map_or("", |d| d.name.as_str()),
+                        name => name,
+                    };
+                    return Err(match name {
+                        "" => refusal::input_print_id(v.print, v.tag),
+                        _ => refusal::input_print(name.to_owned(), v.print, v.tag),
+                    });
+                }
+            } else if v.name.is_empty() || n.name.is_empty() {
+                return Err(refusal::unprinted());
+            }
+            if !(n.name == v.name || either(&n.name) || either(&v.name)) {
+                return Err(changed((input, &v.name)));
             }
         }
     }
     #[cfg(test)]
     if _mode == 2 {
         return saved
-            .evolved(current, 0, &mut Default::default())
-            .map_err(error);
+            .shape
+            .evolved(shape, 0, &mut Default::default())
+            .map_err(|e| refusal::malformed(cause::decode(e)));
     }
-    same(&saved, current, "InputEvent")
+    let at = match shape {
+        Shape::Record(r) => (r.id, r.name),
+        _ => (0, ""),
+    };
+    same(&saved.shape, shape, at)
 }
 
 #[cfg(test)]
 mod content_shapes {
     use super::*;
-    use exact_game_core::data::{Shape, Writer};
+    use exact_game_core::data::Shape;
     fn mutate(shape: &mut Shape, reorder: bool) {
         match shape {
             Shape::Record(r) => {
@@ -470,10 +552,7 @@ mod content_shapes {
         if reorder {
             let mut shape = Sim::describe::<super::legacy_content::Legacy>().input_shapes;
             mutate(&mut shape, true);
-            let mut w = Writer::new();
-            shape.encode(&mut w);
-            crate::events::names(&shape, &mut w);
-            capsule.header.input_shapes = w.into_bytes();
+            capsule.header.input_shapes = crate::events::metadata(&shape);
             capsule.original = None;
             capsule = Capsule::decode(&capsule.encode()).unwrap();
         }
@@ -491,7 +570,8 @@ mod content_shapes {
                 Some(replay.sim().hash()) == capsule.records.last().unwrap().hash
             }
             (true, Err(error)) => {
-                error.0.contains("Ray") && error.0.contains("use the recorded build")
+                let text = error.to_string();
+                text.contains("Ray") && text.contains("use the recorded build")
             }
             _ => false,
         }
@@ -517,7 +597,7 @@ mod content_shapes {
 
 #[cfg(test)]
 #[path = "../tests/legacy_content.rs"]
-mod legacy_content;
+pub(crate) mod legacy_content;
 
 #[cfg(test)]
 #[path = "../tests/supplied.rs"]

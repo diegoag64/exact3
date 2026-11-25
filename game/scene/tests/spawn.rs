@@ -246,7 +246,7 @@ fn the_spawned_worlds_hash_survives_a_save_a_restore_and_a_replay() {
     use exact_game_replay::{Recorder, Replay};
     let (source, digest) = source(TEXT);
     let mut sim = start::<0>(&source, digest);
-    let mut recorder = Recorder::start(&sim, 1);
+    let mut recorder = Recorder::start(&sim, 1).unwrap();
     for _ in 0..6 {
         sim.step(1);
         recorder.observe(&sim).unwrap();

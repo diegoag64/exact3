@@ -5,11 +5,11 @@ Its events retain their order and target ticks. Its ordinal within the enqueue
 tick orders it across all kinds and players. A retransmitted frame is identical when its
 canonical bytes match. A different frame with the same key is refused.
 
-Every frame contains `InputEvent`s. Admission and validation use `Sim::input`;
-recording, rollback and playback have no event-variant match. The text codec maps
-names from the declared input shapes to frame categories. A core variant named
-`Message` or `Messages` enters the message category without a replay change.
-An otherwise named message variant needs that name added to this mapping.
+Every frame contains `InputEvent`s. Admission and validation use `Sim::input`.
+An event's frame is a direct match of its kind: `Arguments`, `Message`, or its
+player's. The text codec maps the declared input names to the same categories, and
+a test holds the match to them over every declared variant, so a core variant the
+names put in another category fails that test until the match names it.
 The core admits message events through the same input boundary.
 
 `Rollback::advance` advances one tick. `receive` accepts a past or present frame;
@@ -21,13 +21,23 @@ door. Each call reports deltas of the core's page and byte counters.
 A driver holds at most its window's tick slots plus one boundary checkpoint.
 The default window is eight. `Rollback::recording` records only on confirmation,
 using each tick's retained post-tick state. A full recording window refuses an
-advance until confirmation; `into_capsule` requires every tick to be confirmed.
+advance until confirmation; `into_capsule` requires every tick to be confirmed,
+or finishes at the last tick a confirmation recorded where the next was refused
+for the byte limit.
 A driver without recording may discard an expired speculative checkpoint.
 
 Outside a driver, start a `Recorder` before queueing new frames and call `observe`
 after each confirmed tick. Pending input at start stays in the starting save.
 The recorder preserves queue order across kinds, including future-target events.
 Observation refuses a different history, skipped ticks and speculation.
+
+A recording holds at most `MAX_CAPSULE_BYTES`. The recorder measures what each tick
+adds (its record, frames, boundary facts and optional save) before keeping it, and
+refuses the tick that would carry the capsule over (`E0957`), and every tick after:
+what it holds encodes, decodes and replays. `Recorder::start` refuses a starting
+save whose capsule is over the limit (`E0958`), and a scenario reports that refusal as
+its outcome. A rollback
+measures every tick a confirmation records before the simulation confirms any.
 
 Input tracing has one owner. `Recorder::start` acquires a core recording guard;
 finishing or dropping the recorder clears the live trace and disables logging.
@@ -41,7 +51,20 @@ The development counter reports event references and canonical enqueue/event
 bytes; counting shared snapshots separately is a conservative retention count.
 
 A replay checks the caller's running identity, registration schema, input shapes,
-chance id and rate. Events are checked through core admission before playback.
+chance id and rate. The input contract is the declared inputs' shapes in their
+declared order, each variant by its tag in declared order, and each variant by its
+fingerprint: FNV-1a of its enum's and its own declared names, which the derive
+computes as a constant (`Printed`), so a delivery, which holds no names, keeps it. A
+variant renamed, or two of one shape exchanged, keep their tags and change their
+fingerprints. A name is compared only where both sides hold one, so a capsule
+recorded natively opens in a delivery and one recorded there opens natively. A
+contract that differs names its first differing input by id (`E0985`, `E0986`), and
+by name where one side holds it (`E0505`, `E0506` where neither does); a fingerprint
+that differs names the recorded input by fingerprint and tag, and by name where
+either side holds it (`E0508`, `E0509` where neither does). A capsule written before
+fingerprints opens only where both it and the build hold every name, and is otherwise
+refused naming the re-record (`E0510`). Events are checked through core admission
+before playback.
 Registration inspection runs neither setup nor capability constructors.
 A hash mismatch latches its refusal. A callback panic first replaces the poisoned
 simulation by opening its last validated checkpoint, then latches its refusal.
@@ -77,7 +100,9 @@ ordered events. Ordinals are unique across kinds; a kind may recur later in the
 tick. Recorders coalesce adjacent events of the same kind/player. Replay and
 rollback queue frames by ordinal, including events targeting later ticks.
 
-Input shapes include the canonical shape and enum tag/name tables. Event payloads
+Input shapes are a marker byte (`0x80`, which no shape's kind is), the canonical
+shape, and each enum's variants' tags, fingerprints and names. Eight bytes a variant:
+89 bytes in a capsule of the core's input event. Event payloads
 use the core's explicit variant and field tags. There is no record for an empty
 tick between boundaries, and no intermediate chain is serialized. Chain version
 1 folds the previous chain, tick, ordered frame tags/payloads and optional
@@ -87,7 +112,33 @@ unknown optional parts. Equality has the collision limits of the core hash.
 
 Checkpoint saves are off by default. `Recorder::checkpoints_every(N)` opts in;
 N must be zero or a multiple of the hash interval. Missing optional saves remain
-valid. Playback independently keeps validated checkpoints at 64-tick boundaries.
+valid. Playback independently keeps validated checkpoints at the boundaries on its
+spacing, at most `CHECKPOINT_CAP` (64) of them. The spacing starts at the first
+multiple of the hash interval at or above 64 ticks: 64 for an interval of 1, 2, 4,
+8, 16, 32 or 64; 126 for 63; always under 128. When playback would keep one more,
+the spacing doubles and each checkpoint off a multiple of it is released, the
+start's always kept; a saved checkpoint a seek loads is kept only on the spacing.
+So memory is bounded however long playback runs, and for an interval I and T ticks
+played, no two kept checkpoints are further apart than the larger of the first
+spacing and T/32, and a backward seek plays fewer ticks than that.
+
+A capsule may come from a network, damaged or wrong. One over `MAX_CAPSULE_BYTES`
+(16 MiB) is refused before any of it is read. Every count read from its bytes is
+bounded by the bytes left (`E0929`) and a count of values that hold nothing is
+refused (`E0956`), before any value is read or anything allocated for them; a frame's
+events each take 17 bytes at least. Opening a replay admits each record's events
+alone, as if queued at the start, in one probe restored after each record.
+
+Text is a development and native form: it names events by their declared names,
+which a delivery build and the capsules it records do not hold, so either refuses
+it (`E0938`). A text over `MAX_CAPSULE_TEXT` (64 MiB, four times the binary limit) is
+refused before any of it is parsed (`E0959`): the text form writes no part in more
+than four characters a byte (a hexadecimal payload in two, a number of eight bytes
+in at most twenty digits beside a tick of as many, an event's values in fewer), and
+`to_text` refuses to write a longer one. A part that would carry the capsule over
+the binary limit is refused before it is decoded (`E0900`). A count is 32 bits on
+every target, and is checked against its values and the words left before anything
+is written for it.
 
 Text starts with `exact3-capsule-4` and has one line per part. A tick part starts
 with its enqueue tick; a frame kind is followed by `#ordinal`; an event starts with `@target:player` and its header name.
@@ -96,6 +147,16 @@ written as numbers; byte payloads use `0x` hexadecimal. Nested records and fixed
 arrays follow their shapes, sequences carry a count and options use `some` or
 `none`. The end line carries the binary end digest. Binary/text round trips keep
 exact bytes, including unknown optional parts. Earlier versions are refused.
+
+## Refusals
+
+Every refusal is a code and plain arguments, declared once in `src/refusal.rs`
+(`E0900`–`E0999`, and from `E0500`), whose sentence a development build formats and a delivery
+leaves to the table the page build writes beside it. A refusal of the core or the
+codec beneath the replay travels nested, under its own row of the session's table;
+`tests/refusals.rs` renders each kind from the tables and compares it with the
+development sentence. The standard library's integer refusals are a row for each
+kind, so no sentence of its travels as an argument. `Error::refusal` is what a host writes as a receipt.
 
 ## Search work
 

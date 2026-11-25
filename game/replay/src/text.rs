@@ -1,12 +1,13 @@
 use crate::{
-    capsule::{error, FrameData},
-    codec::{parts, Part, MAGIC},
-    Capsule, Error,
+    capsule::FrameData,
+    cause,
+    codec::{parts, Part, MAGIC, MAX_CAPSULE_BYTES},
+    refusal, Capsule, Error,
 };
 use exact_game_core::Identity;
 #[cfg(test)]
 use exact_game_core::InputEvent;
-use exact_game_data::{self as data, Writer};
+use exact_game_data::{self as data, Data, Writer};
 
 const NAMES: [&str; 13] = [
     "identity",
@@ -23,19 +24,21 @@ const NAMES: [&str; 13] = [
     "starting-save",
     "chain-version",
 ];
+fn utf8(e: std::str::Utf8Error) -> Error {
+    refusal::text_cause(cause::utf8(e))
+}
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 pub(crate) fn unhex(s: &str) -> Result<Vec<u8>, Error> {
     if !s.len().is_multiple_of(2) {
-        return Err(error("hex payload has a half byte"));
+        return Err(refusal::half_byte());
     }
     s.as_bytes()
         .chunks_exact(2)
         .map(|p| {
-            std::str::from_utf8(p)
-                .map_err(error)
-                .and_then(|s| u8::from_str_radix(s, 16).map_err(error))
+            let s = std::str::from_utf8(p).map_err(utf8)?;
+            u8::from_str_radix(s, 16).map_err(|e| refusal::text_cause(cause::int(e)))
         })
         .collect()
 }
@@ -62,57 +65,93 @@ pub(crate) fn unname(s: &str) -> Result<String, Error> {
     while i < s.len() {
         if s.as_bytes()[i] == b'%' {
             let end = i + 3;
-            out.extend(unhex(
-                s.get(i + 1..end)
-                    .ok_or_else(|| error("incomplete name escape"))?,
-            )?);
+            out.extend(unhex(s.get(i + 1..end).ok_or_else(refusal::name_escape)?)?);
             i = end;
         } else {
             out.push(s.as_bytes()[i]);
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(error)
+    String::from_utf8(out).map_err(|e| utf8(e.utf8_error()))
 }
 fn parse<T: std::str::FromStr>(s: Option<&str>) -> Result<T, Error> {
-    s.ok_or_else(|| error("missing text field"))?
+    s.ok_or_else(refusal::text_field)?
         .parse()
-        .map_err(|_| error("invalid text number"))
+        .map_err(|_| refusal::text_number())
+}
+fn malformed(e: data::DecodeError) -> Error {
+    refusal::malformed(cause::decode(e))
+}
+/// The most bytes a capsule's text may hold: four times [`MAX_CAPSULE_BYTES`]. The text form
+/// writes no part in more than four characters a byte: a hexadecimal payload in two, a
+/// number of eight bytes in at most twenty digits beside a tick of as many, and an event's
+/// values in fewer. A longer text is refused before any of it is parsed, and `to_text`
+/// refuses to write one.
+pub const MAX_CAPSULE_TEXT: usize = 4 * MAX_CAPSULE_BYTES;
+/// Refuses a part that would carry the capsule `w` holds over its byte limit, before the
+/// part is decoded: a part is its tag, its flag, its length and its payload.
+fn room(w: &Writer, payload: usize) -> Result<(), Error> {
+    let len = w.as_bytes().len() + 7 + payload;
+    match len > MAX_CAPSULE_BYTES {
+        true => Err(refusal::capsule_size(len, MAX_CAPSULE_BYTES)),
+        false => Ok(()),
+    }
+}
+/// A hexadecimal payload, refused before it is decoded where it would carry the capsule
+/// over its byte limit.
+fn payload(w: &Writer, hex: &str) -> Result<Vec<u8>, Error> {
+    room(w, hex.len() / 2)?;
+    unhex(hex)
+}
+/// A frame's payload, as the derived `FrameData` writes it: its ordinal, its count and its
+/// events, each held to what is left of the budget before its values are decoded.
+fn frame(w: &Writer, ordinal: u64, body: &str, shapes: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut frame = Writer::new();
+    frame.u64(ordinal);
+    if body.is_empty() {
+        frame.len(0);
+        return Ok(frame.into_bytes());
+    }
+    frame.len(body.matches(" ; ").count() + 1);
+    for event in body.split(" ; ") {
+        let used = w.as_bytes().len() + 7 + frame.as_bytes().len();
+        crate::events::read(event, shapes, used)?.encode(&mut frame);
+        room(w, frame.as_bytes().len())?;
+    }
+    Ok(frame.into_bytes())
 }
 impl Capsule {
-    /// One line per tagged part. Events have names; only opaque payloads use hex.
-    pub fn to_text(&self) -> String {
+    /// One line per tagged part. Events have names; only opaque payloads use hex. Refuses
+    /// a capsule its reader refuses, one whose input holds no names (a delivery build's,
+    /// which writes no text), and a text over [`MAX_CAPSULE_TEXT`].
+    pub fn to_text(&self) -> Result<String, Error> {
+        if data::shown("names").is_empty() {
+            return Err(refusal::text_names());
+        }
         let input_shapes = &self.header.input_shapes;
         #[cfg(test)]
-        let current = {
-            use exact_game_data::Data;
-            let shape = InputEvent::shape();
-            let mut w = Writer::new();
-            shape.encode(&mut w);
-            crate::events::names(&shape, &mut w);
-            w.into_bytes()
-        };
+        let current = crate::events::metadata(&InputEvent::shape());
         #[cfg(test)]
         let input_shapes = if crate::fault!(self, IgnoreNames) {
             &current
         } else {
             input_shapes
         };
-        let mut lines = vec!["exact3-capsule-4".to_string()];
+        let mut out = String::from("exact3-capsule-4\n");
         let mut tick = 0;
-        for p in parts(&self.encode()).expect("encoded capsule") {
+        for p in parts(&self.encode())? {
             let b = &p.bytes;
-            let scalar = || data::decode::<u64>(b).expect("u64 part").to_string();
+            let scalar = || data::decode::<u64>(b).map_err(malformed);
             let line = match p.tag {
                 1 => {
-                    let id = data::decode::<Identity>(b).expect("identity part");
+                    let id = data::decode::<Identity>(b).map_err(malformed)?;
                     format!("identity {} {}", id.logic, id.content)
                 }
                 2 | 3 | 7 | 12 => format!("{} {}", NAMES[p.tag as usize - 1], hex(b)),
-                4 => format!("rate {}", data::decode::<u32>(b).expect("rate part")),
-                5 | 6 | 8..=11 | 13 => format!("{} {}", NAMES[p.tag as usize - 1], scalar()),
+                4 => format!("rate {}", data::decode::<u32>(b).map_err(malformed)?),
+                5 | 6 | 8..=11 | 13 => format!("{} {}", NAMES[p.tag as usize - 1], scalar()?),
                 20 => {
-                    tick = data::decode::<u64>(b).expect("tick part");
+                    tick = scalar()?;
                     format!("{tick} tick")
                 }
                 21 | 22 | 256..=511 => {
@@ -123,34 +162,43 @@ impl Capsule {
                     } else {
                         format!("p{}", p.tag - 256)
                     };
-                    let FrameData(ordinal, events) =
-                        data::decode::<FrameData>(b).expect("events part");
-                    format!(
-                        "{tick} {who} #{ordinal} {}",
-                        events
-                            .iter()
-                            .map(|e| crate::events::render(e, input_shapes).expect("input shape"))
-                            .collect::<Vec<_>>()
-                            .join(" ; ")
-                    )
+                    let FrameData(ordinal, events) = data::decode(b).map_err(malformed)?;
+                    let events = events
+                        .iter()
+                        .map(|e| crate::events::render(e, input_shapes))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    format!("{tick} {who} #{ordinal} {}", events.join(" ; "))
                 }
                 23..=25 => format!(
                     "{tick} {} {}",
                     ["hash", "emitted", "chain"][(p.tag - 23) as usize],
-                    scalar()
+                    scalar()?
                 ),
                 30 => format!("checkpoint {}", hex(b)),
-                255 => format!("end {}", scalar()),
+                255 => format!("end {}", scalar()?),
                 _ => format!("optional {} {}", p.tag, hex(b)),
             };
-            lines.push(line);
+            out.push_str(&line);
+            out.push('\n');
+            if out.len() > MAX_CAPSULE_TEXT {
+                return Err(refusal::text_size(out.len(), MAX_CAPSULE_TEXT));
+            }
         }
-        lines.join("\n") + "\n"
+        Ok(out)
     }
+    /// Reads the text `to_text` writes. Refuses a text over [`MAX_CAPSULE_TEXT`] before
+    /// parsing any of it, a part that would carry the capsule over [`MAX_CAPSULE_BYTES`]
+    /// before decoding it, and every text in a build that holds no names (a delivery).
     pub fn from_text(text: &str) -> Result<Self, Error> {
+        if data::shown("names").is_empty() {
+            return Err(refusal::text_names());
+        }
+        if text.len() > MAX_CAPSULE_TEXT {
+            return Err(refusal::text_size(text.len(), MAX_CAPSULE_TEXT));
+        }
         let mut lines = text.lines();
         if lines.next() != Some("exact3-capsule-4") {
-            return Err(error("unknown capsule text version"));
+            return Err(refusal::text_version());
         }
         let mut w = Writer::new();
         w.raw(MAGIC);
@@ -161,7 +209,7 @@ impl Capsule {
             let (tag, required, bytes) = if let Ok(tick) = key.parse::<u64>() {
                 let (kind, body) = rest.split_once(' ').unwrap_or((rest, ""));
                 if kind != "tick" && current != Some(tick) {
-                    return Err(error("text frame needs its tick line first"));
+                    return Err(refusal::text_tick_first());
                 }
                 match kind {
                     "tick" if body.is_empty() => {
@@ -187,14 +235,7 @@ impl Capsule {
                         };
                         let (order, body) = body.split_once(' ').unwrap_or((body, ""));
                         let ordinal = parse::<u64>(order.strip_prefix('#'))?;
-                        let events = if body.is_empty() {
-                            vec![]
-                        } else {
-                            body.split(" ; ")
-                                .map(|s| crate::events::read(s, &shapes))
-                                .collect::<Result<Vec<_>, _>>()?
-                        };
-                        (tag, true, data::encode(&FrameData(ordinal, events)))
+                        (tag, true, frame(&w, ordinal, body, &shapes)?)
                     }
                 }
             } else {
@@ -207,24 +248,24 @@ impl Capsule {
                             content: parse(v.next())?,
                         };
                         if v.next().is_some() {
-                            return Err(error("extra identity field"));
+                            return Err(refusal::identity_field());
                         }
                         (1, true, data::encode(&id))
                     }
-                    Some(tag @ (2 | 3 | 7 | 12)) => (tag, true, unhex(rest)?),
+                    Some(tag @ (2 | 3 | 7 | 12)) => (tag, true, payload(&w, rest)?),
                     Some(4) => (4, true, data::encode(&parse::<u32>(Some(rest))?)),
                     Some(tag) => (tag, true, data::encode(&parse::<u64>(Some(rest))?)),
-                    None if key == "checkpoint" => (30, false, unhex(rest)?),
+                    None if key == "checkpoint" => (30, false, payload(&w, rest)?),
                     None if key == "end" => (255, true, data::encode(&parse::<u64>(Some(rest))?)),
                     None if key == "optional" => {
-                        let (tag, bytes) = rest
-                            .split_once(' ')
-                            .ok_or_else(|| error("missing optional payload"))?;
-                        (parse(Some(tag))?, false, unhex(bytes)?)
+                        let (tag, bytes) =
+                            rest.split_once(' ').ok_or_else(refusal::optional_payload)?;
+                        (parse(Some(tag))?, false, payload(&w, bytes)?)
                     }
-                    _ => return Err(error("unknown text part")),
+                    _ => return Err(refusal::text_part()),
                 }
             };
+            room(&w, bytes.len())?;
             if tag == 3 {
                 shapes = bytes.clone();
             }

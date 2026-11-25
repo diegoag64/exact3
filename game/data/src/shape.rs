@@ -132,6 +132,32 @@ pub fn variant_id(enum_id: u64, tag: u32) -> u64 {
     h.finish()
 }
 
+/// The fingerprint of a variant's declared names: FNV-1a of its enum's declared name, `::`
+/// and the variant's. Its tag says where a value is written; its fingerprint, what it
+/// means, so a variant renamed, or two of one shape exchanged, keep their tags and change
+/// their fingerprints. A build computes it from the names as a constant, so a delivery,
+/// whose shapes hold no names, keeps it as a number. It is in no shape, save or hash.
+pub const fn variant_fingerprint(enum_name: &str, variant: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let parts = [enum_name.as_bytes(), b"::", variant.as_bytes()];
+    let mut p = 0;
+    while p < parts.len() {
+        let mut i = 0;
+        while i < parts[p].len() {
+            hash = (hash ^ parts[p][i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            i += 1;
+        }
+        p += 1;
+    }
+    hash
+}
+
+/// A derived enum's variants' fingerprints ([`variant_fingerprint`]) by tag, in declared
+/// order. A constant: a program that reads none links none.
+pub trait Printed {
+    const PRINTS: &'static [(u32, u64)];
+}
+
 /// The deepest a shape decoded from bytes nests: an option, an array, a
 /// sequence, a record or an enum is a level. A game's deepest type is a few;
 /// a deeper one is refused before it is read, so no walk of a shape a save or

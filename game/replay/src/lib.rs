@@ -3,18 +3,22 @@
 #![forbid(unsafe_code)]
 
 mod capsule;
+mod cause;
 mod codec;
 mod events;
 mod recorder;
+mod refusal;
 mod replay;
 mod rollback;
 mod search;
 mod text;
 pub use capsule::{Capsule, Error, Frame, Header, Record, HASH_INTERVAL_CEILING};
+pub use codec::MAX_CAPSULE_BYTES;
 pub use recorder::Recorder;
-pub use replay::{replay_recording, Replay, CHECKPOINT_INTERVAL};
+pub use replay::{replay_recording, Replay, CHECKPOINT_CAP, CHECKPOINT_INTERVAL};
 pub use rollback::{Rollback, RollbackReport};
 pub use search::{first_divergence, first_divergence_against, Divergence, Probe};
+pub use text::MAX_CAPSULE_TEXT;
 
 #[cfg(test)]
 #[path = "../tests/faults.rs"]
@@ -39,6 +43,14 @@ pub(crate) use fault;
 mod acceptance;
 
 #[cfg(test)]
+#[path = "../tests/budget.rs"]
+mod budget;
+
+#[cfg(test)]
+#[path = "../tests/contract.rs"]
+mod contract;
+
+#[cfg(test)]
 #[path = "../tests/fix2.rs"]
 mod fix2;
 #[cfg(test)]
@@ -48,3 +60,11 @@ mod fix3;
 #[cfg(test)]
 #[path = "../tests/input.rs"]
 mod input;
+
+#[cfg(test)]
+#[path = "../tests/limits.rs"]
+mod limits;
+
+#[cfg(test)]
+#[path = "../tests/refusals.rs"]
+mod refusals;

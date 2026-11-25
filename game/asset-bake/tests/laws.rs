@@ -72,7 +72,7 @@ fn run(seed: u32, grid: &str, seeds: Seeds) -> (u64, Vec<u8>, Vec<u8>) {
     let mut sim =
         Sim::new_with::<Keeper>((), 7, Identity::default(), &content, &[(Facts::ID, digest)])
             .expect("made");
-    let mut recorder = Recorder::start(&sim, 1);
+    let mut recorder = Recorder::start(&sim, 1).unwrap();
     for _ in 0..30 {
         sim.step(1);
         recorder.observe(&sim).expect("observed");

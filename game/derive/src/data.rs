@@ -188,6 +188,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
         skip,
         table,
         about,
+        printed,
     } = match &input.data {
         Data::Struct(data) => {
             let fields = fields(&data.fields, false)?;
@@ -209,7 +210,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
             }
             let pairs = data.variants.iter().zip(&variants);
             let told = pairs.map(|(v, (_, _, f))| told(f, &v.fields));
-            let mut shell = choice(&variants, &mut p);
+            let mut shell = choice(ty, &name, &variants, &mut p);
             shell.about = quote!(__d::About::Enum(#short, &[#(#told),*]));
             shell
         }
@@ -248,6 +249,7 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
             impl __d::Named for #ty {
                 const NAME: &'static str = #name;
             }
+            #printed
             impl __d::SavedField for #ty {
                 const INLINE: bool = true #(&& #inline)*;
             }
@@ -273,6 +275,8 @@ struct Shell {
     table: TokenStream,
     /// Filled in by the caller, which knows how the fields are written.
     about: TokenStream,
+    /// An enum's variants' fingerprints (`Printed`); nothing for a struct.
+    printed: TokenStream,
 }
 
 /// A struct: its fields in order, with no tags on the wire. A save whose header
@@ -303,12 +307,19 @@ fn record(fields: &[Field], slots: &[TokenStream]) -> Shell {
         skip: quote!(__d::step(r, ID, SLOTS)),
         table: quote!(static SLOTS: &[__d::Slot] = &[#(#slots),*];),
         about: TokenStream::new(),
+        printed: TokenStream::new(),
     }
 }
 
 /// An enum: a `u32` variant tag, then that variant's fields in order.
-fn choice(variants: &[(&Ident, u32, Vec<Field>)], p: &mut Parts) -> Shell {
+fn choice(
+    ty: &Ident,
+    enum_name: &str,
+    variants: &[(&Ident, u32, Vec<Field>)],
+    p: &mut Parts,
+) -> Shell {
     let (mut encodes, mut decodes, mut alts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut prints = Vec::new();
     for (ident, tag, fields) in variants {
         let start = p.slots.len();
         parts(fields, p);
@@ -325,6 +336,7 @@ fn choice(variants: &[(&Ident, u32, Vec<Field>)], p: &mut Parts) -> Shell {
         alts.push(quote! {
             __d::Alt { tag: #tag, name: __d::shown(#name), slots: &[#(#slots),*] }
         });
+        prints.push(quote!((#tag, __d::variant_fingerprint(#enum_name, #name))));
     }
     let decode = quote! {
         match r.u32()? {
@@ -346,5 +358,10 @@ fn choice(variants: &[(&Ident, u32, Vec<Field>)], p: &mut Parts) -> Shell {
         skip: quote!(__d::step_variant(r, ID, ALTS)),
         table: quote!(static ALTS: &[__d::Alt] = &[#(#alts),*];),
         about: TokenStream::new(),
+        printed: quote! {
+            impl __d::Printed for #ty {
+                const PRINTS: &'static [(u32, u64)] = &[#(#prints),*];
+            }
+        },
     }
 }

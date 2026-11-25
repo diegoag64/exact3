@@ -556,7 +556,7 @@ pub fn exercise_state_boundaries() {
     assert_eq!(sim.tick(), checkpoint.tick());
 
     let mut recorded = checkpoint.open();
-    let mut recorder = exact_game_replay::Recorder::start(&recorded, 1);
+    let mut recorder = exact_game_replay::Recorder::start(&recorded, 1).unwrap();
     recorded.step(1);
     recorder.observe(&recorded).unwrap();
     let capsule = recorder.finish();

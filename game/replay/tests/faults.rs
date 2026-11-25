@@ -46,4 +46,9 @@ pub(crate) enum Fault {
     StaleCursor,
     IgnoreNames,
     IgnoreFoldBound,
+    KeepReplayCheckpoints,
+    OpenPerRecord,
+    UnalignedSpacing,
+    SavedOffSpacing,
+    ConfirmBeforeBudget,
 }

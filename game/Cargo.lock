@@ -785,6 +785,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-replay-page"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-lantern-field",
+ "exact-game-replay",
+ "exact-game-web",
+]
+
+[[package]]
 name = "exact-game-scenario"
 version = "0.1.0"
 dependencies = [

@@ -39,7 +39,7 @@ fn sim(bodies: u32) -> Sim {
 }
 pub(super) fn scripted(n: u64, changed: Option<u64>, fault: Fault) -> (Capsule, Vec<u64>) {
     let mut sim = sim(64);
-    let mut recorder = Recorder::start(&sim, 8);
+    let mut recorder = Recorder::start(&sim, 8).unwrap();
     recorder.checkpoints_every(64);
     recorder.fault = fault;
     let mut hashes = vec![sim.hash()];
@@ -75,15 +75,16 @@ fn replay_check(fault: Fault) -> Result<(), String> {
     if Capsule::decode(&c.encode()).unwrap().encode() != c.encode() {
         return Err("binary round trip".into());
     }
-    if Capsule::from_text(&c.to_text()).unwrap().encode() != c.encode() {
+    if Capsule::from_text(&c.to_text().unwrap()).unwrap().encode() != c.encode() {
         return Err("text round trip".into());
     }
     if fault == Fault::None {
         eprintln!(
             "CAPSULE binary={} text={}\n{}",
             c.encode().len(),
-            c.to_text().len(),
+            c.to_text().unwrap().len(),
             c.to_text()
+                .unwrap()
                 .lines()
                 .filter(|l| l.starts_with("10 ")
                     || l.starts_with("11 ")
@@ -147,7 +148,7 @@ mod content_replay {
     #[test]
     fn a_capsule_plays_across_arguments_changed_after_content_was_sealed() {
         let mut live = Sim::new::<Content>(Args { bytes: 1 }, 9, Identity::default()).unwrap();
-        let mut recorder = Recorder::start(&live, 1);
+        let mut recorder = Recorder::start(&live, 1).unwrap();
         live.set_args(Args { bytes: 2 });
         live.step(1);
         recorder.observe(&live).unwrap();
@@ -475,14 +476,14 @@ fn schedule(seed: u64, count: usize, fault: Fault) -> Result<(), String> {
             0,
             vec![InputKind::Pressed("late".into())],
         ));
-        if !refused.is_err_and(|e| e.0.contains("outside")) || peer.retained() != kept {
+        if !refused.is_err_and(|e| e.to_string().contains("outside")) || peer.retained() != kept {
             return Err("outside-window frame was accepted or retained".into());
         }
         for t in expired.0..expired.0 + 9 {
             if peer.boundary_hash(Tick(t + 1)) != reference[t as usize + 1] {
                 return Err("hash differs after outside-window refusal".into());
             }
-            peer.confirm(Tick(t)).map_err(|e| e.0)?;
+            peer.confirm(Tick(t)).map_err(|e| e.to_string())?;
             output[who].extend(peer.deliver(&mut deliveries[who], Policy::Live).unwrap());
         }
         if output[who] != expected_output {
@@ -602,7 +603,7 @@ fn rollback_work_is_counted_at_two_sizes_and_excess_is_refused() {
 
 fn opening(fault: Fault, kind: &str) -> bool {
     let mut original = ordered();
-    let mut rec = Recorder::start(&original, 1);
+    let mut rec = Recorder::start(&original, 1).unwrap();
     original.step(1);
     rec.observe(&original).unwrap();
     let mut capsule = rec.finish();
@@ -673,7 +674,7 @@ fn sealed(parts: Vec<crate::codec::Part>) -> Vec<u8> {
     w.into_bytes()
 }
 fn format_check(fault: Fault) -> Result<(), String> {
-    let capsule = Recorder::start(&ordered(), 1).finish();
+    let capsule = Recorder::start(&ordered(), 1).unwrap().finish();
     let mut pieces = capsule.parts();
     pieces.insert(
         4,
@@ -686,7 +687,10 @@ fn format_check(fault: Fault) -> Result<(), String> {
     let optional = sealed(pieces.clone());
     let read = Capsule::decode(&optional).map_err(|e| e.to_string())?;
     if read.encode() != optional
-        || Capsule::from_text(&read.to_text()).unwrap().encode() != optional
+        || Capsule::from_text(&read.to_text().unwrap())
+            .unwrap()
+            .encode()
+            != optional
     {
         return Err("optional bytes lost".into());
     }
@@ -735,7 +739,7 @@ fn tagged_format_integrity_and_mutations() {
     for fault in [Fault::TrailingParts, Fault::IgnoreDigest] {
         assert!(format_check(fault).is_err());
     }
-    let bytes = Recorder::start(&ordered(), 1).finish().encode();
+    let bytes = Recorder::start(&ordered(), 1).unwrap().finish().encode();
     for at in 0..bytes.len() {
         assert!(Capsule::decode(&bytes[..at]).is_err());
         let mut corrupted = bytes.clone();
@@ -744,13 +748,13 @@ fn tagged_format_integrity_and_mutations() {
             .unwrap()
             .is_err());
     }
-    let mut c = Recorder::start(&ordered(), 1).finish();
+    let mut c = Recorder::start(&ordered(), 1).unwrap().finish();
     c.starting_save = None;
     assert!(Replay::open::<Ordered>(&c, Identity::default()).is_ok());
 }
 fn histories(fault: Fault) -> Result<(), String> {
     let mut sim = ordered();
-    let mut rec = Recorder::start(&sim, 1);
+    let mut rec = Recorder::start(&sim, 1).unwrap();
     let mut hashes = vec![sim.hash()];
     for _ in 0..140 {
         sim.step(1);
@@ -792,7 +796,7 @@ fn histories(fault: Fault) -> Result<(), String> {
     {
         return Err("takeover output differs".into());
     }
-    let mut rec = Recorder::start(&takeover, 1);
+    let mut rec = Recorder::start(&takeover, 1).unwrap();
     takeover.set_args(99u32);
     takeover.step(1);
     rec.observe(&takeover).unwrap();
@@ -823,7 +827,7 @@ impl Game for Quiet {
 }
 pub(super) fn quiet(n: u64, changed: Option<u64>, transient_args: bool, seed: u64) -> Capsule {
     let mut s = Sim::new::<Quiet>(1, seed, Identity::default()).unwrap();
-    let mut r = Recorder::start(&s, 1);
+    let mut r = Recorder::start(&s, 1).unwrap();
     r.checkpoints_every(64);
     for t in 0..n {
         if transient_args {
@@ -951,7 +955,7 @@ fn prequeued_inputs_survive_recording_start_once() {
     .unwrap();
     s.input(event(3, 0, InputKind::Arguments(core::data::encode(&7u32))))
         .unwrap();
-    let mut rec = Recorder::start(&s, 1);
+    let mut rec = Recorder::start(&s, 1).unwrap();
     for _ in 0..10 {
         s.step(1);
         rec.observe(&s).unwrap();
@@ -1009,7 +1013,7 @@ fn recorder_never_observes_speculation() {
     for fault in [Fault::None, Fault::RecordUnconfirmed] {
         let mut s = ordered();
         s.hold_confirmation();
-        let mut r = Recorder::start(&s, 1);
+        let mut r = Recorder::start(&s, 1).unwrap();
         r.fault = fault;
         s.step(1);
         assert_eq!(r.observe(&s).is_err(), fault == Fault::None);
@@ -1039,7 +1043,7 @@ fn equal_save_difference_contains_only_changed_player_frames() {
     for fault in [Fault::None, Fault::AllFrames] {
         let record = |extra| {
             let mut s = Sim::new::<Quiet>(1, 9, Identity::default()).unwrap();
-            let mut r = Recorder::start(&s, 1);
+            let mut r = Recorder::start(&s, 1).unwrap();
             if extra {
                 s.input(event(0, 0, InputKind::Released("unused".into())))
                     .unwrap();
@@ -1068,7 +1072,7 @@ fn equal_save_difference_contains_only_changed_player_frames() {
 #[test]
 fn starting_arguments_must_match_the_header() {
     for fault in [Fault::None, Fault::IgnoreStartingArguments] {
-        let mut c = Recorder::start(&ordered(), 1).finish();
+        let mut c = Recorder::start(&ordered(), 1).unwrap().finish();
         c.header.initial_arguments = core::data::encode(&42u32);
         let refused = Replay::open_options::<Ordered>(
             &c,

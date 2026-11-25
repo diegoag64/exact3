@@ -48,7 +48,7 @@ fn event(s: &mut Sim, kind: InputKind) {
 }
 fn check(fault: Fault) -> Result<(), String> {
     let mut live = sim();
-    let mut recorder = Recorder::start(&live, 1);
+    let mut recorder = Recorder::start(&live, 1).unwrap();
     recorder.fault = fault;
     let mut hashes = vec![live.hash()];
     for tick in 0..12 {
@@ -83,12 +83,12 @@ fn check(fault: Fault) -> Result<(), String> {
     }
     assert_eq!(live.world().resource::<Seen>().value, 12_049);
     let capsule = recorder.finish();
-    let text = capsule.to_text();
+    let text = capsule.to_text().unwrap();
     let capsule = Capsule::from_text(&text).map_err(|e| e.to_string())?;
     let capsule = Capsule::decode(&capsule.encode()).map_err(|e| e.to_string())?;
     let mut replay =
         Replay::open::<Pausing>(&capsule, Identity::default()).map_err(|e| e.to_string())?;
-    let mut late = Rollback::recording(sim(), 8, 1);
+    let mut late = Rollback::recording(sim(), 8, 1).unwrap();
     for tick in 0..12 {
         replay.step_to(Tick(tick + 1)).map_err(|e| e.to_string())?;
         assert_eq!(replay.sim().hash(), hashes[tick as usize + 1]);
@@ -268,7 +268,7 @@ fn seeded_stalled_tick_stamp_is_refused() {
         for calls in [1, 2] {
             let error = advance_during_stall(Fault::StampStalledTick, count, calls, 0)
                 .expect_err("stalled tick stamp escaped");
-            assert!(error.0.contains("frontier tick 1"), "{error}");
+            assert!(error.to_string().contains("frontier tick 1"), "{error}");
             eprintln!("StampStalledTick refused: peers={count} calls={calls}: {error}");
         }
     }
@@ -276,7 +276,7 @@ fn seeded_stalled_tick_stamp_is_refused() {
 
 fn queue_order(fault: Fault) -> Result<(), Error> {
     let mut live = sim();
-    let mut recorder = Recorder::start(&live, 1);
+    let mut recorder = Recorder::start(&live, 1).unwrap();
     recorder.fault = fault;
     live.set_args(Args { paused: true });
     event(&mut live, InputKind::Pressed("held".into()));
@@ -305,7 +305,7 @@ fn queue_order(fault: Fault) -> Result<(), Error> {
         recorder.observe(&live)?;
     }
     let c = recorder.finish();
-    let c = Capsule::from_text(&c.to_text())?;
+    let c = Capsule::from_text(&c.to_text()?)?;
     let c = Capsule::decode(&c.encode())?;
     let mut replay = Replay::open::<Pausing>(&c, Identity::default())?;
     for (t, hash) in hashes.iter().enumerate() {
@@ -346,7 +346,7 @@ fn every_accepted_queue_order_records() {
 fn seeded_pause_spin_and_lost_frontier_are_refused() {
     assert!(late_pause(Fault::SpinOnPause, false)
         .unwrap_err()
-        .0
+        .to_string()
         .contains("stalled"));
     assert!(
         std::panic::catch_unwind(|| late_pause(Fault::ForgetFrontier, false).unwrap()).is_err()
@@ -355,6 +355,6 @@ fn seeded_pause_spin_and_lost_frontier_are_refused() {
 #[test]
 fn seeded_queue_reordering_is_refused() {
     let error = queue_order(Fault::ReorderRecording).unwrap_err();
-    assert!(error.0.contains("replay hash"), "{error}");
+    assert!(error.to_string().contains("replay hash"), "{error}");
     eprintln!("queue reordering refused: {error}");
 }

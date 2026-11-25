@@ -1152,7 +1152,7 @@ fn inherited_save_and_capsule_output_is_journaled_before_lines() {
         identity,
     )
     .unwrap();
-    let mut recorder = exact_game_replay::Recorder::start(&replayed, 1);
+    let mut recorder = exact_game_replay::Recorder::start(&replayed, 1).unwrap();
     replayed.step(1);
     recorder.observe(&replayed).unwrap();
     let from_capsule = Scenario::new(
@@ -1180,7 +1180,7 @@ fn inherited_capsule_output_is_visible_by_its_original_tick() {
         identity,
     )
     .unwrap();
-    let mut recorder = exact_game_replay::Recorder::start(&sim, 1);
+    let mut recorder = exact_game_replay::Recorder::start(&sim, 1).unwrap();
     sim.step(1);
     recorder.observe(&sim).unwrap();
     let report = Scenario::new(
@@ -1404,7 +1404,7 @@ fn capsule_message_pointer_and_release_starts_run() {
         identity,
     )
     .unwrap();
-    let mut recorder = exact_game_replay::Recorder::start(&sim, 1);
+    let mut recorder = exact_game_replay::Recorder::start(&sim, 1).unwrap();
     for _ in 0..3 {
         sim.step(1);
         recorder.observe(&sim).unwrap();

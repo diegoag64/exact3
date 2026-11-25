@@ -11,3 +11,12 @@ exact-game-data.workspace = true
 
 [dev-dependencies]
 exact-game-drift.workspace = true
+
+[[test]]
+name = "malformed"
+path = "tests/malformed.rs"
+
+[[example]]
+name = "replay_wasm"
+crate-type = ["cdylib"]
+test = false

@@ -8,7 +8,7 @@ const FOLD_STEPS_PER_BYTE: u64 = 1;
 
 fn recorded(ticks: u64, changed: Option<u64>) -> Capsule {
     let mut sim = Sim::new::<Quiet>(1, 9, Identity::default()).unwrap();
-    let mut recorder = Recorder::start(&sim, HASH_INTERVAL_CEILING);
+    let mut recorder = Recorder::start(&sim, HASH_INTERVAL_CEILING).unwrap();
     recorder.checkpoints_every(HASH_INTERVAL_CEILING);
     for tick in 0..ticks {
         if changed == Some(tick) {
@@ -21,6 +21,8 @@ fn recorded(ticks: u64, changed: Option<u64>) -> Capsule {
     recorder.finish()
 }
 
+// A release build has no seeded reader, so the update fills nothing there.
+#[allow(clippy::needless_update)]
 fn counted_decode(
     bytes: &[u8],
     fault: Fault,
@@ -33,6 +35,7 @@ fn counted_decode(
             fault,
             folds: Some(folds.clone()),
             stop_after_folds,
+            ..Default::default()
         },
     );
     (result, folds.get())
@@ -62,7 +65,8 @@ fn crafted_gaps_are_bounded(fault: Fault) -> bool {
     [false, true].into_iter().all(|boundary| {
         let bytes = crafted_gap(boundary);
         let (result, folds) = counted_decode(&bytes, fault, Some(1));
-        result.is_err_and(|e| e.0.contains("64") && e.0.contains("ceiling")) && folds == 0
+        result.is_err_and(|e| e.to_string().contains("64") && e.to_string().contains("ceiling"))
+            && folds == 0
     })
 }
 

@@ -1,4 +1,4 @@
-use crate::{capsule::error, fault, Capsule, Error, Frame, Replay};
+use crate::{cause, fault, refusal, Capsule, Error, Frame, Replay};
 use exact_game_core::{first_difference, Difference, Game, Identity, Tick};
 
 /// A run whose stored prefix chain and boundary saves can be inspected. Work
@@ -63,7 +63,7 @@ impl Probe for Replay {
     fn chain(&mut self, tick: Tick) -> Result<u64, Error> {
         let r = self.capsule.record(tick);
         if r.hash.is_none() {
-            return Err(error("probe chain needs an interval boundary"));
+            return Err(refusal::probe_boundary());
         }
         if fault!(self, RawHashes) {
             return Ok(r.hash.unwrap());
@@ -117,27 +117,22 @@ pub fn first_divergence_against<G: Game>(
 pub(crate) fn search(a: &mut dyn Probe, b: &mut dyn Probe) -> Result<Option<Divergence>, Error> {
     let (start, end) = a.range();
     if b.range() != (start, end) {
-        return Err(error(
-            "search needs equal tick ranges; select the same recorded span",
-        ));
+        return Err(refusal::search_range());
     }
     let (interval, version) = a.cadence();
     let compare = true;
     #[cfg(test)]
     let compare = compare && !a.ignore_cadence();
     if interval == 0 || (compare && b.cadence().0 != interval) {
-        return Err(error(
-            "chain hash interval differs; record both runs at the same interval",
-        ));
+        return Err(refusal::search_interval());
     }
     if compare && b.cadence().1 != version {
-        return Err(error(
-            "chain version differs; use comparable chain versions",
-        ));
+        return Err(refusal::search_version());
     }
     let folded_before = a.ticks_folded() + b.ticks_folded();
     let before = a.ticks_stepped() + b.ticks_stepped();
-    let difference = first_difference(&a.save(start)?, &b.save(start)?).map_err(error)?;
+    let difference = first_difference(&a.save(start)?, &b.save(start)?)
+        .map_err(|e| refusal::load(cause::load(e)))?;
     let use_start = difference.is_some();
     #[cfg(test)]
     let use_start = use_start && !a.skip_start();
@@ -193,8 +188,8 @@ pub(crate) fn search(a: &mut dyn Probe, b: &mut dyn Probe) -> Result<Option<Dive
         return Ok(None);
     };
     let tick = Tick(low);
-    let difference =
-        first_difference(&a.save(Tick(low + 1))?, &b.save(Tick(low + 1))?).map_err(error)?;
+    let difference = first_difference(&a.save(Tick(low + 1))?, &b.save(Tick(low + 1))?)
+        .map_err(|e| refusal::load(cause::load(e)))?;
     let frames = difference.is_none().then(|| {
         let (left, right) = (a.frames(tick), b.frames(tick));
         let restrict = true;

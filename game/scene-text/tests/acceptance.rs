@@ -553,6 +553,7 @@ fn case_7_save_and_schema_pins_hold_with_the_content_variant() {
     use exact_game_lantern_field::{Args, LanternField};
     let mut sim = Sim::new::<LanternField>(Args::default(), 7348957, Identity::default()).unwrap();
     let header = exact_game_replay::Recorder::start(&sim, 60)
+        .unwrap()
         .finish()
         .header()
         .clone();
@@ -560,7 +561,7 @@ fn case_7_save_and_schema_pins_hold_with_the_content_variant() {
     let save = sim.save();
     assert_eq!((hash(&save), save.len()), (0xeefc_2e70_8c48_295d, 19166));
     assert_eq!(hash(&header.schema), 0x9f49_81e6_45bc_be94);
-    assert_eq!(hash(&header.input_shapes), 0xf44191530c30a56e);
+    assert_eq!(hash(&header.input_shapes), 0x02c8_c29e_58f5_b92d);
 }
 
 #[test]

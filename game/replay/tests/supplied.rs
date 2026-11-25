@@ -19,7 +19,7 @@ fn capsule(source: &Content) -> Capsule {
     let mut sim =
         Sim::new_with::<Supplied>((), 1, Identity::default(), source, &[(Blob::ID, digest)])
             .unwrap();
-    let mut recorder = Recorder::start(&sim, 1);
+    let mut recorder = Recorder::start(&sim, 1).unwrap();
     recorder.checkpoints_every(2);
     for _ in 0..8 {
         sim.step(1);

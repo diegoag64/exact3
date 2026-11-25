@@ -1,6 +1,6 @@
-use crate::{capsule::error, fault, Capsule, Error, Frame, Recorder};
+use crate::{cause, fault, refusal, Capsule, Error, Frame, Recorder};
 use exact_game_core::{Checkpoint, Delivery, Outbound, Policy, Sim, Tick};
-use std::collections::BTreeMap;
+use exact_game_data::KeyMap;
 
 /// Deltas of the simulation counters across the entire driver call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,8 +19,8 @@ pub struct Rollback {
     sim: Sim,
     window: u64,
     frontier: Tick,
-    checkpoints: BTreeMap<Tick, Checkpoint>,
-    frames: BTreeMap<Tick, Vec<Frame>>,
+    checkpoints: KeyMap<u64, Checkpoint>,
+    frames: KeyMap<u64, Vec<Frame>>,
     recorder: Option<Recorder>,
     #[cfg(test)]
     pub(crate) fault: crate::Fault,
@@ -34,13 +34,14 @@ impl Rollback {
     pub fn with_window(mut sim: Sim, window: u64) -> Self {
         assert!(window > 0, "use a nonzero rollback window");
         sim.hold_confirmation();
-        let checkpoints = BTreeMap::from([(sim.tick(), sim.checkpoint())]);
+        let mut checkpoints = KeyMap::new();
+        checkpoints.set(sim.tick().0, sim.checkpoint());
         Self {
             frontier: sim.tick(),
             sim,
             window,
             checkpoints,
-            frames: BTreeMap::new(),
+            frames: KeyMap::new(),
             recorder: None,
             #[cfg(test)]
             fault: crate::Fault::None,
@@ -49,11 +50,12 @@ impl Rollback {
         }
     }
     /// Records on confirmation, using the retained state immediately after each tick.
-    pub fn recording(sim: Sim, window: u64, interval: u64) -> Self {
-        let recorder = Recorder::start(&sim, interval);
+    /// Refuses a starting save whose capsule is over the byte limit (`Recorder::start`).
+    pub fn recording(sim: Sim, window: u64, interval: u64) -> Result<Self, Error> {
+        let recorder = Recorder::start(&sim, interval)?;
         let mut driver = Self::with_window(sim, window);
         driver.recorder = Some(recorder);
-        driver
+        Ok(driver)
     }
     // The simulation counts its retained input in development builds only.
     #[cfg(all(test, debug_assertions))]
@@ -69,7 +71,11 @@ impl Rollback {
     }
     #[cfg(test)]
     pub(crate) fn boundary_hash(&self, tick: Tick) -> u64 {
-        self.checkpoints[&tick].open().hash()
+        self.checkpoints
+            .get(tick.0)
+            .expect("retained boundary")
+            .open()
+            .hash()
     }
     /// The simulated state. While paused behind the frontier, `tick()` names the
     /// stalled tick, not the tick the next `advance` call collects.
@@ -81,24 +87,17 @@ impl Rollback {
         tick: Tick,
         incoming: impl IntoIterator<Item = Frame>,
     ) -> Result<Vec<Frame>, Error> {
-        let mut frames = self.frames.get(&tick).cloned().unwrap_or_default();
+        let mut frames = self.frames.get(tick.0).cloned().unwrap_or_default();
         for frame in incoming {
             frame.validate()?;
             if frame.tick() != tick {
-                return Err(error(format!(
-                    "frontier frames must name the frontier tick {}; stamp the frame there",
-                    tick.0
-                )));
+                return Err(refusal::frontier_tick(tick.0));
             }
             if let Some(old) = frames.iter().find(|f| f.ordinal() == frame.ordinal()) {
                 if (old.tag(), old.bytes()) != (frame.tag(), frame.bytes())
                     && !fault!(self, ReplaceConflict)
                 {
-                    return Err(error(format!(
-                        "conflicting {} frame at tick {}; resend the original frame",
-                        frame.name(),
-                        tick.0
-                    )));
+                    return Err(refusal::frame_conflict(frame.name(), tick.0));
                 }
                 if fault!(self, ForgetDuplicate) {
                     frames.push(frame);
@@ -113,28 +112,26 @@ impl Rollback {
     fn queue(sim: &mut Sim, frames: &[Frame]) -> Result<(), Error> {
         for f in frames {
             for e in f.events() {
-                sim.input(e.clone()).map_err(error)?;
+                sim.input(e.clone()).map_err(cause::call)?;
             }
         }
         Ok(())
     }
     fn validate(&self, tick: Tick, frames: &[Frame]) -> Result<(), Error> {
-        let mut probe = self
-            .checkpoints
-            .range(..=tick)
-            .next_back()
-            .expect("retained boundary")
-            .1
-            .open();
+        let kept = (self.checkpoints.get(tick.0))
+            .or_else(|| self.checkpoints.predecessor(tick.0).map(|(_, c)| c));
+        let mut probe = kept.expect("retained boundary").open();
         Self::queue(&mut probe, frames)
     }
     fn step(&mut self) -> Result<(), Error> {
         let tick = self.sim.tick();
         // A stalled attempt queued this tick's frames; restart before queueing again.
         if self.sim.is_paused() {
-            self.sim.restore(&self.checkpoints[&tick]).map_err(error)?;
+            self.sim
+                .restore(self.checkpoints.get(tick.0).expect("stalled checkpoint"))
+                .map_err(cause::call)?;
         }
-        let mut frames = self.frames.get(&tick).cloned().unwrap_or_default();
+        let mut frames = self.frames.get(tick.0).cloned().unwrap_or_default();
         if fault!(self, SortEvents) {
             for f in &mut frames {
                 if let Frame::Player { events, .. } = f {
@@ -147,13 +144,13 @@ impl Rollback {
             let checkpoint = self.sim.checkpoint();
             Self::queue(&mut self.sim, &frames)?;
             self.sim.step(1);
-            self.sim.restore(&checkpoint).map_err(error)?;
+            self.sim.restore(&checkpoint).map_err(cause::call)?;
         }
         Self::queue(&mut self.sim, &frames)?;
         self.sim.step(1);
         if self.sim.tick() > tick {
             self.checkpoints
-                .insert(self.sim.tick(), self.sim.checkpoint());
+                .set(self.sim.tick().0, self.sim.checkpoint());
         }
         Ok(())
     }
@@ -169,7 +166,7 @@ impl Rollback {
                 {
                     stalls += 1;
                     if stalls > 1 {
-                        return Err(error("resimulation stalled"));
+                        return Err(refusal::stalled());
                     }
                 }
                 if !fault!(self, SpinOnPause) {
@@ -200,23 +197,23 @@ impl Rollback {
             .as_ref()
             .is_some_and(|r| tick.0 - r.capsule.end_tick().0 >= self.window)
         {
-            return Err(error(
-                "recording window is full; confirm retained ticks before advancing",
-            ));
+            return Err(refusal::window_full());
         }
         let frames = self.merged(tick, frames)?;
         self.validate(tick, &frames)?;
-        self.frames.insert(tick, frames);
+        self.frames.set(tick.0, frames);
         self.frontier = Tick(tick.0 + 1);
         self.catch_up()?;
         if fault!(self, RecordSpeculative) {
             if let Some(r) = &mut self.recorder {
-                r.append(self.frames[&tick].clone(), &self.sim)?;
+                let frames = self.frames.get(tick.0).expect("frontier frames").clone();
+                let growth = r.grow((r.capsule.end_tick(), r.chain, r.len), frames, &self.sim)?;
+                r.keep(growth);
             }
         }
         let oldest = Tick(self.sim.tick().0.saturating_sub(self.window));
-        self.frames.retain(|t, _| *t >= oldest);
-        self.checkpoints.retain(|t, _| *t >= oldest);
+        self.frames.retain(|t, _| t >= oldest.0);
+        self.checkpoints.retain(|t, _| t >= oldest.0);
         let after = self.sim.counters();
         Ok(RollbackReport {
             resimulated_ticks: 0,
@@ -232,30 +229,27 @@ impl Rollback {
         let (tick, now) = (frame.tick(), self.sim.tick());
         if self.sim.confirmed_through().is_some_and(|t| tick <= t) && !fault!(self, AcceptConfirmed)
         {
-            return Err(error(format!(
-                "tick {} is confirmed; send an unconfirmed frame",
-                tick.0
-            )));
+            return Err(refusal::confirmed(tick.0));
         }
         if tick > self.frontier {
-            return Err(error(format!(
-                "tick {} is in the future at {}; send a past or present frame",
-                tick.0, now.0
-            )));
+            return Err(refusal::future(tick.0, now.0));
         }
-        if tick < *self.checkpoints.keys().next().expect("retained boundary") {
+        if tick.0
+            < self
+                .checkpoints
+                .first_key_value()
+                .expect("retained boundary")
+                .0
+        {
             if fault!(self, KeepExpired) {
-                self.frames.insert(tick, vec![frame]);
+                self.frames.set(tick.0, vec![frame]);
             }
-            return Err(error(format!(
-                "tick {} is outside the {}-tick window at {}; increase the window",
-                tick.0, self.window, now.0
-            )));
+            return Err(refusal::outside_window(tick.0, self.window, now.0));
         }
         let merged = self.merged(tick, [frame])?;
         if self
             .frames
-            .get(&tick)
+            .get(tick.0)
             .is_some_and(|f| f.len() == merged.len())
         {
             return Ok(RollbackReport {
@@ -264,7 +258,7 @@ impl Rollback {
             });
         }
         self.validate(tick, &merged)?;
-        self.frames.insert(tick, merged);
+        self.frames.set(tick.0, merged);
         if tick < now && !fault!(self, SkipRestore) {
             #[cfg(test)]
             if fault!(self, KeepPending) {
@@ -273,11 +267,13 @@ impl Rollback {
                 self.stale_output.extend(
                     abandoned
                         .deliver(&mut delivery, Policy::Live)
-                        .map_err(error)?,
+                        .map_err(cause::call)?,
                 );
             }
-            self.sim.restore(&self.checkpoints[&tick]).map_err(error)?;
-            self.checkpoints.retain(|t, _| *t <= tick);
+            self.sim
+                .restore(self.checkpoints.get(tick.0).expect("rollback checkpoint"))
+                .map_err(cause::call)?;
+            self.checkpoints.retain(|t, _| t <= tick.0);
         }
         let resimulated_ticks = self.catch_up()?;
         if fault!(self, ForgetFrontier) {
@@ -296,15 +292,13 @@ impl Rollback {
     }
     fn confirm_content(&mut self, through: Tick, seed: bool) -> Result<(), Error> {
         if through >= self.sim.tick() {
-            return Err(error("cannot confirm an unrun tick; advance first"));
+            return Err(refusal::unrun());
         }
         if let Some(r) = &self.recorder {
             if r.capsule.end_tick() <= through
-                && !self.checkpoints.contains_key(&r.capsule.end_tick())
+                && !self.checkpoints.contains_key(r.capsule.end_tick().0)
             {
-                return Err(error(
-                    "recording checkpoint was released; confirm within the window",
-                ));
+                return Err(refusal::released());
             }
         }
         if let Some(recorder) = self
@@ -314,31 +308,47 @@ impl Rollback {
         {
             crate::recorder::validate_content(
                 self.frames
-                    .range(recorder.capsule.end_tick()..=through)
+                    .iter()
+                    .filter(|(tick, _)| {
+                        *tick >= recorder.capsule.end_tick().0 && *tick <= through.0
+                    })
                     .flat_map(|(_, frames)| frames)
                     .flat_map(Frame::events),
                 seed,
             )?;
         }
-        self.sim.confirm(through).map_err(error)?;
+        // Every tick the recording gains is measured against its byte limit before the
+        // simulation confirms any.
+        if fault!(self, ConfirmBeforeBudget) {
+            self.sim.confirm(through).map_err(cause::call)?;
+        }
+        let mut growth = vec![];
         if let Some(recorder) = &mut self.recorder {
-            while recorder.capsule.end_tick() <= through {
-                let tick = recorder.capsule.end_tick();
-                recorder.append(
-                    self.frames.get(&tick).cloned().unwrap_or_default(),
-                    &self.checkpoints[&Tick(tick.0 + 1)].open(),
-                )?;
+            let mut at = (recorder.capsule.end_tick(), recorder.chain, recorder.len);
+            while at.0 <= through {
+                let frames = self.frames.get(at.0 .0).cloned().unwrap_or_default();
+                let checkpoint = self.checkpoints.get(at.0 .0 + 1);
+                let state = checkpoint.expect("post-tick checkpoint").open();
+                let grown = recorder.grow(at, frames, &state)?;
+                recorder.admit(&grown)?;
+                at = (grown.end, grown.chain, grown.len);
+                growth.push(grown);
             }
+        }
+        if !fault!(self, ConfirmBeforeBudget) {
+            self.sim.confirm(through).map_err(cause::call)?;
+        }
+        if let Some(recorder) = &mut self.recorder {
+            growth.into_iter().for_each(|grown| recorder.keep(grown));
         }
         if !fault!(self, KeepLog) {
             self.sim.release_inputs(through);
         }
-        self.frames.retain(|tick, _| *tick > through);
-        self.checkpoints.retain(|tick, _| *tick > through);
+        self.frames.retain(|tick, _| tick > through.0);
+        self.checkpoints.retain(|tick, _| tick > through.0);
         if !fault!(self, KeepLog) {
-            for checkpoint in self.checkpoints.values_mut() {
-                checkpoint.release_inputs(through);
-            }
+            self.checkpoints
+                .for_each_mut(|_, checkpoint| checkpoint.release_inputs(through));
         }
         Ok(())
     }
@@ -351,9 +361,9 @@ impl Rollback {
             return self
                 .sim
                 .deliver(&mut Delivery::new(self.sim.lifetime()), policy)
-                .map_err(error);
+                .map_err(cause::call);
         }
-        let out = self.sim.deliver(delivery, policy).map_err(error)?;
+        let out = self.sim.deliver(delivery, policy).map_err(cause::call)?;
         #[cfg(test)]
         let out = {
             let mut out = out;
@@ -364,13 +374,12 @@ impl Rollback {
         };
         Ok(out)
     }
-    /// Finishes a recording only when every completed tick is confirmed.
+    /// Finishes a recording when every completed tick is confirmed, or at its last tick
+    /// where the next was refused for the capsule's byte limit.
     pub fn into_capsule(self) -> Result<Capsule, Error> {
-        let r = self
-            .recorder
-            .ok_or_else(|| error("start with Rollback::recording"))?;
-        if r.capsule.end_tick() != self.sim.tick() {
-            return Err(error("confirm all ticks before finishing the capsule"));
+        let r = self.recorder.ok_or_else(refusal::not_recording)?;
+        if r.capsule.end_tick() != self.sim.tick() && r.full.is_none() {
+            return Err(refusal::unconfirmed());
         }
         Ok(r.finish())
     }
@@ -400,7 +409,7 @@ mod content_recording {
         let b = source.add(data::encode(&Blob(29)));
         let sim =
             Sim::new_with::<Test>((), 0, Identity::default(), &source, &[(Blob::ID, a)]).unwrap();
-        let mut rollback = Rollback::recording(sim, 8, 1);
+        let mut rollback = Rollback::recording(sim, 8, 1).unwrap();
         rollback.advance([]).unwrap();
         rollback
             .advance([Frame::Player {
@@ -419,7 +428,7 @@ mod content_recording {
             .unwrap();
         let before = rollback.sim().save();
         let result = rollback.confirm_content(Tick(1), seed);
-        assert!(result.is_err_and(|e| e.0 == "this build records no content edit; record with a build that has the capsule's content parts"), "rollback recorded a content edit");
+        assert!(result.is_err_and(|e| e.to_string() == "this build records no content edit; record with a build that has the capsule's content parts"), "rollback recorded a content edit");
         assert_eq!(rollback.sim().save(), before);
         assert_eq!(rollback.sim().confirmed_through(), None);
         let recorder = rollback.recorder.as_ref().unwrap();

@@ -6,7 +6,7 @@ use exact_game_core::{Delivery, Identity, InputKind, Policy, Tick};
 fn branching_restore_records_the_checkpoint_inputs() {
     let mut s = ordered();
     s.hold_confirmation();
-    let mut r = Recorder::start(&s, 1);
+    let mut r = Recorder::start(&s, 1).unwrap();
     let empty = s.checkpoint();
     let press = event(0, 0, InputKind::Pressed("jump".into()));
     s.input(press.clone()).unwrap();
@@ -46,7 +46,7 @@ fn idle_logging_retains_no_admitted_events() {
 #[test]
 fn empty_ticks_have_no_wire_record_and_checkpoints_default_off() {
     let mut s = ordered();
-    let mut r = Recorder::start(&s, 8);
+    let mut r = Recorder::start(&s, 8).unwrap();
     for _ in 0..600 {
         s.step(1);
         r.observe(&s).unwrap();
@@ -61,7 +61,7 @@ fn empty_ticks_have_no_wire_record_and_checkpoints_default_off() {
 fn incompatible_chain_cadence_is_refused() {
     let record = |interval| {
         let mut s = ordered();
-        let mut r = Recorder::start(&s, interval);
+        let mut r = Recorder::start(&s, interval).unwrap();
         for _ in 0..16 {
             s.step(1);
             r.observe(&s).unwrap();
@@ -69,7 +69,7 @@ fn incompatible_chain_cadence_is_refused() {
         r.finish()
     };
     let e = first_divergence::<Ordered>(&record(1), &record(8), Identity::default()).unwrap_err();
-    assert!(e.0.contains("interval"));
+    assert!(e.to_string().contains("interval"));
     for field in ["interval", "version"] {
         for fault in [Fault::None, Fault::IgnoreCadence] {
             let a = record(1);
@@ -81,7 +81,7 @@ fn incompatible_chain_cadence_is_refused() {
             let mut b = Replay::open::<Ordered>(&b, Identity::default()).unwrap();
             a.fault = fault;
             let refused = crate::search::search(&mut a, &mut b)
-                .is_err_and(|e| e.0.contains(field) && e.0.contains("differs"));
+                .is_err_and(|e| e.to_string().contains(field) && e.to_string().contains("differs"));
             assert_eq!(refused, fault == Fault::None);
         }
     }
@@ -92,7 +92,7 @@ fn recorder_restarts_a_cursor_invalidated_by_restore() {
     for fault in [Fault::None, Fault::StaleCursor] {
         let mut s = ordered();
         s.hold_confirmation();
-        let mut r = Recorder::start(&s, 1);
+        let mut r = Recorder::start(&s, 1).unwrap();
         r.fault = fault;
         s.input(event(0, 0, InputKind::Pressed("jump".into())))
             .unwrap();
@@ -173,7 +173,7 @@ fn persistent_failure_seeds_are_refused() {
 
 fn sparse(fault: Fault) -> bool {
     let mut s = ordered();
-    let mut r = Recorder::start(&s, 8);
+    let mut r = Recorder::start(&s, 8).unwrap();
     r.fault = fault;
     for _ in 0..600 {
         s.step(1);
@@ -217,7 +217,7 @@ fn every_frame_carries_target_stamped_events() {
         events: vec![event(7, 0, InputKind::Pressed("jump".into()))],
     };
     assert_eq!(f.events()[0].at, Tick(7));
-    assert!(f.validate().unwrap_err().0.contains("messages"));
+    assert!(f.validate().unwrap_err().to_string().contains("messages"));
     assert!(Frame::Messages {
         ordinal: 22,
         tick: Tick(3),
@@ -225,7 +225,7 @@ fn every_frame_carries_target_stamped_events() {
     }
     .validate()
     .unwrap_err()
-    .0
+    .to_string()
     .contains("messages"));
     let c = quiet(8, None, true, 9);
     let mut parts = c.parts();
@@ -243,7 +243,7 @@ fn every_frame_carries_target_stamped_events() {
 fn a_short_final_interval_is_folded_and_checkpoints_are_validated() {
     let record = |change| {
         let mut s = ordered();
-        let mut r = Recorder::start(&s, 8);
+        let mut r = Recorder::start(&s, 8).unwrap();
         r.checkpoints_every(8);
         for t in 0..19 {
             if change == Some(t) {
@@ -274,7 +274,7 @@ fn a_short_final_interval_is_folded_and_checkpoints_are_validated() {
     assert!(replay
         .seek(Tick(8))
         .unwrap_err()
-        .0
+        .to_string()
         .contains("checkpoint hash"));
     assert_eq!(
         replay.deliver(&mut delivery, Policy::Live).unwrap_err(),
@@ -287,14 +287,14 @@ fn a_short_final_interval_is_folded_and_checkpoints_are_validated() {
     chain.records[0].chain ^= 1;
     assert!(Capsule::decode(&chain.encode())
         .unwrap_err()
-        .0
+        .to_string()
         .contains("chain differs"));
 }
 
 #[cfg(debug_assertions)]
 fn retained_law(n: u64, fault: Fault) -> Result<(), String> {
-    let mut a = Rollback::recording(ordered(), 8, 8);
-    let mut b = Rollback::recording(ordered(), 8, 8);
+    let mut a = Rollback::recording(ordered(), 8, 8).unwrap();
+    let mut b = Rollback::recording(ordered(), 8, 8).unwrap();
     a.fault = fault;
     b.fault = fault;
     let (mut da, mut db) = (
@@ -307,10 +307,10 @@ fn retained_law(n: u64, fault: Fault) -> Result<(), String> {
     let elapsed = std::time::Instant::now();
     for t in 0..n {
         let f = player(t, 0, vec![InputKind::Pressed("jump".into())]);
-        a.advance([f.clone()]).map_err(|e| e.0)?;
-        b.advance([]).map_err(|e| e.0)?;
+        a.advance([f.clone()]).map_err(|e| e.to_string())?;
+        b.advance([]).map_err(|e| e.to_string())?;
         assert!(b.deliver(&mut db, Policy::Live).unwrap().is_empty());
-        b.receive(f).map_err(|e| e.0)?;
+        b.receive(f).map_err(|e| e.to_string())?;
         for p in [&a, &b] {
             let usage = p.log_usage();
             peak = (peak.0.max(usage.0), peak.1.max(usage.1));
@@ -370,12 +370,14 @@ fn capsule_sizes_with_optional_saves() {
     eprintln!(
         "CAPSULE off_binary={} off_text={} on_binary={} on_text={} prior=4531,53360",
         without.encode().len(),
-        without.to_text().len(),
+        without.to_text().unwrap().len(),
         with.encode().len(),
-        with.to_text().len()
+        with.to_text().unwrap().len()
     );
     assert_eq!(
-        Capsule::from_text(&without.to_text()).unwrap().encode(),
+        Capsule::from_text(&without.to_text().unwrap())
+            .unwrap()
+            .encode(),
         without.encode()
     );
 }
@@ -383,7 +385,7 @@ fn capsule_sizes_with_optional_saves() {
 #[test]
 fn text_uses_header_names_for_all_event_shapes() {
     let mut s = ordered();
-    let mut r = Recorder::start(&s, 8);
+    let mut r = Recorder::start(&s, 8).unwrap();
     for t in 0..4 {
         for f in frames(t) {
             for e in f.events() {
@@ -401,12 +403,12 @@ fn text_uses_header_names_for_all_event_shapes() {
         .position(|b| b == b"press")
         .unwrap();
     c.header.input_shapes[offset..offset + 5].copy_from_slice(b"touch");
-    assert!(c.to_text().contains("touch jump"));
+    assert!(c.to_text().unwrap().contains("touch jump"));
     let mut seed = c.clone();
     seed.fault = Fault::IgnoreNames;
-    assert!(!seed.to_text().contains("touch jump"));
+    assert!(!seed.to_text().unwrap().contains("touch jump"));
     assert_eq!(
-        Capsule::from_text(&c.to_text()).unwrap().encode(),
+        Capsule::from_text(&c.to_text().unwrap()).unwrap().encode(),
         c.encode()
     );
 }

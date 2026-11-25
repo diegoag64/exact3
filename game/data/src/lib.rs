@@ -24,7 +24,8 @@ pub use fixed::{Seq, Shared, Str};
 #[rustfmt::skip]
 pub use index::{shared_sort_by, shared_sort_by_key, shared_sort_by_key_with, shared_sort_by_with, IndexFault, KeyMap, KeySet, OrderedMap, OrderedSet, PackKey, SortFault, SortScratch, SortedMap, SortedSet};
 pub use shape::{
-    variant_id, Bytes, Cap, Enum, Field, Hole, Placed, Record, Shape, Variant, NESTING,
+    variant_fingerprint, variant_id, Bytes, Cap, Enum, Field, Hole, Placed, Printed, Record, Shape,
+    Variant, NESTING,
 };
 pub use slots::{fields, repeat, skip, step, step_variant, variants, Alt, Cursor, Slot};
 /// A value with a canonical encoding, a decoding and a description.

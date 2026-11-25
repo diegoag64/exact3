@@ -511,13 +511,16 @@ impl Table {
     /// Reads what [`crate::Column::encode`] wrote into a new table that no store
     /// holds yet. Every run is checked before any row is read: runs are in order,
     /// do not overlap, end at or before `len`, and, given `within`, name only rows
-    /// that table has (the refusal says `within`'s words). A table refused part-way
-    /// is dropped with the rows it read.
+    /// that table has (the refusal says `within`'s words). Given `each` (the bytes a
+    /// row is written in), the bytes left hold a row for every index below `len`, so
+    /// the pages made are bounded by the bytes read. A table refused part-way is
+    /// dropped with the rows it read.
     pub(crate) fn decode(
         kind: &Rc<Kind>,
         r: &mut Reader,
         len: u32,
         within: Option<(&Table, &'static str)>,
+        each: Option<usize>,
         work: &Work,
     ) -> Result<Table, DecodeError> {
         let invalid = |at, what| Err(DecodeError::Invalid { at, what });
@@ -535,6 +538,9 @@ impl Table {
             }
             runs.push((start, end));
             next = end;
+        }
+        if each.is_some_and(|each| (len as usize).saturating_mul(each) > r.rest().len()) {
+            return invalid(r.position(), "a generation for every entity ever made");
         }
         let mut table = Table::new(kind.clone());
         for index in runs.into_iter().flat_map(|(start, end)| start..end) {

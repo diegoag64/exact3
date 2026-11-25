@@ -1,19 +1,36 @@
+use crate::refusal;
 use exact_game_core::{Description, Identity, InputEvent, Player, Tick};
+use exact_game_data::refusal::{Fragment, Refusal};
 use exact_game_data::{Data, Hasher, Writer};
-use std::{collections::BTreeMap, fmt};
+use std::fmt;
 
-/// A refusal with the tick or part that needs correcting.
+/// A refusal, naming the tick or part that needs correcting: a code and plain arguments
+/// (`refusal.rs`), whose sentence a development build carries and a delivery's table holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(pub String);
+pub struct Error(pub(crate) Fragment);
+impl Error {
+    /// The refusal's code, `E09xx`, or a nested refusal's own where the replay passes one on.
+    pub fn code(&self) -> &'static str {
+        self.0.data.code
+    }
+    /// The code and plain arguments a host formats with the table beside a delivery.
+    pub fn refusal(&self) -> &Refusal {
+        &self.0.data
+    }
+    /// The refusal as a piece of another, which carries it nested.
+    pub fn into_fragment(self) -> Fragment {
+        self.0
+    }
+}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        return fmt::Display::fmt(&self.0, f);
+        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+        f.write_str(self.0.data.code)
     }
 }
 impl std::error::Error for Error {}
-pub(crate) fn error(e: impl fmt::Display) -> Error {
-    Error(e.to_string())
-}
 
 /// One sender's indivisible input, identified by enqueue tick and ordinal.
 /// Event order and repeated occurrences are significant; target ticks may be later.
@@ -68,11 +85,12 @@ impl Frame {
             Self::Player { player, .. } => 256 + u16::from(player.0),
         }
     }
-    pub(crate) fn name(&self) -> String {
+    /// The frame's kind, as a refusal names it.
+    pub(crate) fn name(&self) -> Fragment {
         match self {
-            Self::Arguments { .. } => "arguments".into(),
-            Self::Messages { .. } => "messages".into(),
-            Self::Player { player, .. } => format!("player {}", player.0),
+            Self::Arguments { .. } => refusal::frame_arguments().0,
+            Self::Messages { .. } => refusal::frame_messages().0,
+            Self::Player { player, .. } => refusal::frame_player(player.0).0,
         }
     }
     pub(crate) fn bytes(&self) -> Vec<u8> {
@@ -80,19 +98,12 @@ impl Frame {
     }
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.events().is_empty() {
-            return Err(error(format!(
-                "empty {} frame; omit it until it contains admitted events",
-                self.name()
-            )));
+            return Err(refusal::empty_frame(self.name()));
         }
         for e in self.events() {
             let valid = crate::events::category(e) == self.tag();
             if !valid || e.at < self.tick() {
-                return Err(error(format!(
-                    "invalid {} frame at tick {}; correct its kind, player and target tick",
-                    self.name(),
-                    self.tick().0
-                )));
+                return Err(refusal::invalid_frame(self.name(), self.tick().0));
             }
         }
         Ok(())
@@ -135,10 +146,7 @@ pub(crate) fn schema(d: &Description) -> Vec<u8> {
     w.into_bytes()
 }
 pub(crate) fn shapes(d: &Description) -> Vec<u8> {
-    let mut w = Writer::new();
-    d.input_shapes.encode(&mut w);
-    crate::events::names(&d.input_shapes, &mut w);
-    w.into_bytes()
+    crate::events::metadata(&d.input_shapes)
 }
 pub(crate) fn digest(bytes: &[u8]) -> u64 {
     let mut h = Hasher::new();
@@ -182,7 +190,8 @@ pub struct Capsule {
     pub(crate) header: Header,
     pub(crate) starting_save: Option<Vec<u8>>,
     pub(crate) records: Vec<Record>,
-    pub(crate) checkpoints: BTreeMap<Tick, Vec<u8>>,
+    /// Saved checkpoints in tick order, each once.
+    pub(crate) checkpoints: Vec<(Tick, Vec<u8>)>,
     pub(crate) original: Option<Vec<u8>>,
 }
 impl Capsule {
@@ -211,9 +220,7 @@ impl Capsule {
     pub(crate) fn validate(&self, _options: &crate::codec::CodecOptions) -> Result<(), Error> {
         let h = &self.header;
         if h.hash_every == 0 || h.end_tick < h.start_tick {
-            return Err(error(
-                "invalid tick range or interval; supply confirmed ticks",
-            ));
+            return Err(refusal::tick_range());
         }
         // A gap between boundaries is folded tick by tick, so the interval is capped before
         // any fold: with one boundary each interval, the folds of a decode are then fewer
@@ -223,12 +230,10 @@ impl Capsule {
         #[cfg(not(test))]
         let bounded = true;
         if bounded && h.hash_every > HASH_INTERVAL_CEILING {
-            return Err(error(
-                "hash interval is above the ceiling of 64 ticks; record with `hash_every` at most 64",
-            ));
+            return Err(refusal::hash_ceiling());
         }
         if self.records.windows(2).any(|p| p[0].tick >= p[1].tick) {
-            return Err(error("tick records must be unique and ordered"));
+            return Err(refusal::tick_order());
         }
         let mut anchors = 0;
         for r in &self.records {
@@ -238,12 +243,12 @@ impl Capsule {
                     .windows(2)
                     .any(|p| p[0].ordinal() >= p[1].ordinal())
             {
-                return Err(error("tick frames must be unique, in range and ordered"));
+                return Err(refusal::frame_order());
             }
             for f in &r.frames {
                 f.validate()?;
                 if f.tick() != r.tick {
-                    return Err(error("frame enqueue tick differs from its record"));
+                    return Err(refusal::frame_tick());
                 }
             }
             let interval = (r.tick.0 - h.start_tick.0 + 1).is_multiple_of(h.hash_every);
@@ -251,14 +256,12 @@ impl Capsule {
                 || r.emitted.is_some() != interval
                 || (!interval && (r.frames.is_empty() || r.chain != 0))
             {
-                return Err(error(
-                    "missing or misplaced interval facts or empty tick record",
-                ));
+                return Err(refusal::interval_facts());
             }
             anchors += u64::from(interval);
         }
         if anchors != (h.end_tick.0 - h.start_tick.0) / h.hash_every {
-            return Err(error("missing interval boundary"));
+            return Err(refusal::missing_boundary());
         }
         let mut chain = 0;
         for tick in h.start_tick.0..h.end_tick.0 {
@@ -269,13 +272,11 @@ impl Capsule {
                 let count = folds.get() + 1;
                 folds.set(count);
                 if _options.stop_after_folds == Some(count) {
-                    return Err(error("validation fold counter stopped the check"));
+                    return Err(refusal::fold_stopped());
                 }
             }
             if r.hash.is_some() && r.chain != chain {
-                return Err(error(
-                    "boundary chain differs; repair the recorded frames and checks",
-                ));
+                return Err(refusal::chain_differs());
             }
         }
         Ok(())
