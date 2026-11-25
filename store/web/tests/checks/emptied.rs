@@ -4,6 +4,8 @@ use super::*;
 use exact_store_api::Operation;
 use std::time::Instant;
 
+mod long_reservation;
+
 /// A volume that refuses to hold more than its capacity in file lengths, and reports an
 /// allowance.
 #[derive(Clone, Default)]
