@@ -3,7 +3,7 @@ import { record } from './record.mjs';
 export async function open(canvas, options = {}) {
   const worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
   const pending = new Map(), held = new Set(), contacts = new Map(), abort = new AbortController();
-  const keys = { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', Space: 'gust' };
+  const keys = PAGE_KEYS;
   let sequence = 0, failed = false, facts, media;
   const request = (type, data = {}, transfer = []) => new Promise((resolve, reject) => {
     const id = ++sequence, message = record(type, { id, ...data });

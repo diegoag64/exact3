@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { seeds } from './browser.mjs';
+import { pageSeeds } from './inject.mjs';
 
 /**
  * Each declared seed and the failure its check must report. A pattern is matched against the reason the
  * check reports; `{ build }` is a refusal the page build prints, the check failing at that build; `check`
  * names a check other than game/web/check.mjs.
  */
-const LANTERN = 'game/fixtures/lantern-field/web/check.mjs';
+const LANTERN = 'game/fixtures/lantern-field/web/check.mjs', BELFRY = 'game/fixtures/belfry/web/check.mjs';
 export const expectations = {
   'encoder-token': /binding surface consumes encoder frames without tokens/,
   'queued-borrow': /queued frame commits after memory growth|queued frame owns commands and arena once/,
@@ -63,9 +64,13 @@ export const expectations = {
   'hook-drops-payload': { check: LANTERN, reason: /stable lantern\.moths_range/ },
   'drop-barrier-case': /unknown message/,
   'rename-advance-field': /invalid tick count/,
+  // A page's description seeded: the first key of its table does nothing, or its start drops an argument; or no frame reaches its canvas.
+  'key-does-nothing': { check: BELFRY, reason: /Belfry after ten seconds of its script differs from its pins/ },
+  'start-dropped': { check: BELFRY, reason: /invalid U16; fix: supply a finite value within the declared range/ },
+  'unpresented': { check: BELFRY, reason: /Belfry's first room: \d+ of \d+ pixels of the canvas .* the frame drawn is not what the canvas shows/ },
 };
 /** Refuses a declared seed with no expectation, and an expectation that names no declared seed. */
-export function assertSeedsExpected(declared = seeds, expected = expectations) {
+export function assertSeedsExpected(declared = [...seeds, ...pageSeeds], expected = expectations) {
   const missing = declared.filter(seed => !(seed in expected)), unknown = Object.keys(expected).filter(seed => !declared.includes(seed));
   assert.deepEqual({ missing, unknown }, { missing: [], unknown: [] }, 'every declared seed has one expectation, and every expectation a declared seed; fix: register it in game/web/tests/seeds.mjs');
 }

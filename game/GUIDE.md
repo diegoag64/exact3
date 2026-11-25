@@ -774,19 +774,43 @@ What goes wrong: constructing with `Scenario::named` but no start is refused as 
 
 ## 14. A page
 
-The one thing to know is that `export!` supplies the wasm ABI, while the JavaScript shell owns the browser clock, device, surface, and raw event mapping. Adding a game is manual today:
+`export!` supplies the wasm ABI; the page's JavaScript in `game/web` owns the browser clock, device, surface and raw events, and no game edits it. A game's page is a description beside its crate, `page.mjs`, and one command.
 
-1. Make the library both Rust-linkable and a wasm dynamic library with `[lib] crate-type = ["lib", "cdylib"]`. Put `exact-game-native` and `exact-game-native-sound` under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`; leave wasm-safe dependencies ordinary. Gate the window entry with `not(target_arch = "wasm32")`, and gate `exact_game_web::export!(Game)` with `target_arch = "wasm32"`. A sounding game also depends on `exact-game-web-sound`, defines one `Audio` bank, and invokes `exact_game_web_sound::export!(sounds())` under the same wasm gate.
-2. Implement `WebGame::producers` and `WebGame::identity`; the window's `Start` receives that identity too. The code below exports both the world and its sound bank.
-3. Add the package to `game/Cargo.toml`'s workspace members. Add `examples/schema.rs`. It prints JavaScript declarations named `input`, `argumentsShape`, `tickRate`, and `seed`, then prints `export const names = {...};` last. The names object maps every list, column, look, resource, record and variant id to its sidecar name. `game/fixtures/lantern-field/examples/schema.rs` is the model.
-4. If the game exports sound, add `examples/sounds.rs`. It prints one JSON object mapping every bus and sound id, formatted as `0x` plus sixteen hex digits, to its name. `game/web/sounding/examples/sounds.rs` is the model.
-5. Add the check-only cdylib example that `--check` builds. A silent game needs `refusal_probes`, with the `[[example]]` path and `crate-type = ["cdylib"]` shown by `game/web/fixture/Cargo.toml` and its implementation at `game/web/fixture/tests/probes/lib.rs`. A sounding game needs the `rollback` example shown by `game/web/sounding/Cargo.toml` and `examples/rollback.rs`.
-6. Add the write/run architecture example and the four library exports described in section 13.
-7. Add the game to `GAMES` in `game/web/build.mjs`. Its entry has `pkg`, `wasm`, `dist`, `ceiling`, `title`, `shaders`, optional `args`, and three functions: `recordKind(toolchain)` returns its `bytes-recorded.json` key, `namesHeld(toolchain)` returns the delivery-name allowance, and `allowances(toolchain)` returns its ordered-map, sort and float-body allowances. Update the build's source-line ceiling by exactly the row and branches added.
-8. Add `web/index.html`, which imports `open` from `./host.mjs`, opens its canvas, and reports failure. A new game cannot select its HTML through a `GAMES` field today because the build body reads custom HTML only in its hard-coded `lantern-field` branch; add an analogous branch that reads this file. It cannot select its key table through a `GAMES` field either because that branch is also the only rewrite of `host.mjs`'s `keys`; add the replacement there. A game's `Bindings` reach only the native window.
-9. Run the delivery once. Its missing-row refusal names the exact `recordKind` key and Brotli reading to add to `game/web/bytes-recorded.json`; add that row with `grow: []`, then run it again. Never copy a reading from another game.
+1. **The crate.** `[lib] crate-type = ["rlib", "cdylib"]`. Put `exact-game-native` under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`, gate the window entry with `not(target_arch = "wasm32")` and `exact_game_web::export!(Game)` with `target_arch = "wasm32"`. A game that sounds also depends on `exact-game-web-sound` and invokes `exact_game_web_sound::export!(sounds())`. List its directory in `game/Cargo.toml`'s members.
+2. **`WebGame`**: `producers` and `identity`, as below; the window's `Start` takes the same identity.
+3. **`examples/schema.rs`** prints `input`, `argumentsShape`, `tickRate` and `seed`, then `export const names = {...};` last, every list, column, look, resource, record and variant id to its name (`game/fixtures/belfry/examples/schema.rs`). A game that sounds adds `examples/sounds.rs`, its bus and sound ids (`0x` and sixteen hex digits) to their names.
+4. **`page.mjs`**, beside the crate's `Cargo.toml`, whose default export is the page. `name` is what `--game` takes; `package` is that crate's `[package].name`; `title`; `tier` is what the page links, and the build takes the ceiling under brotli from it and refuses a tier lower than the links: `simple` (160 KiB: the core and the 2D kinds), `sound` (208 KiB: those and sound), `capabilities` (220 KiB: colliders, the walk, steering, the spatial index, cameras and screen effects, without sound) or `whole` (300 KiB: the capability crates with sound, clips, tiles, scenes and device input). `start` is the game's `Args` over the options the page gives `open`, written `options => ({ ... })`. It must stand alone: the worker evaluates the object by itself, where only `options` and `BigInt` are in scope, so a constant of the module, `this`, `import` or a call but `BigInt(…)` is refused at its line and column; write the value inline. `keys` maps a key code to the action the page sends as `Pressed` and `Released`. The rest have defaults: `html` (the shared page), `dist` (`web/dist`), `record` (the rows `<name>-nightly` and `<name>-stable` of `game/web/bytes-recorded.json`), `check` (a check page: the `example` that builds its probes and the `wasm` it writes; `instrument: true` checks them on the engine's instrumented copy of the page, otherwise on the game's own page, which loads them by query; a `module` the page imports beside `open` needs its `exports`), and by toolchain `namesHeld` and `allowances`.
+   A game whose refusals are typed (a `refusals!` table, as `game/fixtures/lantern-field/src/refusal.rs`) adds `refusals: { file: 'src/refusal.rs', count: 2, marker: 'use 1 for the normal field' }`: `file` is the table, relative to the description's directory; `count` is the number of rows it declares, and the build refuses another; its page's `refusals.json` is the engine's rows and these, no other game's. `marker` is a phrase of one of its sentences, which no delivery of the game may hold; without it that check does not run.
+5. **One command.** `bun game/web/build.mjs --game NAME --record` builds the delivery and records its reading and ledger; `--toolchain stable --record` does the same on stable. From then `bun game/web/build.mjs --game NAME --check` holds the page to its record and tier. Add `--development --serve` to open it; `--help` lists the games.
 
-Check the pieces in order: `cargo test --manifest-path game/Cargo.toml -p PACKAGE`; `cargo run --manifest-path game/Cargo.toml -p PACKAGE --example schema`; the analogous `--example sounds` when sounding; `game/scripts/architectures PACKAGE architecture_hash`; `bun game/web/build.mjs --game NAME --development --bytes`; then `bun game/web/build.mjs --game NAME --check --bytes`. Append `--serve` to the development command to open it locally. The last command uses the pinned nightly, prints raw, gzip and Brotli bytes, builds the check-only example, and checks the recorded row and ceiling. `bun game/web/build.mjs --help` prints all public flags without building.
+Belfry's description, the worked example:
+
+```js
+/** Belfry's page: a climb past bells with tiles, clips, capabilities and sound, a whole 2D game's tier, with its own HTML. */
+export default {
+  name: 'belfry',
+  package: 'exact-game-belfry',
+  title: 'Belfry',
+  tier: 'whole',
+  html: 'web/index.html',
+  shaders: 'tiles, sprites, shapes, numbers and text in fixture.wasm; sounds are generated by the mixer module; the atlas is generated at startup',
+  start: options => ({ paused: false, soot_speed: options.sootSpeed ?? 0.85, cinder_interval: options.cinderInterval ?? 80 }),
+  keys: { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', Space: 'gust', ArrowUp: 'gust', KeyW: 'gust', KeyR: 'restart' },
+  // Names its delivery still holds until their owners change: the engine's hand-written shapes, the tiles' and the paged map's,
+  // looks declared by type name; stable also keeps panic messages' type names. Each only falls.
+  namesHeld: {
+    nightly: ['Colour', 'Entity', 'Entry', 'Frame', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'Shape', 'Sprite', 'Text', 'TileLayer', 'Vec2', 'Vec3'],
+    stable: ['Bell', 'Capsule', 'Cell', 'Cinder', 'Climber', 'Colour', 'Entity', 'Entry', 'Frame', 'InHierarchy', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'RunState', 'Shape', 'Spark', 'Sphere', 'Sprite', 'Text', 'TileLayer', 'TowerAnchor', 'Transform', 'Updraft', 'Vec2', 'Vec3', 'WorldMatrix', 'WorldPose'],
+  },
+  // The clips crate's checks of a clip and a library (Clip::new, Library::new, a spring's) refuse in sentences that
+  // format floats; Belfry builds its library at start, so its page links float formatting until those refusals are typed.
+  allowances: { nightly: { float: 10_828 }, stable: { sort: 25_858, float: 23_151 } },
+};
+```
+
+The build refuses a description before compiling, naming the field and its form: a field missing, a tier unknown, a package that is not the crate beside it or no member of the workspace, a `start` not written `options => ({ ... })` or not standing alone, a `check.module` with no `check.exports`; and after compiling, a tier lower than the delivery links. A delivery with no row names the `--record` command. Two refusals ask for a line in the description: a name the delivery holds that the sidecar owns (`namesHeld`, a list that only falls; stable keeps panic messages' type names), and a kind of function over its ceiling, such as float formatting (`allowances`, stating what links it). Belfry's float formatting is the clips crate's: a clip's and a library's checks refuse in sentences that format floats.
+
+A browser check is a module beside the page that hands `checkPage(name, { check })` (`game/web/tests/page.mjs`) a function of a browser, the page's origin and the profile; the driver builds and serves each profile. Belfry's `web/check.mjs` drives ten seconds of keys through the held page and compares the world's hash and the frame's digest with its pins, then holds the canvas to the frame with `assertPresented` (a region the first room colours); a seed (`--seed key-does-nothing`, `start-dropped`, `unpresented`) must make it fail on every profile.
 
 A page opened with a live clock advances from `performance.now()`. Switch to `game.clock("held")` before deterministic `advance(n)`.
 

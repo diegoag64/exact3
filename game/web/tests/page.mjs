@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { chromium as choose } from '../../../tools/browser/launch.mjs';
+import { selectGame, serve } from '../build.mjs';
+import { Steps, limits } from './steps.mjs';
+
+/** The page builds a browser check runs, by profile. */
+const BUILDS = { development: ['--development'], nightly: [], stable: ['--toolchain', 'stable'] };
+/** A profile's build of a page with its check, and the seed, if any, on every profile. */
+export const pageBuild = (name, profile, seed) => ['bun', 'game/web/build.mjs', '--game', name, ...BUILDS[profile], '--check', ...(seed ? ['--seed', seed] : [])];
+
+/**
+ * A game's browser check, driven from its description: each profile (`--toolchain development`,
+ * `nightly` or `stable`; all three by default) is built with `--check` into a directory of its
+ * own (with `--seed <name>`, seeded), served, and handed to `check(browser, origin, profile)`
+ * in a browser of its own; `agree(results)` then holds the profiles to one another. It prints
+ * one verdict, with `summary(results)`, and exits nonzero on any failure.
+ */
+export async function checkPage(name, { check, agree = () => {}, summary = () => ({}) }) {
+  const argv = process.argv, option = flag => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : '');
+  const seed = option('--seed'), only = option('--toolchain'), steps = new Steps(''), started = performance.now();
+  let server, directory, child;
+  try {
+    assert(!only || Object.hasOwn(BUILDS, only), `unknown profile ${only}; fix: pass --toolchain ${Object.keys(BUILDS).join(', --toolchain ')}`);
+    const game = await selectGame(['--game', name]);
+    await mkdir(game.dist, { recursive: true });
+    directory = await mkdtemp(resolve(game.dist, 'run-'));
+    const selected = choose({ needs: ['gpu'] });
+    assert(!selected.unavailable, selected.unavailable);
+    server = serve(0, directory);
+    const origin = `http://127.0.0.1:${server.port}`, results = {};
+    for (const profile of only ? [only] : Object.keys(BUILDS)) {
+      const args = pageBuild(name, profile, seed);
+      await steps.step(args.join(' '), 'command to exit successfully', limits.build, async () => {
+        child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...process.env, GAME_WEB_DIST: directory, CARGO_BUILD_JOBS: '4' } });
+        assert.equal(await child.exited, 0, args.join(' '));
+        child = undefined;
+      });
+      const browser = await steps.launch(selected.executable, profile);
+      results[profile] = await steps.group(`${profile}.check`, () => check(browser, origin, profile));
+      await steps.close(profile);
+    }
+    agree(results);
+    console.log(JSON.stringify({ status: 'PASS', game: name, seed, profiles: Object.keys(results), ...summary(results), elapsedMs: Math.round(performance.now() - started) }));
+  } catch (error) {
+    console.error(JSON.stringify({ status: 'FAIL', game: name, seed, reason: String(error) }));
+    process.exitCode = 1;
+  } finally {
+    if (steps.child || steps.directory) await steps.close('cleanup');
+    if (child) { child.kill('SIGKILL'); await child.exited; }
+    server?.stop(true);
+    if (directory) await rm(directory, { recursive: true, force: true });
+  }
+  process.exit(process.exitCode ?? 0);
+}
+
+/** The RGBA of a region of a page's canvas as the browser shows it, from a screenshot of the element: what was presented, not what was encoded. */
+export async function canvasPixels(page, box) {
+  const png = await page.locator('canvas').screenshot();
+  return page.evaluate(async ({ encoded, box }) => {
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], { type: 'image/png' }));
+    const canvas = new OffscreenCanvas(image.width, image.height), context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    return { width: image.width, height: image.height, pixels: Array.from(context.getImageData(box.x, box.y, box.width, box.height).data) };
+  }, { encoded: png.toString('base64'), box });
+}
+
+/**
+ * A picture `draw` returned is of something, and the canvas shows it: its report names rectangles
+ * and colours, and at least `share` of the region `box` (in the screenshot's pixels) is within
+ * `tolerance` of `rgb` in each channel. A frame encoded and never copied to the canvas fails here,
+ * where its digest and the world's hash do not.
+ */
+export async function assertPresented(page, picture, { box, rgb, tolerance = 24, share = 0.5 }, label) {
+  assert(picture.report.rectangles?.length > 0 && picture.report.colours?.length > 0, `${label}: the drawn report names nothing drawn`);
+  const { width, height, pixels } = await canvasPixels(page, box), count = pixels.length / 4;
+  let near = 0;
+  for (let i = 0; i < count; i++) if (rgb.every((c, k) => Math.abs(pixels[4 * i + k] - c) <= tolerance)) near++;
+  assert(near >= share * count, `${label}: ${near} of ${count} pixels of the canvas (${width} by ${height}) at ${JSON.stringify(box)} are within ${tolerance} of rgb(${rgb}), under ${share} of them; the frame drawn is not what the canvas shows`);
+  return { near, count, rectangles: picture.report.rectangles.length, colours: picture.report.colours.length };
+}

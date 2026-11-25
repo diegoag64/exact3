@@ -61,8 +61,8 @@ export function assertLedger(value, wasm) {
 }
 
 /** Signed raw-byte changes include rows removed since the last recorded delivery; a delivery with no reference is refused. */
-export function compareLedger(now, before, kind) {
-  assert(before || !kind, `no recorded ledger for ${kind}; fix: build this page once with --record-ledger`);
+export function compareLedger(now, before, kind, command = 'the page\'s build with --record') {
+  assert(before || !kind, `no recorded ledger for ${kind}; fix: run ${command}, which records this delivery's`);
   if (!before) return null;
   assert.equal(before.version, now.version, 'ledger version');
   for (const value of [now, before]) assertLedger(value, { length: value.total });

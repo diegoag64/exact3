@@ -1,9 +1,10 @@
+import { parseAst } from 'rolldown/parseAst';
 // Mutations replace release operations in the check copy, never production hooks.
 export function instrument(host, worker, seed, html = '') {
   host = host.replace('// Test control seam.', "sound: () => sound, rollback: value => request('rollback', { value }), stall: n => request('stall', { n }), ran: () => request('ran'), input: kind => request('input', { kind }), armResume: () => request('armResume'), firstResumed: async () => { for (;;) { const s = await request('stats'); if (s.firstResumed) return s.firstResumed; await new Promise(r => setTimeout(r, 5)); } }, stats: () => request('stats'), lose: () => request('lose'), measure: () => request('measure'), rate: () => request('rate'), wakeTick: () => request('wakeTick'), growNext: () => request('growNext'), resizeTest: (width, height, ratio) => resize({ width, height, ratio }), rawInput: bytes => request('rawInput', { bytes }),");
   if (html) html = html.replace('allowFallback: query.has(\'allow-fallback\'),', 'wasm: query.get(\'wasm\') ?? \'\', table: query.get(\'table\') ?? \'\', rawArgs: query.get(\'raw-args\') ?? \'\', allowFallback: query.has(\'allow-fallback\'),');
   worker = worker.replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'");
-  const args = /const args = (encode\(\{ bodies:.*?\}, argumentsShape\));/;
+  const args = /const args = (encode\(\{.*?\}, argumentsShape\));/;
   if (!args.test(worker)) throw Error('the worker\'s arguments seam is missing');
   worker = worker.replace(args, "const args = options.rawArgs ? Uint8Array.from(options.rawArgs.split(','), Number) : $1;");
   worker = worker.replace("fetch(new URL('./refusals.json', import.meta.url))", "fetch(new URL(testTable || './refusals.json', import.meta.url))")
@@ -121,7 +122,9 @@ const nativeAdvance = advance;
   const hostSwap = (from, to) => { if (!from.test(host)) throw Error(`seed source missing: ${seed}`); host = host.replace(from, to); };
   if (seed === 'sound-suspend') hostSwap(/\w+ && sound\?\.then\(s => s\.suspend\(value\)\); /, '');
   if (seed === 'sound-close') hostSwap(/\w+ && await sound\?\.then\(s => s\.close\(\)\); /, '');
-  return { host, worker, html };
+  // The messages the instrumented host and worker add to the page's protocol.
+  const messages = { stall: { id: 'integer', n: 'integer' }, ran: { id: 'integer' }, rollback: { id: 'integer', value: 'any' }, stats: { id: 'integer' }, lose: { id: 'integer' }, measure: { id: 'integer' }, rate: { id: 'integer' }, wakeTick: { id: 'integer' }, growNext: { id: 'integer' }, armResume: { id: 'integer' }, rawInput: { id: 'integer', bytes: 'bytes' } };
+  return { host, worker, html, messages };
 }
 
 /** The check page's sound chunks: emitted beside it, they fetch the page's worklet and mixer, and a test may post raw bytes. */
@@ -148,6 +151,7 @@ export function soundSeed(name, source, seed) {
 }
 
 export function ringSeed(source, seed) {
+  const swap = (from, to) => { if (!source.includes(from)) throw Error(`seed source missing: ${seed}`); return source.replace(from, to); };
   if (seed === 'encoder-token') return source.replace('bind({wasm,pointer,draw:', 'bind({wasm,pointer,frame:()=>Object.freeze({}),draw:');
   if (seed === 'queued-borrow') return source.replace('if(encoded){work.bytes=work.bytes.slice();work.owned=true;}', 'if(encoded)work.owned=true;');
   if (seed === 'picture') return source.replace('const bytes=new Uint8Array(memory.buffer,output(pointer),output_len(pointer));', `const bytes=new Uint8Array(memory.buffer,output(pointer),output_len(pointer));
@@ -155,6 +159,32 @@ export function ringSeed(source, seed) {
   if (seed === 'encoder-module') return source.replace("if(!(module instanceof WebAssembly.Module))throw Error('encoder module required; fix: pass a compiled WebAssembly.Module');", "if(!(module instanceof WebAssembly.Module))return {};");
   if (seed === 'encoder-pointer') return source.replace("||'pointer' in options", '');
   if (seed === 'arena-borrow') return source.replace('if(work.encoded&&!work.owned)work.frame.bytes=work.frame.bytes.slice();', '');
+  if (seed === 'unpresented') return swap('commandEncoder().copyTextureToTexture({texture:t.value},{texture:s.context.getCurrentTexture()},{width,height});', '');
   if (seed === 'arena-copy') return source.replace('r.at=16;r.end=end;', 'frameCopy(bytes);r.at=16;r.end=end;').replace('const visitCommand=readCommand;', 'const visitCommand=readCommand; const frameCopy = bytes => bytes.slice();');
   return source;
+}
+
+/** A game's own page as its check page: it loads the probes (`?wasm=`) and a refusal table (`?table=`) by query, and its host imports the check module from beside the page. */
+export function probing(host, worker, html, module) {
+  worker = worker.replaceAll("'./ring/", "'../ring/").replace("'./fixture.wasm'", "options.wasm ? './' + options.wasm : '../fixture.wasm'").replace('// Test worker seam.', "let testTable = '';")
+    .replace('const { canvas, facts, options } = data;', "const { canvas, facts, options } = data; testTable = options.table ?? '';").replace("fetch(new URL('./refusals.json', import.meta.url))", "fetch(new URL(testTable || './refusals.json', import.meta.url))");
+  return { worker, messages: {}, host: module ? host.replace(`'${module}'`, `'.${module}'`) : host, html: html.replace('allowFallback:', "wasm: query.get('wasm') ?? '', table: query.get('table') ?? '', allowFallback:") };
+}
+
+/** Seeds any game's browser check must refuse: the first key of its description's table does nothing, its start drops its last argument, or no frame reaches the canvas (`ringSeed`). */
+export const pageSeeds = ['key-does-nothing', 'start-dropped', 'unpresented'];
+export function pageSeed(game, seed) {
+  if (seed === 'key-does-nothing') { const [[code]] = Object.entries(game.keys); return { ...game, keys: { ...game.keys, [code]: 'seeded-nothing' } }; }
+  if (seed !== 'start-dropped') return game;
+  const properties = parseAst(`(${game.startText})`).body[0].expression.properties;
+  if (properties.length < 2) throw Error('seed source missing: start-dropped needs two arguments');
+  const [before, last] = properties.slice(-2);
+  return { ...game, startText: game.startText.slice(0, before.end - 1) + game.startText.slice(last.end - 1) };
+}
+
+/** Seeds of a delivery's worker, which its build's preservation check must refuse; true where one applies. */
+export function deliverySeed(sources, seed) {
+  if (seed === 'drop-barrier-case') sources['./worker.mjs'] = sources['./worker.mjs'].replace("case 'barrier': return;", '');
+  if (seed === 'rename-advance-field') sources['./worker.mjs'] = sources['./worker.mjs'].replaceAll('data.n', 'data.steps');
+  return ['drop-barrier-case', 'rename-advance-field'].includes(seed);
 }

@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { parseAst } from 'rolldown/parseAst';
+
+export const CEILING = 160 * 1024;
+/**
+ * The design's ceilings under brotli by what a page links (LLP 1183 D12), each with the kinds of crate (`LINKED`) it admits
+ * beyond the core and the 2D kinds: a simple 2D game; one that sounds, which fetches the mixer module, the worklet and the
+ * page's and worker's parts beside its page; one that links the capability crates; and a whole 2D game, which links them
+ * with sound, clips and tiles.
+ */
+export const TIERS = {
+  simple: { ceiling: CEILING, admits: [] },
+  sound: { ceiling: CEILING + 48 * 1024, admits: ['sound'] },
+  capabilities: { ceiling: 220 * 1024, admits: ['capabilities'] },
+  whole: { ceiling: 300 * 1024, admits: ['sound', 'capabilities', 'whole'] },
+};
+/** The engine's crates of each kind a tier admits, by their rows of a delivery's ledger (`code/<crate>`). */
+export const LINKED = {
+  sound: ['exact-game-audio', 'exact-game-sound', 'exact-game-web-sound'],
+  capabilities: ['exact-game-collide', 'exact-game-physics-kinematic', 'exact-game-steer', 'exact-game-spatial', 'exact-game-camera', 'exact-game-post'],
+  whole: ['exact-game-clips', 'exact-game-tiles', 'exact-game-scene', 'exact-game-input'],
+};
+/** A page's description's fields that have no default, and the form of each. */
+const FIELDS = { name: 'a short name for --game', package: 'its Cargo package', title: 'what the page is called', tier: Object.keys(TIERS).join(' | '), start: 'options => ({ ...its arguments })', keys: "{ KeyCode: 'action', ... }" };
+/** The workspace's members, each with its package and the page it describes (`page.mjs`), if any; and so the games in the tree by name. */
+const members = await Promise.all(Bun.TOML.parse(await readFile('game/Cargo.toml', 'utf8')).workspace.members.map(async member => {
+  const dir = `game/${member}`, page = await Bun.file(`${dir}/page.mjs`).exists() && (await import(resolve(dir, 'page.mjs'))).default;
+  return { dir, pkg: Bun.TOML.parse(await readFile(`${dir}/Cargo.toml`, 'utf8')).package?.name, page };
+}));
+export const games = Object.fromEntries(members.filter(m => m.page).map(m => [m.page.name, { ...m.page, dir: m.dir }]));
+/** `--game` names a game in the tree or the directory of a description. */
+export async function selectGame(argv) {
+  const at = argv.indexOf('--game'), named = at >= 0 ? argv[at + 1] ?? '' : '', dir = games[named]?.dir ?? named.replace(/\/(?:page\.mjs)?$/, '');
+  assert(named && await Bun.file(`${dir}/page.mjs`).exists(), `${named ? `unknown game ${JSON.stringify(named)}` : 'no game named'}; fix: pass --game ${Object.keys(games).join(', --game ')}, or --game <the directory of a page.mjs>`);
+  return readPage(dir);
+}
+/** What `start`'s object cannot be evaluated with alone, where the worker pastes it: each with its line and column in `text`. */
+const ALONE = ['options', 'BigInt'];
+const OUTSIDE = { ThisExpression: 'this', AwaitExpression: 'await', YieldExpression: 'yield', ImportExpression: 'import()', MetaProperty: 'import.meta', Super: 'super', NewExpression: 'new', TaggedTemplateExpression: 'a call', ArrowFunctionExpression: 'a function', FunctionExpression: 'a function', ClassExpression: 'a class' };
+function notAlone(object, text) {
+  const found = [];
+  const visit = (node, parent, key) => {
+    const what = node.type === 'Identifier'
+      ? !ALONE.includes(node.name) && !(['property', 'key'].includes(key) && !parent.computed) && `the name ${node.name}`
+      : node.type === 'CallExpression' ? !(node.callee.type === 'Identifier' && node.callee.name === 'BigInt') && 'a call' : OUTSIDE[node.type];
+    if (what) found.push({ what, at: node.start });
+    if (node.type in OUTSIDE) return;
+    for (const [field, value] of Object.entries(node)) for (const child of [value].flat()) if (typeof child?.type === 'string') visit(child, node, field);
+  };
+  visit(object);
+  return found.sort((a, b) => a.at - b.at).map(({ what, at }) => { const lines = text.slice(0, at).split('\n'); return `${what} at ${lines.length}:${lines.at(-1).length + 1}`; });
+}
+/** A page's description, refused field by field before anything compiles. */
+export async function readPage(dir) {
+  const file = `${dir}/page.mjs`, text = await readFile(file, 'utf8'), page = (await import(resolve(file))).default ?? {};
+  for (const [field, form] of Object.entries(FIELDS)) assert(page[field] !== undefined, `${file} has no ${field}; fix: add ${field}: ${form}`);
+  assert(typeof page.tier === 'string' && Object.hasOwn(TIERS, page.tier), `${file} names the tier ${JSON.stringify(page.tier)}; fix: name one of ${Object.keys(TIERS).join(', ')}`);
+  const manifest = `${dir}/Cargo.toml`, beside = await Bun.file(manifest).exists() && Bun.TOML.parse(await readFile(manifest, 'utf8')).package?.name;
+  assert(page.package === beside, `${file} names the package ${page.package}, and the crate beside it (${manifest}) is ${beside || 'absent'}; fix: put page.mjs beside its game's Cargo.toml and name that crate's [package].name`);
+  assert(members.some(m => m.pkg === page.package), `${file} names the package ${page.package}, which no member of game/Cargo.toml is; fix: name the game's package, and list its directory in the workspace's members`);
+  assert(Object.entries(page.keys).every(([code, action]) => /^\w+$/.test(code) && /^[\w-]+$/.test(action)), `${file}'s keys are not key codes to action names; fix: write keys: ${FIELDS.keys}`);
+  const { module, exports } = page.check ?? {};
+  assert(!module || (Array.isArray(exports) && exports.length && exports.every(name => /^[A-Za-z_$][\w$]*$/.test(name))), `${file} has check.module and no check.exports; fix: add check.exports: ['the names the page imports from ${module}']`);
+  const start = parseAst(text).body.find(s => s.type === 'ExportDefaultDeclaration')?.declaration.properties?.find(p => p.key?.name === 'start')?.value;
+  assert(start?.type === 'ArrowFunctionExpression' && !start.async && start.params.map(p => p.name).join() === 'options' && start.body.type === 'ObjectExpression', `${file}'s start is not written options => ({ ... }); fix: write it so, an object of the game's arguments over the page's options`);
+  const loose = notAlone(start.body, text);
+  assert.deepEqual(loose, [], `${file}'s start does not stand alone: ${loose.join(', ')}; fix: write the value inline, or take it from options (the worker evaluates the object by itself, where only ${ALONE.join(' and ')} are in scope)`);
+  return { ...page, dir, wasm: page.package.replaceAll('-', '_'), dist: join(dir, page.dist ?? 'web/dist'), ceiling: TIERS[page.tier].ceiling, startText: text.slice(start.body.start, start.body.end) };
+}
+/** A page claims no lower tier than its links: each crate of `LINKED` its delivery's ledger has a row of is of a kind its tier admits. */
+export function assertTierLinks(page, rows) {
+  const linked = Object.entries(LINKED).flatMap(([kind, crates]) => crates.filter(crate => Object.hasOwn(rows, `code/${crate}`)).map(crate => ({ crate, kind })));
+  const outside = linked.filter(({ kind }) => !TIERS[page.tier].admits.includes(kind));
+  const fits = Object.keys(TIERS).find(tier => linked.every(({ kind }) => TIERS[tier].admits.includes(kind)));
+  assert(!outside.length, `${page.name}'s page links ${outside.map(({ crate, kind }) => `${crate} (${kind})`).join(', ')}, which its tier ${page.tier} does not admit; fix: write tier: '${fits}' in ${page.dir}/page.mjs`);
+}
+/** A page's two seams, each written once: `PAGE_KEYS` in host.mjs, its key table, and `PAGE_START` in worker.mjs, the arguments its start encodes, as its description writes them. */
+export function pageSeams(sources, game) {
+  const keys = `{ ${Object.entries(game.keys).map(([code, action]) => `${code}: '${action}'`).join(', ')} }`;
+  for (const [id, seam, text] of [['./host.mjs', 'PAGE_KEYS', keys], ['./worker.mjs', 'PAGE_START', game.startText]]) {
+    assert.equal(sources[id].split(seam).length, 2, `${id} holds no single ${seam}; fix: write the seam once`);
+    sources[id] = sources[id].replace(seam, () => text);
+  }
+}

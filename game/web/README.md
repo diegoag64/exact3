@@ -53,7 +53,7 @@ The game supplies producers through `WebGame` and invokes
 The fixture wraps drift to add held movement and a saved pointer receipt;
 its native hash pin is specific to this script.
 
-Run `bun game/web/build.mjs --serve` and open the printed loopback URL.
+Run `bun game/web/build.mjs --game drift --serve` and open the printed loopback URL. A page is described beside its game (`page.mjs`, read by `pages.mjs`).
 The normal page runs live; `?held` exposes explicit control through `window.game`.
 `advance(n)`, `draw(phase)`, `save()`, `load(bytes)` and `clock('live'|'held')`
 return promises. `?rest` starts still bodies. `?allow-fallback` explicitly allows

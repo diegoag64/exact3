@@ -37,15 +37,15 @@ try {
     throw Error('seed was not refused');
   }
   await run(['bun', 'game/web/tests/wire.mjs']);
-  await run(['bun', 'game/web/build.mjs', '--development', '--check']);
+  await run(['bun', 'game/web/build.mjs', '--game', 'drift', '--development', '--check']);
   let browser = await steps.launch(selected.executable, 'development');
   const development = await steps.group('development.acceptance', () => acceptance(browser, origin, '', 'development', directory, served));
   console.log(JSON.stringify({ profile: 'development', checks: development.checks, failures: development.failures }));
   assert.equal(development.failures.length, 0, JSON.stringify(development.failures));
   await steps.close('development');
-  const runDelivery = async (label, buildArgs) => {
+  const runDelivery = async (label, flags) => {
     const begin = performance.now();
-    await run(buildArgs);
+    await run(['bun', 'game/web/build.mjs', '--game', 'drift', ...flags]);
     assert.equal(JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')).seed, seed || null, 'a seeded build says so');
     // Whether a panic aborts at once is the built delivery's, whichever toolchain selected it.
     const aborts = await builtAborts(directory);
@@ -69,7 +69,7 @@ try {
     const bytes = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')), version = browser.version();
     await steps.close(label);
     // The sounding page, on the same toolchain: what a game with sound is heard to do.
-    await run([...buildArgs, '--game', 'sounding'], `${directory}/sounding`);
+    await run(['bun', 'game/web/build.mjs', '--game', 'sounding', ...flags], `${directory}/sounding`);
     browser = await steps.launch(selected.executable, `${label}.sound`);
     const sound = await steps.group(`${label}.sound`, () => heardChecks(browser, origin, served));
     console.log(JSON.stringify({ delivery: label, sound: sound.results }));
@@ -80,8 +80,8 @@ try {
     const soundBytes = { files: heard.files, total: heard.total, adds: { raw: heard.total.raw - bytes.total.raw, gzip: heard.total.gzip - bytes.total.gzip, brotli: heard.total.brotli - bytes.total.brotli }, mixer: heard.mixer };
     return { result, fixes, round, visibility, bytes, version, sound: { ...sound.record, bytes: soundBytes }, elapsedMs: Math.round(performance.now() - begin) };
   };
-  const nightly = await runDelivery('release', ['bun', 'game/web/build.mjs', '--check', ...(seed ? ['--seed', seed] : [])]);
-  const stableRun = await runDelivery('stable', ['bun', 'game/web/build.mjs', '--toolchain', 'stable', '--check', ...(seed ? ['--seed', seed] : [])]);
+  const nightly = await runDelivery('release', ['--check', ...(seed ? ['--seed', seed] : [])]);
+  const stableRun = await runDelivery('stable', ['--toolchain', 'stable', '--check', ...(seed ? ['--seed', seed] : [])]);
   const stable = { ...stableRun.result, fixes: stableRun.fixes, round: stableRun.round, visibility: stableRun.visibility, bytes: stableRun.bytes, sound: stableRun.sound, elapsedMs: stableRun.elapsedMs };
   report = { status: (nightly.result.failures.length || stableRun.result.failures.length) ? 'FAIL' : 'PASS', seed, browser: nightly.version, development: { checks: development.checks, failures: development.failures }, ...nightly.result, fixes: nightly.fixes, round: nightly.round, visibility: nightly.visibility, bytes: nightly.bytes, sound: nightly.sound, nightlyMs: nightly.elapsedMs, stable };
   assertDeliveryReportComplete(report);

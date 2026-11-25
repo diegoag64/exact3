@@ -5,9 +5,15 @@
 // are named here because a method's path is its type's, not its module's.
 import assert from 'node:assert/strict';
 
+// A rule reads the path a function is defined at, which opens its demangled name. A
+// library function instantiated for a type or a closure of the rules (a drop of an
+// array's iterator, say) carries their path in its arguments without being theirs, and
+// the compiler may keep that name for a body it shares with one a page does link.
 export const DEVICE_RULES = [
-  /exact_game_input::/,
-  /exact_game_session::devices::/,
+  /^<?exact_game_input::/,
+  /^<?exact_game_session::devices::/,
+  // A value of theirs that a page drops is theirs too.
+  /^core::ptr::drop_(?:glue|in_place)::<exact_game_(?:input|session::devices)::/,
   /<exact_game_session::Session>::(?:devices|device|rebind|held|resume|binding_visits|rules|rules_ref|stamp|admit|pointer)$/,
 ];
 

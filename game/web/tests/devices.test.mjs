@@ -3,12 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { describe, test } from 'bun:test';
 import { inspectWasm } from '../../../gpu/ring/tests/wasm-bytes.mjs';
-import { NIGHTLY } from '../build.mjs';
+import { NIGHTLY, games } from '../build.mjs';
 import { assertNoDeviceRules } from './devices.mjs';
 
 const demangle = names => execFileSync('c++filt', { input: names.join('\n') + '\n', encoding: 'utf8' }).trim().split('\n');
 const wasmNames = wasm => demangle(inspectWasm(wasm).functions.map(f => f.name));
-const PAGES = { drift: 'exact_game_web_fixture', 'lantern-field': 'exact_game_lantern_field', sounding: 'exact_game_web_sounding' };
+const PAGES = Object.fromEntries(Object.values(games).map(game => [game.name, game.package.replaceAll('-', '_')]));
 
 // Each game's page under the pinned nightly and under stable, by name, where its
 // delivery build leaves its named wasm.
@@ -28,7 +28,9 @@ async function built(pages) {
 
 describe('a page links none of the device rules', () => {
   test('a wasm that links the input crate or the session\'s device rules is refused', () => {
-    assertNoDeviceRules('drift', ['<exact_game_session::Session>::load', '<exact_game_session::Session>::replaced', 'exact_game_core::input::Input::held']);
+    // The last is a library function named for a closure of the rules: not theirs, and a
+    // name the compiler may keep for a body it shares with one a page does link.
+    assertNoDeviceRules('drift', ['<exact_game_session::Session>::load', '<exact_game_session::Session>::replaced', 'exact_game_core::input::Input::held', '<core::array::drain::Drain<exact_game_session::Seed, <core::ops::try_trait::NeverShortCircuit<bool>>::wrap_mut_1<exact_game_session::Seed, <exact_game_session::devices::Devices>::reconcile::{closure#4}>::{closure#0}> as core::ops::drop::Drop>::drop']);
     for (const name of ['<exact_game_input::hub::Hub>::raw_into', 'core::ptr::drop_glue::<exact_game_input::hub::Hub>', '<exact_game_session::devices::Devices as exact_game_session::devices::Rules>::replaced', 'exact_game_session::devices::units', '<exact_game_session::Session>::held', '<exact_game_session::Session>::device']) {
       assert.throws(() => assertNoDeviceRules('drift', [name]), /drift takes no device events and its wasm links the device rules \(1 functions\)/);
     }
@@ -36,7 +38,7 @@ describe('a page links none of the device rules', () => {
 
   test('each game\'s page under the pinned nightly and under stable links none of them', async () => {
     const pages = await built(required(NIGHTLY));
-    assert.equal(pages.length, 6);
+    assert.equal(pages.length, 2 * Object.keys(PAGES).length);
     for (const [page, wasm] of pages) assertNoDeviceRules(page, wasmNames(wasm));
   });
 

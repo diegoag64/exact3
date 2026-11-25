@@ -53,7 +53,7 @@ test('comparison includes removed rows and refuses a ledger from another format'
   assert.throws(() => compareLedger(now, { ...before, version: 0 }), /version/);
   assert.throws(() => compareLedger(now, { ...before, total: before.total + 1 }), /ledger row sum/);
   assert.deepEqual(compareLedger(now, null), null);
-  assert.throws(() => compareLedger(now, undefined, 'nightly'), /no recorded ledger for nightly; fix: build this page once with --record-ledger/);
+  assert.throws(() => compareLedger(now, undefined, 'nightly', 'bun game/web/build.mjs --game a --record'), /no recorded ledger for nightly; fix: run bun game\/web\/build\.mjs --game a --record, which records this delivery's/);
 });
 
 test('an empty module has only its header and no invented function', () => {

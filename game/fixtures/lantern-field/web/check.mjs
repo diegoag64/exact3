@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { chromium as choose } from '../../../../tools/browser/launch.mjs';
-import { serve } from '../../../web/build.mjs';
 import { call } from '../../../web/tests/browser.mjs';
-import { Steps, limits } from '../../../web/tests/steps.mjs';
+import { checkPage } from '../../../web/tests/page.mjs';
 
-const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
-const only = process.argv.includes('--toolchain') ? process.argv[process.argv.indexOf('--toolchain') + 1] : '';
 const cleanRefusal = value => String(value)
   .split('\n')[0]
   .replace(/^(?:(?:page\.)?evaluate:\s*|Error:\s*)+/, '')
@@ -236,55 +230,14 @@ async function runProfile(browser, origin, profile) {
   }
 }
 
-const steps = new Steps(''), started = performance.now();
-let server, directory, child;
-const run = args => steps.step(args.join(' '), 'command to exit successfully', limits.build, async () => {
-  child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...process.env, GAME_WEB_DIST: directory, CARGO_BUILD_JOBS: '4' } });
-  assert.equal(await child.exited, 0, args.join(' '));
-  child = undefined;
+// Each profile's refusals show the development build's sentences; the vignette is read on each.
+await checkPage('lantern-field', {
+  check: runProfile,
+  agree: results => {
+    for (const profile of ['nightly', 'stable']) if (results.development && results[profile]) assert.deepEqual(results[profile].sentences, results.development.sentences, `${profile} capability refusals match development`);
+  },
+  summary: results => {
+    const each = key => Object.fromEntries(Object.entries(results).map(([profile, result]) => [profile, result[key]]));
+    return { counters: each('counters'), post: each('post'), cases: CASES.length };
+  },
 });
-
-try {
-  await mkdir('game/fixtures/lantern-field/web/dist', { recursive: true });
-  directory = await mkdtemp(resolve('game/fixtures/lantern-field/web/dist/run-'));
-  const selected = choose({ needs: ['gpu'] });
-  assert(!selected.unavailable, selected.unavailable);
-  server = serve(0, directory);
-  const origin = `http://127.0.0.1:${server.port}`;
-  const results = {};
-  const plans = only === 'development'
-    ? [['development', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--development', '--check']]]
-    : only === 'nightly'
-    ? [['nightly', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--check', ...(seed ? ['--seed', seed] : [])]]]
-    : only === 'stable'
-      ? [['stable', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--toolchain', 'stable', '--check', ...(seed ? ['--seed', seed] : [])]]]
-      : [
-          ['development', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--development', '--check']],
-          ['nightly', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--check', ...(seed ? ['--seed', seed] : [])]],
-          ['stable', ['bun', 'game/web/build.mjs', '--game', 'lantern-field', '--toolchain', 'stable', '--check', ...(seed ? ['--seed', seed] : [])]],
-        ];
-  for (const [profile, cmd] of plans) {
-    await run(cmd);
-    const browser = await steps.launch(selected.executable, profile);
-    results[profile] = await steps.group(`${profile}.refusals`, () => runProfile(browser, origin, profile));
-    await steps.close(profile);
-  }
-  if (results.development && results.nightly) {
-    assert.deepEqual(results.nightly.sentences, results.development.sentences, 'nightly capability refusals match development');
-  }
-  if (results.development && results.stable) {
-    assert.deepEqual(results.stable.sentences, results.development.sentences, 'stable capability refusals match development');
-  }
-  const post = Object.fromEntries(Object.entries(results).map(([profile, result]) => [profile, result.post]));
-  const counters = Object.fromEntries(Object.entries(results).map(([profile, result]) => [profile, result.counters]));
-  console.log(JSON.stringify({ counters, status: 'PASS', seed, profiles: Object.keys(results), post, cases: CASES.length, elapsedMs: Math.round(performance.now() - started) }));
-} catch (error) {
-  console.error(JSON.stringify({ status: 'FAIL', seed, reason: String(error) }));
-  process.exitCode = 1;
-} finally {
-  if (steps.child || steps.directory) await steps.close('cleanup');
-  if (child) { child.kill('SIGKILL'); await child.exited; }
-  server?.stop(true);
-  if (directory) await rm(directory, { recursive: true, force: true });
-}
-process.exit(process.exitCode ?? 0);

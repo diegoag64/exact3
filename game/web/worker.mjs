@@ -118,7 +118,7 @@ async function dispatch(data) {
       const module = await WebAssembly.compileStreaming(fetch(new URL('./fixture.wasm', import.meta.url)));
       const binding = bindEncoder(await request(), module, { request });
       ({ wasm, pointer, device, draw: submitFrame } = binding);
-      const args = encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);
+      const args = encode(PAGE_START, argumentsShape);
       const bytes = new Uint8Array(args.length + 8); bytes.set(args); new DataView(bytes.buffer).setBigUint64(args.length, seed, true);
       put(bytes); invoke('make');
       // Only a game that registers sound fetches it (`SOUND` is the build's).

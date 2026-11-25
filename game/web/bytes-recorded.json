@@ -22,5 +22,15 @@
   "sounding-stable": {
     "total": 234973,
     "grow": []
+  },
+  "belfry-nightly": {
+    "total": 290447,
+    "grow": []
+  },
+  "belfry-stable": {
+    "total": 330716,
+    "grow": [
+      {"bytes": 679, "for": "tile cutouts and one placement for text and numbers, from the 2D lane merged after this page was first recorded"}
+    ]
   }
 }

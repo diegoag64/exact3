@@ -27,15 +27,9 @@ import {
   assertSeed,
   NIGHTLY,
   CEILING,
-  LANTERN_CEILING,
-  SPATIAL_ALLOWANCES,
+  TIERS,
   selectGame,
-  assertOrderedSpatialOnly,
   assertNoNames,
-  namesHeld,
-  namesHeldStable,
-  lanternNamesHeld,
-  lanternNamesHeldStable,
   bundleJs,
   stripRingFixture,
   assertWorkerWasmUrl,
@@ -48,6 +42,8 @@ import {
   AUDIO_LIST,
   assertNoCheckOnly,
   assertHeard,
+  pageSeams,
+  games,
 } from '../build.mjs';
 
 test('build help spellings print usage without building', async () => {
@@ -133,7 +129,7 @@ describe('delivery byte table', () => {
 });
 
 test('all refusal tables parse every declaration and refuse missing or duplicate codes', async () => {
-  const parsed = await Promise.all(refusalSources.map(async ([p, n]) => [p, await readFile(p, 'utf8'), n]));
+  const parsed = await Promise.all(refusalSources(games['lantern-field']).map(async ([p, n]) => [p, await readFile(p, 'utf8'), n]));
   const tables = parsed.map(([, s, n]) => refusalTable(s, n));
   const combined = Object.assign({}, ...tables);
   assert.equal(Object.keys(combined).length, tables.reduce((a, t) => a + Object.keys(t).length, 0), 'codes unique across all crates');
@@ -164,7 +160,7 @@ test('typed refusal receipts decode integers, signed, hex, nested, formats, text
   const { decodeRefusal } = await import('../refusal.mjs');
   const table = Object.assign(
     {},
-    ...(await Promise.all(refusalSources.map(async ([p, n]) => refusalTable(await readFile(p, 'utf8'), n)))),
+    ...(await Promise.all(refusalSources(games['lantern-field']).map(async ([p, n]) => refusalTable(await readFile(p, 'utf8'), n)))),
   );
   const body = (code, args) => {
     const chunks = [Buffer.from(code)];
@@ -343,8 +339,8 @@ describe('the recorded reading', () => {
     assertRecorded(200_512, row, 'nightly');
   });
   test('refuses a missing row, naming the row to add, and a seeded grow entry that is not one', () => {
-    assert.equal(recordedRow({ nightly: row }, 'nightly', 5), row);
-    assert.throws(() => recordedRow({ stable: row }, 'nightly', 195_000), /has no "nightly" row; fix: add "nightly": \{"total": 195000, "grow": \[\]\}/);
+    assert.equal(recordedRow({ nightly: row }, 'nightly', 'its command'), row);
+    assert.throws(() => recordedRow({ stable: row }, 'nightly', 'bun game/web/build.mjs --game a --record'), /has no "nightly" row; fix: run bun game\/web\/build\.mjs --game a --record, which records this reading as its row/);
     for (const entry of [{ bytes: 0, for: 'x' }, { bytes: 1.5, for: 'x' }, { bytes: '3', for: 'x' }, { bytes: 3, for: ' ' }, { bytes: 3, for: 5 }, { bytes: 3 }]) {
       assert.throws(() => recordedRow({ nightly: { total: 1, grow: [entry] } }, 'nightly', 1), /grow entry needs a positive integer of bytes and a sentence/, JSON.stringify(entry));
     }
@@ -356,66 +352,37 @@ describe('the recorded reading', () => {
   test('holds the ceiling itself once the record is under it', () => {
     assert.throws(() => assertRecorded(CEILING + 10, { total: CEILING, grow: [{ bytes: 20, for: 'a seeded entry' }] }, 'nightly'), /over the ceiling of 163840/);
     assertRecorded(CEILING + 10, { total: CEILING + 1, grow: [{ bytes: 20, for: 'above the ceiling the record alone holds' }] }, 'nightly');
-    assert.throws(() => assertRecorded(LANTERN_CEILING + 1, { total: LANTERN_CEILING, grow: [{ bytes: 10, for: 'a seeded entry' }] }, 'lantern-field', LANTERN_CEILING), new RegExp(`over the ceiling of ${LANTERN_CEILING}`));
-    assertRecorded(LANTERN_CEILING, { total: LANTERN_CEILING, grow: [] }, 'lantern-field', LANTERN_CEILING);
+    assert.throws(() => assertRecorded(TIERS.capabilities.ceiling + 1, { total: TIERS.capabilities.ceiling, grow: [{ bytes: 10, for: 'a seeded entry' }] }, 'lantern-field', TIERS.capabilities.ceiling), new RegExp(`over the ceiling of ${TIERS.capabilities.ceiling}`));
+    assertRecorded(TIERS.capabilities.ceiling, { total: TIERS.capabilities.ceiling, grow: [] }, 'lantern-field', TIERS.capabilities.ceiling);
   });
 });
 
-describe('game selection, spatial allowance and lantern-field checks', () => {
-  test('selects drift by default, accepts lantern-field with its own stable row, and refuses an unknown game', async () => {
-    assert.equal(selectGame([]).name, 'drift');
-    const lf = selectGame(['--game', 'lantern-field']);
-    assert.equal(lf.name, 'lantern-field');
-    assert.equal(lf.recordKind({ nightly: true, kind: 'nightly' }), 'lantern-field');
-    assert.equal(lf.recordKind({ nightly: false, kind: 'stable' }), 'lantern-field-stable');
-    assert.equal(lf.recordKind({ nightly: false, kind: null }), null);
+describe('game selection and allowances', () => {
+  test('selects a game by name or directory, keeps its record rows, and refuses no game or an unknown one', async () => {
+    await assert.rejects(selectGame([]), /no game named; fix: pass --game /);
+    const lf = await selectGame(['--game', 'lantern-field']);
+    assert.deepEqual([lf.name, lf.ceiling, lf.record], ['lantern-field', TIERS.capabilities.ceiling, { nightly: 'lantern-field', stable: 'lantern-field-stable' }]);
+    assert.equal((await selectGame(['--game', 'game/fixtures/lantern-field/'])).name, 'lantern-field');
     const records = JSON.parse(await readFile('game/web/bytes-recorded.json', 'utf8'));
-    const stableRow = recordedRow(records, 'lantern-field-stable', 250_000);
+    const stableRow = recordedRow(records, 'lantern-field-stable', 'its command');
     const stableLimit = stableRow.total + stableRow.grow.reduce((n, g) => n + g.bytes, 0);
-    assertRecorded(stableLimit, stableRow, 'lantern-field-stable', LANTERN_CEILING);
+    assertRecorded(stableLimit, stableRow, 'lantern-field-stable', lf.ceiling);
     assert.throws(
-      () => assertRecorded(stableLimit + 513, stableRow, 'lantern-field-stable', LANTERN_CEILING),
+      () => assertRecorded(stableLimit + 513, stableRow, 'lantern-field-stable', lf.ceiling),
       /over its record/,
       'a seeded stable lantern-field build over its row is refused',
     );
-    assert.throws(() => selectGame(['--game', 'other']), /unknown game "other"; fix: pass --game drift, --game lantern-field, --game sounding/);
+    await assert.rejects(selectGame(['--game', 'other']), /unknown game "other"; fix: pass --game .*lantern-field.*the directory of a page\.mjs/);
   });
 
-  test('allows only spatial ordered maps on lantern-field and refuses grown spatial or non-spatial rows', () => {
-    const spatial = [
-      'alloc::collections::btree::map::BTreeMap<[i32; 3], exact_game_spatial::members::Members>::insert',
-      'alloc::collections::btree::map::BTreeMap<i32, u32>::remove',
-      'alloc::collections::btree::node::slice_insert::<[i32; 3]>',
-      'alloc::collections::btree::node::move_to_slice::<[i32; 3]>',
-    ];
-    assert.doesNotThrow(() => assertOrderedSpatialOnly(spatial));
-    assert.throws(
-      () => assertOrderedSpatialOnly([...spatial, 'alloc::collections::btree::map::BTreeMap<u32, u32>::insert']),
-      /non-spatial ordered map bodies linked:.*BTreeMap<u32, u32>::insert/,
-    );
-    assert.doesNotThrow(() => assertKindCeilings({ 'ordered map': { bytes: (SPATIAL_ALLOWANCES.nightly.ordered ?? 12_000) } }, SPATIAL_ALLOWANCES.nightly));
-    assert.throws(
-      () => assertKindCeilings({ 'ordered map': { bytes: (SPATIAL_ALLOWANCES.nightly.ordered ?? 12_000) + 1 } }, SPATIAL_ALLOWANCES.nightly),
-      /ordered map function bodies/,
-      'a seeded ordered-map growth over the spatial allowance is refused',
-    );
-    assert.doesNotThrow(() => assertKindCeilings({
-      'ordered map': { bytes: (SPATIAL_ALLOWANCES.stable.ordered ?? 12_000) },
-      'slice sort': { bytes: SPATIAL_ALLOWANCES.stable.sort },
-      'float formatting': { bytes: SPATIAL_ALLOWANCES.stable.float },
-    }, SPATIAL_ALLOWANCES.stable));
-    assert.throws(
-      () => assertKindCeilings({ 'ordered map': { bytes: (SPATIAL_ALLOWANCES.stable.ordered ?? 12_000) + 1 } }, SPATIAL_ALLOWANCES.stable),
-      /ordered map function bodies/,
-    );
-    assert.throws(
-      () => assertKindCeilings({ 'slice sort': { bytes: SPATIAL_ALLOWANCES.stable.sort + 1 } }, SPATIAL_ALLOWANCES.stable),
-      /slice sort function bodies/,
-    );
-    assert.throws(
-      () => assertKindCeilings({ 'float formatting': { bytes: SPATIAL_ALLOWANCES.stable.float + 1 } }, SPATIAL_ALLOWANCES.stable),
-      /float formatting function bodies/,
-    );
+  test('a page\'s allowances by toolchain hold its kinds, and a seeded growth over one is refused', async () => {
+    const { allowances } = await selectGame(['--game', 'lantern-field']);
+    assert.doesNotThrow(() => assertKindCeilings({ 'ordered map': { bytes: 12_000 } }, allowances.nightly));
+    assert.throws(() => assertKindCeilings({ 'ordered map': { bytes: 12_001 } }, allowances.nightly), /ordered map function bodies/);
+    assert.doesNotThrow(() => assertKindCeilings({ 'slice sort': { bytes: allowances.stable.sort }, 'float formatting': { bytes: allowances.stable.float } }, allowances.stable));
+    assert.throws(() => assertKindCeilings({ 'slice sort': { bytes: allowances.stable.sort + 1 } }, allowances.stable), /slice sort function bodies/);
+    assert.throws(() => assertKindCeilings({ 'float formatting': { bytes: allowances.stable.float + 1 } }, allowances.stable), /float formatting function bodies/);
+    assert.throws(() => assertKindCeilings({ 'float formatting': { bytes: 1 } }, allowances.nightly), /float formatting function bodies/);
   });
 });
 
@@ -423,7 +390,7 @@ test('both delivery wasms hold no name the sidecar owns but those listed, and a 
   const fixture = await readFile('game/web/dist/fixture.wasm');
   const names = JSON.parse(await readFile('game/web/dist/names.json', 'utf8'));
   const fixtureMeta = JSON.parse(await readFile('game/web/dist/bytes.json', 'utf8'));
-  const driftHeld = fixtureMeta.toolchain.name === 'stable' ? namesHeldStable : namesHeld;
+  const drift = await selectGame(['--game', 'drift']), driftHeld = drift.namesHeld[fixtureMeta.toolchain.name === 'stable' ? 'stable' : 'nightly'];
   assert(Object.values(names).includes('Drifter') && Object.values(names).includes('Pressed'), 'the sidecar names types and variants');
   assertNoNames(fixture, names, driftHeld);
   assert.throws(() => assertNoNames(Buffer.concat([fixture, Buffer.from('Glow')]), names, driftHeld), /holds names the sidecar owns: .*Glow/);
@@ -432,7 +399,7 @@ test('both delivery wasms hold no name the sidecar owns but those listed, and a 
   const lfFixture = await readFile('game/fixtures/lantern-field/web/dist/fixture.wasm');
   const lfNames = JSON.parse(await readFile('game/fixtures/lantern-field/web/dist/names.json', 'utf8'));
   const lfMeta = JSON.parse(await readFile('game/fixtures/lantern-field/web/dist/bytes.json', 'utf8'));
-  const lfHeld = lfMeta.toolchain.name === 'stable' ? lanternNamesHeldStable : lanternNamesHeld;
+  const lf = await selectGame(['--game', 'lantern-field']), lfHeld = lf.namesHeld[lfMeta.toolchain.name === 'stable' ? 'stable' : 'nightly'];
   assert(Object.values(lfNames).includes('Lantern') && Object.values(lfNames).includes('Moth'), 'lantern-field sidecar names its types');
   assertNoRefusalSentences(lfFixture);
   assertNoNames(lfFixture, lfNames, lfHeld);
@@ -444,12 +411,8 @@ test('both delivery wasms hold no name the sidecar owns but those listed, and a 
   assert.throws(
     () => assertNoNames(lfFixture, lfNames, [...lfHeld, 'BellRing']),
     /against the list/,
-    'a stale name in lanternNamesHeld is refused',
+    'a stale name in the page\'s namesHeld is refused',
   );
-  assert.deepEqual(selectGame([]).namesHeld({ nightly: true }), namesHeld);
-  assert.deepEqual(selectGame([]).namesHeld({ nightly: false }), namesHeldStable);
-  assert.deepEqual(selectGame(['--game', 'lantern-field']).namesHeld({ nightly: true }), lanternNamesHeld);
-  assert.deepEqual(selectGame(['--game', 'lantern-field']).namesHeld({ nightly: false }), lanternNamesHeldStable);
 });
 
 describe('stable delivery name checking through the build path', () => {
@@ -474,14 +437,15 @@ describe('stable delivery name checking through the build path', () => {
   };
 
   test('refuses a sidecar name seeded into the stable lantern-field wasm through build.mjs', async () => {
+    const lfHeldStable = (await selectGame(['--game', 'lantern-field'])).namesHeld.stable;
     const clean = await runBuild(['--game', 'lantern-field', '--toolchain', 'stable', '--check'], async dir => {
       const lfNames = JSON.parse(await readFile(join(dir, 'names.json'), 'utf8'));
       const lfWasm = await readFile(join(dir, 'fixture.wasm'));
       assert(Object.values(lfNames).includes('BellRing'), 'BellRing is owned by the lantern-field sidecar');
       assert.throws(
-        () => assertNoNames(lfWasm, lfNames, [...lanternNamesHeldStable, 'BellRing']),
+        () => assertNoNames(lfWasm, lfNames, [...lfHeldStable, 'BellRing']),
         /against the list/,
-        'a stale name in lanternNamesHeldStable is refused',
+        'a stale name in the stable namesHeld is refused',
       );
     });
     assert.equal(clean.code, 0, `clean stable lantern-field build failed:\n${clean.err}`);
@@ -491,14 +455,15 @@ describe('stable delivery name checking through the build path', () => {
   }, 120_000);
 
   test('refuses a sidecar name seeded into the stable drift wasm through build.mjs', async () => {
+    const driftHeldStable = (await selectGame(['--game', 'drift'])).namesHeld.stable;
     const clean = await runBuild(['--game', 'drift', '--toolchain', 'stable', '--check'], async dir => {
       const names = JSON.parse(await readFile(join(dir, 'names.json'), 'utf8'));
       const wasm = await readFile(join(dir, 'fixture.wasm'));
       assert(Object.values(names).includes('Glow'), 'Glow is owned by the drift sidecar');
       assert.throws(
-        () => assertNoNames(wasm, names, [...namesHeldStable, 'Glow']),
+        () => assertNoNames(wasm, names, [...driftHeldStable, 'Glow']),
         /against the list/,
-        'a stale name in namesHeldStable is refused',
+        'a stale name in the stable namesHeld is refused',
       );
     });
     assert.equal(clean.code, 0, `clean stable drift build failed:\n${clean.err}`);
@@ -533,7 +498,7 @@ describe('delivery JavaScript bundling and minification', () => {
     const builtWorker = await readFile('game/web/dist/worker.mjs', 'utf8');
     assertMinifiedJs('host.mjs', builtHost);
     assertMinifiedJs('worker.mjs', builtWorker);
-    const seeded = await runBuild(['--check', '--seed-unminified']);
+    const seeded = await runBuild(['--game', 'drift', '--check', '--seed-unminified']);
     try {
       assert.notEqual(seeded.code, 0, 'delivery build with --seed-unminified must fail');
       assert.match(seeded.err, /is not minified/);
@@ -683,6 +648,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'package.json',
       'game/web/build.mjs',
       'game/web/build-ledger.mjs',
+      'game/web/pages.mjs',
       'game/post/tests/linked.mjs',
       'game/web/host.mjs',
       'game/web/worker.mjs',
@@ -699,6 +665,9 @@ describe('delivery JavaScript bundling and minification', () => {
       'gpu/ring/tests/wasm-bytes.mjs',
       'gpu/web/shared/replies.mjs',
     ];
+    // The build reads the workspace's members and their page descriptions as it loads.
+    const members = Bun.TOML.parse(await readFile('game/Cargo.toml', 'utf8')).workspace.members;
+    filesToCopy.push('game/Cargo.toml', ...members.map(m => `game/${m}/Cargo.toml`), ...Object.values(games).map(g => `${g.dir}/page.mjs`));
     const stage = async root => {
       for (const rel of filesToCopy) {
         await mkdir(dirname(join(root, rel)), { recursive: true });
@@ -781,8 +750,8 @@ describe('delivery JavaScript bundling and minification', () => {
   });
 
   test('two delivery builds in two distinct directories are byte-identical and carry pre-minification attribution', async () => {
-    const a = await runBuild(['--check']);
-    const b = await runBuild(['--check']);
+    const a = await runBuild(['--game', 'drift', '--check']);
+    const b = await runBuild(['--game', 'drift', '--check']);
     try {
       assert.equal(a.code, 0, `build A failed:\n${a.err}`);
       assert.equal(b.code, 0, `build B failed:\n${b.err}`);
@@ -812,13 +781,15 @@ describe('delivery JavaScript bundling and minification', () => {
 
   test('development build ships unbundled source modules and refuses a seeded bundled list', async () => {
     assert.throws(() => assertUnbundledDev(['fixture.wasm', 'index.html', 'host.mjs', 'worker.mjs'], ['host.mjs', 'ring/ring.mjs']), /must stay unbundled; missing: ring\/ring\.mjs/);
-    const dev = await runBuild(['--development']);
+    const dev = await runBuild(['--game', 'drift', '--development']);
     try {
       assert.equal(dev.code, 0, `dev build failed:\n${dev.err}`);
       const table = JSON.parse(await readFile(join(dev.dir, 'bytes.json'), 'utf8'));
       assert(table.files.some(f => f.file === 'ring/ring.mjs'), 'development ships ring/ring.mjs');
       assert(table.files.some(f => f.file === 'wire.mjs'), 'development ships wire.mjs');
-      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), soundGate(await readFile('game/web/host.mjs', 'utf8'), false));
+      const sources = { './host.mjs': await readFile('game/web/host.mjs', 'utf8'), './worker.mjs': await readFile('game/web/worker.mjs', 'utf8') };
+      pageSeams(sources, await selectGame(['--game', 'drift']));
+      assert.equal(await readFile(join(dev.dir, 'host.mjs'), 'utf8'), soundGate(sources['./host.mjs'], false));
       assert.equal(await readFile(join(dev.dir, 'ring/ring.mjs'), 'utf8'), await readFile('gpu/ring/ring.mjs', 'utf8'));
     } finally {
       await rm(dev.dir, { recursive: true, force: true });

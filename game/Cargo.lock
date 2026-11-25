@@ -498,6 +498,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-belfry"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-audio",
+ "exact-game-camera",
+ "exact-game-clips",
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-input",
+ "exact-game-native",
+ "exact-game-physics-kinematic",
+ "exact-game-render-core",
+ "exact-game-replay",
+ "exact-game-scenario",
+ "exact-game-spatial",
+ "exact-game-tiles",
+ "exact-game-web",
+ "exact-game-web-sound",
+]
+
+[[package]]
 name = "exact-game-bench"
 version = "0.1.0"
 dependencies = [
