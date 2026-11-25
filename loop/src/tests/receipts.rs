@@ -363,6 +363,107 @@ fn a_worktree_deletion_and_its_index_removal_invalidate_the_reader() {
 }
 
 #[test]
+fn a_declared_ignored_input_does_not_change_the_candidate_tree() {
+    let repo = fixture(false);
+    let input = "target/source/input.txt";
+    let table = repo
+        .units_text()
+        .replace("test -s leaf/src/lib.rs", &format!("test -s {input}"))
+        .replace("paths = [\"data/leaf.txt\"]", "paths = [\"data/leaf.txt\", \"target/source\"]")
+        .replace("package = \"app\"", "package = \"app\"\npaths = [\".\"]");
+    repo.write_units(&table);
+    repo.commit();
+    let root = repo.directory.path();
+    let base = process::capture(root, &["git", "rev-parse", "HEAD"], &[], None).unwrap();
+    repo.write("data/leaf.txt", "candidate edit\n");
+    repo.commit();
+    let clean = tempfile::tempdir().unwrap();
+    repo.command(&["git", "clone", "-q", ".", clean.path().to_str().unwrap()]);
+    let (integration, _) = crate::gate::tree_id(clean.path(), None).unwrap();
+
+    repo.write(input, "installed\n");
+    let mut options = repo.options();
+    options.base = base.trim().to_string();
+    let verdict = gate(&options);
+    assert!(verdict.passed, "{verdict:?}");
+    assert_eq!(
+        (&verdict.changed[..], verdict.tree.as_deref()),
+        (&["data/leaf.txt".to_string()][..], Some(integration.as_str())),
+        "changed paths and integration tree must agree with the candidate commit"
+    );
+    assert_eq!(reuse(&verdict), [false, false]);
+    assert_eq!(reuse(&gate(&options)), [true, true]);
+    repo.write(input, "updated\n");
+    let changed_input = gate(&options);
+    assert!(changed_input.passed, "{changed_input:?}");
+    assert_eq!(reuse(&changed_input), [false, true]);
+    assert_eq!(reuse(&gate(&options)), [true, true]);
+
+    let installed_only = repo.gate();
+    assert!(installed_only.passed, "{installed_only:?}");
+    assert!(installed_only.changed.is_empty());
+    assert!(installed_only.passed_units.is_empty());
+
+    repo.write("leaf/untracked.txt", "untracked\n");
+    let untracked = repo.gate();
+    assert!(untracked.passed, "{untracked:?}");
+    assert_eq!(untracked.changed, ["leaf/untracked.txt"]);
+    assert_ne!(untracked.tree.as_deref(), Some(integration.as_str()));
+    fs::remove_file(root.join("leaf/untracked.txt")).unwrap();
+
+    repo.command(&["git", "add", "-f", input]);
+    repo.commit();
+    repo.write(input, "tracked edit\n");
+    let tracked = repo.gate();
+    assert!(tracked.passed, "{tracked:?}");
+    assert_eq!(tracked.changed, [input]);
+}
+
+#[test]
+fn a_unit_that_changes_its_declared_ignored_input_earns_no_receipt() {
+    let repo = fixture(false);
+    let input = "target/source/input.txt";
+    let table = repo
+        .units_text()
+        .replace("test -s leaf/src/lib.rs", &format!("printf changed > {input}"))
+        .replace("paths = [\"data/leaf.txt\"]", "paths = [\"data/leaf.txt\", \"target/source\"]");
+    repo.write_units(&table);
+    repo.commit();
+    repo.write("data/leaf.txt", "candidate edit\n");
+    repo.write(input, "installed\n");
+
+    let verdict = repo.gate();
+    assert!(!verdict.passed, "{verdict:?}");
+    assert_eq!(verdict.changed, ["data/leaf.txt"]);
+    assert_eq!(verdict.failures.len(), 1, "{verdict:?}");
+    assert_eq!(verdict.failures[0].unit, "tree-changed");
+    assert!(verdict.failures[0].reason.contains(input), "{verdict:?}");
+    assert_eq!(repo.receipts(), 0);
+}
+
+#[test]
+fn a_unit_cannot_write_another_blocking_rows_ignored_input() {
+    let repo = Repo::new();
+    let input = "target/generated/input.txt";
+    repo.write(input, "settled\n");
+    repo.write_units(&format!(
+        "---\ncheck = 'printf changed > {input}'\ngate = true\nbudget_ms = 1000\npackage = 'app'\n---\ncheck = 'grep -qx settled {input}'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['{input}']\n---\ncheck = 'true'\ngate = false\npackage = 'spare'\n",
+    ));
+    repo.commit();
+    repo.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
+
+    let verdict = repo.gate();
+    assert!(!verdict.passed, "{verdict:?}");
+    assert_eq!(verdict.cost.units_run, 1, "{verdict:?}");
+    assert_eq!(verdict.unit_times[0].unit, "row-000", "{verdict:?}");
+    assert!(
+        verdict.failures.iter().any(|f| f.unit == "tree-changed" && f.reason.contains(input)),
+        "{verdict:?}"
+    );
+    assert_eq!(repo.receipts(), 0);
+}
+
+#[test]
 fn ignored_descendants_are_inputs_of_a_declared_directory() {
     let repo = Repo::new();
     repo.write(".gitignore", "target/\ndata/readings/\n");
@@ -390,4 +491,164 @@ fn ignored_descendants_are_inputs_of_a_declared_directory() {
     }
     repo.write(path, "settled\n");
     assert_eq!(all(&repo).cost.units_reused, 1);
+}
+
+#[test]
+fn ignored_links_require_a_fingerprinted_target_for_the_reader() {
+    use std::os::unix::fs::symlink;
+
+    let mut missed = Vec::new();
+    for location in ["outside", "unlisted", "another reader"] {
+        let repo = Repo::new();
+        let outside = tempfile::tempdir().unwrap();
+        let root = repo.directory.path();
+        let link = "target/installed/link.txt";
+        let target = match location {
+            "outside" => outside.path().join("input.txt"),
+            "unlisted" => root.join("target/input.txt"),
+            _ => root.join("app/input.txt"),
+        };
+        fs::create_dir_all(root.join("target/installed")).unwrap();
+        fs::write(&target, "settled\n").unwrap();
+        repo.write_units(&format!(
+            "---\ncheck = 'grep -qx settled {link}'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['{link}']\n---\ncheck = 'true'\ngate = false\npackage = 'app'\n---\ncheck = 'true'\ngate = false\npackage = 'spare'\n",
+        ));
+        repo.commit();
+        symlink(&target, root.join(link)).unwrap();
+
+        let mut options = repo.options();
+        options.all = true;
+        let first = gate(&options);
+        fs::write(target, "changed\n").unwrap();
+        let second = gate(&options);
+        for verdict in [&first, &second] {
+            if verdict.passed
+                || verdict.cost.units_run != 0
+                || verdict.cost.units_reused != 0
+                || !verdict.failures.iter().any(|f| f.reason.contains(link))
+            {
+                missed.push(format!(
+                    "{location}: passed = {}, ran = {}, reused = {}, failures = {:?}",
+                    verdict.passed,
+                    verdict.cost.units_run,
+                    verdict.cost.units_reused,
+                    verdict.failures
+                ));
+            }
+        }
+        if repo.receipts() > 0 {
+            missed.push(format!("{location}: wrote {} receipts", repo.receipts()));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn an_ignored_link_keys_a_readers_resolved_file() {
+    use std::os::unix::fs::symlink;
+
+    let repo = Repo::new();
+    let root = repo.directory.path();
+    repo.write("leaf/settled.txt", "settled\n");
+    repo.write("leaf/stale.txt", "stale\n");
+    let link = "target/installed/link.txt";
+    let choice = root.join("target/installed/choice.txt");
+    fs::create_dir_all(choice.parent().unwrap()).unwrap();
+    symlink("../../leaf/settled.txt", &choice).unwrap();
+    symlink("choice.txt", root.join(link)).unwrap();
+    let write_check = |check: &str| {
+        repo.write_units(&format!(
+            "---\ncheck = '{check}'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['{link}']\n---\ncheck = 'true'\ngate = false\npackage = 'app'\n---\ncheck = 'true'\ngate = false\npackage = 'spare'\n",
+        ));
+    };
+    let check = format!("grep -qx settled {link}");
+    write_check(&check);
+    repo.commit();
+    assert_eq!(all(&repo).cost.units_run, 1);
+    assert_eq!(all(&repo).cost.units_reused, 1);
+
+    fs::remove_file(&choice).unwrap();
+    symlink("../../leaf/stale.txt", &choice).unwrap();
+    let mut options = repo.options();
+    options.all = true;
+    let verdict = gate(&options);
+    assert_eq!(verdict.cost.units_reused, 0, "stale receipt after resolving to another file");
+    assert_eq!(verdict.cost.units_run, 1, "{verdict:?}");
+    assert!(!verdict.passed, "{verdict:?}");
+    assert_eq!(repo.receipts(), 1);
+
+    fs::remove_file(&choice).unwrap();
+    symlink("../../leaf/settled.txt", &choice).unwrap();
+    write_check(&format!("{check} && ln -sfn ../../leaf/stale.txt target/installed/choice.txt"));
+    let changed = gate(&options);
+    assert_eq!(changed.cost.units_run, 1, "{changed:?}");
+    assert!(!changed.passed, "{changed:?}");
+    assert!(
+        changed.failures.iter().any(|f| f.unit == "tree-changed" && f.reason.contains(link)),
+        "{changed:?}"
+    );
+    assert_eq!(repo.receipts(), 1);
+}
+
+#[test]
+fn ignored_workspace_control_files_key_cargo_readers() {
+    let repo = Repo::new();
+    let path = ".cargo/config.toml";
+    let config = |setting: &str| format!("[env]\nFIXTURE_COMPILER_SETTING = {setting:?}\n");
+    repo.write(".gitignore", "target/\n/.cargo/\n");
+    repo.write(path, &config("settled"));
+    repo.write(
+        "app/src/lib.rs",
+        "#[test] fn takes_setting() { assert_eq!(env!(\"FIXTURE_COMPILER_SETTING\"), \"settled\", \"fixture compiler setting\"); }\n",
+    );
+    repo.write_units(
+        "---\ncheck = 'true # captures config'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['.cargo']\n---\ncheck = 'cargo test -p app'\ngate = true\nbudget_ms = 1000\npackage = 'app'\n---\ncheck = 'true'\ngate = false\npackage = 'spare'\n",
+    );
+    repo.commit();
+    assert_eq!(all(&repo).cost.units_run, 2);
+    assert_eq!(all(&repo).cost.units_reused, 2);
+
+    repo.write(path, &config("changed"));
+    let mut options = repo.options();
+    options.all = true;
+    let verdict = gate(&options);
+    assert_eq!(verdict.cost.units_reused, 0, "stale Cargo receipt: {:?}", verdict.cost);
+    assert_eq!(verdict.cost.units_run, 2, "{verdict:?}");
+    assert!(
+        verdict.failures.iter().any(|f| f.reason.contains("fixture compiler setting")),
+        "{verdict:?}"
+    );
+}
+
+#[test]
+fn ignored_tables_key_whole_table_readers() {
+    let repo = Repo::new();
+    let unit = "loop/tables/units/local.toml";
+    let copy = "copied/local.toml";
+    let unit_row = "check = 'true # installed'\ngate = false\npaths = ['leaf/src/lib.rs']\n";
+    repo.write(".gitignore", &format!("target/\n/{unit}\n/{copy}\n"));
+    repo.write_units(&format!(
+        "---\ncheck = 'true # captures tables'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['{unit}', '{copy}']\n---\ncheck = 'grep -q settled {unit} && grep -q settled {copy}'\ngate = true\nbudget_ms = 1000\nwhole_tables = true\npaths = ['leaf/src/lib.rs']\n---\ncheck = 'true # app'\ngate = false\npackage = 'app'\n---\ncheck = 'true # spare'\ngate = false\npackage = 'spare'\n",
+    ));
+    let unit_table = format!("{unit_row}# settled\n");
+    let copy_table = "fixture = 'settled'\n";
+    repo.write(unit, &unit_table);
+    repo.write(copy, copy_table);
+    repo.commit();
+    assert_eq!(all(&repo).cost.units_run, 2);
+    assert_eq!(all(&repo).cost.units_reused, 2);
+
+    let mut options = repo.options();
+    options.all = true;
+    let mut missed = Vec::new();
+    for (path, original) in [(unit, unit_table.as_str()), (copy, copy_table)] {
+        repo.write(path, &original.replace("settled", "changed"));
+        let verdict = gate(&options);
+        if !verdict.failures.iter().any(|f| f.unit == "row-001" && f.reason.contains("unit-failed"))
+        {
+            missed.push(format!("{path}: {:?}, failures = {:?}", verdict.cost, verdict.failures));
+        }
+        repo.write(path, original);
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
 }

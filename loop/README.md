@@ -298,12 +298,13 @@ before the first launch records an unstarted unit and no run. After a build
 has run, the gate retains its charge and names the unstarted test step.
 
 The tree's identity is the Git tree of the working tree, built through a
-private copy of its index, including untracked unignored files, tracked ignored
-files and ignored files at or beneath input paths declared for blocking rows,
-including paths inherited through their packages. The
-`"."` selector covers the ordinary Git tree without bringing ignored build
-directories into its projection. Every stat field, including ctime
-and mtime nanoseconds, is compared before trusting a recorded object id. A stat
+private copy of its index, including untracked unignored files and tracked
+ignored files. Ignored untracked files at or beneath a blocking row's declared
+input paths, including paths inherited through its packages, enter the receipt
+snapshot and verification. Each unit keys the captured inputs its reader set
+covers. The `"."` selector alone covers the ordinary Git tree. Every stat field,
+including ctime and mtime nanoseconds, is compared
+before trusting a recorded object id. A stat
 mismatch removes that entry from the private index before adding its working
 bytes; restored mtimes and weak Git stat settings cannot hide edits. The private
 index persists through this gate's verification reads, so unchanged dirty inputs
@@ -313,12 +314,13 @@ The next discovery sweeps abandoned directories and preserves every live lock.
 The snapshot never changes the ordinary index's staged entries. Before any
 unit runs, sparse checkouts and assume-unchanged or skip-worktree flags are
 refused with the commands that clear them; an unmerged index is refused.
-The working tree and ordinary index tree are checked after every unit. A
-change fails as `tree-changed`, names the files and stops starting units;
-the rest are `not_started`. Receipts earned before that unit remain valid
-for their original tree. The tree is read again before the verdict, including
-runs that reuse every unit or select none. A unit that
-writes into the tree is fixed by committing its output or ignoring it.
+The gate verifies the working tree, ordinary index tree and declared ignored
+inputs after every unit. A change fails as `tree-changed`, names the files and
+stops starting units. The rest are `not_started`. Receipts earned before that
+unit remain valid for their original tree. The tree is read again before the
+verdict, including runs that reuse every unit or select none. Output written
+during the gate must use an ignored path outside every blocking row's declared
+inputs.
 
 A receipt keys the sorted paths, worktree and index blob ids and modes (or
 absent markers) of the unit's declared
@@ -368,9 +370,9 @@ With receipts and revision results present, let T be tracked files, C working
 files whose full stat identity changed, U selected units, and I their declared
 inputs. One listing per distinct Git tree supplies object ids; those ids are
 shared by receipt and revision readers. Content hashing covers C, not T, and an
-input is hashed once per invocation. Version 8 keys include ignored files under declared directories read by blocking rows, so keys
-differ from a fresh checkout when it lacks those declared inputs. Lockfile graphs are parsed once, unchanged
-control identities skip projection, and each unit visits its own input prefixes.
+unchanged input is hashed at most once per invocation. A row's key differs from
+a fresh checkout when it lacks the row's declared ignored inputs. Lockfile graphs
+are parsed once, unchanged control identities skip projection, and each unit visits its own input prefixes.
 Revision scans reuse unchanged file conclusions by path, object id and checker
 configuration. Rust include checks have the same cache rule. Initial cache
 population and a changed checker or declaration graph require fresh scans.

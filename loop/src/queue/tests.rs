@@ -508,6 +508,65 @@ fn ownership_and_message_refusals_precede_discovery_and_select_no_units() {
 }
 
 #[test]
+fn ignored_declarations_cannot_hide_a_failing_default_check() {
+    let mut missed = Vec::new();
+    for (path, row) in [
+        (
+            "loop/tables/units/local.toml",
+            "check = 'true'\ngate = false\npackage = 'leaf'\n",
+        ),
+        (
+            "copied/local.toml",
+            "[[copy]]\npath = 'leaf'\nfrom = 'fixture'\noracle = 'fixture'\ncheck = 'true'\ngate = false\npackage = 'leaf'\n",
+        ),
+        ("loop/tables/units.toml", "[settings]\nsimulator_limit = 0\n"),
+        ("loop/tables/loop-exception.toml", "name = 'incomplete'\n"),
+    ] {
+        let (repo, options, main) = setup();
+        repo.write(".gitignore", &format!("target/\n/{path}\n"));
+        repo.write(
+            "leaf/src/lib.rs",
+            "#[test] fn validates_leaf() { assert_eq!(1, 2, \"fixture failure\"); }\n",
+        );
+        repo.commit();
+
+        let result = submit_with(&options, |gate, revision| {
+            let file = gate.root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, row).unwrap();
+            integrated_gate(gate, revision, false, None, false)
+        });
+        let gate = &result.gate.as_ref().expect("integrated gate verdict").verdict;
+        let refused_leaf = gate.failures.iter().any(|failure| {
+            failure.unit == "default:leaf" && failure.reason.contains("fixture failure")
+        });
+        let unchanged_main = git(repo.directory.path(), &["rev-parse", "main"]).unwrap() == main;
+        if !refused_leaf || !unchanged_main || result.landed.is_some() {
+            missed.push(format!(
+                "{path}: default check refused = {refused_leaf}, main unchanged = {unchanged_main}, landed = {:?}, failures = {:?}",
+                result.landed, gate.failures
+            ));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn a_verified_tree_with_an_unignored_untracked_file_cannot_land() {
+    let (repo, options, main) = setup();
+    let path = "leaf/untracked.txt";
+    let result = submit_with(&options, |gate, revision| {
+        fs::write(gate.root.join(path), "untracked\n").unwrap();
+        integrated_gate(gate, revision, false, None, false)
+    });
+    assert!(result.gate.as_ref().is_some_and(|gate| gate.verdict.passed), "{result:?}");
+    assert!(!result.passed && result.landed.is_none(), "{result:?}");
+    let reason = &result.failures[0].reason;
+    assert!(reason.contains("integration-tree-mismatch") && reason.contains(path), "{reason}");
+    assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), main);
+}
+
+#[test]
 fn a_gate_pass_without_revision_checks_cannot_land() {
     let (repo, options, main) = setup();
     let result = submit_with(&options, |o, _| {

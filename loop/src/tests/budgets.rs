@@ -738,7 +738,9 @@ fn nested_copy_changes_bound_ancestors_and_reuse_the_same_projection() {
         let trees = crate::gate::tree_id(repo.directory.path(), None).unwrap();
         let inputs = crate::receipt::Inputs::load_with(
             repo.directory.path(),
-            &trees,
+            (&trees.0, &trees.1),
+            &BTreeSet::new(),
+            &Default::default(),
             Instant::now() + Duration::from_secs(30),
             "main",
             &crate::work::Work::default(),

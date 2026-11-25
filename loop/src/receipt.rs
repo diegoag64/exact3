@@ -1,5 +1,5 @@
 //! Input-keyed receipts (LLP 1172.025 B1).
-use crate::tree::digest;
+use crate::tree::{digest, LinkTargets};
 use crate::under;
 use crate::units::{control, file_unit, Unit, Units, SETTINGS};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ pub(crate) mod history;
 // Bump when a passing receipt could mean something different under the new
 // input projection or execution rules. Revision checks use their own cache.
 const GATE_VERSION: &str = "unit-inputs-v12";
-// Receipt compatibility unit-inputs-v12 59cc3cb1f9d338fc942328d901d9784b24e559daed7ff22718e5f2d0fd8e6ef6
+// Receipt compatibility unit-inputs-v12 2652203a7e3ac0472bc5bd64f103ae1721d5805fcee353c703d538537c389e96
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
@@ -116,6 +116,8 @@ pub(crate) fn changed_tools(prior: &ToolDigests, current: &ToolDigests) -> Vec<S
 
 pub(crate) struct Inputs {
     entries: BTreeMap<String, [String; 6]>,
+    ignored: BTreeSet<String>,
+    ignored_links: LinkTargets,
     tables: BTreeMap<String, toml::Value>,
     common: std::sync::OnceLock<BTreeSet<String>>,
     locks: BTreeMap<String, crate::lock::Graph>,
@@ -124,18 +126,22 @@ pub(crate) struct Inputs {
 impl Inputs {
     pub(crate) fn load_with(
         root: &Path,
-        trees: &(String, String),
+        trees: (&str, &str),
+        ignored: &BTreeSet<String>,
+        ignored_links: &LinkTargets,
         deadline: Instant,
         base: &str,
         work: &crate::work::Work,
     ) -> Result<Self, String> {
         let mut inputs = Self {
             entries: BTreeMap::new(),
+            ignored: ignored.clone(),
+            ignored_links: ignored_links.clone(),
             tables: BTreeMap::new(),
             locks: BTreeMap::new(),
             common: std::sync::OnceLock::new(),
         };
-        for (side, tree) in [trees.0.as_str(), trees.1.as_str(), base].into_iter().enumerate() {
+        for (side, tree) in [trees.0, trees.1, base].into_iter().enumerate() {
             let listing = if side == 2 {
                 work.add(|c| c.object_id_lookups += 1);
                 let mut args = vec!["git", "ls-tree", "-r", "-z", tree, "--", "copied"];
@@ -194,17 +200,17 @@ impl Inputs {
         command: &str,
         tools: &str,
         prose: &impl Fn(&str) -> bool,
-    ) -> Key {
+    ) -> Result<Key, String> {
         let budget = unit.budget_ms.unwrap().to_string();
-        let parts = self.input_parts(units, unit, prose);
-        Key {
+        let parts = self.input_parts(units, unit, prose)?;
+        Ok(Key {
             hash: key_hash(command, tools, &budget, &parts),
             gate_version: component(GATE_VERSION),
             command: component(command),
             tools: component(tools),
             budget: component(&budget),
             inputs: digest(parts.iter().map(|p| p.as_bytes())),
-        }
+        })
     }
 
     fn input_parts(
@@ -212,7 +218,7 @@ impl Inputs {
         units: &Units,
         unit: &Unit,
         prose: &impl Fn(&str) -> bool,
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, String> {
         let mut parts = Vec::new();
         let common = self.common.get_or_init(|| {
             self.entries
@@ -253,27 +259,32 @@ impl Inputs {
         if unit.whole_tables {
             names.extend(self.entries.keys().filter(|p| file_unit(p).is_some()).cloned());
         }
-        for path in names {
-            let entries = &self.entries[&path];
-            let values: Vec<_> = if partial(&path) {
-                let value = self.reading(units, unit, &path, &entries[..2], prose);
+        let mut links = Vec::new();
+        let mut fingerprinted = BTreeSet::new();
+        for path in &names {
+            let entries = &self.entries[path];
+            let values: Vec<_> = if partial(path) {
+                let value = self.reading(units, unit, path, &entries[..2], prose);
                 let index = if entries[..2] == entries[2..4] {
                     value.clone()
                 } else {
-                    self.reading(units, unit, &path, &entries[2..4], prose)
+                    self.reading(units, unit, path, &entries[2..4], prose)
                 };
                 vec![value, index]
             } else {
-                let reads = if file_unit(&path).is_some() {
-                    unit.reads_unit_file(&path)
+                let reads = if file_unit(path).is_some() {
+                    unit.reads_unit_file(path)
                 } else {
-                    common.contains(&path)
+                    common.contains(path)
                         || declared.iter().any(|p| {
-                            (p.as_str() != "."
-                                || !["pieces.toml", "owners.toml"].contains(&path.as_str()))
-                                && (p.as_str() == "." || under(&path, p))
+                            if p.as_str() == "." {
+                                !self.ignored.contains(path)
+                                    && !["pieces.toml", "owners.toml"].contains(&path.as_str())
+                            } else {
+                                under(path, p)
+                            }
                         })
-                        || units.owner(&path).is_some_and(|o| packages.contains(o))
+                        || units.owner(path).is_some_and(|o| packages.contains(o))
                 };
                 if !reads {
                     continue;
@@ -282,9 +293,25 @@ impl Inputs {
             };
             if values.iter().any(Option::is_some) {
                 parts.push(format!("{path}{values:?}"));
+                if let Some(target) = self.ignored_links.get(path) {
+                    links.push((path, target.as_ref().map_err(Clone::clone)?));
+                }
+                if !self.ignored_links.is_empty()
+                    && entries[1].starts_with("100")
+                    && values[0].is_some()
+                {
+                    fingerprinted.insert(path);
+                }
             }
         }
-        parts
+        for (link, target) in links {
+            if !fingerprinted.contains(target) {
+                return Err(format!("{link}: link target {target:?} is not a fingerprinted file for {}; declare the target as an input or materialize the link", unit.id));
+            }
+            // A command following a link reads the target's full bytes, including for a projected table.
+            parts.push(format!("link target {link:?} {target:?} {}", self.entries[target][0]));
+        }
+        Ok(parts)
     }
 
     fn reading(

@@ -312,8 +312,10 @@ impl Units {
         let start = Instant::now();
         let (packages, target, build) = packages(root, deadline)?;
         let metadata_seconds = start.elapsed().as_secs_f64();
+        let visible = declaration_paths(root, deadline)?;
+        let declaration = |file| if visible.contains(file) { read(root, file) } else { Ok(None) };
         let mut units = Vec::new();
-        let rows = read(root, SETTINGS)?.unwrap_or_default();
+        let rows = declaration(SETTINGS)?.unwrap_or_default();
         let rows: Declarations = toml::from_str(&rows).map_err(|e| table_error(SETTINGS, e))?;
         let settings = rows.settings;
         let selection_margin_ms = settings.selection_margin_ms.unwrap_or(30000);
@@ -325,7 +327,7 @@ impl Units {
         if !(1..=30000).contains(&selection_margin_ms) {
             return Err("selection_margin_ms must be within 1..30000".into());
         }
-        let exception: Option<BudgetException> = read(root, EXCEPTION)?
+        let exception: Option<BudgetException> = declaration(EXCEPTION)?
             .map(|text| toml::from_str(&text).map_err(|e| table_error(EXCEPTION, e)))
             .transpose()?;
         if exception.as_ref().is_some_and(|e| {
@@ -342,7 +344,7 @@ impl Units {
         }) {
             return Err(format!("{EXCEPTION}: state a named loop exception with reason, measured_ms over 30000, positive grow entries with reasons, and headroom_percent within 1..=25"));
         }
-        for file in toml_files(root, "loop/tables/units")? {
+        for file in toml_files(root, "loop/tables/units", &visible)? {
             let id = file_unit(&file)
                 .filter(|n| *n != "all" && n.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                     && n.split('-').all(|part| !part.is_empty()
@@ -360,7 +362,7 @@ impl Units {
             }
         }
         let mut copy_rows = BTreeMap::new();
-        for file in toml_files(root, "copied")? {
+        for file in toml_files(root, "copied", &visible)? {
             let text = read(root, &file)?.unwrap_or_default();
             let table: toml::Value = toml::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
             let mut rows = Vec::new();
@@ -861,24 +863,91 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
     Ok((packages, target, build))
 }
 
-fn toml_files(root: &Path, directory: &str) -> Result<Vec<String>, String> {
-    let entries = match std::fs::read_dir(root.join(directory)) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{directory}: {e}")),
-    };
+fn declaration_paths(root: &Path, deadline: Option<Instant>) -> Result<BTreeSet<String>, String> {
+    let listing = capture(
+        root,
+        &[
+            "git",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--deduplicate",
+            "-z",
+            "--",
+            "loop/tables/units",
+            "copied",
+            SETTINGS,
+            EXCEPTION,
+        ],
+        &[],
+        deadline,
+    );
+    match listing {
+        Ok(listing) => Ok(listing.split_terminator('\0').map(str::to_string).collect()),
+        Err(_)
+            if std::env::var_os("GIT_DIR").is_none()
+                && root.ancestors().all(|p| {
+                    p.join(".git")
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                }) =>
+        {
+            standalone_declaration_paths(root)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+// Measurement and selection also accept standalone declarations, which have no Git ignore rules.
+fn standalone_declaration_paths(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut paths = BTreeSet::from([SETTINGS.to_string(), EXCEPTION.to_string()]);
+    for directory in ["loop/tables/units", "copied"] {
+        let entries = match std::fs::read_dir(root.join(directory)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{directory}: {e}")),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{directory}: {e}"))?;
+            paths.insert(format!("{directory}/{}", entry.file_name().to_string_lossy()));
+        }
+    }
+    Ok(paths)
+}
+
+fn toml_files(
+    root: &Path,
+    directory: &str,
+    visible: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    let prefix = format!("{directory}/");
+    let mut entries: BTreeSet<_> = visible
+        .range(prefix.clone()..)
+        .map_while(|path| path.strip_prefix(&prefix))
+        .map(|path| path.split('/').next().unwrap())
+        .map(|name| format!("{prefix}{name}"))
+        .collect();
+    entries.extend(visible.get(directory).cloned());
     let mut files = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("{directory}: {e}"))?;
-        let file = format!("{directory}/{}", entry.file_name().to_string_lossy());
-        let kind = entry.file_type().map_err(|e| format!("{file}: {e}"))?;
+    for file in entries {
+        let kind = match std::fs::symlink_metadata(root.join(&file)) {
+            Ok(metadata) => metadata.file_type(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{file}: {e}")),
+        };
+        if file == directory && !kind.is_dir() {
+            return Err(format!("{file}: replace it with a declaration directory"));
+        }
         let toml = file.ends_with(".toml");
-        if !kind.is_file() && (toml || directory == "loop/tables/units" && kind.is_dir()) {
+        if file != directory
+            && !kind.is_file()
+            && (toml || directory == "loop/tables/units" && kind.is_dir())
+        {
             return Err(format!("{file}: replace the directory or link with a regular unit file"));
         }
         files.extend(toml.then_some(file));
     }
-    files.sort();
     Ok(files)
 }
 

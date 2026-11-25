@@ -324,13 +324,15 @@ fn fixed_lookup_in_another_package_selects_the_hourly_audit_and_invalidates_poli
         let (tree, index) = crate::gate::tree_id(root, None).unwrap();
         let inputs = crate::receipt::Inputs::load_with(
             root,
-            &(tree, index),
+            (&tree, &index),
+            &BTreeSet::new(),
+            &Default::default(),
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             "main",
             &crate::work::Work::default(),
         )
         .unwrap();
-        inputs.key(&units, &units.units[0], "true # policy", "fixture", &|_| false)
+        inputs.key(&units, &units.units[0], "true # policy", "fixture", &|_| false).unwrap()
     };
     let before = key();
     let path = "spare/src/lookup.rs";

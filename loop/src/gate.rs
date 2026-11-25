@@ -458,14 +458,14 @@ fn run(
         snapshot.read(&root, Some(deadline)).map(|trees| (snapshot, trees))
     })?;
     let start = Instant::now();
-    verdict.tree = Some(before.0.clone());
+    verdict.tree = Some(before.working.clone());
     work.add(|c| c.git_subprocesses += 2);
     let base = format!("{}^{{commit}}", options.base);
     let base = git(&root, &["rev-parse", "--verify", &base], Some(deadline))
         .map_err(|e| format!("{e}; pass an existing --base revision"))?;
     let diff = git(
         &root,
-        &["diff-tree", "-r", "-z", "--name-only", "--no-renames", &base, &before.0],
+        &["diff-tree", "-r", "-z", "--name-only", "--no-renames", &base, &before.working],
         Some(deadline),
     )?;
     let changed: Vec<_> = diff.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
@@ -482,7 +482,7 @@ fn run(
         checks::for_gate(
             &root,
             &range,
-            (&base, &before.0),
+            (&base, &before.working),
             &changed,
             &options.deny,
             &options.cache,
@@ -523,7 +523,7 @@ fn run(
                 if let Ok(Some(qualified)) =
                     read_json::<Qualification>(&qualification_path(&options.cache, revision))
                 {
-                    if qualified.base == base && qualified.tree == before.0 {
+                    if qualified.base == base && qualified.tree == before.working {
                         verdict.budget_misses = qualified.processor_misses;
                         if verdict.budget_misses.iter().filter(|m| m.confirmation.is_some()).count()
                             > 3
@@ -533,7 +533,7 @@ fn run(
                     }
                 }
             }
-            report.index = before.1;
+            report.index = before.indexed;
         }
         return Ok(());
     }
@@ -547,7 +547,15 @@ fn run(
         path.ends_with(".md") || row.is_some_and(|r| r.is_ok_and(|r| r.prose))
     };
     let (mut inputs, controls) = verdict.timed("receipt_inputs", || {
-        let inputs = crate::receipt::Inputs::load_with(&root, &before, deadline, &base, &work)?;
+        let inputs = crate::receipt::Inputs::load_with(
+            &root,
+            (&before.receipt, &before.indexed),
+            &before.ignored,
+            &before.ignored_links,
+            deadline,
+            &base,
+            &work,
+        )?;
         let controls = inputs.changed_readers(&units);
         Ok::<_, String>((inputs, controls))
     })?;
@@ -600,7 +608,7 @@ fn run(
         prior.as_ref().map_or_else(Vec::new, |q| changed_tools(&q.tools, &tool_digests));
     let retained: BTreeMap<_, _> = prior
         .iter()
-        .filter(|q| q.base == base && q.tree == before.0)
+        .filter(|q| q.base == base && q.tree == before.working)
         .flat_map(|q| {
             q.processor_misses
                 .iter()
@@ -616,15 +624,21 @@ fn run(
     let mut confirmations = VecDeque::new();
     let mut awaiting = BTreeMap::<String, usize>::new();
     while let Some((unit, confirmation)) = initial.next().or_else(|| confirmations.pop_front()) {
-        let command = text(unit);
-        let key = inputs.key(units, unit, &command, &tools, &prose);
-        let receipt_path = receipts.join(format!("{}.json", key.hash));
         if changed || stopped.is_some() || verdict.cost.test_seconds >= budget.as_secs_f64() {
             let reason =
                 stopped.as_deref().unwrap_or("the tree changed or the budget ran out first");
             verdict.not_started.push(finding(unit, reason.into()));
             continue;
         }
+        let command = text(unit);
+        let key = match inputs.key(units, unit, &command, &tools, &prose) {
+            Ok(key) => key,
+            Err(reason) => {
+                verdict.failures.push(finding(unit, reason));
+                continue;
+            }
+        };
+        let receipt_path = receipts.join(format!("{}.json", key.hash));
         if confirmation.is_none() {
             if let Some(receipt) = read_json::<Receipt>(&receipt_path)?.filter(|_| {
                 !options.remeasure.as_ref().is_some_and(|r| {
@@ -674,10 +688,12 @@ fn run(
         if confirmation.is_none() && matches!(invocation, Invocation::Integration { .. }) {
             let mut rerun = crate::receipt::rerun(prior.as_ref(), unit, &key, &changed_tools);
             if let Some(prior) = prior.as_ref().filter(|q| {
-                q.base != base && q.tree != before.0 && key.inputs_changed(rerun.qualified.as_ref())
+                q.base != base
+                    && q.tree != before.working
+                    && key.inputs_changed(rerun.qualified.as_ref())
             }) {
                 if history.is_none() {
-                    let compared = (prior, base.as_str(), before.0.as_str());
+                    let compared = (prior, base.as_str(), before.working.as_str());
                     let diagnostics = &mut report.diagnostics;
                     let loaded = History::load(&root, compared, &mut inputs, &work, diagnostics);
                     history = Some(match loaded {
@@ -899,15 +915,15 @@ fn run(
     if !changed {
         changed = !verify(verdict)?;
     }
-    report.index = before.1;
+    report.index = before.indexed;
     if matches!(invocation, Invocation::Qualification)
         && !changed
         && stopped.is_none()
-        && before.0 == report.index
+        && before.working == report.index
         && (verdict.failures.is_empty()
             || verdict.budget_misses.iter().any(|miss| miss.confirmation.is_some()))
     {
-        let saved = remember_qualification(options, base, before.0, tool_digests, verdict);
+        let saved = remember_qualification(options, base, before.working, tool_digests, verdict);
         report.diagnostics.extend(saved.err().map(|reason| {
             if reason.starts_with("budget-exceeded:") {
                 return format!("qualification-provenance-timeout: HEAD read exceeded its {} s allowance; qualify again", allowance.as_secs_f64());
@@ -921,7 +937,7 @@ fn run(
 fn unchanged(
     snapshot: &Snapshot,
     root: &Path,
-    before: &(String, String),
+    before: &SnapshotTrees,
     command: &str,
     verdict: &mut Verdict,
     allowance: Duration,
@@ -931,17 +947,35 @@ fn unchanged(
     if after == *before {
         return Ok(true);
     }
-    let files = [(&before.0, &after.0), (&before.1, &after.1)]
-        .into_iter()
-        .filter(|(old, new)| old != new)
-        .map(|(old, new)| tree_difference(root, old, new, deadline))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let files = BTreeSet::from([
+        (&before.working, &after.working),
+        (&before.indexed, &after.indexed),
+        (&before.receipt, &after.receipt),
+    ])
+    .into_iter()
+    .filter(|(old, new)| old != new)
+    .flat_map(|(old, new)| {
+        tree_difference(root, old, new, deadline).lines().map(str::to_string).collect::<Vec<_>>()
+    })
+    .chain(
+        before
+            .ignored_links
+            .keys()
+            .chain(after.ignored_links.keys())
+            .filter(|p| before.ignored_links.get(*p) != after.ignored_links.get(*p))
+            .cloned(),
+    )
+    .collect::<BTreeSet<_>>()
+    .into_iter()
+    .collect::<Vec<_>>()
+    .join("\n");
     verdict.failures.push(Finding {
         unit: "tree-changed".into(),
         append: None,
         command: command.into(),
-        reason: format!("the tree or index changed; commit or ignore: {files}"),
+        reason: format!(
+            "the tree, index or declared inputs changed; keep them stable during the gate: {files}"
+        ),
     });
     Ok(false)
 }
@@ -1108,6 +1142,16 @@ pub(crate) struct Snapshot {
     extra: BTreeSet<String>,
     pub(crate) work: std::rc::Rc<crate::work::Work>,
 }
+
+#[derive(PartialEq, Eq)]
+struct SnapshotTrees {
+    working: String,
+    indexed: String,
+    receipt: String,
+    ignored: BTreeSet<String>,
+    ignored_links: crate::tree::LinkTargets,
+}
+
 impl Snapshot {
     pub(crate) fn new(
         root: &Path,
@@ -1145,11 +1189,7 @@ impl Snapshot {
         self.work.capture(root, &command, &[("GIT_INDEX_FILE", index)], deadline)
     }
 
-    pub(crate) fn read(
-        &self,
-        root: &Path,
-        deadline: Option<Instant>,
-    ) -> Result<(String, String), String> {
+    fn read(&self, root: &Path, deadline: Option<Instant>) -> Result<SnapshotTrees, String> {
         let sparse = ["git", "config", "--bool", "--default=false", "--get", "core.sparseCheckout"];
         if self.work.capture(root, &sparse, &[], deadline)?.trim() == "true" {
             return Err("sparse checkout hides inputs; run git sparse-checkout disable".into());
@@ -1194,10 +1234,7 @@ impl Snapshot {
             // The initial working scan and staged identity read the same index bytes.
             fs::copy(&staged, &index).map_err(|e| e.to_string())?;
         }
-        // Git builds may ignore subsecond stat fields. Compare them ourselves before
-        // trusting any cached object id, including when mtime was restored by a writer.
-        let listing = self.index_git(root, &index, &["ls-files", "--debug", "-z"], deadline)?;
-        let mut dirty = crate::tree::stat_changes(root, &listing)?;
+        let mut ignored = BTreeSet::new();
         if !self.extra.is_empty() {
             let mut args = vec![
                 "--literal-pathspecs",
@@ -1209,12 +1246,17 @@ impl Snapshot {
                 "--",
             ];
             args.extend(self.extra.iter().map(String::as_str));
-            dirty.extend(
-                self.index_git(root, &index, &args, deadline)?
+            // The ordinary index supplies ignore status even after the receipt index caches these files.
+            ignored.extend(
+                self.index_git(root, &staged, &args, deadline)?
                     .split_terminator('\0')
                     .map(str::to_string),
             );
         }
+        // Git builds may ignore subsecond stat fields. Compare them ourselves before
+        // trusting any cached object id, including when mtime was restored by a writer.
+        let listing = self.index_git(root, &index, &["ls-files", "--debug", "-z"], deadline)?;
+        let dirty = crate::tree::stat_changes(root, &listing, ignored.clone())?;
         if !dirty.is_empty() {
             let mut args = vec!["update-index", "--force-remove", "--"];
             args.extend(dirty.iter().map(String::as_str));
@@ -1269,8 +1311,22 @@ impl Snapshot {
             ],
             deadline,
         )?;
-        let tree = self.index_git(root, &index, &["write-tree"], deadline)?.trim().to_string();
-        Ok((tree, indexed))
+        let receipt = self.index_git(root, &index, &["write-tree"], deadline)?.trim().to_string();
+        let working = if ignored.is_empty() {
+            receipt.clone()
+        } else {
+            fs::copy(&index, &staged).map_err(|e| e.to_string())?;
+            let mut args = vec!["update-index", "--force-remove", "--"];
+            args.extend(ignored.iter().map(String::as_str));
+            self.index_git(root, &staged, &args, deadline)?;
+            self.index_git(root, &staged, &["write-tree"], deadline)?.trim().to_string()
+        };
+        let ignored_links = ignored
+            .iter()
+            .filter(|name| fs::symlink_metadata(root.join(name)).is_ok_and(|m| m.is_symlink()))
+            .map(|name| (name.clone(), crate::tree::resolve_link(root, name)))
+            .collect();
+        Ok(SnapshotTrees { working, indexed, receipt, ignored, ignored_links })
     }
     fn hash_counts<'a>(&self, root: &Path, paths: impl IntoIterator<Item = &'a str>) {
         self.work.add(|c| {
@@ -1286,7 +1342,9 @@ impl Snapshot {
 pub(crate) fn tree_id(root: &Path, deadline: Option<Instant>) -> Result<(String, String), String> {
     let lock_deadline = Instant::now() + Duration::from_secs(30);
     let lock_deadline = deadline.map_or(lock_deadline, |end| end.min(lock_deadline));
-    Snapshot::new(root, deadline, lock_deadline, std::rc::Rc::default())?.read(root, deadline)
+    let trees = Snapshot::new(root, deadline, lock_deadline, std::rc::Rc::default())?
+        .read(root, deadline)?;
+    Ok((trees.working, trees.indexed))
 }
 
 fn tools(root: &Path, deadline: Option<Instant>) -> Result<(String, ToolDigests), String> {

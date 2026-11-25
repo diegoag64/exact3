@@ -25,7 +25,9 @@ fn optimized_keys_equal_existing_receipts_for_every_fixture_unit() {
                 let trees = crate::gate::tree_id(repo.directory.path(), None).unwrap();
                 let inputs = Inputs::load_with(
                     repo.directory.path(),
-                    &trees,
+                    (&trees.0, &trees.1),
+                    &BTreeSet::new(),
+                    &Default::default(),
                     Instant::now() + std::time::Duration::from_secs(30),
                     "main",
                     &crate::work::Work::default(),
@@ -64,7 +66,7 @@ fn optimized_keys_equal_existing_receipts_for_every_fixture_unit() {
                     }
                     let existing = digest(parts.iter().map(|p| p.as_bytes()));
                     assert_eq!(
-                        inputs.key(&units, unit, "command", "tools", &prose).hash,
+                        inputs.key(&units, unit, "command", "tools", &prose).unwrap().hash,
                         existing,
                         "{path}, staged={staged}, dot={dot}, {}",
                         unit.id
@@ -120,7 +122,7 @@ fn compatibility_digest(receipts: &str, gate: &str, units: &str) -> String {
             (LOCK, "\npub(crate) fn project("),
             (gate, "\npub(crate) fn text("),
             (gate, "\npub(crate) fn build_command("),
-            (gate, "\n    pub(crate) fn read("),
+            (gate, "\n    fn read("),
             (gate, "\n        // receipt compatibility: command limits"),
             (gate, "\n        // receipt compatibility: processor confirmation"),
             (gate, "\n        // receipt compatibility: receipt admission"),

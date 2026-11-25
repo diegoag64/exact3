@@ -986,11 +986,11 @@ fn a_history_timeout_does_not_bounce() {
 }
 
 #[test]
-fn blocking_queue_verified_tree_refuses_an_ignored_input() {
+fn blocking_queue_verified_tree_excludes_an_ignored_input() {
     let fixture = LandingFixture::with_path_inputs();
     fixture.write(".gitignore", "target/\napp/generated.txt\n");
     fixture.commit(fixture.root());
-    let before = fixture.submit()["landed"].as_str().unwrap().to_string();
+    fixture.submit();
     let integration = fs::read_dir(fixture.cache().join("queue"))
         .unwrap()
         .next()
@@ -1001,22 +1001,19 @@ fn blocking_queue_verified_tree_refuses_an_ignored_input() {
     fs::write(integration.join("app/generated.txt"), "fixture\n").unwrap();
     fixture.write(
         "loop/tables/units/generated.toml",
-        "check = 'test ! -e app/generated.txt || grep -qx fixture app/generated.txt'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npaths = ['app/generated.txt']\n",
+        "check = 'grep -qx fixture app/generated.txt'\ngate = true\nbudget_ms = 1000\nmeasured_ms = 500\npaths = ['app/generated.txt']\n",
     );
     fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
     fixture.commit(fixture.root());
-    let output = fixture.output(
-        &fixture.submit_root(),
-        &["queue", "submit", "lane/fixture", "--message", "The fixture qualifies."],
-        |_| {},
-    );
-    let verdict: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let verdict = fixture.submit();
     assert_eq!(verdict["gate"]["passed"], true, "{verdict}");
-    assert!(!output.status.success(), "queue landed a different tree: {verdict}");
-    let reason = verdict["failures"][0]["reason"].as_str().unwrap();
-    assert!(reason.contains("integration-tree-mismatch") && reason.contains("app/generated.txt"));
-    assert_eq!(git(fixture.root(), &["rev-parse", "main"]), before);
-    assert_eq!(fs::read_dir(fixture.cache().join("qualifications")).unwrap().count(), 1);
+    assert_eq!(verdict["landed"], git(fixture.root(), &["rev-parse", "main"]));
+    assert_eq!(verdict["gate"]["tree"], git(fixture.root(), &["rev-parse", "main^{tree}"]));
+    assert_eq!(
+        verdict["gate"]["changed"],
+        serde_json::json!(["app/src/lib.rs", "loop/tables/units/generated.toml"])
+    );
+    assert_eq!(fs::read_dir(fixture.cache().join("qualifications")).unwrap().count(), 2);
 }
 
 #[test]
@@ -1038,7 +1035,7 @@ fn a_changed_path_without_a_history_match_is_reported() {
 }
 
 #[test]
-fn only_declared_paths_used_by_blocking_rows_add_ignored_files() {
+fn an_hourly_ignored_input_keys_only_a_blocking_row_that_inherits_it() {
     for shared in [false, true] {
         let fixture = LandingFixture::new();
         fixture.write(".gitignore", "target/\ndata/trial/generated.txt\n");
@@ -1049,14 +1046,18 @@ fn only_declared_paths_used_by_blocking_rows_add_ignored_files() {
             "loop/tables/units/trial.toml",
             &format!("check = 'true'\ngate = false\npaths = ['data/trial']\n{package}"),
         );
+        fixture.base_at_tip();
         fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
         fixture.commit(fixture.root());
         let committed = git(fixture.root(), &["rev-parse", "HEAD^{tree}"]);
         let qualified = fixture.qualify();
-        assert_eq!(
-            qualified["tree"] != committed,
-            shared,
-            "only a blocking reader may add the ignored file: {qualified}",
-        );
+        assert_eq!(qualified["tree"], committed, "{qualified}");
+        assert_eq!(qualified["cost"]["units_run"], 1, "{qualified}");
+
+        fixture.write("data/trial/generated.txt", "revised preparation\n");
+        let reread = fixture.qualify();
+        assert_eq!(reread["tree"], committed, "{reread}");
+        assert_eq!(reread["cost"]["units_run"], usize::from(shared), "{reread}");
+        assert_eq!(reread["cost"]["units_reused"], usize::from(!shared), "{reread}");
     }
 }

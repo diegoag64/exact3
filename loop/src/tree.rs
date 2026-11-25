@@ -82,6 +82,16 @@ pub(crate) fn prefetch<'a>(inputs: impl IntoIterator<Item = &'a Input>) -> Resul
     Ok(())
 }
 pub(crate) type Inputs = BTreeMap<String, Input>;
+pub(crate) type LinkTargets = BTreeMap<String, Result<String, String>>;
+
+pub(crate) fn resolve_link(root: &Path, name: &str) -> Result<String, String> {
+    let resolved =
+        root.join(name).canonicalize().map_err(|e| format!("{name}: resolve source link: {e}"))?;
+    let relative =
+        resolved.strip_prefix(root).map_err(|_| format!("{name}: link escapes the repository"))?;
+    relative.to_str().map(str::to_string).ok_or_else(|| format!("{name}: link target is not UTF-8"))
+}
+
 pub(crate) fn inventory(root: &Path, deadline: Option<Instant>) -> Result<Inputs, String> {
     let tree = crate::gate::tree_id(root, deadline)?.0;
     inventory_with(root, &tree, deadline, std::rc::Rc::default())
@@ -102,14 +112,7 @@ pub(crate) fn inventory_with(
         }
         let link = if fields[0] == "120000" {
             let target = fs::read_link(root.join(name)).map_err(|e| e.to_string())?;
-            let resolved = root
-                .join(name)
-                .canonicalize()
-                .map_err(|e| format!("{name}: resolve source link: {e}"))?;
-            let relative = resolved
-                .strip_prefix(root)
-                .map_err(|_| format!("{name}: link escapes the repository"))?;
-            Some((target, relative.to_str().ok_or("link target is not UTF-8")?.to_string()))
+            Some((target, resolve_link(root, name)?))
         } else {
             None
         };
@@ -140,8 +143,11 @@ pub(crate) fn inventory_with(
 }
 
 // The index stores full stat fields even on Git builds that compare only seconds.
-pub(crate) fn stat_changes(root: &Path, mut listing: &str) -> Result<Vec<String>, String> {
-    let mut dirty = Vec::new();
+pub(crate) fn stat_changes(
+    root: &Path,
+    mut listing: &str,
+    mut dirty: BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
     while !listing.is_empty() {
         let (name, tail) = listing.split_once('\0').ok_or("invalid index stat entry")?;
         let lines: Vec<_> = tail.splitn(6, '\n').collect();
@@ -176,8 +182,10 @@ pub(crate) fn stat_changes(root: &Path, mut listing: &str) -> Result<Vec<String>
         });
         #[cfg(not(unix))]
         let clean = false;
-        if !clean {
-            dirty.push(name.to_string());
+        if clean {
+            dirty.remove(name);
+        } else {
+            dirty.insert(name.to_string());
         }
     }
     Ok(dirty)
