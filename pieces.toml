@@ -970,6 +970,7 @@ grow = [
   [87, "Retain exact commanded dismissals and refused guard coverage and link both layouts’ guard reader only when selected."],
   [42, "Keep wrapper ownership and admission in the selected publication claim and stop synchronous drains at a blocked queue."],
   [43, "Retire guard-only acknowledgements at replay and settle deferred dismissals for the covered stack suffix."],
+  [407, "Separate the Back publication from the selected command state and measure both selections in ordinary and standalone image products."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.

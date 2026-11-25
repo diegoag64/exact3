@@ -22,7 +22,12 @@ type NavigationCoverage = (BTreeSet<u32>, BTreeSet<u32>);
 #[cfg(exact_native)]
 type PopoverReader = fn(&Kernel, &exact_kernel::NodeRef<'_>) -> (bool, Option<Node>);
 type ImageGuard<S> = fn(&Interim<S>, &mut dyn FnMut(Option<&dyn Fn(u32, u32) -> bool>));
-type GuardedWalk<S> = fn(&Interim<S>, &Runner<S>, &Facts) -> Result<Tables, String>;
+type GuardProjection<S> = for<'a> fn(
+    &'a Runner<S>,
+    &'a dyn DialogCarrier<S>,
+    &host::Host,
+    &Facts,
+) -> guards::GuardReading<'a, S>;
 type PublishedGuard<S> = fn(&Interim<S>, u32, u32) -> Option<Guard>;
 
 #[doc(hidden)]
@@ -137,67 +142,15 @@ pub(super) trait DialogCarrier<S: Answering> {
     fn hooks(&self) -> &DialogHooks<S>;
     fn publication(&self) -> &DialogPublication;
     fn publication_mut(&mut self) -> &mut DialogPublication;
+    #[cfg(exact_native)]
+    fn command_guarded_next(&self) -> Option<GuardedNext<S>>;
 }
 
-#[derive(Default)]
-struct SelectedDialogs<const BACK: bool>(DialogPublication);
-
-impl<S: Answering, const BACK: bool> DialogCarrier<S> for SelectedDialogs<BACK> {
-    fn hooks(&self) -> &DialogHooks<S> {
-        const {
-            &DialogHooks {
-                #[cfg(exact_native)]
-                enable: Runner::enable_dialog_commands,
-                publish: Interim::publish_dialog_commands::<BACK>,
-                walk: if BACK {
-                    Some(Interim::walk_with_back_guard)
-                } else {
-                    None
-                },
-                back: if BACK {
-                    Some(Interim::dispatch_dialog_back)
-                } else {
-                    None
-                },
-                image_guard: if BACK {
-                    Some(project_image_guard)
-                } else {
-                    None
-                },
-                published_guard: if BACK {
-                    Some(Interim::read_guard_for_visit)
-                } else {
-                    None
-                },
-                #[cfg(exact_native)]
-                popover_reader: exact_scene::read_dialog_popover,
-                #[cfg(exact_native)]
-                prepare: DialogPublication::prepare,
-                #[cfg(exact_native)]
-                register: Interim::register_dialog_publication,
-                reconcile: Interim::reconcile_companion_dialogs,
-                #[cfg(exact_native)]
-                observe: Interim::observe_dialog_event,
-                #[cfg(exact_native)]
-                image_navigation: Interim::observe_presented_navigation,
-                #[cfg(exact_native)]
-                attempt_navigation: Interim::attempt_navigation,
-                #[cfg(exact_native)]
-                diagnostic: Runner::take_dialog_diagnostic,
-                settle: Interim::settle_selected_dialogs,
-                discard: Interim::discard_replayed_dialogs,
-            }
-        }
-    }
-
-    fn publication(&self) -> &DialogPublication {
-        &self.0
-    }
-
-    fn publication_mut(&mut self) -> &mut DialogPublication {
-        &mut self.0
-    }
-}
+#[cfg(exact_native)]
+#[path = "dialog_carrier.rs"]
+mod carrier;
+#[cfg(exact_native)]
+use carrier::SelectedDialogs;
 
 pub(super) struct DialogHooks<S: Answering> {
     #[cfg(exact_native)]
@@ -205,7 +158,7 @@ pub(super) struct DialogHooks<S: Answering> {
     pub(super) publish: PublishDialogs<S>,
     #[cfg(exact_native)]
     popover_reader: PopoverReader,
-    pub(super) walk: Option<GuardedWalk<S>>,
+    pub(super) back_projection: Option<GuardProjection<S>>,
     pub(super) back: Option<fn(&mut Interim<S>, Publisher) -> Option<Verdict>>,
     image_guard: Option<ImageGuard<S>>,
     published_guard: Option<PublishedGuard<S>>,
@@ -753,13 +706,14 @@ impl<S: Answering> Interim<S> {
         self.runner.as_mut().unwrap().take_dialog_calls()
     }
 
-    fn publish_dialog_commands<const BACK: bool>(
+    #[cfg(exact_native)]
+    fn publish_dialog_commands(
         &mut self,
         publisher: Publisher,
     ) -> Result<Option<Revision>, String> {
-        let next: Option<GuardedNext<S>> = BACK.then_some(next_with_back_guard);
+        let next = self.dialogs.as_ref().unwrap().command_guarded_next();
         let revision = self.next_scene_revision(next)?;
-        let Some(_runner) = &self.runner else {
+        let Some(runner) = &self.runner else {
             return Ok(revision);
         };
         let publication = self.dialogs.as_ref().unwrap().publication();
@@ -770,48 +724,26 @@ impl<S: Answering> Interim<S> {
             return Ok(revision);
         }
         let snapshot = self.scene.snapshot();
-        let back = BACK
-            .then(|| snapshot.entry(self.at.top))
-            .flatten()
+        let back = next
+            .and_then(|_| snapshot.entry(self.at.top))
             .filter(|entry| entry.back_guarded() && !snapshot.inert(entry.node))
             .map(|entry| (entry.node, entry.outlet));
         let visit = self.read_published_visit(back);
         let publication = self.dialogs.as_mut().unwrap().publication_mut();
-        #[cfg(exact_native)]
         let facts = DialogScene {
             generation_of_dialog: &|node| dialog_node(snapshot, node),
             #[cfg(debug_assertions)]
             count_rows: &|| snapshot.tables().items.len(),
             back,
         };
-        #[cfg(exact_native)]
-        let batch = publication.prepare(publisher, _runner, &facts, visit);
-        #[cfg(exact_native)]
+        let batch = publication.prepare(publisher, runner, &facts, visit);
         let commands_end = batch.commands_end;
-        #[cfg(exact_native)]
         let effect = batch.needs_revision();
-        #[cfg(not(exact_native))]
-        let effect = publication
-            .state(publisher)
-            .unwrap()
-            .shown
-            .conflicts_with(visit);
         let effect_only = revision.is_none() && effect;
         let revision = match revision {
             None if effect_only => Some(self.scene.effect_revision()?),
             revision => revision,
         };
-        #[cfg(not(exact_native))]
-        if let Some(revision) = &revision {
-            let h = revision.header;
-            let stamp = Acknowledgement::new(h.session, h.revision, h.generation);
-            publication.state_mut(publisher).unwrap().flight = Some(DialogFlight {
-                stamp,
-                publisher,
-                visit,
-            });
-        }
-        #[cfg(exact_native)]
         if let Some(revision) = &revision {
             let h = revision.header;
             let stamp = Acknowledgement::new(h.session, h.revision, h.generation);
@@ -842,7 +774,6 @@ impl<S: Answering> Interim<S> {
             };
             publication.register(&facts, delta, batch);
         }
-        #[cfg(exact_native)]
         if publication.commands {
             self.runner
                 .as_mut()
@@ -860,19 +791,8 @@ impl<S: Answering> Interim<S> {
         delta: Option<DialogDelta<'_>>,
         batch: DialogBatch,
     ) {
-        if !self.owns_companion_dialogs(scope)
-            || batch.publisher != scope.0.publisher()
-            || scope.0.pending.get().is_some()
-        {
+        if !self.admit_companion_publication(scope, batch.publisher, delta.as_ref()) {
             return;
-        }
-        if let Some(delta) = &delta {
-            if delta.stamp.generation != scope.generation()
-                || delta.stamp.session != scope.0.session
-            {
-                return;
-            }
-            scope.0.pending.set(Some(delta.stamp));
         }
         let seed = self.dialog_publisher_seeded("batch cut");
         let publication = self.dialogs.as_mut().unwrap().publication_mut();
@@ -889,6 +809,30 @@ impl<S: Answering> Interim<S> {
         if publication.commands {
             runner.release_dialog_commands_before(if seed { usize::MAX } else { commands_end });
         }
+    }
+
+    #[cfg(exact_native)]
+    fn admit_companion_publication(
+        &self,
+        scope: &CompanionDialogs,
+        publisher: Publisher,
+        delta: Option<&DialogDelta<'_>>,
+    ) -> bool {
+        if !self.owns_companion_dialogs(scope)
+            || publisher != scope.0.publisher()
+            || scope.0.pending.get().is_some()
+        {
+            return false;
+        }
+        if let Some(delta) = delta {
+            if delta.stamp.generation != scope.generation()
+                || delta.stamp.session != scope.0.session
+            {
+                return false;
+            }
+            scope.0.pending.set(Some(delta.stamp));
+        }
+        true
     }
 
     #[doc(hidden)]
@@ -909,10 +853,11 @@ impl<S: Answering> Interim<S> {
             if receipt == DialogReceipt::Applied && !self.dialog_publisher_seeded("applied batch") {
                 return;
             }
-            self.settle_selected_dialogs(publisher, stamp, receipt);
+            self.settle_dialog_publication(publisher, stamp, receipt);
         }
     }
 
+    #[cfg(exact_native)]
     fn discard_replayed_dialogs(&mut self) {
         let dialogs = self.dialogs.as_mut().unwrap().publication_mut();
         #[cfg(exact_native)]
@@ -951,6 +896,7 @@ impl<S: Answering> Interim<S> {
         (carrier.hooks().settle)(self, publisher, shown, receipt)
     }
 
+    #[cfg(exact_native)]
     fn settle_selected_dialogs(
         &mut self,
         publisher: Publisher,
@@ -1492,4 +1438,3 @@ dialog_commands!(impl<const INPUTS: bool> DialogCommands for Selected<INPUTS>);
 mod guards;
 #[path = "dialog_navigation.rs"]
 mod navigation;
-use guards::{next_with_back_guard, project_image_guard};

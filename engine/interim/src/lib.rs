@@ -501,13 +501,21 @@ impl<S: Answering> Interim<S> {
             input_flags: input_flags.as_ref().map(|read| read as _),
             ..presented_stack::facts(&self.at, facts)
         };
-        if let Some(walk) = self
-            .dialogs
-            .as_ref()
-            .and_then(|carrier| carrier.hooks().walk)
-        {
-            return walk(self, runner, &facts).map(Some);
-        }
+        let reading = self.dialogs.as_deref().and_then(|carrier| {
+            carrier
+                .hooks()
+                .back_projection
+                .map(|project| project(runner, carrier, &self.scene, &facts))
+        });
+        let read = |node, outlet| {
+            reading
+                .as_ref()
+                .is_some_and(|reader| reader.enabled(node, outlet))
+        };
+        let facts = Facts {
+            back_guard: reading.as_ref().map(|_| &read as &dyn Fn(u32, u32) -> bool),
+            ..facts
+        };
         self.scene.walk(runner.kernel(), &facts).map(Some)
     }
     fn slots(&self) -> Vec<(String, String)> {

@@ -584,6 +584,7 @@ fn dialog_code(line: &str) -> bool {
     !line.contains("drop_slow")
         && !line.contains("drop_in_place")
         && !line.contains("core3ptr9drop_glue")
+        && !line.contains("core::ptr::drop_glue")
 }
 
 fn linked_dialogs(symbols: &str) -> Vec<&'static str> {
@@ -622,9 +623,12 @@ fn unselected_routed_products_have_no_matching_dialog_symbols() {
         .join("../..")
         .canonicalize()
         .unwrap();
-    let control = archive_main(&root, "d0ac09ca9");
     let main = archive_main(&root, "main");
-    for file in ["opaque-router-image.rs", "support/mod.rs"] {
+    for file in [
+        "opaque-router.rs",
+        "opaque-router-image.rs",
+        "support/mod.rs",
+    ] {
         let example = Path::new("engine/interim/examples").join(file);
         std::fs::copy(root.join(&example), main.path().join(&example)).unwrap();
     }
@@ -668,22 +672,17 @@ fn unselected_routed_products_have_no_matching_dialog_symbols() {
             || binding.id != exact_kernel::PropId::NavigationBack as u16));
     let delivered = output.path().join("dialog-free.plan");
     std::fs::write(&delivered, plan.encode()).unwrap();
-    let old = build(
-        control.path(),
-        &control.path().join("target"),
-        &["opaque-router"],
-    );
     let main = build(
         main.path(),
         &main.path().join("target"),
-        &["opaque-router-image"],
+        &["opaque-router", "opaque-router-image"],
     );
     let current = build(
         &root,
         &output.path().join("target"),
         &["opaque-router", "opaque-router-image"],
     );
-    let old = &old["opaque-router"];
+    let main_ordinary = &main["opaque-router"];
     let ordinary = &current["opaque-router"];
     let image = &current["opaque-router-image"];
     let main_image = &main["opaque-router-image"];
@@ -709,7 +708,7 @@ fn unselected_routed_products_have_no_matching_dialog_symbols() {
             .expect("the linked program has a text section")
     };
     let mut failures = Vec::new();
-    for binary in [old, ordinary, image, main_image] {
+    for binary in [main_ordinary, ordinary, image, main_image] {
         let run = Command::new(binary).arg(&delivered).output().unwrap();
         if !run.status.success() {
             failures.push(format!(
@@ -734,13 +733,13 @@ fn unselected_routed_products_have_no_matching_dialog_symbols() {
             text(binary)
         );
     }
-    let before = text(old);
+    let before = text(main_ordinary);
     let after = text(ordinary);
     let delta = after as i64 - before as i64;
-    println!("routed ordinary .text: {before} B control, {after} B current, {delta:+} B");
-    if delta >= 1000 {
+    println!("routed ordinary .text: {before} B main, {after} B current, {delta:+} B");
+    if delta != 0 {
         failures.push(format!(
-            "routed .text grows by {delta} B, budget under 1000 B"
+            "routed ordinary .text differs by {delta:+} B from main"
         ));
     }
     let stripped_image_text = |binary: &Path, name: &str| {
@@ -751,10 +750,342 @@ fn unselected_routed_products_have_no_matching_dialog_symbols() {
     let main_image_text = stripped_image_text(main_image, "main-image-stripped");
     let image_text = stripped_image_text(image, "image-stripped");
     println!("routed image stripped .text: {main_image_text} B main, {image_text} B current");
-    if image_text > main_image_text {
+    if image_text != main_image_text {
         failures.push(format!(
-            "routed image .text grows from {main_image_text} to {image_text} B"
+            "routed image .text changes from {main_image_text} to {image_text} B"
         ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+const ROUTED_PRODUCTS: [&str; 6] = [
+    "routed-ordinary-plain",
+    "routed-ordinary-guards",
+    "routed-ordinary-combined",
+    "routed-image-plain",
+    "routed-image-guards",
+    "routed-image-combined",
+];
+
+const COMMAND_CARRIER: &[&str] = &[
+    "dialog_presentation::carrier::SelectedDialogs",
+    // Command batches and publication. The guard stages an empty DialogBatch.
+    "DialogPublication>::prepare",
+    "publish_dialog_commands",
+    "register_dialog_publication",
+    "discard_replayed_dialogs",
+    // Invocation tables and their history.
+    "dialog_presentation::Invocations",
+    "dialog_presentation::InvocationBefore",
+    "dialog_presentation::Transition",
+    "PublisherState>::invocation_at",
+    // Expected phases and dismissal settlement.
+    "dialog_presentation::DialogPhase",
+    "DialogPublication>::is_open",
+    "DialogPublication>::advance",
+    "settle_selected_dialogs",
+    "observe_dialog",
+    "dialog_popover",
+    // Command release at acknowledgement and the runner queue it draws from.
+    "release_companion_dialogs",
+    "dialog_commands",
+    "dispatch_dialog_command",
+];
+
+fn linked_command_symbol(symbol: &str, bytes: u64, plain: &[(u64, String)]) -> bool {
+    COMMAND_CARRIER.iter().any(|family| symbol.contains(family))
+        || symbol.ends_with("DialogPublication>::register")
+        || symbol.contains("DialogPublication>::register::")
+        || (symbol.contains("native_dialogs::") && !same_static_dialog_row(symbol, bytes, plain))
+}
+
+// DialogPublication::state reads the guard's presented visit and node generations.
+// state_mut stages or settles those records for the matching publisher.
+// register_guard_frame stages the visit and changed or removed node generations.
+// reconcile_companion_dialogs settles a companion receipt through the selected guard hook.
+
+// The native scene identifies static dialog rows even with neither carrier selected.
+const STATIC_DIALOG_ROW: &[&str] = &[
+    "exact_scene::walk::native_dialogs::dialog",
+    "exact_scene_images::walk::native_dialogs::dialog",
+];
+
+fn same_static_dialog_row(symbol: &str, bytes: u64, plain: &[(u64, String)]) -> bool {
+    STATIC_DIALOG_ROW.contains(&symbol)
+        && plain
+            .iter()
+            .any(|(size, name)| *size == bytes && name == symbol)
+}
+
+#[test]
+fn only_the_matching_static_dialog_row_is_shared_with_plain_native_layout() {
+    let name = STATIC_DIALOG_ROW[0];
+    let plain = [(132, name.into())];
+    assert!(!linked_command_symbol(name, 132, &plain));
+    assert!(linked_command_symbol(name, 133, &plain));
+    for seed in [
+        "<exact_engine_interim::dialog_presentation::DialogPublication>::prepare",
+        "<exact_engine_interim::dialog_presentation::DialogPublication>::register",
+        "<exact_engine_interim::dialog_presentation::Invocations>::acknowledge",
+        "core::ptr::drop_glue::<exact_engine_interim::dialog_presentation::InvocationBefore>",
+        "<alloc::collections::btree::map::BTreeMap<u32, exact_engine_interim::dialog_presentation::Transition>>::insert",
+        "core::option::Option<exact_engine_interim::dialog_presentation::DialogPhase>",
+        "exact_engine_interim::Interim::settle_selected_dialogs",
+        "exact_engine_interim::Interim::release_companion_dialogs",
+        "exact_scene::walk::native_dialogs::read_dialog_popover",
+    ] {
+        assert!(linked_command_symbol(seed, 132, &[(132, seed.into())]));
+    }
+    for shared in [
+        "<exact_engine_interim::dialog_presentation::DialogPublication>::state",
+        "<exact_engine_interim::dialog_presentation::DialogPublication>::state_mut",
+        "<exact_engine_interim::dialog_presentation::DialogPublication>::register_guard_frame",
+        "exact_engine_interim::Interim::reconcile_companion_dialogs",
+    ] {
+        assert!(!linked_command_symbol(shared, 132, &[]));
+    }
+}
+
+fn named_text(binary: &Path) -> Vec<(u64, String)> {
+    let mac = cfg!(target_os = "macos");
+    let mut nm = if mac {
+        let mut nm = Command::new("xcrun");
+        nm.arg("llvm-nm");
+        nm
+    } else {
+        Command::new("nm")
+    };
+    let result = nm
+        .args(["-S", "-C", "--defined-only", "--numeric-sort"])
+        .arg(binary)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let (start, bytes) = text_section(binary);
+    let end = start + bytes;
+    let code: Vec<_> = String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, ' ');
+            let address = u64::from_str_radix(fields.next()?, 16).ok()?;
+            let bytes = u64::from_str_radix(fields.next()?, 16).ok()?;
+            let kind = fields.next()?;
+            let name = fields.next()?.trim_start();
+            ((start..end).contains(&address) && matches!(kind, "T" | "t" | "W" | "w"))
+                .then(|| (address, bytes, name.to_owned()))
+        })
+        .collect();
+    assert!(!code.is_empty(), "no text symbols in {}", binary.display());
+    let mut next = end;
+    let mut rows: Vec<_> = code
+        .into_iter()
+        .rev()
+        .map(|(address, bytes, name)| {
+            // Mach-O has addresses but no per-symbol sizes.
+            let bytes = if mac { next - address } else { bytes };
+            next = address;
+            (bytes, name)
+        })
+        .collect();
+    rows.sort_unstable_by(|a, b| b.cmp(a));
+    rows
+}
+
+fn stripped_text(binary: &Path, stripped: &Path) -> u64 {
+    stripped_bytes(binary, stripped);
+    text_section(stripped).1
+}
+
+fn text_section(binary: &Path) -> (u64, u64) {
+    let mut dump = if cfg!(target_os = "macos") {
+        let mut dump = Command::new("xcrun");
+        dump.args(["llvm-objdump", "--macho", "--section-headers"]);
+        dump
+    } else {
+        let mut dump = Command::new("objdump");
+        dump.arg("-h");
+        dump
+    };
+    let result = dump.arg(binary).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next()?.parse::<usize>().ok()?;
+            if !matches!(fields.next()?, ".text" | "__text") {
+                return None;
+            }
+            let bytes = u64::from_str_radix(fields.next()?, 16).ok()?;
+            let address = u64::from_str_radix(fields.next()?, 16).ok()?;
+            Some((address, bytes))
+        })
+        .expect("the stripped product has a text section")
+}
+
+const GUARD_TEXT_CEILINGS: [[u64; 2]; 2] = [
+    [
+        // Base ordinary: 9,216 B plus 2%; target 6,000 B.
+        // Next cut: publish_guard, enabled_back_guard, navigation_for_guards,
+        // dispatch_dialog_back, Host::next, settle_guard, handlers_of,
+        // discard_replayed_guard, project_image_guard, reconcile_companion_dialogs.
+        9_400,
+        // Base image: 9,520 B plus 2%; target 6,000 B.
+        // Next cut: publish_guard, enabled_back_guard, navigation_for_guards,
+        // dispatch_dialog_back, settle_guard, handlers_of, reconcile_companion_dialogs,
+        // discard_replayed_guard, project_image_guard, effect_revision.
+        9_710,
+    ],
+    [
+        // Native ordinary: 24,736 B plus 2%; target 6,000 B.
+        // Next cut: navigation_for_guards, publish_guard, coverage quicksort,
+        // node-generation BTreeMap::insert, coverage drift::sort, dispatch_native,
+        // enabled_back_guard, observe_presented_navigation, discard_replayed_guard, settle_guard.
+        25_230,
+        // Native image: 24,512 B plus 2%; target 6,000 B.
+        // Next cut: navigation_for_guards, publish_guard, coverage quicksort,
+        // node-generation BTreeMap::insert, coverage drift::sort, dispatch_native,
+        // enabled_back_guard, observe_presented_navigation, settle_guard, dispatch_dialog_back.
+        25_002,
+    ],
+];
+
+#[test]
+#[ignore = "builds matched routed products in both layouts"]
+fn guard_only_routed_products_leave_dialog_commands_unlinked() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let parent = scratch_parent(&root);
+    std::fs::create_dir_all(&parent).unwrap();
+    let output = tempfile::tempdir_in(&parent).unwrap();
+    let source = include_str!("fixtures/routed_publication.contract");
+    let plain = source.replace(" navigationBack=\"guard\"", "");
+    let combined = source.replace(
+        "  view\n",
+        "  action show\n    showModal(\"confirm\")\n  view\n",
+    ) + "      button \"Show\" press=show\n      dialog id=\"confirm\"\n        text \"Confirm\"\n";
+    let plans = [
+        ("plain", plain.as_str()),
+        ("guards", source),
+        ("combined", combined.as_str()),
+    ]
+    .map(|(name, source)| {
+        let plan = contract::compile(source).unwrap();
+        assert!(plan.router.is_some());
+        assert_eq!(
+            exact_engine_interim::back_guards_required(&plan),
+            name != "plain"
+        );
+        assert_eq!(
+            exact_engine_interim::dialog_commands_required(&plan),
+            name == "combined"
+        );
+        let path = output.path().join(format!("{name}.plan"));
+        std::fs::write(&path, plan.encode()).unwrap();
+        path
+    });
+    let mut failures = Vec::new();
+    for (layout, native) in [("base", false), ("native", true)] {
+        let target = parent.join(format!("link-{layout}"));
+        let mut cargo = cargo_at(&root, &target, false);
+        if native {
+            cargo.env("CARGO_ENCODED_RUSTFLAGS", format!(
+                "--remap-path-prefix={}=/build\x1f--cfg\x1fexact_native\x1f--cfg\x1fexact_typography",
+                target.display()
+            ));
+        }
+        cargo.args([
+            "build",
+            "-p",
+            "exact-engine-interim",
+            "--release",
+            "--config",
+            "profile.release.lto=\"fat\"",
+            "--config",
+            "profile.release.opt-level=\"z\"",
+            "--config",
+            "profile.release.strip=false",
+        ]);
+        for example in ROUTED_PRODUCTS {
+            cargo.args(["--example", example]);
+        }
+        for package in ["exact-kernel", "exact-runner", "taffy"] {
+            cargo.args([
+                "--config",
+                &format!("profile.release.package.{package}.opt-level=3"),
+            ]);
+        }
+        let products = tools::artifacts(&mut cargo);
+        for (publication, arrangement) in ROUTED_PRODUCTS.chunks_exact(3).enumerate() {
+            let mut text = Vec::new();
+            for (name, plan) in arrangement.iter().zip(&plans) {
+                let binary = &products[*name];
+                let result = Command::new(binary).arg(plan).output().unwrap();
+                if !result.status.success() {
+                    failures.push(format!(
+                        "{layout} {name}: {}",
+                        String::from_utf8_lossy(&result.stderr)
+                    ));
+                }
+                let bytes = stripped_text(binary, &output.path().join(name));
+                text.push(bytes);
+                println!("{layout} {name} stripped text: {bytes} B");
+            }
+            let plain = named_text(&products[arrangement[0]]);
+            if native {
+                let combined = named_text(&products[arrangement[2]]);
+                if !combined
+                    .iter()
+                    .any(|(bytes, symbol)| linked_command_symbol(symbol, *bytes, &plain))
+                {
+                    failures.push(format!(
+                        "{layout} {} links no command carrier seed",
+                        arrangement[2]
+                    ));
+                }
+            }
+            let name = arrangement[1];
+            let rows = named_text(&products[name]);
+            let mut total = 0;
+            for (bytes, symbol) in rows {
+                if dialog_code(&symbol)
+                    && (DIALOG_FAMILY
+                        .iter()
+                        .chain(BACK_GUARD)
+                        .chain(COMMAND_CARRIER)
+                        .any(|name| symbol.contains(name))
+                        || symbol.contains("CompanionDialogs")
+                        || symbol.contains("dialog_guards")
+                        || symbol.contains("::dialog_presentation::guards::"))
+                {
+                    println!("{layout} {name} symbol: {bytes:5} {symbol}");
+                    total += bytes;
+                }
+                if linked_command_symbol(&symbol, bytes, &plain) {
+                    failures.push(format!("{layout} {name} links {bytes} B {symbol}"));
+                }
+            }
+            println!("{layout} {name} symbol total: {total} B");
+            let delta = text[1].saturating_sub(text[0]);
+            let ceiling = GUARD_TEXT_CEILINGS[usize::from(native)][publication];
+            if delta > ceiling {
+                failures.push(format!(
+                    "{layout} {name} adds {delta} text bytes over the plain product, ceiling {ceiling} B"
+                ));
+            }
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
