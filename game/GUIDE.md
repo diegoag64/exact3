@@ -802,15 +802,13 @@ export default {
   // looks declared by type name; stable also keeps panic messages' type names. Each only falls.
   namesHeld: {
     nightly: ['Colour', 'Entity', 'Entry', 'Frame', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'Shape', 'Sprite', 'Text', 'TileLayer', 'Vec2', 'Vec3'],
-    stable: ['Bell', 'Capsule', 'Cell', 'Cinder', 'Climber', 'Colour', 'Entity', 'Entry', 'Frame', 'InHierarchy', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'RunState', 'Shape', 'Spark', 'Sphere', 'Sprite', 'Text', 'TileLayer', 'TowerAnchor', 'Transform', 'Updraft', 'Vec2', 'Vec3', 'WorldMatrix', 'WorldPose'],
+    stable: ['Bell', 'Cell', 'Cinder', 'Climber', 'Colour', 'Entity', 'Entry', 'Frame', 'InHierarchy', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'RunState', 'Shape', 'Spark', 'Sprite', 'Text', 'TileLayer', 'TowerAnchor', 'Transform', 'Updraft', 'Vec2', 'Vec3', 'WorldMatrix', 'WorldPose'],
   },
-  // The clips crate's checks of a clip and a library (Clip::new, Library::new, a spring's) refuse in sentences that
-  // format floats; Belfry builds its library at start, so its page links float formatting until those refusals are typed.
-  allowances: { nightly: { float: 10_828 }, stable: { sort: 25_858, float: 23_151 } },
+  allowances: { stable: { sort: 25_858 } },
 };
 ```
 
-The build refuses a description before compiling, naming the field and its form: a field missing, a tier unknown, a package that is not the crate beside it or no member of the workspace, a `start` not written `options => ({ ... })` or not standing alone, a `check.module` with no `check.exports`; and after compiling, a tier lower than the delivery links. A delivery with no row names the `--record` command. Two refusals ask for a line in the description: a name the delivery holds that the sidecar owns (`namesHeld`, a list that only falls; stable keeps panic messages' type names), and a kind of function over its ceiling, such as float formatting (`allowances`, stating what links it). Belfry's float formatting is the clips crate's: a clip's and a library's checks refuse in sentences that format floats.
+The build refuses a description before compiling, naming the field and its form: a field missing, a tier unknown, a package that is not the crate beside it or no member of the workspace, a `start` not written `options => ({ ... })` or not standing alone, a `check.module` with no `check.exports`; and after compiling, a tier lower than the delivery links. A delivery with no row names the `--record` command. Two refusals ask for a line in the description: a name the delivery holds that the sidecar owns (`namesHeld`, a list that only falls; stable keeps panic messages' type names), and a kind of function over its ceiling, such as float formatting (`allowances`, stating what links it). Belfry's clips use typed refusals, and its delivery's paged differences keep canonical key and cell data without float formatting. Tile query errors still retain float formatting on stable.
 
 A browser check is a module beside the page that hands `checkPage(name, { check })` (`game/web/tests/page.mjs`) a function of a browser, the page's origin and the profile; the driver builds and serves each profile. Belfry's `web/check.mjs` drives ten seconds of keys through the held page and compares the world's hash and the frame's digest with its pins, then holds the canvas to the frame with `assertPresented` (a region the first room colours); a seed (`--seed key-does-nothing`, `start-dropped`, `unpresented`) must make it fail on every profile.
 

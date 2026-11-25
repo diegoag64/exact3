@@ -2,7 +2,6 @@
 use crate::data::{Data, DecodeError, Field, Reader, Record, SavedField, Shape, Writer};
 use crate::paged_index::Index;
 use crate::{Registration, Resource};
-use exact_game_store::paged_text as text;
 pub use exact_game_store::{PagedDifference, PagedMut, PagedPage, PagedVec};
 
 /// Supplies a content hash and retained difference covering every saved field.
@@ -251,16 +250,18 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
             first.get_or_insert(key);
         });
         let key = first?;
-        let side = |map: &Self| {
-            let entry = map.stored(&key);
-            let name = text(Some(entry.map_or(&key, |entry| &entry.key)));
-            format!("key {name}: {}", text(entry.map(|entry| &entry.value)))
-        };
-        Some(PagedDifference {
+        let (a, b) = (self.stored(&key), other.stored(&key));
+        Some(PagedDifference::keyed(
             field,
-            a: side(self),
-            b: side(other),
-        })
+            (
+                a.map_or(&key, |entry| &entry.key),
+                a.map(|entry| &entry.value),
+            ),
+            (
+                b.map_or(&key, |entry| &entry.key),
+                b.map(|entry| &entry.value),
+            ),
+        ))
     }
     #[cfg(debug_assertions)]
     pub fn work(&self) -> exact_game_store::Work {

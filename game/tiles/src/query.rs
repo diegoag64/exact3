@@ -14,15 +14,38 @@ pub struct TileHit {
     pub touch: Touch,
 }
 fn placed(center: Vec3, half: Vec3) -> Placed {
-    Placed::new(
+    let placed = Placed::new(
         &Shape::Box { half },
         Vec3::ZERO,
         &Pose {
             translation: center,
             ..Pose::IDENTITY
         },
-    )
-    .expect("E0403")
+    );
+    match placed {
+        Ok(placed) => placed,
+        Err(why) => unplaced(why),
+    }
+}
+/// E0403: a cell's box or a cast's shape cannot be placed. A page's delivery names the
+/// code alone: the reason holds floats, and formatting them would link float formatting
+/// into every page that has a tile layer. A native build of either profile prints it.
+#[track_caller]
+#[allow(unexpected_cfgs)]
+fn unplaced(why: collide::Unplaced) -> ! {
+    #[cfg(not(any(
+        exact_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    )))]
+    panic!("E0403: {why}");
+    #[cfg(any(
+        exact_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    ))]
+    {
+        let _ = why;
+        panic!("E0403")
+    }
 }
 fn tile(cell: [i32; 2]) -> Placed {
     placed(
@@ -225,7 +248,10 @@ impl exact_game_physics_kinematic::Obstacles for Obstacles<'_> {
         if !cast.filter.allows(self.entity, self.on, false) {
             return;
         }
-        let shape = Placed::new(&cast.shape, Vec3::ZERO, &cast.pose).expect("E0403");
+        let shape = match Placed::new(&cast.shape, Vec3::ZERO, &cast.pose) {
+            Ok(shape) => shape,
+            Err(why) => unplaced(why),
+        };
         self.layer.sweep(&shape, cast.motion, |hit| {
             let mut contact = Hit::of(self.entity, &hit.touch);
             contact.cell = Some(hit.cell);

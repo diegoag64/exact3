@@ -2,7 +2,7 @@
 
 use crate::blend::Weights;
 use crate::clip::{Clip, ClipError};
-use crate::{seeded, Seeded};
+use crate::{refusal as no, seeded, Seeded};
 use exact_game_core::data::{
     self, shared_sort_by, DecodeError, Hasher, Reader, Shape, Shared, Writer,
 };
@@ -93,10 +93,7 @@ impl Space {
     /// one. Refused when the parameter is not finite.
     pub(crate) fn weights(&self, param: [f32; 2], seeded: Seeded) -> Result<Weights, ClipError> {
         if !param.iter().all(|x| x.is_finite()) {
-            return Err(ClipError(format!(
-                "blend space `{}` at {param:?}: give it a finite parameter",
-                self.name
-            )));
+            return Err(no::parameter(self.name.clone(), param[0], param[1]).into());
         }
         let (p, clamped) = (&self.points, !seeded!(seeded, Extrapolates));
         let at = |i: u32| {
@@ -159,25 +156,25 @@ impl Space {
     }
 
     fn check(&self, has: impl Fn(ClipId) -> bool) -> Result<(), ClipError> {
-        let refuse = |what: &str| Err(ClipError(format!("blend space `{}`: {what}", self.name)));
+        let refuse = |why| Err(ClipError(no::space(self.name.clone(), why)));
         let finite = |p: &Point| p.at.iter().all(|x| x.is_finite());
         if self.points.is_empty() || !self.points.iter().all(finite) {
-            return refuse("give it at least one point, at finite coordinates");
+            return refuse(no::points());
         }
         if let Some(p) = self.points.iter().find(|p| !has(p.clip)) {
-            return refuse(&format!("{:?} is in no clip of the library", p.clip));
+            return refuse(no::point_clip(p.clip.0));
         }
         if self.triangles.is_empty() {
             let line = self.points.iter().all(|p| p.at[1].to_bits() == 0);
             let rising = self.points.windows(2).all(|p| p[0].at[0] < p[1].at[0]);
             return match line && rising {
                 true => Ok(()),
-                false => refuse("over one parameter, points are at increasing values"),
+                false => refuse(no::rising()),
             };
         }
         for t in &self.triangles {
             if t.iter().any(|i| *i as usize >= self.points.len()) {
-                return refuse(&format!("triangle {t:?} names a point it does not have"));
+                return refuse(no::triangle(t[0], t[1], t[2]));
             }
             let pt = |i: u32| {
                 let a = self.points[i as usize].at;
@@ -190,10 +187,7 @@ impl Space {
             };
             let longest = edge(a, b).max(edge(b, c)).max(edge(c, a));
             if twice_area(a, b, c).abs() <= THINNEST * longest {
-                return refuse(&format!(
-                    "triangle {t:?} is too thin to weigh by (twice its area is at most \
-                     {THINNEST} of its longest edge squared); move a point"
-                ));
+                return refuse(no::thin_triangle(t[0], t[1], t[2], THINNEST));
             }
         }
         Ok(())
@@ -232,16 +226,17 @@ pub struct Library {
 }
 
 /// Names refused: two the same, or two whose ids are the same.
-fn distinct<I: Ord + Copy + std::fmt::Debug>(
-    what: &str,
-    named: &mut [(I, &str)],
-) -> Result<Vec<I>, ClipError> {
+fn distinct(
+    what: &'static str,
+    kind: &'static str,
+    named: &mut [(u64, &str)],
+) -> Result<Vec<u64>, ClipError> {
     shared_sort_by(named, |a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
     if let Some(w) = named.windows(2).find(|w| w[0].0 == w[1].0) {
         let ((id, a), b) = (w[0], w[1].1);
         return Err(ClipError(match a == b {
-            true => format!("two {what} are named `{a}`; rename one"),
-            false => format!("{what} `{a}` and `{b}` have one id, {id:?}; rename one"),
+            true => no::duplicate(what, a.to_owned()),
+            false => no::collision(what, a.to_owned(), b.to_owned(), kind, id),
         }));
     }
     Ok(named.iter().map(|n| n.0).collect())
@@ -259,11 +254,21 @@ impl Library {
         shared_sort_by(&mut contents.spaces, |a, b| {
             SpaceId::of(&a.name).cmp(&SpaceId::of(&b.name))
         });
-        let mut clips: Vec<_> = contents.clips.iter().map(|c| (c.id(), c.name())).collect();
-        let clips = distinct("clips", &mut clips)?;
+        let mut clips: Vec<_> = contents
+            .clips
+            .iter()
+            .map(|c| (c.id().0, c.name()))
+            .collect();
+        let clips: Vec<ClipId> = distinct("clips", "ClipId", &mut clips)?
+            .into_iter()
+            .map(ClipId)
+            .collect();
         let spaces = contents.spaces.iter();
-        let mut spaces: Vec<_> = spaces.map(|s| (SpaceId::of(&s.name), &*s.name)).collect();
-        let spaces = distinct("blend spaces", &mut spaces)?;
+        let mut spaces: Vec<_> = spaces.map(|s| (SpaceId::of(&s.name).0, &*s.name)).collect();
+        let spaces = distinct("blend spaces", "SpaceId", &mut spaces)?
+            .into_iter()
+            .map(SpaceId)
+            .collect();
         for space in &contents.spaces {
             space.check(|id| clips.binary_search(&id).is_ok())?;
         }

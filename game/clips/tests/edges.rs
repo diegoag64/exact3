@@ -308,7 +308,7 @@ fn weights_are_finite_or_refused() {
         assert!(blending.sample(&library, 0.0).entries().count() > 0);
     }
     for param in [[f32::NAN, 0.0], [0.0, f32::INFINITY]] {
-        let refused = library.weights(huge, param).unwrap_err().0;
+        let refused = library.weights(huge, param).unwrap_err().to_string();
         assert!(refused.contains("give it a finite parameter"), "{refused}");
     }
     let thin = [
@@ -317,7 +317,10 @@ fn weights_are_finite_or_refused() {
         ([2.0, 1e-7], id("a")),
     ];
     let space = Space::plane("thin", &thin, &[[0, 1, 2]]);
-    let refused = Library::new(vec![clip], vec![space]).err().unwrap().0;
+    let refused = Library::new(vec![clip], vec![space])
+        .err()
+        .unwrap()
+        .to_string();
     assert!(
         refused.contains("too thin") && refused.contains("move a point"),
         "{refused}"
@@ -363,7 +366,7 @@ fn finite_keys_give_finite_values() {
             .channel("n", Kind::Number, keys)
             .finish()
     };
-    let refused = cubic(1e38).unwrap_err().0;
+    let refused = cubic(1e38).unwrap_err().to_string();
     assert!(refused.contains("channel `n`, key 0") && refused.contains("past what an `f32`"));
     cubic(0.0).unwrap();
 }
@@ -387,7 +390,7 @@ fn a_rotation_cubic_through_zero_is_refused() {
             .finish()
     };
     for k in [4.0, 3.1] {
-        let refused = clip(k).unwrap_err().0;
+        let refused = clip(k).unwrap_err().to_string();
         assert!(refused.contains("channel `r`, key 0") && refused.contains("leaving with"));
         assert!(refused.contains("below 0.25") && refused.contains("shorten the tangents"));
     }
@@ -406,7 +409,7 @@ fn a_frame_is_checked_before_it_is_rounded() {
         clip.finish()
     };
     for f in [16_777_217, -16_777_217, i32::MAX, i32::MIN] {
-        let refused = frame(f).unwrap_err().0;
+        let refused = frame(f).unwrap_err().to_string();
         assert!(refused.contains("from -2^24 to 2^24"), "{f}: {refused}");
     }
     for f in [16_777_216, -16_777_216, 0] {
@@ -516,7 +519,7 @@ fn adding_a_clip_moves_no_saved_reference() {
     let refused = Library::new(vec![clip(a), clip(b)], vec![])
         .err()
         .unwrap()
-        .0;
+        .to_string();
     assert!(refused.contains(a) && refused.contains(b), "{refused}");
     assert!(
         refused.contains("have one id") && refused.contains("rename one"),
@@ -625,7 +628,7 @@ fn integrated(s: &Spring, ticks: u64, hz: u32) -> (f64, f64) {
 /// A spring outside its range is refused by name, saying what to raise or lower.
 #[test]
 fn a_spring_outside_its_range_is_refused_by_name() {
-    let refused = |s: Spring, hz: u32| s.check(hz).unwrap_err().0;
+    let refused = |s: Spring, hz: u32| s.check(hz).unwrap_err().to_string();
     assert!(refused(spring(1.0, 1.0, 0.0, 1.0), 0).contains("tick rate above zero"));
     assert!(refused(spring(1.0, 0.0, 0.0, 1.0), 60).contains("raise its stiffness"));
     assert!(refused(spring(1.0, 1.0, 0.0, -1.0), 60).contains("raise its mass"));
@@ -1089,7 +1092,7 @@ fn check_phase(seeded: Seeded) -> Result<(), String> {
     };
     let second = Spring::new(0.0, 1e20, 0.0, 1e-20);
     for (s, hz) in [(first, 1), (second, 1)] {
-        let refused = s.check(hz).map_err(|e| e.0);
+        let refused = s.check(hz).map_err(|e| e.to_string());
         ensure!(
             refused
                 .as_ref()
@@ -1106,7 +1109,7 @@ fn check_phase(seeded: Seeded) -> Result<(), String> {
     ensure!(
         turning(bound * 1.001)
             .check(60)
-            .is_err_and(|why| why.0.contains("raise its mass")),
+            .is_err_and(|why| why.to_string().contains("raise its mass")),
         "a spring of more than 2^28 turns a tick is admitted"
     );
     for turns in [0.1, 3.0e-5, bound * 0.5] {
@@ -1199,7 +1202,7 @@ fn check_absent(seeded: Seeded) -> Result<(), String> {
     let refused = Library::new(vec![clip(a), clip(b)], vec![])
         .err()
         .unwrap()
-        .0;
+        .to_string();
     ensure!(
         refused.contains(a) && refused.contains(b) && refused.contains("rename one"),
         "{refused}"

@@ -149,6 +149,23 @@ fn independently_loaded_maps_report_old_and_new_keys() {
 fn seeded_omitted_removed_key_is_refused() {
     assert!(std::panic::catch_unwind(|| independent_changes(true)).is_err());
 }
+/// A key as a difference holds it: decimal text, or in a delivery the hex of its
+/// little-endian bytes.
+#[allow(unexpected_cfgs)]
+#[cfg(debug_assertions)]
+fn held(key: u32) -> String {
+    if cfg!(any(
+        exact_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    )) {
+        key.to_le_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    } else {
+        key.to_string()
+    }
+}
 #[test]
 #[cfg(debug_assertions)]
 fn map_existing_value_laws_at_two_sizes() {
@@ -175,7 +192,7 @@ fn map_existing_value_laws_at_two_sizes() {
         assert!(c.paged_spine() <= 128);
         work.reset();
         let difference = map.first_difference(&before, vec![0]).unwrap();
-        assert!(difference.a.contains(&(n / 2).to_string()));
+        assert!(difference.a.contains(&held(n / 2)));
         let c = work.counters();
         assert!(c.mark_pages_probed() <= 96 && c.row_marks_probed() <= 513);
         eprintln!(

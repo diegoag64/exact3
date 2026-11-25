@@ -1,7 +1,7 @@
 //! A spring anchored at a tick and evaluated in closed form.
 
 use crate::clip::ClipError;
-use crate::{seeded, Seeded, UNSEEDED};
+use crate::{refusal as no, seeded, Seeded, UNSEEDED};
 use core::f64::consts::TAU;
 use exact_game_core::math::{exp, sin_cos};
 use exact_game_core::{Data, Tick};
@@ -114,21 +114,16 @@ impl Spring {
     /// it to an `f32`'s precision, and it would lose its phase.
     pub fn check(&self, hz: u32) -> Result<(), ClipError> {
         let (k, c, m) = (self.stiffness, self.damping, self.mass);
-        let refuse = |what: &str| {
-            Err(ClipError(format!(
-                "a spring of stiffness {k}, damping {c} and mass {m} at {hz} ticks a \
-                 second: {what}"
-            )))
-        };
+        let refuse = |why| Err(ClipError(no::spring(k, c, m, hz, why)));
         let state = [self.value, self.velocity, self.target, self.phase, k, c, m];
         if !state.iter().all(|x| x.is_finite()) {
-            return refuse("give it finite numbers");
+            return refuse(no::spring_finite());
         }
         match () {
-            _ if hz == 0 => return refuse("give it a tick rate above zero"),
-            _ if k <= 0.0 => return refuse("raise its stiffness above zero"),
-            _ if m <= 0.0 => return refuse("raise its mass above zero"),
-            _ if c < 0.0 => return refuse("raise its damping to zero or more"),
+            _ if hz == 0 => return refuse(no::spring_rate()),
+            _ if k <= 0.0 => return refuse(no::spring_stiffness()),
+            _ if m <= 0.0 => return refuse(no::spring_mass()),
+            _ if c < 0.0 => return refuse(no::spring_damping()),
             _ => {}
         }
         let w0 = (f64::from(k) / f64::from(m)).sqrt();
@@ -136,23 +131,14 @@ impl Spring {
         let v0 = f64::from(self.velocity).abs();
         let max = f64::from(f32::MAX);
         if f64::from(self.target).abs() + x0 + v0 / w0 > max {
-            return refuse(
-                "it can swing past what an `f32` holds; lower its velocity or its mass, or \
-                 raise its stiffness",
-            );
+            return refuse(no::spring_swing());
         }
         if v0 + x0 * w0 > max {
-            return refuse(
-                "it can move faster than an `f32` holds; lower its stiffness or its \
-                 distance from the target, or raise its mass",
-            );
+            return refuse(no::spring_speed());
         }
         let turns = (-self.rates().2).max(0.0).sqrt() / (TAU * f64::from(hz));
         if turns >= TURNS {
-            return refuse(&format!(
-                "it turns {turns:e} times a tick, 2^28 or more, and would lose its phase; \
-                 lower its stiffness, or raise its mass, its damping or the tick rate"
-            ));
+            return refuse(no::spring_turns(no::Scientific(turns)));
         }
         Ok(())
     }
@@ -179,7 +165,7 @@ impl Spring {
 
     fn eval(&self, now: Tick, phase: f32, hz: u32, seeded: Seeded) -> (f32, f32) {
         if let Err(why) = self.check(hz) {
-            panic!("{why}");
+            why.raise();
         }
         let whole = now.0.saturating_sub(self.start.0);
         let part = f64::from(phase) - f64::from(self.phase);

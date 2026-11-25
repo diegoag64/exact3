@@ -12,9 +12,7 @@ export default {
   // looks declared by type name; stable also keeps panic messages' type names. Each only falls.
   namesHeld: {
     nightly: ['Colour', 'Entity', 'Entry', 'Frame', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'Shape', 'Sprite', 'Text', 'TileLayer', 'Vec2', 'Vec3'],
-    stable: ['Bell', 'Capsule', 'Cell', 'Cinder', 'Climber', 'Colour', 'Entity', 'Entry', 'Frame', 'InHierarchy', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'RunState', 'Shape', 'Spark', 'Sphere', 'Sprite', 'Text', 'TileLayer', 'TowerAnchor', 'Transform', 'Updraft', 'Vec2', 'Vec3', 'WorldMatrix', 'WorldPose'],
+    stable: ['Bell', 'Cell', 'Cinder', 'Climber', 'Colour', 'Entity', 'Entry', 'Frame', 'InHierarchy', 'Layer', 'Number', 'PagedMap', 'Pose', 'Quat', 'Rotation', 'RunState', 'Shape', 'Spark', 'Sprite', 'Text', 'TileLayer', 'TowerAnchor', 'Transform', 'Updraft', 'Vec2', 'Vec3', 'WorldMatrix', 'WorldPose'],
   },
-  // The clips crate's checks of a clip and a library (Clip::new, Library::new, a spring's) refuse in sentences that
-  // format floats; Belfry builds its library at start, so its page links float formatting until those refusals are typed.
-  allowances: { nightly: { float: 10_828 }, stable: { sort: 25_858, float: 23_151 } },
+  allowances: { stable: { sort: 25_858 } },
 };

@@ -17,10 +17,10 @@ pub use bundle::{Bundle, Hole, KeyPath, Node, Part, Row, Schema, Source, Table, 
 #[doc(hidden)]
 pub use keys::{inject, work, SpawnSeed, SpawnWork};
 pub use keys::{of, Keys};
-pub use resolve::resolve;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use resolve::resolve_seeded;
+pub use resolve::{resolve, resolve_current};
 pub use spawn::{NoParams, Params, PrefabId, SceneId, SceneWorld, SpawnRefused, Spawned};
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 pub use tables::key_texts;

@@ -627,10 +627,30 @@ impl Shape {
             met: 0,
             hollow,
         };
-        self.conv(now, r, holes, 0, c, placed)
+        self.conv::<true>(now, r, holes, 0, c, placed)
     }
 
-    fn conv<'s>(
+    /// Finds holes in this build's own layout without linking schema conversion.
+    /// Refuses the same malformed values and paths as `convert`; `filled` reads
+    /// each hole's value as well, to report both ends of its span.
+    pub fn locate<'s>(
+        &'s self,
+        r: &mut Reader,
+        holes: &[Hole],
+        filled: bool,
+        placed: &mut Vec<Placed<'s>>,
+    ) -> Result<(), DecodeError> {
+        let hollow = (r.rest().len() + holes.len()) as u64;
+        let mut bytes = if filled { Bytes::Filled } else { Bytes::Locate };
+        let c = &mut Conv {
+            bytes: &mut bytes,
+            met: 0,
+            hollow,
+        };
+        self.conv::<false>(self, r, holes, 0, c, placed)
+    }
+
+    fn conv<'s, const EVOLVE: bool>(
         &self,
         now: &'s Shape,
         r: &mut Reader,
@@ -654,7 +674,7 @@ impl Shape {
                 Bytes::Write(w) => w.as_bytes().len(),
                 Bytes::Locate => start,
                 Bytes::Filled => {
-                    now.conv(now, r, &[], depth, c, placed)?;
+                    now.conv::<EVOLVE>(now, r, &[], depth, c, placed)?;
                     start
                 }
             };
@@ -673,12 +693,14 @@ impl Shape {
         let mut item = |old: &Shape, new: &'s Shape, step: u32, r: &mut Reader, c: &mut Conv| {
             let here = within(holes, depth, step);
             under += here.len();
-            old.conv(new, r, here, depth + 1, c, placed)
+            old.conv::<EVOLVE>(new, r, here, depth + 1, c, placed)
         };
         match (self, now) {
             (Shape::Option(a), Shape::Option(b)) => {
                 let set = r.bool()?;
-                c.write(&[set as u8]);
+                if EVOLVE {
+                    c.write(&[set as u8]);
+                }
                 if set {
                     item(a, b, 0, r, c)?;
                 }
@@ -689,7 +711,9 @@ impl Shape {
             (Shape::Seq(a, _), Shape::Seq(b, cap)) => {
                 let n = r.u32()?;
                 c.count(n, a, cap.0, holes.len(), r)?;
-                c.write(&n.to_le_bytes());
+                if EVOLVE {
+                    c.write(&n.to_le_bytes());
+                }
                 if a.least().max(b.least()) > 0 || r.fault() == CodecFault::CountUnbounded {
                     (0..n).try_for_each(|i| item(a, b, i, r, c))?;
                 } else {
@@ -703,20 +727,24 @@ impl Shape {
                 }
             }
             (Shape::Record(a), Shape::Record(b)) if a.id == b.id => {
-                under = fields(a.id, &a.fields, &b.fields, r, holes, depth, c, placed)?;
+                under = fields::<EVOLVE>(a.id, &a.fields, &b.fields, r, holes, depth, c, placed)?;
             }
             (Shape::Enum(a), Shape::Enum(b)) if a.id == b.id => {
                 let v = Self::variant(a, r)?;
                 let found = b.variants.iter().find(|n| n.tag == v.tag);
                 let (ty, tag) = (a.id, v.tag);
                 let found = found.ok_or(DecodeError::UnknownVariant { ty, tag })?;
-                c.write(&tag.to_le_bytes());
+                if EVOLVE {
+                    c.write(&tag.to_le_bytes());
+                }
                 let ty = variant_id(ty, tag);
-                under = fields(ty, &v.fields, &found.fields, r, holes, depth, c, placed)?;
+                under = fields::<EVOLVE>(ty, &v.fields, &found.fields, r, holes, depth, c, placed)?;
             }
             (a, b) if a == b && LEAVES.contains(a) => {
                 a.skip(r)?;
-                c.write(&rest[..r.position() - start]);
+                if EVOLVE {
+                    c.write(&rest[..r.position() - start]);
+                }
             }
             _ => return Err(DecodeError::Reshaped { ty: 0 }),
         }
@@ -730,7 +758,7 @@ impl Shape {
 /// A record's or a variant's fields, read in the order `old` wrote them and
 /// written in `now`'s; the holes under them, counted.
 #[allow(clippy::too_many_arguments)]
-fn fields<'s>(
+fn fields<'s, const EVOLVE: bool>(
     ty: u64,
     old: &[Field],
     now: &'s [Field],
@@ -740,6 +768,16 @@ fn fields<'s>(
     c: &mut Conv,
     placed: &mut Vec<Placed<'s>>,
 ) -> Result<usize, DecodeError> {
+    if !EVOLVE {
+        let mut under = 0;
+        for f in now {
+            let here = within(holes, depth, f.tag);
+            under += here.len();
+            f.shape
+                .conv::<false>(&f.shape, r, here, depth + 1, c, placed)?;
+        }
+        return Ok(under);
+    }
     let mut to = Vec::with_capacity(old.len());
     for f in old {
         let found = now.iter().position(|n| n.tag == f.tag);
@@ -753,7 +791,8 @@ fn fields<'s>(
                 Some((o, _)) => {
                     let here = within(holes, depth, f.tag);
                     under += here.len();
-                    o.shape.conv(&f.shape, r, here, depth + 1, c, placed)?;
+                    o.shape
+                        .conv::<EVOLVE>(&f.shape, r, here, depth + 1, c, placed)?;
                 }
                 None => c.absent(ty, f)?,
             }
@@ -775,7 +814,7 @@ fn fields<'s>(
             hollow: c.hollow,
         };
         o.shape
-            .conv(&now[*t].shape, r, here, depth + 1, sub, &mut p)?;
+            .conv::<EVOLVE>(&now[*t].shape, r, here, depth + 1, sub, &mut p)?;
         (c.met, c.hollow) = (sub.met, sub.hollow);
         parts.push((*t, w, p));
     }

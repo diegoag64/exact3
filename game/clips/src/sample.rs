@@ -49,32 +49,31 @@ impl<'c> Sampled<'c> {
     /// When the channel holds another kind of value than `V`.
     #[track_caller]
     pub fn get<V: Value>(&self, channel: &str) -> Option<V> {
+        self.packed(channel, V::KIND).map(V::unpack)
+    }
+
+    #[cfg_attr(all(target_arch = "wasm32", not(debug_assertions)), inline(never))]
+    #[cfg_attr(not(all(target_arch = "wasm32", not(debug_assertions))), inline)]
+    #[track_caller]
+    fn packed(&self, channel: &str, kind: crate::Kind) -> Option<[f32; 4]> {
         let (mut values, mut n) = ([([0.0; 4], 0.0, false); 3], 0);
         for (clip, pos, weight) in &self.entries[..self.len] {
             let Some(c) = clip.channel(channel).filter(|_| *weight > 0.0) else {
                 continue;
             };
-            if c.kind != V::KIND {
-                let kind_name = |k: crate::Kind| match k {
-                    crate::Kind::Number => "Number",
-                    crate::Kind::Vec2 => "Vec2",
-                    crate::Kind::Vec3 => "Vec3",
-                    crate::Kind::Rotation => "Rotation",
-                    crate::Kind::Colour => "Colour",
-                    crate::Kind::Frame => "Frame",
-                };
+            if c.kind != kind {
                 crate::refusal::channel_kind(
                     channel.to_owned(),
                     clip.name().to_owned(),
-                    kind_name(c.kind),
-                    kind_name(V::KIND),
+                    c.kind.name(),
+                    kind.name(),
                 );
             }
             let (value, steps) = value_at(c, *pos, self.seeded);
             values[n] = (value, *weight, steps);
             n += 1;
         }
-        (n > 0).then(|| V::unpack(blend(V::KIND, &values[..n], self.seeded)))
+        (n > 0).then(|| blend(kind, &values[..n], self.seeded))
     }
 }
 

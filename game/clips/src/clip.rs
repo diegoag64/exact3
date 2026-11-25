@@ -1,7 +1,8 @@
 //! A clip: channels of keys over ticks, markers at ticks, and a length in ticks.
 
 use crate::library::ClipId;
-use crate::{seeded, Seeded};
+use crate::{refusal as no, seeded, Seeded};
+use exact_game_core::data::refusal::Fragment;
 use exact_game_core::data::{shared_sort_by, DecodeError, Reader, Shape, Writer};
 use exact_game_core::math::{Lerp, Quat, Vec2, Vec3};
 use exact_game_core::Data;
@@ -27,6 +28,17 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Kind::Number => "Number",
+            Kind::Vec2 => "Vec2",
+            Kind::Vec3 => "Vec3",
+            Kind::Rotation => "Rotation",
+            Kind::Colour => "Colour",
+            Kind::Frame => "Frame",
+        }
+    }
+
     fn width(self) -> usize {
         match self {
             Kind::Number | Kind::Frame => 1,
@@ -172,12 +184,45 @@ pub struct Draft(Parts);
 
 /// Why a clip, a blend space or a library was refused: what is wrong and how to
 /// fix it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClipError(pub String);
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClipError(pub Fragment);
+
+impl fmt::Debug for ClipError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        let text = self.to_string();
+        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+        let text = self.0.data.code;
+        f.debug_tuple("ClipError").field(&text).finish()
+    }
+}
+
+impl From<Fragment> for ClipError {
+    fn from(value: Fragment) -> Self {
+        Self(value)
+    }
+}
+
+impl ClipError {
+    #[track_caller]
+    pub(crate) fn raise(self) -> ! {
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        panic!("{self}");
+        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+        exact_game_core::data::refusal::raise_refusal(self.0.data)
+    }
+}
 
 impl fmt::Display for ClipError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+        {
+            self.0.fmt(f)
+        }
+        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+        {
+            f.write_str(self.0.data.code)
+        }
     }
 }
 
@@ -199,7 +244,7 @@ impl Clip {
     /// `ticks` ticks.
     pub fn flipbook(name: &str, frames: &[i32], ticks: u32) -> Result<Clip, ClipError> {
         let length = (frames.len() as u32).checked_mul(ticks);
-        let length = length.ok_or_else(|| ClipError(format!("flipbook `{name}` is too long")))?;
+        let length = length.ok_or_else(|| ClipError(no::flipbook(name.to_owned())))?;
         let keys = frames.iter().enumerate();
         let keys = keys.map(|(i, frame)| Key::step(i as u32 * ticks, *frame));
         Clip::build(name, length)
@@ -282,77 +327,57 @@ impl Draft {
 
 /// Whether a clip's parts are ones every function here can read.
 fn check(p: &Parts) -> Result<(), ClipError> {
-    let refuse = |what: String| Err(ClipError(format!("clip `{}`: {what}", p.name)));
+    let error = |why| ClipError(no::clip(p.name.clone(), why));
     if p.length == 0 || p.length > MAX_LENGTH {
-        return refuse(format!(
-            "a length of {} ticks; make it 1 to {MAX_LENGTH}",
-            p.length
-        ));
+        return Err(error(no::length(p.length, MAX_LENGTH)));
     }
     for (i, c) in p.channels.iter().enumerate() {
         if p.channels[..i].iter().any(|o| o.name == c.name) {
-            return refuse(format!("two channels are named `{}`; rename one", c.name));
+            return Err(error(no::duplicate_channel(c.name.clone())));
         }
         if c.keys.is_empty() {
-            return refuse(format!("channel `{}` has no keys; give it one", c.name));
+            return Err(error(no::empty_channel(c.name.clone())));
         }
         for (k, key) in c.keys.iter().enumerate() {
-            let at = format!("channel `{}`, key {k}", c.name);
+            let refuse = |why| Err(error(no::key(c.name.clone(), k, why)));
             if key.tick > p.length || (k > 0 && key.tick <= c.keys[k - 1].tick) {
-                return refuse(format!(
-                    "{at} is at tick {}; keys are in increasing ticks within the clip",
-                    key.tick
-                ));
-            }
-            let mut values = vec![key.value];
-            if let Interp::Cubic { out, into } = key.interp {
-                values.extend([out, into]);
+                return refuse(no::key_tick(key.tick));
             }
             let width = c.kind.width();
             let canonical = |v: &[f32; 4]| {
                 v.iter().all(|x| x.is_finite()) && v[width..].iter().all(|x| x.to_bits() == 0)
             };
-            if !values.iter().all(canonical) {
-                return refuse(format!(
-                    "{at} holds a value that is not a finite {:?}; build it with `Key::{{step, \
-                     linear, cubic}}` from a finite value",
-                    c.kind
-                ));
+            let tangents = match key.interp {
+                Interp::Cubic { out, into } => canonical(&out) && canonical(&into),
+                _ => true,
+            };
+            if !canonical(&key.value) || !tangents {
+                return refuse(no::finite(c.kind.name()));
             }
             let v = key.value;
             if c.kind == Kind::Rotation {
                 let length = v.iter().map(|x| x * x).sum::<f32>();
                 if (length - 1.0).abs() > 1e-4 {
-                    return refuse(format!("{at} is not a unit quaternion; normalize it"));
+                    return refuse(no::rotation());
                 }
             }
             let whole = v[0] == (v[0] as i32) as f32 && v[0].abs() <= (1 << 24) as f32;
             if c.kind == Kind::Frame && (!whole || key.interp != Interp::Step) {
-                return refuse(format!(
-                    "{at}: a frame is a whole number from -2^24 to 2^24 that steps; use \
-                     `Key::step` with a frame in that range"
-                ));
+                return refuse(no::frame());
             }
             if let (Interp::Cubic { out, into }, Some(next)) = (key.interp, c.keys.get(k + 1)) {
-                check_cubic(c.kind, key, next, (out, into)).map_err(|e| {
-                    ClipError(format!(
-                        "clip `{}`: {at}, a cubic leaving with {out:?} and arriving with \
-                     {into:?}: {e}",
-                        p.name
-                    ))
-                })?;
+                if let Err(why) = check_cubic(c.kind, key, next, (out, into)) {
+                    return refuse(no::cubic(no::four(out), no::four(into), why));
+                }
             }
         }
     }
     if let Some(m) = p.markers.iter().find(|m| m.tick > p.length) {
-        return refuse(format!(
-            "marker `{}` is at tick {}, past the clip's end",
-            m.name, m.tick
-        ));
+        return Err(error(no::marker(m.name.clone(), m.tick)));
     }
     let root = p.root.map(|i| p.channels.get(i as usize).map(|c| c.kind));
     if root.is_some_and(|kind| kind != Some(Kind::Vec3)) {
-        return refuse("its root names no `Vec3` channel; name one that is".to_owned());
+        return Err(error(no::root()));
     }
     Ok(())
 }
@@ -381,7 +406,12 @@ impl Data for Clip {
 /// Whether the cubic from `a` to `b` stays representable: for a rotation, whether its
 /// length stays at least [`SHORTEST`] on the way, so it can be brought back to length
 /// one; for any other kind, whether it stays within `f32`.
-fn check_cubic(kind: Kind, a: &Key, b: &Key, tangents: ([f32; 4], [f32; 4])) -> Result<(), String> {
+fn check_cubic(
+    kind: Kind,
+    a: &Key,
+    b: &Key,
+    tangents: ([f32; 4], [f32; 4]),
+) -> Result<(), Fragment> {
     let span = f64::from(b.tick - a.tick);
     let c = power(kind, a.value, b.value, tangents, span);
     if kind != Kind::Rotation {
@@ -394,9 +424,7 @@ fn check_cubic(kind: Kind, a: &Key, b: &Key, tangents: ([f32; 4], [f32; 4])) -> 
         let bound = bound.fold(0.0, f64::max);
         return match bound <= f64::from(f32::MAX) {
             true => Ok(()),
-            false => Err(format!(
-                "it can reach {bound:e}, past what an `f32` holds; shorten the tangents"
-            )),
+            false => Err(no::cubic_bound(no::Scientific(bound))),
         };
     }
     // Bisection with the bound |p'| <= |c1| + 2|c2| + 3|c3|: an interval whose middle
@@ -409,9 +437,10 @@ fn check_cubic(kind: Kind, a: &Key, b: &Key, tangents: ([f32; 4], [f32; 4])) -> 
         let here = length(eval(&c, mid));
         looked += 1;
         if here < SHORTEST || looked > 1 << 16 {
-            return Err(format!(
-                "a rotation cubic can come within {here:.3} of zero at {mid:.3} of the way, \\
-                 below {SHORTEST}, where it turns too fast to read; shorten the tangents"
+            return Err(no::cubic_rotation(
+                no::Fixed3(here),
+                no::Fixed3(mid),
+                SHORTEST,
             ));
         }
         if here - slope * (hi - lo) / 2.0 < SHORTEST {

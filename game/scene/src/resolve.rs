@@ -81,7 +81,7 @@ struct Target {
 /// as a listed type. A type may be both; each use is checked against its role.
 struct Carried {
     id: u64,
-    old: Shape,
+    old: Option<Shape>,
     column: Option<Target>,
     listed: Option<Target>,
 }
@@ -111,7 +111,7 @@ const UNCANONICAL: &str = "its bytes are not its value's canonical encoding";
 /// with its holes filled by probes, or whose bytes are not its canonical
 /// encoding.
 pub fn resolve<A: Authored>(scenes: Scenes, reg: &Registration) -> Result<Scenes, Fragment> {
-    resolve_with::<A>(scenes, reg, None)
+    resolve_with::<A>(scenes, reg, None, Some(&EVOLUTION))
 }
 
 /// [`resolve`] with a behaviour broken, for the check that must refuse it.
@@ -121,13 +121,52 @@ pub fn resolve_seeded<A: Authored, const SEED: u8>(
     scenes: Scenes,
     reg: &Registration,
 ) -> Result<Scenes, Fragment> {
-    resolve_with::<A>(scenes, reg, Seed::of(SEED))
+    resolve_with::<A>(scenes, reg, Seed::of(SEED), Some(&EVOLUTION))
 }
+
+/// Resolves content baked with this build's wire shapes, retaining all row and
+/// hole validation. Refuses other shapes with the rebake; a host that accepts
+/// bundles from other builds registers [`resolve`] instead.
+pub fn resolve_current<A: Authored>(
+    scenes: Scenes,
+    reg: &Registration,
+) -> Result<Scenes, Fragment> {
+    resolve_with::<A>(scenes, reg, None, None)
+}
+
+type Convert = for<'s> fn(
+    &Shape,
+    &'s Shape,
+    &mut Reader,
+    &[Hole],
+    &mut Writer,
+    &mut Vec<Placed<'s>>,
+) -> Result<(), DecodeError>;
+
+struct Evolution {
+    shape: fn(&[u8]) -> Result<Shape, DecodeError>,
+    check: fn(&Shape, &Shape, u64) -> Result<(), DecodeError>,
+    convert: Convert,
+}
+
+const EVOLUTION: Evolution = Evolution {
+    shape: |bytes| {
+        let mut r = Reader::new(bytes);
+        let shape = Shape::decode(&mut r)?;
+        r.finish()?;
+        Ok(shape)
+    },
+    check: |old, now, id| old.evolved(now, id, &mut Wire::default()),
+    convert: |old, now, r, holes, out, placed| {
+        old.convert(now, r, holes, &mut Bytes::Write(out), placed)
+    },
+};
 
 fn resolve_with<A: Authored>(
     scenes: Scenes,
     reg: &Registration,
     seed: Option<Seed>,
+    evolution: Option<&Evolution>,
 ) -> Result<Scenes, Fragment> {
     let bundle = &*scenes.bundle;
     if bundle.format != FORMAT {
@@ -138,9 +177,10 @@ fn resolve_with<A: Authored>(
     }
     let mut types = Types::default();
     A::list(&mut types);
-    let carried = carried(bundle, reg, &types, seed)?;
+    let carried = carried(bundle, reg, &types, seed, evolution)?;
     let mut r = Resolving {
         reg,
+        evolution,
         types: &types,
         carried: &carried,
         seed,
@@ -186,23 +226,28 @@ fn carried(
     reg: &Registration,
     types: &Types,
     seed: Option<Seed>,
+    evolution: Option<&Evolution>,
 ) -> Result<Vec<Carried>, Fragment> {
     sorted(bundle.schemas.iter().map(|s| s.id), "schemas sorted by id")?;
     let mut out = Vec::with_capacity(bundle.schemas.len());
     for schema in &bundle.schemas {
         let id = schema.id;
-        let mut r = Reader::new(&schema.shape);
-        let old = Shape::decode(&mut r).and_then(|old| r.finish().map(|()| old));
-        let old = old.map_err(|_| no::malformed("a schema"))?;
+        let old = evolution
+            .map(|e| (e.shape)(&schema.shape))
+            .transpose()
+            .map_err(|_| no::malformed("a schema"))?;
         let target = |now: Shape| {
             let mut current = Writer::new();
             now.encode(&mut current);
             let differs = current.as_bytes() != &schema.shape[..];
             if differs {
-                let evolved = old.evolved(&now, id, &mut Wire::default());
+                let evolution = evolution
+                    .ok_or_else(|| no::evolve(id, "this page accepts only its own shapes"))?;
+                let old = old.as_ref().expect("conversion reads the carried shape");
+                let evolved = (evolution.check)(old, &now, id);
                 evolved.map_err(|e| no::evolve(id, why(&e)))?;
                 #[cfg(debug_assertions)]
-                if seed == Some(Seed::DefaultAtSchema) && seeds::undefaulted(&old, &now) {
+                if seed == Some(Seed::DefaultAtSchema) && seeds::undefaulted(old, &now) {
                     return Err(no::evolve(id, "a field added since has no default"));
                 }
             }
@@ -235,6 +280,7 @@ struct Batch {
 
 struct Resolving<'a> {
     reg: &'a Registration,
+    evolution: Option<&'a Evolution>,
     types: &'a Types,
     carried: &'a [Carried],
     seed: Option<Seed>,
@@ -390,12 +436,15 @@ impl Resolving<'_> {
         }
         let start = out.as_bytes().len();
         match write {
-            true => c
-                .old
-                .convert(&t.now, &mut r, paths, &mut Bytes::Write(out), placed)?,
-            false => t
-                .now
-                .convert(&t.now, &mut r, paths, &mut Bytes::Locate, placed)?,
+            true => (self.evolution.expect("conversion is installed").convert)(
+                c.old.as_ref().expect("a carried shape"),
+                &t.now,
+                &mut r,
+                paths,
+                out,
+                placed,
+            )?,
+            false => t.now.locate(&mut r, paths, false, placed)?,
         }
         r.finish()?;
         let (read, wrote) = (r.position() as u64, (out.as_bytes().len() - start) as u64);
@@ -449,10 +498,7 @@ impl Resolving<'_> {
         let filled = w.into_bytes();
         if !placed.is_empty() {
             let (mut r, mut found) = (Reader::new(&filled), Vec::with_capacity(placed.len()));
-            let walked =
-                target
-                    .now
-                    .convert(&target.now, &mut r, paths, &mut Bytes::Filled, &mut found);
+            let walked = target.now.locate(&mut r, paths, true, &mut found);
             let walked = walked.and_then(|()| r.finish());
             walked.map_err(|e| no::row(f.part.id, f.node, self.carried[column].id, why(&e)))?;
             self.count(|w| w.walked += r.position() as u64);
@@ -519,9 +565,11 @@ impl Resolving<'_> {
             return literal;
         }
         let (mut r, mut at) = (Reader::new(row), Vec::new());
-        let located = c
+        let old = c
             .old
-            .convert(&c.old, &mut r, paths, &mut Bytes::Locate, &mut at);
+            .as_ref()
+            .expect("a seeded conversion has a carried shape");
+        let located = old.locate(&mut r, paths, false, &mut at);
         located.expect("a converted row is located");
         for p in placed.iter_mut() {
             p.0 = at.iter().find(|b| b.hole == p.1).expect("placed").at;

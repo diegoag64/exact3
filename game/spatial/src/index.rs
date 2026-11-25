@@ -323,11 +323,9 @@ impl Index {
             false => offset,
         };
         let checked = !self.seeded(Seed::Unchecked);
-        assert!(
-            !checked || finite(half) && (0..3).all(|i| axis(half, i) >= 0.0),
-            "the extent of entity {e} is {half:?}: each half extent is finite and at least \
-             zero; give a point a zero extent"
-        );
+        if checked && !(finite(half) && (0..3).all(|i| axis(half, i) >= 0.0)) {
+            extent_refused(e, half);
+        }
         let round = match self.seeded(Seed::PaddedBoxes) {
             true => Round::Padded,
             false => Round::Outward,
@@ -341,12 +339,9 @@ impl Index {
             false => (pose, matrix),
         };
         let aabb = Aabb::placed(placed, matrix, offset, half, round);
-        assert!(
-            !checked || aabb.finite(),
-            "the box of entity {e} is not finite: its world pose is {pose:?} and its extent \
-             {half:?}; give it a finite pose, and an extent its pose keeps within what an f32 \
-             holds"
-        );
+        if checked && !aabb.finite() {
+            box_refused(e, pose, half);
+        }
         let (lo, hi) = aabb.wide();
         let (lo, hi) = self.cells_of(lo, hi);
         let reached = (0..3).map(|i| (hi[i] as i64 - lo[i] as i64 + 1) as u64);
@@ -636,5 +631,59 @@ fn occupy(axes: &mut [Axis; 3], key: Key, add: bool) {
         } else {
             axis.0.set(at, n);
         }
+    }
+}
+
+// A page's delivery names the entity and the fix and leaves out the values: they are
+// floats, and formatting them would link float formatting into every page that holds a
+// spatial index. A native build of either profile prints them.
+#[cold]
+#[track_caller]
+#[allow(unexpected_cfgs)]
+fn extent_refused(e: Entity, half: Vec3) -> ! {
+    #[cfg(not(any(
+        exact_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    )))]
+    panic!(
+        "the extent of entity {e} is {half:?}: each half extent is finite and at least \
+         zero; give a point a zero extent"
+    );
+    #[cfg(any(
+        exact_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    ))]
+    {
+        let _ = half;
+        panic!(
+            "the extent of entity {e} is below zero or not finite: each half extent is \
+             finite and at least zero; give a point a zero extent"
+        )
+    }
+}
+
+#[cold]
+#[track_caller]
+#[allow(unexpected_cfgs)]
+fn box_refused(e: Entity, pose: &Pose, half: Vec3) -> ! {
+    #[cfg(not(any(
+        exact_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    )))]
+    panic!(
+        "the box of entity {e} is not finite: its world pose is {pose:?} and its extent \
+         {half:?}; give it a finite pose, and an extent its pose keeps within what an f32 \
+         holds"
+    );
+    #[cfg(any(
+        exact_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    ))]
+    {
+        let _ = (pose, half);
+        panic!(
+            "the box of entity {e} is not finite; give it a finite pose, and an extent its \
+             pose keeps within what an f32 holds"
+        )
     }
 }

@@ -1,4 +1,23 @@
 //! What a tick asks the index, one request at a time or in batches.
+#![allow(unexpected_cfgs)]
+
+/// Refuses with the first message in a page's delivery and the second anywhere else. A
+/// delivery's leaves out the float values: formatting them would link float formatting
+/// into every page that holds a spatial index.
+macro_rules! refuse {
+    ($short:literal; $($long:tt)+) => {{
+        #[cfg(any(
+            exact_delivery_refusals,
+            all(target_arch = "wasm32", not(debug_assertions))
+        ))]
+        panic!($short);
+        #[cfg(not(any(
+            exact_delivery_refusals,
+            all(target_arch = "wasm32", not(debug_assertions))
+        )))]
+        panic!($($long)+);
+    }};
+}
 
 use crate::index::{Entry, Index, Key};
 use crate::members::{Item, Members};
@@ -709,18 +728,18 @@ impl<'a> View<'a> {
 
     #[track_caller]
     pub(crate) fn point(&self, what: &str, v: Vec3) {
-        assert!(
-            !self.checked() || finite(v),
-            "{what} is {v:?}; ask with every coordinate finite"
-        );
+        if self.checked() && !finite(v) {
+            refuse!("{what} is not finite; ask with every coordinate finite";
+                "{what} is {v:?}; ask with every coordinate finite");
+        }
     }
 
     #[track_caller]
     pub(crate) fn distance(&self, what: &str, x: f32) {
-        assert!(
-            !self.checked() || x.is_finite() && x >= 0.0,
-            "{what} is {x}; ask with a finite distance of at least zero"
-        );
+        if self.checked() && !(x.is_finite() && x >= 0.0) {
+            refuse!("{what} is below zero or not finite; ask with a finite distance of at least zero";
+                "{what} is {x}; ask with a finite distance of at least zero");
+        }
     }
 
     /// A greatest distance in `f64`, infinite for none, after checking it.
@@ -729,10 +748,10 @@ impl<'a> View<'a> {
         let Some(max) = max else {
             return f64::INFINITY;
         };
-        assert!(
-            !self.checked() || max.is_finite() && max >= 0.0,
-            "{what} is {max}; give a finite distance of at least zero, or `None` for none"
-        );
+        if self.checked() && !(max.is_finite() && max >= 0.0) {
+            refuse!("{what} is below zero or not finite; give a finite distance of at least zero, or `None` for none";
+                "{what} is {max}; give a finite distance of at least zero, or `None` for none");
+        }
         f64::from(max)
     }
 
@@ -822,12 +841,12 @@ impl Ask for InBox {
             view.point("an in_box query's min", q.min);
             view.point("an in_box query's max", q.max);
             let ordered = (0..3).all(|i| axis(q.min, i) <= axis(q.max, i));
-            assert!(
-                !view.checked() || ordered,
-                "an in_box query's min {:?} is past its max {:?} on an axis; give the least corner first",
-                q.min,
-                q.max
-            );
+            if view.checked() && !ordered {
+                refuse!("an in_box query's min is past its max on an axis; give the least corner first";
+                    "an in_box query's min {:?} is past its max {:?} on an axis; give the least corner first",
+                    q.min,
+                    q.max);
+            }
             let cells = view.index.cells_of(wide(q.min), wide(q.max));
             view.range(r as u32, cells, &mut s.jobs, &mut s.fallback);
             let corner = |v: Vec3| [v.x, v.y, v.z];

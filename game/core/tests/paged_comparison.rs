@@ -200,6 +200,22 @@ impl Ord for Labelled {
         self.id.cmp(&other.id)
     }
 }
+/// A key as a difference holds it: decimal text, or in a delivery the hex of its
+/// little-endian bytes.
+#[allow(unexpected_cfgs)]
+fn held(key: u32) -> String {
+    if cfg!(any(
+        exact_delivery_refusals,
+        all(target_arch = "wasm32", not(debug_assertions))
+    )) {
+        key.to_le_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    } else {
+        key.to_string()
+    }
+}
 fn labelled(id: u32, label: u32) -> Labelled {
     Labelled { id, label }
 }
@@ -240,7 +256,7 @@ fn a_key_is_compared_as_it_is_stored() {
         assert_eq!(stored(&before, &now), [(1, 10)], "{route}");
         let difference = now.first_difference(&before, vec![]).expect(route);
         assert!(
-            difference.a.contains("20") && difference.b.contains("10"),
+            difference.a.contains(&held(20)) && difference.b.contains(&held(10)),
             "{route}: {} | {}",
             difference.a,
             difference.b

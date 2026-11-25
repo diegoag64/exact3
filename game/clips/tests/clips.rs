@@ -227,7 +227,7 @@ fn seeded_cubic_that_ignores_its_tangents_is_refused() {
 
 #[test]
 fn a_clip_that_cannot_be_read_is_refused_with_its_fix() {
-    let refused = |draft: exact_game_clips::Draft| draft.finish().unwrap_err().0;
+    let refused = |draft: exact_game_clips::Draft| draft.finish().unwrap_err().to_string();
     let e = refused(Clip::build("a", 10).channel("x", Kind::Number, vec![]));
     assert!(e.contains("give it one"), "{e}");
     let keys = vec![Key::linear(5, 1.0f32), Key::linear(5, 2.0f32)];
@@ -252,7 +252,7 @@ fn a_clip_that_cannot_be_read_is_refused_with_its_fix() {
     let twice = Library::new(vec![clip.clone(), clip], vec![])
         .err()
         .unwrap()
-        .0;
+        .to_string();
     assert!(twice.contains("rename one"), "{twice}");
 }
 
