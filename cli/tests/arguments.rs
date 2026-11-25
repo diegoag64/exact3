@@ -78,7 +78,7 @@ fn an_installed_browser_open_refuses_absence_in_its_envelope_before_fetch() {
     let tmp = tempfile::tempdir().unwrap();
     let core = tmp.path().join("core");
     std::fs::create_dir(&core).unwrap();
-    let manifest = serde_json::json!({"version":2,"commit":"a".repeat(40),"target":"x86_64-unknown-linux-gnu","component":"core","files":{"bin/exact":{"sha256":"a".repeat(64),"bytes":1,"executable":true}},"parts":{}});
+    let manifest = serde_json::json!({"version":2,"commit":"a".repeat(40),"target":exact_toolchain::TARGET,"component":"core","files":{"bin/exact":{"sha256":"a".repeat(64),"bytes":1,"executable":true}},"parts":{}});
     std::fs::write(core.join("manifest.json"), manifest.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_exact"))
         .args(["open", "web", "/", "--json"])

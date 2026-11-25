@@ -3,12 +3,12 @@
 # expect: is not the pinned archive (
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -432,7 +432,7 @@
+@@ -466,7 +466,7 @@
          let what = format!("is not the pinned archive ({})", e.reason);
-         refuse(
-             e.code,
--            cache::differs(&kept.to_string_lossy(), &what).reason,
-+            format!("{}{}", &what[..0], e.reason),
-         )
+         Refusal {
+-            reason: cache::differs(&kept.to_string_lossy(), &what).reason,
++            reason: format!("{}{}", &what[..0], e.reason),
+             ..e
+         }
      })?;
      cache::check_manifest(directory, &pinned)?;

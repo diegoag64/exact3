@@ -5,7 +5,7 @@ use crate::release::{
     commit_path, signed_message, staged_file, sync_after_replace, trusted_key, unix_time,
     verify_head, CommitRecord, ReleaseReceipt,
 };
-use crate::{digest, io, pin_from, refuse, Result};
+use crate::{digest, io, pin_from, refuse, Result, TARGET};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
@@ -189,6 +189,12 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     let source = Origin::open(source, "toolchain.offline", deadline)?;
     let bytes = source.head()?;
     let head = verify_head(&bytes, &trusted_key()?)?;
+    if head.target != TARGET {
+        return Err(refuse(
+            "toolchain.head-target",
+            format!("use an origin for {TARGET}"),
+        ));
+    }
     let lock = File::open(app).map_err(io)?;
     if cfg!(debug_assertions) && std::env::var_os("EXACT_TOOLCHAIN_WORK_COUNTS").is_some() {
         eprintln!("toolchain-app-lock");
@@ -251,7 +257,7 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
             "commit record differs from the signed head",
         ));
     }
-    let record = CommitRecord::parse(&record, &result.commit)?;
+    let record = CommitRecord::parse(&record, &result.commit, Some(&head.target))?;
     if record.core_hash() != head.core_sha256 {
         return Err(refuse(
             "toolchain.hash-mismatch",

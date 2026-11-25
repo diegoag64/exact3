@@ -38,14 +38,16 @@ impl Ledger {
             Ok(_) => return Err(invalid()),
             Err(_) => return Err(unavailable()),
         };
-        let mut heads = Vec::new();
+        let mut heads: Vec<ReleaseHead> = Vec::new();
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
             let line = line.strip_suffix(b"\n").ok_or_else(invalid)?;
             if line.len() as u64 > exact_toolchain::release::HEAD_LIMIT {
                 return Err(invalid());
             }
             let head = verify_head(line, key).map_err(|_| invalid())?;
-            if head.sequence != heads.len() as u64 + 1 {
+            if head.sequence != heads.len() as u64 + 1
+                || heads.last().is_some_and(|row| row.target != head.target)
+            {
                 return Err(invalid());
             }
             heads.push(head);

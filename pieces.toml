@@ -1497,6 +1497,9 @@ grow = [
   [296, "Keep staging private, bind backups and qualification to their complete inputs, retain verified heads, enforce one origin deadline, and defer retained cache markers until commit."],
   [10, "Read a completed downloader's connection status when the caller reaches the deadline before collecting it."],
   [1, "Resolve the origin in the warm launch branch with the explicit lint-checked condition."],
+  [59, "Declare the two pack targets, report the bootstrap target, and refuse a foreign or unknown manifest before recording a launch."],
+  [12, "Verify publication against the ledger, record and archive target on either signing host, and check native compatibility at installation."],
+  [-1, "Keep the target remedy when naming a refused cache entry."],
 ]
 [[piece]]
 path = "vector"

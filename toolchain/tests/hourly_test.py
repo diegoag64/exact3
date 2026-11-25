@@ -34,6 +34,40 @@ os.close(fd)
 
 
 class HourlySigner(unittest.TestCase):
+    def test_signer_publishes_and_repairs_a_linux_stream(self):
+        for target in dict.fromkeys(("x86_64-unknown-linux-gnu", TARGET)):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
+                s = Slice(Path(folder), update_schema())
+                s.build(FIRST, 128, (("javascript", "bin/bun"),), target=target)
+                s.qualify(FIRST, True)
+                passed(s.publish(FIRST))
+                head = s.head.read_bytes()
+                assert s.signed(head)["target"] == target
+                s.head.unlink()
+                passed(s.repair())
+                assert s.head.read_bytes() == head
+                passed(s.withdraw(FIRST))
+                assert [(r["sequence"], r["target"]) for r in s.rows()] == [(1, target), (2, target)]
+                if target != TARGET:
+                    s.client_refuses("toolchain.head-target")
+
+    def test_records_and_archives_must_match_the_stream_target(self):
+        target = "x86_64-unknown-linux-gnu"
+        other = "aarch64-apple-darwin"
+        with tempfile.TemporaryDirectory() as folder:
+            s = Slice(Path(folder), update_schema())
+            s.build(FIRST, 128, (), target=target)
+            s.qualify(FIRST, True)
+            passed(s.publish(FIRST))
+            row = s.build(SECOND, 128, (), target=other)
+            s.qualify(SECOND, True)
+            before = snapshot(s.origin), snapshot(s.signer)
+            refused(s.publish(SECOND), "toolchain.record-invalid")
+            write(s.pack / "commits" / f"{SECOND}.json", dict(row, target=target))
+            s.qualify(SECOND, True)
+            refused_naming(s.publish(SECOND), "toolchain.manifest-mismatch", row["hash"] + ".tar.gz")
+            assert before == (snapshot(s.origin), snapshot(s.signer))
+
     def test_ledger_required_before_first_signing(self):
         with tempfile.TemporaryDirectory() as folder:
             s, _ = fresh(folder)

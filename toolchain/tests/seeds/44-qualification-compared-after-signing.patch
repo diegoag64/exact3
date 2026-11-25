@@ -12,7 +12,7 @@
 -            format!("{commit}: supply the pack whose commit record the hourly qualification names"),
 -        ));
 -    }
-     let parsed = CommitRecord::parse(&record, commit)?;
+     let parsed = CommitRecord::parse(&record, commit, last.map(|head| head.target.as_str()))?;
      if parsed.tree() != Some(qualified.tree.as_str()) {
 @@ -371,4 +365,10 @@
      let bytes = serde_json::to_vec(&head).map_err(io)?;

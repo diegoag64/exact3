@@ -6,8 +6,8 @@
 @@ -274,4 +274,5 @@
                  |e: Refusal| refuse(e.code, format!("{}.tar.gz: {}", archive.hash, e.reason));
 -            let bytes = fetch(&archive.hash, archive.archive_bytes).map_err(named)?;
--            let (manifest, files) = unpack(&bytes, &archive.hash, TARGET).map_err(named)?;
+-            let (manifest, files) = unpack(&bytes, &archive.hash, &self.target).map_err(named)?;
 +            let bytes = fetch(&archive.hash, archive.archive_bytes)?;
-+            let (manifest, files) = unpack(&bytes, &archive.hash, TARGET)?;
++            let (manifest, files) = unpack(&bytes, &archive.hash, &self.target)?;
 +            let _ = named;
              self.check_manifest(name, &manifest)?;

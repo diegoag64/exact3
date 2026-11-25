@@ -4,7 +4,7 @@ use exact_toolchain::release::{
     signed_message, staged_file, trusted_key, unix_time, verify_head, CommitRecord, ReleaseHead,
     HEAD_FILE, HEAD_LIMIT, RECORD_LIMIT,
 };
-use exact_toolchain::{digest, hold, Refusal, Result, TARGET};
+use exact_toolchain::{digest, hold, Refusal, Result};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustix::fs::CWD;
 use std::{
@@ -344,7 +344,7 @@ fn publish(
             format!("{commit}: supply the pack whose commit record the hourly qualification names"),
         ));
     }
-    let parsed = CommitRecord::parse(&record, commit)?;
+    let parsed = CommitRecord::parse(&record, commit, last.map(|head| head.target.as_str()))?;
     if parsed.tree() != Some(qualified.tree.as_str()) {
         return Err(refusal(
             "toolchain.qualification-revision",
@@ -361,7 +361,7 @@ fn publish(
     let mut head = ReleaseHead {
         sequence,
         signed_at,
-        target: TARGET.into(),
+        target: parsed.target().into(),
         commit: commit.into(),
         record_sha256: record_hash,
         core_sha256: parsed.core_hash().into(),
@@ -407,7 +407,7 @@ fn repair(origin: &Path, key: &Path, pack: Option<&Path>) -> Result<ReleaseHead>
     // The row may be one whose rename a stopped publisher never made durable.
     let durable = signer.settle(&signer.path)?;
     let pack = pack.map(|_| directory(CWD, places.path(2))).transpose()?;
-    let parsed = CommitRecord::parse(&record, &head.commit)?;
+    let parsed = CommitRecord::parse(&record, &head.commit, Some(&head.target))?;
     prepare(&lock, pack.as_ref(), &record, &parsed)?.install()?;
     hold("head");
     places.confirm()?;

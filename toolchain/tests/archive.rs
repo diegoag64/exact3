@@ -31,7 +31,7 @@ impl Tree {
         Pack {
             directory: self.0.join("input"),
             commit: "a".repeat(40),
-            target: "x86_64-unknown-linux-gnu".into(),
+            target: TARGET.into(),
             origin: self.0.join("origin"),
         }
     }
@@ -91,7 +91,7 @@ fn manifest() -> Manifest {
         component: Component::Core,
         parts: BTreeMap::new(),
         commit: "a".repeat(40),
-        target: "x86_64-unknown-linux-gnu".into(),
+        target: TARGET.into(),
         files: BTreeMap::from([(
             "bin/exact".into(),
             File {

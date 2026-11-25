@@ -2,6 +2,43 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
+#[derive(Clone, Copy)]
+pub enum Target {
+    LinuxX64,
+    MacArm64,
+}
+impl Target {
+    const ALL: [Self; 2] = [Self::LinuxX64, Self::MacArm64];
+
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::LinuxX64 => "x86_64-unknown-linux-gnu",
+            Self::MacArm64 => "aarch64-apple-darwin",
+        }
+    }
+
+    pub fn parse(tag: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|target| target.tag() == tag)
+            .ok_or_else(|| {
+                Refusal::new(
+                    "toolchain.manifest-mismatch",
+                    format!("unknown target {tag:?}"),
+                )
+            })
+    }
+}
+
+// The static Linux bootstrap and the GNU core use the same pack tag.
+pub const TARGET: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    Target::LinuxX64.tag()
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    Target::MacArm64.tag()
+} else {
+    ""
+};
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct File {

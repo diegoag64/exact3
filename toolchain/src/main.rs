@@ -12,6 +12,20 @@ fn run() -> Result<i32> {
                 "use UTF-8 bootstrap arguments",
             )
         })?;
+    if TARGET.is_empty() {
+        return Err(Refusal::new(
+            "toolchain.unsupported-host",
+            format!(
+                "use a pack host supported by Exact; found {} {}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
+        ));
+    }
+    if args == ["target"] {
+        println!("{TARGET}");
+        return Ok(0);
+    }
     if args.first().is_some_and(|s| s == "pack") && args.len() == 7 {
         let component: Component = serde_json::from_str(&format!("\"{}\"", args[5]))
             .map_err(|e| Refusal::new("toolchain.usage", e))?;
@@ -37,7 +51,7 @@ fn run() -> Result<i32> {
     if args.len() <= split + 1 || args[split] != "--" {
         return Err(Refusal::new(
             "toolchain.usage",
-            "use APP ORIGIN CACHE -- ARGS or pack DIRECTORY COMMIT TARGET ORIGIN",
+            "use target, APP ORIGIN CACHE -- ARGS or pack DIRECTORY COMMIT TARGET ORIGIN",
         ));
     }
     // The app is resolved once and run from there; the separation is given its spelling, so

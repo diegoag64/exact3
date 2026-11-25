@@ -1,11 +1,17 @@
 # Local toolchain
 
 `python3 toolchain/pack.py DIRECTORY` builds a clean commit with the pinned Rust
-and prepares three archives under a local origin in the home directory. Nothing
-is uploaded. Entries, ownership, timestamps, modes and gzip metadata are fixed;
-two packs of the same prepared artifacts must match. Rust builds on different
-machines are not promised identical. `pack.json` records raw tar, compressed and
-per-file sizes; individual gzip sizes do not sum to the archive's size.
+and prepares three archives in a directory origin under the home directory.
+The supported pack targets are `x86_64-unknown-linux-gnu` and
+`aarch64-apple-darwin`. The command builds for its host and names an unsupported
+host in its refusal. For the Linux bootstrap, set `CC_x86_64_unknown_linux_musl`
+to a C compiler that targets x86-64 musl. With Zig, set it to a wrapper that
+drops `--target=x86_64-unknown-linux-musl` and invokes
+`zig cc -target x86_64-linux-musl` with the remaining arguments. Entries, ownership,
+timestamps, modes and gzip metadata are fixed. Two packs of the same
+prepared artifacts have identical bytes.
+`pack.json` records raw tar, compressed and per-file sizes. Individual gzip
+sizes do not sum to the archive's size.
 
 The core contains one Exact executable, `bin/exact`, the generated reference and
 unchanged hello and notes examples. `exact --static-web build APP --out DIRECTORY`
@@ -28,8 +34,11 @@ browser is refused with that fix before either part is fetched.
 `app.json` selects `"toolchain": "sha256:<64 lowercase hex digits>"`.
 Run `exact-bootstrap APP ORIGIN CACHE -- ARGS...` for every command.
 Set `ORIGIN` to a directory or HTTPS URL.
-The static Linux bootstrap verifies the archive and each manifest file before
-atomically installing it. It supplies PATH entries for the core and all pinned
+The bootstrap is a static musl executable on Linux and a native executable on
+macOS. `exact-bootstrap target` reports the pack target it accepts.
+It verifies the archive and each manifest file before atomically installing it.
+It refuses a missing, unknown or foreign target before the core runs.
+It supplies PATH entries for the core and all pinned
 parts, including parts not installed yet, so an existing session can use a part
 fetched later; a part directory that is present and incomplete is left off. The compiler and Exact runtime sources are absent. The source
 contributor command, `cargo run -p exact-cli --bin exact -- ARGS...`, uses its
@@ -41,10 +50,10 @@ Each attempt stages in a directory only it holds; when two installs of one pin
 race, both succeed, and the one whose rename loses checks and uses the winner's
 entry. A stage left by a crash is removed by the next fetching install once it
 is an hour old.
-Warm reuse reads the small completion marker and compares the file set, sizes,
-executable bits and modification times in whole seconds: what a copy of the
-cache with its attributes kept still has, so a copied, moved or restored cache
-launches. That path never reads or hashes cached payloads or the archive. When
+Warm reuse reads the completion marker and manifest and compares the file set,
+sizes, executable bits and modification times in whole seconds. A copied,
+moved or restored cache with its attributes kept launches without reading or
+hashing cached payloads or the archive. When
 the comparison disagrees (a copy that reset its times), every file is compared
 once with the archive kept beside the entry: an entry as pinned gets a marker of
 its own files and launches, and anything else is refused by the first file's
@@ -59,13 +68,32 @@ PATH. Debug builds can use literal loopback HTTP. Release measurements
 use a loopback TLS fixture.
 
 `python3 toolchain/reading.py DIRECTORY HASH` measures fifteen cold and fifteen
-warm hostless and browser starts. A second app uses the same pin. It denies checkout reads
-with Landlock, removes compilers from PATH and traces descendant executions.
-It reports verification, each stage, transferred bytes and p50/range. Its
-20 Mbps total adds bytes × 8 / 20,000,000 to the loopback total, conservatively
-retaining the loopback transfer cost. The browser helper is resolved from the
-browser hash beside the installed core; a missing or unpinned installed helper
-never falls back to the checkout. Contributor builds use their checkout helper.
+warm starts for each of the hostless and browser legs over loopback HTTPS. The
+warm app reuses its pair's bootstrap and pin cache. Linux denies checkout reads
+with Landlock and traces descendant executions with `strace`. Pass `--probe`
+after the hash to run three rows per mode on either host.
+
+On macOS each row has a fresh app, session, HOME and TMPDIR. Each browser
+open starts its own Chrome process and profile. The cold row starts with an
+empty pin cache. The host OS, filesystem cache, installed Chrome and loopback
+server are shared. A `sandbox-exec` profile denies checkout and host HOME access
+and limits execution to the pinned binaries and the platform tools the probe
+uses. The profile gives the platform's setuid `/bin/ps` a scoped exception for
+process lease identity. Every row checks that the checkout is denied and
+scratch is readable. The exec allowlist denies the host compilers, and each
+row counts the compiler canaries attempted and refused. Compiler execution
+is untraced on macOS. The executable search path has no native compiler or
+Rust. Pass `packed` or the current archive hash to use the matching bootstrap.
+Before timing begins, each macOS row waits up to ten minutes for one-minute
+load to reach 18 or below.
+
+The macOS record includes the claims, text shown, transfer and stage times per
+row, with p50 and range. On both hosts the browser bar ends at `show web` and
+close has its own stage. A full Hello reading fails if its cold browser median
+exceeds 60 s.
+The 20 Mbps estimate adds bytes × 8 / 20,000,000 to the loopback time.
+The installed browser helper is resolved from the browser hash beside the core.
+Contributor builds resolve it from their checkout.
 
 Unchanged hello opens through its development surface. `show web` without a
 target reads the screen's text from the platform tree; the app needs no test ids.
@@ -73,6 +101,7 @@ The installed reading in `readings/wait2.json` completes fifteen of fifteen cold
 and warm browser rows: 3.606 s cold and 2.545 s warm at the median, with 23.778 s
 cold at the 20 Mbps equivalent. Verification runs, checkout reads are denied and
 no compiler executes. The release publication retains every byte.
+
 `reading.py DIRECTORY HASH notes-control` separately runs the unchanged routed
 notes publication at `/missing` and shows `not-found-title`. That control proves
 relocation and real browser operation and cannot qualify the browser hello bar.
@@ -80,7 +109,8 @@ relocation and real browser operation and cannot qualify the browser hello bar.
 The hourly pack runs `python3 toolchain/pack.py --hourly`. Set
 `EXACT_TOOLCHAIN_PACK_ORIGIN` to a local origin under the home directory; only a
 clean HEAD equal to `main` is admitted. `EXACT_TOOLCHAIN_KEEP` defaults to 3
-and must be positive. A lock serializes packs. Each successful pack gets a
+and must be positive. A lock serializes packs. Use one directory origin per
+target. Each successful pack gets a
 monotonic sequence, independent of wall-clock or commit dates. Retention keeps
 the last N distinct commit records and every core/part archive they reference;
 it deletes only unreferenced `.tar.gz` files and expired records. A broken record

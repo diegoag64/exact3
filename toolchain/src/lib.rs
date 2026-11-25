@@ -19,7 +19,6 @@ use std::{
 pub use update::{hold, update, update_in_cache, Status, Update};
 
 const LIMIT: u64 = 512 * 1024 * 1024;
-pub const TARGET: &str = "x86_64-unknown-linux-gnu";
 type Files = BTreeMap<String, (Vec<u8>, bool)>;
 fn refuse(code: &'static str, reason: impl ToString) -> Refusal {
     Refusal::new(code, reason)
@@ -97,11 +96,9 @@ pub fn pack_component(
     component: Component,
     parts: BTreeMap<String, Part>,
 ) -> Result<Packed> {
-    if !hex(&p.commit, 40) || p.target != TARGET {
-        return Err(refuse(
-            "toolchain.manifest-mismatch",
-            "use a full commit and supported target",
-        ));
+    Target::parse(&p.target)?;
+    if !hex(&p.commit, 40) {
+        return Err(refuse("toolchain.manifest-mismatch", "use a full commit"));
     }
     let mut files = Files::new();
     walk(&p.directory, &p.directory, &mut files)?;
@@ -246,9 +243,20 @@ fn required_file(component: Component) -> &'static str {
     }
 }
 fn validate_manifest(m: &Manifest, target: &str) -> Result<()> {
+    Target::parse(&m.target)?;
+    if m.target != target {
+        let fix = "run the bootstrap built for the pack's target or pin a pack built for this host";
+        return Err(Refusal {
+            code: "toolchain.manifest-mismatch",
+            reason: format!(
+                "archive target {} differs from bootstrap target {target}",
+                m.target
+            ),
+            remedy: Some(fix.into()),
+        });
+    }
     if m.version != 2
         || !hex(&m.commit, 40)
-        || m.target != target
         || !m.files.contains_key(required_file(m.component))
         || m.files.keys().any(|p| p.starts_with("bin/exact-"))
         || (m.component != Component::Core && !m.parts.is_empty())
@@ -261,15 +269,18 @@ fn validate_manifest(m: &Manifest, target: &str) -> Result<()> {
     {
         return Err(refuse(
             "toolchain.manifest-mismatch",
-            "invalid component, target, file set or part pin",
+            "invalid component, file set or part pin",
         ));
     }
     Ok(())
 }
 pub fn manifest(root: &Path) -> Result<Manifest> {
-    let m: Manifest =
-        serde_json::from_slice(&fs::read(root.join("manifest.json")).map_err(io)?).map_err(io)?;
-    validate_manifest(&m, TARGET)?;
+    manifest_for(root, TARGET)
+}
+fn manifest_for(root: &Path, target: &str) -> Result<Manifest> {
+    let m: Manifest = serde_json::from_slice(&fs::read(root.join("manifest.json")).map_err(io)?)
+        .map_err(|e| refuse("toolchain.manifest-mismatch", e))?;
+    validate_manifest(&m, target)?;
     Ok(m)
 }
 /// A complete entry whose app recorded this origin and this cache is returned from the
@@ -282,24 +293,19 @@ pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
 }
 const LAUNCH: &str = "launch again with the origin reachable, which fetches both";
 const OPEN: &str = "open the app on the web host with the origin reachable, which fetches both";
-/// A refusal of a cache entry names the entry and carries its one remedy, as data: to remove
-/// the entry and its archive, and what the caller then does `again`, which fetches them.
+/// A cache refusal names the entry and carries its remedy. Refetching is the fallback.
 pub(crate) fn of_entry(entry: &Path, again: &str, e: Refusal) -> Refusal {
-    let reason = format!("in {}: {}", entry.display(), e.reason);
-    let remedy = Some(format!(
-        "remove this cache entry and its archive and {again}"
-    ));
+    let refetch = || format!("remove this cache entry and its archive and {again}");
     Refusal {
-        reason,
-        remedy,
+        reason: format!("in {}: {}", entry.display(), e.reason),
+        remedy: Some(e.remedy.unwrap_or_else(refetch)),
         ..e
     }
 }
 /// Every path that meets a marker admits its entry here: by the marker, or else by the
 /// bytes, and an entry found as pinned is then given a marker of its own files. `verify`
 /// compares the bytes whatever the marker says, once. `held` says the caller has the
-/// cache lock. Each refusal names the entry and its one remedy: to remove the entry and its
-/// archive, and what the caller then does `again`, which fetches them.
+/// cache lock. Each refusal names the entry and the action that clears it.
 pub(crate) fn admit(
     entry: &Path,
     hash: &str,
@@ -325,6 +331,7 @@ pub(crate) fn check_entry(
     if verify | !cache::fast(entry, hash).map_err(named)? {
         return settle(entry, hash, target).map(Some).map_err(named);
     }
+    manifest_for(entry, target).map_err(named)?;
     Ok(None)
 }
 fn install_as(
@@ -344,11 +351,14 @@ fn install_as(
     let (found, _) = local::resolve_cache(&f.cache)?;
     let directory = found.join(&f.hash);
     if directory.try_exists().map_err(io)? {
-        if !local::checked(&f.origin, &found, app) {
+        let needs_record = !local::checked(&f.origin, &found, app);
+        if needs_record {
             install_places(f, &found, app, true, deadline)?;
-            local::keep(&f.origin, &found, app);
         }
         admit(&directory, &f.hash, &f.target, false, verify, again)?;
+        if needs_record {
+            local::keep(&f.origin, &found, app);
+        }
         return Ok(Installed {
             directory,
             fetched_bytes: 0,
@@ -454,10 +464,10 @@ fn settle(directory: &Path, hash: &str, target: &str) -> Result<u64> {
     let bytes = fs::read(&kept).map_err(|e| cache::unread(&kept, e))?;
     let (pinned, files) = unpack(&bytes, hash, target).map_err(|e| {
         let what = format!("is not the pinned archive ({})", e.reason);
-        refuse(
-            e.code,
-            cache::differs(&kept.to_string_lossy(), &what).reason,
-        )
+        Refusal {
+            reason: cache::differs(&kept.to_string_lossy(), &what).reason,
+            ..e
+        }
     })?;
     cache::check_manifest(directory, &pinned)?;
     for (name, (expected, _)) in files {

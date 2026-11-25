@@ -3,11 +3,17 @@
 # expect: a refused launch wrote
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -346,6 +346,6 @@
+@@ -356,12 +356,10 @@
      if directory.try_exists().map_err(io)? {
-         if !local::checked(&f.origin, &found, app) {
+         let needs_record = !local::checked(&f.origin, &found, app);
+         if needs_record {
 +            local::keep(&f.origin, &found, app);
              install_places(f, &found, app, true, deadline)?;
--            local::keep(&f.origin, &found, app);
          }
          admit(&directory, &f.hash, &f.target, false, verify, again)?;
+-        if needs_record {
+-            local::keep(&f.origin, &found, app);
+-        }
+         return Ok(Installed {
+             directory,
+             fetched_bytes: 0,

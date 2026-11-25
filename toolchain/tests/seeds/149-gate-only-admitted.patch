@@ -12,7 +12,7 @@
              "toolchain.qualification-record",
 @@ -346,5 +346,5 @@
      }
-     let parsed = CommitRecord::parse(&record, commit)?;
+     let parsed = CommitRecord::parse(&record, commit, last.map(|head| head.target.as_str()))?;
 -    if parsed.tree() != Some(qualified.tree.as_str()) {
 +    if !qualified.tree.is_empty() && parsed.tree() != Some(qualified.tree.as_str()) {
          return Err(refusal(

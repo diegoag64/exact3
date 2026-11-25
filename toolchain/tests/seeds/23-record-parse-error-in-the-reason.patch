@@ -11,5 +11,5 @@
 +        let row: Self = serde_json::from_slice(bytes)
 +            .map_err(|error| refuse("toolchain.record-invalid", error))?;
          if row.commit != commit
-             || row.target != TARGET
+             || Target::parse(&row.target).is_err()
              || row

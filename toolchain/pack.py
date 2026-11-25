@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Pack a clean local commit into a core and hash-pinned optional parts."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGET = "x86_64-unknown-linux-gnu"
 
 def command(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
@@ -18,6 +19,32 @@ def command(*args):
 def clean():
     if command("git", "status", "--porcelain"):
         raise SystemExit("toolchain.dirty-tree: commit the tree before packing it")
+
+def build_targets():
+    system, machine = platform.system(), platform.machine()
+    if (system, machine) == ("Linux", "x86_64"):
+        return "x86_64-unknown-linux-gnu", "x86_64-unknown-linux-musl"
+    if (system, machine) == ("Darwin", "arm64"):
+        return ("aarch64-apple-darwin",) * 2
+    raise SystemExit(f"toolchain.unsupported-host: cannot pack on {system} {machine}")
+
+def has_arm64_slice(path):
+    arm64 = 0x0100000C
+    with path.open("rb") as file:
+        magic = int.from_bytes(file.read(4), "big")
+        if magic in (0xCFFAEDFE, 0xFEEDFACF):
+            order = "little" if magic == 0xCFFAEDFE else "big"
+            return int.from_bytes(file.read(4), order) == arm64
+        if magic in (0xCAFEBABE, 0xBEBAFECA, 0xCAFEBABF, 0xBFBAFECA):
+            order = "big" if magic in (0xCAFEBABE, 0xCAFEBABF) else "little"
+            size = 20 if magic in (0xCAFEBABE, 0xBEBAFECA) else 32
+            for _ in range(int.from_bytes(file.read(4), order)):
+                arch = file.read(size)
+                if len(arch) != size:
+                    break
+                if int.from_bytes(arch[:4], order) == arm64:
+                    return True
+    return False
 
 def copy_browser(root, browser, tracked):
     pending = [root / name for name in (
@@ -42,20 +69,37 @@ def copy_browser(root, browser, tracked):
                 pending.append(dependency)
 
 def pack(origin, hourly=False):
+    core_target, bootstrap_target = build_targets()
+    build = ["cargo", "build", "--target-dir", str(ROOT / "target"), "--locked", "--release"]
+    bootstrap_flags = ["--config", f'target.{bootstrap_target}.linker="rust-lld"'] if bootstrap_target != core_target else []
     clean()
     commit = command("git", "rev-parse", "HEAD")
     if hourly and commit != command("git", "rev-parse", "main"):
         raise SystemExit("toolchain.not-main: run the hourly pack on the integrated main tree")
     env = os.environ.copy()
+    env.pop("CARGO_BUILD_TARGET", None)
+    env.pop("CROSS_COMPILE", None)
     env.setdefault("CARGO_BUILD_JOBS", "48")
-    subprocess.run(["cargo", "build", "--target-dir", str(ROOT / "target"), "--locked", "--release",
+    subprocess.run([*build, "--target", core_target,
                     "-p", "exact-cli", "--bin", "exact"], cwd=ROOT, env=env, check=True)
-    subprocess.run(["cargo", "build", "--target-dir", str(ROOT / "target"), "--locked", "--release", "--target", "x86_64-unknown-linux-musl",
-                    "--config", 'target.x86_64-unknown-linux-musl.linker="rust-lld"',
+    subprocess.run([*build, "--target", bootstrap_target, *bootstrap_flags,
                     "-p", "exact-toolchain", "--bin", "exact-bootstrap"], cwd=ROOT, env=env, check=True)
     clean()
     if commit != command("git", "rev-parse", "HEAD"):
         raise SystemExit("toolchain.tree-moved: retry packing the committed tree")
+    bootstrap = ROOT / "target" / bootstrap_target / "release/exact-bootstrap"
+    target = command(str(bootstrap), "target")
+    old = records(origin)
+    current = origin / "pack.json"
+    try:
+        targets = [row["target"] for _, row in old]
+        if current.exists():
+            targets.append(json.loads(current.read_text())["target"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"toolchain.record-invalid: repair the origin's pack records: {error}")
+    for existing in targets:
+        if existing != target:
+            raise SystemExit(f"toolchain.origin-target: origin holds {existing}, cannot pack {target}; use a separate origin")
     stage = ROOT / "target/toolchain-stage"
     if stage.exists():
         shutil.rmtree(stage)
@@ -63,15 +107,18 @@ def pack(origin, hourly=False):
     for root in (core, javascript, browser):
         root.mkdir(parents=True)
     (core / "bin").mkdir()
-    shutil.copyfile(ROOT / "target/release/exact", core / "bin/exact")
+    shutil.copyfile(ROOT / "target" / core_target / "release/exact", core / "bin/exact")
     (core / "bin/exact").chmod(0o755)
     # Only the browser session driver runs JavaScript; static builds measure Brotli in process.
     bun = shutil.which("bun")
     if not bun:
         raise SystemExit("toolchain.bun-missing: install Bun before packing")
     (javascript / "bin").mkdir()
-    shutil.copyfile(bun, javascript / "bin/bun")
-    (javascript / "bin/bun").chmod(0o755)
+    packed_bun = javascript / "bin/bun"
+    shutil.copyfile(bun, packed_bun)
+    if core_target == "aarch64-apple-darwin" and not has_arm64_slice(packed_bun):
+        raise SystemExit(f"toolchain.bun-target: {bun} has no arm64 Mach-O slice; install arm64 Bun and put it on PATH")
+    packed_bun.chmod(0o755)
     copy_browser(ROOT, browser, set(command("git", "ls-files").splitlines()))
     for app in ("hello", "notes"):
         destination = core / "examples" / app
@@ -81,13 +128,14 @@ def pack(origin, hourly=False):
                 shutil.copyfile(path, destination / path.name)
     (core / "docs").mkdir()
     shutil.copyfile(ROOT / "cli/REFERENCE.md", core / "docs/REFERENCE.md")
-    bootstrap = ROOT / "target/x86_64-unknown-linux-musl/release/exact-bootstrap"
-    shutil.copyfile(bootstrap, origin / "exact-bootstrap")
-    (origin / "exact-bootstrap").chmod(0o755)
+    installed_bootstrap = origin / "exact-bootstrap"
+    shutil.copyfile(bootstrap, installed_bootstrap)
+    installed_bootstrap.chmod(0o755)
+    bootstrap_sha256 = hashlib.sha256(installed_bootstrap.read_bytes()).hexdigest()
     def component(root, name, parts):
         pins = stage / "parts.json"
         pins.write_text(json.dumps(parts))
-        args = [str(bootstrap), "pack", str(root), commit, TARGET, str(origin), name, str(pins)]
+        args = [str(bootstrap), "pack", str(root), commit, target, str(origin), name, str(pins)]
         first = json.loads(subprocess.check_output(args, text=True))
         second = json.loads(subprocess.check_output(args, text=True))
         if first != second:
@@ -98,9 +146,8 @@ def pack(origin, hourly=False):
     packed = component(core, "core", pins)
     packed.update(commit=commit, tree=command("git", "rev-parse", commit + "^{tree}"),
                   committed_at=int(command("git", "show", "-s", "--format=%ct", commit)),
-                  target=TARGET, bootstrap_bytes=bootstrap.stat().st_size, parts=parts,
+                  target=target, bootstrap_bytes=bootstrap.stat().st_size, bootstrap_sha256=bootstrap_sha256, parts=parts,
                   reproducible=True, rust=command("rustc", "--version"), bun=command(bun, "--version"))
-    old = records(origin)
     packed["packed_sequence"] = max((r[1]["packed_sequence"] for r in old), default=0) + 1
     (origin / "commits").mkdir(exist_ok=True)
     record = origin / "commits" / f"{commit}.json"
@@ -161,7 +208,7 @@ def main():
     except ValueError:
         raise SystemExit("toolchain.retention-invalid: set EXACT_TOOLCHAIN_KEEP to a positive integer")
     origin.mkdir(parents=True, exist_ok=True)
-    with (origin / ".pack.lock").open("w") as lock:
+    with (origin / ".pack.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         packed = pack(origin, hourly)
         retain(origin, keep)

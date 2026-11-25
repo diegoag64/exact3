@@ -17,10 +17,10 @@ import unittest
 
 sys.dont_write_bytecode = True
 
-TARGET = "x86_64-unknown-linux-gnu"
 FIRST, SECOND, THIRD = "1" * 40, "2" * 40, "3" * 40
 SIGNED_FIELDS = ("sequence", "signed_at", "target", "commit", "record_sha256", "core_sha256")
-BINS = Path(sys.argv[1]).resolve()
+BINS = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug").resolve()
+TARGET = subprocess.check_output([BINS / "exact-bootstrap", "target"], text=True).strip()
 COUNTS = os.environ.get("EXACT_TOOLCHAIN_TEST_RELEASE") != "1"
 # `--stream` selects the blocking subset: the ordinary stream once, with both optional
 # parts, which must meet one refusal of each family below. With no selection the file
@@ -178,7 +178,7 @@ class Slice:
         self.app_file = self.app / "app.json"
         self.script = "#!/bin/sh\nprintf 'pinned fixture ran\\n'\n"
 
-    def build(self, commit, size, names, files=1):
+    def build(self, commit, size, names, files=1, target=TARGET):
         parts = {}
         pins_path = self.pack / "pins.json"
         for name, entry in (*names, ("core", "bin/exact")):
@@ -194,11 +194,11 @@ class Slice:
             pins = parts if name == "core" else {}
             write(pins_path, {n: {"sha256": p["hash"], "archive_bytes": p["archive_bytes"]} for n, p in pins.items()})
             packed = json.loads(passed(command(
-                BINS / "exact-bootstrap", "pack", source, commit, TARGET, self.pack, name, pins_path
+                BINS / "exact-bootstrap", "pack", source, commit, target, self.pack, name, pins_path
             )))
             if name != "core":
                 parts[name] = packed
-        row = dict(packed, commit=commit, tree="a" * 40, target=TARGET, parts=parts, packed_sequence=int(commit[0]))
+        row = dict(packed, commit=commit, tree="a" * 40, target=target, parts=parts, packed_sequence=int(commit[0]))
         write(self.pack / "commits" / f"{commit}.json", row)
         return row
 

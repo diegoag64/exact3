@@ -1,4 +1,4 @@
-use super::{hex, io, refuse, unpack, Component, Files, Manifest, Refusal, Result, LIMIT, TARGET};
+use super::{hex, io, refuse, unpack, Component, Files, Manifest, Refusal, Result, Target, LIMIT};
 use crate::local::{directory, regular};
 pub use exact_toolchain_api::{ReleaseHead, ReleaseReceipt};
 use ring::signature::{UnparsedPublicKey, ED25519};
@@ -220,17 +220,17 @@ pub fn verify_head(bytes: &[u8], key: &[u8; 32]) -> Result<ReleaseHead> {
     UnparsedPublicKey::new(&ED25519, key)
         .verify(signed_message(&head).as_bytes(), &signature)
         .map_err(|_| bad_signature())?;
-    if head.target != TARGET {
+    if Target::parse(&head.target).is_err() {
         return Err(refuse(
             "toolchain.head-target",
-            format!("use an origin for {TARGET}"),
+            "use an origin whose signed head names a supported toolchain target",
         ));
     }
     Ok(head)
 }
 
 impl CommitRecord {
-    pub fn parse(bytes: &[u8], commit: &str) -> Result<Self> {
+    pub fn parse(bytes: &[u8], commit: &str, target: Option<&str>) -> Result<Self> {
         let invalid = || {
             refuse(
                 "toolchain.record-invalid",
@@ -239,7 +239,8 @@ impl CommitRecord {
         };
         let row: Self = serde_json::from_slice(bytes).map_err(|_| invalid())?;
         if row.commit != commit
-            || row.target != TARGET
+            || Target::parse(&row.target).is_err()
+            || target.is_some_and(|target| row.target != target)
             || row
                 .archives()
                 .any(|(_, a)| !hex(&a.hash, 64) || !(1..=LIMIT).contains(&a.archive_bytes))
@@ -255,6 +256,10 @@ impl CommitRecord {
 
     pub fn core_hash(&self) -> &str {
         &self.core.hash
+    }
+
+    pub fn target(&self) -> &str {
+        &self.target
     }
 
     pub fn tree(&self) -> Option<&str> {
@@ -278,7 +283,7 @@ impl CommitRecord {
             let named =
                 |e: Refusal| refuse(e.code, format!("{}.tar.gz: {}", archive.hash, e.reason));
             let bytes = fetch(&archive.hash, archive.archive_bytes).map_err(named)?;
-            let (manifest, files) = unpack(&bytes, &archive.hash, TARGET).map_err(named)?;
+            let (manifest, files) = unpack(&bytes, &archive.hash, &self.target).map_err(named)?;
             self.check_manifest(name, &manifest)?;
             accept(VerifiedArchive {
                 hash: archive.hash.clone(),
