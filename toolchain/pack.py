@@ -12,6 +12,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+BUILD_DIRECTORY = "target"
+BUILD_PROFILE = "release"
 
 def command(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
@@ -27,6 +29,11 @@ def build_targets():
     if (system, machine) == ("Darwin", "arm64"):
         return ("aarch64-apple-darwin",) * 2
     raise SystemExit(f"toolchain.unsupported-host: cannot pack on {system} {machine}")
+
+def build_products(root, core_target, bootstrap_target):
+    directory = root / BUILD_DIRECTORY
+    return (directory / core_target / BUILD_PROFILE / "exact",
+            directory / bootstrap_target / BUILD_PROFILE / "exact-bootstrap")
 
 def has_arm64_slice(path):
     arm64 = 0x0100000C
@@ -70,7 +77,8 @@ def copy_browser(root, browser, tracked):
 
 def pack(origin, hourly=False):
     core_target, bootstrap_target = build_targets()
-    build = ["cargo", "build", "--target-dir", str(ROOT / "target"), "--locked", "--release"]
+    executable, bootstrap = build_products(ROOT, core_target, bootstrap_target)
+    build = ["cargo", "build", "--target-dir", str(ROOT / BUILD_DIRECTORY), "--locked", "--profile", BUILD_PROFILE]
     bootstrap_flags = ["--config", f'target.{bootstrap_target}.linker="rust-lld"'] if bootstrap_target != core_target else []
     clean()
     commit = command("git", "rev-parse", "HEAD")
@@ -81,13 +89,12 @@ def pack(origin, hourly=False):
     env.pop("CROSS_COMPILE", None)
     env.setdefault("CARGO_BUILD_JOBS", "48")
     subprocess.run([*build, "--target", core_target,
-                    "-p", "exact-cli", "--bin", "exact"], cwd=ROOT, env=env, check=True)
+                    "-p", "exact-cli", "--bin", executable.name], cwd=ROOT, env=env, check=True)
     subprocess.run([*build, "--target", bootstrap_target, *bootstrap_flags,
-                    "-p", "exact-toolchain", "--bin", "exact-bootstrap"], cwd=ROOT, env=env, check=True)
+                    "-p", "exact-toolchain", "--bin", bootstrap.name], cwd=ROOT, env=env, check=True)
     clean()
     if commit != command("git", "rev-parse", "HEAD"):
         raise SystemExit("toolchain.tree-moved: retry packing the committed tree")
-    bootstrap = ROOT / "target" / bootstrap_target / "release/exact-bootstrap"
     target = command(str(bootstrap), "target")
     old = records(origin)
     current = origin / "pack.json"
@@ -100,14 +107,14 @@ def pack(origin, hourly=False):
     for existing in targets:
         if existing != target:
             raise SystemExit(f"toolchain.origin-target: origin holds {existing}, cannot pack {target}; use a separate origin")
-    stage = ROOT / "target/toolchain-stage"
+    stage = ROOT / BUILD_DIRECTORY / "toolchain-stage"
     if stage.exists():
         shutil.rmtree(stage)
     core, javascript, browser = [stage / name for name in ("core", "javascript", "browser")]
     for root in (core, javascript, browser):
         root.mkdir(parents=True)
     (core / "bin").mkdir()
-    shutil.copyfile(ROOT / "target" / core_target / "release/exact", core / "bin/exact")
+    shutil.copyfile(executable, core / "bin/exact")
     (core / "bin/exact").chmod(0o755)
     # Only the browser session driver runs JavaScript; static builds measure Brotli in process.
     bun = shutil.which("bun")

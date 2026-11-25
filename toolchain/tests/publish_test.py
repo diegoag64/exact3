@@ -19,12 +19,12 @@ sys.dont_write_bytecode = True
 
 FIRST, SECOND, THIRD = "1" * 40, "2" * 40, "3" * 40
 SIGNED_FIELDS = ("sequence", "signed_at", "target", "commit", "record_sha256", "core_sha256")
-BINS = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug").resolve()
+if len(sys.argv) < 2 or sys.argv[1].startswith("-"):
+    raise SystemExit("Use publish_test.py BINS [--stream | TEST ...]")
+BINS = Path(sys.argv[1]).resolve()
 TARGET = subprocess.check_output([BINS / "exact-bootstrap", "target"], text=True).strip()
 COUNTS = os.environ.get("EXACT_TOOLCHAIN_TEST_RELEASE") != "1"
-# `--stream` selects the blocking subset: the ordinary stream once, with both optional
-# parts, which must meet one refusal of each family below. With no selection the file
-# runs every test.
+# `--stream` runs the directory stream once with both optional parts and requires every refusal below.
 STREAM = "--stream" in sys.argv[2:]
 STREAM_REFUSALS = ("toolchain.head-signature", "toolchain.head-stale", "toolchain.directory-overlap",
                    "toolchain.archive-size", "toolchain.origin-unchecked")

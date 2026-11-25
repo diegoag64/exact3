@@ -24,6 +24,12 @@ class PackHost(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "toolchain.unsupported-host: .*Darwin x86_64"):
                 pack.build_targets()
 
+    def test_products_are_where_cargo_writes_them(self):
+        root = Path("checkout")
+        executable, launcher = pack.build_products(root, "core-triple", "bootstrap-triple")
+        self.assertEqual(executable.relative_to(root).parts, ("target", "core-triple", "release", "exact"))
+        self.assertEqual(launcher.relative_to(root).parts, ("target", "bootstrap-triple", "release", "exact-bootstrap"))
+
     def test_builds_ignore_inherited_cross_targets(self):
         class StopAfterCopies(Exception):
             pass
@@ -46,10 +52,9 @@ class PackHost(unittest.TestCase):
                 bun = root / "bun"
                 bun.write_bytes(bytes.fromhex(header))
                 for target in ("", core, bootstrap):
-                    release = root / "target" / target / "release"
-                    release.mkdir(parents=True, exist_ok=True)
-                    for name in ("exact", "exact-bootstrap"):
-                        (release / name).write_text(target)
+                    for product in pack.build_products(root, target, target):
+                        product.parent.mkdir(parents=True, exist_ok=True)
+                        product.write_text(target)
                 with patch.dict(os.environ, {"CARGO_BUILD_TARGET": "x", "CROSS_COMPILE": "prefix-"}), \
                         patch.object(pack.platform, "system", return_value=system), \
                         patch.object(pack.platform, "machine", return_value=machine), \
@@ -67,16 +72,16 @@ class PackHost(unittest.TestCase):
                     with self.assertRaises(StopAfterCopies):
                         pack.pack(root / "origin")
                 self.assertEqual(run.call_count, 2)
-                for built, target in zip(run.call_args_list, (core, bootstrap)):
+                for built, target, binary in zip(run.call_args_list, (core, bootstrap), ("exact", "exact-bootstrap")):
                     words = built.args[0]
-                    self.assertIn("--target", words)
-                    self.assertEqual(words[words.index("--target") + 1], target)
+                    for flag, value in (("--target", target), ("--bin", binary), ("--profile", "release"),
+                                        ("--target-dir", str(root / "target"))):
+                        self.assertEqual(words[words.index(flag) + 1], value)
                     for name in ("CARGO_BUILD_TARGET", "CROSS_COMPILE"):
                         self.assertNotIn(name, built.kwargs["env"])
-                copy.assert_any_call(root / "target" / core / "release/exact",
-                                     root / "target/toolchain-stage/core/bin/exact")
-                copy.assert_any_call(root / "target" / bootstrap / "release/exact-bootstrap",
-                                     root / "origin/exact-bootstrap")
+                executable, launcher = pack.build_products(root, core, bootstrap)
+                copy.assert_any_call(executable, root / "target/toolchain-stage/core/bin/exact")
+                copy.assert_any_call(launcher, root / "origin/exact-bootstrap")
 
 class Retention(unittest.TestCase):
     def setUp(self):
@@ -102,9 +107,9 @@ class Retention(unittest.TestCase):
         (self.origin / "exact-bootstrap").write_bytes(b"Linux bootstrap")
         (self.origin / ".pack.lock").write_bytes(b"lock")
         root = Path(self.tmp.name) / "checkout"
-        for name in ("target/aarch64-apple-darwin/release/exact", "target/aarch64-apple-darwin/release/exact-bootstrap", "cli/REFERENCE.md",
-                     "apps/hello/app.json", "apps/notes/app.json", "bun"):
-            path = root / name
+        mac = "aarch64-apple-darwin"
+        for path in (*pack.build_products(root, mac, mac), root / "cli/REFERENCE.md",
+                     root / "apps/hello/app.json", root / "apps/notes/app.json", root / "bun"):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"Mac fixture")
         def snapshot():
@@ -113,10 +118,10 @@ class Retention(unittest.TestCase):
         def command(*args):
             return {("git", "rev-parse", "HEAD"): row["commit"], ("git", "ls-files"): "",
                     ("git", "status", "--porcelain"): "",
-                    ("target",): "aarch64-apple-darwin"}[args[-1:] if args[-1] == "target" else args]
+                    ("target",): mac}[args[-1:] if args[-1] == "target" else args]
         try:
             with patch.object(sys, "argv", ["pack.py", str(self.origin)]), patch.object(pack, "command", command), \
-                    patch.object(pack, "build_targets", return_value=("aarch64-apple-darwin",) * 2), \
+                    patch.object(pack, "build_targets", return_value=(mac, mac)), \
                     patch.object(pack.subprocess, "run"), patch.object(pack, "ROOT", root), \
                     patch.object(pack, "copy_browser"), patch.object(pack.shutil, "which", return_value=root / "bun"), \
                     patch.object(pack.subprocess, "check_output", side_effect=AssertionError("archive write attempted")):
