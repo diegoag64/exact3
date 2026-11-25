@@ -15,6 +15,7 @@ pub fn page() -> String {
         "```\n\nThe parser's refusals, for every verb: {}.\n",
         ids(&crate::help::parser_refusals())
     ));
+    out.push_str("\n## Build for the web\n\nRun `exact --static-web build APP --out DIRECTORY` to publish a site. See the [website guide](../web/AUTHORING.md).\n");
     for op in OPERATIONS {
         let output: serde_json::Value =
             serde_json::from_str(op.output).expect("the build checks it is JSON");

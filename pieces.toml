@@ -436,6 +436,7 @@ grow = [
   [2, "Name the command's own app to the part fetch, for a bootstrap that names none."],
   [87, "Address standalone build records by output directory and identify their toolchain and previous publication."],
   [19, "Report a verified old head as a distinct check finding while retaining the update result."],
+  [1, "Publish the standalone web build command in the generated CLI reference."],
 ]
 # +29: table-driven board commands and shared carrier registration; measured below the +220 budget.
 

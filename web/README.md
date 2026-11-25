@@ -1,17 +1,19 @@
 # Web emitter
 
+See the [website guide](AUTHORING.md) to build an app with the installed `exact` tool. Run the examples below through Cargo when working on this checkout.
+
 `exact-static-web` compiles Contract with the compiler library, boots each
 literal build route in the runner, and projects its settled nodes to HTML.
-The browser owns layout. No kernel geometry enters the output. Static routes
-ship no script except for the focus helper on applicable tab lists (LLP 1172.011
-E6). The element, property and style tables state what can publish and name
+The browser owns layout. No kernel geometry enters the output. Static release
+routes ship no script except for the focus helper on applicable tab lists
+(LLP 1172.011 E6). The element, property and style tables state what can publish and name
 unsupported rows before publication. The counter entry adds
 only its reachable scalar state, action parameters and text/value bindings.
 
 ```sh
-cargo run -p exact-static-web -- build apps/hello --out target/site/hello --dev --json
-cargo run -p exact-static-web -- build apps/web-fixture/counter --out target/site/counter --json
-cargo run -p exact-static-web -- build apps/hello --out target/site/left --fragment left --json
+cargo run -p exact-cli --bin exact -- --static-web build apps/hello --out target/site/hello --dev --json
+cargo run -p exact-cli --bin exact -- --static-web build apps/web-fixture/counter --out target/site/counter --json
+cargo run -p exact-cli --bin exact -- --static-web build apps/hello --out target/site/left --fragment left --json
 ```
 
 The output destination must be new. A build stages all its files beside that
@@ -65,10 +67,8 @@ development. Release publications retain their bytes.
 
 `build(&Build)` returns `exact_op::Envelope`. The verdict and exit status
 come from `exact-diag` findings. Each artifact has its raw bytes and SHA-256
-revision; `result.files` adds raw and Brotli sizes by filename. Compression
-uses Bun's built-in Brotli at quality 11, window 22 in a build-time child
-process. No compressor links into the emitter. Tests independently measure
-with the `brotli` dev dependency.
+revision; `result.files` adds raw and Brotli sizes by filename. The builder measures Brotli at quality 11 and window 22. Tests measure the
+same files with the `brotli` dev dependency.
 
 `receipt.input.inputs_sha256` hashes length-delimited source names and
 contents, the manifest, encoded plan and content-affecting build options.
@@ -81,8 +81,7 @@ then zero-based child indices from the route root. Each element's place is
 its declaration's whole range, from the compiler's node map: byte offsets and
 the line and column at both ends, from its first token through its last, its
 children included, on one line or several. A Studio edit replaces exactly
-that text, and an inspector highlights it. Release output contains no table;
-its page bytes equal the development page bytes.
+that text, and an inspector highlights it. Release output omits the table and the development inspection surface.
 
 ## Refusals
 
@@ -100,19 +99,18 @@ its page bytes equal the development page bytes.
 | `web.input-invalid` | Give every declared snapshot URL a matching route pattern besides notfound. Repair malformed JSON, a missing name, invalid lang, Contract source, unresolved source graph, an input outside the app tree or duplicate route output. Restore source text needed for development provenance. |
 | `web.environment`: inputs | Supply an existing readable app, manifest and source inputs. |
 | `web.environment`: output | Choose a new destination; restore parent-directory write access or disk space for staging, artifact writes and publication. Correct a system clock before the Unix epoch. |
-| `web.environment`: measurement | Install Bun on PATH when it cannot start. Restore child-process/input access, Brotli support, UTF-8 output or numeric byte-count output as named by the failing step. |
+| `web.environment`: measurement | Restore Brotli measurement as named by the failing step. |
 | `web.environment`: provenance encoding | Rebuild if development-table serialization fails. |
 | `web.rust-bake-type` | Match the Rust answer's field names and order to its declared shapes, and supply values of the declared types. |
-| `web.usage` | Supply `build APP --out DIRECTORY`; fragment ids begin with a letter or `_` and contain letters, digits, `_` or `-`. |
+| `web.usage` | Use `exact --static-web build APP --out DIRECTORY`. Start fragment ids with an ASCII letter or `_`, then use ASCII letters, digits, `_` or `-`. |
 
 Requirement refusals carry their declaration or dependent node's compiler
 range. Tables without a mapped declaration or dependent node carry no range.
 An unrelated node's range is never substituted.
 
 These records use `exact-diag`. Their ids are declared once in this crate
-pending admission by the diagnostic catalogue's owner. The shared CLI's
-operation table also needs the build and provenance rows and value-bearing
-flags. This crate does not change either shared table.
+pending admission by the diagnostic catalogue's owner. The Exact executable
+provides the builder through its `--static-web` mode.
 
 For web publication, a Rust query whose answer type contains records returns
 `Value::record(vec![orders, answer])`. `orders` is a `Value::List` with one list

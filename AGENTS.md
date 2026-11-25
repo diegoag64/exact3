@@ -1,5 +1,7 @@
 # Agent instructions
 
+Building an app for the web? Start with the [website guide](web/AUTHORING.md).
+
 How work lands here, and where to look.
 
 ## Read

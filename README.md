@@ -24,10 +24,10 @@ bun install --frozen-lockfile
 cargo test --no-fail-fast
 ```
 
-Hello, built for the web as a static page with no script:
+To build Hello from this checkout, run the CLI through Cargo. For your own site, see the [website guide](web/AUTHORING.md).
 
 ```sh
-cargo run -p exact-static-web -- build apps/hello --out target/site/hello
+cargo run -p exact-cli --bin exact -- --static-web build apps/hello --out target/site/hello
 ```
 
 The gate is one command, `scripts/gate`. M1 brings a toolchain published for each green commit, so that a new machine does not compile Exact to build an app.

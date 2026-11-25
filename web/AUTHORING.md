@@ -1,0 +1,194 @@
+# Build a website
+
+To build an existing app, run Exact from the directory that contains its `app.json` and `app.contract`.
+
+```sh
+exact --static-web build . --out dist
+```
+
+Choose an output directory that does not exist. Exact publishes it after the build succeeds.
+
+Open `dist/index.html` in your browser to see the first page. To follow links between pages with literal paths, serve the output directory with any static file server. Configure the server to return `404.html` with HTTP status 404 for unknown paths.
+
+If you are building Exact from source, see the [checkout instructions](README.md).
+
+## Start with one page
+
+Write `app.json`. The top-level `name` supplies the document title, and `lang` sets its language. The language defaults to `en`. The compiler reads `app.id` and `app.name` for the app's identity.
+
+```json
+{"name":"Field Notes","lang":"en","app":{"id":"com.example.fieldnotes","name":"Field Notes"}}
+```
+
+Write `app.contract`. Exact builds an HTML document for each route with a literal path and `render=build`. It writes the document for `/` to `index.html`.
+
+```contract
+routes nav
+  home "/" render=build
+
+component App
+  view
+    text "Welcome"
+```
+
+Replace `app.contract` with this example to publish `/about` at `about/index.html`. The `notfound render=build` route supplies the content for `404.html`. If you omit that route, Exact writes a default 404 page.
+
+```contract
+routes nav
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+
+component App
+  view
+    column
+      if top(nav).name == "about"
+        h1 "About"
+        text "## The field guide" markup="markdown"
+      else if top(nav).name == "notfound"
+        h1 "Page missing"
+      else
+        h1 "Field Notes" line-height=1.5
+        link href=path("about")
+          text "About this site"
+        column role="list"
+          text "One entry" role="listitem"
+        text "Email" id="email-label"
+        input type="email" aria-labelledby="email-label"
+        input type="text" aria-label="Short message"
+        text "Open daily at 12:30" color="light-dark(#18202a, #eaeef2)"
+```
+
+## Routes with parameters
+
+A route with a parameter publishes one HTML shell for the entire pattern. For a matching address such as `/entries/one`, use `routes.json` to find the shell and serve it with HTTP status 200. The browser uses the requested address to render the route.
+
+The build refuses `pages=` and any route pattern or view it does not support. Use literal paths with `render=build` when your host only serves files at exact paths. Set `"web_host": "exact-path"` in `app.json` to have the build refuse routes with parameters.
+
+```contract
+routes nav
+  home "/" render=build
+  entry "/entries/:id" render=request
+
+component App
+  view
+    column
+      text top(nav).url
+      link href=path("entry", "one")
+        text "First entry"
+```
+
+For build-time data, declare a finite list of URLs in `web.url_states` and map request URLs to response files in `web.snapshots`. See the [snapshot example](../apps/web-fixture/products) and the [URL snapshots guide](README.md#url-snapshots).
+
+## When a page ships script
+
+A static page can ship without script in a release build. A tab list can add script for keyboard focus. Links and browser controls can work without app script. Measure delivered bytes with a release build. A build with `--dev` can add script for inspection.
+
+A region can display a value in text or a field and update it in response to a press. Exact puts the starting value in the HTML and updates the existing DOM after activation. The [counter example](../apps/web-fixture/counter) does this on `/counter` and leaves `/` static. The release counter page is 1,009 bytes before Brotli compression and 375 bytes after it. The script alone is 260 bytes before compression and 150 bytes after it.
+
+Routes with parameters, live URL bindings and actions that handle navigation use a browser session that tracks the route. Supported visit state, live resources and controls can also use that session. The app's bindings and actions determine which code Exact ships. Build errors point to the source when available.
+
+## Elements and styles
+
+- For a static list, use `column role="list"` and give each row `role="listitem"`.
+- For a field label, use adjacent `text` with an `id` and set `aria-labelledby` on the field.
+- For a single-line field, use `input type="text"`. The web build refuses `textarea`.
+- For a heading with a related link, place the `link` beside the heading.
+- For light and dark colours, write a `light-dark(light, dark)` pair and leave `color-scheme` unset to inherit the scheme. Use a single `light` or `dark` to fix a subtree's scheme.
+- Show times as formatted `text`. Use `markup="markdown"` on constant text. Write numeric `line-height` without quotes. Omit unsupported CSS such as `text-underline-offset`.
+
+The tables show how Contract elements and styles map to the web. Some properties, values and interactions have further limits. For build errors, see the [refusal codes](README.md#refusals).
+
+<!-- Generated admission table -->
+
+| Contract element | Web projection |
+|---|---|
+| `card`, `container` | Contract spelling — a box is `view` (or `column`, `row`), styled by a `style` declared in this file. |
+| `divider` | Contract spelling — a divider is `hr`. |
+| `div` | Contract spelling — a flex container is `column` or `row`, and a plain box `view`. |
+| `grid` | Contract spelling — a grid is `view display="grid"` with `grid-template-columns`, or a `column` of `row`s. |
+| `heading` | Contract spelling — a heading is `h1` (to `h6` for the level). |
+| `flex`, `hstack`, `stack`, `vstack` | Contract spelling — a horizontal stack is `row`, a vertical one `column`. |
+| `label` | Contract spelling — a label is `text` beside its field, and the field is named by `aria-label` (or `aria-labelledby` with the text's `id`). |
+| `br` | Contract spelling — a line break is a new `text`, or `\n` in a string with `white-space="pre-line"`. |
+| `a` | Contract spelling — a link is `link`. |
+| `li`, `ol`, `ul` | Contract spelling — a list is `list` (or a `column` of rows). |
+| `meta`, `title` | Contract spelling — a page's title and description are `head title=… description=…`. |
+| `spacer` | Contract spelling — a spacer is `view flex=1` in a `row` or `column`. |
+| `icon` | Contract spelling — an icon is `image "symbol:<role>"`, or an `svg`. |
+| `img`, `picture` | Contract spelling — an image is `image`. |
+| `code`, `paragraph`, `pre`, `small`, `subtitle` | Contract spelling — text is `text`, styled by its attributes (`font-size`, `font-family`, `white-space`). |
+| `b`, `em`, `i`, `p`, `span`, `strong` | Contract spelling — text is `text`. |
+| `details`, `summary` | Contract spelling — there is no `details`: keep `open` in state, show the body `if open`, and toggle it from a `button`. |
+| `form` | Contract spelling — there is no `form`: a field's Enter is its `submit` (`input … submit=save`), and a `button`'s `press` acts. |
+| `head` | Document metadata |
+| `canvas` | Drawing only. Otherwise refused because a drawing surface needs its renderer and lifecycle. |
+| `article`, `aside`, `button`, `caption`, `dialog`, `footer`, `h1`, `h2`, `h3`, `h4`, `h5`, `h6` | HTML element of the same name |
+| `header`, `hr`, `input`, `main`, `nav`, `option`, `progress`, `section`, `select`, `table`, `tbody`, `td` | HTML element of the same name |
+| `tfoot`, `th`, `thead`, `tr` | HTML element of the same name |
+| `feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feDisplacementMap`, `feDistantLight`, `feDropShadow`, `feFlood`, `feFuncA`, `feFuncB` | Refused. SvgFe projection: filter primitives need their fe tag and lighting child cases. |
+| `feFuncG`, `feFuncR`, `feGaussianBlur`, `feMergeNode`, `feMerge`, `feMorphology`, `feOffset`, `fePointLight`, `feSpecularLighting`, `feSpotLight`, `feTile`, `feTurbulence` | Refused. SvgFe projection: filter primitives need their fe tag and lighting child cases. |
+| `audio`, `video` | Refused. Video projection: media needs its playback and completion policy. |
+| `iframe` | Refused. WebView projection: an embedded document needs its navigation and message policy. |
+| `input type="date"` | Refused. control Date projection: calendar inputs need their value and accessibility projection; use a text input. |
+| `input type="datetime-local"` | Refused. control DateTimeLocal projection: calendar inputs need their value and accessibility projection; use a text input. |
+| `input type="file"` | Refused. control File projection: file needs picker and file-record delivery; use a file-capable host. |
+| `input type="radio"` | Refused. control Radio projection: radio needs controlled group selection; use a select. |
+| `input type="time"` | Refused. control Time projection: calendar inputs need their value and accessibility projection; use a text input. |
+| `time` | Refused. live time formatting needs locale, zone and scheduled updates; use text with formatted content. |
+| `dd` | Refused. semantic element dd needs its web cases. |
+| `dl` | Refused. semantic element dl needs its web cases. |
+| `dt` | Refused. semantic element dt needs its web cases. |
+| `textarea` | Refused. semantic element textarea needs its web cases. |
+| `circle`, `clipPath`, `defs`, `ellipse`, `filter`, `foreignObject`, `g`, `line`, `linearGradient`, `marker`, `mask`, `path` | SVG element of the same name |
+| `pattern`, `polygon`, `polyline`, `radialGradient`, `rect`, `stop`, `svg`, `symbol`, `tspan`, `use` | SVG element of the same name |
+| `link` | `<a>` |
+| `box`, `column`, `list`, `row`, `scroll`, `text`, `view` | `<div>` |
+| `image` | `<img>` |
+| `input type="checkbox"`, `input type="range"` | `<input>` |
+
+| Contract style | Web projection |
+|---|---|
+| `-webkit-text-stroke-color`, `-webkit-text-stroke-width`, `accent-color`, `align-content`, `align-items`, `align-self`, `appearance`, `aspect-ratio`, `backface-visibility`, `background-attachment`, `background-clip`, `background-color` | CSS property of the same name |
+| `border-bottom-color`, `border-bottom-left-radius`, `border-bottom-right-radius`, `border-bottom-style`, `border-bottom-width`, `border-left-color`, `border-left-style`, `border-left-width`, `border-right-color`, `border-right-style`, `border-right-width`, `border-spacing` | CSS property of the same name |
+| `border-top-color`, `border-top-left-radius`, `border-top-right-radius`, `border-top-style`, `border-top-width`, `bottom`, `box-shadow`, `box-sizing`, `break-after`, `break-before`, `break-inside`, `caret-color` | CSS property of the same name |
+| `clip-rule`, `color-interpolation-filters`, `color-scheme`, `color`, `column-count`, `column-fill`, `column-gap`, `column-rule-color`, `column-rule-style`, `column-rule-width`, `column-width`, `corner-shape` | CSS property of the same name |
+| `cursor`, `cx`, `cy`, `direction`, `display`, `dominant-baseline`, `dynamic-range-limit`, `field-sizing`, `fill-opacity`, `fill-rule`, `fill`, `flex-basis` | CSS property of the same name |
+| `flex-direction`, `flex-grow`, `flex-shrink`, `flex-wrap`, `flood-color`, `flood-opacity`, `font-family`, `font-optical-sizing`, `font-size`, `font-stretch`, `font-style`, `font-variant-ligatures` | CSS property of the same name |
+| `font-variant-numeric`, `font-weight`, `grid-auto-flow`, `grid-column`, `grid-row`, `grid-template-columns`, `grid-template-rows`, `height`, `hyphens`, `image-rendering`, `inset-block-end`, `inset-block-start` | CSS property of the same name |
+| `inset-inline-end`, `inset-inline-start`, `interpolate-size`, `isolation`, `justify-content`, `justify-items`, `left`, `letter-spacing`, `lighting-color`, `line-height`, `margin-bottom`, `margin-left` | CSS property of the same name |
+| `margin-right`, `margin-top`, `marker-end`, `marker-mid`, `marker-start`, `mask-type`, `mask`, `max-height`, `max-width`, `min-height`, `min-width`, `mix-blend-mode` | CSS property of the same name |
+| `object-fit`, `opacity`, `order`, `orphans`, `outline-style`, `overflow-wrap`, `overflow-x`, `overflow-y`, `overscroll-behavior-x`, `overscroll-behavior-y`, `padding-bottom`, `padding-left` | CSS property of the same name |
+| `padding-right`, `padding-top`, `paint-order`, `perspective-origin`, `perspective`, `pointer-events`, `position`, `r`, `resize`, `right`, `row-gap`, `rx` | CSS property of the same name |
+| `ry`, `scale`, `scroll-behavior`, `scroll-margin-bottom`, `scroll-margin-left`, `scroll-margin-right`, `scroll-margin-top`, `scroll-padding-bottom`, `scroll-padding-left`, `scroll-padding-right`, `scroll-padding-top`, `scroll-snap-align` | CSS property of the same name |
+| `scroll-snap-stop`, `scroll-snap-type`, `scroll-timeline-axis`, `scrollbar-width`, `shape-margin`, `stop-color`, `stop-opacity`, `stroke-dasharray`, `stroke-dashoffset`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit` | CSS property of the same name |
+| `stroke-opacity`, `stroke-width`, `stroke`, `text-align`, `text-anchor`, `text-box-edge`, `text-box-trim`, `text-decoration-line`, `text-indent`, `text-overflow`, `text-transform`, `text-wrap-style` | CSS property of the same name |
+| `top`, `touch-action`, `transform-box`, `transform-origin`, `transform`, `user-select`, `vector-effect`, `view-timeline-axis`, `visibility`, `white-space`, `widows`, `width` | CSS property of the same name |
+| `x`, `y`, `z-index` | CSS property of the same name |
+| `-webkit-text-stroke`, `border-bottom`, `border-color`, `border-left`, `border-radius`, `border-right`, `border-style`, `border-top`, `border-width`, `border`, `column-rule`, `columns` | Expands to CSS longhands |
+| `flex`, `font`, `gap`, `inset`, `margin`, `marker`, `overflow`, `overscroll-behavior`, `padding`, `scroll-margin`, `scroll-padding`, `text-box` | Expands to CSS longhands |
+| `-exact-mode` | Forma mode selection |
+| `outline_color`, `outline_offset`, `outline_width`, `press_background_color`, `press_color` | No direct style attribute |
+| `-webkit-font-smoothing` | Refused by the CSS projector (-webkit-font-smoothing affects macOS rasterization; this browser comparison cannot qualify it on Linux) |
+| `--exact-safe-area-inset-bottom`, `--exact-safe-area-inset-left`, `--exact-safe-area-inset-right`, `--exact-safe-area-inset-top`, `-exact-content-transition`, `-exact-control-size`, `-exact-corner-style`, `-exact-glass-tint`, `-exact-hit-slop-bottom`, `-exact-hit-slop-left`, `-exact-hit-slop-right`, `-exact-hit-slop-top` | Refused by the CSS projector (a native host's behaviour, with no CSS property) |
+| `-exact-hit-slop`, `-exact-hover-effect`, `-exact-safe-area`, `-exact-scroll-edge-effect`, `-exact-smart-invert`, `-exact-symbol-effect`, `-exact-symbol-palette`, `-exact-symbol-rendering`, `-exact-symbol-value`, `-exact-tint-adjustment` | Refused by the CSS projector (a native host's behaviour, with no CSS property) |
+| `-exact-press-haptic`, `-exact-press-opacity-to`, `-exact-press-opacity`, `-exact-press-scale` | Refused by the CSS projector (a pressed look the host applies while a press is held) |
+| `backdrop-filter`, `background-image`, `clip-path`, `filter`, `font-feature-settings`, `font-variation-settings`, `mask-image`, `position-try-fallbacks`, `shape-outside`, `text-shadow` | Refused by the CSS projector (a structured value needing a dedicated CSS printer and browser cases) |
+| `wrap-flow` | Refused by the CSS projector (absolute exclusions need layout integration; Chrome does not implement wrap-flow) |
+| `vertical-align` | Refused by the CSS projector (inline image and atom paint rows need the paragraph atom projection) |
+| `-exact-drag-timeline`, `-exact-exit-animation`, `-exact-layout-transition`, `-exact-translate-velocity`, `animation-delay`, `animation-direction`, `animation-duration`, `animation-fill-mode`, `animation-iteration-count`, `animation-name`, `animation-play-state`, `animation-timing-function` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
+| `animation`, `transition` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
+| `::placeholder color` | Refused by the CSS projector (needs a ::placeholder rule, not an element declaration) |
+| `position-area` | Refused by the CSS projector (popover placement needs invoker and anchor-positioning browser cases) |
+| `rotate` | Refused by the CSS projector (rotation needs the axis and angle rows combined with a deg unit) |
+| `-exact-fit` | Refused by the CSS projector (text shrinking needs measured font scaling; CSS has no equivalent property) |
+| `-exact-animation-trigger`, `animation-range`, `animation-timeline`, `scroll-timeline-name`, `timeline-scope`, `view-timeline-inset`, `view-timeline-name` | Refused by the CSS projector (timeline values need an animated target and scroll-driven browser cases) |
+| `scroll-timeline` | Refused by the CSS projector (timeline values need an animated target and scroll-driven browser cases), `scroll-timeline-axis` |
+| `view-timeline` | Refused by the CSS projector (timeline values need an animated target and scroll-driven browser cases), `view-timeline-axis` |
+| `translate` | Refused by the CSS projector (translation needs its pixel and percentage rows combined) |
+| `zoom` | Refused by the CSS projector (zoom is admitted only on WebView, whose navigation and message policy is not projected) |
+| `line-clamp` | `-webkit-line-clamp` |
+| `-exact-tint-color` | `color` |
+| `outline` | `outline-style` |
+| `text-decoration` | `text-decoration-line` |
+| `text-wrap` | `text-wrap-style` |

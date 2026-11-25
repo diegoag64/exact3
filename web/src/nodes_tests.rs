@@ -708,3 +708,6 @@ fn chrome_properties_without_a_presenter_refuse_with_the_mechanism_and_fix() {
         assert!(result.unwrap_err().contains(id.name()));
     }
 }
+
+#[path = "../tests/support/author.rs"]
+mod author;
