@@ -3,10 +3,10 @@ use crate::{
     census::Census,
     expr::Scope,
     plan::Plan,
-    resource::{key_expr, sources},
+    resource::sources,
     shapes::{capture, environment},
 };
-use exact_plan::{ArmsId, Code, RegionKind, RegionsId};
+use exact_plan::{ArmsId, RegionKind, RegionsId};
 
 // A sibling push replaces the tab's stack. A visit that reads no tab item
 // can keep its descriptor and membership inputs on the same lexical values.
@@ -34,7 +34,7 @@ pub(super) fn emit(
     id: usize,
     kind: RegionKind,
     subject: &str,
-    key: Code,
+    key: impl FnOnce(&Scope) -> Result<String, String>,
     item: &str,
     index: Option<&str>,
     arms: &[(String, Scope)],
@@ -88,7 +88,7 @@ pub(super) fn emit(
             let item_scope = scope
                 .with(Some(item.into()), index.map(str::to_owned), false)
                 .in_region(id as u32);
-            let key_expr = key_expr(plan, key, &item_scope)?;
+            let key_expr = key(&item_scope)?;
             let parent =
                 if joined && scope.instances && unused_tab(plan, scope, RegionsId(id as u32)) {
                     if index.is_some() {

@@ -29,7 +29,7 @@ fn parent_arms(
     collect(plan, parent, arm, &mut out);
     out
 }
-fn arms(plan: &Plan, site: usize) -> Vec<exact_plan::ArmsId> {
+pub(crate) fn arms(plan: &Plan, site: usize) -> Vec<exact_plan::ArmsId> {
     let n = plan.node(exact_plan::NodesId(site as u32));
     parent_arms(plan, n.parent, n.arm)
 }

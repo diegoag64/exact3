@@ -123,6 +123,9 @@ pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &str), 
         return Ok(("a", HTML));
     }
     if let Some(semantic) = props.str(PropId::SemanticTag) {
+        if kind == NodeType::TextInput && semantic == "textarea" {
+            return Ok(("textarea", HTML));
+        }
         if semantic == "time" {
             return Err(TIME_REFUSAL.into());
         }
@@ -234,11 +237,20 @@ pub(crate) fn bound_value(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
 
 pub(crate) fn controlled(plan: &crate::plan::Plan) -> bool {
     *plan.facts.controlled.get_or_init(|| {
-        plan.nodes
-            .iter()
-            .enumerate()
-            .any(|(site, node)| needs_control(plan, site, &node))
+        plan.view_nodes().any(|(site, node)| {
+            needs_control(plan, site, &node)
+                || textarea(plan, &node)
+                    && (bound_value(plan, &node)
+                        || reads_control(plan, &node)
+                        || !plan.resources.is_empty()
+                        || changing_control_membership(plan, node.parent, node.arm))
+        })
     })
+}
+
+pub(crate) fn textarea(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
+    node.node_type == NodeType::TextInput as u8
+        && plan_element(plan, node).is_ok_and(|(tag, _)| tag == "textarea")
 }
 
 pub(crate) fn reads_control(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
@@ -253,7 +265,7 @@ pub(crate) fn unread_control(plan: &crate::plan::Plan, site: usize, node: &Nodes
 }
 
 pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
-    plan.nodes.iter().enumerate().any(|(site, n)| {
+    plan.view_nodes().any(|(site, n)| {
         crate::admission::repeated(plan, n.parent, n.arm)
             && n.bindings.iter().any(|b| {
                 let b = plan.binding(b);
@@ -272,13 +284,13 @@ pub(crate) fn runtime(
     development: bool,
 ) -> Result<usize, String> {
     let mut prefix = 0;
-    let image_values = plan.bindings.iter().any(|b| {
+    let image_values = plan.view_bindings().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
             && b.id == PropId::ImageSource as u16
             && !crate::expr::lower(plan, b.expr, &Default::default())
                 .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
     });
-    if plan.nodes.iter().enumerate().any(|(i, n)| {
+    if plan.view_nodes().any(|(i, n)| {
         (n.node_type == NodeType::Control as u8
             && plan_element(plan, &n).is_ok_and(|(tag, _)| tag == "input"))
             || n.node_type == NodeType::TextInput as u8
@@ -316,7 +328,7 @@ pub(crate) fn runtime(
         )?;
     }
     let svg = html.contains("'data-symbol':")
-        || plan.nodes.iter().any(|n| {
+        || plan.view_nodes().any(|(_, n)| {
             NodeType::from_wire(n.node_type)
                 .is_some_and(|kind| matches!(disposition(kind), Disposition::Element(_, SVG)))
         });
@@ -329,7 +341,7 @@ pub(crate) fn runtime(
             "SVG live projection",
         )?;
     }
-    let presence = plan.bindings.iter().any(|b| {
+    let presence = plan.view_bindings().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
             && PropId::from_wire(b.id).is_some_and(super::props::is_presence)
             && !exact_runner::vm::instructions(plan.code(b.expr)).all(|i| {

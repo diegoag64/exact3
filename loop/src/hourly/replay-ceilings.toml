@@ -49,6 +49,7 @@ grow = [
   [1, "The lit crate and render core rows extend the cold replay."],
   [288, "The Navigation and Forms row runs the guard-only Back test after the UIKit journey on the simulator path."],
   [101, "The Duo Lab census preparation and live publication row change the cold shared build-directory schedule."],
+  [263, "The joined browser rows extend the warm replay to 10795.326 seconds."],
 ]
 
 [shared_writers]
@@ -96,6 +97,7 @@ grow = [
   [1, "The Duo Lab live publication row builds its evaluator in the shared build directory."],
   [1, "The cells trial rows add writers that each build in their own workspace's build directory."],
   [1, "The save harness, core, data and session rows add writers that each build in their own workspace's build directory."],
+  [4, "The four joined browser rows prepare in the shared build directory."],
 ]
 
 [measured_seconds]

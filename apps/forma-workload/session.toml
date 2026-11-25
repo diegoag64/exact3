@@ -146,8 +146,8 @@ starter_forma_sha256 = "f2bdd0cf15368c3f5cc2af580d89a7424cc76599b1a4a44a87ef726f
 [web_reading.duo_lab]
 status = "Both declared URLs refuse before Chromium presents a frame."
 diagnostic = "web.static-required"
-refusal = "LoadItem lowering"
-source = "apps/duo-lab/app.contract:298:27"
+refusal = 'id reference "panes-activity-confirmation" target is conditional; place the target outside the conditional'
+source = "apps/duo-lab/arrangement.contract:102:11"
 open_refusal = "`web` did not launch: Development publication:"
 steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacing", "undo-spacing", "save-session", "reopen-session"]
 
@@ -359,49 +359,49 @@ status = "within"
 [web_reading.steps.inspect-lab]
 status = "blocked"
 detail = "The /arrangement open refused before the tab could be inspected."
-source = "apps/duo-lab/app.contract:298:27"
+source = "apps/duo-lab/arrangement.contract:102:11"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.explain-pane]
 status = "blocked"
 detail = "No presented pane was available for provenance."
-source = "apps/duo-lab/app.contract:298:27"
+source = "apps/duo-lab/arrangement.contract:102:11"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.tint-pane]
 status = "blocked"
 detail = "No live reader was available for the token edit or final tint check."
-source = "apps/duo-lab/app.contract:298:27"
+source = "apps/duo-lab/arrangement.contract:102:11"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.select-panes]
 status = "blocked"
 detail = "The /panes open independently refused before it could present a target."
-source = "apps/duo-lab/app.contract:298:27"
+source = "apps/duo-lab/arrangement.contract:102:11"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.lab-spacing]
 status = "blocked"
 detail = "No panes session reached the component edit. The typed row requires a literal test id and an authored number."
-source = "apps/duo-lab/app.contract:298:27; apps/duo-lab/arrangement.contract:31"
+source = "apps/duo-lab/arrangement.contract:102:11; apps/duo-lab/arrangement.contract:31"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.undo-spacing]
 status = "blocked"
 detail = "Duo Lab did not publish, so the session accepted no spacing edit to take back with exact undo."
-source = "apps/duo-lab/app.contract:298:27; cli/tables/operations.toml"
+source = "apps/duo-lab/arrangement.contract:102:11; cli/tables/operations.toml"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.save-session]
 status = "blocked"
 detail = "No session had an accepted changeset to save. The debug CLI has no changeset save verb."
-source = "apps/duo-lab/app.contract:298:27; cli/tables/operations.toml"
+source = "apps/duo-lab/arrangement.contract:102:11; cli/tables/operations.toml"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.reopen-session]
 status = "blocked"
 detail = "No saved changeset or Duo Lab web checkpoint was issued. The reopen operation takes a checkpoint."
-source = "apps/duo-lab/app.contract:298:27; cli/tables/operations.toml:1192"
+source = "apps/duo-lab/arrangement.contract:102:11; cli/tables/operations.toml:1192"
 blocked_by = "web_reading.duo_lab.refusal"
 
 [[step]]

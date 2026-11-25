@@ -26,6 +26,9 @@ pub(crate) use printer::{
 };
 pub(crate) use scripts::{finite_helper, script, SCRIPT_START};
 
+#[path = "dataset.rs"]
+pub(crate) mod dataset;
+
 /// What the web does with one operation or function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Disposition {
@@ -160,9 +163,12 @@ pub(crate) struct Scope {
     pub alternatives: bool,
     pub(crate) dimension_strings: bool,
     pub(crate) finite_items: bool,
+    pub(crate) command_site: Option<usize>,
     startup: bool,
     prove_id_text: bool,
     command_args: Option<exact_plan::ArgsRange>,
+    authored_data: dataset::Scope,
+    pub(crate) guarded_resource: bool,
     frames: Vec<Frame>,
     // The innermost frames still exist where an owner's expression runs.
     shift: u32,
@@ -302,6 +308,10 @@ impl Scope {
                 .filter_map(|child| Some((frame, exact_plan::RegionsId(child.3?)))),
         );
     }
+    pub(crate) fn row_item(&self, plan: &Plan, depth: u64) -> Option<String> {
+        self.record_outer_item_read(plan, depth);
+        self.item(depth, crate::routes::joined(plan))
+    }
     pub(crate) fn item(&self, depth: u64, joined: bool) -> Option<String> {
         if joined {
             Some(format!("items[{}]", depth + u64::from(self.shift)))
@@ -323,23 +333,60 @@ enum StartupRecord {
 #[derive(Clone, Default)]
 struct Entry {
     js: String,
+    condition_key: Option<String>,
+    condition_taken: Option<bool>,
     scalar: bool,
     option: bool,
+    option_tag: Option<bool>,
     failure: bool,
     startup_record: Option<StartupRecord>,
     value: Option<Value>,
     id_text: Option<Box<IdText>>,
-    choice: Option<Box<(String, Entry, Entry)>>,
-    negates: Option<String>,
+    choice: Option<Box<(Condition, Entry, Entry)>>,
+    negates: Option<Condition>,
     binding: Option<(String, usize)>,
     extent: Option<String>,
     projection: Option<(String, u32)>,
     slot: Option<u32>,
     carried: bool,
     forwards: bool,
+    data_key: Option<(usize, usize)>,
+    data_words: Vec<dataset::Word>,
+}
+
+#[derive(Clone)]
+struct Condition {
+    js: String,
+    key: Option<String>,
+    taken: Option<bool>,
+}
+
+impl Condition {
+    fn key(&self) -> &str {
+        self.key.as_deref().unwrap_or(&self.js)
+    }
+
+    fn select(js: &str, taken: Option<bool>, yes: &str, no: &str) -> String {
+        match taken {
+            Some(taken) => format!("({js},{})", if taken { yes } else { no }),
+            None => conditional(js, yes, no),
+        }
+    }
 }
 
 impl Entry {
+    fn condition_identity(&self) -> &str {
+        self.condition_key.as_deref().unwrap_or(&self.js)
+    }
+
+    fn condition(&self) -> Condition {
+        Condition {
+            js: self.js.clone(),
+            key: self.condition_key.clone(),
+            taken: self.condition_taken,
+        }
+    }
+
     fn id_text(&mut self) -> Option<IdText> {
         self.id_text
             .take()
@@ -409,6 +456,10 @@ fn known(v: Value) -> Option<Entry> {
         js: literal(&v)?,
         scalar,
         option,
+        option_tag: match &v {
+            Value::Option(payload) => Some(payload.is_some()),
+            _ => None,
+        },
         failure: false,
         startup_record: None,
         value: Some(v),
@@ -430,7 +481,7 @@ fn concat_dimension(left: &Entry, right: &Entry) -> Option<Entry> {
     ) -> Option<Entry> {
         let selected = |mut entry: &'a Entry| {
             while let Some((condition, yes, no)) = entry.choice.as_deref() {
-                entry = match path.get(condition.as_str()) {
+                entry = match path.get(condition.key()) {
                     Some(true) => yes,
                     Some(false) => no,
                     None => break,
@@ -441,13 +492,20 @@ fn concat_dimension(left: &Entry, right: &Entry) -> Option<Entry> {
         let (left, right) = (selected(left), selected(right));
         let choice = left.choice.as_deref().or(right.choice.as_deref());
         if let Some((condition, ..)) = choice {
-            path.insert(condition, true);
-            let yes = join(left, right, path);
-            path.insert(condition, false);
-            let no = join(left, right, path);
-            path.remove(condition.as_str());
-            let (yes, no) = (yes?, no?);
-            let mut result = entry(format!("({condition}?{}:{})", yes.js, no.js), true);
+            let mut branch = |taken| {
+                if condition.taken.is_some_and(|known| known != taken) {
+                    return Some(Entry::default());
+                }
+                path.insert(condition.key(), taken);
+                let joined = join(left, right, path);
+                path.remove(condition.key());
+                joined
+            };
+            let (yes, no) = (branch(true)?, branch(false)?);
+            let mut result = entry(
+                Condition::select(&condition.js, condition.taken, &yes.js, &no.js),
+                true,
+            );
             result.choice = Some(Box::new((condition.clone(), yes, no)));
             Some(result)
         } else {
@@ -527,7 +585,15 @@ fn item_alternatives(plan: &Plan, scope: &Scope, depth: u64, item: &Entry) -> Op
         let yes = value?;
         let condition = format!("({}==={})", item.js, yes.js);
         let mut choice = entry(format!("({condition}?{}:{})", yes.js, result.js), true);
-        choice.choice = Some(Box::new((condition, yes, result)));
+        choice.choice = Some(Box::new((
+            Condition {
+                js: condition,
+                key: None,
+                taken: None,
+            },
+            yes,
+            result,
+        )));
         result = choice;
     }
     Some(result)
@@ -541,6 +607,11 @@ pub(crate) fn finite(
     scope: &Scope,
     map: &mut impl FnMut(&Value) -> Checked<String>,
 ) -> Checked<(String, bool)> {
+    if scope.dimension_strings {
+        if let Some(value) = crate::bindings::fixed_value(plan, code) {
+            return Ok((map(&value)?, false));
+        }
+    }
     fn visit<'a>(
         value: &'a Entry,
         dimension: bool,
@@ -548,19 +619,23 @@ pub(crate) fn finite(
         map: &mut impl FnMut(&Value) -> Checked<String>,
     ) -> Checked<String> {
         if let Some((condition, yes, no)) = value.choice.as_deref() {
+            if let Some(taken) = condition.taken {
+                let chosen = visit(if taken { yes } else { no }, dimension, path, map)?;
+                return Ok(format!("({},{chosen})", condition.js));
+            }
             if dimension {
-                if let Some(&test) = path.get(condition.as_str()) {
+                if let Some(&test) = path.get(condition.key()) {
                     return visit(if test { yes } else { no }, dimension, path, map);
                 }
-                path.insert(condition, true);
+                path.insert(condition.key(), true);
             }
             let yes = visit(yes, dimension, path, map)?;
             if dimension {
-                path.insert(condition, false);
+                path.insert(condition.key(), false);
             }
             let no = visit(no, dimension, path, map)?;
-            path.remove(condition.as_str());
-            Ok(format!("({condition}?{yes}:{no})"))
+            path.remove(condition.key());
+            Ok(format!("({}?{yes}:{no})", condition.js))
         } else if let Some(value) = &value.value {
             map(value)
         } else {
@@ -600,6 +675,7 @@ fn lower_checked(
 ) -> Checked<Entry> {
     let (mut stack, mut locals, mut choices) = (Vec::<Entry>::new(), Vec::<Entry>::new(), vec![]);
     let mut statements = String::new();
+    let mut projected_record = false;
     struct Join {
         end: usize,
         callbacks: usize,
@@ -648,7 +724,7 @@ fn lower_checked(
                         let no = pop(&mut stack)?;
                         let pure = yes_statements.is_empty() && no_statements.is_empty();
                         let js = if pure {
-                            conditional(condition, &yes.js, &no.js)
+                            Condition::select(condition, test.condition_taken, &yes.js, &no.js)
                         } else {
                             format!("(()=>{{if({condition}){{{yes_statements}return {};}}else{{{no_statements}return {};}}}})()",yes.js,no.js)
                         };
@@ -667,7 +743,7 @@ fn lower_checked(
                                 _ => {
                                     let choice = match test.negates.clone() {
                                         Some(positive) => (positive, no, yes),
-                                        None => (test.js.clone(), yes, no),
+                                        None => (test.condition(), yes, no),
                                     };
                                     result.choice = Some(Box::new(choice));
                                     result
@@ -723,7 +799,7 @@ fn lower_checked(
             |ty: Option<TypesId>| ty.is_some_and(|t| plan.type_(t).kind == TypeKind::Option);
         let next = (|| -> Checked<Option<Entry>> {
             Ok(match i.op {
-                Opcode::Str => known(Value::str(plan.str(exact_plan::StrId(id)))),
+                Opcode::Str => scope.authored_data.string(plan, id, &ops, at),
                 Opcode::Number => known(Value::Number(i.number)),
                 Opcode::Bool => known(Value::Bool(id != 0)),
                 Opcode::Unit => Some(entry("undefined".into(), true)),
@@ -786,9 +862,18 @@ fn lower_checked(
                     None
                 }
                 Opcode::JumpIfNone => {
-                    let top = &stack.last().ok_or("option match")?.js;
+                    let top = stack.last().ok_or("option match")?;
+                    let mut test = entry(format!("({}!==null)", top.js), true);
+                    if scope.dimension_strings {
+                        if *traps {
+                            // Preserve the payload evaluation even when its value is unused.
+                            test.condition_taken = top.option_tag;
+                        } else {
+                            test.value = top.option_tag.map(Value::Bool);
+                        }
+                    }
                     choices.push((
-                        entry(format!("({top}!==null)"), true),
+                        test,
                         locals.clone(),
                         stack.clone(),
                         statements.len(),
@@ -799,7 +884,13 @@ fn lower_checked(
                 Opcode::Unwrap => {
                     let mut value = pop(&mut stack)?;
                     value.option = false;
-                    value.value = None;
+                    value.option_tag = None;
+                    value.value = match (scope.dimension_strings, value.value) {
+                        (true, Some(Value::Option(Some(payload)))) => {
+                            Some(payload.as_ref().clone())
+                        }
+                        _ => None,
+                    };
                     Some(value)
                 }
                 Opcode::Pop => pop(&mut stack).map(|_| None)?,
@@ -876,6 +967,9 @@ fn lower_checked(
                         traps,
                         None,
                     )?;
+                    if scope.dimension_strings && value.condition_key.is_none() {
+                        value.condition_key = Some(value.js.clone());
+                    }
                     if !scope.startup && guarded(plan, None) {
                         let t = plan.type_(d.ty);
                         let ty = t
@@ -897,7 +991,9 @@ fn lower_checked(
                 }
                 Opcode::None => Some(Entry {
                     option: true,
-                    value: scope.finite_items.then_some(Value::NONE),
+                    option_tag: Some(false),
+                    value: (scope.finite_items || scope.authored_data.enabled())
+                        .then_some(Value::NONE),
                     ..entry("null".into(), false)
                 }),
                 Opcode::Some => {
@@ -907,10 +1003,12 @@ fn lower_checked(
                     }
                     Some(Entry {
                         option: true,
-                        value: scope
-                            .finite_items
-                            .then(|| value.value.map(Value::some))
-                            .flatten(),
+                        option_tag: Some(true),
+                        value: (scope.finite_items
+                            || scope.dimension_strings
+                            || scope.authored_data.enabled())
+                        .then(|| value.value.map(Value::some))
+                        .flatten(),
                         ..value
                     })
                 }
@@ -920,6 +1018,11 @@ fn lower_checked(
                         _ => plan.type_(TypesId(id)).fields.len as usize,
                     };
                     let values = stack.split_off(stack.len().checked_sub(n).ok_or("list items")?);
+                    if i.op == Opcode::Record && n > 1 && scope.authored_data.live() {
+                        let field = dataset::project_record(values, ops.get(at + 1))?;
+                        projected_record = true;
+                        return Ok(Some(field));
+                    }
                     let items: Vec<_> = values.iter().map(|v| v.js.as_str()).collect();
                     let mut list = entry(format!("[{}]", items.join(",")), false);
                     if scope.finite_items && i.op == Opcode::List {
@@ -1020,6 +1123,10 @@ fn lower_checked(
                     }
                     let args = [a, b];
                     Some(Entry {
+                        condition_key: scope.dimension_strings.then(|| {
+                            let condition_args = args.each_ref().map(Entry::condition_identity);
+                            primitive(i.op, &condition_args, scalar)
+                        }),
                         extent: extent_checks(args.iter().filter_map(|arg| arg.extent.clone())),
                         ..entry(primitive(i.op, &args, scalar), true)
                     })
@@ -1044,9 +1151,12 @@ fn lower_checked(
                             .unwrap_or_else(|| entry(primitive(i.op, &args, true), true))
                     } else if scope.dimension_strings && i.op == Opcode::Not {
                         match &args[0].negates {
-                            Some(positive) => entry(positive.clone(), true),
+                            Some(positive) => Entry {
+                                condition_key: positive.key.clone(),
+                                ..entry(positive.js.clone(), true)
+                            },
                             None => Entry {
-                                negates: Some(args[0].js.clone()),
+                                negates: Some(args[0].condition()),
                                 ..entry(primitive(i.op, &args, true), true)
                             },
                         }
@@ -1070,6 +1180,7 @@ fn lower_checked(
                     }
                     Some(value)
                 }
+                Opcode::Field if std::mem::take(&mut projected_record) => None,
                 Opcode::Field => {
                     let record = pop(&mut stack)?;
                     if record.startup_record.is_some_and(|kind| {
@@ -1123,14 +1234,15 @@ fn lower_checked(
                     })
                 }
                 Opcode::Refresh => {
-                    let effect = match (transactional, guarded(plan, None)) {
-                        (true, _) => format!("forced.add({id});"),
-                        _ if !statements.is_empty() => {
-                            return Err("resource action has several effects".into())
-                        }
-                        (false, true) => format!("refresh({id},true);"),
-                        (false, false) => format!("ask({id},true);"),
-                    };
+                    let effect =
+                        match (transactional, scope.guarded_resource || guarded(plan, None)) {
+                            (true, _) => format!("forced.add({id});"),
+                            _ if !statements.is_empty() => {
+                                return Err("resource action has several effects".into())
+                            }
+                            (false, true) => format!("refresh({id},true);"),
+                            (false, false) => format!("ask({id},true);"),
+                        };
                     statements.push_str(&effect);
                     None
                 }
@@ -1194,9 +1306,19 @@ fn lower_checked(
                             value.js
                         })
                         .collect::<Vec<_>>();
-                    statements.push_str(&crate::commands::lower(plan, command, &args)?);
+                    statements.push_str(&crate::commands::lower(
+                        plan,
+                        command,
+                        &args,
+                        scope.command_site,
+                    )?);
                     None
                 }
+                Opcode::NativeProps if scope.authored_data.group(&ops, at) => Some(
+                    scope
+                        .authored_data
+                        .lower_group(plan, &mut stack, id, i.pc)?,
+                ),
                 Opcode::NativeProps if errors.is_some() => {
                     stack.truncate(
                         stack

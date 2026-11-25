@@ -20,6 +20,9 @@ pub(crate) fn script(
     authored: Option<&Plan>,
 ) -> Checked<()> {
     use crate::active::events;
+    plan.facts
+        .length_stops
+        .get_or_init(|| census.length_stops.clone());
     let plan_hover = events::hover(authored.unwrap_or(plan));
     let cold = plan.facts.cold_region.is_some();
     let kinds = if cold {
@@ -101,9 +104,9 @@ pub(crate) fn script(
         });
     plan.facts.flat_view.set(flat);
     let reached = slots(plan);
-    if let Some(handoff) = authored.filter(|original| original.facts.cold_region.is_some()) {
-        if reached != slots(handoff) {
-            return Err("Cold script and handoff have different slot layouts".into());
+    if let Some(continuation) = authored.filter(|original| original.facts.cold_region.is_some()) {
+        if reached != slots(continuation) {
+            return Err("Cold entry and continuation have different slot layouts".into());
         }
     }
     let emitted_start = census.emitted_handlers;
@@ -117,6 +120,10 @@ pub(crate) fn script(
             .push(Edit::at(js.len(), ROOT, Some(String::new())));
     }
     js.push_str(ROOT);
+    if let Some(drag) = crate::height_drag::selected(plan) {
+        page.drag_style = drag.style()?;
+        drag.script(&mut js);
+    }
     let launch = !page.request_head.sources.is_empty();
     let routed = plan.router.is_some()
         && (development || crate::routes::enabled(plan))
@@ -126,7 +133,14 @@ pub(crate) fn script(
     let startup = routed
         && page.initial_read
         && !crate::resource::sources::platforms(plan)
-        && shell.nodes.len() + shell.regions.len() + shell.arms.len() + shell.bindings.len()
+        && shell.nodes.len()
+            + shell.regions.len()
+            + shell.arms.len()
+            + shell
+                .bindings
+                .iter()
+                .filter(|b| !crate::projection::props::hatch(b))
+                .count()
             >= COLD_TRANSPORT_MIN_VIEW_ROWS;
     page.startup_boundary = startup;
     if launch {
@@ -360,7 +374,8 @@ pub(crate) fn script(
     let runtime = if plan.facts.cold_region.is_some() {
         include_str!("region-turn.js").to_owned()
     } else {
-        let template = late_checkpoint(include_str!("mutation.js"), late)?;
+        let template = crate::commands::turn_template(plan, include_str!("mutation.js"))?;
+        let template = late_checkpoint(&template, late)?;
         transaction_with_requests(
             &template,
             local,
@@ -379,7 +394,11 @@ pub(crate) fn script(
         )?
     };
     let runtime = crate::bindings::cache_turn(plan, &runtime, instances && !cold)?;
+    let focus = crate::commands::selected(plan).focus;
     let mut adopt_site = String::new();
+    if focus {
+        adopt_site.push_str("rememberFocusRow(node,row);");
+    }
     if restore_controls {
         adopt_site.push_str(
             "if(controlRestored&&row.control)controlRestored.set(node,controlRead(node));",
@@ -463,7 +482,7 @@ pub(crate) fn script(
     let runtime = crate::active::events::retirement_turn(runtime, hover, blur)?;
     let runtime = crate::commands::scheme_turn(plan, runtime, census.scheme_cookie.as_ref())?;
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
-    let runtime = crate::commands::wire(plan, runtime)?;
+    let runtime = crate::commands::wire(plan, runtime, development)?;
     let delivery = !cold && !local;
     let runtime = if delivery {
         crate::resource::sources::wire(plan, runtime, &instance_slots, late)?
@@ -562,6 +581,9 @@ pub(crate) fn script(
     };
     let remove_tree = format!("{retire_window}{retire_row}");
     let mut row_hooks = controls.rows(&remove_tree);
+    if focus {
+        row_hooks.record.push_str("rememberFocusRow(node,row);");
+    }
     row_hooks.window_rows = census.list_windows.enabled();
     row_hooks.window_items = census.list_windows.patch_items;
     if census.window_drafts {
@@ -631,6 +653,9 @@ pub(crate) fn script(
     } else {
         inert
     };
+    row_hooks
+        .attrs
+        .insert_str(0, crate::bindings::data_attr_step(plan));
     let (mut event_helpers, dom) = events::row_wire(
         &kinds,
         cold,
@@ -812,7 +837,11 @@ pub(crate) fn script(
         }
         let css_names: std::collections::BTreeMap<_, _> = crate::projection::STYLES
             .iter()
-            .filter(|(id, ..)| *id != exact_kernel::StyleId::BoxShadow)
+            .filter(|(id, ..)| match id {
+                exact_kernel::StyleId::BoxShadow => false,
+                exact_kernel::StyleId::Transition => plan.facts.transition_css.get(),
+                _ => true,
+            })
             .map(|(id, css, _)| (id.name(), *css))
             .collect();
         let defaults = exact_kernel::StyleProps::default();

@@ -1,0 +1,145 @@
+use super::{html, plain_length_publications, publish, SHEET};
+use std::collections::BTreeMap;
+
+#[test]
+fn unwritten_child_lengths_keep_their_publications() {
+    let cases = [
+        ("child-number", include_str!("child-number.contract")),
+        ("child-choice", include_str!("child-choice.contract")),
+        ("loop-choice", include_str!("loop-choice.contract")),
+    ];
+    let expected = include_str!("child-lengths.sha256")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let (digest, path) = line.split_once("  ").unwrap();
+            (path.to_owned(), digest.to_owned())
+        })
+        .collect::<BTreeMap<_, _>>();
+    let actual = cases
+        .into_iter()
+        .flat_map(|(name, source)| {
+            plain_length_publications(source)
+                .into_iter()
+                .map(move |(path, digest)| (format!("{name}/{path}"), digest))
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(actual, expected, "complete child-length publications");
+}
+
+#[test]
+fn sheet_stops_publish_from_a_root_mounted_child() {
+    let source = SHEET.replace(
+        "component Sheet\n",
+        "component Root\n  view\n    Sheet()\n\ncomponent Sheet\n",
+    );
+    for development in [false, true] {
+        let (dir, result) = publish(&source, development);
+        assert_eq!(
+            result.exit_code, 0,
+            "development={development}: {:?}",
+            result.findings
+        );
+        let document = html(dir.path());
+        assert!(document.contains("height:400px"), "{document}");
+        assert!(document.contains("height:200px"), "{document}");
+    }
+}
+
+#[test]
+fn pixel_viewports_bound_the_cold_row_count() {
+    for development in [false, true] {
+        for (height, count) in [("64px", 3), ("1e24px", 10)] {
+            let document = windowed_list(height, "32", development);
+            assert_eq!(
+                document.matches(" data-window-item=\"").count(),
+                count,
+                "{height}, development={development}: cold row count"
+            );
+        }
+    }
+}
+
+#[test]
+fn pixel_row_heights_set_the_cold_rail_and_window() {
+    for development in [false, true] {
+        let document = windowed_list("80px", r#""40px""#, development);
+        let rail = "data-k=\"window-rail\" style=\"position:relative;overflow-anchor:none;flex:none;height:";
+        let (_, style) = document.split_once(rail).expect("cold list rail");
+        let height = style.split_once('"').unwrap().0;
+        let count = document.matches(" data-window-item=\"").count();
+        assert_eq!(
+            (height, count),
+            ("400px", 3),
+            "development={development}: cold rail height and windowed row count"
+        );
+    }
+}
+
+fn windowed_list(port: &str, row: &str, development: bool) -> String {
+    let source = format!(
+        r#"component Dimensions
+  view
+    column testId="holder"
+      list appearance="none" virtualized=true height="{port}"
+        for row in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] key=row
+          box testId="window-row" height={row}
+"#
+    );
+    let (dir, result) = publish(&source, development);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    html(dir.path())
+}
+
+pub(super) fn option_lengths() -> impl Iterator<Item = (String, String)> {
+    [
+        ("arithmetic", "", "1 + 1"),
+        ("writable", "", "count + 1"),
+        ("derived", "  derive n = count + 1\n", "n"),
+        ("interpolated", "  derive n = count + 1\n", "n"),
+        ("trapping", "", "range(count)"),
+    ]
+    .into_iter()
+    .flat_map(|(kind, derive, payload)| {
+        [0, 1].map(move |selected| {
+            let unit = if kind == "interpolated" { "" } else { "px" };
+            let fallback = if kind == "trapping" { "90px" } else { "invalidpx" };
+            let choice = format!(
+                "match some({payload}) {{ case some(value) => count == 1 ? \"60{unit}\" : \"30{unit}\", case none => \"{fallback}\" }}"
+            );
+            let (declaration, width) = if kind == "trapping" {
+                (String::new(), format!("({choice})"))
+            } else {
+                let width = if kind == "interpolated" {
+                    "`${length}px`"
+                } else {
+                    "length"
+                };
+                (format!("{derive}  derive length = {choice}\n"), width.into())
+            };
+            let (refuse, button) = if kind == "trapping" {
+                (
+                    "  action refuse\n    count = 0 - 1\n",
+                    "      button press=refuse testId=\"refuse\"\n        text \"Refuse\"\n      text `${count}` testId=\"count\"\n",
+                )
+            } else {
+                ("", "")
+            };
+            (
+                format!("option-{kind}-{selected}"),
+                format!(
+                    r#"component Dimensions
+  state count = {selected}
+{declaration}  action toggle
+    count = 1 - count
+{refuse}  view
+    column testId="holder"
+      button press=toggle testId="toggle"
+        text "Toggle"
+{button}      box testId="length" width={width}
+"#
+                ),
+            )
+        })
+    })
+}

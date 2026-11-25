@@ -328,7 +328,8 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
 
         S::TintColor => Print(Color),
         S::PositionArea => NotYet(POPOVER),
-        S::Transition | S::Animation | S::ExitAnimation | S::LayoutTransition | S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
+        S::Transition => Print(Text),
+        S::Animation | S::ExitAnimation | S::LayoutTransition | S::DragTimeline | S::TranslateVelocity => Behaviour(MOTION),
         S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressHaptic => Behaviour(PRESS),
         S::HoverEffect | S::ScrollEdgeEffect | S::SmartInvert | S::ContentTransition | S::GlassTint | S::TintAdjustment
         | S::ControlSize | S::ControlCornerStyle | S::SymbolRendering | S::SymbolPalette | S::SymbolValue
@@ -566,6 +567,7 @@ pub(crate) fn value(
             }
             v.css()
         }
+        (Printer::Text, RowValue::Transitions(v)) => crate::height_drag::transition_css(v, plan)?,
         (Printer::Text, RowValue::Paint(v)) => v.css(),
         (Printer::Text, RowValue::DashArray(v)) => v.css(),
         (Printer::Text, RowValue::PaintOrder(v)) => v.css(),

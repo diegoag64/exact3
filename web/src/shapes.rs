@@ -181,6 +181,9 @@ fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
         }
         for index in node.bindings.iter() {
             let b = plan.binding(index);
+            if crate::projection::props::hatch(&b) {
+                continue;
+            }
             if level == 2 && b.kind == BindingKind::Prop && b.id == PropId::Text as u16 {
                 text_binding = Some(index);
                 continue;
@@ -251,7 +254,7 @@ fn column(plan: &Plan, census: &Census, id: usize) -> Option<Column> {
         json!(id),
         json!(button),
         json!(text),
-        json!(binding.0),
+        json!(crate::bindings::runtime_id(plan, binding)),
         test_id,
         json!(slot),
     ];

@@ -1,0 +1,84 @@
+//! A boolean field of a fixed publication answer can select a view arm.
+use exact_plan::{asm::Asm, builder::PlanBuilder, Code, Opcode, Plan, RegionKind, Value};
+use exact_runner::vm::{instructions, Instruction};
+
+const GUARDS: [&str; 2] = ["#app-data-guard-false", "#app-data-guard-true"];
+
+// Component properties compile to chains of derive reads. Follow just those
+// aliases, then require one field of a resource whose lifetime was proved fixed.
+fn answer(plan: &Plan, mut code: Code, selected: &[bool]) -> Option<bool> {
+    for _ in 0..=plan.derives.len() {
+        let mut ops = instructions(plan.code(code)).map_while(Result::ok);
+        let first = ops.next()?;
+        let second = ops.next()?;
+        match (first.op, second.op) {
+            (Opcode::LoadDerive, Opcode::Return) if ops.next().is_none() => {
+                code = plan.derives[first.args[0] as usize].body;
+            }
+            (Opcode::LoadResource, Opcode::Field)
+                if selected[first.args[0] as usize] && returned(ops.next(), ops.next()) =>
+            {
+                let row = &plan.resources[first.args[0] as usize];
+                let Value::Record(fields) = Value::from_bytes(plan.bytes(row.initial)).ok()? else {
+                    return None;
+                };
+                return match fields.get(second.args[0] as usize)? {
+                    Value::Bool(test) => Some(*test),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn returned(last: Option<Instruction>, rest: Option<Instruction>) -> bool {
+    last.is_some_and(|op| op.op == Opcode::Return) && rest.is_none()
+}
+
+// Keep the compiler's arm and site identities for cold settlement, scoped
+// bindings and diagnostics. The reserved derive carries the decision with the
+// specialized plan through the evaluator and the separate document projections.
+pub(crate) fn mark(b: &mut PlanBuilder, selected: &[bool]) -> Vec<(usize, Code)> {
+    let guards: Vec<_> = b
+        .plan()
+        .regions
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.kind == RegionKind::When)
+        .filter_map(|(id, row)| answer(b.plan(), row.subject, selected).map(|test| (id, test)))
+        .collect();
+    let mut codes = [None, None];
+    guards
+        .into_iter()
+        .map(|(id, test)| {
+            let index = usize::from(test);
+            let code = codes[index].get_or_insert_with(|| {
+                let ty = b.primitive(exact_plan::TypeKind::Bool);
+                let body = b.constant(&Value::Bool(test));
+                let guard = b.derive(GUARDS[index], ty, body);
+                let mut asm = Asm::new();
+                asm.load_derive(guard);
+                b.code(asm)
+            });
+            (id, *code)
+        })
+        .collect()
+}
+
+pub(crate) fn branch(plan: &Plan, subject: Code) -> Option<usize> {
+    let mut ops = instructions(plan.code(subject)).map_while(Result::ok);
+    let op = ops.next()?;
+    if op.op != Opcode::LoadDerive || !returned(ops.next(), ops.next()) {
+        return None;
+    }
+    let derive = &plan.derives[op.args[0] as usize];
+    if !GUARDS.contains(&plan.str(derive.name)) {
+        return None;
+    }
+    let mut ops = instructions(plan.code(derive.body)).map_while(Result::ok);
+    let op = ops.next()?;
+    (op.op == Opcode::Bool && returned(ops.next(), ops.next()))
+        .then_some(usize::from(op.args[0] == 0))
+}

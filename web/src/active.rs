@@ -111,7 +111,8 @@ impl Active {
         let mut marked = false;
         for id in node.bindings.iter() {
             let binding = plan.binding(id);
-            if crate::projection::props::native_focus_hint(&binding)
+            if crate::projection::props::inert_binding(&binding)
+                || crate::projection::props::dataset(&binding)
                 || crate::bindings::fixed_length(plan, &binding)
             {
                 census.record(format!("binding {}", id.0), "markup");
@@ -364,7 +365,8 @@ impl Active {
             .collect();
         for id in nodes {
             js.push_str(&format!(
-                "const n{id}=r.querySelector('[data-x=\"{id}\"]');"
+                "const n{id}=r.querySelector('[data-{}=\"{id}\"]');",
+                crate::projection::props::ACTIVE_SITE_WORD
             ));
             if self.empty_text.contains(id) {
                 js.push_str(&format!("n{id}.append(document.createTextNode(''));"));
@@ -615,16 +617,14 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = writable(plan).clone();
     reached.extend(plan.mutations.iter().map(|m| m.slot.0));
     let mut codes = plan
-        .bindings
-        .iter()
-        .filter(|b| !crate::projection::props::native_focus_hint(b))
+        .view_bindings()
+        .filter(|b| !crate::projection::props::inert_binding(b))
         .map(|b| b.expr)
         .collect::<Vec<_>>();
     codes.extend(plan.regions.iter().flat_map(|r| [r.subject, r.key]));
     codes.extend(
-        plan.nodes
-            .iter()
-            .flat_map(|n| crate::drawing::codes(plan, &n)),
+        plan.view_nodes()
+            .flat_map(|(_, n)| crate::drawing::codes(plan, &n)),
     );
     codes.extend(
         plan.derives
@@ -635,7 +635,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     for r in &plan.resources {
         codes.extend(resource_inputs(plan, r));
     }
-    codes.extend(plan.handlers.iter().flat_map(|h| handler_codes(plan, h)));
+    codes.extend(plan.view_handlers().flat_map(|h| handler_codes(plan, h)));
     reached.extend(
         plan.timers
             .iter()
@@ -677,8 +677,7 @@ pub(crate) fn writable<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
     plan.facts.writable.get_or_init(|| written(plan))
 }
 fn written(plan: &Plan) -> BTreeSet<u32> {
-    plan.handlers
-        .iter()
+    plan.view_handlers()
         .flat_map(|h| {
             access(
                 plan,

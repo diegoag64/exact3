@@ -17,6 +17,7 @@ exact-forma = { path = "../forma" }
 exact-diag = { path = "../diag" }
 exact-op = { path = "../cli/op" }
 exact-kernel = { path = "../kernel" }
+exact-motion = { path = "../motion" }
 exact-plan = { path = "../plan" }
 exact-route = { path = "../route" }
 exact-runner = { path = "../runner", features = ["state-schema"] }

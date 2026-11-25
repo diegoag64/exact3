@@ -100,6 +100,13 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
             return quoted(&["none", "40px 1fr", "repeat(2, 30px)"])
         }
         GridColumn | GridRow => return quoted(&["auto", "1 / 3", "span 2"]),
+        Transition => {
+            return quoted(&[
+                "none",
+                "height 120ms ease",
+                "opacity 80ms linear 40ms, height 120ms ease",
+            ])
+        }
         Transform => return quoted(&["none", "translate(10px, 5px)", "scale(2)"]),
         TransformOrigin | PerspectiveOrigin => return quoted(&["0px 0px", "50% 50%", "10px 20px"]),
         TextBoxEdge => {

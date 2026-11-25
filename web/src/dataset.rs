@@ -1,0 +1,306 @@
+use super::{collect, entry, known, lower_checked, quote, Checked, Entry, Helper};
+use crate::plan::Plan;
+use exact_plan::{Code, Opcode, Stdlib, Value};
+use exact_runner::vm::Instruction;
+use std::ops::Range;
+
+#[path = "dataset-format.rs"]
+mod format;
+
+pub(crate) fn collect_dataset(
+    plan: &Plan,
+    code: Code,
+    scope: &super::Scope,
+) -> (String, Vec<String>) {
+    if let Some(folded) = constant_dataset(plan, code) {
+        return match folded {
+            Ok(value) => (value, vec![]),
+            Err(why) => (String::new(), vec![why]),
+        };
+    }
+    let mut scope = scope.clone();
+    scope.authored_data = Scope::Live;
+    collect(plan, code, &scope)
+}
+
+pub(crate) fn guarded_dataset_resources(plan: &Plan) -> bool {
+    !plan.resources.is_empty()
+        && plan.router.is_none()
+        && plan.view_bindings().any(|binding| {
+            crate::projection::props::dataset(&binding) && dataset_reads_runtime(plan, binding.expr)
+        })
+}
+
+fn dataset_reads_runtime(plan: &Plan, code: Code) -> bool {
+    crate::active::walk(plan, vec![code])
+        .iter()
+        .any(|i| match i.op {
+            Opcode::LoadSlot
+            | Opcode::LoadItem
+            | Opcode::LoadIndex
+            | Opcode::LoadBound
+            | Opcode::LoadParam
+            | Opcode::LoadResource
+            | Opcode::PendingResource
+            | Opcode::CurrentResource
+            | Opcode::FailedResource
+            | Opcode::FailureResource
+            | Opcode::PendingMutation
+            | Opcode::FailedMutation
+            | Opcode::FailureMutation => true,
+            Opcode::Call => matches!(
+                Stdlib::from_wire(i.args[0] as u8),
+                Some(
+                    Stdlib::PerformanceNow
+                        | Stdlib::Frame
+                        | Stdlib::RangeFrame
+                        | Stdlib::Measure
+                        | Stdlib::ElementFromPoint
+                        | Stdlib::ElementsFromPoint
+                        | Stdlib::QuerySelectorAll
+                        | Stdlib::SharedFiles
+                )
+            ),
+            _ => false,
+        })
+}
+
+fn constant_dataset(plan: &Plan, code: Code) -> Option<Checked<String>> {
+    if dataset_reads_runtime(plan, code) {
+        return None;
+    }
+    let value = crate::bindings::constant_value(plan, code)?;
+    let fields =
+        serde_json::from_str::<std::collections::BTreeMap<String, String>>(value.as_str()?).ok()?;
+    let values = fields.into_iter().flat_map(|(word, value)| {
+        [
+            known(Value::str(&word)).unwrap(),
+            known(Value::str(&value)).unwrap(),
+        ]
+    });
+    Some(lower(plan, values.collect()).map(|value| value.js))
+}
+
+pub(super) fn definitions() -> String {
+    format!(
+        "const $dataLimit={};{}",
+        exact_runner::vm::MAX_STRING,
+        Helper::Data.source()
+    )
+}
+
+fn lower(plan: &Plan, pairs: Vec<Entry>) -> Checked<Entry> {
+    let mut fields = Vec::with_capacity(pairs.len() / 2);
+    let mut dynamic = false;
+    let mut pairs = pairs.into_iter();
+    while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
+        let name = word(&key)?;
+        dynamic |= value.value.is_none();
+        if let Some(field) = attribute(plan, &name, value)? {
+            fields.push(field);
+        }
+    }
+    Ok(object(fields, dynamic))
+}
+
+fn word(key: &Entry) -> Checked<String> {
+    key.value
+        .as_ref()
+        .and_then(Value::as_str)
+        .ok_or("dataset needs a declared data word".into())
+        .and_then(crate::projection::props::data_name)
+}
+
+fn attribute(plan: &Plan, name: &str, value: Entry) -> Checked<Option<String>> {
+    let key = quote(name);
+    let text = match value.value {
+        Some(value) => match format::text(&value) {
+            Some(Some(text)) => quote(&text),
+            Some(None) => return Ok(None),
+            None => {
+                return Err(format!(
+                    "{name} needs text, a number or a boolean without NUL"
+                ))
+            }
+        },
+        None => {
+            Helper::Data.require(plan);
+            format!("$dataValue({key},{})", value.js)
+        }
+    };
+    Ok(Some(format!("{key}:{text}")))
+}
+
+fn object(fields: Vec<String>, checked: bool) -> Entry {
+    let fields = fields.join(",");
+    let js = if checked {
+        format!("$dataObject({{{fields}}})")
+    } else {
+        format!("({{{fields}}})")
+    };
+    entry(js, false)
+}
+
+pub(super) fn project_record(mut fields: Vec<Entry>, next: Option<&Instruction>) -> Checked<Entry> {
+    let index = next
+        .filter(|op| op.op == Opcode::Field)
+        .map(|op| op.args[0] as usize)
+        .filter(|&index| index < fields.len())
+        .ok_or("data attributes need a direct field read from a constructed record")?;
+    let selected = fields.swap_remove(index);
+    if fields.iter().any(|field| field.value.is_none()) {
+        return Err("construct only the selected field for a data attribute, or make the other fields constant".into());
+    }
+    Ok(selected)
+}
+
+#[derive(Clone, Default)]
+pub(super) enum Scope {
+    #[default]
+    Off,
+    Live,
+    Layout,
+}
+
+impl Scope {
+    pub(super) fn live(&self) -> bool {
+        matches!(self, Self::Live)
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub(super) fn string(
+        &self,
+        plan: &Plan,
+        id: u32,
+        ops: &[Instruction],
+        at: usize,
+    ) -> Option<Entry> {
+        let mut entry = known(Value::str(plan.str(exact_plan::StrId(id))))?;
+        if matches!(self, Self::Layout) {
+            entry.data_key = ops.get(at + 1).map(|next| (ops[at].pc, next.pc));
+        }
+        Some(entry)
+    }
+
+    pub(super) fn group(&self, ops: &[Instruction], at: usize) -> bool {
+        matches!(self, Self::Live | Self::Layout)
+            && at + 2 == ops.len()
+            && ops[at + 1].op == Opcode::Return
+    }
+
+    pub(super) fn lower_group(
+        &self,
+        plan: &Plan,
+        stack: &mut Vec<Entry>,
+        count: u32,
+        end: usize,
+    ) -> Checked<Entry> {
+        let start = stack
+            .len()
+            .checked_sub(count as usize * 2)
+            .ok_or("dataset word and value arguments")?;
+        let pairs = stack.split_off(start);
+        if !matches!(self, Self::Layout) {
+            return lower(plan, pairs);
+        }
+        // Use the bytecode keys left on the expression stack. A string inside
+        // a value can have the same spelling as a key.
+        let mut words = Vec::with_capacity(count as usize);
+        let mut end = end;
+        for pair in pairs.chunks_exact(2).rev() {
+            let key = &pair[0];
+            let (pc, start) = key.data_key.ok_or("dataset needs a literal bytecode key")?;
+            if start >= end {
+                return Err("dataset needs a complete value for every key".into());
+            }
+            words.push(Word {
+                name: word(key)?,
+                range: start..end,
+            });
+            end = pc;
+        }
+        words.reverse();
+        Ok(Entry {
+            data_words: words,
+            ..Entry::default()
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Word {
+    name: String,
+    range: Range<usize>,
+}
+
+pub(crate) fn snapshot_words(
+    plan: &Plan,
+    code: Code,
+    mut scope: super::Scope,
+) -> Checked<Vec<String>> {
+    if !dataset_reads_runtime(plan, code) {
+        return Ok(Vec::new());
+    }
+    // Find the keys on the expression stack, before any JavaScript is emitted.
+    let draft = Plan::new(plan);
+    scope.authored_data = Scope::Layout;
+    let words = lower_checked(
+        &draft,
+        code,
+        &scope,
+        Some(&mut Vec::new()),
+        &mut false,
+        None,
+    )?
+    .data_words;
+    Ok(words
+        .into_iter()
+        .filter_map(|Word { name, range }| {
+            let value = Code {
+                offset: code.offset + range.start as u32,
+                len: range.len() as u32,
+            };
+            dataset_reads_runtime(plan, value).then_some(name)
+        })
+        .collect())
+}
+
+pub(crate) fn guard_resource_turn(
+    plan: &Plan,
+    js: &mut String,
+    mut runtime: String,
+    checks_data: bool,
+) -> Checked<String> {
+    let values = (0..crate::resource::slots(plan).len())
+        .map(|i| format!("s{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    js.push_str(&format!(
+        "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
+    ));
+    js.push_str(include_str!("finite.js"));
+    js.push_str(include_str!("resource-turn.js"));
+    let recover = "turn(()=>{resource.pending=false;resource.failed=true;resource.failure=['error',turn.error.message,''];})";
+    let verdict = if checks_data {
+        format!("return result==='CommitRefused'?{recover}:result;")
+    } else {
+        format!("if(result==='CommitRefused'){recover};return 'Accepted';")
+    };
+    let settle = format!("if(!kind)resource.value=value;}});{verdict}");
+    for (anchor, replacement) in [
+        ("entry.status='Consumed';resource.pending=false;", "entry.status='Consumed';const result=turn(()=>{resource.pending=false;"),
+        ("if(!kind)resource.value=value;gates();render();return 'Accepted';", settle.as_str()),
+        ("if(resource.enabled)ask(index,before[index]===false);else cancel(resource);", "effects.push(()=>{if(resource.enabled)ask(index,before[index]===false);else cancel(resource);});"),
+        ("gates();render();", "turn(()=>{});"),
+    ] {
+        runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
+    }
+    Ok(runtime)
+}
+
+#[cfg(test)]
+#[path = "dataset_tests.rs"]
+mod tests;

@@ -192,34 +192,17 @@ fn normalization_is_not_an_edit() {
     publish("load-normalization", "component App\n  state amount = 2\n  state count = 0\n  action edit(v: number)\n    count = count + 1\n    amount = v\n  view\n    column\n      input type=\"range\" min=0 step=3 value=amount input=edit aria-label=\"Control\"\n      text `${count}` testId=\"count\"\n");
 }
 #[test]
-fn textarea_is_refused_by_name() {
-    for development in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
-        fs::write(
-            temp.path().join("app.json"),
-            include_str!("../../apps/hello/app.json"),
-        )
-        .unwrap();
-        fs::write(
-            temp.path().join("app.contract"),
-            "component App\n  view\n    textarea value=\"Draft\" aria-label=\"Draft\"\n",
-        )
-        .unwrap();
-        let result = build(&Build {
-            app: temp.path().into(),
-            out: temp.path().join("site"),
-            development,
-            fragment: None,
-        });
-        assert_ne!(result.exit_code, 0);
-        assert!(
-            result.findings.iter().any(|d| d
-                .message
-                .contains("semantic element textarea needs its web cases")),
-            "{:?}",
-            result.findings
-        );
-        assert!(!temp.path().join("site").exists());
+fn textarea_bakes_its_value_as_native_text() {
+    let pages = publish(
+        "static-textarea",
+        "component App\n  view\n    textarea value=\"Draft\" aria-label=\"Control\"\n",
+    );
+    assert!(!pages[0].contains("<script"));
+    for html in pages {
+        let (_, textarea) = html.split_once("<textarea").expect("native textarea");
+        let (attributes, content) = textarea.split_once('>').unwrap();
+        assert!(!attributes.contains("value="));
+        assert!(content.starts_with("Draft</textarea>"));
     }
 }
 #[test]

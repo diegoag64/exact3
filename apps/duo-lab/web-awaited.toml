@@ -2,60 +2,6 @@
 
 [[refusal]]
 id = "web.static-required"
-mechanism = "LoadItem lowering"
-release = 2
-development = 2
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "browser Command blur"
-release = 2
-development = 2
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "browser Command focus"
-release = 2
-development = 2
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "property dataset"
-release = 5
-development = 5
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "property hatch"
-release = 12
-development = 12
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "property heightDragFor"
-release = 1
-development = 1
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "property retainFocus"
-release = 3
-development = 3
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "resource NativeProps"
-release = 1
-development = 1
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "semantic element textarea"
-release = 1
-development = 1
-
-[[refusal]]
-id = "web.static-required"
-mechanism = "style transition projection"
-release = 1
-development = 1
+mechanism = "id reference"
+release = 4
+development = 4

@@ -214,7 +214,10 @@ pub(super) fn tree(
         .regions_at(parent, arm)
         .filter(|(_, r)| crate::regions::included(plan, r.parent, r.arm))
     {
-        let subject = lower(plan, region.subject, scope)?;
+        let subject = match plan.baked_arms().get(&RegionsId(id as u32)) {
+            Some(&branch) => (branch == 0).to_string(),
+            None => lower(plan, region.subject, scope)?,
+        };
         let v = scope.next(joined);
         let x = indexed.then(|| format!("x{}", v.trim_start_matches('v')));
         let mut arms = Vec::new();
@@ -228,12 +231,13 @@ pub(super) fn tree(
                 (depth == shell_depth).then_some(name)
             });
         for (n, arm) in region.arms.iter().enumerate() {
-            if plan
-                .facts
-                .route_arms
-                .as_ref()
-                .and_then(|a| a.get(&(id as u32)))
-                .is_some_and(|selected| *selected != n)
+            if !plan.baked_arm(arm)
+                || plan
+                    .facts
+                    .route_arms
+                    .as_ref()
+                    .and_then(|a| a.get(&(id as u32)))
+                    .is_some_and(|selected| *selected != n)
             {
                 arms.push((!membership.omit_empty).then(|| "[]".into()));
                 continue;

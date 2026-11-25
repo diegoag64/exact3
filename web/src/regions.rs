@@ -425,7 +425,9 @@ pub(crate) fn split(
             .authored_tab_keys
             .clone_from(&plan.facts.authored_tab_keys);
         let mut local = Census::default();
+        local.length_stops = census.length_stops.clone();
         local.member_tables = Some(String::new());
+        local.row_markup.clone_from(&census.row_markup);
         local.mixed = true;
         local.scheme_cookie = census.scheme_cookie.clone();
         let mut page = projection::Page::default();
@@ -435,8 +437,9 @@ pub(crate) fn split(
         }
         let view = &page.activation[page.activation_view.ok_or("selected route view")?];
         let helpers = page.view_helpers.definitions(false, false)?;
+        let row_tables = crate::markup::row::tables(&mut local);
         let tables = local.member_tables.as_deref().unwrap_or_default();
-        let view = format!("(()=>{{{tables}{helpers}return ({view});}})()");
+        let view = format!("(()=>{{{tables}{row_tables}{helpers}return ({view});}})()");
         templates.insert(name.clone(), chunk(&mut region_files, &view));
         selections.insert(name, selected);
     }
@@ -1166,12 +1169,15 @@ fn dynamic(
         .collect::<BTreeSet<_>>();
     cold_plan.facts.cold_region.as_mut().unwrap().slots = reached.into_iter().collect();
     let mut local = Census::default();
+    local.length_stops = census.length_stops.clone();
     local.title.clone_from(&census.title);
+    local.row_markup.clone_from(&census.row_markup);
     local.scheme_cookie.clone_from(&census.scheme_cookie);
     let mut page = projection::Page::default();
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
     projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
+    crate::markup::row::finish(&mut local, &mut page);
     let body = page
         .activation
         .strip_prefix("<script>(()=>{")
@@ -1209,12 +1215,13 @@ pub(crate) fn included(
     loop {
         while let Some(id) = arm {
             let region = plan.region(plan.arm(id).region);
-            if plan
-                .facts
-                .route_arms
-                .as_ref()
-                .and_then(|m| m.get(&plan.arm(id).region.0))
-                .is_some_and(|n| region.arms.iter().nth(*n) != Some(id))
+            if !plan.baked_arm(id)
+                || plan
+                    .facts
+                    .route_arms
+                    .as_ref()
+                    .and_then(|m| m.get(&plan.arm(id).region.0))
+                    .is_some_and(|n| region.arms.iter().nth(*n) != Some(id))
             {
                 return false;
             }
@@ -1281,7 +1288,11 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
     }
     for (id, region) in plan.regions.iter().enumerate() {
         if included(plan, region.parent, region.arm) {
-            if !stack_views.contains(&id) {
+            if !stack_views.contains(&id)
+                && !plan
+                    .baked_arms()
+                    .contains_key(&exact_plan::RegionsId(id as u32))
+            {
                 codes.push(region.subject);
             }
             codes.push(region.key);

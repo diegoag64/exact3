@@ -38,6 +38,104 @@ fn open(plan: exact_plan::Plan, data: Count, url: &str) -> Runner<Count> {
     .unwrap()
 }
 
+fn baked_guard_fixture(app: &std::path::Path, development: bool) -> crate::Compiled {
+    use std::fs;
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("app.json"),
+        include_str!("../../apps/web-fixture/data/app.json"),
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.forma"),
+        "forma guards\n\naxes\n  density = compact | roomy\n\ntheme\n  space = 4px\n    when density=roomy: 8px\n",
+    )
+    .unwrap();
+    let entry = app.join("app.contract");
+    fs::write(
+        &entry,
+        include_str!("../tests/fixtures/baked-guards.contract"),
+    )
+    .unwrap();
+    let (plan, map) = contract::compile_path_mapped_with_omissions(&entry, development).unwrap();
+    let mut builder = PlanBuilder::from_plan(plan);
+    let id = exact_plan::ResourcesId(0);
+    builder.set_resource_initial(
+        id,
+        &Value::record(vec![Value::Bool(false), Value::Bool(true)]),
+    );
+    builder.set_resource_initial_args(id, &[]);
+    let reads = resource_steps(builder.plan()).unwrap();
+    (fold(builder, &reads, &[true]).unwrap(), map)
+}
+
+#[test]
+fn opposite_baked_guards_resolve_in_cold_route_evaluation() {
+    let temp = tempfile::tempdir().unwrap();
+    let (compiled, _) = baked_guard_fixture(&temp.path().join("app"), false);
+    let plan = crate::plan::Plan::new(&compiled);
+    let gates = plan.baked_arms();
+    assert_eq!(gates.len(), 2);
+    for route in ["/", "/detail"] {
+        let runner = Runner::boot(
+            compiled.clone(),
+            (),
+            exact_kernel::Kernel::with_monospace(),
+            Default::default(),
+            route,
+        )
+        .unwrap();
+        for (&id, &arm) in gates {
+            let actual = crate::regions::evaluate(&plan, &runner, plan.region(id).subject);
+            assert_eq!(actual, Ok(Value::Bool(arm == 0)), "{route}, region {id:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "exports routed browser publications with an omitted first site"]
+fn baked_guard_browser_publications() {
+    let temp = tempfile::tempdir().unwrap();
+    let out = std::env::var_os("EXACT_ARRANGEMENT_OUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_owned())
+        .join("guards");
+    for (mode, development) in [("release", false), ("development", true)] {
+        let app = temp.path().join(mode);
+        let (mut plan, map) = baked_guard_fixture(&app, development);
+        // The plan already contains the source's checked answer.
+        plan.sources.clear();
+        // Contract requires a root element. Give the first conditional child
+        // site zero at the plan boundary while keeping the view's structure.
+        let root = exact_plan::NodesId(0);
+        let omitted = exact_plan::NodesId(1);
+        assert!(!crate::plan::Plan::new(&plan).baked_site(&plan.node(omitted)));
+        plan.nodes.to_mut().swap(0, 1);
+        for node in plan.nodes.to_mut() {
+            if node.parent == Some(root) {
+                node.parent = Some(omitted);
+            }
+        }
+        for region in &mut plan.regions {
+            if region.parent == Some(root) {
+                region.parent = Some(omitted);
+            }
+        }
+        let request = crate::Build {
+            app,
+            out: out.join(mode),
+            development,
+            fragment: None,
+        };
+        let mut census = crate::census::Census::default();
+        let prepared = crate::prepare_checked(&request, &mut census, Some(&(plan, map))).unwrap();
+        if development {
+            assert!(census.sites[0].is_null());
+        }
+        crate::output::publish(&request.out, prepared.files).unwrap();
+    }
+}
+
 fn plan_with_launch_argument(input: &str) -> exact_plan::Plan {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");

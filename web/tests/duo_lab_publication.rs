@@ -281,6 +281,53 @@ fn duo_lab_publication_matches_its_awaited_refusals() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn a_literal_popover_fits_its_byte_ceiling() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("popover");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("app.json"), "{\"name\":\"Popover\",\"app\":{\"id\":\"org.exact.fixture.popover\",\"name\":\"Popover\"},\"host\":{}}\n").unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App
+  view
+    main
+      button popovertarget="menu"
+        text "Show menu"
+      column id="menu" popover="auto" role="menu"
+        text "Menu"
+"#,
+    )
+    .unwrap();
+    for (mode, development, max_raw, max_brotli) in [
+        ("release", false, 518, 222),
+        ("development", true, 35717, 10086),
+    ] {
+        let out = temp.path().join(mode);
+        let result = build(&Build {
+            app: app.clone(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 0, "{mode}: {:?}", result.findings);
+        let index = result.result["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["file"] == "index.html")
+            .unwrap();
+        let raw = index["raw"].as_u64().unwrap();
+        let brotli = index["brotli"].as_u64().unwrap();
+        assert!(
+            raw <= max_raw && brotli <= max_brotli,
+            "{mode}: {raw} raw and {brotli} Brotli bytes exceed the ceiling of {max_raw} and {max_brotli}"
+        );
+        let html = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(html.contains("popovertarget=\"menu\"") && html.contains("id=\"menu\""));
+    }
+}
+
 const VIEWPORT_REFUSAL: &str =
     "viewport.devicePosture is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided";
 

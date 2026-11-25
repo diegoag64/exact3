@@ -95,7 +95,7 @@ impl Site<'_> {
             let value = if shaped {
                 value
             } else {
-                crate::bindings::value(plan, b.expr, scope, &site, value, census)?
+                crate::bindings::value(plan, b.expr, scope, id, value, census)?
             };
             let ink = format!(
                 "((v)=>{{if(v==='inherit')return '{inherit}';if(v==='LinkText')return {};throw Error('A live routed link tint needs LinkText or inherit')}})({value})",
@@ -109,7 +109,16 @@ impl Site<'_> {
         let mut color_scope = scope.clone();
         color_scope.dimension_strings = crate::bindings::length(b);
         color_scope.root_background = root_background && b.id == StyleId::BackgroundColor as u16;
-        let (css, _) = crate::expr::finite(plan, b.expr, &color_scope, &mut |value| {
+        let stops = if color_scope.dimension_strings {
+            plan.facts
+                .length_stops
+                .get()
+                .unwrap_or(&census.length_stops)
+                .for_binding(plan, b.expr)?
+        } else {
+            None
+        };
+        let mut leaf = |value: &exact_plan::Value| {
             let (css, themed) = crate::mode::leaf(plan, b, value, tuples, census)?;
             census.root_height |= document_root && css.root_height;
             census.paired_paint |=
@@ -124,7 +133,12 @@ impl Site<'_> {
                 css.text
             };
             Ok(quote(&css))
-        })?;
+        };
+        let css = if let Some(stops) = stops {
+            super::stops::print(plan, b.expr, &color_scope, &stops, &mut leaf)?
+        } else {
+            crate::expr::finite(plan, b.expr, &color_scope, &mut leaf)?.0
+        };
         if declares_defaults {
             declared.set(exact_kernel::StyleId::from_bit(b.id as u32).expect("validated style"));
         }
@@ -144,7 +158,7 @@ impl Site<'_> {
             styles.push(css);
         } else {
             live_styles.push(crate::bindings::value(
-                plan, b.expr, scope, &site, css, census,
+                plan, b.expr, scope, id, css, census,
             )?);
         }
         Ok(())

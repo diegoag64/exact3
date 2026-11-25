@@ -110,10 +110,6 @@
    "reason": "backgroundMaterial needs material and backdrop compositing; use an authored background-color"
   },
   {
-   "property": "retainFocus",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
-  },
-  {
    "property": "swipeIndicator",
    "reason": "this property needs host behaviour beyond an HTML attribute"
   },
@@ -159,7 +155,7 @@
   },
   {
    "property": "heightDragFor",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "the validated target site supplies the drag attachment"
   },
   {
    "property": "transformDragFor",
@@ -187,7 +183,7 @@
   },
   {
    "property": "dataset",
-   "reason": "this element or compound value needs its browser cases"
+   "reason": "declared data words project to individual HTML attributes"
   },
   {
    "property": "navigationScroll",
@@ -199,7 +195,7 @@
   },
   {
    "property": "hatch",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "a hatch for other hosts keeps the authored element"
   },
   {
    "property": "scrollRestoration",
@@ -1394,6 +1390,18 @@
   "generated": "<div id=\"target\"><div aria-keyshortcuts=\"help next\"></div></div>",
   "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'div',key:'n1'+k,attrs:{'aria-keyshortcuts':\"help next\"},children:[],press:null}],press:null}]",
   "reference": "<div id=\"target\"><div aria-keyshortcuts=\"help next\"></div></div>",
+  "same": true
+ },
+ "retainFocus=true": {
+  "generated": "<div id=\"target\"><button type=\"button\" data-exact-retain-focus></button></div><script>(()=>{const script=document.currentScript,r=script.parentElement;\nscript.remove();\nr.addEventListener('pointerdown',event=>{\n  const target=event.target,button=target.closest?.('button[data-exact-retain-focus]');\n  if(button&&r.contains(button)&&!target.isContentEditable&&!target.closest('input,textarea,select'))\n    event.preventDefault();\n});\n})();</script>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'button',key:'n1'+k,attrs:{'data-exact-retain-focus':\"\",type:\"button\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><button data-exact-retain-focus type=\"button\"></button></div>",
+  "same": true
+ },
+ "retainFocus=false": {
+  "generated": "<div id=\"target\"><button type=\"button\"></button></div>",
+  "live": "[{tag:'div',key:'n0'+k,attrs:{id:\"target\"},children:[{tag:'button',key:'n1'+k,attrs:{type:\"button\"},children:[],press:null}],press:null}]",
+  "reference": "<div id=\"target\"><button type=\"button\"></button></div>",
   "same": true
  },
  "autocapitalize=\"sample\"": {

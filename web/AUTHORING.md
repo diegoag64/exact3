@@ -92,7 +92,7 @@ Routes with parameters, live URL bindings and actions that handle navigation use
 
 - For a static list, use `column role="list"` and give each row `role="listitem"`.
 - For a field label, use adjacent `text` with an `id` and set `aria-labelledby` on the field.
-- For a single-line field, use `input type="text"`. The web build refuses `textarea`.
+- Use `input type="text"` for a single line and `textarea` for multiple lines.
 - For a heading with a related link, place the `link` beside the heading.
 - For light and dark colours, write a `light-dark(light, dark)` pair and leave `color-scheme` unset to inherit the scheme. Use a single `light` or `dark` to fix a subtree's scheme.
 - Show times as formatted `text`. Use `markup="markdown"` on constant text. Write numeric `line-height` without quotes. Omit unsupported CSS such as `text-underline-offset`.
@@ -125,7 +125,7 @@ The tables show how Contract elements and styles map to the web. Some properties
 | `canvas` | Drawing only. Otherwise refused because a drawing surface needs its renderer and lifecycle. |
 | `article`, `aside`, `button`, `caption`, `dialog`, `footer`, `h1`, `h2`, `h3`, `h4`, `h5`, `h6` | HTML element of the same name |
 | `header`, `hr`, `input`, `main`, `nav`, `option`, `progress`, `section`, `select`, `table`, `tbody`, `td` | HTML element of the same name |
-| `tfoot`, `th`, `thead`, `tr` | HTML element of the same name |
+| `textarea`, `tfoot`, `th`, `thead`, `tr` | HTML element of the same name |
 | `feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feDisplacementMap`, `feDistantLight`, `feDropShadow`, `feFlood`, `feFuncA`, `feFuncB` | Refused. SvgFe projection: filter primitives need their fe tag and lighting child cases. |
 | `feFuncG`, `feFuncR`, `feGaussianBlur`, `feMergeNode`, `feMerge`, `feMorphology`, `feOffset`, `fePointLight`, `feSpecularLighting`, `feSpotLight`, `feTile`, `feTurbulence` | Refused. SvgFe projection: filter primitives need their fe tag and lighting child cases. |
 | `audio`, `video` | Refused. Video projection: media needs its playback and completion policy. |
@@ -139,7 +139,6 @@ The tables show how Contract elements and styles map to the web. Some properties
 | `dd` | Refused. semantic element dd needs its web cases. |
 | `dl` | Refused. semantic element dl needs its web cases. |
 | `dt` | Refused. semantic element dt needs its web cases. |
-| `textarea` | Refused. semantic element textarea needs its web cases. |
 | `circle`, `clipPath`, `defs`, `ellipse`, `filter`, `foreignObject`, `g`, `line`, `linearGradient`, `marker`, `mask`, `path` | SVG element of the same name |
 | `pattern`, `polygon`, `polyline`, `radialGradient`, `rect`, `stop`, `svg`, `symbol`, `tspan`, `use` | SVG element of the same name |
 | `link` | `<a>` |
@@ -163,8 +162,8 @@ The tables show how Contract elements and styles map to the web. Some properties
 | `ry`, `scale`, `scroll-behavior`, `scroll-margin-bottom`, `scroll-margin-left`, `scroll-margin-right`, `scroll-margin-top`, `scroll-padding-bottom`, `scroll-padding-left`, `scroll-padding-right`, `scroll-padding-top`, `scroll-snap-align` | CSS property of the same name |
 | `scroll-snap-stop`, `scroll-snap-type`, `scroll-timeline-axis`, `scrollbar-width`, `shape-margin`, `stop-color`, `stop-opacity`, `stroke-dasharray`, `stroke-dashoffset`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit` | CSS property of the same name |
 | `stroke-opacity`, `stroke-width`, `stroke`, `text-align`, `text-anchor`, `text-box-edge`, `text-box-trim`, `text-decoration-line`, `text-indent`, `text-overflow`, `text-transform`, `text-wrap-style` | CSS property of the same name |
-| `top`, `touch-action`, `transform-box`, `transform-origin`, `transform`, `user-select`, `vector-effect`, `view-timeline-axis`, `visibility`, `white-space`, `widows`, `width` | CSS property of the same name |
-| `x`, `y`, `z-index` | CSS property of the same name |
+| `top`, `touch-action`, `transform-box`, `transform-origin`, `transform`, `transition`, `user-select`, `vector-effect`, `view-timeline-axis`, `visibility`, `white-space`, `widows` | CSS property of the same name |
+| `width`, `x`, `y`, `z-index` | CSS property of the same name |
 | `-webkit-text-stroke`, `border-bottom`, `border-color`, `border-left`, `border-radius`, `border-right`, `border-style`, `border-top`, `border-width`, `border`, `column-rule`, `columns` | Expands to CSS longhands |
 | `flex`, `font`, `gap`, `inset`, `margin`, `marker`, `overflow`, `overscroll-behavior`, `padding`, `scroll-margin`, `scroll-padding`, `text-box` | Expands to CSS longhands |
 | `-exact-mode` | Forma mode selection |
@@ -177,7 +176,7 @@ The tables show how Contract elements and styles map to the web. Some properties
 | `wrap-flow` | Refused by the CSS projector (absolute exclusions need layout integration; Chrome does not implement wrap-flow) |
 | `vertical-align` | Refused by the CSS projector (inline image and atom paint rows need the paragraph atom projection) |
 | `-exact-drag-timeline`, `-exact-exit-animation`, `-exact-layout-transition`, `-exact-translate-velocity`, `animation-delay`, `animation-direction`, `animation-duration`, `animation-fill-mode`, `animation-iteration-count`, `animation-name`, `animation-play-state`, `animation-timing-function` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
-| `animation`, `transition` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
+| `animation` | Refused by the CSS projector (motion the engine runs; a static page carries none) |
 | `::placeholder color` | Refused by the CSS projector (needs a ::placeholder rule, not an element declaration) |
 | `position-area` | Refused by the CSS projector (popover placement needs invoker and anchor-positioning browser cases) |
 | `rotate` | Refused by the CSS projector (rotation needs the axis and angle rows combined with a deg unit) |

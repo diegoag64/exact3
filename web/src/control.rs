@@ -2,12 +2,48 @@
 use crate::control_emission::{owned, parts, RowHooks};
 use crate::plan::Plan;
 use crate::projection::{
-    nodes::{bound_value, needs_control, reads_control},
+    nodes::{bound_value, needs_control, reads_control, textarea},
     props,
 };
 use exact_kernel::{NodeType, PropId};
 use exact_plan::EventKind::{Change, Input, Press};
 use std::{collections::BTreeSet, path::Path};
+
+pub(crate) fn textarea_markup(html: &mut String, value: Option<&str>) {
+    if let Some(value) = value {
+        // The parser consumes one initial line feed after the opening tag.
+        if value.starts_with(['\n', '\r']) {
+            html.push('\n');
+        }
+        html.push_str(&crate::projection::escape(value));
+    }
+}
+
+pub(crate) fn retain_focus(plan: &Plan) -> &'static str {
+    let selected = plan.nodes.iter().enumerate().any(|(site, node)| {
+        let Some(binding) = props::binding(plan, site, PropId::RetainFocus) else {
+            return false;
+        };
+        let mut selection = Plan::new(plan);
+        selection
+            .facts
+            .route_arms
+            .clone_from(&plan.facts.route_arms);
+        let scope = props::site_scope(&selection, node.parent, node.arm);
+        crate::focus::reachable(&selection, site)
+            && crate::expr::constant(&selection, binding.expr, &scope)
+                != Some(exact_plan::Value::Bool(false))
+    });
+    if selected {
+        concat!(
+            "<script>(()=>{",
+            include_str!("control/retain-focus.js"),
+            "})();</script>"
+        )
+    } else {
+        ""
+    }
+}
 
 #[derive(Default, serde::Serialize)]
 pub(crate) struct Needs {
@@ -127,6 +163,8 @@ pub(crate) struct Hooks {
     select: bool,
     text: bool,
     text_rows: bool,
+    textarea: bool,
+    textarea_writer: bool,
     unbound_text: bool,
     routed: bool,
     editable: bool,
@@ -162,8 +200,11 @@ impl Hooks {
             routed: plan.router.is_some(),
             ..Self::default()
         };
-        for (site, node) in plan.nodes.iter().enumerate() {
+        for (site, node) in plan.view_nodes() {
+            let textarea = textarea(plan, &node);
+            hooks.textarea |= textarea;
             let kind = row_kind(plan, site, &node);
+            hooks.textarea_writer |= textarea && kind == 2 && bound_value(plan, &node);
             if kind == 0 {
                 continue;
             }
@@ -233,10 +274,19 @@ impl Hooks {
         let checked = pick(self.checked, "if(n.type==='checkbox'){if(write||n.checked!==n.model){n.checked=n.model;n._shown=null;}return}");
         let shown = pick(!text_only, "n._shown=null;");
         let bound = pick(self.unbound_text, "n.model!==undefined&&");
+        let write_value = if self.textarea_writer {
+            "if(n.localName==='textarea')writeTextarea(n,n.model);else n.value=n.model;"
+        } else {
+            "n.value=n.model;"
+        };
         let paint = if text_only {
-            format!("if({bound}(write||n.value!==n.model))n.value=n.model;")
+            if self.textarea_writer {
+                format!("if({bound}(write||n.value!==n.model)){{{write_value}}}")
+            } else {
+                format!("if({bound}(write||n.value!==n.model))n.value=n.model;")
+            }
         } else if values {
-            format!("if({bound}(write||n.value!==(n._painted??n.model))){{n.value=n.model;{range}{shown}}}")
+            format!("if({bound}(write||n.value!==(n._painted??n.model))){{{write_value}{range}{shown}}}")
         } else {
             String::new()
         };
@@ -325,6 +375,7 @@ impl Hooks {
         #[rustfmt::skip]
         let script = [
             pick(self.range_reader, include_str!("range-number.js")),
+            pick(self.textarea_writer, include_str!("control/textarea.js")),
             &choices,
             &editor,
             pick(self.range_cancel || self.text && self.change, "function controlNextEdit(){this._edit=(this._edit||0)+1;this._cancel=undefined;}"),
@@ -386,6 +437,7 @@ impl Hooks {
                 pick(restore,"const active=document.activeElement,pending=[];let last;"))),
             ("snapshot-close", if early { "}addEventListener('pageshow',controlSnapshot);" } else { "});" }),
             ("snapshot-read", &read),
+            ("snapshot-targets", if self.textarea { "input,select,textarea" } else { "input,select" }),
             ("snapshot-deliver", &deliver),
         ])).transpose()?.unwrap_or_default();
         let freeze_work = pick(self.development, "$work.controlFreezeVisits=($work.controlFreezeVisits||0)+1;");
@@ -402,7 +454,9 @@ impl Hooks {
     pub(crate) fn rows(&self, retire: &str) -> RowHooks {
         let retire = format!("{}{retire}", pick(self.change, "controlDrop(node);"));
         let mut hooks = RowHooks { retire, retired_events: self.retired_events, control_dispatch: self.event_dispatch(), ..RowHooks::default() };
+        let textarea = pick(self.textarea, "if(name==='value'&&row.tag==='textarea'){if(fresh)node.defaultValue=value;continue;}");
         if !self.selected {
+            hooks.attrs.insert_str(0, textarea);
             return hooks;
         }
         hooks.press = if hooks.control_dispatch == Some(true) { "controlRun(node,e,e=>node._press(e))" } else { "node._press(e)" };
@@ -413,6 +467,11 @@ impl Hooks {
         let select = pick(self.select, "node.localName==='select'?row.attrs.value:");
         let checked = pick(self.checked, "node.type==='checkbox'?row.attrs.checked!=null:");
         let value = format!("{select}{checked}String(row.attrs.value??'')");
+        let value = if self.textarea {
+            format!("node.localName==='textarea'?String(row.attrs.value??'').replace(/\\r\\n?/g,'\\n'):{value}")
+        } else {
+            value
+        };
         let listen = pick(self.readers || self.editable, "controlListen(node,row);");
         let clear_bounds = pick(self.range || self.select, "node._bounds=false;");
         let bound = pick(self.unbound_text, "(row.control===1||row.attrs.value!==undefined)&&");
@@ -426,7 +485,7 @@ impl Hooks {
         let enable = pick(self.select_default, "if(name==='disabled'&&node.localName==='select'&&node.disabled===(value===null))node._options=null;");
         let checked = pick(self.checked, "||name==='checked'");
         let value_attr = if self.text_reader_only() { "!fresh&&name==='value'".into() } else { format!("(name==='value'{checked})&&!fresh") };
-        let attrs = format!("if(row.control){{if({value_attr})continue;{disabled}{bounds}{enable}}}");
+        let attrs = format!("{textarea}if(row.control){{if({value_attr})continue;{disabled}{bounds}{enable}}}");
         hooks.attrs = attrs;
         hooks.record = record;
 
@@ -444,7 +503,9 @@ impl Hooks {
             hooks.listeners.push_str(&format!("function controlListen(n,row){{{editable}}}"));
         }
         if self.change {
-            hooks.listeners.push_str("function controlDrop(n){controlInside(n,c=>controlOffer(c,null));}function controlInside(n,run){if(n._offer)run(n);for(const c of n.querySelectorAll('input,select'))if(c._offer)run(c);}");
+            hooks.listeners.push_str("function controlDrop(n){controlInside(n,c=>controlOffer(c,null));}function controlInside(n,run){if(n._offer)run(n);for(const c of n.querySelectorAll(");
+            hooks.listeners.push_str(if self.textarea { "'input,select,textarea'" } else { "'input,select'" });
+            hooks.listeners.push_str("))if(c._offer)run(c);}");
         }
         hooks
     }

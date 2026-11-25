@@ -1463,6 +1463,7 @@ dependencies = [
  "exact-kernel",
  "exact-location",
  "exact-markdown",
+ "exact-motion",
  "exact-op",
  "exact-plan",
  "exact-route",

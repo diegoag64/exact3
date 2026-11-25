@@ -40,6 +40,53 @@ data favicon prevents a second network request without shipping an icon.
 For a badge pinned to a picture or two overlapping items that both set the size, see the
 [corner overlay and one-cell grid recipes](../contract/reference/docs/recipes/corner-overlay.md).
 
+A document can have one height-drag target. Give it a quoted `id`, an inline
+border-box `height` bound to numeric state, and a quoted `transition`. Every declaration
+in that transition names an animatable property the web publisher prints.
+Place the handle inside the target, with `heightDragFor` set to the same quoted
+id and `heightrelease` set to an action of `(height: number, velocity: number)`.
+The target can mount on navigation and can use `max-height`.
+
+A primary pointer with the main button takes over after more than four CSS
+pixels of predominantly vertical movement. The browser applies min-height and
+max-height to the dragged height. A tap can still press the surrounding
+control. A recognized drag consumes its click. Pointer cancellation, mouse
+movement without a button, capture loss, or an ineligible handle or target
+ends the contact. Cancellation settles to the bound height with zero velocity and delivers no
+release.
+
+At pointer-up, the web reads the displayed height and adds it to the velocity
+samples. The release carries that height and velocity in CSS pixels per second.
+Positive velocity increases height. The velocity is a recency-weighted
+regression over up to 16 samples in the last 100 ms. The `heightrelease` turn
+runs synchronously in the pointer-up task. The settle starts in that task from
+the displayed release height, with the measured velocity, toward the height
+the turn committed. When the turn refuses or keeps the same value, the settle
+returns to the existing bound height. A timed transition uses its declared
+easing. A spring uses the release velocity. The holder suspends the height
+transition during contact and restores it in the release task. Other properties
+keep their own transitions.
+
+Timed declarations use CSS property names, durations, easing and delays.
+The last matching declaration governs. A property without a single projected
+animatable CSS value is refused by name. An unconditional author declaration
+keeps its timing under a reduced-motion preference, as it does in the motion
+engine.
+
+A spring from rest is a damped harmonic oscillator over a unit displacement. The
+duration is the first 240 Hz sample where displacement and speed are both below
+0.001 in magnitude, capped at 10 seconds. The build emits CSS `linear()` stops.
+It spaces them so the acceleration bound gives at most 0.5 CSS pixels of
+interpolation error over 400 pixels of travel, with a last stop at the exact
+destination. A curve requiring more than 8,192 segments is refused.
+
+A height release uses the same oscillator with the displayed displacement and
+measured velocity in CSS pixels. Only a document with a spring on a potential
+height-drag target includes the sampler. It starts one Web Animation with at
+most 2,401 keyframes and makes zero script writes per animation frame. A new
+contact takes over the height currently shown. A later write to the bound height
+restarts the settle from the displayed height with zero velocity. [CSS Transitions Level 1](https://www.w3.org/TR/css-transitions-1/), [CSS Easing Level 2](https://www.w3.org/TR/css-easing-2/#the-linear-easing-function), [Web Animations Level 1](https://www.w3.org/TR/web-animations-1/)
+
 ## Deployment
 
 Publish content-hashed files before publishing documents that reference them.
@@ -112,6 +159,8 @@ Move the pointer condition to a separate section. A raster image that needs
 a separator receives `groupedListReplacedRow`. Wrap the image in a row.
 `groupedListSeparatorPadding` asks for a fixed bottom inset when a separator
 would need to follow a changing or percentage bottom inset.
+
+Release includes baked Markdown row data only in documents that can mount the reader, and development ships the plan's reader data once in each document.
 
 ## Element references
 
@@ -335,6 +384,37 @@ Draft shares composition glue across its four inputs. A single input uses
 inline glue. Both release variants accept native typing, Backspace and
 clipboard paste. The browser checks the field and the accepted text after
 each edit. Draft’s document and script ceilings are in `ratchets/draft.toml`.
+
+### Focus commands and textareas
+
+`focus(id)` looks up the target inside the owning mount after the turn
+accepts its DOM and route writes. A target in the caller's keyed row takes
+precedence. Otherwise the id must name a single mounted target. Publication
+refuses known ambiguity. Development warns once with the id and reason
+when the target is missing, outside the mount, ambiguous, inert or inside
+an `aria-hidden` subtree. Disabled and unrendered controls follow the
+browser's native focus rules. The browser also controls scrolling and the
+focus ring.
+
+`blur()` releases the current focus inside the mount, and `blur(id)`
+releases it if the active element has that id. Focus, blur and dialog
+commands run in source order in the accepted turn's task. Native focus and
+blur handlers run in browser order. Commands queued by a refused turn have
+no effect.
+
+A button with `retainFocus=true` cancels the pointer-down default on the
+button and its noneditable content. Mouse and touch can press it while the
+editor keeps focus and its selection. The button remains in its authored
+Tab order and responds to Enter and Space when focused.
+
+A plain `textarea` bakes its initial value as text and uses the text
+control's value, input, focus and blur paths. While a composition is open,
+the browser owns the marked text and selection. The app hears edits through
+the input door, and a pending projection waits for composition to end.
+A model rewrite in a focused textarea replaces the changed span and carries
+the selection through it. Back into a recreated document offers the native
+textarea's restored value to its input handler. These helpers are selected
+from the plan.
 
 ## Asynchronous list resources
 
@@ -591,6 +671,26 @@ A browser reload opens the current URL in a fresh app session because the new
 document initializes transient app state and starts its resource requests
 (LLP 1172.011 E15). Compatible visit history comes from the browser's entries,
 including visit slots on scalar routes (LLP 1172.007 E3 and E4).
+
+## Authored data attributes
+
+Declare each `data-*` word in the manifest's `data` list. Contract accepts
+lowercase words separated by hyphens. The web also reserves the names it
+uses for browser bookkeeping, including `data-k` and the route markers.
+Strings, enum values, numbers and booleans print as HTML attribute text.
+An absent option removes its attribute; an empty string leaves it present.
+A live binding writes only when the attribute's presented value changes.
+On a route published through `web.url_states`, every data attribute must
+have a constant value. Make the value constant there or remove that
+route from `web.url_states` to use a live binding.
+
+## Access hatches
+
+When the manifest lists a hatch's adapters only for other hosts, the web
+publishes the element's authored tag, properties and children. A hatch
+that lists the web needs a web adapter and the static publisher refuses
+it by name. Native adapter property rows stay with their adapter. Authored
+data attributes on the same element still appear in the document.
 
 ## Pressables and the keyboard
 
@@ -895,6 +995,7 @@ A bound length can choose between finite string alternatives and interpolate
 them into a calculation. Shared Boolean tests keep the same value throughout
 the interpolation. With K distinct tests, at most 2^K alternatives reach the
 length grammar, and each distinct reachable string is checked once.
+A bound length admits at most 16 distinct numeric stops, including its initial value.
 
 The page publishes its initial lengths in markup. In an accepted turn the
 shared style writer assigns the `style` attribute once per node with at least
@@ -967,5 +1068,4 @@ hello documents have byte checks in development and release.
 | A link with an href in a plain block | The browser supplies inline flow and an underline. |
 | A horizontal rule | The browser supplies its margins and inset border. |
 | A padded search field with an explicit width | Native search input keeps border-box sizing. |
-| A Contract textarea | Publication refuses the semantic element. |
 | A development source style edit | The rebuild comparison finds the first `hostSites=` and `let hostStyles=` text in emitted scripts. An authored string containing either spelling is a case for passing the tables directly from emission. |

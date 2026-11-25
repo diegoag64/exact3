@@ -90,8 +90,7 @@ pub(crate) fn collect(
 ) -> Result<Collected, String> {
     let mut result = Collected::default();
     for binding in plan
-        .bindings
-        .iter()
+        .view_bindings()
         .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16)
     {
         let Ok(crate::lowering::Body {

@@ -5,6 +5,7 @@ pub(crate) mod active;
 pub(crate) use active::events;
 pub(crate) mod admission;
 mod app_data;
+mod baked_arms;
 #[doc(hidden)]
 pub use app_data::rust_plan::{Entry as RustBakeEntry, Refusal as RustBakeRefusal};
 pub(crate) mod assets;
@@ -20,12 +21,14 @@ pub(crate) mod diagnostic;
 mod drawing;
 #[doc(hidden)]
 pub mod drawing_layout;
+mod focus;
 mod list_window;
 #[doc(hidden)]
 pub use exact_session_host::edit_timing;
 pub(crate) mod expr;
 mod grouped;
 pub(crate) mod head;
+mod height_drag;
 pub(crate) mod leaf_updates;
 mod list_maximum;
 pub(crate) mod lowering;
@@ -484,6 +487,8 @@ fn prepare_inner(
         &compiled_here
     };
     let mut compiled = compiled.clone();
+    admission::authored_data(&manifest)?;
+    admission::omit_native_hatch_props(&mut compiled);
     grouped::neutral(&mut compiled);
     let reading = timed();
     let compiled_text = map.compiled_sources().collect::<BTreeMap<_, _>>();
@@ -558,6 +563,8 @@ fn prepare_inner(
     };
     let pointer_local_insets = projection::styles::reads_local_inset(&census.pointer.css);
     resource::sources::omit_unread_viewport(&mut compiled);
+    census.row_markup = None;
+    let mut readers = markup::row::Readers::inspect(&plan::Plan::new(&compiled), map, &app)?;
     let app_data_wasm_sha256 =
         match resource::sources::preserve_viewport_rows(&mut compiled, |plan| {
             app_data::specialize(plan, map, &app, &manifest)
@@ -570,6 +577,8 @@ fn prepare_inner(
             None => None,
         };
     let mut plan = plan::Plan::new(&compiled);
+    readers.check_baked(&plan, map, &app)?;
+    census.length_stops = bindings::stops::Stops::collect(&plan, map, &entry);
     plan.facts.development = options.development;
     if commands::selected(&plan).scheme {
         let id = manifest["app"]["id"]
@@ -624,14 +633,17 @@ fn prepare_inner(
     let literal_mode =
         !options.development && options.fragment.is_none() && window_mode::bare(&plan).is_some();
     let style_candidate = resource::has_live_style(&plan);
+    let drag = height_drag::admit(&plan, map, &app, snapshot.is_some())?;
     admission::admit(
         &plan,
+        &manifest,
         map,
         &app,
         snapshot.is_some(),
-        style_candidate,
+        style_candidate || drag,
         census,
     )?;
+    let base_live = (drag || resource::live(&plan, snapshot.is_some())) && !literal_mode;
     grouped::admit(&plan, map, &app, census, &grouped_pointer);
     let viewport_meta = projection::props::viewport_meta(&plan, options.fragment.is_some())
         .map_err(|(site, why)| {
@@ -799,7 +811,9 @@ fn prepare_inner(
             return Err(diagnostic.into());
         }
     }
-    let base_live = resource::live(&plan, snapshot.is_some()) && !literal_mode;
+    let snapshot_data =
+        snapshot.is_some() && plan.bindings.iter().any(|b| projection::props::dataset(&b));
+    let development_view = options.development && !snapshot_data;
     let without_drawing = plan
         .facts
         .drawings
@@ -868,8 +882,22 @@ fn prepare_inner(
         let projecting = timed();
         let mut page = runner
             .and_then(|mut runner| {
+                if !readers.is_empty() {
+                    let bake =
+                        markup::row::Bake::prepare(&plan, &runner, std::mem::take(&mut readers))
+                            .map_err(projection::unsupported)?;
+                    census.row_markup = Some(std::rc::Rc::new(bake));
+                }
                 if let Some(snapshot) = &snapshot {
+                    if snapshot_data {
+                        admission::snapshot_data(&plan, &runner, url, map, &app)?;
+                    }
                     snapshot.settle(&mut runner, census)?;
+                    if snapshot_data && options.development {
+                        for id in 0..plan.resources.len() {
+                            census.record(format!("resource {id}"), "build");
+                        }
+                    }
                 }
                 let route_draws = plan.facts.drawings.on_route(&plan, &runner);
                 let native = routed
@@ -888,7 +916,7 @@ fn prepare_inner(
                 let document_plan = drawless_plan.unwrap_or(&plan);
                 census.drawings.clone_from(&document_plan.facts.drawings);
                 let base_live = drawless_plan.map_or(base_live, |plan| {
-                    resource::live(plan, snapshot.is_some()) && !literal_mode
+                    (drag || resource::live(plan, snapshot.is_some())) && !literal_mode
                 });
                 let publishes_runtime = !routed
                     || routes::varies(document_plan, url)
@@ -927,8 +955,8 @@ fn prepare_inner(
                     &app,
                     &routes,
                     census,
-                    options.development || activates && base_live,
-                    style_candidate && (options.development || activates && snapshot.is_none()),
+                    development_view || activates && base_live,
+                    style_candidate && (development_view || activates && snapshot.is_none()),
                 )?;
                 if grouped {
                     let writes_router = (options.development || activates && base_live)
@@ -1023,6 +1051,7 @@ fn prepare_inner(
             + html_css(&mode_css, HtmlCss::StyleElement).as_ref()
             + html_css(&census.pointer.css, HtmlCss::StyleElement).as_ref()
             + html_css(&page.grouped_style, HtmlCss::StyleElement).as_ref();
+        layout_css.push_str(html_css(&page.drag_style, HtmlCss::StyleElement).as_ref());
         if page.destructive_ink {
             let button_scheme =
                 (scheme.is_none() && census.scheme_cookie.is_none()).then_some(census.edit_scheme);

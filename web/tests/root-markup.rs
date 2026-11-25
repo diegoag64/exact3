@@ -90,20 +90,23 @@ fn seeded_mutable_markdown_refuses_before_publication() {
     )
     .unwrap();
     std::fs::write(dir.path().join("app.contract"),"component Reader\n  state source = \"initial\"\n  action change\n    source = \"changed\"\n  view\n    column\n      text source markup=\"markdown\"\n      button press=change\n        text \"Change\"\n").unwrap();
-    let out = dir.path().join("site");
-    let result = exact_static_web::build(&exact_static_web::Build {
-        app: dir.path().into(),
-        out: out.clone(),
-        development: false,
-        fragment: None,
-    });
-    assert_ne!(result.exit_code, 0);
-    assert!(
-        result.findings[0]
-            .message
-            .contains("markup needs constant text"),
-        "{:?}",
-        result.findings
-    );
-    assert!(!out.exists());
+    for development in [false, true] {
+        let out = dir.path().join("site");
+        let result = exact_static_web::build(&exact_static_web::Build {
+            app: dir.path().into(),
+            out: out.clone(),
+            development,
+            fragment: None,
+        });
+        assert_eq!(result.exit_code, 1);
+        assert_eq!(result.findings.len(), 1);
+        let finding = &result.findings[0];
+        assert_eq!(finding.id, "web.static-required");
+        assert_eq!(
+            finding.message,
+            "Row Markdown text is not a row field path; read an ungated baked resource's list field directly or use constant Markdown"
+        );
+        assert_eq!(finding.range.as_ref().unwrap().line, 7);
+        assert!(!out.exists());
+    }
 }

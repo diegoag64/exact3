@@ -10,9 +10,9 @@ export EXACT_WEB_BAKE="$cargo_target/debug/exact-web-bake" &&
 cargo test --locked -p exact-static-web --test duo_lab_publication -- --ignored --exact prepare_duo_lab_census
 '''
 check = 'exec cargo test --locked -p exact-static-web --test duo_lab_publication -- --include-ignored --skip prepare_duo_lab_census --skip duo_lab_publication_matches_its_awaited_refusals --nocapture'
-# Linux peak pending calibration on the reference Mac.
-measured_ms = 183
-budget_ms = 400
+readings_ms = [200, 190, 180, 169, 210]
+measured_ms = 210
+budget_ms = 500
 
 gate = true
 

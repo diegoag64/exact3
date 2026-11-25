@@ -70,6 +70,12 @@ fn event_payloads_and_attachments_follow_the_runner() {
         Attachment::Navigation
     );
     assert_eq!(admit(E::Submit).unwrap().attachment, Attachment::Form);
+    let release = admit(E::Heightrelease).unwrap();
+    assert_eq!(release.attachment, Attachment::HeightDrag);
+    assert_eq!(
+        events::arguments(release, 2, false).unwrap(),
+        ["e.height", "e.velocity"]
+    );
 }
 
 #[test]
@@ -475,6 +481,16 @@ fn cases() -> serde_json::Value {
     assert_eq!(window_result.exit_code, 0, "{:?}", window_result.findings);
     actual.extend(
         contract::compile(window)
+            .unwrap()
+            .handlers
+            .iter()
+            .map(|h| format!("{:?}", h.event)),
+    );
+    let height = include_str!("fixtures/height-drag.contract");
+    let (_height_site, result) = build_source(height);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    actual.extend(
+        contract::compile(height)
             .unwrap()
             .handlers
             .iter()

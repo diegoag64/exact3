@@ -6,6 +6,11 @@ use exact_kernel::{
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path};
 
+#[path = "dimensions/regressions.rs"]
+mod regressions;
+#[path = "dimensions/writers.rs"]
+mod writers;
+
 const FORMS: &[(&str, &str)] = &[
     ("gutter", "max(0px, calc((100% - 480px) / 2))"),
     (
@@ -41,11 +46,219 @@ const FORMS: &[(&str, &str)] = &[
 ];
 const BASIS: f32 = 600.;
 const MANIFEST: &str = r#"{"name":"Dimension comparison","app":{"id":"dev.exact.dimensions","name":"Dimension comparison"}}"#;
+const SHEET: &str = include_str!("dimensions/sheet-stop.contract");
+const SHEET_NODE: &str = r#"column id="note-sheet" testId="note-sheet" height=sheetPx"#;
+const SHEET_ASSIGNMENT: &str = "sheetPx = sheetStop(height + velocity * 0.15)";
+
+#[test]
+fn finite_sheet_stops_publish_in_both_modes() {
+    let mut failures = Vec::new();
+    let (function, component) = SHEET.split_once("\n\n").unwrap();
+    let imported = format!(
+        "use sheetStop as stop from \"./stops.contract\"\n\n{}",
+        component.replace("sheetStop(", "stop(")
+    );
+    for (mode, development) in [("release", false), ("development", true)] {
+        let mut cases = vec![
+            (
+                "200".into(),
+                SHEET.replace("state sheetPx = 400", "state sheetPx = 200"),
+            ),
+            (
+                "350".into(),
+                SHEET.replace("state sheetPx = 400", "state sheetPx = 350"),
+            ),
+            ("400".into(), SHEET.into()),
+            (
+                "wrong-stop".into(),
+                SHEET.replace("? 200 : 400", "? 240 : 400"),
+            ),
+            ("limit".into(), sheet_with_alternatives(16)),
+            ("imported".into(), imported.clone()),
+        ];
+        for shell in ["standalone", "scroller", "one-route", "two-routes"] {
+            for size in [8, 64] {
+                cases.push((format!("{shell}-{size}"), sheet_with_rows(shell, size)));
+            }
+        }
+        for (case, source) in cases {
+            let imports = [("stops.contract", function)];
+            let imports = if case == "imported" {
+                &imports[..]
+            } else {
+                &[]
+            };
+            let (dir, result) = publish_with_sources(&source, development, imports);
+            if result.exit_code != 0 {
+                failures.extend(
+                    result
+                        .findings
+                        .iter()
+                        .flat_map(exact_op::every)
+                        .map(|d| format!("{mode} {case}: {} {:?}", d.message, d.range)),
+                );
+                continue;
+            }
+            let document = html(dir.path());
+            let bytes = document.as_bytes();
+            if case == "400" {
+                let files = result.result["files"].as_array().unwrap();
+                let document = files.iter().find(|f| f["file"] == "index.html").unwrap();
+                let total = |key: &str| files.iter().map(|f| f[key].as_u64().unwrap()).sum::<u64>();
+                assert_eq!(document["raw"].as_u64().unwrap(), bytes.len() as u64);
+                println!(
+                    "SHEET_BYTES {mode}: index.html raw={} Brotli={}; {} files raw={} Brotli={}",
+                    document["raw"],
+                    document["brotli"],
+                    files.len(),
+                    total("raw"),
+                    total("brotli")
+                );
+            }
+            if let Some(path) = std::env::var_os("EXACT_DIMENSION_SHEET") {
+                fs::write(Path::new(&path).join(format!("{mode}-{case}.html")), bytes).unwrap();
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn sheet_with_rows(shell: &str, size: usize) -> String {
+    let routes = match shell {
+        "one-route" => "routes nav\n  home \"/\" render=build\n",
+        "two-routes" => "routes nav\n  home \"/\" render=build\n  other \"/other\" render=build\n",
+        _ => "",
+    };
+    let rows = (0..size)
+        .map(|i| format!("      text \"Row\" testId=\"retained-{i}\"\n"))
+        .collect::<String>();
+    let sheet = if shell == "scroller" {
+        SHEET
+            .replace(
+                r#"column testId="holder""#,
+                r#"column height=1600 overflow-y="auto" testId="holder""#,
+            )
+            .replace("height=sheetPx", "height=sheetPx flex-shrink=0")
+    } else {
+        SHEET.into()
+    };
+    format!("{routes}{sheet}{rows}")
+}
+
+#[test]
+fn finite_sheet_stops_refuse_open_producers_at_the_length_site() {
+    let writer = "value needs finite constant alternatives; assign the result of a pure function with two constant numeric arms";
+    let mut cases = [
+        "height + velocity * 0.15",
+        "height",
+        "turns",
+        "height < 300 ? 200 : 400",
+    ]
+    .into_iter()
+    .map(|rhs| {
+        (
+            rhs,
+            SHEET.replace(SHEET_ASSIGNMENT, &format!("sheetPx = {rhs}")),
+            writer,
+        )
+    })
+    .collect::<Vec<_>>();
+    cases.extend([
+        (
+            "second writer",
+            SHEET.replace("turns = turns + 1", "sheetPx = sheetPx + 1"),
+            writer,
+        ),
+        (
+            "unbound writer",
+            SHEET.replace("  view", "  action unbound\n    sheetPx = 300\n  view"),
+            writer,
+        ),
+        (
+            "open function arm",
+            SHEET.replace("? 200 : 400", "? projected : 400"),
+            "value needs finite constant alternatives; make both arms of the writer's conditional function constant numbers",
+        ),
+        (
+            "resource delivery",
+            format!("source load() as shape number\n  url \"https://dimensions.example/reply\"\ncomponent Sheet\n  resource sheetPx = load() as shape number else empty()\n  view\n    column\n      {SHEET_NODE}\n"),
+            "value needs finite constant alternatives; resource delivery can supply an unbounded length",
+        ),
+        (
+            "persisted state",
+            SHEET.replace("state sheetPx = 400", "state sheetPx = 400 persist"),
+            "value needs finite constant alternatives; remove persist from the length's state slot",
+        ),
+        (
+            "instance state",
+            SHEET.replace("component Sheet", "component Root\n  view\n    column\n      for row in [0] key=row\n        Sheet()\n\ncomponent Sheet"),
+            "value needs finite constant alternatives; use a root-owned state slot for the length",
+        ),
+        (
+            "alternative limit",
+            sheet_with_alternatives(17),
+            "value needs finite constant alternatives; use at most 16 distinct numeric values for the length",
+        ),
+    ]);
+    let mut failures = Vec::new();
+    for development in [false, true] {
+        for (case, source, expected) in &cases {
+            let (app, result) = publish(source, development);
+            let at = source.find(SHEET_NODE).expect("the length site is present");
+            let file = format!(
+                "{}/app.contract",
+                app.path().file_name().unwrap().to_str().unwrap()
+            );
+            let range = exact_diag::Range::in_text(file, source, at, at + SHEET_NODE.len());
+            let diagnostics = result
+                .findings
+                .iter()
+                .flat_map(exact_op::every)
+                .collect::<Vec<_>>();
+            if result.exit_code == 0
+                || app.path().join("site").exists()
+                || !diagnostics.iter().any(|d| {
+                    d.id == "web.static-required"
+                        && d.message == *expected
+                        && d.range.as_ref() == Some(&range)
+                })
+            {
+                failures.push(format!("development={development} {case}: expected {expected:?} at {range:?}, got {diagnostics:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn sheet_with_alternatives(count: usize) -> String {
+    let mut declarations = String::new();
+    let mut stores = String::new();
+    for index in 0..count - 2 {
+        declarations.push_str(&format!(
+            "fn stop{index}(height: number): number = height < 300 ? {} : 400\n",
+            201 + index
+        ));
+        stores.push_str(&format!("\n    sheetPx = stop{index}(height)"));
+    }
+    format!("{declarations}{SHEET}")
+        .replace(SHEET_ASSIGNMENT, &format!("{SHEET_ASSIGNMENT}{stores}"))
+}
 
 fn publish(source: &str, development: bool) -> (tempfile::TempDir, exact_op::Envelope) {
+    publish_with_sources(source, development, &[])
+}
+
+fn publish_with_sources(
+    source: &str,
+    development: bool,
+    imports: &[(&str, &str)],
+) -> (tempfile::TempDir, exact_op::Envelope) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("app.json"), MANIFEST).unwrap();
     fs::write(dir.path().join("app.contract"), source).unwrap();
+    for (name, text) in imports {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
     let envelope = build(dir.path(), &dir.path().join("site"), development);
     (dir, envelope)
 }
@@ -144,20 +357,36 @@ fn kernel_length(env: Env, style: StyleProps, nested: bool) -> (Kernel, u32) {
     (kernel, tested)
 }
 
-fn expected(row: StyleId, text: &str, env: &Env) -> Result<f32, String> {
+fn expected(row: StyleId, text: &str, env: &Env) -> Result<(f32, bool), String> {
     let mut style = dimension_style(row, text)?;
     let RowValue::Dimension(value) = style.get(row) else {
         panic!("{} changed codec", row.name())
     };
     assert!(!matches!(value, Dimension::Auto));
     let (kernel, site) = kernel_length(env.clone(), style.clone(), true);
-    let resolved = value.at_basis(&kernel.env_of(site), BASIS);
+    let local = kernel.env_of(site);
+    let defaults = style.env_resolved(&local);
+    let RowValue::Dimension(value) = defaults.get(row) else {
+        panic!(
+            "{} changed codec after resolving the environment",
+            row.name()
+        )
+    };
+    let initial = matches!(defaults, std::borrow::Cow::Owned(_));
+    if initial {
+        assert_eq!(
+            RowValue::Dimension(value.clone()),
+            StyleProps::default().get(row)
+        );
+    }
+    let resolved = value.at_basis(&local, BASIS);
     let admits_negative = style.set_dynamic(row, &StyleValue::Number(-1.)).is_ok();
-    Ok(if admits_negative {
+    let pixels = if admits_negative {
         resolved
     } else {
         resolved.max(0.)
-    })
+    };
+    Ok((pixels, initial))
 }
 
 fn excluded(field: &str) -> Option<&'static str> {
@@ -236,11 +465,9 @@ fn dimensions_from_the_schema() {
     let mut browser = BTreeMap::<String, Vec<Value>>::new();
     for (mode, development) in [("release", false), ("development", true)] {
         let (mut accepted, mut refused, mut omitted) = (0, 0, 0);
-        let fallback_needs_both = |form: &str| form.starts_with("fallback");
         for (form, value, segmented) in FORMS.iter().flat_map(|&(form, value)| {
             [true, false]
                 .into_iter()
-                .filter(move |&segmented| segmented || fallback_needs_both(form))
                 .map(move |segmented| (form, value, segmented))
         }) {
             let environment = if segmented {
@@ -252,7 +479,7 @@ fn dimensions_from_the_schema() {
             let mut probes = Vec::new();
             for &row in &rows {
                 if let Some(reason) = excluded(row.name()) {
-                    if development && form == FORMS[0].0 {
+                    if development && segmented && form == FORMS[0].0 {
                         println!("DIMENSION_OMITTED {}: {reason}", row.name());
                     }
                     omitted += 1;
@@ -262,9 +489,11 @@ fn dimensions_from_the_schema() {
                 let id = format!("{}-{form}", row.name());
                 let declaration = format!("{css}={}", json!(value));
                 match expected(row, value, &environment) {
-                    Ok(pixels) => {
+                    Ok((pixels, initial)) => {
                         source.push_str(&node(row, &declaration, &id));
-                        probes.push(json!({"id": id, "css": css, "pixels": pixels}));
+                        probes.push(
+                            json!({"id": id, "css": css, "pixels": pixels, "initial": initial}),
+                        );
                     }
                     Err(reason) => {
                         let mut invalid = fixture_start();
@@ -310,9 +539,9 @@ fn dimensions_from_the_schema() {
             "DIMENSION_MATRIX {mode} rows={} accepted={accepted} refused={refused} omitted={omitted}",
             rows.len()
         );
-        if accepted < 650 || refused < 115 {
+        if accepted < 1050 || refused < 270 {
             failures.push(format!(
-                "{mode}: need at least 650 accepted and 115 refused cases"
+                "{mode}: need at least 1050 accepted and 270 refused cases"
             ));
         }
     }
@@ -404,7 +633,8 @@ fn bound_schema_fixture(selected: bool) -> (String, [Vec<Value>; 2]) {
         let id = row.name();
         source.push_str(&node(row, &format!("{css}=interpolated"), id));
         for (probes, value) in probes.iter_mut().zip(BOUND_VALUES) {
-            let pixels = expected(row, value, &environment).unwrap();
+            let (pixels, initial) = expected(row, value, &environment).unwrap();
+            assert!(!initial);
             probes.push(json!({"id": id, "css": css, "pixels": pixels}));
         }
     }
@@ -499,11 +729,6 @@ fn constant_arm(kind: &str) -> String {
         "match-none" => ("      match (false ? some(2) : none)\n        case some(v)\n", 10),
         _ => unreachable!(),
     };
-    if kind == "each" {
-        source.push_str(
-            "      box testId=\"control-length\" height=(count == 0 ? \"30px\" : \"40px\")\n",
-        );
-    }
     source.push_str(arm);
     source.push_str(&format!(
         "{}box testId=\"unselected\" width=(count == 0 ? \"137px\" : \"139px\")\n",
@@ -546,13 +771,18 @@ fn virtualized_row(selected: bool, kind: &str) -> String {
         "flat" => "virtualized=false",
         "window" => "virtualized=true estimated-item-height=32",
         "wrapped-window" => "virtualized=true estimated-item-height=32",
-        "projected" => "virtualized=true",
+        "projected" | "projected-row" => "virtualized=true",
         _ => unreachable!(),
     };
     let (viewport, wrapper, indent) = match kind {
         "wrapped-window" => ("64", "          column height=32\n", "  "),
         "projected" => (r#""64px""#, "", ""),
         _ => ("64", "", ""),
+    };
+    let height = if kind == "projected-row" {
+        r#""32px""#
+    } else {
+        "32"
     };
     format!(
         r#"component Dimensions
@@ -565,7 +795,7 @@ fn virtualized_row(selected: bool, kind: &str) -> String {
         text "Toggle"
       list appearance="none" {list} height={viewport}
         for row in [0] key=row
-{wrapper}{indent}          box testId="list-row" width=(count == 1 ? "60px" : "30px") height=32
+{wrapper}{indent}          box testId="list-row" width=(count == 1 ? "60px" : "30px") height={height}
 "#,
         count = usize::from(selected)
     )
@@ -584,7 +814,7 @@ const EOF_FORMS: &[(&str, &str)] = &[
 fn eof_length(row: StyleId, value: &str, bound: bool) -> String {
     let css = property(row);
     let sibling = if row == StyleId::Height {
-        "min-height"
+        "padding-left"
     } else {
         "height"
     };
@@ -739,6 +969,7 @@ fn dimension_pages_publish_with_their_css_context_and_reachable_values() {
             }
         }
         cases.push(("hidden-wide".into(), hidden_fixture(true, true)));
+        cases.extend(writers::fixtures().map(|(kind, source)| (format!("writer-{kind}"), source)));
         for (case, source) in cases {
             let (dir, result) = publish(&source, development);
             let name = format!("{mode}-{case}");
@@ -783,12 +1014,15 @@ fn generated_length_contexts() {
     exact_kernel::style::link_segments();
     let mut pages = BTreeMap::new();
     let mut failures = Vec::new();
+    let mut admissions = BTreeMap::new();
     for (mode, development) in [("release", false), ("development", true)] {
         let mut accepted = 0;
         let mut refused = 0;
         let mut publish_case = |case: String, source: String, diagnostic: Option<&str>| {
             let name = format!("{mode}-{case}");
             let (dir, result) = publish(&source, development);
+            admissions.entry(case.clone()).or_insert([None; 2])[usize::from(development)] =
+                Some(result.exit_code == 0);
             if result.exit_code == 0 {
                 let document = html(dir.path());
                 if diagnostic.is_some() {
@@ -801,6 +1035,8 @@ fn generated_length_contexts() {
                 }
                 if !development
                     && (case.starts_with("immutable-")
+                        || case == "fixed-repeat"
+                        || case == "unbound-sheet"
                         || case.starts_with("enclosing-") && case.contains("-false-"))
                     && document.contains("<script")
                 {
@@ -817,6 +1053,11 @@ fn generated_length_contexts() {
                     failures.push(format!(
                         "{name}: nested percentage selected document-root CSS"
                     ));
+                }
+                if case == "unbound-sheet"
+                    && (!document.contains("height:400px") || document.contains("height:200px"))
+                {
+                    failures.push(format!("{name}: expected only the cold sheet height"));
                 }
                 pages.insert(name, json!(document));
             } else if diagnostic.is_some_and(|name| {
@@ -918,6 +1159,43 @@ fn generated_length_contexts() {
         for kind in ["when", "each", "match-some", "match-none"] {
             publish_case(format!("dead-{kind}"), constant_arm(kind), None);
         }
+        publish_case(
+            "fixed-repeat".into(),
+            r#"component Dimensions
+  state wide = false
+  view
+    column testId="holder"
+      for row in [0, 1] key=row
+        box testId="fixed-row" width=(wide ? "60px" : "30px")
+"#
+            .into(),
+            None,
+        );
+        for live in [false, true] {
+            let (unrelated, label) = if live {
+                (
+                    "  state count = 0\n  action tick\n    count = count + 1\n  task once mount\n    after(20, tick)\n",
+                    "      text `${count}` testId=\"tick\"\n",
+                )
+            } else {
+                ("", "")
+            };
+            publish_case(
+                format!("arithmetic-{live}"),
+                format!(
+                    "component Dimensions\n  state size = 12\n{unrelated}  view\n    column testId=\"holder\"\n      box testId=\"length\" width=(size + 1)\n{label}"
+                ),
+                None,
+            );
+        }
+        for (case, source) in regressions::option_lengths() {
+            publish_case(case, source, None);
+        }
+        publish_case(
+            "unbound-sheet".into(),
+            include_str!("dimensions/unbound-sheet.contract").into(),
+            None,
+        );
         for selected in [false, true] {
             for css in ["width", "padding-left"] {
                 publish_case(
@@ -926,11 +1204,44 @@ fn generated_length_contexts() {
                     None,
                 );
             }
+            for (same, equality) in [(false, false), (true, false), (false, true), (true, true)] {
+                let link = if same { "flag" } else { "not flag" };
+                let (prefix, outer, test) = if equality {
+                    ("alias-equality", "flag == true", "alias == true")
+                } else {
+                    ("alias", "flag", "alias")
+                };
+                publish_case(
+                    format!("{prefix}-{same}-{selected}"),
+                    format!(
+                        r#"component Dimensions
+  state flag = {selected}
+  derive alias = {link}
+  derive prefix = {test} ? "12" : "bad"
+  derive length = {outer} ? `${{prefix}}px` : "20px"
+  action toggle
+    flag = not flag
+  view
+    column testId="holder"
+      button press=toggle testId="toggle"
+        text "Toggle"
+      box testId="length" width=length
+"#
+                    ),
+                    (!same).then_some("Width"),
+                );
+            }
         }
         for depth in 0..=2 {
             publish_case(format!("region-{depth}"), region_percent(depth), None);
         }
-        for kind in ["flat", "window", "wrapped-window", "projected"] {
+        for kind in [
+            "flat",
+            "window",
+            "wrapped-window",
+            "projected",
+            "projected-row",
+        ] {
             for selected in [false, true] {
                 publish_case(
                     format!("list-{kind}-{selected}"),
@@ -945,6 +1256,17 @@ fn generated_length_contexts() {
                 "{mode}: need at least 145 accepted and 524 refused contexts"
             ));
         }
+    }
+    let different = admissions
+        .iter()
+        .filter(|(_, results)| results[0] != results[1] || results[0].is_none())
+        .map(|(case, _)| case.as_str())
+        .collect::<Vec<_>>();
+    if !different.is_empty() {
+        failures.push(format!(
+            "release and development admission differ for {}",
+            different.join(", ")
+        ));
     }
     for mode in ["release", "development"] {
         let percentages = (0..=2)

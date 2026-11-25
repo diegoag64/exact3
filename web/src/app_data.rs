@@ -239,6 +239,7 @@ fn fold(
     reads: &[exact_runner::vm::Instruction],
     selected: &[bool],
 ) -> Result<exact_plan::Plan, String> {
+    let guards = crate::baked_arms::mark(&mut b, selected);
     let mut answers = Vec::new();
     let mut positions = Vec::new();
     let mut retained = 0;
@@ -282,6 +283,9 @@ fn fold(
         constant(&mut b, "#app-data-failure", ty, &Value::Option(None))
     });
     let mut folded = b.finish().map_err(|error| error.to_string())?;
+    for (region, subject) in guards {
+        folded.regions[region].subject = subject;
+    }
     for step in reads {
         let index = step.args[0] as usize;
         let code = folded.code.to_mut();

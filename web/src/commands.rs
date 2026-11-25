@@ -3,19 +3,14 @@ use crate::plan::Plan;
 use exact_plan::{Code, Opcode};
 
 const ROWS: &[(&str, &str)] = &[("showModal", "dialog")];
-const HOOKS: &[(&str, &str)] = &[
-    (
-        "forced=new Set();edits=[];ended=new Set();",
-        "forced=new Set();edits=[];ended=new Set();dialogCommands=[];",
-    ),
-    ("/*turn.commands*/", "prepareDialogs();"),
-    ("/*turn.effects*/", "releaseDialogs();"),
-];
 const HELPER: &str = "let dialogCommands=[],dialogEffects=[];function prepareDialogs(){dialogEffects=dialogCommands.map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});}function releaseDialogs(){for(const e of dialogEffects)if(!e.open)e.showModal();}";
 
 #[derive(Default)]
 pub(crate) struct Selection {
     browser: bool,
+    dialog: bool,
+    pub(crate) focus: bool,
+    blur: bool,
     pub(crate) scheme: bool,
     pub window: bool,
 }
@@ -33,8 +28,7 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
         let codes = if plan.facts.cold_region.is_some() {
             crate::regions::codes(plan)
         } else {
-            plan.handlers
-                .iter()
+            plan.view_handlers()
                 .map(|h| plan.action(h.action).body)
                 .chain(
                     plan.mutations
@@ -48,7 +42,12 @@ pub(crate) fn selected<'a>(plan: &'a Plan) -> &'a Selection {
             match name {
                 "setMode" => seen.window = true,
                 "setScheme" => seen.scheme = true,
-                _ => seen.browser = true,
+                _ => {
+                    seen.browser = true;
+                    seen.dialog |= name == "showModal";
+                    seen.focus |= name == "focus";
+                    seen.blur |= name == "blur";
+                }
             }
         }
         seen
@@ -60,7 +59,12 @@ fn reached<'a>(plan: &'a Plan, codes: Vec<Code>) -> impl Iterator<Item = &'a str
         .filter(|i| i.op == Opcode::Command)
         .map(|i| plan.str(exact_plan::StrId(i.args[0] as u32)))
 }
-pub(crate) fn lower(plan: &Plan, name: &str, args: &[String]) -> Result<String, String> {
+pub(crate) fn lower(
+    plan: &Plan,
+    name: &str,
+    args: &[String],
+    site: Option<usize>,
+) -> Result<String, String> {
     if name == "setScheme" {
         let [value] = args else {
             return Err("setScheme needs light, dark or system".into());
@@ -72,6 +76,19 @@ pub(crate) fn lower(plan: &Plan, name: &str, args: &[String]) -> Result<String, 
             return Err("setMode needs an axis and a value".into());
         };
         return Ok(crate::window_mode::setter(plan, axis, value));
+    }
+    match (name, args) {
+        ("focus", [id]) => {
+            if let Ok(name) = serde_json::from_str::<String>(id) {
+                crate::focus::validate(plan, site, &name)?;
+            }
+            return Ok(format!("browserCommands.push([focusById,{id},k]);"));
+        }
+        ("blur", []) => return Ok("browserCommands.push([blurActive]);".into()),
+        ("blur", [id]) => return Ok(format!("browserCommands.push([blurActive,{id}]);")),
+        ("focus", _) => return Err("browser Command focus needs one element id".into()),
+        ("blur", _) => return Err("browser Command blur takes at most one element id".into()),
+        _ => {}
     }
     let Some((_, tag)) = ROWS.iter().find(|(command, _)| *command == name) else {
         return Err(format!("browser Command {name} needs its declared web lowering; use a supported browser command"));
@@ -92,18 +109,65 @@ pub(crate) fn lower(plan: &Plan, name: &str, args: &[String]) -> Result<String, 
             "browser Command {name} target {target:?} needs one unconditional {tag} element"
         ));
     }
-    Ok(format!("dialogCommands.push({argument});"))
+    Ok(if selected(plan).ordered() {
+        format!("browserCommands.push([openBrowserDialog,{argument}]);")
+    } else {
+        format!("dialogCommands.push({argument});")
+    })
 }
-pub(crate) fn wire(plan: &Plan, mut runtime: String) -> Result<String, String> {
-    if !selected(plan).browser {
-        return Ok(runtime
-            .replace("/*turn.commands*/", "")
-            .replace("/*turn.effects*/", ""));
+
+impl Selection {
+    fn ordered(&self) -> bool {
+        self.focus || self.blur
     }
-    for &(from, to) in HOOKS {
-        runtime = crate::active::events::replace_once(&runtime, from, to)?;
+}
+
+pub(crate) fn turn_template(plan: &Plan, template: &str) -> Result<String, String> {
+    let selection = selected(plan);
+    let (begin, prepare, effects) = match (selection.dialog, selection.ordered()) {
+        (true, true) => ("", "prepareBrowserDialogs();", ""),
+        (true, false) => (
+            "dialogCommands=[];",
+            "prepareDialogs();",
+            "releaseDialogs();",
+        ),
+        (false, _) => ("", "", ""),
+    };
+    let mut template = template.to_owned();
+    for (marker, code) in [
+        ("/*turn.command-begin*/", begin),
+        ("/*turn.commands*/", prepare),
+        ("/*turn.effects*/", effects),
+    ] {
+        template = crate::active::events::replace_once(&template, marker, code)?;
     }
-    Ok(format!("{HELPER}{runtime}"))
+    Ok(template)
+}
+
+pub(crate) fn wire(plan: &Plan, runtime: String, development: bool) -> Result<String, String> {
+    let selection = selected(plan);
+    if selection.dialog && plan.facts.cold_region.is_some() {
+        return Err("browser Command showModal needs the live dialog transaction".into());
+    }
+    let mut script = String::new();
+    if selection.dialog {
+        script.push_str(if selection.ordered() {
+            include_str!("focus-dialog.js")
+        } else {
+            HELPER
+        });
+    }
+    if selection.focus {
+        script.push_str(&crate::focus::runtime(development)?);
+    }
+    if selection.blur {
+        script.push_str(include_str!("blur-target.js"));
+    }
+    if selection.ordered() {
+        script.push_str(include_str!("focus-turn.js"));
+    }
+    script.push_str(&runtime);
+    Ok(script)
 }
 
 #[derive(Clone)]
@@ -200,13 +264,17 @@ mod tests {
         let plan=contract::compile("component App\n  action reveal\n    showModal(\"confirm\")\n  view\n    button press=reveal\n      text \"Reveal\"\n").unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
-        assert!(wire(&plan, runtime.into()).is_ok());
-        for &(from, _) in HOOKS {
+        assert!(turn_template(&plan, runtime).is_ok());
+        for from in [
+            "/*turn.command-begin*/",
+            "/*turn.commands*/",
+            "/*turn.effects*/",
+        ] {
             for changed in [
                 runtime.replace(from, ""),
                 runtime.replace(from, &from.repeat(2)),
             ] {
-                assert!(wire(&plan, changed).unwrap_err().contains(from));
+                assert!(turn_template(&plan, &changed).unwrap_err().contains(from));
             }
         }
     }

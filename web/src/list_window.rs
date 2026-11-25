@@ -1,7 +1,7 @@
 //! Plan facts shared by cold projection and the browser window.
 use crate::events::reach::EdgeMargin;
 use crate::plan::Plan;
-use exact_kernel::{NodeType, PropId, StyleId};
+use exact_kernel::{Dimension, NodeType, PropId, RowValue, StyleId, StyleProps, StyleValue};
 use exact_plan::{BindingKind, EventKind, NodesId, NodesRow, Opcode, RegionKind, RegionsId, Value};
 use std::collections::BTreeMap;
 
@@ -24,7 +24,8 @@ pub(crate) struct Window {
 
 impl Window {
     pub fn cold_count(self, count: usize) -> usize {
-        count.min((self.port.unwrap_or(960.0) / self.pitch).ceil() as usize + 1)
+        let visible = (self.port.unwrap_or(960.0) / self.pitch).ceil() as usize;
+        count.min(visible.saturating_add(1))
     }
 
     pub fn row_fields(self, plan: &Plan) -> String {
@@ -76,6 +77,23 @@ fn positive(value: Value) -> Option<f64> {
         _ => None,
     }
 }
+
+fn fixed_pixels(value: Value) -> Option<f64> {
+    let Some(text) = value.as_str() else {
+        return positive(value);
+    };
+    let mut style = StyleProps::default();
+    style
+        .set_dynamic(StyleId::Height, &StyleValue::Text(text.into()))
+        .ok()?;
+    match style.get(StyleId::Height) {
+        RowValue::Dimension(Dimension::Points(height)) if height.is_finite() && height > 0. => {
+            Some(f64::from(height))
+        }
+        _ => None,
+    }
+}
+
 fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     use StyleId::*;
     let constant = |binding: exact_plan::BindingsRow| {
@@ -154,7 +172,7 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         return None;
     }
 
-    let fixed = style(&row, Height).and_then(positive).filter(|_| {
+    let fixed = style(&row, Height).and_then(fixed_pixels).filter(|_| {
         ![PaddingTop, PaddingBottom, BorderWidthTop, BorderWidthBottom]
             .into_iter()
             .any(|s| has_style(&row, s))
@@ -167,7 +185,7 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     {
         return None;
     }
-    let port = style(node, Height).and_then(positive);
+    let port = style(node, Height).and_then(fixed_pixels);
     let flex_port = style(node, FlexGrow).and_then(positive).is_some()
         && matches!(style(node, MinHeight), Some(Value::Number(0.0)));
     let document = port.is_none() && !flex_port;

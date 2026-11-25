@@ -2556,6 +2556,30 @@
    "absent": true,
    "inherited": true
   },
+  "transition=\"none\"": {
+   "generated": "position:relative;display:flex;transition:none;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "transition=\"height 120ms ease\"": {
+   "generated": "position:relative;display:flex;transition:height 0.12s ease 0s;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "transition=\"opacity 80ms linear 40ms, height 120ms ease\"": {
+   "generated": "position:relative;display:flex;transition:opacity 0.08s linear 0.04s,height 0.12s ease 0s;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "transition=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
   "white_space=\"normal\"": {
    "generated": "position:relative;display:flex;white-space:normal;",
    "same": true,

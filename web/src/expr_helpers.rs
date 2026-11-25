@@ -12,9 +12,23 @@ pub(crate) enum Helper {
     Time,
     Sort,
     StringExtent,
+    Data,
 }
 
 impl Helper {
+    pub(crate) const ALL: [Self; 10] = [
+        Self::Equal,
+        Self::Slice,
+        Self::Number,
+        Self::Parsed,
+        Self::Fixed,
+        Self::Range,
+        Self::Time,
+        Self::Sort,
+        Self::StringExtent,
+        Self::Data,
+    ];
+
     pub(crate) fn require(self, plan: &Plan) {
         let bits = &plan.facts.expr_helpers;
         bits.set(bits.get().with(self));
@@ -35,6 +49,7 @@ impl Helper {
             Self::Time => "const $time=(t,o,s)=>{const w=Math.trunc(t)+o*6e4;if(!isFinite(w)||Math.abs(o)>1080||w<-621355968e5||w>2534023007999.99e2)return'';const m=Math.floor((w%864e5+864e5)%864e5/6e4),h=m/60|0,d=h%12||12;return(s=='2-digit'&&d<10?'0':'')+d+':'+String(m%60).padStart(2,'0')+(h<12?' AM':' PM')};",
             Self::Sort => "const $sort=(a,k,d)=>{const c=(x,y)=>(x=x!==x?0:x,y=y!==y?0:y,x<y?-1:x>y?1:0);return a.map((_,i)=>i).sort((i,j)=>d?c(k[j],k[i]):c(k[i],k[j])).map(i=>a[i])};",
             Self::StringExtent => concat_limit(),
+            Self::Data => include_str!("dataset.js"),
         }
     }
 }
@@ -75,21 +90,12 @@ impl Helpers {
             self
         };
         let mut definitions = String::new();
-        for helper in [
-            Equal,
-            Slice,
-            Number,
-            Parsed,
-            Fixed,
-            Range,
-            Time,
-            Sort,
-            StringExtent,
-        ] {
+        for helper in Helper::ALL {
             if !selected.has(helper) {
                 continue;
             }
             match helper {
+                Data => definitions.push_str(&super::dataset::definitions()),
                 Equal if has_equality => (),
                 Number if development => {
                     definitions.push_str(&crate::turn_work::number(Number.source())?)

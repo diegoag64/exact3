@@ -12,6 +12,7 @@ pub(crate) enum Carried {
     Scroll,
     Intersection,
     Location,
+    HeightRelease,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attachment {
@@ -23,6 +24,7 @@ pub(crate) enum Attachment {
     Intersection,
     Navigation,
     Form,
+    HeightDrag,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Lowered {
@@ -55,7 +57,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Swiperight => Disposition::Refused("swiperight needs its own web delivery mechanism"),
         E::Scroll => Disposition::Lowered(Lowered { dom: "scroll", inline: false, carried: Carried::Scroll, attachment: Attachment::Frame }),
         E::Navigate => Disposition::Lowered(Lowered { dom: "navigate", inline: false, carried: Carried::Location, attachment: Attachment::Navigation }),
-        E::Heightrelease => Disposition::Refused("heightrelease needs its own web delivery mechanism"),
+        E::Heightrelease => Disposition::Lowered(Lowered { dom: "heightrelease", inline: false, carried: Carried::HeightRelease, attachment: Attachment::HeightDrag }),
         E::Transformgeometry => Disposition::Refused("transformgeometry needs its own web delivery mechanism"),
         E::Transformrelease => Disposition::Refused("transformrelease needs its own web delivery mechanism"),
         E::Reorderdrop => Disposition::Refused("reorderdrop needs its own web delivery mechanism"),
@@ -193,6 +195,7 @@ pub(crate) fn arguments(
         Carried::Key => &["e.key"],
         Carried::Hover => &["e.type==='pointerenter'"],
         Carried::Intersection => &["[e.isIntersecting,e.intersectionRatio]"],
+        Carried::HeightRelease => &["e.height", "e.velocity"],
         Carried::Scroll if window && count == 3 => &[
             "e.target.scrollLeft",
             "e.target.scrollTop",
@@ -230,8 +233,11 @@ pub(crate) fn form(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn multiple(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| n.handlers.len > 1)
 }
-pub(crate) fn extended_events(plan: &Plan) -> bool {
-    multiple(plan) || plan.handlers.iter().any(|h| h.event == EventKind::Submit)
+pub(crate) fn extended_events<'a>(
+    mut nodes: impl Iterator<Item = exact_plan::NodesRow>,
+    mut handlers: impl Iterator<Item = &'a exact_plan::HandlersRow>,
+) -> bool {
+    nodes.any(|n| n.handlers.len > 1) || handlers.any(|h| h.event == EventKind::Submit)
 }
 pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
     plan.handlers.iter().map(|h| h.event).collect()
@@ -405,6 +411,10 @@ fn runtime_for(
     }
     if hover {
         out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&hover.hot?.node===n)queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
+    }
+    if kinds.contains(&EventKind::Heightrelease) {
+        removal.push_str(include_str!("height-drag.js"));
+        out.push_str("if(row.event[1]==='HeightDrag'){attachHeightDrag(n,run);return;}");
     }
     out.push_str("n.addEventListener(row.event[0],e=>{run(e)},row.event[1]==='Capture');}");
     if hover {

@@ -198,10 +198,12 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::NavigationBar => Inert("the browser presents the author's header, not a platform navigation bar"),
         P::NavigationScroll => Inert("the browser scrolls the author's document; no platform bar follows this scroller"),
         P::DisabledStyled => Inert("authored CSS owns disabled paint; the web adds no native dimming overlay"),
+        P::Hatch => Inert("a hatch for other hosts keeps the authored element"),
         P::Scope => Attribute("scope", Printer::String, Target::TableHeader),
         P::Editable => Attribute("readonly", Printer::InversePresence, Target::Input),
         P::Datetime | P::TimeFormat => Behaviour(super::nodes::TIME_REFUSAL),
-        P::ColSpan | P::Dataset | P::NativeId | P::RowSpan | P::Sandbox |
+        P::Dataset => Elsewhere("declared data words project to individual HTML attributes"),
+        P::ColSpan | P::NativeId | P::RowSpan | P::Sandbox |
         P::Src => NotYet("this element or compound value needs its browser cases"),
         P::Virtualized => List("data-exact-list", Printer::Boolean),
         P::EstimatedItemHeight => List("data-exact-estimate", Printer::Number),
@@ -224,13 +226,15 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::MenuKeys => Behaviour("menuKeys needs a menu keyboard controller; use authored dialog buttons"),
         P::MenuOrder => Behaviour("menuOrder needs a menu controller; use authored dialog buttons"),
         P::MenuPlacement => Inert("desktop menu placement retains the ordinary button on the web"),
+        P::RetainFocus => Attribute("data-exact-retain-focus", Printer::Presence, Target::HtmlButton),
+        P::HeightDragFor => Inert("the validated target site supplies the drag attachment"),
         P::ShowsScrollIndicator | P::Selectable | P::Focusable |
         P::ScrollLocked | P::NativeViewModuleName | P::NativeViewProps | P::ScrollTop |
-        P::ScrollFollowEnd | P::KeyboardDismissMode | P::RetainFocus |
+        P::ScrollFollowEnd | P::KeyboardDismissMode |
         P::SwipeIndicator | P::ScrollLeft | P::NavigationPresentation | P::EmojiPicker | P::NavigationSource |
-        P::NavigationDetent | P::HeightDragFor | P::TransformDragFor | P::ReorderFor |
+        P::NavigationDetent | P::TransformDragFor | P::ReorderFor |
         P::ListItemKey | P::EstimatedItemWidth | P::InitialItemCount |
-        P::NavigationSplit | P::Hatch | P::ScrollRestoration | P::ScrollStart | P::Poster |
+        P::NavigationSplit | P::ScrollRestoration | P::ScrollStart | P::Poster |
         P::Autoplay | P::Controls | P::Loop | P::Muted | P::Preload |
         P::Playsinline | P::Crossorigin | P::Controlslist | P::Disablepictureinpicture | P::Disableremoteplayback |
         P::Volume | P::PlaybackRate | P::CurrentTime | P::Paused | P::PreservesPitch |
@@ -275,8 +279,178 @@ pub(crate) fn editor_scope(control: bool, editable: bool) -> Result<(), String> 
         Ok(())
     }
 }
-pub(crate) fn native_focus_hint(binding: &exact_plan::BindingsRow) -> bool {
-    binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::FocusGuide as u16
+pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
+    hatch(binding)
+        || (binding.kind == exact_plan::BindingKind::Prop
+            && binding.id == PropId::FocusGuide as u16)
+}
+
+pub(crate) fn hatch(binding: &exact_plan::BindingsRow) -> bool {
+    binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::Hatch as u16
+}
+
+pub(crate) fn hatch_word(plan: &exact_plan::Plan, code: exact_plan::Code) -> Option<&str> {
+    use exact_plan::{Opcode, StrId};
+    let mut ops = exact_runner::vm::instructions(plan.code(code));
+    let word = ops.next()?.ok()?;
+    let end = ops.next()?.ok()?;
+    (word.op == Opcode::Str && end.op == Opcode::Return && ops.next().is_none())
+        .then(|| plan.str(StrId(word.args[0] as u32)))
+}
+
+pub(crate) fn dataset(binding: &exact_plan::BindingsRow) -> bool {
+    binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::Dataset as u16
+}
+
+pub(crate) const ACTIVE_SITE_WORD: &str = "x";
+
+const DATA_MARKERS: &[&str] = &[
+    "control-blank",
+    "head",
+    "k",
+    "route-frame",
+    "route-list",
+    "route-modal",
+    "route-navigate",
+    "route-top",
+    "selection",
+    "submit",
+    "window-item",
+    ACTIVE_SITE_WORD,
+];
+
+fn reserved_data(word: &str, markers: &[&str]) -> bool {
+    contract_lower::dataset::reserved(word)
+        || markers.contains(&word)
+        || word.strip_prefix("head-").is_some_and(|field| {
+            PropId::ALL
+                .into_iter()
+                .any(|id| crate::head::field(id) == Some(field))
+        })
+}
+
+#[test]
+fn publisher_data_names_are_reserved() {
+    use std::{collections::BTreeSet, fs, path::Path};
+
+    fn names(dir: &Path, words: &mut BTreeSet<String>) {
+        for file in fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                names(&path, words);
+                continue;
+            }
+            if !matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("rs" | "js" | "css")
+            ) || path
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with("_tests")
+            {
+                continue;
+            }
+            let source = fs::read_to_string(path).unwrap();
+            data_words(&source, words);
+        }
+    }
+
+    fn data_words(source: &str, words: &mut BTreeSet<String>) {
+        for (offset, _) in source.match_indices("data-") {
+            if offset > 0
+                && (source.as_bytes()[offset - 1].is_ascii_alphanumeric()
+                    || b"_-".contains(&source.as_bytes()[offset - 1]))
+            {
+                continue;
+            }
+            let suffix = &source[offset + 5..];
+            let word = suffix
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .next()
+                .unwrap();
+            if contract_lower::dataset::is_word(word) {
+                words.insert(word.into());
+            } else if word.ends_with('-') {
+                assert_eq!(
+                    word, "head-",
+                    "enumerate the names generated by data-{word}"
+                );
+                words.extend(
+                    PropId::ALL
+                        .into_iter()
+                        .filter_map(crate::head::field)
+                        .map(|field| format!("head-{field}")),
+                );
+            }
+        }
+        for suffix in source.split(".dataset.").skip(1) {
+            let key = suffix
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap();
+            let mut word = String::new();
+            for c in key.chars() {
+                if c.is_ascii_uppercase() {
+                    word.push('-');
+                }
+                word.push(c.to_ascii_lowercase());
+            }
+            if contract_lower::dataset::is_word(&word) {
+                words.insert(word);
+            }
+        }
+    }
+
+    let mut words = BTreeSet::new();
+    names(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut words,
+    );
+    let (_fixture, mut request) = crate::regressions_tests::fixture(
+        "component App\n  state count = 0\n  action increment\n    count = count + 1\n  view\n    button press=increment\n      text \u{60}${count}\u{60}\n",
+    );
+    request.development = false;
+    let result = crate::build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = fs::read_to_string(request.out.join("index.html")).unwrap();
+    let mut emitted = BTreeSet::new();
+    data_words(&html, &mut emitted);
+    assert!(emitted.contains(ACTIVE_SITE_WORD), "{html}");
+    words.extend(emitted);
+    assert!(words.len() >= 30, "publisher markers collected: {words:?}");
+
+    let unreserved = |markers: &[&str]| {
+        words
+            .iter()
+            .filter(|word| !reserved_data(word, markers))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        unreserved(DATA_MARKERS).is_empty(),
+        "unreserved publisher markers: {:?}",
+        unreserved(DATA_MARKERS),
+    );
+    let seeded = DATA_MARKERS
+        .iter()
+        .copied()
+        .filter(|&word| word != ACTIVE_SITE_WORD)
+        .collect::<Vec<_>>();
+    assert_eq!(unreserved(&seeded), [ACTIVE_SITE_WORD]);
+}
+
+pub(crate) fn data_name(word: &str) -> Result<String, String> {
+    let name = format!("data-{word}");
+    if !contract_lower::dataset::is_word(word) {
+        return Err(format!("{name} needs lowercase words separated by hyphens"));
+    }
+    if reserved_data(word, DATA_MARKERS) {
+        return Err(format!(
+            "{name} is reserved by the web host; choose another data word"
+        ));
+    }
+    Ok(name)
 }
 
 pub(crate) fn omitted(id: PropId, value: &str) -> bool {
@@ -289,10 +463,14 @@ pub(crate) fn omitted(id: PropId, value: &str) -> bool {
     }
 }
 pub(crate) fn live(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == PropId::Editable as u16
-            && crate::active::reads_state(plan, b.expr)
+    plan.view_bindings().any(|b| {
+        (b.kind == exact_plan::BindingKind::Prop
+            && matches!(
+                PropId::from_wire(b.id),
+                Some(PropId::Editable | PropId::RetainFocus)
+            )
+            && crate::active::reads_state(plan, b.expr))
+            || (dataset(&b) && crate::active::depends(plan, b.expr))
     })
 }
 
@@ -347,6 +525,24 @@ pub(crate) fn attribute(
     namespace: &str,
     ids: &[String],
 ) -> Result<String, String> {
+    if id == PropId::Dataset {
+        let data: std::collections::BTreeMap<String, String> = serde_json::from_str(
+            value
+                .as_str()
+                .ok_or("dataset needs a record of text values")?,
+        )
+        .map_err(|_| "dataset needs a record of text values")?;
+        let mut out = String::new();
+        for (word, value) in data {
+            let name = data_name(&word)?;
+            if value.contains('\0') {
+                return Err(format!("{name} needs text without NUL"));
+            }
+            let escaped = super::escape(&value).replace('\r', "&#13;");
+            out.push_str(&format!(" {name}=\"{escaped}\""));
+        }
+        return Ok(out);
+    }
     if matches!(
         disposition(id),
         Disposition::Elsewhere(_) | Disposition::Inert(_)
@@ -750,7 +946,7 @@ pub(crate) fn attribute_at(
     (tag, ns): (&str, &str),
     ids: &[String],
 ) -> Result<String, String> {
-    if id == PropId::Value && tag == "select" {
+    if id == PropId::Value && matches!(tag, "select" | "textarea") {
         return Ok(String::new());
     }
     let (site, path) = runner.site_of(node.id).ok_or("property has no plan site")?;

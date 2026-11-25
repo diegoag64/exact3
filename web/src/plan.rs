@@ -39,8 +39,10 @@ pub(crate) struct Facts {
     pub(crate) visit_resource_inputs: Cell<bool>,
     pub(crate) leaf_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) binding_graph: Cell<bool>,
+    pub(crate) hatch_bindings: OnceCell<Vec<usize>>,
     pub(crate) derive_functions: RefCell<BTreeMap<u32, String>>,
     children: OnceCell<ChildrenIndex>,
+    baked_arms: OnceCell<BTreeMap<exact_plan::RegionsId, usize>>,
     route_table: OnceCell<exact_route::Table>,
     /// Guard membership is invariant across route documents.
     pub(crate) name_guards: OnceCell<Vec<(usize, bool)>>,
@@ -57,6 +59,9 @@ pub(crate) struct Facts {
     pub(crate) slots: OnceCell<Vec<u32>>,
     /// Slots a handler's action writes (`active::writable`).
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
+    pub(crate) length_writes: OnceCell<BTreeSet<u32>>,
+    pub(crate) length_stops: OnceCell<crate::bindings::stops::Stops>,
+    pub(crate) fixed_lengths: RefCell<BTreeMap<(u32, u32), Option<exact_plan::Value>>>,
     pub(crate) validation_writes: OnceCell<BTreeSet<u32>>,
     /// Whether any reachable code does arithmetic (`resource::guarded`).
     pub(crate) guarded: OnceCell<bool>,
@@ -71,6 +76,8 @@ pub(crate) struct Facts {
     pub(crate) live_shadow: bool,
     pub(crate) live_length: bool,
     pub(crate) dead_length_arms: OnceCell<BTreeSet<exact_plan::ArmsId>>,
+    pub(crate) height_drag: OnceCell<Option<crate::height_drag::Shape>>,
+    pub(crate) transition_css: Cell<bool>,
     pub(crate) local_insets: Cell<bool>,
     pub(crate) transactional: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
@@ -114,11 +121,80 @@ impl<'p> Plan<'p> {
                 .collect(),
         })
     }
+
+    pub(crate) fn baked_arms(&self) -> &BTreeMap<exact_plan::RegionsId, usize> {
+        self.facts.baked_arms.get_or_init(|| {
+            self.regions
+                .iter()
+                .enumerate()
+                .filter(|(_, region)| region.kind == exact_plan::RegionKind::When)
+                .filter_map(|(id, region)| {
+                    crate::baked_arms::branch(self, region.subject)
+                        .map(|branch| (exact_plan::RegionsId(id as u32), branch))
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn baked_arm(&self, arm: exact_plan::ArmsId) -> bool {
+        let region = self.arm(arm).region;
+        self.baked_arms()
+            .get(&region)
+            .is_none_or(|&index| self.region(region).arms.iter().nth(index) == Some(arm))
+    }
+
+    pub(crate) fn baked_site(&self, node: &exact_plan::NodesRow) -> bool {
+        self.baked_path(node.parent, node.arm)
+    }
+
+    pub(crate) fn baked_path(
+        &self,
+        mut parent: Option<exact_plan::NodesId>,
+        mut arm: Option<exact_plan::ArmsId>,
+    ) -> bool {
+        if self.baked_arms().is_empty() {
+            return true;
+        }
+        loop {
+            if let Some(id) = parent {
+                let node = self.node(id);
+                (parent, arm) = (node.parent, node.arm);
+            } else if let Some(id) = arm {
+                if !self.baked_arm(id) {
+                    return false;
+                }
+                let region = self.region(self.arm(id).region);
+                (parent, arm) = (region.parent, region.arm);
+            } else {
+                return true;
+            }
+        }
+    }
+
+    pub(crate) fn view_nodes(&self) -> impl Iterator<Item = (usize, exact_plan::NodesRow)> + '_ {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(move |(_, node)| self.baked_site(node))
+    }
+
+    pub(crate) fn view_bindings(&self) -> impl Iterator<Item = exact_plan::BindingsRow> + '_ {
+        self.view_nodes()
+            .flat_map(move |(_, node)| node.bindings.iter().map(move |id| self.binding(id)))
+    }
+
+    pub(crate) fn view_handlers(&self) -> impl Iterator<Item = &exact_plan::HandlersRow> + '_ {
+        self.view_nodes()
+            .flat_map(move |(_, node)| node.handlers.iter().map(move |id| self.handler(id)))
+    }
     pub(crate) fn children(
         &self,
         parent: Option<exact_plan::NodesId>,
         arm: Option<exact_plan::ArmsId>,
     ) -> (&[usize], &[usize]) {
+        if arm.is_some_and(|id| !self.baked_arm(id)) {
+            return (&[], &[]);
+        }
         self.facts
             .children
             .get_or_init(|| {

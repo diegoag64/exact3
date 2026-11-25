@@ -15,14 +15,165 @@ enum Source<'a> {
     Declaration(&'a str),
 }
 
+pub(crate) fn authored_data(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
+    if let Some(words) = manifest["data"].as_array() {
+        for word in words.iter().filter_map(serde_json::Value::as_str) {
+            crate::projection::props::data_name(word).map_err(|why| {
+                refusal(
+                    crate::diagnostic::INPUT,
+                    why,
+                    "Rename the word in app.json and Contract",
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn snapshot_data(
+    plan: &Plan,
+    runner: &exact_runner::Runner<()>,
+    route: &str,
+    map: &contract::SourceMap,
+    app: &Path,
+) -> Result<(), Box<Diagnostic>> {
+    use crate::projection::props;
+
+    let mut selected = Plan::new(plan);
+    selected.facts.route_arms = Some(crate::regions::selection(plan, runner));
+    for (site, node) in plan.nodes.iter().enumerate() {
+        if !crate::regions::included(&selected, node.parent, node.arm) {
+            continue;
+        }
+        for binding in node
+            .bindings
+            .iter()
+            .map(|id| plan.binding(id))
+            .filter(props::dataset)
+        {
+            let scope = props::site_scope(plan, node.parent, node.arm);
+            let diagnostic = |why: String| {
+                let mut diagnostic = refusal(
+                    STATIC,
+                    why,
+                    format!("Make the value constant here or remove {route:?} from web.url_states"),
+                );
+                diagnostic.range = provenance::range(map, site, app).ok();
+                Box::new(diagnostic)
+            };
+            let words =
+                crate::expr::dataset::snapshot_words(plan, binding.expr, scope).map_err(|why| {
+                    diagnostic(format!(
+                        "Data attributes on snapshot route {route:?}: {why}"
+                    ))
+                })?;
+            if !words.is_empty() {
+                let words = words
+                    .iter()
+                    .map(|word| format!("{word:?}"))
+                    .collect::<Vec<_>>();
+                return Err(diagnostic(format!(
+                    "{} on snapshot route {route:?} must be constant",
+                    words.join(", "),
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn omit_native_hatch_props(plan: &mut exact_plan::Plan) {
+    use crate::projection::props;
+    use exact_kernel::PropId;
+    use exact_plan::BindingKind;
+
+    if plan.hatches.is_empty() {
+        return;
+    }
+    let mut omitted = Vec::new();
+    for node in plan.nodes.iter() {
+        let hatch = node
+            .bindings
+            .iter()
+            .map(|id| plan.binding(id))
+            .find(props::hatch);
+        if let Some(hatch) = hatch.filter(|h| {
+            props::hatch_word(plan, h.expr).is_some_and(|word| !plan.handles_hatch(word, "web"))
+        }) {
+            for id in node.bindings.iter() {
+                let binding = plan.binding(id);
+                if binding.kind == BindingKind::Prop && binding.id == PropId::NativeViewProps as u16
+                {
+                    omitted.push((id, hatch));
+                }
+            }
+        }
+    }
+    for (id, hatch) in omitted {
+        // Keep binding indices stable for the source map and the other rows on the node.
+        plan.bindings.to_mut()[id.0 as usize] = hatch;
+    }
+}
+
+fn authored_hatches(
+    plan: &Plan,
+    manifest: &serde_json::Value,
+    map: &contract::SourceMap,
+    app: &Path,
+    census: &mut crate::census::Census,
+) {
+    use crate::projection::props;
+    for (site, node) in plan.view_nodes() {
+        for binding in node
+            .bindings
+            .iter()
+            .map(|id| plan.binding(id))
+            .filter(props::hatch)
+        {
+            let word = props::hatch_word(plan, binding.expr);
+            let (message, fix) = match word {
+                Some(word) if plan.handles_hatch(word, "web") => {
+                    let hosts = manifest["hatches"]
+                        .get(word)
+                        .and_then(serde_json::Value::as_array)
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(serde_json::Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_else(|| "all app hosts, including web".into());
+                    (
+                        format!("Hatch {word:?} declares adapters for {hosts}; the static web publisher has no web adapter"),
+                        "Remove web from this hatch's manifest hosts to publish the authored element, or use a web host with its adapter",
+                    )
+                }
+                Some(_) => continue,
+                None => (
+                    "A hatch needs its literal manifest word".into(),
+                    "Use a manifest hatch word as a literal",
+                ),
+            };
+            let mut diagnostic = refusal(STATIC, message, fix);
+            diagnostic.range = provenance::range(map, site, app).ok();
+            census.refusals.insert(
+                (format!("node:{site}"), diagnostic.message.clone()),
+                diagnostic,
+            );
+        }
+    }
+}
+
 pub(crate) fn admit(
     plan: &Plan,
+    manifest: &serde_json::Value,
     map: &contract::SourceMap,
     app: &Path,
     snapshot: bool,
     shadow_candidate: bool,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
+    authored_hatches(plan, manifest, map, app, census);
     if let Err((name, why)) =
         crate::resource::sources::viewport_admit(plan, census.fragment.is_some())
     {
@@ -34,9 +185,10 @@ pub(crate) fn admit(
     if !live && (snapshot || !shadow_candidate) {
         admit_static(plan, map, app, census)?;
     }
-    let unsupported_surface = plan.nodes.iter().position(|n| {
-        n.surface.is_some()
-            && ((snapshot || census.fragment.is_some()) || !plan.facts.drawings.admits(plan, &n))
+    let unsupported_surface = plan.view_nodes().find_map(|(id, n)| {
+        (n.surface.is_some()
+            && ((snapshot || census.fragment.is_some()) || !plan.facts.drawings.admits(plan, &n)))
+        .then_some(id)
     });
     let requirements = [
         (
@@ -97,13 +249,18 @@ pub(crate) fn admit_static(
     app: &Path,
     census: &mut crate::census::Census,
 ) -> Result<(), Box<Diagnostic>> {
-    for (site, node) in plan.nodes.iter().enumerate() {
+    for (site, node) in plan.view_nodes() {
         let active = !node.handlers.is_empty()
             || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-                !crate::projection::props::native_focus_hint(&b)
+                !crate::projection::props::inert_binding(&b)
+                    && !crate::projection::props::dataset(&b)
+                    && !crate::bindings::fixed_length(plan, &b)
                     && crate::active::reads_state(plan, b.expr)
             });
-        if active && repeated(plan, node.parent, node.arm) {
+        if active
+            && repeated(plan, node.parent, node.arm)
+            && !crate::bindings::dead_length_site(plan, &node)
+        {
             let d = refusal(
                 crate::diagnostic::REPEATED,
                 format!("Node {site} is an active site inside a repeated region"),
@@ -116,9 +273,10 @@ pub(crate) fn admit_static(
         }
     }
     for region in &plan.regions {
-        if [region.subject, region.key]
-            .iter()
-            .any(|code| crate::active::reads_state(plan, *code))
+        if plan.baked_path(region.parent, region.arm)
+            && [region.subject, region.key]
+                .iter()
+                .any(|code| crate::active::reads_state(plan, *code))
         {
             let d = reject("mutable region structure", None, map, app);
             census
@@ -186,3 +344,7 @@ pub(crate) fn repeated(
         region.kind == exact_plan::RegionKind::Each || repeated(plan, region.parent, region.arm)
     })
 }
+
+#[cfg(test)]
+#[path = "../tests/support/hatch-plan.rs"]
+mod hatch_plan_tests;

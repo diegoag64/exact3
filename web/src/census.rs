@@ -8,12 +8,15 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(crate) struct Census {
     pub(crate) drawings: crate::drawing::Drawings,
+    pub(crate) length_stops: crate::bindings::stops::Stops,
     pub(crate) authored_tab_keys: BTreeSet<u32>,
     pub layout_defaults: crate::projection::styles::LayoutDefaults,
     pub editable_button_layout: bool,
     pub input: bool,
     pub(crate) view_functions: crate::shapes::ViewFunctions,
     pub(crate) member_tables: Option<String>,
+    pub(crate) row_markup: Option<std::rc::Rc<crate::markup::row::Bake>>,
+    pub(crate) row_tables: BTreeSet<u32>,
     pub events_multiple: bool,
     pub(crate) list_windows: crate::list_window::Selection,
     pub(crate) window_drafts: bool,
@@ -227,7 +230,7 @@ impl Census {
             .iter()
             .filter(|(k, classes)| k.starts_with("handler ") && !classes.contains("build"))
             .count();
-        let planned = if plan.facts.route_arms.is_some() {
+        let planned = if plan.facts.route_arms.is_some() || !plan.baked_arms().is_empty() {
             crate::regions::handler_count(plan)
         } else {
             plan.handlers.len()
@@ -273,7 +276,7 @@ impl Census {
     pub fn plan(&mut self, plan: &Plan) {
         self.visit_excluded.take();
         for node in plan.nodes.iter() {
-            let dead = crate::bindings::dead_length_site(plan, &node);
+            let dead = !plan.baked_site(&node) || crate::bindings::dead_length_site(plan, &node);
             for key in node
                 .handlers
                 .iter()

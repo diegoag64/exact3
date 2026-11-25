@@ -1,4 +1,6 @@
-//! Constant reader pieces lower into the same elements and rows as ordinary text.
+//! Reader pieces lower into the same elements and rows as ordinary text.
+#[path = "markup-row.rs"]
+pub(crate) mod row;
 use crate::{
     lowering::Expr,
     plan::Plan,
@@ -57,7 +59,7 @@ impl Node {
             self.tag
         )
     }
-    fn row(&self, site: usize, serial: &mut usize) -> String {
+    fn row(&self, site: usize, serial: &mut usize, suffix: &str) -> String {
         let n = *serial;
         *serial += 1;
         let content = if let Some(text) = &self.text {
@@ -67,13 +69,13 @@ impl Node {
                 "children:[{}]",
                 self.children
                     .iter()
-                    .map(|c| c.row(site, serial))
+                    .map(|c| c.row(site, serial, suffix))
                     .collect::<Vec<_>>()
                     .join(",")
             )
         };
         format!(
-            "{{tag:{},key:'m{site}-{n}'+k,attrs:{},{content}}}",
+            "{{tag:{},key:'m{site}-{n}'{suffix},attrs:{},{content}}}",
             quote(self.tag),
             serde_json::to_string(&self.attrs).unwrap()
         )
@@ -91,12 +93,18 @@ impl Content {
             .collect()
     }
     pub(crate) fn rows(&self, site: usize) -> String {
+        self.descriptors(site, "+k")
+    }
+    fn data(&self, site: usize) -> String {
+        self.descriptors(site, "")
+    }
+    fn descriptors(&self, site: usize, suffix: &str) -> String {
         let mut serial = 0;
         format!(
             "[{}]",
             self.nodes
                 .iter()
-                .map(|n| n.row(site, &mut serial))
+                .map(|n| n.row(site, &mut serial, suffix))
                 .collect::<Vec<_>>()
                 .join(",")
         )
@@ -109,8 +117,18 @@ fn append(nodes: &mut Vec<Node>, paragraph: Option<usize>) -> &mut Vec<Node> {
     }
 }
 pub(crate) fn content(plan: &Plan, site: usize) -> Result<Option<Content>, String> {
+    let Some(text) = text_binding(plan, NodesId(site as u32))? else {
+        return Ok(None);
+    };
+    let Expr::Text(source) = crate::lowering::lower(plan, text.expr)?.value else {
+        return Err("markup needs constant text; lower its reader pieces before publishing".into());
+    };
+    parse(&source).map(Some)
+}
+
+fn text_binding(plan: &Plan, site: NodesId) -> Result<Option<exact_plan::BindingsRow>, String> {
     let binding = |prop| {
-        plan.node(NodesId(site as u32))
+        plan.node(site)
             .bindings
             .iter()
             .map(|b| plan.binding(b))
@@ -123,12 +141,14 @@ pub(crate) fn content(plan: &Plan, site: usize) -> Result<Option<Content>, Strin
     {
         return Err("markup needs the constant markdown reader".into());
     }
-    let text = binding(PropId::Text).ok_or("markup needs text")?;
-    let Expr::Text(source) = crate::lowering::lower(plan, text.expr)?.value else {
-        return Err("markup needs constant text; lower its reader pieces before publishing".into());
-    };
+    binding(PropId::Text)
+        .map(Some)
+        .ok_or_else(|| "markup needs text".into())
+}
+
+fn parse(source: &str) -> Result<Content, String> {
     let (mut nodes, mut paragraph, mut start) = (vec![], None, true);
-    for piece in exact_markdown::pieces(&source) {
+    for piece in exact_markdown::pieces(source) {
         let exact_markdown::Piece {
             text,
             scale,
@@ -236,5 +256,5 @@ pub(crate) fn content(plan: &Plan, site: usize) -> Result<Option<Content>, Strin
             }
         }
     }
-    Ok(Some(Content { nodes }))
+    Ok(Content { nodes })
 }

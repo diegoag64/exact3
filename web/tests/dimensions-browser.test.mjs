@@ -1,5 +1,5 @@
 import {afterAll, beforeAll, expect, test} from 'bun:test';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {cdpBrowser} from '../../tools/browser/launch.mjs';
@@ -12,24 +12,34 @@ const feature = {orientation:'vertical', offset:480, maskLength:40};
 const metrics = {width:1000, height:800, deviceScaleFactor:1, mobile:false, displayFeature:feature};
 const {displayFeature, ...oneSegment} = metrics;
 const insets = {top:11, right:13, bottom:17, left:19};
-let temp, browser, server, matrix, bindings, pages, contexts;
+let temp, browser, server, matrix, bindings, pages, contexts, writerSeeds;
 const documents = new Map();
 
 beforeAll(async () => {
   temp = mkdtempSync(resolve(tmpdir(), 'exact-dimensions-'));
   const matrixPath = resolve(temp, 'matrix.json'), bindingsPath = resolve(temp, 'bindings.json');
   const pagesPath = resolve(temp, 'pages.json'), contextsPath = resolve(temp, 'contexts.json');
-  const child = Bun.spawn(['cargo', 'test', '-q', '-p', 'exact-static-web', '--test', 'dimensions', '--', '--nocapture'], {
-    cwd:root, env:{...process.env, EXACT_DIMENSION_MATRIX:matrixPath, EXACT_DIMENSION_BINDINGS:bindingsPath, EXACT_DIMENSION_PAGES:pagesPath, EXACT_DIMENSION_CONTEXTS:contextsPath},
-    stdout:'inherit', stderr:'inherit',
-  });
-  expect(await child.exited, 'generated dimension publications').toBe(0);
+  const sheetPath = resolve(temp, 'sheet');
+  const seedsPath = resolve(temp, 'writer-seeds.json');
+  mkdirSync(sheetPath);
+  const env = {...process.env, EXACT_DIMENSION_MATRIX:matrixPath, EXACT_DIMENSION_BINDINGS:bindingsPath,
+    EXACT_DIMENSION_PAGES:pagesPath, EXACT_DIMENSION_CONTEXTS:contextsPath, EXACT_DIMENSION_SHEET:sheetPath,
+    EXACT_DIMENSION_WRITER_SEEDS:seedsPath};
+  for (const args of [['--test', 'dimensions'], ['--lib', 'asynchronous_writers_keep_length_choices_live']]) {
+    const child = Bun.spawn(['cargo', 'test', '--locked', '-q', '-p', 'exact-static-web', ...args, '--', '--nocapture'], {
+      cwd:root, env, stdout:'inherit', stderr:'inherit',
+    });
+    expect(await child.exited, 'generated dimension publications for ' + args.join(' ')).toBe(0);
+  }
   matrix = JSON.parse(readFileSync(matrixPath, 'utf8'));
   bindings = JSON.parse(readFileSync(bindingsPath, 'utf8'));
   pages = JSON.parse(readFileSync(pagesPath, 'utf8'));
   contexts = JSON.parse(readFileSync(contextsPath, 'utf8'));
+  writerSeeds = JSON.parse(readFileSync(seedsPath, 'utf8'));
   server = Bun.serve({port:0, fetch(request) {
-    const html = documents.get(new URL(request.url).pathname);
+    const path = new URL(request.url).pathname;
+    if (path === '/reply') return Response.json(request.method === 'POST' ? true : [true]);
+    const html = documents.get(path);
     return new Response(html, {
       status:html === undefined ? 404 : 200,
       headers:{'content-type':'text/html; charset=utf-8', 'cache-control':'no-store'},
@@ -64,6 +74,8 @@ async function page(html, check, cold = false, geometry = metrics, touch = false
       globalThis.errors=[];
       addEventListener('error',e=>errors.push(e.message));
       globalThis.dimensionWork=0;
+      const request = fetch;
+      globalThis.fetch = (url, options) => request(url === 'https://dimensions.example/reply' ? '/reply' : url, options);
     `});
     await send('Page.navigate', {url:new URL(path, server.url).href});
     await fixtureReady({evaluate}, path, "document.readyState==='complete' && !!document.querySelector('[data-testid=holder]')");
@@ -83,11 +95,18 @@ function computed(probes) {
   const ruler = document.createElement('div');
   ruler.style.cssText = 'position:absolute;width:0;height:0;padding:0;border:0;';
   holder.appendChild(ruler);
-  const values = probes.map(({id, css}) => {
+  const values = probes.map(({id, css, initial}) => {
     const node = document.querySelector('[data-testid="' + id + '"]');
     if (!node) return {id, value:'missing'};
     if (node instanceof HTMLElement) node.style.position = 'absolute';
     const value = getComputedStyle(node).getPropertyValue(css);
+    if (initial) {
+      const saved = node.style.cssText;
+      node.style.setProperty(css, 'initial');
+      const browserInitial = getComputedStyle(node).getPropertyValue(css);
+      node.style.cssText = saved;
+      return {id, value, initial:browserInitial};
+    }
     if (/^-?(\d*\.)?\d+px$/.test(value)) return {id, value, pixels:parseFloat(value)};
     ruler.style.left = '';
     ruler.style.left = value;
@@ -99,8 +118,12 @@ function computed(probes) {
 }
 
 function differences(probes, values) {
-  return probes.flatMap(({id, pixels}, i) => {
+  return probes.flatMap(({id, pixels, initial}, i) => {
     const got = values[i];
+    if (initial) {
+      return got?.initial && got.value === got.initial ? [] :
+        [id + ': expected the row’s initial value, observed ' + JSON.stringify(got)];
+    }
     if (typeof got?.pixels === 'number' && Math.abs(got.pixels - pixels) < 0.06) return [];
     return [id + ': expected ' + pixels + 'px, observed ' + JSON.stringify(got)];
   });
@@ -171,11 +194,103 @@ async function idle(e, event, change) {
   return (performance.now() - start).toFixed(1);
 }
 
+const readSheet = e => e("getComputedStyle(document.getElementById('note-sheet')).height");
+const sheet = (mode, name) => readFileSync(resolve(temp, 'sheet', `${mode}-${name}.html`), 'utf8');
+
+async function watchSheet(e) {
+  await e(`{
+    globalThis.styleWrites = [];
+    new MutationObserver(records => styleWrites.push(...records.map(r => r.target.dataset.testid)))
+      .observe(document.querySelector('[data-testid=holder]'), {subtree:true, attributes:true, attributeFilter:['style']});
+  }`);
+}
+
+async function checkSheetTurn(e, action, expected, writes, seed = false) {
+  await reset(e);
+  const start = performance.now();
+  await click(e, action);
+  if (seed) {
+    await e("{const node=document.getElementById('note-sheet');node.setAttribute('style',node.getAttribute('style'));}");
+  }
+  await settle(e);
+  expect(await readSheet(e), 'computed sheet height').toBe(expected);
+  expect(await e('styleWrites'), 'sheet style writes').toEqual(writes);
+  return (performance.now() - start).toFixed(1);
+}
+
 for (const mode of modes) {
+  test(`${mode} an unbound sheet writer leaves the cold height in place`, async () => {
+    const document = contexts[`${mode}-unbound-sheet`];
+    expect(await page(document, readSheet, true)).toBe('400px');
+    expect(await page(document, readSheet)).toBe('400px');
+  });
+
+  test(`${mode} the sheet settles at both cold heights with one style write per change`, async () => {
+    const short = await page(sheet(mode, '200'), readSheet, true);
+    const tall = await page(sheet(mode, '400'), readSheet, true);
+    expect([short, tall]).toEqual(['200px', '400px']);
+    expect(await page(sheet(mode, '200'), readSheet)).toBe(short);
+    const check = async (e, size) => {
+      expect(await readSheet(e)).toBe(tall);
+      expect(await e("document.querySelectorAll('[data-testid^=retained-]').length")).toBe(size);
+      await watchSheet(e);
+      const collapse = await checkSheetTurn(e, 'collapse', short, ['note-sheet']);
+      const refuse = await checkSheetTurn(e, 'refuse', short, []);
+      expect(await e("document.querySelector('[data-testid=turns]').textContent")).toBe('0');
+      await reset(e);
+      const dropStart = performance.now();
+      await e(`{
+        const button=document.querySelector('[data-testid=expand]');
+        const parent=button.parentNode, next=button.nextSibling;
+        button.remove();
+        button.click();
+        parent.insertBefore(button,next);
+      }`);
+      await settle(e);
+      expect(await readSheet(e)).toBe(short);
+      expect(await e('styleWrites')).toEqual([]);
+      const dropped = (performance.now() - dropStart).toFixed(1);
+      const quiet = await checkSheetTurn(e, 'quiet', short, []);
+      expect(await e("document.querySelector('[data-testid=turns]').textContent")).toBe('1');
+      const expand = await checkSheetTurn(e, 'expand', tall, ['note-sheet']);
+      const repeat = await checkSheetTurn(e, 'expand', tall, []);
+      return {collapse, refuse, dropped, quiet, expand, repeat};
+    };
+    await page(sheet(mode, '400'), e => check(e, 0));
+    await page(sheet(mode, 'imported'), e => check(e, 0));
+    await page(sheet(mode, '350'), async e => {
+      expect(await readSheet(e)).toBe('350px');
+      await watchSheet(e);
+      await checkSheetTurn(e, 'quiet', '350px', []);
+      await checkSheetTurn(e, 'collapse', short, ['note-sheet']);
+    });
+    for (const shell of shells) {
+      for (const size of [8, 64]) {
+        const ms = await page(sheet(mode, `${shell}-${size}`), e => check(e, size));
+        console.info(`SHEET_WORK ${mode} ${shell} retained=${size} writes=1/0/0/0/1/0 ms=${JSON.stringify(ms)}`);
+      }
+    }
+    await page(sheet(mode, 'wrong-stop'), async e => {
+      await watchSheet(e);
+      await expect(checkSheetTurn(e, 'collapse', short, ['note-sheet'])).rejects.toThrow('computed sheet height');
+      expect(await readSheet(e)).toBe('240px');
+      console.info(`SHEET_SEED ${mode} expected 200px, observed 240px`);
+    });
+    await page(sheet(mode, '400'), async e => {
+      await watchSheet(e);
+      await expect(checkSheetTurn(e, 'collapse', short, ['note-sheet'], true)).rejects.toThrow('sheet style writes');
+      expect(await e('styleWrites')).toEqual(['note-sheet', 'note-sheet']);
+      console.info(`SHEET_SEED ${mode} expected one style write, observed two`);
+    });
+  }, 30000);
+
   test(`${mode} schema dimensions agree with the kernel in Chromium`, async () => {
+    const forms = new Map();
     let accepted = 0;
     const mismatch = [];
     for (const {form, segmented, html, probes} of matrix[mode]) {
+      if (!forms.has(form)) forms.set(form, []);
+      forms.get(form).push(segmented);
       accepted += probes.length;
       mismatch.push(...differences(probes, await matrixValues(html, probes, segmented ? metrics : oneSegment)));
       if (form === 'segment') {
@@ -183,7 +298,10 @@ for (const mode of modes) {
       }
       expect(html.includes('--exact-safe-area-inset-left:env(')).toBe(form === 'local' || form === 'fallback-local');
     }
-    expect(accepted).toBeGreaterThanOrEqual(650);
+    for (const [form, geometries] of forms) {
+      expect(geometries, `${form} must run with the segment present and absent`).toEqual([true, false]);
+    }
+    expect(accepted).toBeGreaterThanOrEqual(1050);
     expect(mismatch).toEqual([]);
     console.info(`DIMENSION_CHROMIUM ${mode} accepted=${accepted}`);
   }, 120000);
@@ -216,20 +334,26 @@ for (const mode of modes) {
   });
 
   test(`${mode} a length at end of input preserves the following declaration`, async () => {
-    for (const [css, expected] of [['width',19],['height',37],['min-width',19],['padding-left',19]]) {
+    for (const css of ['width','height','min-width','padding-left']) {
       for (const bound of [false,true]) {
         const document = contexts[`${mode}-eof-${css}-comment-${bound}`];
-        const sibling = css === 'height' ? 'min-height' : 'height';
+        const sibling = css === 'height' ? 'padding-left' : 'height';
+        const message = `${css} from ${bound ? 'bound writer' : 'style attribute'} with the following ${sibling}`;
         const read = e => e(`(()=>{const style=getComputedStyle(document.querySelector('[data-testid=eof]'));
           return [style.getPropertyValue('${css}'),style.getPropertyValue('${sibling}') ]})()`);
-        await page(document, async e => {
+        const check = html => page(html, async e => {
           if (bound) {
-            expect(await read(e)).toEqual([css === 'height' ? '31px' : '30px', '31px']);
+            expect(await read(e)).toEqual(['30px', '31px']);
             await click(e, 'toggle');
           }
-          expect(await read(e), `${css} from ${bound ? 'bound writer' : 'style attribute'} with the following height`)
-            .toEqual([expected + 'px', '37px']);
+          expect(await read(e), message).toEqual(['19px', '37px']);
         }, !bound);
+        await check(document);
+        if (css === 'height') {
+          const lead = bound ? '?"' : 'style="';
+          const seeded = once(document, lead + 'height:env(safe-area-inset-left, 8px) /* open*/;', lead);
+          await expect(check(seeded)).rejects.toThrow(message);
+        }
       }
     }
   });
@@ -249,6 +373,83 @@ for (const mode of modes) {
   });
 
   const readWidth = (e, id) => e(`document.querySelector('[data-testid=${id}]')?.getBoundingClientRect().width ?? null`);
+
+  test(`${mode} an ordinary loop renders its immutable width`, async () => {
+    const read = e => e(`[...document.querySelectorAll('[data-testid=fixed-row]')].map(n=>n.getBoundingClientRect().width)`);
+    const document = contexts[`${mode}-fixed-repeat`];
+    const cold = await page(document, read, true);
+    expect(cold).toEqual([30, 30]);
+    expect(await page(document, read)).toEqual(cold);
+  });
+
+  test(`${mode} arithmetic over an unwritten slot renders the same width cold and live`, async () => {
+    const read = e => readWidth(e, 'length');
+    for (const live of [false,true]) {
+      const document = contexts[`${mode}-arithmetic-${live}`];
+      expect(await page(document, read, true)).toBe(13);
+      await page(document, async e => {
+        if (live) await fixtureReady({evaluate:e}, 'timer', "document.querySelector('[data-testid=tick]').textContent === '1'");
+        expect(await read(e)).toBe(13);
+      });
+    }
+  });
+
+  test(`${mode} a known option constructor selects its own length arm`, async () => {
+    const read = e => readWidth(e, 'length');
+    for (const kind of ['arithmetic','writable','derived','interpolated','trapping']) {
+      const initial = contexts[`${mode}-option-${kind}-0`];
+      const rebuilt = contexts[`${mode}-option-${kind}-1`];
+      const cold = [await page(initial, read, true), await page(rebuilt, read, true)];
+      expect(cold).toEqual([30,60]);
+      await page(initial, async e => {
+        expect(await read(e)).toBe(cold[0]);
+        await click(e, 'toggle');
+        expect(await read(e)).toBe(cold[1]);
+        if (kind === 'trapping') {
+          await click(e, 'refuse');
+          await settle(e);
+          expect(await e("document.querySelector('[data-testid=count]').textContent")).toBe('1');
+          expect(await read(e)).toBe(cold[1]);
+        }
+      });
+    }
+  });
+
+  test(`${mode} an alias shares the enclosing length choice`, async () => {
+    const query = e => readWidth(e, 'length');
+    for (const prefix of ['alias', 'alias-equality']) {
+      const documents = [false,true].map(flag => contexts[`${mode}-${prefix}-true-${flag}`]);
+      const cold = [];
+      for (const document of documents) cold.push(await page(document, query, true));
+      expect(cold).toEqual([20,12]);
+      await page(documents[0], async e => {
+        expect(await query(e)).toBe(cold[0]);
+        await click(e, 'toggle');
+        expect(await query(e)).toBe(cold[1]);
+        await click(e, 'toggle');
+        expect(await query(e)).toBe(cold[0]);
+      });
+    }
+  });
+
+  for (const writer of ['handler','timer','continuation','result','resource']) {
+    test(`${mode} a length follows its ${writer} writer`, async () => {
+      const document = pages[`${mode}-writer-${writer}`];
+      const refusal = `${writer} changed the state without changing the width`;
+      const follow = html => page(html, async e => {
+        expect(await readWidth(e, 'length')).toBe(30);
+        await click(e, 'start');
+        await fixtureReady({evaluate:e}, writer, "document.querySelector('[data-testid=state]').textContent === 'true'");
+        expect(await e('errors')).toEqual([]);
+        expect(await readWidth(e, 'length'), refusal).toBe(60);
+      });
+      expect(await page(document, e => readWidth(e, 'length'), true)).toBe(30);
+      await follow(document);
+      if (['timer','continuation','result'].includes(writer)) {
+        await expect(follow(writerSeeds[`${mode}-writer-${writer}`])).rejects.toThrow(refusal);
+      }
+    }, 30000);
+  }
 
   test(`${mode} enclosing choices and immutable lengths agree with cold publications`, async () => {
     for (const [kind, count] of [['immutable',1],['enclosing',1],['enclosing',3]]) {
@@ -320,11 +521,17 @@ for (const mode of modes) {
 
   test(`${mode} a flat or windowed list row updates its length`, async () => {
     const read = e => readWidth(e, 'list-row');
-    for (const kind of ['flat','window','wrapped-window']) {
+    const failures = [];
+    for (const kind of ['flat','window','wrapped-window','projected','projected-row']) {
       const initial = contexts[`${mode}-list-${kind}-false`];
+      const cold = await page(initial, read, true);
       const rebuilt = await page(contexts[`${mode}-list-${kind}-true`], read, true);
+      if (cold !== 30 || rebuilt !== 60) {
+        failures.push(`${kind} cold row widths should be 30px and 60px, observed ${cold} and ${rebuilt}`);
+        continue;
+      }
       await page(initial, async e => {
-        expect(await read(e)).toBe(30);
+        expect(await read(e)).toBe(cold);
         await click(e, 'toggle');
         expect(await read(e)).toBe(rebuilt);
         expect(rebuilt).toBe(60);
@@ -332,6 +539,7 @@ for (const mode of modes) {
         expect(await read(e)).toBe(30);
       });
     }
+    expect(failures).toEqual([]);
   });
 
   test(`${mode} an initially hidden bound length agrees with a fresh publication`, async () => {

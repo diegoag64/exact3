@@ -94,8 +94,14 @@ pub(crate) fn sites(
         program: table.selection_program()?,
         rows: BTreeMap::new(),
     };
-    let sites = (0..plan.nodes.len())
-        .map(|id| {
+    let mut sites = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(id, node)| {
+            if !plan.baked_site(&node) {
+                return Ok(serde_json::Value::Null);
+            }
             let at = table
                 .get(0, id as u64)
                 .ok_or("A node has no development site; rebuild the mapped plan")?;
@@ -111,9 +117,6 @@ pub(crate) fn sites(
                 let row = exact_kernel::StyleId::BoxShadow;
                 site["style_css"] =
                     serde_json::json!({row.name(): crate::projection::styles::css_name(row)});
-            }
-            if id == 0 && !modes.is_empty() {
-                site["modes"] = std::mem::take(&mut modes).into();
             }
             let mut selections = serde_json::Map::new();
             for row in exact_kernel::StyleId::ALL {
@@ -137,7 +140,11 @@ pub(crate) fn sites(
             }
             Ok(site)
         })
-        .collect::<Result<_, String>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
+    if !modes.is_empty() {
+        // Keep document metadata beside the site slots, including in live edits.
+        sites.push(serde_json::json!({ "modes": modes }));
+    }
     Ok((sites, programs))
 }
 

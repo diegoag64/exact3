@@ -7,6 +7,9 @@ use exact_kernel::{Kernel, NodeRef, NodeType, PropId, StyleId};
 use exact_plan::{ArmsId, NodesId};
 use exact_runner::Runner;
 use std::{collections::BTreeMap, path::Path};
+#[cfg(test)]
+#[path = "length_writer_tests.rs"]
+mod length_writer_tests;
 #[path = "nodes.rs"]
 pub(crate) mod nodes;
 #[cfg(test)]
@@ -47,6 +50,7 @@ pub(crate) struct Page {
     pub(crate) window_baked: bool,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
+    pub drag_style: String,
     pub covered: bool,
     pub split_style: String,
     pub grouped_style: String,
@@ -84,6 +88,7 @@ pub(crate) fn record_region_link(links: &mut Vec<String>, href: &str) {
 }
 
 struct Context<'a> {
+    row_markup: Option<&'a crate::markup::row::Bake>,
     plan: &'a crate::plan::Plan<'a>,
     map: &'a contract::SourceMap,
     app: &'a Path,
@@ -238,7 +243,26 @@ pub(crate) fn project(
     live: bool,
     style_candidate: bool,
 ) -> Result<Page, Box<Diagnostic>> {
-    let mut plan = crate::plan::Plan::new(runner.plan());
+    project_plan(
+        crate::plan::Plan::new(runner.plan()),
+        runner,
+        map,
+        app,
+        routes,
+        census,
+        (live, style_candidate),
+    )
+}
+
+fn project_plan<'p>(
+    mut plan: crate::plan::Plan<'p>,
+    runner: &'p Runner<()>,
+    map: &'p contract::SourceMap,
+    app: &Path,
+    routes: &[(String, String)],
+    census: &mut crate::census::Census,
+    (live, style_candidate): (bool, bool),
+) -> Result<Page, Box<Diagnostic>> {
     plan.idref_sources = Some(map);
     plan.facts.development = census.development;
     plan.facts.drawings = census.drawings.clone();
@@ -307,7 +331,9 @@ pub(crate) fn project(
         page.split_style = crate::routes::split::style(plan);
         page.covered = true;
     }
+    let row_markup = census.row_markup.clone();
     let mut context = Context {
+        row_markup: row_markup.as_deref(),
         plan,
         map,
         app,
@@ -399,6 +425,7 @@ pub(crate) fn project(
             if plan.facts.development && crate::resource::sources::platforms(plan) {
                 page.activation = crate::turn_work::rows(&page.activation).map_err(unsupported)?;
             }
+            crate::markup::row::finish(context.census, &mut page);
         }
     } else if literal_mode.is_none() {
         page.activation = page
@@ -406,6 +433,7 @@ pub(crate) fn project(
             .script(plan, context.census)
             .map_err(unsupported)?;
     }
+    page.html.push_str(crate::control::retain_focus(plan));
     if !page.shape_data.is_empty() {
         page.html.push_str(&page.shape_data);
     }
@@ -630,6 +658,7 @@ fn emit_checked(
     mut collect_links: bool,
 ) -> Result<(), Box<Diagnostic>> {
     let Context {
+        row_markup,
         plan,
         map,
         app,
@@ -725,7 +754,22 @@ fn emit_checked(
     };
     let (tag, namespace) = nodes::element(kind, node.props)
         .map_err(|e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone()))?;
-    let markup = crate::markup::content(plan, site.0 as usize).map_err(unsupported)?;
+    let row = row_markup
+        .map(|bake| {
+            bake.content(
+                site.0 as usize,
+                node.props.str(PropId::Text).unwrap_or_default(),
+            )
+        })
+        .transpose()
+        .map_err(unsupported)?
+        .flatten();
+    let constant = if row.is_none() {
+        crate::markup::content(plan, site.0 as usize).map_err(unsupported)?
+    } else {
+        None
+    };
+    let markup = row.or(constant.as_ref());
     let heading = heading_tag(node.props).map_err(|e| unsupported(e).range(range.clone()))?;
     let tag = heading.as_deref().unwrap_or(tag);
     page.destructive_ink |= tag == "button"
@@ -765,6 +809,9 @@ fn emit_checked(
     if *live && crate::mode::has_pin(plan, site) && crate::mode::folded(plan, site).is_none() {
         let tuple = crate::mode::words(plan, runner.tuple_at(node.id)).join(" ");
         attrs.push_str(&format!(" data-exact-mode=\"{}\"", escape(&tuple)));
+    }
+    if crate::height_drag::target(plan, site) {
+        attrs.push_str(" data-exact-height-target");
     }
     if census.pointer.marks(site.0) {
         attrs.push_str(&format!(" data-exact-pointer=\"{}\"", site.0));
@@ -975,7 +1022,7 @@ fn emit_checked(
             census,
         )
     {
-        attrs.push_str(&format!(" data-x=\"{}\"", site.0));
+        attrs.push_str(&format!(" data-{}=\"{}\"", props::ACTIVE_SITE_WORD, site.0));
     }
     attrs.push_str(&nodes::extra_attributes(node, runner.kernel()));
     if window.is_some() && node.props.str(PropId::AccessibilityRole).is_none() {
@@ -1095,7 +1142,9 @@ fn emit_checked(
         page.html.push_str(&format!("</{tag}>"));
         return Ok(());
     }
-    if let Some(markup) = markup {
+    if tag == "textarea" {
+        crate::control::textarea_markup(&mut page.html, node.props.str(PropId::Value));
+    } else if let Some(markup) = markup {
         let links = collect_links.then_some(&mut page.region_links);
         page.html
             .push_str(&markup.html(live.then_some(site.0 as usize), links));

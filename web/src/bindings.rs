@@ -1,9 +1,13 @@
 //! Build-time input sets bound the walk before it enters a retained subtree.
 use crate::{expr::Scope, plan::Plan};
-use exact_plan::{ArmsId, Code, NodesId, Opcode};
+use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode};
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "binding-constants.rs"]
+mod constants;
 #[path = "binding-members.rs"]
 mod members;
+#[path = "binding-stops.rs"]
+pub(crate) mod stops;
 #[path = "binding-styles.rs"]
 pub(crate) mod styles;
 
@@ -18,20 +22,57 @@ pub(crate) fn live_length(plan: &Plan, binding: &exact_plan::BindingsRow) -> boo
     length(binding) && crate::active::depends(plan, binding.expr)
 }
 
+fn length_writes<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<u32> {
+    plan.facts.length_writes.get_or_init(|| {
+        let scheduled = plan
+            .timers
+            .iter()
+            .map(|timer| timer.action)
+            .chain(plan.mutations.iter().filter_map(|mutation| mutation.then))
+            .flat_map(|action| plan.action(action).writes.iter())
+            .map(|write| plan.write(write).slot);
+        // Resource values have their own table. Mutation replies also write a slot.
+        let delivered = plan.mutations.iter().map(|mutation| mutation.slot);
+        crate::active::writable(plan)
+            .iter()
+            .copied()
+            .chain(
+                scheduled
+                    .chain(delivered)
+                    .chain(
+                        [plan.router, plan.locale, plan.format]
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .map(|slot| slot.0),
+            )
+            .collect()
+    })
+}
+
 pub(crate) fn fixed_slot(plan: &Plan, id: u32) -> bool {
     let slot = &plan.slots[id as usize];
-    slot.owner.is_none()
-        && !slot.persist
-        && plan.router != Some(exact_plan::SlotsId(id))
-        && !crate::active::writable(plan).contains(&id)
+    slot.owner.is_none() && !slot.persist && !length_writes(plan).contains(&id)
 }
 
 pub(crate) fn fixed_length(plan: &Plan, binding: &exact_plan::BindingsRow) -> bool {
-    if !length(binding) {
-        return false;
+    length(binding) && fixed_value(plan, binding.expr).is_some()
+}
+
+pub(crate) fn fixed_value(plan: &Plan, code: Code) -> Option<exact_plan::Value> {
+    let key = (code.offset, code.len);
+    if let Some(value) = plan.facts.fixed_lengths.borrow().get(&key) {
+        return value.clone();
     }
-    let slots = crate::active::access(plan, binding.expr, Opcode::LoadSlot);
-    !slots.is_empty() && slots.iter().all(|&id| fixed_slot(plan, id))
+    let slots = crate::active::access(plan, code, Opcode::LoadSlot);
+    let value = (!slots.is_empty() && slots.iter().all(|&id| fixed_slot(plan, id)))
+        .then(|| constants::evaluate(plan, code))
+        .flatten();
+    plan.facts
+        .fixed_lengths
+        .borrow_mut()
+        .insert(key, value.clone());
+    value
 }
 
 pub(crate) fn dead_length_arms<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<ArmsId> {
@@ -152,11 +193,130 @@ pub(crate) fn scoped(plan: &Plan) -> bool {
 pub(crate) const EQUALITY: &str = include_str!("cache-equal.js");
 pub(crate) const RUNTIME: &str = include_str!("bindings.js");
 
+// Evaluate a binding proved independent of page inputs. Some plans keep derives
+// in settled slots, so their pure bodies are pulled from the same VM on demand.
+pub(crate) fn constant_value(plan: &Plan, code: Code) -> Option<exact_plan::Value> {
+    use exact_runner::vm;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Derives {
+        depth: Cell<usize>,
+        values: RefCell<BTreeMap<u32, exact_plan::Value>>,
+    }
+    impl vm::Demand for Derives {
+        fn read(&self, _: vm::Read, _: &vm::Env<'_>) {}
+
+        fn derive(
+            &self,
+            index: u32,
+            env: &vm::Env<'_>,
+            pc: usize,
+        ) -> Result<vm::Outcome, vm::Trap> {
+            if let Some(value) = self.values.borrow().get(&index).cloned() {
+                return Ok(vm::Outcome {
+                    value,
+                    ..Default::default()
+                });
+            }
+            let depth = self.depth.get();
+            if depth >= 64 {
+                return Err(vm::Trap::CallDepth { pc });
+            }
+            self.depth.set(depth + 1);
+            let body = env.plan.derives[index as usize].body;
+            let result = vm::eval(env.plan.code(body), env, &[]);
+            self.depth.set(depth);
+            let result = result?;
+            self.values.borrow_mut().insert(index, result.value.clone());
+            Ok(result)
+        }
+    }
+    let env = vm::Env {
+        plan,
+        strings: &vm::intern(plan),
+        demand: Some(&Derives::default()),
+        router: None,
+        lists: None,
+        format: None,
+        geometry: None,
+        slots: &[],
+        derives: &[],
+        resources: (&[][..]).into(),
+        params: &[],
+        frames: &[],
+        now_ms: 0.,
+        pending_resources: (&[][..]).into(),
+        current_resources: (&[][..]).into(),
+        failed_resources: (&[][..]).into(),
+        failed_why: (&[][..]).into(),
+        pending_mutations: &[],
+        failed_mutations: &[],
+        store_dependent_derives: &[],
+        store_dependent_resources: (&[][..]).into(),
+    };
+    Some(vm::eval(plan.code(code), &env, &[]).ok()?.value)
+}
+
+pub(crate) fn data_attr_step(plan: &Plan) -> &'static str {
+    if crate::expr::Helper::Data.needed(plan) {
+        "if(value===null){if(node.hasAttribute(name))node.removeAttribute(name);continue;}"
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn data_resource_patch<'a>(
+    plan: &Plan,
+    template: &'a str,
+) -> Result<std::borrow::Cow<'a, str>, String> {
+    let step = data_attr_step(plan);
+    if step.is_empty() {
+        return Ok(template.into());
+    }
+    let anchor = "for(const [name,value] of Object.entries(row.attrs))";
+    crate::active::events::replace_once(
+        template,
+        &format!("{anchor}if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);"),
+        &format!("{anchor}{{{step}if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);}}"),
+    )
+    .map(Into::into)
+}
+
+#[test]
+fn seeded_data_resource_writer_requires_one_hook() {
+    let compiled = contract::compile("component App\n  view\n    column\n").unwrap();
+    let plan = Plan::new(&compiled);
+    crate::expr::Helper::Data.require(&plan);
+    let template = crate::resource::RUNTIME;
+    let overlaid = data_resource_patch(&plan, template).unwrap();
+    assert!(overlaid.contains(data_attr_step(&plan)));
+    assert!(data_resource_patch(&plan, "").is_err());
+    assert!(data_resource_patch(&plan, &template.repeat(2)).is_err());
+}
+
+pub(crate) fn runtime_id(plan: &Plan, id: BindingsId) -> usize {
+    let index = id.0 as usize;
+    if plan.hatches.is_empty() {
+        return index;
+    }
+    let hatches = plan.facts.hatch_bindings.get_or_init(|| {
+        plan.bindings
+            .iter()
+            .enumerate()
+            .filter_map(|(index, binding)| {
+                crate::projection::props::hatch(&binding).then_some(index)
+            })
+            .collect()
+    });
+    index - hatches.partition_point(|&hatch| hatch < index)
+}
+
 pub(crate) fn value(
     plan: &Plan,
     code: Code,
     scope: &Scope,
-    site: &str,
+    id: BindingsId,
     value: String,
     census: &mut crate::census::Census,
 ) -> Result<String, String> {
@@ -192,7 +352,7 @@ pub(crate) fn value(
     Ok(keep(
         plan,
         scope,
-        &crate::resource::quote(site),
+        &format!("\"binding:{}\"", runtime_id(plan, id)),
         inputs,
         &value,
         census,
@@ -372,7 +532,7 @@ fn node_inputs<'a>(plan: &'a Plan<'_>, site: NodesId) -> impl Iterator<Item = Co
     bindings
         .iter()
         .map(|id| plan.binding(id))
-        .filter(|b| !crate::mode::pin(b) && !crate::projection::props::native_focus_hint(b))
+        .filter(|b| !crate::mode::pin(b) && !crate::projection::props::inert_binding(b))
         .map(|b| b.expr)
         .chain(crate::mode::inputs(plan, site))
         .chain(crate::drawing::codes(plan, &plan.node(site)))
