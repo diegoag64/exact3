@@ -10,7 +10,18 @@ use crate::projection::props::idref::IdText;
 use crate::resource::{guarded, quote, slots, transactional};
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 use exact_runner::vm::instructions;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+#[path = "expr_analysis.rs"]
+mod analysis;
+#[path = "expr_print.rs"]
+mod printer;
+#[path = "expr_script.rs"]
+mod scripts;
+use analysis::{hint_values, reused, Navigation};
+pub(crate) use analysis::{indexed, navigation_hints};
+use printer::{call, literal, optional_result, print};
+pub(crate) use scripts::{finite_helper, script, SCRIPT_START};
 
 /// What the web does with one operation or function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,59 +211,6 @@ impl Helpers {
         }
         Ok(definitions)
     }
-}
-
-pub(crate) fn finite_helper(plan: &Plan) -> &'static str {
-    if plan.facts.expr_finite.get() {
-        include_str!("finite.js")
-    } else {
-        ""
-    }
-}
-
-pub(crate) const SCRIPT_START: &str = "<script>(()=>{";
-
-pub(crate) fn script(
-    plan: &Plan,
-    mut script: String,
-    has_equality: bool,
-    has_url_prelude: bool,
-    census: &crate::census::Census,
-) -> Checked<String> {
-    let mut definitions = crate::head::helper(plan, census);
-    definitions.push_str(
-        &plan
-            .facts
-            .expr_helpers
-            .get()
-            .definitions(plan.facts.development, has_equality)?,
-    );
-    definitions.push_str(crate::routes::encoder(plan, has_url_prelude));
-    script.insert_str(SCRIPT_START.len(), &definitions);
-    Ok(script)
-}
-
-/// Each region is a frame, including branches that bind no row index.
-pub(crate) fn indexed(plan: &Plan) -> bool {
-    *plan.facts.indexed.get_or_init(|| indexed_fact(plan))
-}
-fn indexed_fact(plan: &Plan) -> bool {
-    crate::active::walk(
-        plan,
-        plan.bindings
-            .iter()
-            .map(|b| b.expr)
-            .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
-            .chain(
-                plan.handlers
-                    .iter()
-                    .flat_map(|h| h.args.iter().map(move |a| plan.arg(a).expr)),
-            )
-            .chain(plan.handlers.iter().map(|h| plan.action(h.action).body))
-            .collect(),
-    )
-    .iter()
-    .any(|i| i.op == Opcode::LoadIndex)
 }
 
 /// The names the rows and arms around an expression bind, outermost first,
@@ -520,53 +478,7 @@ fn concat_dimension(left: &Entry, right: &Entry) -> Option<Entry> {
     join(left, right, &mut BTreeMap::new())
 }
 
-/// `form` with `{0}`, `{1}` and `{2}` replaced by the arguments, in one pass.
-fn print(form: &str, args: &[Entry]) -> String {
-    let mut out = String::new();
-    let mut rest = form;
-    while let Some(at) = rest.find('{') {
-        out.push_str(&rest[..at]);
-        match rest[at + 1..]
-            .split_once('}')
-            .and_then(|(n, after)| Some((args.get(n.parse::<usize>().ok()?)?, after)))
-        {
-            Some((arg, after)) => {
-                out.push_str(&arg.js);
-                rest = after;
-            }
-            None => {
-                out.push('{');
-                rest = &rest[at + 1..];
-            }
-        }
-    }
-    out + rest
-}
-
-/// A constant as script, where it has one.
-fn literal(v: &Value) -> Option<String> {
-    match v {
-        Value::Number(n) if n.is_finite() => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Option(None) => Some("null".into()),
-        Value::Option(Some(v)) if !matches!(**v, Value::Option(_)) => literal(v),
-        v => v.as_str().map(quote),
-    }
-}
-
 type Checked<T> = Result<T, String>;
-
-/// Whether `f` answers an option.
-fn optional_result(f: Stdlib) -> bool {
-    matches!(
-        f,
-        Stdlib::First
-            | Stdlib::At
-            | Stdlib::ParseNumber
-            | Stdlib::CalendarDiff
-            | Stdlib::ElementFromPoint
-    )
-}
 
 /// Code `code` as a script expression, or the statements of an action.
 pub(crate) fn expr(plan: &Plan, code: Code) -> Checked<String> {
@@ -695,72 +607,6 @@ pub(crate) fn finite(
     } else {
         Ok((visit(&value, false, &mut BTreeMap::new(), map)?, traps))
     }
-}
-
-struct Navigation<'a> {
-    carried: u32,
-    hints: &'a mut BTreeSet<String>,
-    forwards: Option<bool>,
-}
-
-pub(crate) fn navigation_hints(
-    plan: &Plan,
-    code: Code,
-    carried: u32,
-    hints: &mut BTreeSet<String>,
-) -> bool {
-    let scope = Scope {
-        alternatives: true,
-        ..Scope::default()
-    };
-    let mut navigation = Navigation {
-        carried,
-        hints,
-        forwards: None,
-    };
-    let mut errors = Vec::new();
-    let result = lower_checked(
-        plan,
-        code,
-        &scope,
-        Some(&mut errors),
-        &mut false,
-        Some(&mut navigation),
-    );
-    result.is_ok() && errors.is_empty() && navigation.forwards == Some(true)
-}
-
-fn hint_values(entry: &Entry, hints: &mut BTreeSet<String>) {
-    if let Some((_, yes, no)) = entry.choice.as_deref() {
-        hint_values(yes, hints);
-        hint_values(no, hints);
-    } else if let Some(address) = entry.value.as_ref().and_then(Value::as_str) {
-        hints.insert(address.into());
-    }
-}
-
-// Function arguments and lexical values are strict, kept values. A use inside
-// a callback is repeated even when it occurs only once in the bytecode.
-fn reused(ops: &[exact_runner::vm::Instruction], id: usize) -> bool {
-    let (mut depth, mut reads) = (0, 0);
-    let mut callbacks = Vec::new();
-    for i in ops {
-        callbacks.retain(|end| *end > i.pc);
-        match i.op {
-            Opcode::BindLocal => depth += 1,
-            Opcode::DropLocal if depth == 0 => break,
-            Opcode::DropLocal => depth -= 1,
-            Opcode::Map | Opcode::Filter => callbacks.push(i.args[0] as usize),
-            Opcode::LoadLocal if i.args[0] as usize == id => {
-                reads += 1;
-                if reads > 1 || !callbacks.is_empty() {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 fn lower_checked(
@@ -1405,73 +1251,5 @@ fn lower_checked(
         (true, 1) => Ok(stack.pop().unwrap()),
         (false, 0) => Ok(entry(statements, false)),
         _ => Err("resource expression result".into()),
-    }
-}
-
-/// A standard call, folded where its arguments are constant, else printed by its disposition.
-fn call(plan: &Plan, stack: &mut Vec<Entry>, id: u32, traps: &mut bool) -> Checked<Entry> {
-    let f = Stdlib::from_wire(id as u8).ok_or("resource standard function")?;
-    let args = stack.split_off(stack.len().checked_sub(f.arity()).ok_or("call arguments")?);
-    let constant: Option<Vec<Value>> = args.iter().map(|a| a.value.clone()).collect();
-    let folded = constant
-        .filter(|_| f.arity() > 0 && f != Stdlib::PerformanceNow)
-        .and_then(|args| exact_runner::stdlib::call(f, &args, 0., plan, None, None, None).ok());
-    if let Some(folded) = folded.and_then(known) {
-        return Ok(folded);
-    }
-    if f == Stdlib::ParseNumber {
-        if let Some((row, index)) = &args[0].projection {
-            Helper::Parsed.require(plan);
-            return Ok(Entry {
-                option: true,
-                ..entry(format!("$parsed({row},{index})"), false)
-            });
-        }
-    }
-    if f.localized() && args.last().and_then(|a| a.value.as_ref()?.as_str()) != Some("") {
-        return Err(format!(
-            "resource standard function:{f:?} in a format locale's table"
-        ));
-    }
-    let scalarless = [".value", ".failure"]
-        .iter()
-        .any(|s| args.first().is_some_and(|arg| arg.js.ends_with(s)));
-    let lists = [
-        Stdlib::Concat,
-        Stdlib::Flat,
-        Stdlib::Slice,
-        Stdlib::Split,
-        Stdlib::Range,
-        Stdlib::SortBy,
-    ];
-    match function(f) {
-        Disposition::Lowered(_) if f == Stdlib::ToString && (args[0].js == "v" || scalarless) => {
-            Err("resource text needs a scalar projection".into())
-        }
-        Disposition::Lowered(form) => {
-            let helper = match f {
-                Stdlib::Slice => Some(Helper::Slice),
-                Stdlib::ParseNumber => Some(Helper::Number),
-                Stdlib::ToFixed => Some(Helper::Fixed),
-                Stdlib::Range => Some(Helper::Range),
-                Stdlib::FormatTime => Some(Helper::Time),
-                Stdlib::SortBy => Some(Helper::Sort),
-                _ => None,
-            };
-            if let Some(helper) = helper {
-                *traps |= matches!(helper, Helper::Range);
-                helper.require(plan);
-            }
-            let option = optional_result(f);
-            Ok(Entry {
-                option,
-                ..entry(print(form, &args), !option && !lists.contains(&f))
-            })
-        }
-        Disposition::Elsewhere(_) if plan.router.is_some() && f != Stdlib::PerformanceNow => {
-            let mut args = args.into_iter().map(|a| a.js).collect();
-            Ok(entry(crate::routes::call(plan, f, &mut args)?, false))
-        }
-        _ => Err(format!("resource standard function:{f:?}")),
     }
 }
