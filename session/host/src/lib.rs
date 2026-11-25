@@ -26,11 +26,11 @@ mod build;
 mod launch;
 #[cfg(not(target_os = "ios"))]
 pub use build::BuildPublication;
-pub use build::{BuildInput, BuildRecord, BuildStatus, BuildStep};
+pub use build::{splice_range, BuildInput, BuildRecord, BuildStatus, BuildStep};
 pub use launch::{
     edit_token, revision, revision_of, superseded_edit, CheckedStyle, CheckedToken, CompiledStyle,
     Copy, HostWake, HostedCalls, Hosts, InPlaceStyle, Launch, Launched, Reopened, ReplayCheck,
-    ReplayHost, ReplayPoint, ScopedStyle, StagedStyle, StagedStyleAt, StyleAccepted,
+    ReplayHost, ReplayPoint, ScopedStyle, SourceSplice, StagedStyle, StagedStyleAt, StyleAccepted,
 };
 
 /// Compare released requests across worlds whose capabilities are minted separately.

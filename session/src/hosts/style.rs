@@ -118,7 +118,7 @@ impl Held {
             ) {
                 Ok(staged) => staged,
                 Err(error) => {
-                    return refused(self.at, crate::edit::Refusal::Compile(error), None);
+                    return refused(self.at, crate::edit::Refusal::Compile(error.into()), None);
                 }
             };
             let claim = || permit.is_none_or(crate::paint_requests::Permit::publish);
@@ -132,9 +132,12 @@ impl Held {
             };
             let mut taken = carrier.send_style(record.clone(), checked);
             if matches!(taken.result, Ok(Answered::StyleSet(_))) {
-                if let Err(refusal) = self.commit_offer(staged, sent, &mut taken) {
-                    self.shift_selection(prior, &edit, &place);
-                    return Err(refusal);
+                let splice = SavedSplice::style(&edit, &place);
+                if let Err(refusal) =
+                    self.commit_offer(staged, sent, &mut taken, UndoEdit::Splice(splice))
+                {
+                    self.shift_selection(prior, &edit.before, &edit.after, &place);
+                    return Err(refusal.into());
                 }
             }
             taken
@@ -224,7 +227,7 @@ impl Held {
             Err(_) => return json(taken).map(Said::Host),
             Ok(other) => return edit_refused(self.at, protocol_refusal("set-style", other)),
         }
-        self.shift_selection(prior, &edit, &place);
+        self.shift_selection(prior, &edit.before, &edit.after, &place);
         let (diff, host) = (edit.diff, json(taken)?);
         Ok(Said::Edited {
             diff,
@@ -232,10 +235,17 @@ impl Held {
             design: self.host.about().design.clone(),
             edit: self.last_edit(),
             place: Some(place),
+            undid: None,
         })
     }
 
-    fn shift_selection(&mut self, prior: usize, edit: &crate::edit::Edit, place: &api::EditPlace) {
+    pub(super) fn shift_selection(
+        &mut self,
+        prior: usize,
+        before: &str,
+        after: &str,
+        place: &api::EditPlace,
+    ) {
         if prior == self.journal.len() {
             return;
         }
@@ -245,8 +255,8 @@ impl Held {
             }
             let shift = crate::authored::Shift::new(
                 &place.file,
-                &edit.before,
-                &edit.after,
+                before,
+                after,
                 [place.start as u32, place.end as u32],
             );
             let mut next = identity.clone();
@@ -364,7 +374,7 @@ fn protocol_error(message: String) -> Diagnostic {
     ))
 }
 
-fn edit_refused(at: Revisions, diagnostic: Diagnostic) -> Result<Said, Refused> {
+pub(super) fn edit_refused(at: Revisions, diagnostic: Diagnostic) -> Result<Said, Refused> {
     serde_json::to_value(Answer {
         at,
         result: Err(Box::new(diagnostic)),

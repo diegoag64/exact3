@@ -74,6 +74,10 @@ impl InPlaceStyle for WrongReply {
         unreachable!()
     }
 
+    fn send_inverse(&mut self, _: Record, _: &exact_session_host::SourceSplice) -> Answer {
+        unreachable!("this carrier is only used for ordinary style and token edits")
+    }
+
     fn ready(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -594,6 +598,21 @@ fn staged_for(app: &Path, read: Read, name: &str) -> Running {
 
 fn staged(app: &Path, read: Read) -> Running {
     staged_for(app, read, "test")
+}
+
+#[test]
+fn the_staged_carrier_refuses_undo_without_touching_its_edit() {
+    let app = App::new("unsupported-inverse");
+    let mut running = staged_for(&app.0, Read::Site, "ios");
+    let changed = running
+        .edit_style("ios", None, "padding".into(), "16".into(), None, None)
+        .unwrap();
+    assert!(matches!(changed, Said::Edited { .. }));
+    let before = (app.source(), running.checkpoint("ios"));
+    let refused = diagnostic(running.undo("ios", None).unwrap());
+    assert_eq!(refused.id, ids::CLI_HOST_UNSUPPORTED.name);
+    assert_eq!(refused.message, "`undo` does not run on `ios`");
+    assert_eq!((app.source(), running.checkpoint("ios")), before);
 }
 
 fn change_held_style(running: &mut Running) -> Said {

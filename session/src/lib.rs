@@ -1033,6 +1033,9 @@ fn serve<E: Carries + Resolved + Provenance>(
                         ),
                         Some(host),
                     ),
+                    Ok(Op::UndoHost { host, expect }) => {
+                        (hosts.undo(&host, expect.as_deref()), Some(host))
+                    }
                     Ok(Op::Host { host, record }) => (hosts.record(&host, record), Some(host)),
                     Ok(Op::ReopenHost { host, checkpoint }) => {
                         (hosts.reopen(&host, &checkpoint), Some(host))

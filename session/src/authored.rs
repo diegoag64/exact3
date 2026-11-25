@@ -7,6 +7,11 @@ use std::{
     sync::Arc,
 };
 
+/// The design currently selected by the app manifest or its entry's default.
+pub fn design_path(app: &Path) -> Option<PathBuf> {
+    contract::design_path(&app.join("app.contract"))
+}
+
 #[derive(Clone)]
 pub struct Sources {
     root: PathBuf,
@@ -36,7 +41,7 @@ impl Sources {
     pub fn read(app: &Path) -> Result<Self, String> {
         let root = app.canonicalize().map_err(|e| e.to_string())?;
         let mut sources = Self::read_in(&root, &[], |_| true, |error| error.to_string())?;
-        if let Some(path) = contract::design_path(&root.join("app.contract")) {
+        if let Some(path) = design_path(&root) {
             sources.design = Some(
                 sources
                     .name_at(&path)
@@ -208,19 +213,22 @@ impl Sources {
         self.revision = Self::graph_revision(&self.files);
     }
 
-    pub fn check_files(&self, written: Option<(&str, &str)>) -> Result<(), String> {
+    /// Check the held inputs. The staged writer checks the file it will replace.
+    pub fn check_files_except(&self, edited: Option<&str>) -> Result<(), String> {
         for (name, file) in &self.files {
-            if !is_contract(&file.path) && file.path.extension().is_none_or(|ext| ext != "forma") {
+            if edited == Some(name) {
                 continue;
             }
-            let expected = written
-                .filter(|(changed, _)| *changed == name)
-                .map(|(_, text)| text)
-                .or(file.text.as_deref());
+            if !is_contract(&file.path)
+                && self.design.as_ref() != Some(name)
+                && file.path.extension().is_none_or(|ext| ext != "forma")
+            {
+                continue;
+            }
             let bytes = std::fs::read(&file.path).map_err(|error| {
                 format!("{name}: {error}; restore this source before editing or reopening")
             })?;
-            let same = match expected {
+            let same = match file.text.as_deref() {
                 Some(text) => bytes == text.as_bytes(),
                 None => exact_session_host::revision_of(&[], &bytes) == file.revision,
             };

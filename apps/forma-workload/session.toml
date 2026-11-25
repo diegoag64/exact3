@@ -388,7 +388,7 @@ blocked_by = "web_reading.duo_lab.refusal"
 
 [web_reading.steps.undo-spacing]
 status = "blocked"
-detail = "No spacing edit was accepted or produced an inverse. The debug CLI has no undo verb."
+detail = "Duo Lab did not publish, so the session accepted no spacing edit to take back with exact undo."
 source = "apps/duo-lab/app.contract:298:27; cli/tables/operations.toml"
 blocked_by = "web_reading.duo_lab.refusal"
 

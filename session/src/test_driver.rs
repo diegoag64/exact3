@@ -237,17 +237,16 @@ pub fn settle(client: &Client) -> Result<(), String> {
     }
 }
 
-struct Dir(PathBuf);
+pub(crate) struct Dir(PathBuf);
 
 impl Dir {
-    fn fresh() -> Result<Self, String> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
-        let process = std::process::id();
+    pub(crate) fn fresh() -> Result<Self, String> {
+        use std::hash::{BuildHasher, RandomState};
+
+        let random = RandomState::new();
         for attempt in 0..100u32 {
-            let dir = std::env::temp_dir().join(format!("exact-test-{process}-{now}-{attempt}"));
+            let name = format!("exact-test-{:016x}", random.hash_one(attempt));
+            let dir = std::env::temp_dir().join(name);
             match std::fs::create_dir(&dir) {
                 Ok(()) => return Ok(Self(dir)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -255,6 +254,11 @@ impl Dir {
             }
         }
         Err("no free directory for a test session".into())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
     }
 }
 

@@ -31,6 +31,7 @@ Verbs:
   inspect          Print where a node was declared and the tokens its style read.
   set-token        Set a Forma token or dial.
   set-style        Set or remove an authored style literal on an element.
+  undo             Undo the session's last accepted source edit.
   reopen           Reopen a checkpoint: a fresh engine replayed to it.
   style            Print the value a style property has on a node.
   close            End the session, or close one of its hosts.
@@ -2363,6 +2364,100 @@ Its result, when it passes:
     "diff",
     "applied",
     "edit",
+    "place"
+  ],
+  "type": "object"
+}
+```
+
+## `undo`
+
+```text
+exact undo: Undo the session's last accepted source edit.
+
+Usage: exact undo [host] [--expect <string>]
+
+Restores the bytes the last accepted edit replaced, through the same checked
+writer, and presents the result. --expect names the edit to undo and refuses
+if another edit was accepted after it. An undone edit cannot be undone again;
+make the edit again to restore it. Prints the changed lines.
+
+Hosts: web; or none, for the session's engine.
+Target: none.
+Arguments:
+  --expect <string>  optional. The edit id to undo, from the edit's answer.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: instant.
+Refusals: session.no-app, session.not-running, session.nothing-to-undo, session.expectation, session.source-moved, session.refused, and the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "applied": {
+      "description": "How the engine or host took the edit.",
+      "enum": [
+        "kept",
+        "replayed",
+        "reopen"
+      ]
+    },
+    "checkpoint": {
+      "description": "`<turns>.<digest>`: what `exact reopen` takes.",
+      "type": "string"
+    },
+    "diff": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "edit": {
+      "description": "The accepted edit's id.",
+      "type": "string"
+    },
+    "place": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "start": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "was": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "start",
+        "end",
+        "was"
+      ],
+      "type": "object"
+    },
+    "undid": {
+      "description": "The id of the edit taken back.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "checkpoint",
+    "diff",
+    "applied",
+    "edit",
+    "undid",
     "place"
   ],
   "type": "object"

@@ -27,7 +27,7 @@
 # 43: a reply for a release abandoned by restore has its own refusal.
 [budget]
 # 44: Admission reports sites whose list-step work may exceed the meter.
-ids = 46 # Typed edits name an unavailable selection and a mismatched literal.
+ids = 48 # Undo names an exhausted history and a changed source file.
 
 [[diagnostic]]
 id = "cli.missing-verb"
@@ -357,10 +357,33 @@ id = "session.expectation"
 layer = "session"
 class = "finding"
 severity = "error"
-title = "The authored literal differs from the expectation"
+title = "The edit differs from the expectation"
 rule = """
-The spelling given to --expect must match the current authored literal.
-Read the spelling and source range in the refusal and retry.
+For set-style, --expect matches the current authored literal. For undo, it
+matches the id of the next edit to undo. Read the current value and source
+range in the refusal and retry.
+"""
+
+[[diagnostic]]
+id = "session.nothing-to-undo"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "The host has no accepted source edit to undo"
+rule = """
+Undo takes back the last accepted source edit still on this host's undo stack
+in the current session.
+"""
+
+[[diagnostic]]
+id = "session.source-moved"
+layer = "session"
+class = "finding"
+severity = "error"
+title = "The source file changed since the edit"
+rule = """
+Undo checks that the edited file still has the bytes the edit left. Re-read
+or revert the named file before retrying.
 """
 
 [[diagnostic]]

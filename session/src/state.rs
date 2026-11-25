@@ -502,6 +502,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             | Op::ReopenHost { .. }
             | Op::SetStyle { .. }
             | Op::EditStyle { .. }
+            | Op::UndoHost { .. }
             | Op::EditToken { .. }
             | Op::EditHostToken { .. } => {
                 unreachable!("the session's loop answers these")

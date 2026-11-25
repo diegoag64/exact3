@@ -143,11 +143,22 @@ fn every_session_id_is_produced_by_its_fixture() {
     // `verify` is served by the session, so its ids are produced here too.
     let session = ENTRIES
         .iter()
-        .filter(|e| matches!(e.layer, "session" | "verify"));
+        .filter(|e| matches!(e.layer, "session" | "verify"))
+        .filter(|e| e.id.name != exact_diag::ids::SESSION_SOURCE_MOVED.name);
     let failures: Vec<String> = session
         .filter_map(|e| check(e).err().map(|why| format!("{}: {why}", e.id.name)))
         .collect();
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+#[test]
+#[ignore = "the source-moved fixture needs a Chromium carrier"]
+fn source_moved_is_produced_by_its_web_fixture() {
+    let entry = ENTRIES
+        .iter()
+        .find(|entry| entry.id.name == exact_diag::ids::SESSION_SOURCE_MOVED.name)
+        .unwrap();
+    check(entry).unwrap();
 }
 
 #[test]

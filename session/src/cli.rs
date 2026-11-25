@@ -241,6 +241,7 @@ struct HostEdit {
     design: String,
     edit: String,
     place: Option<crate::api::EditPlace>,
+    undid: Option<String>,
 }
 
 fn hosted(client: &Client, host: &str, op: Op) -> Result<(Hosted, Option<HostEdit>), Diagnostic> {
@@ -251,6 +252,7 @@ fn hosted(client: &Client, host: &str, op: Op) -> Result<(Hosted, Option<HostEdi
             design,
             edit,
             place,
+            undid,
         } => Ok((
             host,
             Some(HostEdit {
@@ -258,6 +260,7 @@ fn hosted(client: &Client, host: &str, op: Op) -> Result<(Hosted, Option<HostEdi
                 design,
                 edit,
                 place,
+                undid,
             }),
         )),
         Answer::Host(answer) => Ok((answer, None)),
@@ -940,6 +943,42 @@ pub fn set_style(request: &Request) -> Outcome {
             "checkpoint": client.checkpoint(), "diff": diff, "applied": applied, "edit": edit, "place": place,
         });
         Ok(Outcome::new(result, text))
+    })
+}
+
+pub fn undo(request: &Request) -> Outcome {
+    let cwd = &request.cwd;
+    let client = crate::id(cwd)
+        .and_then(|id| Client::connect(&cwd.join(".exact").join(id)))
+        .map_err(|_| app(request).err().unwrap_or_else(not_running))
+        .and_then(attached);
+    acted(client, |client| {
+        let host = request.host.unwrap_or("web");
+        let op = Op::UndoHost {
+            host: host.into(),
+            expect: request.string("expect").map(String::from),
+        };
+        let (applied, diff, edit, undid, place) = match hosted(client, host, op)? {
+            (
+                Hosted::StyleSet(applied) | Hosted::TokenSet(applied),
+                Some(HostEdit {
+                    diff,
+                    edit,
+                    place: Some(place),
+                    undid: Some(undid),
+                    ..
+                }),
+            ) => (applied, diff, edit, undid, place),
+            (answered, _) => return Err(other(answered)),
+        };
+        let text = format!("{}\n", diff.join("\n"));
+        Ok(Outcome::new(
+            json!({
+                "checkpoint": client.checkpoint(), "diff": diff, "applied": applied,
+                "edit": edit, "undid": undid, "place": place,
+            }),
+            text,
+        ))
     })
 }
 

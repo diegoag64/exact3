@@ -38,10 +38,13 @@ pub struct Web {
     holder: exact_session_host::lease::Holder,
     leases: Vec<exact_session_host::lease::Claim>,
 }
+mod undo;
+
 enum Candidate<'a> {
     Replay,
     Source(exact_session_host::CheckedStyle<'a>),
     Design(exact_session_host::CheckedToken<'a>),
+    InverseDesign(&'a exact_session_host::SourceSplice),
 }
 
 enum Prepared {
@@ -64,11 +67,11 @@ enum Prepared {
 }
 
 impl Prepared {
-    fn written(&self) -> (&str, &str) {
+    fn file(&self) -> &str {
         match self {
-            Self::Source { file, text, .. } => (file, text),
-            Self::Design { file, checked } => (file, checked.design()),
-            Self::Reopen { file, text, .. } => (file, text),
+            Self::Source { file, .. } | Self::Design { file, .. } | Self::Reopen { file, .. } => {
+                file
+            }
         }
     }
 }
@@ -570,10 +573,17 @@ impl Web {
                 });
             }
         }
-        let offering = matches!(&candidate, Candidate::Design(_))
-            || (matches!(&candidate, Candidate::Source(_)) && checked_write);
+        let offering = checked_write
+            && matches!(
+                &candidate,
+                Candidate::Design(_) | Candidate::InverseDesign(_) | Candidate::Source(_)
+            );
         let mut publication = None;
-        if let Record::SetToken { name, value, range } = record {
+        if let Candidate::InverseDesign(splice) = &candidate {
+            let (prepared, key, input, table) = self.prepare_inverse_design(record, splice)?;
+            wire["set_token"]["publication"] = table;
+            publication = Some((prepared, key, input));
+        } else if let Record::SetToken { name, value, range } = record {
             let file = self.design_file()?.to_owned();
             let mut checked = self
                 .design
@@ -587,21 +597,11 @@ impl Web {
                 checked.design(),
             );
             let (prepared, key, table) = if checked.requires_reopen() {
-                let (name, publication) = self.spare_publication();
-                let candidate = self.design.replacement(&checked)?;
-                let (next, key) = self.publish_replacement(candidate, &publication)?;
-                let mut sources = self.sources.clone();
-                sources.accept(&file, checked.design());
-                (
-                    Prepared::Reopen {
-                        next: Box::new(next),
-                        file,
-                        text: checked.design().to_owned(),
-                        publication,
-                    },
-                    key,
-                    serde_json::json!({"reopen":name,"revision":sources.revision()}),
-                )
+                self.prepare_replacement(
+                    self.design.replacement(&checked)?,
+                    file,
+                    checked.design(),
+                )?
             } else {
                 let key = build::key(&checked.table["inputs_sha256"])?;
                 let table = std::mem::take(&mut checked.table);
@@ -669,7 +669,7 @@ impl Web {
         let claim = match &candidate {
             Candidate::Design(write) => Some(write.claim),
             Candidate::Source(write) => Some(write.claim),
-            Candidate::Replay => None,
+            Candidate::Replay | Candidate::InverseDesign(_) => None,
         };
         if claim.is_some_and(|claim| !claim()) {
             return Ok(exact_session_host::superseded_edit(
@@ -976,6 +976,14 @@ impl exact_session_host::InPlaceStyle for Web {
         self.answer_edit(record, Candidate::Design(checked), true)
     }
 
+    fn send_inverse(
+        &mut self,
+        record: Record,
+        splice: &exact_session_host::SourceSplice,
+    ) -> Answer {
+        self.inverse(record, splice)
+    }
+
     fn ready(&mut self) -> Result<(), String> {
         self.reload_page().map(drop)
     }
@@ -1006,7 +1014,12 @@ impl exact_session_host::InPlaceStyle for Web {
                         .into(),
                 );
             }
-            self.sources.check_files(Some(offer.prepared.written()))?;
+            let selected = self.design.selected_design().map(|(path, _)| path);
+            if exact_session::authored::design_path(self.design.app()).as_deref() != selected {
+                return Err("The selected design changed; reopen the page before editing".into());
+            }
+            self.sources
+                .check_files_except(Some(offer.prepared.file()))?;
             offer.url.clone_from(&frame.url);
         } else {
             self.at = frame.at;
@@ -1028,7 +1041,7 @@ impl exact_session_host::InPlaceStyle for Web {
         replay: &mut exact_session_host::ReplayHost<'_>,
     ) -> Result<(), String> {
         self.ready()?;
-        self.sources.check_files(None)?;
+        self.sources.check_files_except(None)?;
         let (name, publication) = self.spare_publication();
         let (design, key) = self.publish_replacement(self.design.launch_copy(), &publication)?;
         if key != self.launch_key {

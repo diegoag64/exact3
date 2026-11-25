@@ -91,7 +91,11 @@ fn check_entries(entries: &[Entry]) -> Vec<String> {
                 "{name}: the record's id, class, severity or doc disagrees with the table"
             ));
         }
-        if record.fixes.is_empty() {
+        if name == ids::SESSION_NOTHING_TO_UNDO.name {
+            if !record.fixes.is_empty() {
+                failures.push(format!("{name}: an exhausted undo has no fix"));
+            }
+        } else if record.fixes.is_empty() {
             failures.push(format!("{name}: the record carries no fix (P13)"));
         }
         let input = tree(entry.input);

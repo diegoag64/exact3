@@ -41,9 +41,10 @@ pub(crate) struct Handles {
 impl Handles {
     pub fn blocked(&self, op: &Op) -> Option<Refused> {
         let host = match op {
-            Op::Host { host, .. } | Op::ReopenHost { host, .. } | Op::StartOpen { host, .. } => {
-                host
-            }
+            Op::Host { host, .. }
+            | Op::ReopenHost { host, .. }
+            | Op::UndoHost { host, .. }
+            | Op::StartOpen { host, .. } => host,
             Op::Wait {
                 host: Some(host), ..
             }

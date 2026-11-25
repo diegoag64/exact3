@@ -127,6 +127,11 @@ pub enum Op {
         value: String,
         range: Option<exact_session_host::DialRange>,
     },
+    /// Take back the next accepted source edit on this web host.
+    UndoHost {
+        host: String,
+        expect: Option<String>,
+    },
     /// One record for the host the session holds by this name, as `exact-session-host`
     /// writes it. That crate names this one's records, so this one carries its records as
     /// JSON; the session reads them back as that crate's types (LLP 1172.025 A2a). A close
@@ -224,6 +229,8 @@ pub enum Answer {
         edit: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         place: Option<EditPlace>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        undid: Option<String>,
     },
     /// The legacy `Op::SetStyle` answer, with the source's changed lines.
     StyleSet(Result<Vec<String>, EditRefused>),

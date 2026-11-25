@@ -432,17 +432,24 @@ fn transaction(case: &str, token: bool) {
                 &format!("  (await import('node:fs')).unlinkSync({});", json!(stage)),
             );
         }
-        "observation" | "restore-external" => {
-            let failure = if seed == "restore-external" {
+        "observation" | "observation-save" => {
+            let failure = if seed == "observation-save" {
                 format!("writeFileSync({},{});", json!(contract), json!(external))
             } else {
                 String::new()
+            };
+            let (path, preimage) = if token {
+                (&forma, design)
+            } else {
+                (&contract, input.as_str())
             };
             source = inject(
                 source,
                 "  if(!booted)return {at,url:'/',work:[]};",
                 &format!(
-                    "  if(awaitingEdit){{{failure}throw Error('fixture URL observation refused');}}"
+                    "  if(awaitingEdit){{if(readFileSync({},'utf8')!=={})throw Error('the file was renamed before frame observation');{failure}throw Error('fixture URL observation refused');}}",
+                    json!(path),
+                    json!(preimage),
                 ),
             );
             if token {
@@ -1173,9 +1180,9 @@ fn transaction(case: &str, token: bool) {
         _ => "URL",
     };
     assert!(refusal.contains(step), "{refusal}");
-    if seed == "restore-external" {
+    if matches!(seed, "observation" | "observation-save") {
         assert!(
-            refusal.contains("restore") && refusal.contains("app.contract"),
+            refusal.contains("fixture URL observation refused"),
             "{refusal}"
         );
     }
@@ -1188,14 +1195,14 @@ fn transaction(case: &str, token: bool) {
     assert_eq!(after_checkpoint, checkpoint, "journal on refusal");
     assert_eq!(
         after_contract,
-        if matches!(seed, "preimage" | "restore-external") {
+        if matches!(seed, "preimage" | "observation-save") {
             &external
         } else {
             original
         }
     );
     assert_eq!(after_forma, design);
-    if !matches!(seed, "preimage" | "restore-external") {
+    if !matches!(seed, "preimage" | "observation-save") {
         assert_eq!(after_revision, revision);
     }
 }
@@ -1216,12 +1223,12 @@ fn edit_transaction_refuses_a_save_between_offer_and_rename() {
 }
 
 #[test]
-fn edit_transaction_refuses_a_failed_observation_after_rename() {
+fn edit_transaction_refuses_a_style_when_frame_observation_fails() {
     transaction("observation", false);
 }
 
 #[test]
-fn edit_transaction_refuses_a_token_when_post_rename_observation_fails() {
+fn edit_transaction_refuses_a_token_when_frame_observation_fails() {
     transaction("observation", true);
 }
 
@@ -1269,7 +1276,7 @@ fn edit_transaction_refuses_when_the_staged_rename_fails() {
 
 #[test]
 fn edit_transaction_preserves_an_external_save_during_refusal() {
-    transaction("restore-external", false);
+    transaction("observation-save", false);
 }
 
 #[test]

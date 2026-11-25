@@ -36,11 +36,13 @@ pub trait InPlaceStyle: Host {
     fn edit_holder(&self) -> &crate::lease::Holder;
     fn send_style(&mut self, record: Record, source: CheckedStyle<'_>) -> Answer;
     fn send_token(&mut self, record: Record, checked: CheckedToken<'_>) -> Answer;
+    fn send_inverse(&mut self, record: Record, splice: &SourceSplice) -> Answer;
     /// Complete any pending recovery before preparing another edit.
     fn ready(&mut self) -> Result<(), String>;
     /// Settle the offer and report the presentation if settlement reloaded the page.
     fn decide_edit(&mut self, accept: bool) -> Result<Option<Revisions>, String>;
-    /// Read one frame, matching the pending offer or the preceding selection when requested.
+    /// Read one frame, matching the pending offer while its write is staged, or the preceding
+    /// selection when requested.
     fn position(&mut self, selection: bool) -> Result<Reopened, String>;
     fn replay_checkpoint(&mut self, replay: &mut ReplayHost<'_>) -> Result<(), String>;
     fn replay_style_at(&mut self, record: Record, place: &crate::selection::Place) -> Answer;
@@ -62,6 +64,37 @@ pub struct CheckedStyle<'a> {
 pub struct CompiledStyle {
     pub path: std::path::PathBuf,
     pub plan: (exact_plan::Plan, contract::SourceMap),
+}
+
+/// The exact bytes of one accepted write. The preimage range is `start..start + was.len()`.
+#[derive(Clone, Debug)]
+pub struct SourceSplice {
+    pub file: String,
+    pub start: usize,
+    pub was: String,
+    pub written: String,
+    pub after_sha256: String,
+}
+
+impl SourceSplice {
+    pub fn apply(&self, before: &str) -> Result<String, String> {
+        let range = self.start..self.start + self.was.len();
+        if before.get(range.clone()) != Some(&self.was) {
+            return Err(format!(
+                "{} changed; re-read or revert it before undoing",
+                self.file
+            ));
+        }
+        let mut after = before.to_owned();
+        after.replace_range(range, &self.written);
+        if contract::plan_digest(after.as_bytes()) != self.after_sha256 {
+            return Err(format!(
+                "{} changed; re-read or revert it before undoing",
+                self.file
+            ));
+        }
+        Ok(after)
+    }
 }
 
 pub struct CheckedToken<'a> {

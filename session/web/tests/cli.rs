@@ -492,6 +492,7 @@ fn the_workload_selects_a_mounted_node_in_the_resident_browser() {
         "apps/forma-workload/tests/web-selection.test.mjs",
         "apps/forma-workload/tests/web-selection-authored.test.mjs",
         "session/tests/held-style.test.mjs",
+        "session/tests/undo.test.mjs",
     ] {
         let result = Command::new("bun")
             .args(["test", suite])
@@ -551,14 +552,27 @@ fn a_receipt_request_to_an_old_resident_refuses_before_writing() {
     let _cleanup = Cleanup(vec![exact_session::default_dir(&app).unwrap()]);
     legacy(&["open", "/"]);
     legacy(&["open", "web", "/"]);
+    let has_receipt = |verb| {
+        legacy(&["ops", verb])["result"]["operations"][0]["output_schema"]["properties"]["result"]
+            ["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|shape| shape["properties"].get("edit").is_some())
+    };
+    let style_receipts = has_receipt("set-style");
+    if style_receipts {
+        legacy(&[
+            "set-style",
+            "web",
+            "edit",
+            "--property",
+            "opacity",
+            "--value",
+            "0.75",
+        ]);
+    }
     let checkpoint = legacy(&["show", "web"])["result"]["checkpoint"].clone();
-    let style = legacy(&["ops", "set-style"]);
-    let style_receipts = style["result"]["operations"][0]["output_schema"]["properties"]["result"]
-        ["anyOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|shape| shape["properties"].get("edit").is_some());
     let mut failures = vec![];
     for (words, path) in [
         (
@@ -577,8 +591,9 @@ fn a_receipt_request_to_an_old_resident_refuses_before_writing() {
             &["set-token", "web", "note.ink", "--value", "#b91c1c"][..],
             &design,
         ),
+        (&["undo", "web"][..], &source),
     ] {
-        if words[0] == "set-style" && style_receipts {
+        if words[0] != "undo" && has_receipt(words[0]) {
             continue;
         }
         let before = fs::read(path).unwrap();

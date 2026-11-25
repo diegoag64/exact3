@@ -778,7 +778,7 @@ fn removal_range(text: &str, attribute: Range<usize>) -> Range<usize> {
     first + leading.trim_end_matches([' ', '\t']).len()..attribute.end
 }
 
-fn changed_lines(text: &str, cut: Range<usize>, replacement: &str) -> Vec<String> {
+pub(crate) fn changed_lines(text: &str, cut: Range<usize>, replacement: &str) -> Vec<String> {
     let first = line_start(text, cut.start);
     let last = if text[..cut.end].ends_with('\n') {
         cut.end
@@ -914,8 +914,10 @@ pub(crate) fn check_target<'a>(
 ) -> Result<Edit, Refusal> {
     let edit = locate_in_with(app, target, property, value, &[], host)?;
     edit.entry_only()?;
-    compile(&edit, false, |path| contract::compile_path(path))
-        .map_err(|error| compile_refusal(error, app, host))?;
+    compile(&edit, false, |entry, texts| {
+        contract::with_contract_texts(texts, || contract::compile_path(entry))
+    })
+    .map_err(|error| compile_refusal(error, app, host))?;
     Ok(edit)
 }
 
@@ -1184,13 +1186,13 @@ impl Edit {
 fn compile<T>(
     edit: &Edit,
     mapped: bool,
-    compiler: impl FnOnce(&Path) -> Result<T, contract::CompileError>,
+    compiler: impl FnOnce(&Path, Vec<(PathBuf, String)>) -> Result<T, contract::CompileError>,
 ) -> Result<T, contract::CompileError> {
     let timing = exact_session_host::edit_timing::start();
     let mut texts = edit.overlays.clone();
     texts.retain(|(path, _)| *path != edit.path);
     texts.push((edit.path.clone(), edit.after.clone()));
-    let compiled = contract::with_contract_texts(texts, || compiler(&edit.entry));
+    let compiled = compiler(&edit.entry, texts);
     if timing.is_some() {
         exact_session_host::edit_timing::finish(
             timing,
@@ -1207,13 +1209,41 @@ fn compile<T>(
 
 /// Compile the candidate at the app's original entry, with the selected file overlaid.
 pub fn mapped(edit: &Edit) -> Result<exact_session_host::CompiledStyle, contract::CompileError> {
-    compile(edit, true, |path| {
-        contract::compile_path_mapped_with_omissions(path, true)
+    compile(edit, true, |entry, texts| {
+        mapped_source(entry, edit.path.clone(), texts)
     })
-    .map(|plan| exact_session_host::CompiledStyle {
-        path: edit.path.clone(),
-        plan,
-    })
+}
+
+/// Compile mapped source against the publication's held source overlays.
+pub fn mapped_source(
+    entry: &Path,
+    path: PathBuf,
+    texts: Vec<(PathBuf, String)>,
+) -> Result<exact_session_host::CompiledStyle, contract::CompileError> {
+    let plan = contract::with_contract_texts(texts, || {
+        contract::compile_path_mapped_with_omissions(entry, true)
+    })?;
+    Ok(exact_session_host::CompiledStyle { path, plan })
+}
+
+/// The authored value addressed by a token edit in the restored design.
+pub fn restored_token_value(design: &str, name: &str) -> Option<String> {
+    let names = exact_forma::EditNames::parse(design, &contract_lower::forma_vocab()).ok()?;
+    let declaration = names.resolve(name).ok()?;
+    let parsed = exact_forma::parse(design).ok()?;
+    if declaration.is_dial() {
+        parsed
+            .dials
+            .into_iter()
+            .find(|dial| dial.name == declaration.name)
+            .map(|dial| dial.value.value)
+    } else {
+        parsed
+            .tokens
+            .into_iter()
+            .find(|token| token.name == declaration.name)
+            .map(|token| token.value.value)
+    }
 }
 
 /// Keep the compiler's repair. Only an unreadable input in a private copy
@@ -1307,41 +1337,48 @@ pub fn input_refusal(app: &Path, host: Option<&str>, path: &Path, reason: &str) 
 
 /// Publish the checked bytes atomically. One writer can stage beside a source at a time.
 pub(crate) fn commit(edit: &Edit) -> Result<(), String> {
-    stage(edit)?.commit().map(drop)
+    stage(edit)?.commit().map_err(Into::into)
+}
+
+#[derive(Debug)]
+pub(crate) enum WriteError {
+    Moved(String),
+    Failed(String),
+}
+
+impl From<WriteError> for String {
+    fn from(error: WriteError) -> Self {
+        match error {
+            WriteError::Moved(message) | WriteError::Failed(message) => message,
+        }
+    }
 }
 
 pub(crate) struct Staged {
     path: PathBuf,
     before: String,
     temporary: PathBuf,
-    after: String,
     committed: bool,
     claim: Option<exact_session_host::lease::Claim>,
 }
 
 impl Staged {
-    pub fn commit(mut self) -> Result<Self, String> {
-        let result = (|| {
-            self.check_preimage()?;
-            fs::rename(&self.temporary, &self.path)
-        })();
-        self.committed = result.is_ok();
-        result.map_err(|error| file_error(&self.path, error))?;
+    pub fn commit(mut self) -> Result<(), WriteError> {
+        self.check_preimage()?;
+        fs::rename(&self.temporary, &self.path)
+            .map_err(|error| WriteError::Failed(file_error(&self.path, error)))?;
+        self.committed = true;
         drop(self.claim.take());
-        Ok(self)
+        Ok(())
     }
 
-    pub fn restore(self) -> Result<(), String> {
-        stage_text(&self.path, &self.after, &self.before)?
-            .commit()
-            .map(drop)
-    }
-
-    fn check_preimage(&self) -> io::Result<()> {
-        if fs::read(&self.path)? != self.before.as_bytes() {
-            return Err(io::Error::other(
-                "the source changed since this edit was checked",
-            ));
+    fn check_preimage(&self) -> Result<(), WriteError> {
+        let bytes = fs::read(&self.path).map_err(|error| source_write_error(&self.path, error))?;
+        if bytes != self.before.as_bytes() {
+            return Err(WriteError::Moved(file_error(
+                &self.path,
+                io::Error::other("the source changed since this edit was checked"),
+            )));
         }
         Ok(())
     }
@@ -1362,7 +1399,7 @@ pub(crate) fn stage(edit: &Edit) -> Result<Staged, String> {
 pub(crate) fn stage_text(path: &Path, before: &str, after: &str) -> Result<Staged, String> {
     let session = format!("writer-{}", std::process::id());
     let holder = exact_session_host::lease::Holder::current(&session, path)?;
-    stage_text_for(path, before, after, holder)
+    stage_text_for(path, before, after, holder).map_err(Into::into)
 }
 
 pub(crate) fn stage_text_for(
@@ -1370,23 +1407,29 @@ pub(crate) fn stage_text_for(
     before: &str,
     after: &str,
     holder: exact_session_host::lease::Holder,
-) -> Result<Staged, String> {
-    let failed = |error| file_error(path, error);
-    let metadata = fs::symlink_metadata(path).map_err(failed)?;
+) -> Result<Staged, WriteError> {
+    let failed = |error| WriteError::Failed(file_error(path, error));
+    let source_error = |error| source_write_error(path, error);
+    let metadata = fs::symlink_metadata(path).map_err(source_error)?;
     if !metadata.is_file() {
         return Err(failed(io::Error::other(
             "the source must be a regular file",
         )));
     }
-    OpenOptions::new().write(true).open(path).map_err(failed)?;
+    OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(source_error)?;
     let temporary = path.with_added_extension("edit");
-    let canonical = path.canonicalize().map_err(failed)?;
-    let registry = exact_session_host::lease::Registry::machine()?;
-    let claim = registry.claim(&format!("edit:{}", canonical.display()), holder, None)?;
+    let canonical = path.canonicalize().map_err(source_error)?;
+    let registry = exact_session_host::lease::Registry::machine().map_err(WriteError::Failed)?;
+    let claim = registry
+        .claim(&format!("edit:{}", canonical.display()), holder, None)
+        .map_err(WriteError::Failed)?;
     match fs::remove_file(&temporary) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(file_error(&temporary, error)),
+        Err(error) => return Err(WriteError::Failed(file_error(&temporary, error))),
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -1396,7 +1439,6 @@ pub(crate) fn stage_text_for(
     let staged = Staged {
         path: path.into(),
         before: before.into(),
-        after: after.into(),
         temporary,
         committed: false,
         claim: Some(claim),
@@ -1405,8 +1447,16 @@ pub(crate) fn stage_text_for(
         .map_err(failed)?;
     file.write_all(after.as_bytes()).map_err(failed)?;
     file.sync_all().map_err(failed)?;
-    staged.check_preimage().map_err(failed)?;
+    staged.check_preimage()?;
     Ok(staged)
+}
+
+fn source_write_error(path: &Path, error: io::Error) -> WriteError {
+    if error.kind() == io::ErrorKind::NotFound {
+        WriteError::Moved(file_error(path, error))
+    } else {
+        WriteError::Failed(file_error(path, error))
+    }
 }
 
 fn file_error(path: &Path, error: io::Error) -> String {

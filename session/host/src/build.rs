@@ -73,37 +73,42 @@ impl BuildInput {
         if before == after {
             return None;
         }
-        let mut left = before
-            .bytes()
-            .zip(after.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !before.is_char_boundary(left) || !after.is_char_boundary(left) {
-            left -= 1;
-        }
-        let suffix = before[left..]
-            .bytes()
-            .rev()
-            .zip(after[left..].bytes().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let mut right = before.len() - suffix;
-        while !before.is_char_boundary(right) {
-            right += 1;
-        }
+        let range = splice_range(before, after);
         let position = |at: usize| {
             let text = &before[..at];
             let line = text.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
             let col = text.rsplit('\n').next().unwrap().len() as u32 + 1;
             [line, col]
         };
-        let [line, col] = position(left);
-        let [end_line, end_col] = position(right);
+        let [line, col] = position(range.start);
+        let [end_line, end_col] = position(range.end);
         Some(Self {
             file: file.into(),
             range: Some([line, col, end_line, end_col]),
         })
     }
+}
+/// The old byte range of the smallest splice between two UTF-8 texts.
+pub fn splice_range(before: &str, after: &str) -> std::ops::Range<usize> {
+    let mut left = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !before.is_char_boundary(left) || !after.is_char_boundary(left) {
+        left -= 1;
+    }
+    let suffix = before[left..]
+        .bytes()
+        .rev()
+        .zip(after[left..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut right = before.len() - suffix;
+    while !before.is_char_boundary(right) {
+        right += 1;
+    }
+    left..right
 }
 impl Display for BuildInput {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

@@ -43,7 +43,7 @@ Its record:
   error[cli.unknown-verb] usage: The verb is not in the operation table
     `verison` is not a verb
     at        command:1:7 (bytes 6..13)
-    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, select, deselect, requests, answer, wait, provenance, lookup, inspect, set-token, set-style, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, test, verify, update
+    expected  one of: help, version, ops, explain, fix, governs, open, press, type, back, show, select, deselect, requests, answer, wait, provenance, lookup, inspect, set-token, set-style, undo, reopen, style, close, record, why, scroll, clock, studio declare, studio select, studio deselect, studio input, studio edit, studio tick, studio show, checkpoint, leases, handles, test, verify, update
     actual    `verison`
     lost      Nothing ran.
     fix       Did you mean `version`?: exact version [possibly wrong: read it first]
@@ -958,11 +958,12 @@ It has no machine-applicable fix: its fixes are steps to complete.
 <a id="session.expectation"></a>
 ## `session.expectation`
 
-The authored literal differs from the expectation. finding, error; emitted by session.
+The edit differs from the expectation. finding, error; emitted by session.
 
 ```text
-The spelling given to --expect must match the current authored literal.
-Read the spelling and source range in the refusal and retry.
+For set-style, --expect matches the current authored literal. For undo, it
+matches the id of the next edit to undo. Read the current value and source
+range in the refusal and retry.
 
 Failing input:
   --- app.contract
@@ -974,12 +975,79 @@ Failing input:
 exact set-style pad --property padding --value 16 --expect 11
 
 Its record:
-  error[session.expectation] finding: The authored literal differs from the expectation
+  error[session.expectation] finding: The edit differs from the expectation
     The present spelling is "12" at app.contract:40..42. Check the source and retry with its present spelling.
     at        app.contract:3:20 (bytes 40..42)
     lost      Nothing ran.
     fix       Read the rule for session.expectation: exact explain session.expectation [a step to complete]
     doc       diag/REFERENCE.md#session.expectation
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.nothing-to-undo"></a>
+## `session.nothing-to-undo`
+
+The host has no accepted source edit to undo. finding, error; emitted by session.
+
+```text
+Undo takes back the last accepted source edit still on this host's undo stack
+in the current session.
+
+Failing input:
+  --- app.contract
+  component App
+    view
+      column padding=12 testId="pad"
+        text "Pane"
+  $ exact open /
+exact undo web
+
+Its record:
+  error[session.nothing-to-undo] finding: The host has no accepted source edit to undo
+    This session has no accepted source edit to undo on `web`.
+    lost      Nothing ran.
+    doc       diag/REFERENCE.md#session.nothing-to-undo
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
+<a id="session.source-moved"></a>
+## `session.source-moved`
+
+The source file changed since the edit. finding, error; emitted by session.
+
+```text
+Undo checks that the edited file still has the bytes the edit left. Re-read
+or revert the named file before retrying.
+
+Failing input:
+  --- app.contract
+  component App
+    view
+      column padding=12 testId="pad"
+        text "Pane"
+  --- app.json
+  {
+    "name": "Spacing",
+    "app": { "id": "dev.exact.spacing", "name": "Spacing" }
+  }
+  $ exact open web /
+exact set-style web pad --property padding --value 16
+cp moved.contract app.contract
+exact undo web
+  --- moved.contract
+  component App
+    view
+      column padding=12 testId="pad"
+        text "Saved pane"
+
+Its record:
+  error[session.source-moved] finding: The source file changed since the edit
+    app.contract changed after host-1; re-read or revert it before undoing.
+    lost      Nothing ran.
+    fix       Re-read the source or revert the intervening change: exact explain session.source-moved [a step to complete]
+    doc       diag/REFERENCE.md#session.source-moved
 
 It has no machine-applicable fix: its fixes are steps to complete.
 ```

@@ -14,6 +14,7 @@
 //! A close ends a host and the session forgets it, so the next record aimed at it launches
 //! it fresh. The host's directory, which the session keyed, goes once the host has closed.
 use crate::api::{self, Answer as Said, Code, Refused, Until};
+use crate::edit::WriteError;
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_session_host::selection::{Identity, Place, Query, Selection};
 use exact_session_host::{
@@ -29,6 +30,8 @@ use std::sync::{
 };
 
 mod style;
+mod undo;
+use undo::{AcceptedEdit, SavedSplice, UndoEdit};
 
 pub use exact_session_host::Hosts;
 
@@ -38,6 +41,7 @@ enum Sent {
     Record(Record),
     Styled(Record, String, Option<Place>),
     ReopenedToken(Record, usize),
+    Inverse(Record, usize),
     /// A completion to the request released `n`th since launch.
     Reply(usize, Completion),
     Carrier,
@@ -50,14 +54,17 @@ impl Sent {
             self,
             Self::Styled(..)
                 | Self::ReopenedToken(..)
+                | Self::Inverse(..)
                 | Self::Record(Record::SetStyle { .. } | Record::SetToken { .. })
         )
     }
 
     fn admits(&self, answer: &Answered) -> bool {
-        if matches!(
+        if matches!(self, Self::Inverse(Record::SetToken { .. }, _)) {
+            matches!(answer, Answered::TokenSet(_))
+        } else if matches!(
             self,
-            Self::Styled(..) | Self::Record(Record::SetStyle { .. })
+            Self::Styled(..) | Self::Inverse(..) | Self::Record(Record::SetStyle { .. })
         ) {
             matches!(answer, Answered::StyleSet(_))
         } else {
@@ -75,6 +82,30 @@ impl PartialEq for Reached {
         self.0 == other.0
             && self.1.len() == other.1.len()
             && self.1.iter().zip(&other.1).all(|(a, b)| same_request(a, b))
+    }
+}
+
+enum OfferError {
+    Write {
+        error: WriteError,
+        recovery: Option<String>,
+    },
+    Refused(Refused),
+}
+
+impl From<OfferError> for Refused {
+    fn from(error: OfferError) -> Self {
+        match error {
+            OfferError::Write { error, recovery } => {
+                let mut message = String::from(error);
+                if let Some(recovery) = recovery {
+                    message.push_str("; ");
+                    message.push_str(&recovery);
+                }
+                Refused::new(Code::EditRefused, message)
+            }
+            OfferError::Refused(refusal) => refusal,
+        }
     }
 }
 
@@ -186,7 +217,7 @@ pub(crate) struct Held {
     reads: Vec<(usize, String, Vec<String>)>,
     selection: Vec<(usize, Option<Identity>)>,
     edit_serial: Arc<AtomicU64>,
-    edits: Vec<(usize, String)>,
+    edits: Vec<AcceptedEdit>,
     unrestored: Option<Refused>,
 }
 
@@ -286,6 +317,15 @@ impl Held {
     }
 
     fn publish(&mut self, sent: Sent, reached: impl Into<PointReached>) {
+        self.publish_splice(sent, reached, None);
+    }
+
+    fn publish_splice(
+        &mut self,
+        sent: Sent,
+        reached: impl Into<PointReached>,
+        source: Option<UndoEdit>,
+    ) {
         let mut at = self.points[self.journal.len()].0;
         if let Some(scope) = &mut self.replay {
             let replay = self.host.calls().expect("scoped replay host");
@@ -308,23 +348,29 @@ impl Held {
             .push((crate::digest(at, input.as_bytes()), reached.into()));
         if sent.is_edit() {
             let serial = self.edit_serial.fetch_add(1, Ordering::Relaxed) + 1;
-            self.edits
-                .push((self.journal.len() + 1, format!("host-{serial}")));
+            let head = self.undo_head(source.as_ref());
+            self.edits.push(AcceptedEdit {
+                point: self.journal.len() + 1,
+                id: format!("host-{serial}"),
+                source,
+                head,
+                previous: self.edits.last().and_then(|edit| edit.head),
+            });
         }
         self.journal.push(sent);
     }
 
     fn last_edit(&self) -> String {
-        let (point, edit) = self
+        let edit = self
             .edits
             .last()
             .expect("an accepted edit has a journal entry");
-        assert_eq!(*point, self.journal.len());
-        edit.clone()
+        assert_eq!(edit.point, self.journal.len());
+        edit.id.clone()
     }
 
     fn truncate_journal(&mut self, n: usize) {
-        self.edits.retain(|(point, _)| *point <= n);
+        self.edits.retain(|edit| edit.point <= n);
         self.journal.truncate(n);
     }
 
@@ -381,7 +427,9 @@ impl Held {
 
     fn replay_record(sent: &Sent, released: &[CapabilityInfo]) -> Result<Record, String> {
         match sent {
-            Sent::Record(record) | Sent::Styled(record, ..) => Ok(record.clone()),
+            Sent::Record(record) | Sent::Styled(record, ..) | Sent::Inverse(record, _) => {
+                Ok(record.clone())
+            }
             Sent::Reply(n, reply) => {
                 let unknown = format!("the host released no request {n}");
                 let capability = released.get(*n).ok_or(unknown)?.clone();
@@ -416,6 +464,7 @@ impl Held {
         for event in &self.journal[n..] {
             let path = match event {
                 Sent::Styled(_, file, _) => file,
+                Sent::Inverse(_, index) => &self.edits[*index].saved().splice.file,
                 Sent::Record(Record::SetToken { .. }) | Sent::ReopenedToken(..) => "app.forma",
                 _ => continue,
             };
@@ -461,7 +510,10 @@ impl Held {
             for (i, event) in journal.iter().enumerate().skip(start) {
                 if matches!(
                     event,
-                    Sent::Selection(_) | Sent::Styled(..) | Sent::Record(Record::SetToken { .. })
+                    Sent::Selection(_)
+                        | Sent::Styled(..)
+                        | Sent::Inverse(..)
+                        | Sent::Record(Record::SetToken { .. })
                 ) {
                     if let PointReached::Observed(expected) = &points[i + 1].1 {
                         if current_url != expected.0 {
@@ -478,6 +530,9 @@ impl Held {
                 let record = Self::replay_record(event, &released)?;
                 let answer = match event {
                     Sent::Styled(_, _, Some(place)) => host.replay_style_at(record, place),
+                    Sent::Inverse(_, index) => {
+                        host.send_inverse(record, &self.edits[*index].saved().splice)
+                    }
                     _ => host.send(record),
                 };
                 if !answer
@@ -678,6 +733,7 @@ impl Held {
                     host: json(taken)?,
                     edit: self.last_edit(),
                     place: None,
+                    undid: None,
                 })
             }
             (Err(e), answer) => json(
@@ -720,6 +776,7 @@ impl Held {
         let path = contract::design_path(app);
         let mut staged = None;
         let mut diff = Vec::new();
+        let mut splice = None;
         let holder = carrier.edit_holder().clone();
         let mut stage = |before: &str, after: &str| {
             let path = path
@@ -731,6 +788,7 @@ impl Held {
                 after,
                 holder.clone(),
             )?);
+            splice = SavedSplice::design(dir, path, before, after);
             for (old, new) in before.lines().zip(after.lines()) {
                 if old != new {
                     diff.extend([format!("-{old}"), format!("+{new}")]);
@@ -755,13 +813,15 @@ impl Held {
         } else {
             Sent::Record(record)
         };
-        self.commit_offer(stage, sent, &mut taken)?;
+        let undo = splice.map_or(UndoEdit::Barrier, UndoEdit::Splice);
+        self.commit_offer(stage, sent, &mut taken, undo)?;
         Ok(Said::Edited {
             diff,
             host: host_answer(taken)?,
             design: self.host.about().design.clone(),
             edit: self.last_edit(),
             place: None,
+            undid: None,
         })
     }
 
@@ -770,41 +830,39 @@ impl Held {
         stage: crate::edit::Staged,
         sent: Sent,
         taken: &mut Answer,
-    ) -> Result<(), Refused> {
+        source: UndoEdit,
+    ) -> Result<(), OfferError> {
         let Launched::InPlace(carrier) = &mut self.host else {
             unreachable!("only a kept carrier can offer an edit")
         };
-        let position = stage.commit().and_then(|committed| {
-            carrier.position(false).map_err(|error| {
-                let error = format!("Read the edit URL and outstanding work: {error}");
-                match committed.restore() {
-                    Ok(()) => error,
-                    Err(restore) => format!("{error}; restore: {restore}"),
-                }
+        let position = carrier
+            .position(false)
+            .map_err(|error| {
+                WriteError::Failed(format!("Read the edit URL and outstanding work: {error}"))
             })
-        });
+            .and_then(|frame| stage.commit().map(|()| frame));
         let frame = match position {
             Ok(frame) => frame,
             Err(error) => {
-                let refusal = match carrier.decide_edit(false) {
-                    Ok(_) => error,
-                    Err(reload) => format!("{error}; restore the accepted page: {reload}"),
-                };
-                return Err(Refused::new(Code::EditRefused, refusal));
+                let recovery = carrier
+                    .decide_edit(false)
+                    .err()
+                    .map(|why| format!("restore the accepted page: {why}"));
+                return Err(OfferError::Write { error, recovery });
             }
         };
         self.at = frame.at;
         self.remember(&frame.work);
-        self.publish(sent, Reached(frame.url, frame.work));
+        self.publish_splice(sent, Reached(frame.url, frame.work), Some(source));
         taken.at = frame.at;
         let Launched::InPlace(carrier) = &mut self.host else {
             unreachable!("only a kept carrier can offer an edit")
         };
         let reloaded = carrier.decide_edit(true).map_err(|error| {
-            Refused::new(
+            OfferError::Refused(Refused::new(
                 Code::Busy,
                 format!("The edit was saved. Reload its publication: {error}"),
-            )
+            ))
         })?;
         if let Some(at) = reloaded {
             self.at = at;
