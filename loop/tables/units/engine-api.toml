@@ -7,6 +7,10 @@ gate = true
 
 paths = [
   "engine/api",
+  "apps/navigation-forms/app.contract",
+  "apps/navigation-forms/data/item.json",
+  "apps/navigation-forms/data/item-2.json",
+  "apps/navigation-forms/data/items.json",
   "llp/1177.008-the-budget-for-the-edges.research.md",
   "explore-runner/known.toml",
   "explore-runner/apps/timer.contract",

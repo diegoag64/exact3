@@ -193,11 +193,11 @@ impl<D: DataSource> Runner<D> {
             ops = prefix;
         }
         let change = self.router_change()?;
-        // Each phase is prepared as `apply` prepares a commit: its `time` and
-        // `progress` nodes take their text and value in it, and the font rows
-        // it changes are read before it applies. A failure after the first
-        // phase leaves the kernel's document commit open: the kernel keeps no
-        // rollback for earlier phases.
+        #[cfg(exact_native)]
+        self.check_dialog_commands(&ops, true)?;
+        // Prepare each phase's live text, progress and font rows as `apply` does.
+        // A failed continuation leaves the document open with its earlier changes.
+        // A receipt is published only after the last phase.
         live_undos.push(self.prepare_live_times(&mut ops));
         let mut axes = self.prepare_text_axes(&ops);
         let mut created = created_views(&ops);

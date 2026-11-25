@@ -1,6 +1,8 @@
 //! The optional image publication and observation path; the core engine holds none of it.
 use exact_engine_api::*;
 use exact_engine_interim::{Answering, Declared, Interim};
+#[cfg(exact_native)]
+use exact_engine_interim::{CompanionDialogs, DialogDelta, DialogScene};
 use exact_image_api::*;
 use exact_scene_images as scene;
 use std::collections::BTreeMap;
@@ -10,19 +12,54 @@ pub const SEED_DUPLICATE: u8 = 1;
 #[doc(hidden)]
 pub const SEED_KEEP_CLEARED: u8 = 2;
 
-/// The report certificate and the in-flight flag belong to this producer.
+/// The report certificate and the in-flight state belong to this producer.
 pub struct ImageProducer {
     inner: scene::Producer,
-    flight: bool,
+    flight: Flight,
     #[cfg(any(feature = "reports", debug_assertions))]
     proof: std::cell::OnceCell<std::rc::Rc<()>>,
+}
+
+#[derive(Clone, Copy)]
+enum Flight {
+    Plain,
+    PlainTaken,
+    #[cfg(exact_native)]
+    First,
+    #[cfg(exact_native)]
+    Companion,
+    #[cfg(exact_native)]
+    CompanionTaken,
+}
+
+impl Flight {
+    fn taken(self) -> bool {
+        match self {
+            Self::PlainTaken => true,
+            #[cfg(exact_native)]
+            Self::CompanionTaken => true,
+            _ => false,
+        }
+    }
+
+    fn settled(self) -> Self {
+        match self {
+            Self::PlainTaken => Self::Plain,
+            #[cfg(exact_native)]
+            Self::CompanionTaken => Self::Companion,
+            _ => self,
+        }
+    }
 }
 
 impl From<scene::Producer> for ImageProducer {
     fn from(inner: scene::Producer) -> Self {
         Self {
             inner,
-            flight: false,
+            #[cfg(exact_native)]
+            flight: Flight::First,
+            #[cfg(not(exact_native))]
+            flight: Flight::Plain,
             #[cfg(any(feature = "reports", debug_assertions))]
             proof: Default::default(),
         }
@@ -37,7 +74,10 @@ impl ImageProducer {
 
 pub struct ImageScene {
     pub producer: ImageProducer,
-    session: u64,
+    #[cfg(exact_native)]
+    dialogs: Option<CompanionDialogs>,
+    #[cfg(all(exact_native, debug_assertions))]
+    selection_reads: usize,
     #[cfg(debug_assertions)]
     pub work: std::cell::Cell<[usize; 3]>,
     #[cfg(debug_assertions)]
@@ -56,7 +96,10 @@ impl ImageScene {
     pub fn new(session: u64) -> Result<Self, String> {
         Ok(Self {
             producer: scene::Producer::new(session, 1)?.into(),
-            session,
+            #[cfg(exact_native)]
+            dialogs: None,
+            #[cfg(all(exact_native, debug_assertions))]
+            selection_reads: 0,
             #[cfg(debug_assertions)]
             work: Default::default(),
             #[cfg(debug_assertions)]
@@ -72,6 +115,10 @@ impl ImageScene {
             settled: Default::default(),
         })
     }
+    fn session(&self) -> u64 {
+        self.producer.inner.session()
+    }
+
     pub fn take<S: Answering>(
         &mut self,
         engine: &mut Interim<S>,
@@ -94,9 +141,29 @@ impl ImageScene {
         engine: &mut Interim<S>,
         access: Option<scene::Access>,
     ) -> Result<Option<scene::Revision>, String> {
-        if self.producer.flight {
-            return Ok(None);
+        match self.producer.flight {
+            Flight::PlainTaken => Ok(None),
+            Flight::Plain => self.take_selected::<S, STAMP, false>(engine, access),
+            #[cfg(exact_native)]
+            Flight::First | Flight::Companion | Flight::CompanionTaken => {
+                self.select_dialogs(engine)?;
+                if self.producer.flight.taken() {
+                    return Ok(None);
+                }
+                if self.dialogs.is_some() {
+                    self.take_selected::<S, STAMP, true>(engine, access)
+                } else {
+                    self.take_selected::<S, STAMP, false>(engine, access)
+                }
+            }
         }
+    }
+
+    fn take_selected<S: Answering, const STAMP: bool, const DIALOGS: bool>(
+        &mut self,
+        engine: &mut Interim<S>,
+        access: Option<scene::Access>,
+    ) -> Result<Option<scene::Revision>, String> {
         #[cfg(any(feature = "reports", debug_assertions))]
         let report = STAMP && self.settled.get_mut().is_some();
         let access_changed = !same_access(self.access, access);
@@ -125,6 +192,8 @@ impl ImageScene {
             let shared = engine.scene_facts();
             #[cfg(exact_native)]
             let pressed = engine.native_pressed();
+            #[cfg(exact_native)]
+            let guard = DIALOGS.then(|| engine.back_guard_reader()).flatten();
             #[cfg(exact_vectors)]
             let vector_site = |id| engine.vector_site(id);
             #[cfg(exact_native)]
@@ -143,6 +212,10 @@ impl ImageScene {
                 vector_site: Some(&vector_site),
                 #[cfg(exact_native)]
                 pressed: Some(&|id| pressed.contains(&id)),
+                #[cfg(exact_native)]
+                back_guard: guard.as_ref().map(|read| read as &dyn Fn(u32, u32) -> bool),
+                #[cfg(exact_native)]
+                dialog_popovers: DIALOGS && engine.dialog_commands_selected(),
                 #[cfg(exact_native)]
                 presented: shared.presented.map(|s| scene::PresentedStack {
                     route: s.route,
@@ -163,21 +236,142 @@ impl ImageScene {
         } else {
             engine.image_scene(take)
         }??;
-        self.producer.flight = revision.is_some();
+        #[cfg(exact_native)]
+        let revision = if DIALOGS {
+            self.publish_dialogs(engine, revision)?
+        } else {
+            revision
+        };
+        self.producer.flight = match (DIALOGS, revision.is_some()) {
+            #[cfg(exact_native)]
+            (true, true) => Flight::CompanionTaken,
+            #[cfg(exact_native)]
+            (true, false) => Flight::Companion,
+            #[cfg(exact_native)]
+            (false, false) if matches!(self.producer.flight, Flight::First) => Flight::First,
+            (_, true) => Flight::PlainTaken,
+            (_, false) => Flight::Plain,
+        };
         self.access = access;
         #[cfg(exact_native)]
         engine.field_publication_taken();
         #[cfg(any(feature = "reports", debug_assertions))]
-        if self.producer.flight || access_changed {
+        if revision.is_some() || access_changed {
             *self.settled.get_mut() = None;
         }
         Ok(revision)
     }
-    pub fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
-        if a.session != self.session {
+    #[cfg(exact_native)]
+    fn select_dialogs<S: Answering>(&mut self, engine: &mut Interim<S>) -> Result<(), String> {
+        #[cfg(debug_assertions)]
+        {
+            self.selection_reads += 1;
+        }
+        let retired = self.dialogs.as_ref().is_some_and(CompanionDialogs::retired);
+        if retired || self.producer.snapshot().header.revision == 0 && self.dialogs.is_none() {
+            if let Some(scope) = engine.open_companion_dialogs(self.session())? {
+                self.producer.inner = scene::Producer::new(self.session(), scope.generation())?;
+                self.dialogs = Some(scope);
+                self.producer.flight = Flight::Companion;
+                #[cfg(any(feature = "reports", debug_assertions))]
+                {
+                    *self.settled.get_mut() = None;
+                }
+            }
+        }
+        if self
+            .dialogs
+            .as_ref()
+            .is_some_and(|scope| !engine.owns_companion_dialogs(scope))
+        {
+            return Err("use the engine that opened this image publisher".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(all(exact_native, debug_assertions))]
+    #[doc(hidden)]
+    pub fn dialog_selection_reads(&self) -> usize {
+        self.selection_reads
+    }
+
+    #[cfg(all(exact_native, debug_assertions))]
+    #[doc(hidden)]
+    pub fn seed_reselect_plain_image(&mut self) {
+        assert!(matches!(self.producer.flight, Flight::Plain));
+        self.producer.flight = Flight::First;
+    }
+
+    #[cfg(exact_native)]
+    fn publish_dialogs<S: Answering>(
+        &mut self,
+        engine: &mut Interim<S>,
+        revision: Option<scene::Revision>,
+    ) -> Result<Option<scene::Revision>, String> {
+        let snapshot = self.producer.snapshot();
+        let back = snapshot
+            .entry(engine.presented_visit())
+            .filter(|entry| entry.back_guarded() && !snapshot.inert(entry.node))
+            .map(|entry| (entry.node, entry.outlet));
+        let facts = DialogScene {
+            generation_of_dialog: &|node| image_dialog_node(snapshot, node),
+            #[cfg(debug_assertions)]
+            count_rows: &|| snapshot.tables().items.len(),
+            back,
+        };
+        let Some(batch) = engine.prepare_companion_dialogs(&facts) else {
+            return Ok(revision);
+        };
+        let (revision, effect_only) = match revision {
+            Some(revision) => (revision, false),
+            None if batch.needs_revision() => (self.producer.inner.effect_revision()?, true),
+            None => {
+                engine.publish_companion_dialogs(&facts, None, batch);
+                return Ok(None);
+            }
+        };
+        let snapshot = self.producer.snapshot();
+        let facts = DialogScene {
+            generation_of_dialog: &|node| image_dialog_node(snapshot, node),
+            #[cfg(debug_assertions)]
+            count_rows: &|| snapshot.tables().items.len(),
+            back,
+        };
+        let h = revision.header;
+        let delta = DialogDelta {
+            stamp: Acknowledgement::new(h.session, h.revision, h.generation),
+            whole: h.whole != 0,
+            effect_only,
+            removals: &mut revision.removals.iter().map(|r| {
+                (
+                    r.key as Node,
+                    r.table == scene::Table::Node as u32 || r.table == scene::Table::Dialog as u32,
+                    r.table == scene::Table::Node as u32
+                        || r.table == scene::Table::Invocation as u32,
+                )
+            }),
+            invocations: &mut revision
+                .invocations
+                .iter()
+                .map(|r| (r.node, r.target, r.command)),
+        };
+        engine.publish_companion_dialogs(&facts, Some(delta), batch);
+        Ok(Some(revision))
+    }
+
+    fn acknowledge_scene(&mut self, a: Acknowledgement) -> Verdict {
+        if a.session != self.session() {
             return Verdict::WrongSession;
         }
-        if a.generation != 1 {
+        #[cfg(exact_native)]
+        let generation = match &self.dialogs {
+            Some(scope) if scope.retired() => return Verdict::StaleGeneration,
+            Some(scope) => scope.generation(),
+            None => 1,
+        };
+        #[cfg(not(exact_native))]
+        let generation = 1;
+        if a.generation != generation {
             return Verdict::StaleGeneration;
         }
         let ack = scene::Acknowledgement::new(a.session, a.revision, a.generation);
@@ -185,24 +379,87 @@ impl ImageScene {
             return Verdict::OutOfOrder;
         }
         if a.revision == self.producer.snapshot().header.revision {
-            self.producer.flight = false;
+            self.producer.flight = self.producer.flight.settled();
         }
         Verdict::Accepted
     }
+
+    pub fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
+        #[cfg(exact_native)]
+        let was_in_flight = self.producer.flight.taken();
+        let verdict = self.acknowledge_scene(a);
+        #[cfg(exact_native)]
+        if verdict == Verdict::Accepted && was_in_flight && !self.producer.flight.taken() {
+            if let Some(scope) = &self.dialogs {
+                scope.acknowledged(a);
+            }
+        }
+        verdict
+    }
+
+    /// Acknowledge the applied image revision and release its dialog commands once.
+    #[cfg(exact_native)]
+    pub fn acknowledge_dialogs<S: Answering>(
+        &mut self,
+        engine: &mut Interim<S>,
+        shown: Acknowledgement,
+    ) -> Result<Vec<DialogCommand>, Verdict> {
+        if shown.session != self.session() {
+            return Err(Verdict::WrongSession);
+        }
+        if self
+            .dialogs
+            .as_ref()
+            .is_some_and(|scope| !engine.owns_companion_dialogs(scope))
+        {
+            return Err(Verdict::StaleGeneration);
+        }
+        let was_in_flight = self.producer.flight.taken();
+        let verdict = self.acknowledge_scene(shown);
+        if verdict != Verdict::Accepted {
+            return Err(verdict);
+        }
+        if was_in_flight && !self.producer.flight.taken() {
+            if let Some(scope) = &self.dialogs {
+                scope.applied(shown);
+                return Ok(engine.release_companion_dialogs(shown));
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    #[cfg(exact_native)]
+    pub fn set_presented_dialogs<S: Answering>(&mut self, engine: &mut Interim<S>, open: &[Node]) {
+        engine.update_presented_dialogs(open);
+    }
+
     pub fn refuse(&mut self, a: Acknowledgement) -> Verdict {
-        if !self.producer.flight
-            || a.session != self.session
-            || a.generation != 1
+        #[cfg(exact_native)]
+        if let Some(scope) = &self.dialogs {
+            if a.session != self.session() {
+                return Verdict::WrongSession;
+            }
+            if scope.retired() || a.generation != scope.generation() {
+                return Verdict::StaleGeneration;
+            }
+        }
+        if !self.producer.flight.taken()
+            || a.session != self.session()
+            || a.generation != self.producer.snapshot().header.generation
             || a.revision != self.producer.snapshot().header.revision
         {
             return Verdict::OutOfOrder;
         }
         self.producer.inner.refused();
+        #[cfg(exact_native)]
+        if let Some(scope) = &self.dialogs {
+            scope.refused(a);
+        }
         #[cfg(any(feature = "reports", debug_assertions))]
         {
             *self.settled.get_mut() = None;
         }
-        self.producer.flight = false;
+        self.producer.flight = self.producer.flight.settled();
         Verdict::Accepted
     }
     pub fn target<S: Answering>(&self, engine: &Interim<S>, t: exact_scene::Target) -> bool {
@@ -244,6 +501,8 @@ impl ImageScene {
                     visits: shared.visits,
                     routes: shared.routes,
                     #[cfg(exact_native)]
+                    dialog_popovers: engine.dialog_commands_selected(),
+                    #[cfg(exact_native)]
                     pressed: S::CAPTURES_SHOWN.then_some::<&dyn Fn(u32) -> bool>(&is_pressed),
                     #[cfg(exact_native)]
                     presented: shared.presented.map(|s| scene::PresentedStack {
@@ -258,7 +517,7 @@ impl ImageScene {
                 live_target(
                     kernel,
                     &facts,
-                    self.session,
+                    self.session(),
                     t,
                     #[cfg(exact_native)]
                     control,
@@ -281,7 +540,7 @@ impl ImageScene {
         let validation = engine
             .image_read(|kernel, _, _| {
                 for size in sizes {
-                    if size.session != self.session {
+                    if size.session != self.session() {
                         return Verdict::WrongSession;
                     }
                     // An empty source clears the dimensions.
@@ -357,9 +616,9 @@ impl ImageScene {
             .expect("changed image size");
         let value = serde_json::to_vec(sizes).expect("finite image dimensions serialize");
         let record = Observation {
-            session: self.session,
+            session: self.session(),
             revision: first.revision,
-            generation: 1,
+            generation: self.producer.snapshot().header.generation,
             node: first.node,
             node_generation: first.generation,
             kind: scene::Observed::NaturalSize as u32,
@@ -478,6 +737,17 @@ impl<S: Answering> Imaged<S> {
     pub fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
         self.scene.acknowledge(a)
     }
+    #[cfg(exact_native)]
+    pub fn acknowledge_dialogs(
+        &mut self,
+        shown: Acknowledgement,
+    ) -> Result<Vec<DialogCommand>, Verdict> {
+        self.scene.acknowledge_dialogs(&mut self.engine, shown)
+    }
+    #[cfg(exact_native)]
+    pub fn set_presented_dialogs(&mut self, open: &[Node]) {
+        self.scene.set_presented_dialogs(&mut self.engine, open);
+    }
     pub fn image_sizes_scoped(&mut self, scope: &ImageSizeScope, sizes: &[ImageSize]) -> Verdict {
         self.scene.sizes(&mut self.engine, scope, sizes)
     }
@@ -500,8 +770,15 @@ where
     Interim<S>: Engine,
 {
     pub fn run(&mut self) -> Verdict {
+        let image = &*self.scene;
         self.engine
-            .run_published_submit(&*self.scene)
+            .run_published_submit(image)
+            .or_else(|| {
+                let scope = image.dialogs.as_ref()?;
+                self.engine.run_image_navigation(|engine, record, value| {
+                    image.admit_navigation(engine, scope, record, value)
+                })
+            })
             .unwrap_or_else(|| self.engine.run())
     }
 }
@@ -561,6 +838,12 @@ pub enum StampMember {
     Field,
     #[cfg(exact_native)]
     Hover,
+}
+
+#[cfg(exact_native)]
+fn image_dialog_node(snapshot: &scene::Snapshot, node: Node) -> Option<u32> {
+    snapshot.row::<scene::Dialog>(node)?;
+    Some(snapshot.item(node)?.node.generation)
 }
 
 fn same_access(a: Option<scene::Access>, b: Option<scene::Access>) -> bool {
@@ -764,6 +1047,8 @@ fn with_facts<S: Answering, R>(
     let shared = engine.scene_facts();
     #[cfg(exact_native)]
     let pressed = engine.native_pressed();
+    #[cfg(exact_native)]
+    let guard = engine.back_guard_reader();
     #[cfg(exact_vectors)]
     let vector_site = |id| engine.vector_site(id);
     #[cfg(exact_native)]
@@ -780,6 +1065,10 @@ fn with_facts<S: Answering, R>(
         vector_site: Some(&vector_site),
         #[cfg(exact_native)]
         pressed: Some(&|id| pressed.contains(&id)),
+        #[cfg(exact_native)]
+        back_guard: guard.as_ref().map(|read| read as &dyn Fn(u32, u32) -> bool),
+        #[cfg(exact_native)]
+        dialog_popovers: engine.dialog_commands_selected(),
         #[cfg(exact_native)]
         presented: shared.presented.map(|s| scene::PresentedStack {
             route: s.route,
@@ -799,7 +1088,7 @@ impl ImageScene {
         target: exact_scene::Target,
         input: Event,
     ) -> Verdict {
-        if identity.construction.session != self.session {
+        if identity.construction.session != self.session() {
             return Verdict::WrongSession;
         }
         #[cfg(exact_native)]
@@ -905,4 +1194,52 @@ fn accepts_target(snapshot: &scene::Snapshot, target: &scene::Target, control: b
         }
     }
     snapshot.resolve(target).is_ok()
+}
+
+#[cfg(exact_native)]
+impl ImageScene {
+    fn admit_navigation<S: Answering>(
+        &self,
+        engine: &Interim<S>,
+        scope: &CompanionDialogs,
+        record: &Observation,
+        value: &[u8],
+    ) -> Verdict {
+        if record.session != self.session() {
+            return Verdict::WrongSession;
+        }
+        if record.generation != scope.generation()
+            || scope.retired()
+            || !engine.owns_companion_dialogs(scope)
+        {
+            return Verdict::StaleGeneration;
+        }
+        let snapshot = self.producer.snapshot();
+        let value = value
+            .get(record.value_offset as usize..)
+            .and_then(|value| value.get(..record.value_count as usize));
+        if record.revision == 0
+            || record.revision != snapshot.header.revision
+            || record.revision != self.producer.inner.acknowledged_revision()
+            || scene::Phase::of(record.phase).is_none()
+            || value.is_none_or(|value| std::str::from_utf8(value).is_err())
+            || snapshot
+                .item(record.node)
+                .is_none_or(|item| item.node.generation != record.node_generation)
+        {
+            return Verdict::Dropped;
+        }
+        let live = engine.image_read(|kernel, _, _| {
+            let target = kernel
+                .node(record.node)
+                .filter(|node| node.key.generation == record.node_generation);
+            std::iter::successors(target, |node| node.parent.and_then(|id| kernel.node(id)))
+                .any(|node| node.is_root)
+        });
+        if live == Some(true) {
+            Verdict::Accepted
+        } else {
+            Verdict::Dropped
+        }
+    }
 }

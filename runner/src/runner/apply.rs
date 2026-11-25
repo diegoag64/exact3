@@ -13,6 +13,8 @@ impl<D: DataSource> Runner<D> {
             ops = prefix;
         }
         let change = self.router_change()?;
+        #[cfg(exact_native)]
+        self.check_dialog_commands(&ops, false)?;
         let live_undo = self.prepare_live_times(&mut ops);
         let axes = self.prepare_text_axes(&ops);
         self.batch += 1;

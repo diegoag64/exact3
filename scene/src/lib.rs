@@ -24,6 +24,7 @@ mod sides;
 mod snapshot;
 pub mod text;
 mod walk;
+pub use exact_kernel::invocation::Action as DialogAction;
 pub use producer::Producer;
 pub use snapshot::Snapshot;
 #[cfg(exact_native)]

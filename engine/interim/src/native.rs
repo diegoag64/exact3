@@ -1,6 +1,7 @@
 //! Optional platform events use the copied runner's existing authored handlers.
 use super::*;
 use exact_scene::{NativeDecision, NativeEvent, Target};
+
 impl<S: Answering> Interim<S> {
     pub(super) fn native_blocks(&mut self) -> Result<(), String> {
         #[cfg(exact_canvas_draw)]
@@ -23,7 +24,11 @@ impl<S: Answering> Interim<S> {
                 .update(|[nodes, rows]| [nodes + 1, rows]);
             let n = k.node(id).ok_or("native layout node disappeared")?;
             stack.extend(n.children());
-            if n.props.str(exact_kernel::PropId::SemanticTag) == Some("dialog") {
+            if exact_kernel::invocation::is_modal_target(
+                n.props.str(exact_kernel::PropId::SemanticTag),
+                n.props.str(exact_kernel::PropId::AccessibilityRole),
+                n.props.contains(exact_kernel::PropId::Popover),
+            ) {
                 ids.push(id);
             }
         }
@@ -181,6 +186,19 @@ impl<S: Answering> Interim<S> {
         if matches!(kind, NativeEvent::Focus | NativeEvent::Blur) {
             return self.native_field_event(target, kind);
         }
+        if let Some(carrier) = &self.dialogs {
+            return (carrier.hooks().observe)(self, target, kind, request, value);
+        }
+        self.dispatch_native(target, kind, request, value)
+    }
+
+    pub(super) fn dispatch_native(
+        &mut self,
+        target: Target,
+        kind: NativeEvent,
+        request: u64,
+        value: String,
+    ) -> Verdict {
         let runner = self.runner.as_mut().expect("the live target has a runner");
         let mut allowed = false;
         let mut dispatch = |kind, raw| {

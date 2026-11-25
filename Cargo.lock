@@ -787,14 +787,17 @@ dependencies = [
  "exact-engine-interim",
  "exact-engine-shell",
  "exact-image-api",
+ "exact-kernel",
  "exact-location",
  "exact-model",
  "exact-plan",
  "exact-runner",
  "exact-scene",
  "exact-scene-images",
+ "exact-session",
  "serde",
  "serde_json",
+ "tempfile",
  "toml 0.8.23",
 ]
 

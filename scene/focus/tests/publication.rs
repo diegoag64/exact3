@@ -180,7 +180,8 @@ fn updates_are_sparse_and_keep_the_active_kernel_entry() {
             }
             eprintln!(
                 "{count} controls, update {turn}: {} focus bytes, {} total, produce {produce:?}, apply {apply:?}",
-                publication.focus.len(), publication.scene.size() + publication.focus.len(),
+                publication.focus.len(),
+                publication.scene.size() + publication.focus.len(),
             );
             #[cfg(debug_assertions)]
             if cover {
@@ -518,3 +519,22 @@ mod changed_members;
 
 #[path = "publication/awaited.rs"]
 mod awaited;
+
+#[test]
+fn dimensions_guarded_root_does_not_outrank_the_detail() {
+    let mut runner = page(1, 2, 0, false, 2);
+    let (_, covered) = selected_state(runner.kernel_mut());
+    let kernel = runner.kernel();
+    let root = id(kernel, "page");
+    let detail = id(kernel, "sheet");
+    let mut publication = first(kernel, &Facts { visits: &covered, ..Facts::default() });
+    let scope = |publication: &Publication| {
+        let mut applied = Applied::default();
+        applied.apply(publication).unwrap();
+        applied.scope().unwrap().root
+    };
+    assert_eq!(scope(&publication), key(kernel, detail));
+    let entry = publication.scene.entries.iter_mut().find(|entry| entry.node == root).unwrap();
+    *entry = entry.with_back_guarded(true);
+    assert_eq!(scope(&publication), key(kernel, detail));
+}

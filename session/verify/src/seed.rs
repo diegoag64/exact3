@@ -80,6 +80,10 @@ impl exact_session::Carries for Panics {
         self.0.replay_clock_step(firing)
     }
 
+    fn finish_journal_replay(&mut self) -> bool {
+        self.0.finish_journal_replay()
+    }
+
     fn take_calls(&mut self) -> Vec<Call<Capability>> {
         vec![]
     }

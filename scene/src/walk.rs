@@ -56,9 +56,14 @@ pub struct Facts<'a> {
     #[cfg(exact_native)]
     pub pressed: Option<&'a dyn Fn(u32) -> bool>,
     #[cfg(exact_native)]
+    pub back_guard: Option<&'a dyn Fn(u32, u32) -> bool>,
+    #[cfg(exact_native)]
     pub presented: Option<crate::PresentedStack<'a>>,
     #[cfg(exact_native)]
     pub input_flags: Option<&'a InputFlags<'a>>,
+    /// The selected action carrier presents alert popovers as modal dialogs.
+    #[cfg(exact_native)]
+    pub dialog_popovers: bool,
     #[cfg(debug_assertions)]
     pub work: Option<&'a std::cell::Cell<[usize; 3]>>,
     #[cfg(debug_assertions)]
@@ -78,6 +83,55 @@ impl Facts<'_> {
 }
 
 impl Facts<'_> {
+    pub(crate) fn write_entries(
+        &self,
+        binding: impl FnMut(u64) -> Option<(u32, u32, Presentation)>,
+        write: impl FnMut(Entry, &str) -> Refusal,
+    ) -> Refusal {
+        #[cfg(exact_native)]
+        if let Some(guarded) = self.back_guard {
+            return self.write_entries_with(binding, write, guarded);
+        }
+        self.write_entries_with(
+            binding,
+            write,
+            #[cfg(exact_native)]
+            |_, _| false,
+        )
+    }
+
+    #[inline]
+    fn write_entries_with(
+        &self,
+        mut binding: impl FnMut(u64) -> Option<(u32, u32, Presentation)>,
+        mut write: impl FnMut(Entry, &str) -> Refusal,
+        #[cfg(exact_native)] guarded: impl Fn(u32, u32) -> bool,
+    ) -> Refusal {
+        for (order, (visit, url)) in self.visits.iter().enumerate() {
+            let (node, outlet, presentation) =
+                binding(*visit).unwrap_or((0, 0, Presentation::Push));
+            let entry = Entry::new(
+                *visit,
+                node,
+                outlet,
+                entry_order(order)?,
+                presentation as u32,
+                self.route(*visit),
+            );
+            #[cfg(exact_native)]
+            let entry = {
+                let entry = entry.with_selection(self.presented)?;
+                if guarded(node, outlet) {
+                    entry.with_back_guarded(true)
+                } else {
+                    entry
+                }
+            };
+            write(entry, url)?;
+        }
+        Ok(())
+    }
+
     /// The route `visit` names, or 0 when the engine gave none.
     pub(crate) fn route(&self, visit: u64) -> u32 {
         self.routes.iter().find(|(v, _)| *v == visit).map_or(0, |(_, r)| *r)
@@ -221,7 +275,7 @@ pub(crate) fn record_node<S: Sink>(
             Some(exact_kernel::PropValue::Int(level)) => *level,
             None => default,
             _ => {
-                return Err("heading aria-level is not an integer; publish an integer level".into())
+                return Err("heading aria-level is not an integer; publish an integer level".into());
             }
         };
         let level = u32::try_from(level)
@@ -305,7 +359,9 @@ pub(crate) fn record_node<S: Sink>(
         // The kernel's solver default is visible; Clip also clips without scrolling.
         let clips = [overflow.x, overflow.y].map(|v| v != Default::default());
         if clips[0] != clips[1] {
-            return Err(format!("node {node} has one-axis overflow clipping; add an axis-aware clip record before publishing it"));
+            return Err(format!(
+                "node {node} has one-axis overflow clipping; add an axis-aware clip record before publishing it"
+            ));
         }
         if clips[0] {
             let [top, right, bottom, left] = n.style.border_widths_in(&env);
@@ -370,16 +426,10 @@ pub(crate) fn walk_into<S: Sink>(kernel: &Kernel, facts: &Facts, sink: &mut S) -
         stack.extend(item.children.iter().rev().map(|&c| (c, below)));
         sink.item(item)?;
     }
-    for (order, (visit, url)) in facts.visits.iter().enumerate() {
-        let bound = realised.as_ref().and_then(|r| r.get(visit).copied());
-        let (node, outlet, p) = bound.unwrap_or((0, 0, Presentation::Push));
-        let route = facts.route(*visit);
-        let entry = Entry::new(*visit, node, outlet, len32(order)?, p as u32, route);
-        #[cfg(exact_native)]
-        let entry = entry.with_selection(facts.presented);
-        row(sink, entry, || url.clone())?;
-    }
-    Ok(())
+    facts.write_entries(
+        |visit| realised.as_ref().and_then(|entries| entries.get(&visit).copied()),
+        |entry, url| row(sink, entry, || url.to_owned()),
+    )
 }
 #[cfg(exact_typography)]
 fn text_decoration(kernel: &Kernel, node: u32) -> u32 {

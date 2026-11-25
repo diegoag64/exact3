@@ -138,6 +138,8 @@ pub trait Carries: Engine {
     fn replay_event(&mut self, event: Event, arrival: Option<Arrival>) -> Verdict;
     /// Replay a captured wake already admitted by the journal's original engine.
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict;
+    /// Retire presentation effects from the journal before admitting live input.
+    fn finish_journal_replay(&mut self) -> bool;
     /// Save an admitted reply before its body moves to the runner.
     fn deliver_recorded(
         &mut self,
@@ -157,6 +159,10 @@ where
 
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
         Interim::replay_clock_step(self, firing)
+    }
+
+    fn finish_journal_replay(&mut self) -> bool {
+        Interim::finish_journal_replay(self)
     }
 
     /// None: the session builds this engine only for a plan with no app source.
@@ -190,6 +196,10 @@ impl<S: SessionCalls> Carries for Calling<S> {
 
     fn replay_clock_step(&mut self, firing: &exact_engine_api::ClockFiring) -> Verdict {
         Interim::replay_clock_step(self, firing)
+    }
+
+    fn finish_journal_replay(&mut self) -> bool {
+        Interim::finish_journal_replay(self)
     }
 
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {

@@ -2,6 +2,17 @@
 use crate::walk::{row, Sink};
 use crate::*;
 use exact_kernel::{ControlKind, Kernel, NodeRef, NodeType, PropId};
+fn alert_popover(n: &NodeRef<'_>) -> bool {
+    n.props.contains(PropId::Popover)
+        && n.props.str(PropId::AccessibilityRole) == Some("alertdialog")
+}
+
+fn hides_popover(n: &NodeRef<'_>) -> bool {
+    n.props
+        .str(PropId::Popovertargetaction)
+        .is_some_and(|action| action.eq_ignore_ascii_case("hide"))
+}
+
 fn dialog(n: &NodeRef<'_>) -> bool {
     n.props.str(PropId::SemanticTag) == Some("dialog")
         || n.props.contains(PropId::Popover)
@@ -13,8 +24,17 @@ pub(crate) fn record<S: Sink>(
     facts: &Facts,
     sink: &mut S,
 ) -> Refusal {
-    if n.props.contains(PropId::Popover)
-        || n.props.contains(PropId::Popovertarget)
+    let popover_close = n
+        .props
+        .str(PropId::Popovertarget)
+        .filter(|_| {
+            facts.dialog_popovers && !n.props.contains(PropId::Commandfor) && hides_popover(n)
+        })
+        .and_then(|name| exact_kernel::invocation::element(kernel, name))
+        .and_then(|key| kernel.node_by_key(key))
+        .filter(alert_popover);
+    if (n.props.contains(PropId::Popover) && !(facts.dialog_popovers && alert_popover(n)))
+        || (n.props.contains(PropId::Popovertarget) && popover_close.is_none())
         || n.props
             .str(PropId::Command)
             .is_some_and(|c| c.to_ascii_lowercase().ends_with("-popover"))
@@ -24,22 +44,13 @@ pub(crate) fn record<S: Sink>(
                 .into(),
         );
     }
-    if let Some(name) =
-        n.props.str(PropId::Commandfor).or_else(|| n.props.str(PropId::Popovertarget))
-    {
+    if let Some(target) = popover_close {
+        row(sink, Invocation::new(n.id, target.id, native_command("close")?), String::new)?;
+    } else if let Some(name) = n.props.str(PropId::Commandfor) {
         let target = exact_kernel::invocation::element(kernel, name).ok_or_else(|| {
             format!("commandfor `{name}` has no target; give the dialog or popover that id")
         })?;
-        let explicit = n.props.str(PropId::Commandfor).is_some();
-        let command = if explicit {
-            n.props.str(PropId::Command).unwrap_or("")
-        } else {
-            match n.props.str(PropId::Popovertargetaction).unwrap_or("toggle") {
-                "show" => "show-popover",
-                "hide" => "hide-popover",
-                _ => "toggle-popover",
-            }
-        };
+        let command = n.props.str(PropId::Command).unwrap_or("");
         row(
             sink,
             Invocation::new(
@@ -92,8 +103,13 @@ pub(crate) fn record<S: Sink>(
             == Some(Kind::Button);
         if button {
             let pressed = facts.pressed.is_some_and(|f| f(id));
-            let closes = child.props.str(PropId::Command) == Some("close")
-                && child.props.str(PropId::Commandfor) == n.props.str(PropId::Id);
+            let closes = if alert_popover(n) {
+                hides_popover(&child)
+                    && child.props.str(PropId::Popovertarget) == n.props.str(PropId::Id)
+            } else {
+                child.props.str(PropId::Command) == Some("close")
+                    && child.props.str(PropId::Commandfor) == n.props.str(PropId::Id)
+            };
             let style = if child.props.bool(PropId::Destructive) == Some(true) {
                 2
             } else if closes && !pressed {

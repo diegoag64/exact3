@@ -174,6 +174,8 @@ pub trait LiveCoverage: std::fmt::Debug {
         check: AdmissionCheck,
     ) -> bool;
     fn permits(&self, reader: &InputReader, node: InputNode) -> bool;
+    #[cfg(exact_native)]
+    fn visit_binding(&self, visit: u64) -> Option<(u32, u32)>;
 }
 
 /// The scene's binding candidates and covered roots at a settled kernel commit.
@@ -561,6 +563,11 @@ impl LiveCoverage for InputBindings {
         self.refresh_bindings(kernel, facts, since);
         self.records_publish = records_publish;
         publishable
+    }
+
+    #[cfg(exact_native)]
+    fn visit_binding(&self, visit: u64) -> Option<(u32, u32)> {
+        self.visits.get(&visit)?.first_key_value().map(|(_, &entry)| entry)
     }
 
     fn permits(&self, reader: &InputReader, node: InputNode) -> bool {

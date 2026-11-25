@@ -66,6 +66,8 @@ pub enum RunnerError {
         event: &'static str,
         reason: String,
     },
+    #[cfg(exact_native)]
+    DialogCommand(String),
     NoHandler {
         view: ViewId,
         event: &'static str,
@@ -205,6 +207,8 @@ impl std::fmt::Debug for RunnerError {
                 .field("event", event)
                 .field("reason", reason)
                 .finish(),
+            #[cfg(exact_native)]
+            Self::DialogCommand(message) => f.write_str(message),
             Self::NoHandler { view, event } => f
                 .debug_struct("NoHandler")
                 .field("view", view)

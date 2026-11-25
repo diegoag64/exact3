@@ -17,12 +17,19 @@ impl crate::Entry {
         (self.presented_stack != 0).then_some(self.presented_stack)
     }
 
-    pub(crate) fn with_selection(self, selection: Option<PresentedStack<'_>>) -> Self {
+    pub(crate) fn with_selection(
+        self,
+        selection: Option<PresentedStack<'_>>,
+    ) -> crate::Refused<Self> {
         self.select(selection, || {})
     }
 
     #[inline(always)]
-    fn select(mut self, selection: Option<PresentedStack<'_>>, mut compared: impl FnMut()) -> Self {
+    fn select(
+        mut self,
+        selection: Option<PresentedStack<'_>>,
+        mut compared: impl FnMut(),
+    ) -> crate::Refused<Self> {
         if let Some(stack) = selection {
             self.order = 0;
             if let Some(order) = stack.visits.iter().position(|visit| {
@@ -30,10 +37,10 @@ impl crate::Entry {
                 *visit == self.visit
             }) {
                 self.presented_stack = stack.route;
-                self.order = order as u32;
+                self.order = crate::entry_order(order)?;
             }
         }
-        self
+        Ok(self)
     }
 }
 
@@ -55,7 +62,8 @@ mod tests {
             // The matched-stack reader calls Entry::with_selection for each retained visit.
             for (order, &visit) in visits.iter().enumerate() {
                 let entry = crate::Entry::new(visit, 1, 0, order as u32, 0, 1)
-                    .select(Some(selected), || comparisons += 1);
+                    .select(Some(selected), || comparisons += 1)
+                    .unwrap();
                 assert_eq!((entry.stack(), entry.order), (Some(1), order as u32));
             }
             eprintln!(

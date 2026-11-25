@@ -51,6 +51,8 @@ pub struct Host {
     composing: BTreeMap<Node, (u32, u32, String)>,
     input: RefCell<Admission>,
     walk_coverage: bool,
+    #[cfg(exact_native)]
+    dialog_popovers: bool,
     #[cfg(debug_assertions)]
     stamp_checks: std::cell::Cell<usize>,
     #[cfg(all(exact_native, debug_assertions))]
@@ -120,6 +122,8 @@ impl Host {
             composing: BTreeMap::new(),
             input: Default::default(),
             walk_coverage: false,
+            #[cfg(exact_native)]
+            dialog_popovers: false,
             #[cfg(debug_assertions)]
             stamp_checks: Default::default(),
             #[cfg(all(exact_native, debug_assertions))]
@@ -144,6 +148,8 @@ impl Host {
     }
 
     pub fn retain_with(&mut self, kernel: &Kernel, facts: &Facts) {
+        #[cfg(exact_native)]
+        let facts = &self.dialog_facts(*facts);
         self.composing
             .retain(|&node, (g, ..)| kernel.node(node).is_some_and(|n| n.key.generation == *g));
         let admission = self.input.get_mut();
@@ -197,6 +203,8 @@ impl Host {
         self.stamp_checks.get()
     }
     pub fn walk(&self, kernel: &Kernel, facts: &Facts) -> Result<Tables, String> {
+        #[cfg(exact_native)]
+        let facts = &self.dialog_facts(*facts);
         #[cfg(all(exact_native, debug_assertions))]
         self.count_walk();
         let mut tables = exact_scene::walk(kernel, facts)?;
@@ -280,7 +288,11 @@ impl Host {
         if o.session != self.session {
             return Err(Verdict::WrongSession);
         }
-        if o.generation != 1 {
+        #[cfg(exact_native)]
+        let publication_generation = self.scene.generation();
+        #[cfg(not(exact_native))]
+        let publication_generation = 1;
+        if o.generation != publication_generation {
             return Err(Verdict::StaleGeneration);
         }
         let target = Target::new(o.revision, o.node, o.node_generation);
@@ -365,7 +377,11 @@ impl Host {
         if shown.session != self.session {
             return Err(Verdict::WrongSession);
         }
-        if shown.generation != 1 {
+        #[cfg(exact_native)]
+        let generation = self.scene.generation();
+        #[cfg(not(exact_native))]
+        let generation = 1;
+        if shown.generation != generation {
             return Err(Verdict::StaleGeneration);
         }
         Ok(())
@@ -395,6 +411,8 @@ impl Host {
         self.flight
     }
     pub fn next(&mut self, kernel: &Kernel, facts: &Facts) -> Result<Option<Revision>, String> {
+        #[cfg(exact_native)]
+        let facts = &self.dialog_facts(*facts);
         if self.flight {
             return Ok(None);
         }
@@ -538,5 +556,62 @@ impl TextMeasurer for StyledMeasure {
             first_baseline: Some(m.baseline),
             pending: false,
         }
+    }
+}
+
+#[cfg(exact_native)]
+impl Host {
+    /// Follow an unchanged scene with a revision that orders a presentation effect.
+    #[doc(hidden)]
+    pub fn effect_revision(&mut self) -> Result<Revision, String> {
+        let revision = self.scene.effect_revision()?;
+        self.flight = true;
+        Ok(revision)
+    }
+
+    fn dialog_facts<'a>(&self, facts: Facts<'a>) -> Facts<'a> {
+        Facts {
+            dialog_popovers: self.dialog_popovers,
+            ..facts
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn enable_dialog_popovers(&mut self) {
+        self.dialog_popovers = true;
+    }
+
+    /// The first live entry and its outlet for a committed visit.
+    #[doc(hidden)]
+    pub fn live_navigation_binding(
+        &self,
+        visit: u64,
+        kernel: &Kernel,
+        facts: &Facts,
+    ) -> Option<(u32, u32)> {
+        let mut admission = self.input.borrow_mut();
+        admission.retain(
+            kernel,
+            &self.dialog_facts(*facts),
+            AdmissionCheck::Committed,
+        );
+        admission.bindings.as_ref()?.visit_binding(visit)
+    }
+
+    /// A new presenter starts without the candidate's replayed presentation.
+    #[doc(hidden)]
+    pub fn republish_after_replay(&mut self) {
+        self.scene.refused();
+        self.flight = false;
+    }
+
+    /// Select a construction-scoped generation before publishing a scene.
+    #[doc(hidden)]
+    pub fn select_generation(&mut self, generation: u32) -> Result<(), String> {
+        if self.scene.snapshot().header.revision != 0 || self.flight {
+            return Err("select a scene generation before the first publication".into());
+        }
+        self.scene = Producer::new(self.session, generation)?;
+        Ok(())
     }
 }

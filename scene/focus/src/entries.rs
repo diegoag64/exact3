@@ -32,7 +32,7 @@ impl Binding {
         Self {
             node: entry.node,
             key,
-            order: entry.order,
+            order: entry.stack_order(),
             selected,
             presented: entry.node != 0 || entry.outlet != 0,
         }

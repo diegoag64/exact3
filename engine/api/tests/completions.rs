@@ -167,7 +167,9 @@ fn completion_matrix() {
             }
             "input" if row.id == "e-native-submit" => ("submit", [true, true, true]),
             "input" if row.id.starts_with("e-native-") => ("native", [true, true, true]),
+            "input" if row.id == "e-dialog-acknowledgement" => ("dialogs", [true, true, false]),
             "input policy" => ("policy", [false, true, true]),
+            "host fact" if row.id == "f-presented-dialogs" => ("dialogs", [false, false, false]),
             "host fact" => ("images", [true, true, true]),
             "input" | "browser event"
                 if row
@@ -190,10 +192,20 @@ fn completion_matrix() {
             "input" => ("input", [false, false, false]),
             other => panic!("{}: no running check for {other}", row.id),
         };
+        if group == "dialogs" && !cfg!(exact_native) {
+            assert_eq!(row.status, "interface");
+            println!("{}: interface declared, native receiver absent", row.id);
+            continue;
+        }
         if tested.insert(group) {
             match group {
                 #[cfg(exact_native)]
                 "native" => native::completion_native_identity_matrix(),
+                #[cfg(exact_native)]
+                "dialogs" => {
+                    dialogs::command_can_follow_the_revision_that_mounts_its_target();
+                    dialogs::close_of_an_open_dialog_is_sent_and_close_of_a_closed_dialog_is_idle();
+                }
                 #[cfg(exact_native)]
                 "readers" => {
                     native::selected_reader_kinds_run_their_authored_handlers();
@@ -237,7 +249,7 @@ fn completion_matrix() {
     }
     assert_eq!(
         tested.len(),
-        6 + 4 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
+        6 + 5 * usize::from(cfg!(exact_native)) + usize::from(cfg!(exact_canvas_draw)),
     );
 }
 
@@ -253,3 +265,7 @@ fn drawing_reply_selection_matches_the_build_configuration() {
         cfg!(exact_canvas_draw),
     );
 }
+
+#[cfg(exact_native)]
+#[path = "completions/dialogs.rs"]
+mod dialogs;

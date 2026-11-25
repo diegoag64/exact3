@@ -772,12 +772,12 @@ impl<D: DataSource> Runner<D> {
                 s
             })
             .collect();
-        // `scrollIntoView` of a list's row is the runner's own (LLP
-        // 1070.000): it runs in this commit, after the update, and never
-        // reaches a host. An element's (its id and three options, not the
-        // row form's seven arguments) is the host's, as `focus` is.
+        // The runner applies the seven-argument list reveal in this commit (LLP 1070.000).
+        // An element's reveal and focus are host commands.
         let queued_requests = self.into_view.len();
         let stated: Vec<Command> = self.commands.drain(first_command..).collect();
+        #[cfg(exact_native)]
+        let (stated, prepared_dialogs) = self.prepare_dialog_commands(stated);
         for command in stated {
             if command.name != "scrollIntoView" || command.args.len() != 7 {
                 self.commands.push(command);
@@ -821,7 +821,8 @@ impl<D: DataSource> Runner<D> {
             self.update()
         };
         let result = apply();
-        // Journal commands only after the update commits.
+        #[cfg(exact_native)]
+        self.finish_dialog_commands(prepared_dialogs, result.is_ok());
         if result.is_ok() {
             #[cfg(debug_assertions)]
             if let Some(writes) = &mut self.assignment_writes {
@@ -840,8 +841,7 @@ impl<D: DataSource> Runner<D> {
         result
     }
 
-    /// Enable assignment observation for this development runner. Ordinary
-    /// runners retain no assignment history; release runners carry none.
+    /// Enable assignment observation in development.
     pub fn observing_assignments(self) -> Self {
         #[cfg(debug_assertions)]
         {

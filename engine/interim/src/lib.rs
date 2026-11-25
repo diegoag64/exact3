@@ -215,6 +215,8 @@ pub struct Interim<S: Answering = Declared> {
     declarations: record::Declarations,
     #[cfg(exact_native)]
     native_decision: exact_scene::NativeDecision,
+    #[cfg(exact_native)]
+    dialogs: Option<Box<dyn dialog_presentation::DialogCarrier<S>>>,
     #[cfg(exact_canvas_draw)]
     draw_surfaces: Option<drawing::Selection>,
     #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
@@ -224,7 +226,6 @@ pub struct Interim<S: Answering = Declared> {
     #[cfg(exact_native)]
     input_slots: input_slots::InputSlots<S>,
 }
-
 #[derive(Default)]
 struct Ledger {
     files: Vec<PathBuf>,
@@ -242,9 +243,7 @@ struct Ledger {
     presented: Option<presented_stack::Selection>,
     details: Vec<Detail>,
     refusal: Option<String>,
-    // The native input keeps the layout with the offsets it has accepted.
     scrolls: input::Scrolls,
-
     #[cfg(debug_assertions)]
     scroll_work: std::cell::Cell<[usize; 5]>,
 }
@@ -456,6 +455,8 @@ impl<S: Answering> Interim<S> {
             declarations: Default::default(),
             #[cfg(exact_native)]
             native_decision: Default::default(),
+            #[cfg(exact_native)]
+            dialogs: None,
             #[cfg(exact_canvas_draw)]
             draw_surfaces: None,
             #[cfg(all(exact_canvas_draw, exact_native, debug_assertions))]
@@ -478,13 +479,12 @@ impl<S: Answering> Interim<S> {
         #[cfg(exact_native)]
         let pressed = self.native_pressed();
         #[cfg(exact_native)]
-        let input_flags = self.input_slots.flags(runner);
+        let (guard, input_flags) = (self.back_guard_reader(), self.input_slots.flags(runner));
         #[cfg(exact_native)]
         let facts = Facts {
             pressed: Some(&|id| pressed.contains(&id)),
-            input_flags: input_flags
-                .as_ref()
-                .map(|read| read as &exact_scene::InputFlags<'_>),
+            back_guard: guard.as_ref().map(|read| read as &dyn Fn(u32, u32) -> bool),
+            input_flags: input_flags.as_ref().map(|read| read as _),
             ..presented_stack::facts(&self.at, facts)
         };
         self.scene.walk(runner.kernel(), &facts).map(Some)
@@ -548,6 +548,13 @@ impl<S: Answering> Interim<S> {
         if S::CALLS {
             if let Some(runner) = self.runner.as_mut() {
                 S::wrote(runner, &mut writes);
+            }
+        }
+        #[cfg(exact_native)]
+        if let (Some(carrier), Some(runner)) = (&self.dialogs, &mut self.runner) {
+            if let Some(note) = (carrier.hooks().diagnostic)(runner) {
+                runner.log(note.clone());
+                self.at.refusal.get_or_insert(note);
             }
         }
         if self.map.is_some() {
@@ -817,6 +824,14 @@ impl<S: Answering> Interim<S> {
             {
                 return me.native_event(target, kind, request, value);
             }
+            #[cfg(exact_native)]
+            if matches!(&event, Event::Back) {
+                if let Some(carrier) = &me.dialogs {
+                    if let Some(verdict) = (carrier.hooks().back)(me) {
+                        return verdict;
+                    }
+                }
+            }
             let Some(runner) = me.runner.as_mut() else {
                 return Verdict::Ended;
             };
@@ -902,7 +917,16 @@ macro_rules! engine {
             .map_or(Verdict::AppRefused, |_| Verdict::Accepted)
     }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
-        self.scene.acknowledge(shown)
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        if self.interim().canvas_owns_dialog_publication() {
+            return Verdict::OutOfOrder;
+        }
+        let verdict = self.scene.acknowledge(shown);
+        #[cfg(exact_native)]
+        if verdict == Verdict::Accepted {
+            self.interim().settle_dialog_publication(shown, dialog_presentation::DialogReceipt::Silent);
+        }
+        verdict
     }
     fn refuse(&mut self, shown: Acknowledgement) -> Verdict {
         #[cfg(exact_native)]
@@ -910,6 +934,7 @@ macro_rules! engine {
         let verdict = self.scene.refuse(shown);
         #[cfg(exact_native)]
         if verdict == Verdict::Accepted {
+            self.interim().settle_dialog_publication(shown, dialog_presentation::DialogReceipt::Refused);
             if let Some(receive) = self.input_slots.submit {
                 receive(input_slots::field_submit::Input::Refused(self, revision));
             }
@@ -949,14 +974,31 @@ macro_rules! engine {
             input_flags: input_flags.as_ref().map(|read| read as &exact_scene::InputFlags<'_>),
             ..facts
         };
+        #[cfg(exact_native)]
+        let guard = dialog_presentation::guard_reader(me.runner.as_ref(), me.dialogs.as_deref());
+        #[cfg(exact_native)]
+        let facts = Facts {
+            back_guard: guard.as_ref().map(|read| read as &dyn Fn(u32, u32) -> bool),
+            ..facts
+        };
         let revision = me.runner
             .as_ref()
             .map(|r| me.scene.next(r.kernel(), &facts))
             .transpose()
             .map(Option::flatten);
         #[cfg(exact_native)]
-        if revision.is_ok() {
+        let revision = {
             drop(input_flags);
+            drop(guard);
+            if let Some(carrier) = &me.dialogs {
+                let publish = carrier.hooks().publish;
+                revision.and_then(|r| publish(me, r))
+            } else {
+                revision
+            }
+        };
+        #[cfg(exact_native)]
+        if revision.is_ok() {
             me.field_publication_taken();
         }
         revision
@@ -1002,6 +1044,12 @@ macro_rules! engine {
                     url,
                 );
                 me.runner = booted.map(Runner::observing_assignments).ok();
+                #[cfg(exact_native)]
+                if let (Some(carrier), Some(runner)) = (&me.dialogs, &mut me.runner) {
+                    if carrier.publication().commands_selected() {
+                        (carrier.hooks().enable)(runner);
+                    }
+                }
                 if me.runner.is_some() && me.plan.router.is_none() {
                     me.at.url = "/".into();
                 }
@@ -1044,8 +1092,15 @@ mod development;
 #[path = "../tests/completions/identity.rs"]
 mod completion_identity;
 
+mod dialog_commands;
+#[cfg(exact_native)]
+mod dialog_presentation;
 #[cfg(exact_native)]
 mod native;
+pub use dialog_commands::{back_guards_required, dialog_commands_required};
+#[cfg(exact_native)]
+#[doc(hidden)]
+pub use dialog_presentation::{CompanionDialogs, DialogDelta, DialogScene};
 // The copied runner reads eagerly without tracking dependencies. The checked router supplies
 // the canonical URL its commit was admitted with. Committed results retain the refusal cause.
 // Both engines share the dispatch body; observations resolve to their input before dispatch.
@@ -1102,6 +1157,25 @@ mod slot_tests;
 mod slots;
 
 mod field_edit_queue;
+
+impl<S: Answering> Interim<S> {
+    /// Retire presentation effects reconstructed from historical input.
+    #[doc(hidden)]
+    pub fn finish_journal_replay(&mut self) -> bool {
+        #[cfg(exact_native)]
+        {
+            let Some(carrier) = &self.dialogs else {
+                return false;
+            };
+            (carrier.hooks().discard)(self);
+            true
+        }
+        #[cfg(not(exact_native))]
+        {
+            false
+        }
+    }
+}
 
 #[cfg(test)]
 mod posted_sequence_tests;

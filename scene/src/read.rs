@@ -30,7 +30,7 @@ impl Snapshot {
     /// The navigation entries, each with its URL, in the router's order.
     pub fn entries(&self) -> Vec<&(Entry, String)> {
         let mut entries: Vec<_> = self.sides.entries.values().collect();
-        entries.sort_by_key(|(e, _)| e.order);
+        entries.sort_by_key(|(e, _)| if cfg!(exact_native) { e.stack_order() } else { e.order });
         entries
     }
 
@@ -248,15 +248,27 @@ impl Snapshot {
         let (node, seen, held) =
             (target.node, target.generation, input_read(facts, || self.header.revision));
         if target.revision > held {
-            return Err(format!("input against revision {} is ahead of the held {held}; resolve it after that revision applies", target.revision));
+            return Err(format!(
+                "input against revision {} is ahead of the held {held}; resolve it after that revision applies",
+                target.revision
+            ));
         }
-        match input_read(facts, || self.items.get(&node)).map(|i| (i.node.generation, i.node.flags)) {
+        match input_read(facts, || self.items.get(&node)).map(|i| (i.node.generation, i.node.flags))
+        {
             None => Err(format!("node {node} is gone; the input is dropped")),
-            Some((g, _)) if g != seen => Err(format!("node {node} generation {seen} is stale against the held {g}: it was rebound; the input is dropped")),
+            Some((g, _)) if g != seen => Err(format!(
+                "node {node} generation {seen} is stale against the held {g}: it was rebound; the input is dropped"
+            )),
             #[cfg(exact_native)]
-            Some(_) if !input_read(facts, || self.native_pointer(node)) => Err(format!("node {node} has pointer-events none; target an eligible descendant")),
-            Some(_) if self.inert_reading(node, facts) => Err(format!("node {node} is covered by a later entry; only the top entry takes input")),
-            Some((_, flags)) if !takes(flags) => Err(format!("node {node} takes no input; the input is dropped")),
+            Some(_) if !input_read(facts, || self.native_pointer(node)) => {
+                Err(format!("node {node} has pointer-events none; target an eligible descendant"))
+            }
+            Some(_) if self.inert_reading(node, facts) => Err(format!(
+                "node {node} is covered by a later entry; only the top entry takes input"
+            )),
+            Some((_, flags)) if !takes(flags) => {
+                Err(format!("node {node} takes no input; the input is dropped"))
+            }
             Some(_) => Ok(node),
         }
     }
@@ -305,10 +317,13 @@ impl Snapshot {
         visits.len() == self.sides.entries.len()
             && visits.iter().enumerate().all(|(order, (visit, _))| {
                 self.sides.entries.get(visit).is_some_and(|(entry, _)| {
-                    let expected =
-                        Entry::new(*visit, 0, 0, order as u32, 0, 0).with_selection(presented);
-                    (entry.order, entry.presented_stack)
-                        == (expected.order, expected.presented_stack)
+                    let Ok(expected) = crate::entry_order(order).and_then(|order| {
+                        Entry::new(*visit, 0, 0, order, 0, 0).with_selection(presented)
+                    }) else {
+                        return false;
+                    };
+                    (entry.stack_order(), entry.presented_stack)
+                        == (expected.stack_order(), expected.presented_stack)
                         && kernel.node(entry.node).is_some()
                         && crate::receipts::navigation_binding(kernel, entry.node).is_ok_and(
                             |binding| {
@@ -323,6 +338,11 @@ impl Snapshot {
 }
 
 impl Snapshot {
+    /// The published entry for a visit.
+    pub fn entry(&self, visit: u64) -> Option<&Entry> {
+        self.sides.entries.get(&visit).map(|(entry, _)| entry)
+    }
+
     /// Whether the published field has an enabled single-line submit handler.
     pub fn field_accepts_submit(&self, node: u32) -> bool {
         self.item(node).is_some_and(|item| item.node.flags & flag::FIELDSUBMIT != 0)

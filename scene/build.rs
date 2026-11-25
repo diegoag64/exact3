@@ -752,6 +752,36 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     for r in list(&table["records"]).iter().chain(list(&table["tables"])) {
         let extra = r["native_fields"].as_array().filter(|_| native);
         record(&mut rust, &mut c, s(r), list(&r["fields"]), extra.map_or(&[], Vec::as_slice));
+        if let Some(flags) = r["order_flags"].as_object() {
+            let name = s(r);
+            let bit = flags["backGuarded"].as_u64().expect("Entry order flag");
+            w!(
+                rust,
+                "impl {name} {{
+    const BACK_GUARDED: u32 = 1 << {bit};
+    pub fn back_guarded(&self) -> bool {{ self.order & Self::BACK_GUARDED != 0 }}
+    pub fn stack_order(&self) -> u32 {{ self.order & !Self::BACK_GUARDED }}
+    pub fn with_back_guarded(mut self, guarded: bool) -> Self {{
+        self.order = self.stack_order() | (u32::from(guarded) << {bit});
+        self
+    }}
+}}
+"
+            );
+            w!(
+                swift,
+                "extension ExactScene{name} {{
+    var backGuarded: Bool {{ order & (1 << {bit}) != 0 }}
+    var stackOrder: UInt32 {{ order & ~(1 << {bit}) }}
+}}
+"
+            );
+            w!(
+                c,
+                "#define EXACT_SCENE_ENTRY_BACK_GUARDED ((uint32_t)1 << {bit})
+"
+            );
+        }
     }
     let access = access(table, &mut rust);
     revision(table, &mut rust, &mut swift);

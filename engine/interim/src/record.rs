@@ -15,7 +15,7 @@ pub struct Detail {
     pub handler: Option<String>,
     /// Each write's value before the turn, in the turn's order; none at launch.
     pub old: Vec<Option<String>>,
-    /// The runner's cause, for a turn it refused.
+    /// The cause of a refused turn or a dropped command in an accepted turn.
     pub refusal: Option<String>,
 }
 

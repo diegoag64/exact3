@@ -460,6 +460,30 @@ pub trait Calls: Engine {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
 }
 
+pub use exact_scene::DialogAction;
+
+/// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DialogCommand {
+    /// The dialog's node, with the same identity as a scene invocation target.
+    pub target: Node,
+    /// The invocation action, either `ShowModal` or `Close`.
+    pub action: DialogAction,
+}
+
+/// The native dialog carrier, selected by the plan's dialog command calls.
+pub trait DialogCommands: Engine {
+    /// After applying the revision, acknowledge it and take its commands once, in order.
+    /// A host rebuilding from a journal uses `Engine::acknowledge` to consume them silently.
+    fn acknowledge_dialogs(
+        &mut self,
+        shown: Acknowledgement,
+    ) -> Result<Vec<DialogCommand>, Verdict>;
+
+    /// Report open dialogs back to front after a command or a pressed invoker changes them.
+    fn set_presented_dialogs(&mut self, open: &[Node]);
+}
+
 #[cfg(exact_canvas_draw)]
 mod drawing;
 #[cfg(exact_canvas_draw)]

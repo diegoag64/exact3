@@ -127,6 +127,11 @@ pub fn element(kernel: &Kernel, name: &str) -> Option<NodeKey> {
     }
 }
 
+/// The authored shapes that accept an action's modal commands.
+pub fn is_modal_target(tag: Option<&str>, role: Option<&str>, popover: bool) -> bool {
+    tag == Some("dialog") || (role == Some("alertdialog") && popover)
+}
+
 /// What an `id` names: a view, or a run of a paragraph, an element no
 /// command acts on (the Apple hosts fold runs into their paragraph's text).
 enum Named<'a> {

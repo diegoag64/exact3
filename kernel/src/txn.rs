@@ -308,7 +308,11 @@ impl<'a> Staged<'a> {
     }
 }
 
-fn validate(arena: &NodeArena, ops: &[Op]) -> Result<capacity::Batch, ApplyError> {
+fn validate(
+    arena: &NodeArena,
+    ops: &[Op],
+    #[cfg(exact_native)] inspect: Option<&mut dyn FnMut(&Staged<'_>)>,
+) -> Result<capacity::Batch, ApplyError> {
     let capacity = capacity::Batch::new(arena, ops);
     let mut staged = Staged::new(arena, &capacity);
     let mut creates: u64 = 0;
@@ -509,18 +513,19 @@ fn validate(arena: &NodeArena, ops: &[Op]) -> Result<capacity::Batch, ApplyError
     if arena.slot_space() as u64 + creates > u32::MAX as u64 {
         return Err(ApplyError::SlotSpaceExhausted);
     }
+    #[cfg(exact_native)]
+    if let Some(inspect) = inspect {
+        inspect(&staged);
+    }
     Ok(capacity)
 }
-
 /// Everything the apply engine writes.
 pub struct Target<'a> {
     /// The arena.
     pub arena: &'a mut NodeArena,
-    /// The layout engine's side of the commit. A kernel that builds its
-    /// tree only when a layout is first asked for (a browser host, whose
-    /// browser lays out) passes [`crate::layout::Unmirrored`]: new nodes get
-    /// no engine node, and every other engine call follows a node's engine
-    /// handle, so none reaches a tree.
+    /// The layout engine's side of the commit. With [`crate::layout::Unmirrored`],
+    /// new nodes have no engine handle, so no call reaches a layout tree
+    /// before the first layout.
     pub layout: &'a mut dyn LayoutMirror,
     /// The selector index.
     pub selectors: &'a mut SelectorIndex,
@@ -612,7 +617,12 @@ pub(crate) fn continue_document(
     language: Option<(&str, crate::Direction)>,
     commit: &mut DocumentCommit,
 ) -> Result<(), ApplyError> {
-    let capacity = validate(target.arena, ops)?;
+    let capacity = validate(
+        target.arena,
+        ops,
+        #[cfg(exact_native)]
+        None,
+    )?;
     let Target {
         arena,
         layout,
@@ -631,23 +641,13 @@ pub(crate) fn continue_document(
         seen: IdSet::with_capacity_and_hasher(capacity.destroyed, Default::default()),
         ..Detach::default()
     };
-    // A node this batch creates and then styles: its first engine style
-    // would be derived twice, at the create (from the default style) and at
-    // the style. It is created with the engine's default instead and derived
-    // once: at its style when that changes a layout row, else at the end of
-    // the batch (`unstyled`). A list row's mount is a create and a style per
-    // node.
-    // Most updates create no engine nodes; collect this lookup only when
-    // a non-text creation actually needs it.
+    // Derive engine style once per new node, at its layout write or the end of the batch.
     let mut styled: Option<IdSet<u32>> = None;
     let mut unstyled: IdSet<u32> = IdSet::default();
-    // A text node's final parent decides whether it is a measured paragraph
-    // or an inline run. Only paragraphs need an engine node. Defer creation
-    // and changes of ownership until this batch's topology and styles settle.
+    // A text node's final parent decides whether it needs an engine node.
     let mut text_nodes = Vec::new();
-    // Creation identity spans the logical commit; text ownership settles each
-    // phase. Earlier creations must be resynced when this phase moves them.
-    // Keep the ordinary single-phase path's duplicate avoidance allocation-free.
+    // Creation identity spans phases. Resync text when a continuation moves it.
+    // The single-phase path needs no deduplication allocation.
     let earlier_creations = !created.is_empty();
 
     let applied = (|| -> Result<(), ApplyError> {
@@ -1461,3 +1461,6 @@ pub(crate) mod relative;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(exact_native)]
+mod invocation;

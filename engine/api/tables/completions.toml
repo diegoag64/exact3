@@ -3,8 +3,7 @@
 # compares is what this entry reads at the door, not a producer guard or ticket cancellation.
 # generation includes the named node generation where the protocol has no UI generation.
 # protocol owns each receiver once; via references an already inventoried door.
-# All rows: 28 = 11 carried, 4 interface, 13 absent. Without Canvas 2D: 24 = 7/4/13.
-# Canvas 2D selects one additional carried row. Native selects three and adds nine findings.
+# Counts and comparisons are read from the rows by completion_inventory.
 # Absent means no typed receiver; a generic AppRefused is not a named family refusal.
 # Apple builds the base, typography and typography/native catalogues; the Rust web
 # session uses default. Native alone is checked as the optional receiver's own seam.
@@ -464,6 +463,36 @@ interim = "native dialog"
 shell = "native input refused; no native carrier"
 evidence = "engine/interim/src/shown_input.rs: check_shown, admit_core_shown_native, dispatch_published_shown; engine/interim/src/native.rs: native_event, native_decision; apple/src/captured_native.rs: exact_session_native; apple/images/src/entries.rs: exact_images_native; apple/tool/tests/native_callbacks.rs: native_callbacks_match_their_publication"
 scope = "UIKit Close and RequestClose carry the presented dialog's issuing session and construction, a revision no newer than the publisher's held snapshot, and the live, uncovered node and generation. The image companion also checks its session and live projection. RequestClose dispatches Cancel. A standing commit with preventDefault or an unsupported command records a denial for that request. UIKit dismisses on a matching permission and clears an attempt that received no decision."
+finding = []
+
+[[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "e-dialog-acknowledgement"
+family = "E"
+kind = "input"
+protocol = ["exact_engine_api::DialogCommands::acknowledge_dialogs"]
+compares = { session = true, generation = true, owner = false }
+in_turn = "exclusive borrow"
+status = "interface"
+interim = "selected native dialog command acknowledgement"
+shell = "no native dialog command carrier"
+evidence = "engine/interim/src/native.rs: acknowledge_dialogs; engine/api/tests/completions/dialogs.rs: command_can_follow_the_revision_that_mounts_its_target"
+scope = "The acknowledgement checks session, document generation and revision. A command leaves the engine only once after the corresponding scene is applied."
+finding = []
+
+[[row]]
+configuration = ["default", "exact_typography", "exact_native", "exact_typography+exact_native", "exact_canvas_draw", "exact_typography+exact_canvas_draw", "exact_native+exact_canvas_draw", "exact_typography+exact_native+exact_canvas_draw"]
+id = "f-presented-dialogs"
+family = "F"
+kind = "host fact"
+protocol = ["exact_engine_api::DialogCommands::set_presented_dialogs"]
+compares = { session = false, generation = false, owner = false }
+in_turn = "exclusive borrow"
+status = "interface"
+interim = "selected native top-layer observation"
+shell = "no native dialog command carrier"
+evidence = "engine/interim/src/native.rs: set_presented_dialogs; engine/api/tests/completions/dialogs.rs: close_of_an_open_dialog_is_sent_and_close_of_a_closed_dialog_is_idle"
+scope = "The presenter reports the open dialogs in the borrowed session after a command or an invoker changes them."
 finding = []
 
 [[row]]

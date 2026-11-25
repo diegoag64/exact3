@@ -103,12 +103,12 @@ thread_local! {
 /// or the session ends).
 #[derive(Default)]
 pub(super) struct Extensions {
+    #[cfg(exact_native)]
+    pub(super) dialogs: super::shown::dialogs::Selection,
     /// `@exact/child-process`'s children and clock (LLP 1133.007).
     processes: processes::Processes,
-    /// Each module's substitute as it reads on the host target, by the plan's
-    /// string: parsed once, since the plan's strings never change under a
-    /// runner (a new plan is a new runner); cleared when the target changes,
-    /// so it holds at most one entry a module row.
+    /// Each module's substitute, parsed once per plan string and cleared
+    /// when the host target changes.
     substitutes: std::cell::RefCell<std::collections::HashMap<u32, std::sync::Arc<Json>>>,
     /// The agent's preferred values, by `extension.source`.
     preferred: BTreeMap<String, Json>,

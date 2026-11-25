@@ -80,6 +80,21 @@ fn len32(n: usize) -> Refused<u32> {
     u32::try_from(n).map_err(|_| "a revision table exceeds u32; split the screen".into())
 }
 
+fn entry_order(n: usize) -> Refused<u32> {
+    let order = len32(n)?;
+    if order >= Entry::BACK_GUARDED {
+        return Err("a navigation stack order exceeds 31 bits; split the stack".into());
+    }
+    Ok(order)
+}
+
+#[cfg(test)]
+#[test]
+fn dimensions_entry_order_leaves_room_for_the_back_guard() {
+    assert_eq!(entry_order((1 << 31) - 1), Ok((1 << 31) - 1));
+    assert!(entry_order(1 << 31).is_err(), "the order consumes the guard bit");
+}
+
 /// A revision written as the walk or the producer goes, with no table kept beside it. It
 /// takes the side tables `T` names.
 struct Pack<const T: u32>(Revision);

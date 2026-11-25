@@ -7,6 +7,10 @@ use super::{DataSource, Runner};
 use crate::geometry::TopLayerFrame;
 use exact_kernel::ViewId;
 
+#[cfg(exact_native)]
+#[path = "dialog_commands.rs"]
+pub(super) mod dialogs;
+
 /// A placement records the block's rectangle in its holding view's local
 /// coordinates. A content offset names a scrollport, including at zero;
 /// an absent offset names a fixed allocation. Without a host block, it only

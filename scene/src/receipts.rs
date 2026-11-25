@@ -136,8 +136,13 @@ impl Receipts {
                 }
                 Some(n) => {
                     for child in n.children() {
-                        if kernel.node(child).is_some_and(|c| c.parent != self.snapshot.parents.get(&child).copied())
-                            && dirty.insert(child) { todo.push(child); }
+                        if kernel
+                            .node(child)
+                            .is_some_and(|c| c.parent != self.snapshot.parents.get(&child).copied())
+                            && dirty.insert(child)
+                        {
+                            todo.push(child);
+                        }
                     }
                     if rebuild || !self.snapshot.items.contains_key(&id) {
                         for child in n.children() {
@@ -296,19 +301,19 @@ impl Receipts {
                 navigation.insert(id, binding);
             }
         }
-        for (order, (visit, url)) in facts.visits.iter().enumerate() {
-            let binding = navigation
-                .iter()
-                .filter(|(_, b)| b.0 == *visit && b.1 != 0)
-                .min_by_key(|(id, _)| path(**id));
-            let (node, outlet, p) =
-                binding.map_or((0, 0, Presentation::Push), |(&id, &(_, o, p))| (id, o, p));
-            let route = facts.route(*visit);
-            let entry = Entry::new(*visit, node, outlet, len32(order)?, p as u32, route);
-            #[cfg(exact_native)]
-            let entry = entry.with_selection(facts.presented);
-            sides.entries.insert(*visit, (entry, url.clone()));
-        }
+        facts.write_entries(
+            |visit| {
+                navigation
+                    .iter()
+                    .filter(|(_, binding)| binding.0 == visit && binding.1 != 0)
+                    .min_by_key(|(id, _)| path(**id))
+                    .map(|(&id, &(_, outlet, p))| (id, outlet, p))
+            },
+            |entry, url| {
+                sides.entries.insert(entry.visit, (entry, url.to_owned()));
+                Ok(())
+            },
+        )?;
         delta.sides = sides;
         let mut old = Sides::default();
         each_side(&mut Subset {
@@ -473,8 +478,12 @@ impl Receipts {
 }
 fn attached(k: &Kernel, mut id: u32, scene: bool) -> bool {
     while let Some(n) = k.node(id) {
-        if scene && n.is_inline_run() { return false; }
-        if n.is_root { return true; }
+        if scene && n.is_inline_run() {
+            return false;
+        }
+        if n.is_root {
+            return true;
+        }
         let Some(p) = n.parent else { return false };
         id = p;
     }
@@ -623,5 +632,26 @@ pub(crate) fn dirty_scroll_routes<const SKIP_ABSENT: bool>(
             dirty.insert(parent.id);
         }
         at = parent.parent;
+    }
+}
+
+#[cfg(exact_native)]
+impl Receipts {
+    pub(super) fn effect_revision(&mut self) -> Refused<Revision> {
+        if self.flight || self.whole || self.acknowledged != self.sequence {
+            return Err("acknowledge the held scene before publishing its effect".into());
+        }
+        let revision = crate::producer::effect_revision(&self.snapshot, self.sequence)?;
+        self.snapshot.header = revision.header;
+        self.sequence = revision.header.revision;
+        self.flight = true;
+        Ok(revision)
+    }
+}
+
+#[cfg(exact_native)]
+impl Receipts {
+    pub(super) fn acknowledged_revision(&self) -> u64 {
+        self.acknowledged
     }
 }

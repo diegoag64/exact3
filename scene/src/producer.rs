@@ -190,3 +190,60 @@ fn placed(t: &Tables) -> BTreeMap<u32, (&Item, Option<u32>)> {
     let parents: BTreeMap<u32, u32> = parents.collect();
     t.items.iter().map(|i| (i.node.node, (i, parents.get(&i.node.node).copied()))).collect()
 }
+
+#[cfg(exact_native)]
+impl Producer {
+    /// Publish an unchanged scene for an effect ordered by presentation.
+    #[doc(hidden)]
+    pub fn effect_revision(&mut self) -> Refused<Revision> {
+        if let Some(state) = &mut self.receipts {
+            return state.effect_revision();
+        }
+        let Some((base, tables)) = &mut self.acknowledged else {
+            return Err("publish a whole scene before its effect".into());
+        };
+        if self.out.is_some() {
+            return Err("acknowledge the revision in flight before publishing its successor".into());
+        }
+        let revision = effect_revision(&self.walked, *base)?;
+        let number = revision.header.revision;
+        self.walked.header = revision.header;
+        self.revision = number;
+        self.out = Some((number, std::mem::take(tables), None));
+        Ok(revision)
+    }
+}
+
+#[cfg(exact_native)]
+pub(super) fn effect_revision(shown: &Snapshot, base: u64) -> Refused<Revision> {
+    let revision = base.checked_add(1).ok_or("revision sequence exhausted; restart the session")?;
+    let header = Header { revision, base, whole: 0, tables: 0, ..shown.header };
+    encode(header, &shown.roots, &[], &Sides::default(), vec![])
+}
+
+#[cfg(exact_native)]
+impl Producer {
+    #[doc(hidden)]
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+}
+
+#[cfg(exact_native)]
+impl Producer {
+    /// The last revision that the consumer confirmed, if it still has a base.
+    #[doc(hidden)]
+    pub fn acknowledged_revision(&self) -> u64 {
+        self.receipts.as_ref().map_or_else(
+            || self.acknowledged.as_ref().map_or(0, |(revision, _)| *revision),
+            |receipt| receipt.acknowledged_revision(),
+        )
+    }
+}
+
+impl Producer {
+    #[doc(hidden)]
+    pub fn session(&self) -> u64 {
+        self.session
+    }
+}

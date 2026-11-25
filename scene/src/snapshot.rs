@@ -44,6 +44,16 @@ impl Snapshot {
             return Err(format!("removes {} from table {}, which the scene does not name; rebuild the host's readers", x.key, x.table));
         }
         let (roots, items, rows) = decode(r)?;
+        #[cfg(exact_native)]
+        if !whole
+            && items.is_empty()
+            && r.removals.is_empty()
+            && roots == self.roots
+            && rows == Sides::default()
+        {
+            self.header = *h;
+            return Ok(());
+        }
         let gone = self.removed(&r.removals)?;
         self.generations(&items, &gone, whole)?;
         let empty = Snapshot::default();
@@ -202,7 +212,7 @@ impl Snapshot {
                 pending = e.outlet == 0;
             }
             outlet = coverage_outlet(outlet, e);
-            top.insert(outlet, e.order);
+            top.insert(outlet, if cfg!(exact_native) { e.stack_order() } else { e.order });
         }
         let entries = self.sides.entries.values().map(|(e, _)| e);
         #[cfg(exact_native)]
@@ -210,7 +220,7 @@ impl Snapshot {
             e.node != 0
                 && (pending
                     || (tabbed && e.stack().is_none())
-                    || top.get(&e.outlet) != Some(&e.order))
+                    || top.get(&e.outlet) != Some(&e.stack_order()))
         });
         #[cfg(not(exact_native))]
         let covered = entries.filter(|e| e.node != 0 && top.get(&e.outlet) != Some(&e.order));

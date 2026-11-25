@@ -161,6 +161,7 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
     }
 
     /// A turn's input, and what ran it.
+    #[allow(unexpected_cfgs)]
     fn input(&self, i: usize, cause: &Cause, detail: &Detail) -> (Input, Handler) {
         let other = |kind: &str| (Input::Other { kind: kind.into() }, Handler::Absent);
         let (target, text) = match cause {
@@ -201,6 +202,10 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             Cause::Event(Event::Text { node, text }) => (*node, Some(text.clone())),
             Cause::Event(Event::Shown { .. }) => return other("shown"),
             Cause::Event(Event::Observed { .. }) => return other("observed"),
+            #[cfg(exact_native)]
+            Cause::Event(Event::Native { .. }) => return other("native"),
+            #[cfg(exact_native)]
+            Cause::Event(Event::Submit { .. }) => return other("submit"),
             Cause::Edit(token) => {
                 return (
                     Input::Edit {

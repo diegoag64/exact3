@@ -457,8 +457,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             ));
             self.authored = self.app.as_deref().map(crate::authored::Sources::read);
         }
-        // A refused edit wrote nothing, and is not an event of the checkpoint.
-        if let Some(op) = host.filter(|_| edited || !edit) {
+        // The replay maps accepted presentation records to the candidate's stamps.
+        let retain = |op: &Op| match op {
+            Acknowledge(_) | Refuse(_) => matches!(answer, Answer::Verdict(Verdict::Accepted)),
+            _ => edited || !edit,
+        };
+        if let Some(op) = host.filter(retain) {
             self.between.push((self.journal.len(), op));
         }
         Ok(answer)
@@ -1083,23 +1087,46 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         };
         let (mut engine, mut books, mut seen) =
             ((self.make)()?, Books::new(), Revisions::default());
+        let (mut taken, mut applied) = (None::<exact_engine_api::Acknowledgement>, None);
         for i in 0..=n {
             for (_, op) in self.between[..cursor].iter().filter(|(at, _)| *at == i) {
                 match op {
                     Op::TakeRevision => {
                         if let Some(revision) = engine.take_revision()? {
-                            seen.engine = revision.header.revision;
+                            let h = revision.header;
+                            seen.engine = h.revision;
+                            taken = Some(exact_engine_api::Acknowledgement::new(
+                                h.session,
+                                h.revision,
+                                h.generation,
+                            ));
                         }
                     }
                     Op::Resize(v) => {
                         engine.resize(*v);
                     }
-                    Op::Refuse(a) => {
-                        engine.refuse(*a);
+                    Op::Refuse(recorded) => {
+                        if let Some(stamp) =
+                            taken.filter(|stamp| stamp.revision == recorded.revision)
+                        {
+                            if engine.refuse(stamp) == Verdict::Accepted {
+                                taken = None;
+                            }
+                        }
                     }
-                    Op::Acknowledge(a) => {
-                        if engine.acknowledge(*a) == Verdict::Accepted {
-                            seen.presented = a.revision;
+                    Op::Acknowledge(recorded) => {
+                        if let Some(stamp) = taken
+                            .into_iter()
+                            .chain(applied)
+                            .find(|stamp| stamp.revision == recorded.revision)
+                        {
+                            if engine.acknowledge(stamp) == Verdict::Accepted {
+                                seen.presented = stamp.revision;
+                                applied = Some(stamp);
+                                if taken == Some(stamp) {
+                                    taken = None;
+                                }
+                            }
                         }
                     }
                     Op::Sync(edit) if replay_design => {
@@ -1143,6 +1170,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 }
             }
             books.take(&mut engine, None);
+        }
+        if engine.finish_journal_replay() {
+            seen.presented = 0;
         }
         Ok((engine, books, seen))
     }

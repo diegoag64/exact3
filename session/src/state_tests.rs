@@ -1,3 +1,5 @@
+#![allow(unexpected_cfgs)]
+
 use super::*;
 use exact_engine_api::{Acknowledgement, Viewport};
 
@@ -1288,6 +1290,10 @@ fn shown_press_accepts_an_earlier_live_generation_and_refuses_future_without_a_t
     }
     assert_eq!(state.engine.state(&["count".into()]).unwrap(), ["2"]);
 }
+
+#[cfg(exact_native)]
+#[path = "state_tests/dialog_replay_tests.rs"]
+mod dialog_replay;
 
 #[test]
 fn a_dropped_shown_input_does_not_advance_the_checkpoint_floor() {

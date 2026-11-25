@@ -201,6 +201,59 @@ impl<S: Answering> Drawing<S> {
         })
     }
 
+    /// Acknowledge the applied canvas publication and release its scene's dialog commands once.
+    #[cfg(exact_native)]
+    pub fn acknowledge_canvas_dialogs(
+        &mut self,
+        shown: &CanvasAcknowledgement,
+    ) -> Result<Vec<DialogCommand>, Verdict> {
+        self.settle_canvas(shown, |core, stamp| {
+            core.interim()
+                .acknowledge_dialog_scene(stamp, dialog_presentation::DialogReceipt::Applied)
+        })
+    }
+
+    #[cfg(exact_native)]
+    #[doc(hidden)]
+    pub fn finish_journal_replay(&mut self) -> bool {
+        if !self.core.finish_journal_replay() {
+            return false;
+        }
+        self.flight = None;
+        self.shown = None;
+        self.refused_whole = None;
+        self.draws.repaint();
+        true
+    }
+
+    fn settle_canvas<T: Default>(
+        &mut self,
+        shown: &CanvasAcknowledgement,
+        settle: impl FnOnce(&mut Calling<S>, Acknowledgement) -> Result<T, Verdict>,
+    ) -> Result<T, Verdict> {
+        let shown = shown.for_incarnation(&self.incarnation)?;
+        if shown.session == self.core.scene.session()
+            && shown.generation == self.scene_generation()
+            && self
+                .shown
+                .is_some_and(|stamp| shown.revision == stamp.outer)
+        {
+            return Ok(T::default());
+        }
+        let flight = self.check_ack(shown)?;
+        let result = flight
+            .scene
+            .map_or_else(|| Ok(T::default()), |scene| settle(&mut self.core, scene))?;
+        self.flight = None;
+        #[cfg(exact_native)]
+        if let Some(carrier) = &mut self.core.dialogs {
+            carrier.publication_mut().canvas_previous =
+                self.shown.map(|stamp| (stamp.outer, stamp.inner));
+        }
+        self.shown = Some(flight.stamp);
+        Ok(result)
+    }
+
     /// Follow the window's appearance unless the app asks for a scheme.
     pub fn set_platform_dark(&mut self, dark: bool) -> Result<bool, String> {
         let core = self.core.interim();
@@ -279,7 +332,11 @@ impl<S: Answering> Drawing<S> {
         let Some(refused) = self.refused_whole else {
             return false;
         };
-        if self.input_stamp() == Some(refused) {
+        #[cfg(exact_native)]
+        let command_pending = self.core.has_dialog_commands_pending();
+        #[cfg(not(exact_native))]
+        let command_pending = false;
+        if self.input_stamp() == Some(refused) && !command_pending {
             return true;
         }
         self.refused_whole = None;
@@ -391,11 +448,19 @@ impl<S: Answering> Drawing<S> {
         while self.run() != Verdict::Idle {}
     }
 
+    fn scene_generation(&self) -> u32 {
+        #[cfg(exact_native)]
+        if let Some(scene) = &self.scene {
+            return scene.header.generation;
+        }
+        1
+    }
+
     fn check_ack(&self, shown: Acknowledgement) -> Result<Flight, Verdict> {
         if shown.session != self.core.scene.session() {
             return Err(Verdict::WrongSession);
         }
-        if shown.generation != 1 {
+        if shown.generation != self.scene_generation() {
             return Err(Verdict::StaleGeneration);
         }
         self.flight
@@ -474,6 +539,28 @@ impl<S: Answering> Engine for Drawing<S> {
                 .map(|stamp| stamp.inner)
         };
         let clock = matches!(self.core.at.queue.front(), Some(Event::Clock { .. }));
+        #[cfg(exact_native)]
+        if self.core.dialog_commands_selected() {
+            let previous = self
+                .core
+                .dialogs
+                .as_ref()
+                .and_then(|carrier| carrier.publication().canvas_previous);
+            if let Some(Event::Native {
+                target,
+                kind: exact_scene::NativeEvent::Activate,
+                ..
+            }) = self.core.at.queue.front_mut()
+            {
+                target.revision = translate(target.revision)
+                    .or_else(|| {
+                        previous
+                            .filter(|&(outer, _)| outer == target.revision)
+                            .map(|(_, inner)| inner)
+                    })
+                    .unwrap_or(0);
+            }
+        }
         #[cfg(exact_canvas_field_events)]
         if let Some(Event::Native { target, kind, .. }) = self.core.at.queue.front() {
             use exact_scene::NativeEvent::{Blur, Focus};
@@ -494,12 +581,13 @@ impl<S: Answering> Engine for Drawing<S> {
             }
         }
         let session = self.core.scene.session();
+        let generation = self.scene_generation();
         #[cfg(all(test, exact_native))]
         let check_mount = self.core.native_seed() != crate::native_tests::Seed::Mount;
         let revision = match self.core.at.queue.front_mut() {
             Some(Event::Shown { revision, .. }) => Some(revision),
             Some(Event::Observed { record, .. })
-                if record.session == session && record.generation == 1 =>
+                if record.session == session && record.generation == generation =>
             {
                 Some(&mut record.revision)
             }
@@ -738,31 +826,19 @@ impl<S: Answering> Draws for Drawing<S> {
     }
 
     fn acknowledge_canvas(&mut self, shown: &CanvasAcknowledgement) -> Verdict {
-        let shown = match shown.for_incarnation(&self.incarnation) {
-            Ok(shown) => shown,
-            Err(verdict) => return verdict,
-        };
-        if shown.session == self.core.scene.session()
-            && shown.generation == 1
-            && self
-                .shown
-                .is_some_and(|stamp| shown.revision == stamp.outer)
-        {
-            return Verdict::Accepted;
-        }
-        let flight = match self.check_ack(shown) {
-            Ok(flight) => flight,
-            Err(verdict) => return verdict,
-        };
-        if let Some(scene) = flight.scene {
-            let verdict = self.core.acknowledge(scene);
-            if verdict != Verdict::Accepted {
-                return verdict;
+        self.settle_canvas(shown, |core, stamp| {
+            #[cfg(exact_native)]
+            return core
+                .interim()
+                .acknowledge_dialog_scene(stamp, dialog_presentation::DialogReceipt::Silent)
+                .map(drop);
+            #[cfg(not(exact_native))]
+            match core.acknowledge(stamp) {
+                Verdict::Accepted => Ok(()),
+                verdict => Err(verdict),
             }
-        }
-        self.flight = None;
-        self.shown = Some(flight.stamp);
-        Verdict::Accepted
+        })
+        .map_or_else(|verdict| verdict, |()| Verdict::Accepted)
     }
 
     fn refuse_canvas(&mut self, shown: &CanvasAcknowledgement) -> Verdict {
@@ -847,6 +923,7 @@ impl<S: Answering> Draws for Drawing<S> {
         };
         self.whole = false;
         scene.header.revision = revision;
+        scene.header.generation = self.scene_generation();
         if scene.header.whole == 0 {
             scene.header.base = self.shown.map_or(0, |stamp| stamp.outer);
         }
