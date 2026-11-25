@@ -57,11 +57,6 @@ reason = "The entry point builds and invokes exact-loop under shared build-direc
 hits = ["target/debug/exact-loop"]
 shared = true
 
-["toolchain/pack.py"]
-reason = "The pack explicitly builds and copies its target products under checkout-wide ownership."
-hits = ["target/release/exact", "target/x86_64-unknown-linux-musl/release/exact-bootstrap"]
-shared = true
-
 ["tools/browser/filesystem.mjs"]
 reason = "The bootstrap builds and immutably captures its helper in a separately owned tooling cache."
 hits = ["`debug/exact-filesystem"]
