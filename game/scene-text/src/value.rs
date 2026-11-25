@@ -47,6 +47,9 @@ pub enum Hole {
 
 const ENTITY: u64 = fnv1a(b"Entity");
 const QUAT: u64 = fnv1a(b"Quat");
+/// The asset handles (LLP 1183.006 B2), written as their path.
+const PICTURE: u64 = fnv1a(b"exact.asset.picture");
+const SOUND: u64 = fnv1a(b"exact.asset.sound");
 const INTS: [&str; 9] = ["", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
 
 /// Where a value is checked: the faults found, the path so far, the part's
@@ -57,6 +60,9 @@ pub(crate) struct Ctx<'a> {
     pub at: String,
     pub params: Result<u32, &'static str>,
     pub refs: Vec<(Pos, Option<String>, String)>,
+    /// Each asset handle written, as its path, its kind (1 a picture, 2 a
+    /// sound) and where: the bake looks for its file.
+    pub assets: Vec<(Pos, String, u8)>,
     pub tables: bool,
     pub near: &'a Near,
     /// The values visited, for the check's counted work.
@@ -143,6 +149,7 @@ impl<'a> Ctx<'a> {
             at: String::new(),
             params,
             refs: Vec::new(),
+            assets: Vec::new(),
             tables: false,
             near,
             visited: 0,
@@ -287,6 +294,16 @@ impl<'a> Ctx<'a> {
                 self.refs.push((v.at, to.clone(), shown));
             }
             (Node::Record(ENTITY, ..), _) => self.kind_fault(v, path, "a reference, `@key`".into()),
+            (Node::Record(id @ (PICTURE | SOUND), ..), V::Str(file)) => {
+                self.put(out, &fnv1a(file.as_bytes()).to_le_bytes());
+                let kind = 1 + u8::from(*id == SOUND);
+                self.assets.push((v.at, file.clone(), kind));
+            }
+            (Node::Record(PICTURE | SOUND, ..), _) => self.kind_fault(
+                v,
+                path,
+                "a path under `assets/`, `\"art/keeper.png\"`".into(),
+            ),
             (Node::Record(QUAT, ..), V::Call(w, args)) if w == "turn" => self.turn(args, path, out),
             (Node::Record(_, names, form, fields), _) => match (form, &fields[..], &v.v) {
                 (Form::Positional, [one], _) => self.field(one, v, path, out),

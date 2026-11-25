@@ -45,6 +45,7 @@ grow = [
   [34, "The added game crate tests and hourly architecture and browser rows extend the cold replay."],
   [38, "The Navigation and Forms command captures the Cargo result to require its UIKit test, extending the cold replay."],
   [366, "The Navigation and Forms journey records stock, clean and Discard frames in both publications."],
+  [3, "The asset, asset-bake, scene-text and derive rows extend the cold replay."],
 ]
 
 [shared_writers]
@@ -85,6 +86,7 @@ grow = [
   [1, "The post crate's rows and the render core, spatial and web rows add writers that each build in their own workspace's build directory."],
   [1, "The Navigation and Forms command captures its Cargo test inside a shell and retains shared build-directory ownership."],
   [1, "The Duo Lab publication unit builds its selected Wasm evaluator under shared build-directory ownership."],
+  [2, "The asset, asset-bake, scene-text and derive rows add writers that each build in their own workspace's build directory."],
 ]
 
 [measured_seconds]

@@ -474,6 +474,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-asset"
+version = "0.1.0"
+dependencies = [
+ "exact-game-audio",
+ "exact-game-core",
+ "exact-game-derive",
+]
+
+[[package]]
+name = "exact-game-asset-bake"
+version = "0.1.0"
+dependencies = [
+ "exact-game-asset",
+ "exact-game-core",
+ "exact-game-replay",
+]
+
+[[package]]
 name = "exact-game-audio"
 version = "0.1.0"
 dependencies = [
@@ -793,6 +811,8 @@ dependencies = [
 name = "exact-game-scene-text"
 version = "0.1.0"
 dependencies = [
+ "exact-game-asset",
+ "exact-game-asset-bake",
  "exact-game-collide",
  "exact-game-core",
  "exact-game-lantern-field",

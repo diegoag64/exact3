@@ -1927,6 +1927,24 @@ interface = "game/scene-text/src/lib.rs"
 ceiling = 3300
 grow = [[512, "The bake: includes and parameters expanded to nodes and rows in the engine's codec, charged before any row is written"]]
 
+# What a game links for pictures and sounds from files: typed handles, the two records' readers, the catalogue and the facts.
+[[piece]]
+path = "game/asset"
+check = "cargo test --manifest-path game/asset/Cargo.toml"
+seeded = "cargo test --manifest-path game/asset/Cargo.toml seeded_"
+interface = "game/asset/src/lib.rs"
+ceiling = 960
+grow = []
+
+# The bake's asset part: decoders, layout, name checks, the catalogue and budgets. No game links it.
+[[piece]]
+path = "game/asset-bake"
+check = "cargo test --manifest-path game/asset-bake/Cargo.toml"
+seeded = "cargo test --manifest-path game/asset-bake/Cargo.toml seeded_"
+interface = "game/asset-bake/src/lib.rs"
+ceiling = 2400
+grow = []
+
 # A baked scene bundle as content: its form, its resolve to a build's layout, and its validation.
 [[piece]]
 path = "game/scene"

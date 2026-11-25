@@ -12,6 +12,7 @@
 #![allow(clippy::result_large_err)]
 
 mod bake;
+mod command;
 mod desc;
 mod lex;
 mod near;
@@ -23,6 +24,10 @@ pub use bake::{bake, bake_within, shape};
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use bake::{bake_seeded, bake_uncharged};
+pub use command::command;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use command::command_seeded;
 pub use desc::Desc;
 pub use near::NEAR_PER_BYTE;
 pub use scene::{CheckedEntity, CheckedPart, CheckedUse, PartKind};
@@ -193,13 +198,24 @@ impl fmt::Display for Diagnostic {
 }
 
 /// What a check gives: the description's digest it was checked against, every
-/// refusal sorted by file, line and column, each part as checked, and the work
-/// it did.
+/// refusal sorted by file, line and column, each part as checked, the work it
+/// did, and each asset handle the files name, for the bake to find.
 pub struct Verdict {
     pub digest: u64,
     pub diagnostics: Vec<Diagnostic>,
     pub parts: Vec<CheckedPart>,
     pub work: Work,
+    pub assets: Vec<Handle>,
+}
+
+/// An asset handle a scene or a table writes as its path (LLP 1183.006 B2):
+/// where, the path, and its kind (1 a picture, 2 a sound).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handle {
+    pub file: String,
+    pub pos: Pos,
+    pub path: String,
+    pub kind: u8,
 }
 
 /// The work a check did, counted so that a check of the checker states its
@@ -319,6 +335,8 @@ pub enum Seed {
     LongNamesRead,
     /// A value's bytes copied with no charge against their ceiling.
     RowsUnbounded,
+    /// The bundle and the assets each written as soon as its own check passes.
+    WrittenBeforeChecked,
 }
 
 /// The seed a check runs with: none, outside a development build.

@@ -1,9 +1,12 @@
-//! `#[derive(Data)]` and the `components!` list (LLP 1183 D3, D4).
+//! `#[derive(Data)]` and the `components!` list (LLP 1183 D3, D4), and `assets!`
+//! (LLP 1183.006 B2).
 //!
-//! Both expand to paths under `::exact_game_core`, which a game's logic depends on.
+//! Each expands to paths under `::exact_game_core`, which a game's logic depends
+//! on; `assets!` also to `::exact_game_asset`, which re-exports it.
 
 #![forbid(unsafe_code)]
 
+mod assets;
 mod data;
 mod list;
 
@@ -53,6 +56,16 @@ pub fn derive_data(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn components(input: TokenStream) -> TokenStream {
     list::expand(input.into())
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Declares a game's assets: each a constant handle, the hash of its path, and
+/// `ASSETS`, every declaration with its file and line. Used through
+/// `exact_game_asset::assets!`, whose documentation shows its form.
+#[proc_macro]
+pub fn assets(input: TokenStream) -> TokenStream {
+    assets::expand(input.into())
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

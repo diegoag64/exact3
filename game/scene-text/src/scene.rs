@@ -118,6 +118,8 @@ struct Checker<'a> {
     nodes: Cell<u64>,
     /// What every part's paths hold so far, as [`PATHS_HELD`] counts it.
     held: u64,
+    /// Each asset handle written: its file, place, path and kind.
+    assets: Vec<(usize, Pos, String, u8)>,
 }
 
 /// Two names with one id, refused at the second (K-key-id).
@@ -144,6 +146,7 @@ pub fn check(desc: &Desc, files: &[(String, String)], seeds: Seeds) -> Verdict {
         near: &near,
         nodes: Cell::new(0),
         held: 0,
+        assets: Vec::new(),
     };
     let (mut parsed, mut tokens, mut joined) = (Vec::new(), 0, 0);
     for (n, &i) in order.iter().enumerate() {
@@ -202,11 +205,21 @@ pub fn check(desc: &Desc, files: &[(String, String)], seeds: Seeds) -> Verdict {
     if seeds.has(crate::Seed::FirstOnly) {
         diagnostics.truncate(1);
     }
+    let mut assets: Vec<crate::Handle> = (c.assets.into_iter())
+        .map(|(file, pos, path, kind)| crate::Handle {
+            file: files[order[file]].0.clone(),
+            pos,
+            path,
+            kind,
+        })
+        .collect();
+    assets.sort_by(|a, b| (&a.file, a.pos).cmp(&(&b.file, b.pos)));
     Verdict {
         digest: desc.digest,
         diagnostics,
         parts: out,
         work,
+        assets,
     }
 }
 
@@ -565,6 +578,8 @@ impl Checker<'_> {
         self.faults
             .extend(ctx.faults.into_iter().map(|(pos, f)| (file, pos, f)));
         self.infos[i].refs.extend(ctx.refs);
+        let held = ctx.assets.into_iter().map(|(pos, p, k)| (file, pos, p, k));
+        self.assets.extend(held);
     }
 
     /// `use NAME KEY [record]`: the part it names, and its parameter record.
@@ -752,6 +767,8 @@ impl Checker<'_> {
             self.values += ctx.visited;
             self.faults
                 .extend(ctx.faults.into_iter().map(|(pos, f)| (file, pos, f)));
+            let named = ctx.assets.into_iter().map(|(pos, p, k)| (file, pos, p, k));
+            self.assets.extend(named);
             if held {
                 out.rows.push((key.text.clone(), checked));
             }

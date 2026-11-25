@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 exact-game-core.workspace = true
 exact-game-scene.workspace = true
+exact-game-asset.workspace = true
+exact-game-asset-bake.workspace = true
 
 [dev-dependencies]
 exact-game-lantern-field = { path = "../fixtures/lantern-field" }

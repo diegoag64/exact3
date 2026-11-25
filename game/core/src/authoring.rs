@@ -32,8 +32,26 @@ impl Authored for () {
     fn list(_: &mut impl Listing) {}
 }
 
+/// One declaration of a game's `assets!` (LLP 1183.006 B2): the constant's name,
+/// its kind (1 a picture, 2 a sound), whether it names a sound made in code
+/// rather than a file, the path (or the name) its handle is the hash of, the
+/// facts it asks for, and the file and line it is written at. The expansion
+/// holds them as a constant list, which only the native export reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Declared {
+    pub name: &'static str,
+    pub kind: u8,
+    pub code: bool,
+    pub path: &'static str,
+    pub facts: &'static [&'static str],
+    pub file: &'static str,
+    pub line: u32,
+}
+
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
-pub use described::{Column, Description, Form, Listed, Member, Node, Role, Sort, Tool, FORMAT};
+pub use described::{
+    Asset, Column, Description, Form, Listed, Member, Node, Role, Sort, Tool, FORMAT,
+};
 
 /// The description of `G`'s build, with the types `A` lists. Refused, naming the
 /// type and the fix: a listed type that is not a record, and a type listed twice
@@ -53,7 +71,7 @@ mod described {
     use exact_game_store::Class;
 
     /// The description's format. A checker refuses a description of another.
-    pub const FORMAT: u32 = 1;
+    pub const FORMAT: u32 = 2;
 
     /// Everything a checker reads of a build, in a fixed order: the tick rate, the
     /// chance mix's id, each list's module path, each column, look and resource, the
@@ -73,6 +91,25 @@ mod described {
         pub tools: Vec<Tool>,
         #[data(owned)]
         pub nodes: Vec<Node>,
+        /// The game's `assets!` declarations, in their order ([`Description::declare`]).
+        #[data(owned)]
+        pub assets: Vec<Asset>,
+    }
+
+    /// A [`super::Declared`] as a tool reads it.
+    #[derive(Clone, Debug, PartialEq, Eq, Data)]
+    pub struct Asset {
+        #[data(owned)]
+        pub name: String,
+        pub kind: u8,
+        pub code: bool,
+        #[data(owned)]
+        pub path: String,
+        #[data(owned)]
+        pub facts: Vec<String>,
+        #[data(owned)]
+        pub file: String,
+        pub line: u32,
     }
 
     /// A registered list: its id and the module path a scene writes before a type.
@@ -261,6 +298,7 @@ mod described {
             columns,
             tools: listed,
             nodes,
+            assets: Vec::new(),
         };
         for (list, i) in reg.lists().iter().zip(0..) {
             d.lists.push(Listed {
@@ -304,6 +342,22 @@ mod described {
     }
 
     impl Description {
+        /// Adds a game's `assets!` declarations (its `ASSETS`), after any added
+        /// before: the bake checks them against the files.
+        pub fn declare(&mut self, declared: &[super::Declared]) {
+            for d in declared {
+                self.assets.push(Asset {
+                    name: d.name.into(),
+                    kind: d.kind,
+                    code: d.code,
+                    path: d.path.into(),
+                    facts: d.facts.iter().map(|f| String::from(*f)).collect(),
+                    file: d.file.into(),
+                    line: d.line,
+                });
+            }
+        }
+
         /// The hash of the description's canonical encoding: what "the schema is
         /// stale" compares. A field renamed, a unit added or a capacity changed moves
         /// it, and no wire schema.
