@@ -1,0 +1,107 @@
+// The example's frames built natively and in a page under both toolchains, drawn
+// by the browser's ring: equal encoded frames, digest for digest, and pictures
+// within LLP 1183 D14's band of the native ones and of the kept picture.
+// `--seed host-constant` builds the pages with a shader constant of their own,
+// which the check must refuse.
+import assert from 'node:assert/strict';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
+import { chromium as choose } from '../../../tools/browser/launch.mjs';
+import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC } from '../../web/build.mjs';
+
+const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
+assert(['', 'host-constant'].includes(seed), `unknown seed ${seed}; fix: name host-constant or none`);
+const dist = resolve('game/target/lit3d-page');
+const base = { ...process.env, CARGO_BUILD_JOBS: '4', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' };
+async function run(args, more = {}) {
+  const child = Bun.spawn(args, { stdout: 'inherit', stderr: 'inherit', env: { ...base, ...more } });
+  assert.equal(await child.exited, 0, args.join(' '));
+}
+await rm(dist, { recursive: true, force: true });
+await mkdir(`${dist}/shared`, { recursive: true });
+await run(['cargo', 'test', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--test', 'example', 'the_example_is_its_kept_picture'], { LIT3D_RECORD: `${dist}/native.json` });
+// Each page is the example's wasm as a delivery builds it: stable as is, and the
+// pinned nightly with the rebuilt library and panics that abort.
+const remaps = [[homedir(), '/home'], [resolve('.'), '/src']].map(([a, b]) => `--remap-path-prefix=${a}=${b}`);
+const cfg = seed ? ['--cfg=exact_3d_seed_host'] : [];
+const pages = [['stable', [], [], {}], ['nightly', NIGHTLY_CARGO, NIGHTLY_RUSTC, { RUSTUP_TOOLCHAIN: NIGHTLY }]];
+for (const [name, cargo, rustc, more] of pages) {
+  const target = resolve(`game/target/lit3d-${name}`);
+  await run(['cargo', 'build', '--release', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-3d', '--example', 'lit3d_wasm', '--target', 'wasm32-unknown-unknown', ...cargo], {
+    ...more, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: [...remaps, ...rustc, ...cfg].join('\x1f'),
+    CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', CARGO_PROFILE_RELEASE_STRIP: 'debuginfo',
+  });
+  await copyFile(`${target}/wasm32-unknown-unknown/release/examples/lit3d_wasm.wasm`, `${dist}/${name}.wasm`);
+}
+await run(['cargo', 'build', '--release', '--manifest-path', 'gpu/Cargo.toml', '-p', 'exact-gpu-ring-fixture', '--target', 'wasm32-unknown-unknown'], { CARGO_TARGET_DIR: resolve('gpu/target/lit-ring'), CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true' });
+await copyFile('gpu/target/lit-ring/wasm32-unknown-unknown/release/exact_gpu_ring_fixture.wasm', `${dist}/fixture.wasm`);
+for (const name of ['command-reader.mjs', 'reply-schema.mjs', 'page.mjs', 'ring.mjs']) await copyFile(`gpu/ring/${name}`, `${dist}/${name}`);
+await copyFile('gpu/web/shared/replies.mjs', `${dist}/shared/replies.mjs`);
+const kept = (await readFile('game/3d/tests/example.hex', 'utf8')).replace(/\s/g, '');
+await writeFile(`${dist}/kept.hex`, kept);
+await writeFile(`${dist}/index.html`, '<!doctype html><canvas id="target" width="64" height="48"></canvas>');
+await writeFile(`${dist}/check.mjs`, `import { make, decodeReplies } from './page.mjs';
+const hex = s => Uint8Array.from(s.match(/../g), x => parseInt(x, 16));
+const hash = bytes => { let h = 0xcbf29ce484222325n; for (const b of bytes) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n); return h.toString(16); };
+const band = (a, b) => a.length !== b.length ? Infinity : Math.max(...a.map((v, p) => Math.abs(v - b[p])));
+async function pictures(frames) {
+  const device = await make(document.querySelector('#target')), read = [];
+  try {
+    for (const [n, bytes] of frames.entries()) {
+      device.submit(BigInt(n + 1), bytes);
+      const end = performance.now() + 60000;
+      while (read.length <= n) {
+        if (performance.now() > end) throw Error('readback watchdog');
+        await new Promise(requestAnimationFrame);
+        for (const reply of decodeReplies(device.poll())) {
+          const b = reply.body;
+          if (b.name === 'Readback') read.push([...b.bytes]);
+          if (b.name === 'Fault' || b.name === 'Refused') throw Error(JSON.stringify(b));
+        }
+      }
+    }
+    return read;
+  } finally { device.free(); }
+}
+export async function check(name) {
+  const { instance } = await WebAssembly.instantiate(await (await fetch('./' + name + '.wasm')).arrayBuffer(), {});
+  const { memory, lit3d_frames } = instance.exports, at = lit3d_frames(), view = new DataView(memory.buffer);
+  const end = at + 4 + view.getUint32(at, true), frames = [];
+  for (let p = at + 4; p < end;) { const n = view.getUint32(p, true); p += 4; frames.push(new Uint8Array(memory.buffer, p, n).slice()); p += n; }
+  const native = await (await fetch('./native.json')).json(), failures = [], digests = [], bands = [];
+  if (frames.length !== native.length) failures.push(name + ': ' + frames.length + ' frames, native ' + native.length);
+  for (const [i, frame] of frames.entries()) {
+    const a = hash(frame), b = hash(hex(native[i].frame)); digests.push(a);
+    if (a !== b) failures.push(name + ' frame digest ' + i + ': ' + a + ' != ' + b);
+  }
+  const drawn = await pictures(frames), kept = hex(await (await fetch('./kept.hex')).text());
+  for (const [i, picture] of drawn.entries()) {
+    const d = band(picture, hex(native[i].picture)); bands.push(d);
+    if (d > 2) failures.push(name + ' picture ' + i + ' is ' + d + ' from native');
+  }
+  const k = band(drawn[0], kept);
+  if (k > 2) failures.push(name + ' first picture is ' + k + ' from the kept one');
+  return { digests, bands, kept: k, failures };
+}
+`);
+const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
+  const path = new URL(request.url).pathname, file = resolve(dist, '.' + (path === '/' ? '/index.html' : path));
+  if (!file.startsWith(dist + '/') || !(await Bun.file(file).exists())) return new Response('', { status: 404 });
+  const type = file.endsWith('.wasm') ? 'application/wasm' : file.endsWith('.mjs') ? 'text/javascript' : 'text/html';
+  return new Response(Bun.file(file), { headers: { 'Content-Type': type } });
+} });
+const selected = choose({ needs: ['gpu'] }); assert(!selected.unavailable, selected.unavailable);
+const { chromium } = await import('playwright-core');
+const browser = await chromium.launch({ executablePath: selected.executable, headless: true, args: ['--enable-unsafe-webgpu'] });
+let failures = [];
+try {
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+  for (const [name] of pages) {
+    const result = await page.evaluate(async name => (await import('./check.mjs')).check(name), name);
+    console.log(JSON.stringify({ lit3d: result.failures.length ? 'FAIL' : 'PASS', page: name, seed, ...result }));
+    failures = failures.concat(result.failures);
+  }
+} finally { await browser.close(); server.stop(true); }
+assert.deepEqual(failures, []);

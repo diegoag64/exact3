@@ -1,0 +1,24 @@
+[package]
+name = "exact-game-3d"
+description = "Lit 3D: solids of a physically based material under a sun, a fill and the environment."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-core.workspace = true
+exact-game-render-core.workspace = true
+
+[dev-dependencies]
+exact-game-2d.workspace = true
+exact-game-post.workspace = true
+exact-gpu-device.workspace = true
+exact-gpu-wgpu.workspace = true
+pollster.workspace = true
+
+[[example]]
+name = "lit3d_wasm"
+crate-type = ["cdylib"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_3d_seed_host)'] }

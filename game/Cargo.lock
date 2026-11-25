@@ -475,6 +475,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-3d"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-core",
+ "exact-game-post",
+ "exact-game-render-core",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
+ "pollster",
+]
+
+[[package]]
 name = "exact-game-asset"
 version = "0.1.0"
 dependencies = [

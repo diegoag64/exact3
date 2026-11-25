@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d"
+measured_ms = 839
+budget_ms = 1700
+readings_ms = [820, 839, 817, 761, 760]
+
+gate = true
+
+paths = ["game/3d", "game/render-core", "game/post", "game/2d", "game/core"]
+
+reason = "The lit model's stated numbers, a mirrored solid's front, fog under both lenses, the counted work of a changed light and a changed override, and the shapes' refusals block changes to the lit crate and to the render core, the post chain, the 2D crate and the core it draws through."

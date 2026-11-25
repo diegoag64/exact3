@@ -1834,6 +1834,15 @@ interface = "game/mesh/src/lib.rs"
 ceiling = 358
 grow = []
 
+# Solids of a physically based material, lit by a sun, a fill and the environment in a lit view's float scene.
+[[piece]]
+path = "game/3d"
+check = "cargo test --manifest-path game/3d/Cargo.toml"
+seeded = "cargo test --manifest-path game/3d/Cargo.toml seeded_"
+interface = "game/3d/src/lib.rs"
+ceiling = 1400
+grow = []
+
 # The drift game exercised by the engine's end-to-end acceptance slice.
 [[piece]]
 path = "game/fixtures/drift"

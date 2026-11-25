@@ -1,0 +1,784 @@
+//! The producer that draws solids, and the payloads its shader reads.
+//!
+//! Every payload is 128 bytes, eight `vec4f` slots. A material's: base colour and
+//! alpha; emissive and metallic; roughness and the cut-out threshold; five free.
+//! The world's lights: toward the sun and its illuminance; the sun's colour and
+//! its disc's radius; toward the fill and its illuminance; the fill's colour;
+//! zenith and the ambient scale; horizon and the fog's density; ground and the
+//! fog's falloff; the fog's base height. The lights' payload is the first the
+//! producer allocates, so the shader reads it at index 0.
+//!
+//! A solid's record: its material's payload or its own; word 0 reserved, zero,
+//! for the lanes after this one; word 1 its shape (the low 24 bits) and whether
+//! its payload is its own ([`OWN`]).
+
+use crate::shapes::{Shape, LAYOUT};
+use crate::{AlphaMode, Environment, Fill, Material, MaterialId, Override, ShapeId, Solid, Sun};
+use exact_game_core::math::{Pose, Vec3};
+use exact_game_core::{Look, Owner};
+use exact_game_render_core::{
+    Batch, Changes, Draw, GeometryId, Pass, PassTarget, PayloadId, Pipeline, PipelineId, Placed,
+    Producer, Records, Registrar, Reported, Role, VertexFormat, ViewMath,
+};
+
+const PAYLOAD: usize = 128;
+const WGSL: &str = include_str!("lit.wgsl");
+/// The sort key's top byte: what draws a record. Classes 0 to 7 are solids (bit
+/// 0 double-sided, bit 1 cut-out, bit 2 [`MIRRORED`]); the sky's record, which
+/// names the lights' payload, is class 8.
+const SKY: u64 = 8;
+/// The class bit of a solid whose owner's pose reverses handedness. Such a solid
+/// is drawn from its shape's triangles with their order reversed, so its fronts
+/// stay counter-clockwise on the screen: culling, `front_facing` and the normal
+/// agree in every pass that draws it ([`Solids::draw`] picks the triangles for a
+/// class, colour and depth alike).
+const MIRRORED: u64 = 4;
+/// The part of its owner a solid's record is.
+const SOLID_PART: u32 = 0;
+/// The sky's part: past the 256 a model's parts use (LLP 1183.007), so a model
+/// on the environment's owner never meets it.
+const SKY_PART: u32 = u16::MAX as u32;
+/// Word 1's bit for a solid whose payload is its own, not its material's.
+const OWN: u32 = 1 << 31;
+/// Word 1's bits that hold the shape.
+const SHAPE: u32 = (1 << 24) - 1;
+/// How far from one a normal's length may be.
+const UNIT: f32 = 1e-3;
+
+/// The handedness rule, run by the core whenever a solid's owner moves: the
+/// solid is in a [`MIRRORED`] class while its pose's scale has an odd number of
+/// negative components.
+fn handed(sort: u64, pose: &Pose) -> u64 {
+    let s = pose.scale;
+    let mirrored = (s.x < 0.0) ^ (s.y < 0.0) ^ (s.z < 0.0);
+    sort & !(MIRRORED << 56) | (mirrored as u64 * MIRRORED) << 56
+}
+
+/// The rule a seed puts in its place: every solid is drawn as unmirrored.
+fn unhanded(sort: u64, _: &Pose) -> u64 {
+    sort & !(MIRRORED << 56)
+}
+
+/// A behaviour broken on purpose, for a check to refuse.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolidsFault {
+    /// Every material's payload is written again at each sync, and the producer
+    /// asks for every moved pose so that it syncs.
+    RewriteEachSync,
+    /// The sun's light is encoded before its colour multiplies it.
+    ColourAfterEncoding,
+    /// Diffuse light is not divided by pi.
+    DiffuseWithoutPi,
+    /// A metal reflects as a dielectric does.
+    MetalAsDielectric,
+    /// An override is written into its material's shared payload.
+    OverrideShared,
+    /// Back faces are culled whatever the material says.
+    CullAlways,
+    /// Fog is as thick at every height.
+    FogIgnoresHeight,
+    /// The sky turns from the horizon in proportion to height.
+    SkyLinear,
+    /// A changed light leaves the lights' payload as it was.
+    LightsUnwritten,
+    /// Diffuse light is not weighted by what the surface does not reflect.
+    DiffuseUnattenuated,
+    /// The sky's glossy light is weighted by F0 alone, with no split-sum fit.
+    GlossyUnfitted,
+    /// A mirrored owner's solid is drawn as an unmirrored one is.
+    HandednessIgnored,
+    /// Fog is applied only under a perspective lens.
+    FogPerspectiveOnly,
+    /// Word 0 of each solid's record is written with a value no shader may read.
+    WordZeroScribbled,
+    /// Whether a solid's payload is its own is found by reading every material.
+    OwnershipScanned,
+    /// A material's shared payload is allocated at its first use without an
+    /// override.
+    SharedAtPlainUse,
+    /// A light's values are checked after its record and state change.
+    LightsCheckedLate,
+}
+
+/// A shape as it is drawn: where its indices, as given and reversed, and its
+/// vertices start among every shape's, how many indices it has, and its box.
+struct Held {
+    first_index: u32,
+    reversed: u32,
+    count: u32,
+    base_vertex: i32,
+    bounds: (Vec3, Vec3),
+}
+
+/// What it registered.
+#[derive(Clone, Copy)]
+struct Drawn {
+    /// By class: opaque, opaque double-sided, cut-out, cut-out double-sided.
+    colour: [PipelineId; 4],
+    /// Single-sided, double-sided.
+    depth: [PipelineId; 2],
+    sky: PipelineId,
+    solids: GeometryId,
+    triangle: GeometryId,
+    /// The handedness rule the core runs, and sync with it.
+    rule: fn(u64, &Pose) -> u64,
+    /// Bit `c` for each class `c` of 0 to 3 a material is in: the only classes,
+    /// and their mirrored ones, drawn.
+    classes: u8,
+}
+
+/// The producer that draws [`Solid`] looks under the world's [`Sun`], [`Fill`]
+/// and [`Environment`].
+pub struct Solids {
+    shapes: Vec<(Shape, Held)>,
+    materials: Vec<(Material, Option<PayloadId>)>,
+    drawn: Option<Drawn>,
+    /// The lights' payload, once the first sync allocated it.
+    light: Option<PayloadId>,
+    sun: Option<(Owner, Sun)>,
+    fill: Option<(Owner, Fill)>,
+    environment: Option<(Owner, Environment)>,
+    faults: u32,
+    /// Material rows read to sync changed solids.
+    visits: u64,
+}
+
+impl Default for Solids {
+    fn default() -> Solids {
+        Solids::new()
+    }
+}
+
+impl Solids {
+    /// A producer with no shape and no material.
+    pub fn new() -> Solids {
+        Solids {
+            shapes: Vec::new(),
+            materials: Vec::new(),
+            drawn: None,
+            light: None,
+            sun: None,
+            fill: None,
+            environment: None,
+            faults: 0,
+            visits: 0,
+        }
+    }
+
+    /// Material rows read to sync changed solids.
+    #[doc(hidden)]
+    pub fn visits(&self) -> u64 {
+        self.visits
+    }
+
+    /// Gives the producer a shape, before it is added to a renderer. Shapes are
+    /// numbered from zero in the order given.
+    ///
+    /// # Panics
+    /// When the producer is in a renderer already, the shape has no triangle, an
+    /// index is past its vertices, its indices are not whole triangles, a
+    /// position or normal is not finite, or a normal's length is not one within
+    /// a thousandth.
+    pub fn shape(&mut self, shape: Shape) -> ShapeId {
+        let id = self.shapes.len() as u32;
+        self.unregistered("shape", id);
+        assert!(
+            id < 1 << 24,
+            "shape {id} is past the 2^24 a producer draws: share shapes"
+        );
+        let vertices = shape.vertices.len() as u32;
+        assert!(
+            !shape.indices.is_empty() && shape.indices.len().is_multiple_of(3),
+            "shape {id} has {} indices: give whole triangles, at least one",
+            shape.indices.len()
+        );
+        assert!(
+            shape.indices.iter().all(|index| *index < vertices),
+            "shape {id} has an index past its {vertices} vertices: index the vertices given"
+        );
+        let finite = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+        assert!(
+            shape
+                .vertices
+                .iter()
+                .all(|v| finite(v.position) && finite(v.normal)),
+            "shape {id} has a position or a normal that is not finite: give finite ones"
+        );
+        let (low, high) = ((1.0 - UNIT) * (1.0 - UNIT), (1.0 + UNIT) * (1.0 + UNIT));
+        for (n, vertex) in shape.vertices.iter().enumerate() {
+            let length = vertex.normal.length_squared();
+            assert!(
+                low <= length && length <= high,
+                "shape {id}'s vertex {n} has a normal not of unit length (to a thousandth): \
+                 give unit normals"
+            );
+        }
+        let (indices, vertices) = self.shapes.iter().fold((0, 0), |(i, v), (shape, _)| {
+            (i + shape.indices.len(), v + shape.vertices.len())
+        });
+        let held = Held {
+            first_index: indices as u32,
+            reversed: 0,
+            count: shape.indices.len() as u32,
+            base_vertex: vertices as i32,
+            bounds: shape.bounds(),
+        };
+        self.shapes.push((shape, held));
+        ShapeId(id)
+    }
+
+    /// Gives the producer a material, before it is added to a renderer.
+    ///
+    /// # Panics
+    /// When the producer is in a renderer already, a parameter is outside its
+    /// range or not finite, or the material is blended.
+    pub fn material(&mut self, material: Material) -> MaterialId {
+        let id = self.materials.len() as u32;
+        self.unregistered("material", id);
+        if let AlphaMode::Blended = material.alpha {
+            panic!(
+                "material {id} is blended: blended surfaces need the core's back-to-front phase \
+                 (LLP 1183.007 L7), which it does not have yet; use `AlphaMode::Opaque` or \
+                 `AlphaMode::CutOut`"
+            );
+        }
+        let cutoff = match material.alpha {
+            AlphaMode::CutOut(cutoff) => cutoff,
+            _ => 0.0,
+        };
+        check(&material, cutoff);
+        self.materials.push((material, None));
+        MaterialId(id)
+    }
+
+    /// Breaks a behaviour on purpose, for a check to refuse. A release build
+    /// breaks nothing.
+    #[doc(hidden)]
+    pub fn inject(&mut self, fault: SolidsFault) {
+        self.faults |= 1 << fault as u32;
+    }
+
+    fn fault(&self, fault: SolidsFault) -> bool {
+        cfg!(debug_assertions) && self.faults & 1 << fault as u32 != 0
+    }
+
+    fn unregistered(&self, what: &str, id: u32) {
+        assert!(
+            self.drawn.is_none(),
+            "{what} {id} is given to a producer a renderer has: give every {what} first"
+        );
+    }
+
+    /// The shader text: the crate's, with each seeded fault's change made.
+    fn text(&self) -> String {
+        #[allow(unused_mut)]
+        let mut text = WGSL.to_owned();
+        #[cfg(all(exact_3d_seed_host, target_arch = "wasm32"))]
+        {
+            text = text.replace("3.14159265;", "3.1415926;");
+        }
+        #[cfg(debug_assertions)]
+        for (fault, from, to) in [
+            (
+                SolidsFault::ColourAfterEncoding,
+                "c += lit_direct(n, v, l[0].xyz, l[1].rgb * l[0].w, base, metallic, alpha);",
+                "c += pow(lit_direct(n, v, l[0].xyz, vec3f(l[0].w), base, metallic, alpha), \
+                 vec3f(1.0 / 2.4)) * l[1].rgb;",
+            ),
+            (
+                SolidsFault::DiffuseWithoutPi,
+                "let diffuse = (1.0 - metallic) * (1.0 - fd) * base / LIT_PI;",
+                "let diffuse = (1.0 - metallic) * (1.0 - fd) * base;",
+            ),
+            (
+                SolidsFault::DiffuseUnattenuated,
+                "let diffuse = (1.0 - metallic) * (1.0 - fd) * base / LIT_PI;",
+                "let diffuse = (1.0 - metallic) * base / LIT_PI;",
+            ),
+            (
+                SolidsFault::DiffuseUnattenuated,
+                "let diffuse = (1.0 - metallic) * (1.0 - ed) * base",
+                "let diffuse = (1.0 - metallic) * base",
+            ),
+            (
+                SolidsFault::GlossyUnfitted,
+                "let ambient = diffuse + glossy * (f0 * ab.x + ab.y);",
+                "let ambient = diffuse + glossy * f0;",
+            ),
+            (
+                SolidsFault::FogPerspectiveOnly,
+                "c = mix(c, l[5].rgb, 1.0 - exp(-optical));",
+                "c = mix(c, l[5].rgb, select(0.0, 1.0 - exp(-optical), e.w > 0.0));",
+            ),
+            (
+                SolidsFault::FogIgnoresHeight,
+                "optical = l[5].w * exp(-l[6].w * (eye.y - l[7].x)) * far * spread;",
+                "optical = l[5].w * far;",
+            ),
+            (
+                SolidsFault::SkyLinear,
+                "return mix(l[5].rgb, l[4].rgb, sqrt(d.y));",
+                "return mix(l[5].rgb, l[4].rgb, d.y);",
+            ),
+            (
+                SolidsFault::MetalAsDielectric,
+                "let f0 = mix(vec3f(0.04), base, metallic);",
+                "let f0 = vec3f(0.04);",
+            ),
+        ] {
+            if self.fault(fault) {
+                assert!(text.contains(from), "the seed {fault:?} finds its line");
+                text = text.replace(from, to);
+            }
+        }
+        text
+    }
+
+    /// The bytes of the world's lights.
+    fn lights(&self) -> [u8; PAYLOAD] {
+        let mut slots = [0.0f32; PAYLOAD / 4];
+        let toward = |direction: Vec3| (-direction).normalize_or_zero();
+        if let Some((_, sun)) = &self.sun {
+            let to = toward(sun.direction);
+            slots[0..4].copy_from_slice(&[to.x, to.y, to.z, sun.illuminance]);
+            slots[4..7].copy_from_slice(&sun.colour);
+        }
+        if let Some((_, fill)) = &self.fill {
+            let to = toward(fill.direction);
+            slots[8..12].copy_from_slice(&[to.x, to.y, to.z, fill.illuminance]);
+            slots[12..15].copy_from_slice(&fill.colour);
+        }
+        if let Some((_, env)) = &self.environment {
+            slots[7] = env.sun_disc;
+            for (at, colour, last) in [
+                (16, env.zenith, env.ambient),
+                (20, env.horizon, env.fog.density),
+                (24, env.ground, env.fog.falloff),
+            ] {
+                slots[at..at + 3].copy_from_slice(&colour);
+                slots[at + 3] = last;
+            }
+            slots[28] = env.fog.base;
+        }
+        bytes(&slots)
+    }
+
+    /// The payload a solid draws with: its material's, shared, or one of its own
+    /// for an override, written into `own` when it has one.
+    fn payload(
+        &mut self,
+        out: &mut Records<'_>,
+        solid: &Solid,
+        own: Option<PayloadId>,
+    ) -> PayloadId {
+        let index = solid.material.0 as usize;
+        let into_shared = self.fault(SolidsFault::OverrideShared);
+        let plain = solid.over == Override::default();
+        // Allocated at the material's first use, with an override or not, so a
+        // solid that drops its override writes its record alone.
+        let late = self.fault(SolidsFault::SharedAtPlainUse) && !plain;
+        let (material, shared) = &mut self.materials[index];
+        if shared.is_none() && !late {
+            *shared = Some(out.payload(&encode(material)));
+        }
+        if plain {
+            let bytes = encode(material);
+            return *shared.get_or_insert_with(|| out.payload(&bytes));
+        }
+        let over = solid.over;
+        let mut drawn = *material;
+        drawn.base = over.base.unwrap_or(drawn.base);
+        drawn.metallic = over.metallic.unwrap_or(drawn.metallic);
+        drawn.roughness = over.roughness.unwrap_or(drawn.roughness);
+        drawn.emissive = over.emissive.unwrap_or(drawn.emissive);
+        let cutoff = match drawn.alpha {
+            AlphaMode::CutOut(cutoff) => cutoff,
+            _ => 0.0,
+        };
+        check(&drawn, cutoff);
+        let bytes = encode(&drawn);
+        if into_shared {
+            let payload = *shared.get_or_insert_with(|| out.payload(&bytes));
+            out.update_payload(payload, &bytes);
+            return payload;
+        }
+        match own {
+            Some(own) => {
+                out.update_payload(own, &bytes);
+                own
+            }
+            None => out.payload(&bytes),
+        }
+    }
+
+    /// Syncs one kind of light, and the sky's record when `sky` names the
+    /// lights' payload. Every value, its scope and its owner's uniqueness are
+    /// checked before anything changes; then rows that go are taken first, so a
+    /// light that moves from one owner to another is never two.
+    fn light<L: Look + Clone>(
+        changes: &Changes<'_>,
+        out: &mut Records<'_>,
+        held: &mut Option<(Owner, L)>,
+        sky: Option<PayloadId>,
+        (name, check, late): (&str, fn(&L), bool),
+    ) -> bool {
+        let goes = |owner: &Owner| changes.of::<L>().any(|(by, v)| by == owner && v.is_none());
+        let mut coming: Option<&Owner> = None;
+        for (owner, value) in changes.of::<L>() {
+            let Some(value) = value else {
+                continue;
+            };
+            assert!(
+                out.view().is_none(),
+                "a view declares a `{name}`: declare it in the world's present (`Present::global`)"
+            );
+            if !late {
+                check(value);
+            }
+            let kept = held.as_ref().map(|(by, _)| by).filter(|by| !goes(by));
+            if let Some(by) = kept.or(coming).filter(|by| *by != owner) {
+                panic!("two owners declare a `{name}` ({by:?} and {owner:?}): declare one a world");
+            }
+            coming = Some(owner);
+        }
+        let mut changed = false;
+        for (owner, _) in changes.of::<L>().filter(|(_, value)| value.is_none()) {
+            if held.as_ref().is_some_and(|(by, _)| by == owner) {
+                *held = None;
+                if sky.is_some() {
+                    out.remove(owner, SKY_PART);
+                }
+                changed = true;
+            }
+        }
+        for (owner, value) in changes.of::<L>() {
+            let Some(value) = value else {
+                continue;
+            };
+            if let Some(light) = sky.filter(|_| out.record(owner, SKY_PART).is_none()) {
+                out.set(owner, SKY_PART, Draw::new(SKY << 56).payload(light));
+            }
+            *held = Some((owner.clone(), value.clone()));
+            if late {
+                check(value);
+            }
+            changed = true;
+        }
+        changed
+    }
+}
+
+fn check_sun(sun: &Sun) {
+    refuse_light(sun.direction, sun.colour, sun.illuminance, "Sun");
+}
+
+fn check_fill(fill: &Fill) {
+    refuse_light(fill.direction, fill.colour, fill.illuminance, "Fill");
+}
+
+fn check_environment(env: &Environment) {
+    let fog = env.fog;
+    let values = [env.zenith, env.horizon, env.ground].concat();
+    let values = values.into_iter().chain([env.sun_disc, env.ambient]);
+    let values = values.chain([fog.density, fog.falloff]);
+    assert!(
+        values.into_iter().all(|v| v.is_finite() && v >= 0.0) && fog.base.is_finite(),
+        "an `Environment` has a negative or unbounded colour, disc, ambient or fog: give \
+         finite, non-negative ones"
+    );
+}
+
+/// The class a material's solids are drawn in, before their handedness.
+fn class(m: &Material) -> u64 {
+    (matches!(m.alpha, AlphaMode::CutOut(_)) as u64) << 1 | m.double_sided as u64
+}
+
+/// Refuses a parameter out of its range.
+fn check(m: &Material, cutoff: f32) {
+    let unit = |v: f32| (0.0..=1.0).contains(&v);
+    assert!(
+        m.base.into_iter().all(unit)
+            && unit(m.metallic)
+            && unit(m.roughness)
+            && unit(cutoff)
+            && m.emissive.iter().all(|e| e.is_finite() && *e >= 0.0),
+        "a material's base, metallic, roughness or cut-out is outside 0..=1, or its emission \
+         is negative or not finite: give each in its range"
+    );
+}
+
+fn encode(m: &Material) -> [u8; PAYLOAD] {
+    let cutoff = match m.alpha {
+        AlphaMode::CutOut(cutoff) => cutoff,
+        _ => 0.0,
+    };
+    let [r, g, b] = m.emissive;
+    let mut slots = [0.0f32; PAYLOAD / 4];
+    slots[..12].copy_from_slice(&[
+        m.base[0],
+        m.base[1],
+        m.base[2],
+        m.base[3],
+        r,
+        g,
+        b,
+        m.metallic,
+        m.roughness,
+        cutoff,
+        0.0,
+        0.0,
+    ]);
+    bytes(&slots)
+}
+
+fn bytes(slots: &[f32; PAYLOAD / 4]) -> [u8; PAYLOAD] {
+    let mut out = [0; PAYLOAD];
+    for (at, float) in slots.iter().enumerate() {
+        out[at * 4..at * 4 + 4].copy_from_slice(&float.to_le_bytes());
+    }
+    out
+}
+
+fn refuse_light(direction: Vec3, colour: [f32; 3], illuminance: f32, name: &str) {
+    let finite = [direction.x, direction.y, direction.z, illuminance];
+    assert!(
+        finite.iter().chain(&colour).all(|v| v.is_finite())
+            && direction.length_squared() > 0.0
+            && illuminance >= 0.0
+            && colour.iter().all(|c| *c >= 0.0),
+        "a `{name}` has no direction, a negative or unbounded illuminance or colour: give a \
+         direction and finite, non-negative light"
+    );
+}
+
+impl Producer for Solids {
+    fn register(&mut self, r: &mut Registrar<'_>) {
+        r.name("solids");
+        r.look::<Solid>();
+        r.look::<Sun>();
+        r.look::<Fill>();
+        r.look::<Environment>();
+        r.shader(self.text());
+        r.payload(PAYLOAD);
+        if self.fault(SolidsFault::RewriteEachSync) {
+            r.poses();
+        }
+        let rule = match self.fault(SolidsFault::HandednessIgnored) {
+            true => unhanded,
+            false => handed,
+        };
+        r.pose_order(rule);
+        assert!(
+            !self.shapes.is_empty(),
+            "a `Solids` producer has no shape: give it one (`Solids::shape`) before it is added"
+        );
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for (shape, _) in &self.shapes {
+            shape.bytes(&mut vertices);
+            indices.extend(&shape.indices);
+        }
+        // Then every shape's triangles again, each turned the other way, for
+        // mirrored owners.
+        for (shape, held) in &mut self.shapes {
+            held.reversed = indices.len() as u32;
+            let reversed = shape.indices.chunks(3).flat_map(|t| [t[0], t[2], t[1]]);
+            indices.extend(reversed.collect::<Vec<_>>());
+        }
+        let solids = r.geometry(&LAYOUT, vertices, Some(indices));
+        let corners = [-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0];
+        let corners = corners.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let triangle = r.geometry(&[VertexFormat::Float32x2], corners, None);
+        let cull = |pipeline: Pipeline, double: bool| match double {
+            true if !self.fault(SolidsFault::CullAlways) => pipeline,
+            _ => pipeline.cull_back(),
+        };
+        let colour = [0, 1, 2, 3].map(|class| {
+            let fragment = ["lit_opaque", "lit_cutout"][class >> 1];
+            let pipeline = Pipeline::new(Role::Color, "lit_vertex", &LAYOUT).fragment(fragment);
+            r.pipeline(cull(pipeline.linear(), class & 1 == 1))
+        });
+        let depth = [false, true].map(|double| {
+            r.pipeline(cull(
+                Pipeline::new(Role::DepthOnly, "lit_vertex", &LAYOUT),
+                double,
+            ))
+        });
+        let sky = Pipeline::new(Role::Color, "lit_sky_vertex", &[VertexFormat::Float32x2])
+            .fragment("lit_sky_fragment")
+            .depth_write(false)
+            .linear();
+        self.drawn = Some(Drawn {
+            colour,
+            depth,
+            sky: r.pipeline(sky),
+            solids,
+            triangle,
+            rule,
+            classes: self.materials.iter().fold(0, |c, (m, _)| c | 1 << class(m)),
+        });
+    }
+
+    fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+        let light = *self.light.get_or_insert_with(|| out.payload(&[0; PAYLOAD]));
+        assert_eq!(
+            light.index(),
+            0,
+            "the lights' payload is the producer's first, which the shader reads at 0"
+        );
+        let late = self.fault(SolidsFault::LightsCheckedLate);
+        let sun = ("Sun", check_sun as fn(&Sun), late);
+        let mut lit = Self::light(changes, out, &mut self.sun, None, sun);
+        let fill = ("Fill", check_fill as fn(&Fill), late);
+        lit |= Self::light(changes, out, &mut self.fill, None, fill);
+        let environment = ("Environment", check_environment as fn(&Environment), late);
+        lit |= Self::light(
+            changes,
+            out,
+            &mut self.environment,
+            Some(light),
+            environment,
+        );
+        if lit && !self.fault(SolidsFault::LightsUnwritten) {
+            out.update_payload(light, &self.lights());
+        }
+        if self.fault(SolidsFault::RewriteEachSync) {
+            for (material, payload) in &self.materials {
+                if let Some(payload) = payload {
+                    out.update_payload(*payload, &encode(material));
+                }
+            }
+        }
+        let rule = self.drawn.expect("a registered producer").rule;
+        for (owner, solid) in changes.of::<Solid>() {
+            let had = out.record(owner, SOLID_PART);
+            let mut own = had
+                .filter(|had| had.words[1] & OWN != 0)
+                .and_then(|had| had.payload);
+            if self.fault(SolidsFault::OwnershipScanned) {
+                let mut shared = |p: &PayloadId| {
+                    self.materials.iter().any(|(_, s)| {
+                        self.visits += 1;
+                        s.as_ref() == Some(p)
+                    })
+                };
+                own = had.and_then(|had| had.payload).filter(|p| !shared(p));
+            }
+            let Some(solid) = solid else {
+                if had.is_some() {
+                    out.remove(owner, SOLID_PART);
+                }
+                if let Some(own) = own {
+                    out.free_payload(own);
+                }
+                continue;
+            };
+            assert!(
+                (solid.shape.0 as usize) < self.shapes.len()
+                    && (solid.material.0 as usize) < self.materials.len(),
+                "a `Solid` names shape {} and material {}, and the producer was given {} and {}: \
+                 name ones given to `Solids::shape` and `Solids::material`",
+                solid.shape.0,
+                solid.material.0,
+                self.shapes.len(),
+                self.materials.len()
+            );
+            self.visits += 1;
+            let payload = self.payload(out, solid, own);
+            let (material, shared) = &self.materials[solid.material.0 as usize];
+            let class = class(material);
+            let index = match owner {
+                Owner::Entity(entity) => entity.index,
+                Owner::Instance { .. } => u32::MAX,
+            };
+            let sort = class << 56 | (solid.shape.0 as u64) << 32 | index as u64;
+            let sort = rule(sort, &changes.pose(owner));
+            let mine = (*shared != Some(payload)) as u32 * OWN;
+            let mut words = [0, solid.shape.0 | mine];
+            if self.fault(SolidsFault::WordZeroScribbled) {
+                words[0] = u32::MAX;
+            }
+            let same = had.is_some_and(|had| {
+                (had.payload, had.words, had.sort) == (Some(payload), words, sort)
+            });
+            if !same {
+                let draw = Draw::new(sort).payload(payload).words(words);
+                out.set(owner, SOLID_PART, draw.ordered_by_pose(true));
+            }
+            if let Some(own) = own.filter(|own| *own != payload) {
+                out.free_payload(own);
+            }
+        }
+    }
+
+    fn draw(&self, role: Role, pass: &mut Pass<'_>) {
+        let drawn = self.drawn.expect("a registered producer");
+        let colour = role == Role::Color;
+        if colour && !matches!(pass.target(), PassTarget::Linear(..)) {
+            // Solids draw only into a lit view's float scene.
+            return;
+        }
+        let drawn_classes = (0..8u64).filter(|class| drawn.classes >> (class & 3) & 1 != 0);
+        for class in drawn_classes {
+            let pipeline = match colour {
+                true => drawn.colour[class as usize & 3],
+                false => drawn.depth[class as usize & 1],
+            };
+            for (shape, (_, held)) in self.shapes.iter().enumerate() {
+                let first = class << 56 | (shape as u64) << 32;
+                let start = match class & MIRRORED {
+                    0 => held.first_index,
+                    _ => held.reversed,
+                };
+                let batch = Batch::new(pipeline, drawn.solids)
+                    .range(start, held.count)
+                    .base_vertex(held.base_vertex);
+                pass.draw(batch.keys(first..first + (1 << 32)));
+            }
+        }
+        if colour {
+            let sky = Batch::new(drawn.sky, drawn.triangle);
+            pass.draw(sky.keys(SKY << 56..(SKY + 1) << 56));
+        }
+    }
+
+    /// The rectangle around a solid's box where its owner's pose puts it, and its
+    /// base colour as linear bytes. Neither the sky nor a light is reported.
+    fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
+        out.each(|posed| {
+            if posed.record.sort >> 56 >= SKY {
+                return None;
+            }
+            let shape = posed.record.words[1] & SHAPE;
+            let (low, high) = self.shapes[shape as usize].1.bounds;
+            let place = |at: Vec3| view.project(posed.pose.transform(at));
+            let mut rect = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for corner in 0..8 {
+                let pick = |bit: u32, low: f32, high: f32| match corner >> bit & 1 {
+                    0 => low,
+                    _ => high,
+                };
+                let at = Vec3::new(
+                    pick(0, low.x, high.x),
+                    pick(1, low.y, high.y),
+                    pick(2, low.z, high.z),
+                );
+                let [x, y, _] = place(at)?;
+                rect = [
+                    rect[0].min(x),
+                    rect[1].min(y),
+                    rect[2].max(x),
+                    rect[3].max(y),
+                ];
+            }
+            let depth = place((low + high) * 0.5)?[2];
+            let p = posed.payload;
+            let tint = [0, 1, 2, 3].map(|c| {
+                let at = c * 4;
+                let float = f32::from_le_bytes([p[at], p[at + 1], p[at + 2], p[at + 3]]);
+                (float * 255.0 + 0.5) as u8
+            });
+            Some(Placed::new(rect, depth).tint(tint))
+        });
+    }
+}
