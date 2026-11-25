@@ -138,6 +138,14 @@ const MAPPING: &[(&str, Coverage)] = &[
     ("Deadlines::post_deadline", Step(PostWake)),
     ("Calls::take_calls", Step(TakeCalls)),
     (
+        "DialogCommands::acknowledge_dialogs",
+        Awaited("the explorer applies no dialog commands"),
+    ),
+    (
+        "DialogCommands::set_presented_dialogs",
+        Awaited("the explorer presents no dialogs"),
+    ),
+    (
         "InsetViewport::resize_with_insets",
         Awaited("no fixture reports safe area insets"),
     ),
