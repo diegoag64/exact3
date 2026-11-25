@@ -1,7 +1,46 @@
-use exact_diag::Severity;
+use exact_diag::{Diagnostic, Severity};
 use exact_static_web::{build, Build};
-use serde::Deserialize;
-use std::{collections::BTreeSet, fs, path::Path};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+const MODES: [(&str, bool); 2] = [("release", false), ("development", true)];
+const ROUTES: [&str; 2] = ["arrangement", "panes"];
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Publication {
+    exit_code: i32,
+    findings: Vec<Diagnostic>,
+    output_exists: bool,
+    documents: [bool; ROUTES.len()],
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Census {
+    mode: String,
+    awaited_sha256: String,
+    publication: Publication,
+}
+
+impl Publication {
+    fn capture(out: &Path, result: exact_op::Envelope) -> Self {
+        Self {
+            exit_code: result.exit_code,
+            findings: result.findings,
+            output_exists: out.exists(),
+            documents: ROUTES.map(|route| {
+                fs::read_to_string(out.join(route).join("index.html"))
+                    .is_ok_and(|html| html.starts_with("<!doctype html>"))
+            }),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,8 +82,7 @@ fn differences(
     expected: &[Refusal],
     mode: &str,
     development: bool,
-    out: &Path,
-    result: &exact_op::Envelope,
+    result: &Publication,
 ) -> Vec<String> {
     let mut failures = Vec::new();
     let sites = |row: &Refusal| {
@@ -96,14 +134,12 @@ fn differences(
         if result.exit_code != 0 {
             failures.push(format!("{mode}: publication exited {}", result.exit_code));
         }
-        for route in ["arrangement", "panes"] {
-            if !fs::read_to_string(out.join(route).join("index.html"))
-                .is_ok_and(|html| html.starts_with("<!doctype html>"))
-            {
+        for (route, document) in ROUTES.into_iter().zip(result.documents) {
+            if !document {
                 failures.push(format!("{mode}: missing document for /{route}"));
             }
         }
-    } else if result.exit_code == 0 || out.exists() {
+    } else if result.exit_code == 0 || result.output_exists {
         failures.push(format!(
             "{mode}: refused publication must fail without creating the output directory"
         ));
@@ -111,11 +147,13 @@ fn differences(
     failures
 }
 
-#[test]
-#[ignore = "requires the optional exact-web-bake executable"]
-fn duo_lab_publication_matches_its_awaited_refusals() {
-    let awaited: Awaited =
-        toml::from_str(include_str!("../../apps/duo-lab/web-awaited.toml")).unwrap();
+fn awaited_list(app: &Path) -> String {
+    let path = app.join("web-awaited.toml");
+    fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+}
+
+fn parse_awaited(list: &str) -> Awaited {
+    let awaited: Awaited = toml::from_str(list).expect("parse apps/duo-lab/web-awaited.toml");
     let mut keys = BTreeSet::new();
     for row in &awaited.refusal {
         assert!(!row.id.is_empty() && !row.mechanism.is_empty());
@@ -126,19 +164,118 @@ fn duo_lab_publication_matches_its_awaited_refusals() {
             row.mechanism
         );
     }
-    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/duo-lab");
-    let temp = tempfile::tempdir().unwrap();
-    let failures: Vec<_> = [("release", false), ("development", true)]
+    awaited
+}
+
+fn duo_lab() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/duo-lab")
+}
+
+fn census_directory() -> PathBuf {
+    let executable = std::env::current_exe().expect("locate the Duo Lab test executable");
+    executable
+        .ancestors()
+        .nth(2)
+        .expect("locate the Cargo profile directory")
+        .join("duo-lab-census")
+}
+
+fn census_path(directory: &Path, mode: &str) -> PathBuf {
+    directory.join(format!("{mode}.json"))
+}
+
+fn read_census(path: &Path, mode: &str, awaited_sha256: &str) -> Result<Publication, String> {
+    let error = |detail: &dyn std::fmt::Display| {
+        format!(
+            "{mode}: cannot use census {} ({detail}); run duo-lab-publication prepare",
+            path.display()
+        )
+    };
+    let bytes = fs::read(path).map_err(|err| error(&err))?;
+    let census: Census = serde_json::from_slice(&bytes).map_err(|err| error(&err))?;
+    if census.mode != mode || census.awaited_sha256 != awaited_sha256 {
+        return Err(error(&"publication mode or awaited list changed"));
+    }
+    Ok(census.publication)
+}
+
+#[test]
+#[ignore = "requires the Duo Lab gate preparation"]
+fn duo_lab_census_matches_its_awaited_refusals() {
+    let list = awaited_list(&duo_lab());
+    let awaited = parse_awaited(&list);
+    let digest = format!("{:x}", Sha256::digest(list.as_bytes()));
+    let directory = census_directory();
+    let failures: Vec<_> = MODES
         .into_iter()
         .flat_map(|(mode, development)| {
-            let out = temp.path().join(mode);
-            let result = build(&Build {
-                app: app.clone(),
-                out: out.clone(),
+            match read_census(&census_path(&directory, mode), mode, &digest) {
+                Ok(publication) => differences(&awaited.refusal, mode, development, &publication),
+                Err(error) => vec![error],
+            }
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn publish(app: &Path, out: &Path, development: bool) -> Publication {
+    let result = build(&Build {
+        app: app.to_owned(),
+        out: out.to_owned(),
+        development,
+        fragment: None,
+    });
+    Publication::capture(out, result)
+}
+
+#[test]
+#[ignore = "writes the Duo Lab gate censuses"]
+fn prepare_duo_lab_census() {
+    let app = duo_lab();
+    let digest = format!("{:x}", Sha256::digest(awaited_list(&app).as_bytes()));
+    let directory = census_directory();
+    fs::create_dir_all(&directory).expect("create the Duo Lab census directory");
+    let stage = tempfile::tempdir_in(&directory).expect("stage the Duo Lab censuses");
+    for (mode, development) in MODES {
+        let publication = publish(&app, &stage.path().join(mode), development);
+        assert!(
+            matches!(publication.exit_code, 0 | 1),
+            "{mode}: publication exited {}: {:?}",
+            publication.exit_code,
+            publication.findings
+        );
+        let census = Census {
+            mode: mode.into(),
+            awaited_sha256: digest.clone(),
+            publication,
+        };
+        let bytes = serde_json::to_vec(&census).expect("serialize the Duo Lab census");
+        fs::write(census_path(stage.path(), mode), bytes).expect("write the Duo Lab census");
+    }
+    for (mode, _) in MODES {
+        fs::rename(
+            census_path(stage.path(), mode),
+            census_path(&directory, mode),
+        )
+        .expect("install the Duo Lab census");
+    }
+}
+
+#[test]
+#[ignore = "requires the optional exact-web-bake executable"]
+fn duo_lab_publication_matches_its_awaited_refusals() {
+    let app = duo_lab();
+    let awaited = parse_awaited(&awaited_list(&app));
+    let temp = tempfile::tempdir().unwrap();
+    let failures: Vec<_> = MODES
+        .into_iter()
+        .flat_map(|(mode, development)| {
+            differences(
+                &awaited.refusal,
+                mode,
                 development,
-                fragment: None,
-            });
-            differences(&awaited.refusal, mode, development, &out, &result)
+                &publish(&app, &temp.path().join(mode), development),
+            )
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -147,8 +284,8 @@ fn duo_lab_publication_matches_its_awaited_refusals() {
 const VIEWPORT_REFUSAL: &str =
     "viewport.devicePosture is not provided on the web yet; use width, height or pointer, or remove this field until its web slice is provided";
 
-fn envelope(findings: Vec<exact_diag::Diagnostic>) -> exact_op::Envelope {
-    exact_op::Envelope::new(
+fn publication(out: &Path, findings: Vec<Diagnostic>) -> Publication {
+    let result = exact_op::Envelope::new(
         Some("build"),
         exact_op::Outcome {
             findings,
@@ -162,7 +299,8 @@ fn envelope(findings: Vec<exact_diag::Diagnostic>) -> exact_op::Envelope {
             elapsed_ms: 0,
         },
         false,
-    )
+    );
+    Publication::capture(out, result)
 }
 
 fn diagnostic() -> exact_diag::Diagnostic {
@@ -195,8 +333,7 @@ fn a_word_in_the_fix_is_not_the_subject() {
         &[row],
         "release",
         false,
-        &temp.path().join("out"),
-        &envelope(vec![diagnostic()]),
+        &publication(&temp.path().join("out"), vec![diagnostic()]),
     );
     assert!(
         failures
@@ -227,8 +364,7 @@ fn release_can_publish_while_development_refuses() {
         std::slice::from_ref(&row),
         "release",
         false,
-        temp.path(),
-        &envelope(vec![]),
+        &publication(temp.path(), vec![]),
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     fs::remove_file(temp.path().join("panes/index.html")).unwrap();
@@ -236,16 +372,14 @@ fn release_can_publish_while_development_refuses() {
         std::slice::from_ref(&row),
         "release",
         false,
-        temp.path(),
-        &envelope(vec![]),
+        &publication(temp.path(), vec![]),
     );
     assert_eq!(failures, ["release: missing document for /panes"]);
     let failures = differences(
         &[row],
         "development",
         true,
-        &temp.path().join("development"),
-        &envelope(vec![diagnostic()]),
+        &publication(&temp.path().join("development"), vec![diagnostic()]),
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -258,8 +392,7 @@ fn a_nested_error_adds_another_refusal_site() {
         &[viewport_row()],
         "release",
         false,
-        &temp.path().join("out"),
-        &envelope(vec![nested]),
+        &publication(&temp.path().join("out"), vec![nested]),
     );
     let counted = "release: web.static-required viewport.devicePosture expected 1 sites, found 2";
     assert_eq!(failures, [counted], "the nested site must be counted");
@@ -271,8 +404,7 @@ fn a_nested_error_adds_another_refusal_site() {
         &[viewport_row()],
         "release",
         false,
-        &temp.path().join("out"),
-        &envelope(vec![warning]),
+        &publication(&temp.path().join("out"), vec![warning]),
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -281,10 +413,10 @@ fn a_nested_error_adds_another_refusal_site() {
 fn removed_entry_and_wrong_count_are_refused_even_without_live_rows() {
     let temp = tempfile::tempdir().unwrap();
     let out = temp.path().join("out");
-    let result = envelope(vec![diagnostic()]);
+    let result = publication(&out, vec![diagnostic()]);
     let mut row = viewport_row();
-    assert!(differences(std::slice::from_ref(&row), "release", false, &out, &result).is_empty());
-    let failures = differences(&[], "release", false, &out, &result);
+    assert!(differences(std::slice::from_ref(&row), "release", false, &result).is_empty());
+    let failures = differences(&[], "release", false, &result);
     assert!(
         failures
             .iter()
@@ -293,16 +425,36 @@ fn removed_entry_and_wrong_count_are_refused_even_without_live_rows() {
     );
     eprintln!("removed entry seed: {}", failures[0]);
     row.release += 1;
-    let failures = differences(&[row], "release", false, &out, &result);
+    let path = temp.path().join("release.json");
+    let read = || read_census(&path, "release", "current");
+    let fix = "run duo-lab-publication prepare";
+    assert!(read().err().unwrap().contains(fix));
+    fs::write(&path, b"{").unwrap();
+    assert!(read().err().unwrap().contains(fix));
+    let mut census = Census {
+        mode: "release".into(),
+        awaited_sha256: "previous".into(),
+        publication: result,
+    };
+    fs::write(&path, serde_json::to_vec(&census).unwrap()).unwrap();
+    assert!(read().err().unwrap().contains("awaited list changed"));
+    census.awaited_sha256 = "current".into();
+    fs::write(&path, serde_json::to_vec(&census).unwrap()).unwrap();
+    let read = read().unwrap();
+    let failures = differences(std::slice::from_ref(&row), "release", false, &read);
     assert_eq!(
         failures,
         ["release: web.static-required viewport.devicePosture expected 2 sites, found 1"]
+    );
+    assert_eq!(
+        failures,
+        differences(&[row], "release", false, &census.publication)
     );
     eprintln!("wrong count seed: {}", failures[0]);
 
     let mut extra = viewport_row();
     extra.mechanism = "viewport.nonexistentField".into();
-    let failures = differences(&[viewport_row(), extra], "release", false, &out, &result);
+    let failures = differences(&[viewport_row(), extra], "release", false, &read);
     assert_eq!(
         failures,
         ["release: web.static-required viewport.nonexistentField expected 1 sites, found 0"]
