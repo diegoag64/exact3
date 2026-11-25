@@ -454,6 +454,48 @@ impl<D: DataSource> Runner<D> {
         call.slot.complete(response(&answer(&done)));
     }
 
+    /// Each call whose request is no longer wanted (the app aborted it, or
+    /// let it go) leaves the backend's queue, unanswered. A check the agent
+    /// or a later bind would make is withdrawn and ends as cancelled, so the
+    /// name is not held for an answer no one will give; one the platform is
+    /// making ends when the platform answers.
+    pub(in crate::runner) fn presence_let_go(&mut self) {
+        let gone: Vec<u64> = (self.extensions.presence.calls.iter())
+            .filter(|(_, c)| c.ticket.is_some_and(|t| !self.holds(t)))
+            .map(|(id, _)| *id)
+            .collect();
+        for &id in &gone {
+            let p = &mut self.extensions.presence;
+            let Some(call) = p.calls.remove(&id) else {
+                continue;
+            };
+            let holds: Vec<u64> = (p.holds.iter())
+                .filter(|(_, c, _)| *c == id)
+                .map(|(h, _, _)| *h)
+                .collect();
+            p.holds.retain(|(_, c, _)| *c != id);
+            let unasked = p.asks.iter().any(|a| a.id == id) || p.waiting.contains(&id);
+            p.asks.retain(|a| a.id != id);
+            p.waiting.retain(|w| *w != id);
+            if let Some(backend) = p.backend.as_mut() {
+                backend.cancel(id);
+                if unasked || !holds.is_empty() {
+                    let why = "the call was let go".to_owned();
+                    backend.checked(id, Checked::Failed("SYSTEM_CANCEL".into(), why));
+                }
+            }
+            for hold in holds {
+                self.retire_hold(hold);
+            }
+            self.log(format!("store {} {}: let go", call.op, call.name));
+            let done = Done::Failed("AbortError".into(), "the call was let go".into());
+            call.slot.complete(response(&answer(&done)));
+        }
+        if !gone.is_empty() {
+            self.pump_presence();
+        }
+    }
+
     /// Call `id` waits on the person: under the agent, a ticket (§7).
     fn presence_check(
         &mut self,
