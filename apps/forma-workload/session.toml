@@ -1,5 +1,5 @@
 version = 1
-status = "Forma Starter completed nine steps in Chromium. The iOS simulator presented typed padding. Duo Lab remains blocked."
+status = "Forma Starter ran nine Chromium steps. Duo Lab published and ran four Chromium steps. Its tint exceeded both paint budgets. The iOS simulator presented typed Starter padding."
 apps = ["forma-starter", "duo-lab"]
 canvas = "web"
 companions = ["iOS simulator: a real native filled control, then the same source revision on web"]
@@ -14,7 +14,7 @@ narrowing_rule = "If the tool is no faster across all briefs and finds nothing t
 [classes.paint]
 p50_ms = 33
 p95_ms = 50
-status = "All measured Starter paint edits met both Chromium budgets."
+status = "All measured Starter paint edits met both Chromium budgets. The Duo Lab tint was over both."
 examples = ["colour", "shadow", "opacity"]
 final_value = "the final value is always delivered"
 
@@ -58,20 +58,29 @@ status = "Launch refused on /arrangement. The development host has no iOS carrie
 steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacing", "undo-spacing", "save-session", "reopen-session"]
 
 [web_reading]
+date = "2026-11-25"
+browser = "HeadlessChrome/156.0.8078.4"
+host = "Linux x86_64, AMD EPYC 9454"
+revision = "a2723064f"
+method = "Five clean resident sessions per profile per app. The CLI and Chromium share eight CPUs. Writes end at the matching Chromium compositor feedback for the changed frame. Observation clocks stop at the CLI answer. p95 uses nearest rank."
+coverage = "All nine Starter steps ran. Duo Lab served both URLs. Four Duo Lab steps ran, with one paint edit over budget. Spacing, its undo and reopen refused. The changeset save verb is absent."
+source_correlation = "Writes compare the single saved source change and the live publication receipt with Chromium paint and the rebuilt release before and after activation. Duo Lab traces identify the pre-apply publication work, live application and matching compositor feedback."
+
+[web_reading.starter]
 date = "2026-11-20"
 browser = "Chrome/156.0.8078.4"
 host = "Linux x86_64, AMD EPYC 9454"
 revision = "1000f814"
 method = "Five clean resident sessions per profile on the packaged release CLI. The CLI and Chromium shared an eight-core affinity for timing. Each write ends at Chromium renderer presentation feedback. A scrub records its final value. The roundness timings use a temporary browser-only background on the primary control so a change to its rounded edge submits a frame. The independent application reading runs without that background. Each roundness value is compared with its saved release before and after activation. Observations end at the CLI answer. p95 uses nearest rank."
-coverage = "All nine Starter steps ran in each session. Every edit met its budget on both profiles. Duo Lab still refuses development and release publication, blocking eight dependent steps."
+coverage = "All nine Starter steps ran and met applicable budgets in both profiles."
 source_correlation = "The checked writes compare the exact saved source change and live computed styles with the rebuilt release page before and after activation. Timing records include input to application, application to renderer feedback and the preparation stages."
 
 [web_reading.classes.paint]
-count = 30
-median_ms = 18.13
-p95_ms = 31.39
-status = "within"
-steps = ["author-accent", "drag-opacity", "add-shadow"]
+count = 40
+median_ms = 20.96
+p95_ms = 2494.71
+status = "over"
+steps = ["author-accent", "drag-opacity", "add-shadow", "tint-pane"]
 
 [web_reading.classes.layout_or_type]
 count = 30
@@ -81,10 +90,10 @@ status = "within"
 steps = ["typed-spacing", "drag-roundness", "type-size"]
 
 [web_reading.classes.none]
-count = 30
-median_ms = 7.43
-p95_ms = 10.00
-steps = ["select-starter", "inspect-starter", "explain-accent"]
+count = 60
+median_ms = 8.41
+p95_ms = 208.17
+steps = ["select-starter", "inspect-starter", "explain-accent", "inspect-lab", "explain-pane", "select-panes"]
 
 [web_reading.profiles.unthrottled]
 viewport = [1280, 900]
@@ -92,11 +101,11 @@ cpu_slowdown = 1
 network = "unthrottled"
 
 [web_reading.profiles.unthrottled.classes.paint]
-count = 15
-median_ms = 19.42
-p95_ms = 25.03
-status = "within"
-steps = ["author-accent", "drag-opacity", "add-shadow"]
+count = 20
+median_ms = 22.30
+p95_ms = 2413.22
+status = "over"
+steps = ["author-accent", "drag-opacity", "add-shadow", "tint-pane"]
 
 [web_reading.profiles.unthrottled.classes.layout_or_type]
 count = 15
@@ -106,10 +115,10 @@ status = "within"
 steps = ["typed-spacing", "drag-roundness", "type-size"]
 
 [web_reading.profiles.unthrottled.classes.none]
-count = 15
-median_ms = 7.38
-p95_ms = 9.73
-steps = ["select-starter", "inspect-starter", "explain-accent"]
+count = 30
+median_ms = 7.93
+p95_ms = 137.26
+steps = ["select-starter", "inspect-starter", "explain-accent", "inspect-lab", "explain-pane", "select-panes"]
 
 [web_reading.profiles.mobile_lab]
 viewport = [390, 844]
@@ -119,11 +128,11 @@ down_kbps = 1600
 up_kbps = 750
 
 [web_reading.profiles.mobile_lab.classes.paint]
-count = 15
-median_ms = 17.88
-p95_ms = 39.90
-status = "within"
-steps = ["author-accent", "drag-opacity", "add-shadow"]
+count = 20
+median_ms = 18.46
+p95_ms = 2494.71
+status = "over"
+steps = ["author-accent", "drag-opacity", "add-shadow", "tint-pane"]
 
 [web_reading.profiles.mobile_lab.classes.layout_or_type]
 count = 15
@@ -133,10 +142,10 @@ status = "within"
 steps = ["typed-spacing", "drag-roundness", "type-size"]
 
 [web_reading.profiles.mobile_lab.classes.none]
-count = 15
-median_ms = 7.53
-p95_ms = 10.80
-steps = ["select-starter", "inspect-starter", "explain-accent"]
+count = 30
+median_ms = 9.57
+p95_ms = 215.13
+steps = ["select-starter", "inspect-starter", "explain-accent", "inspect-lab", "explain-pane", "select-panes"]
 
 [web_reading.source]
 starter_input_sha256 = "6d2cb9758d9cba333f458ebacc9ed87e3b918a260ad79965f81a9704f0adfe21"
@@ -144,12 +153,18 @@ starter_spacing_sha256 = "4e2eca2d9f05012a5c94bc0fbf2c173a6df2d7a64a59e3b698ec47
 starter_forma_sha256 = "f2bdd0cf15368c3f5cc2af580d89a7424cc76599b1a4a44a87ef726f070db6a9"
 
 [web_reading.duo_lab]
-status = "Both declared URLs refuse before Chromium presents a frame."
-diagnostic = "web.static-required"
-refusal = 'id reference "panes-activity-confirmation" target is conditional; place the target outside the conditional'
-source = "apps/duo-lab/arrangement.contract:102:11"
-open_refusal = "`web` did not launch: Development publication:"
+status = "Release and development published both declared URLs."
+refusal = []
+source = "apps/duo-lab"
 steps = ["inspect-lab", "explain-pane", "tint-pane", "select-panes", "lab-spacing", "undo-spacing", "save-session", "reopen-session"]
+release_documents = 14
+development_documents = 14
+warning = "web.kept-values-disabled"
+warning_source = "apps/duo-lab/app.contract:242:27"
+warning_detail = "Kept values are off for this publication because it contains a sensitive field (LLP 1172.007.000 D1). A focus or scroll path is kept only for the document's life when an enclosing repetition belongs to neither the router's stack nor its tabs."
+revision = "a2723064f"
+command = ["exact", "--static-web", "build", "apps/duo-lab"]
+development_flag = "--dev"
 
 [web_reading.duo_lab.inputs]
 "app.json" = "009a22a1699bad8100506c416f5e4b696b97d5fe64f58ab8ce8dd657e7678b58"
@@ -357,52 +372,287 @@ p95_ms = 31.23
 status = "within"
 
 [web_reading.steps.inspect-lab]
-status = "blocked"
-detail = "The /arrangement open refused before the tab could be inspected."
-source = "apps/duo-lab/arrangement.contract:102:11"
-blocked_by = "web_reading.duo_lab.refusal"
+status = "ran"
+detail = "The named tab was selected for panel-arrangement. Select named its source and presented revisions, and inspect returned the exact authored bytes. The unthrottled tab was hit-testable. On mobile_lab its bounds were beyond the initial viewport, so the declared target could be inspected by id but could not be hit on the canvas. Timing spans select and inspect."
+source = "apps/duo-lab/app.contract:377:9"
+build = "release CLI"
+revision = "a2723064f"
+
+[web_reading.steps.inspect-lab.unthrottled]
+samples_ms = [62.61, 94.48, 93.57, 94.86, 92.94]
+median_ms = 93.57
+p95_ms = 94.86
+tab_center_hit = "tab-arrangement"
+tab_visible_hit = "tab-arrangement"
+tab_box = [1097.140625, 879, 182.859375, 21]
+viewport_css = [1280, 900]
+
+[web_reading.steps.inspect-lab.mobile_lab]
+samples_ms = [68.53, 70.09, 74.10, 75.15, 72.64]
+median_ms = 72.64
+p95_ms = 75.15
+tab_center_hit = "absent"
+tab_visible_hit = "absent"
+tab_box = [445.96875, 823, 80.328125, 21]
+viewport_css = [390, 844]
 
 [web_reading.steps.explain-pane]
-status = "blocked"
-detail = "No presented pane was available for provenance."
-source = "apps/duo-lab/arrangement.contract:102:11"
-blocked_by = "web_reading.duo_lab.refusal"
+status = "ran"
+detail = "Why reported pane.primary as the winning background_color token on arrangement-1-primary. The source span contained both authored values, and the answers in both schemes matched Chromium at the same presented revision. Timing is the light-scheme why answer."
+source = "apps/duo-lab/app.forma:4:3"
+binding_source = "apps/duo-lab/arrangement-view.contract:109:121"
+presented_light = "rgba(0, 136, 255, 0.12)"
+presented_dark = "rgba(0, 145, 255, 0.12)"
+build = "release CLI"
+revision = "a2723064f"
+
+[web_reading.steps.explain-pane.unthrottled]
+samples_ms = [5.14, 5.01, 5.24, 8.03, 6.52]
+median_ms = 5.24
+p95_ms = 8.03
+
+[web_reading.steps.explain-pane.mobile_lab]
+samples_ms = [7.52, 7.57, 9.57, 9.59, 7.46]
+median_ms = 7.57
+p95_ms = 9.59
 
 [web_reading.steps.tint-pane]
-status = "blocked"
-detail = "No live reader was available for the token edit or final tint check."
-source = "apps/duo-lab/arrangement.contract:102:11"
-blocked_by = "web_reading.duo_lab.refusal"
+status = "ran"
+detail = "The source diff replaces one token. In both schemes only the primary ground changes among the two grounds and 300 rows. Their geometry is unchanged. Release paint agrees before and after activation. Wide release geometry matches the live page after activation."
+source = "apps/duo-lab/app.forma:4:3"
+preparation = "full"
+applied = "kept"
+budget_p50_ms = 33
+budget_p95_ms = 50
+diff = ["-  pane.primary = light-dark(rgb(0 136 255 / 0.12), rgb(0 145 255 / 0.12))", "+  pane.primary = light-dark(rgb(36 95 147 / 0.12), rgb(142 200 250 / 0.12))"]
+source_before_sha256 = "9969881b75a315917ea6a6dd646234777362eb9f0a9ff6c4ab0c8c539d268658"
+source_after_sha256 = "fd1b4a90400a6aa439151fb749d5dd0bccd1af892636dea8ee718509834a459f"
+publication_before = "548996e7d20764b930ec6518ae0b883b5a819117a5334d9d654b605e783ec0ed"
+publication_after = "251baf05fa43d730a7e7d687ca09e129cd329671855ab38bda1ba9eb914fceb5"
+presented_light = "rgba(36, 95, 147, 0.12)"
+presented_dark = "rgba(142, 200, 250, 0.12)"
+build = "release CLI"
+revision = "a2723064f"
+place = { file = "app.forma", start = 22, end = 93 }
+
+[web_reading.steps.tint-pane.unthrottled]
+samples_ms = [2396.36, 2413.22, 2403.00, 2523.68, 2403.66]
+median_ms = 2403.66
+p95_ms = 2523.68
+status = "over"
+p95_routes_projected = 14
+p95_measured_preparation_ms = 2396.97
+p95_route_projection_ms = 2160.34
+p95_input_to_apply_ms = 2514.99
+p95_apply_ms = 1.39
+p95_apply_to_presentation_ms = 7.31
+p95_browser_layout_ms = 0.00
+p95_cli_round_trip_ms = 2529.33
+p95_presentation_minus_ack_ms = -0.30
+
+[web_reading.steps.tint-pane.mobile_lab]
+samples_ms = [2403.34, 2533.13, 2475.86, 2471.04, 2494.71]
+median_ms = 2475.86
+p95_ms = 2533.13
+status = "over"
+p95_routes_projected = 14
+p95_measured_preparation_ms = 2349.85
+p95_route_projection_ms = 2109.60
+p95_input_to_apply_ms = 2519.12
+p95_apply_ms = 3.45
+p95_apply_to_presentation_ms = 10.56
+p95_browser_layout_ms = 0.00
+p95_cli_round_trip_ms = 2547.10
+p95_presentation_minus_ack_ms = -6.49
 
 [web_reading.steps.select-panes]
-status = "blocked"
-detail = "The /panes open independently refused before it could present a target."
-source = "apps/duo-lab/arrangement.contract:102:11"
-blocked_by = "web_reading.duo_lab.refusal"
+status = "ran"
+detail = "Open presented /panes. Lookup mapped the gap declaration to a mounted site. Selecting the site by current node number returned the computed panes-container and the selected node read 12px. The held selection and frame survive the refused edit. Timing includes navigation and selection."
+source = "apps/duo-lab/arrangement.contract:31:219"
+selected = "panes-container"
+selected_by = "mounted node number from lookup and the presented DOM"
+presented_gap = "12px"
+build = "release CLI"
+revision = "a2723064f"
+
+[web_reading.steps.select-panes.unthrottled]
+samples_ms = [133.56, 135.21, 134.99, 154.91, 137.26]
+median_ms = 135.21
+p95_ms = 154.91
+
+[web_reading.steps.select-panes.mobile_lab]
+samples_ms = [215.13, 208.17, 213.68, 217.27, 207.40]
+median_ms = 213.68
+p95_ms = 217.27
 
 [web_reading.steps.lab-spacing]
-status = "blocked"
-detail = "No panes session reached the component edit. The typed row requires a literal test id and an authored number."
-source = "apps/duo-lab/arrangement.contract:102:11; apps/duo-lab/arrangement.contract:31"
-blocked_by = "web_reading.duo_lab.refusal"
+status = "refused"
+detail = "The held selection addresses the correct authored row. The gap is a conditional expression. All eight input digests, the checkpoint, the presented frame and the selected gap remained unchanged."
+source = "apps/duo-lab/arrangement.contract:31:219"
+diagnostic = "session.no-target"
+refusal = "`panes-container` binds `gap` to (anchored ? 0 : 12). Edit its source expression or use set-token on its declaration."
+command = ["exact", "set-style", "web", "--property", "gap", "--value", "16", "--json"]
+diagnostic_place = "absent"
+file = "arrangement.contract"
+before_sha256 = "a759b7468a01eff8fd8a0269c8397ce5db9f1b8ac3c3abec17b354ecd3f3bec1"
+after_sha256 = "a759b7468a01eff8fd8a0269c8397ce5db9f1b8ac3c3abec17b354ecd3f3bec1"
+
+[web_reading.steps.lab-spacing.unthrottled]
+refusal_samples_ms = [34.33, 34.74, 64.63, 63.42, 66.55]
+refusal_median_ms = 63.42
+refusal_p95_ms = 66.55
+
+[web_reading.steps.lab-spacing.mobile_lab]
+refusal_samples_ms = [35.81, 37.06, 63.45, 41.27, 37.11]
+refusal_median_ms = 37.11
+refusal_p95_ms = 63.45
 
 [web_reading.steps.undo-spacing]
-status = "blocked"
-detail = "Duo Lab did not publish, so the session accepted no spacing edit to take back with exact undo."
-source = "apps/duo-lab/arrangement.contract:102:11; cli/tables/operations.toml"
-blocked_by = "web_reading.duo_lab.refusal"
+status = "refused"
+detail = "The spacing edit was refused. After separately undoing the only accepted edit, the declared undo on /panes finds no accepted edit to take back. The gap remains 12px."
+source = "apps/duo-lab/arrangement.contract:31:219"
+diagnostic = "session.nothing-to-undo"
+refusal = "This session has no accepted source edit to undo on `web`."
+command = ["exact", "undo", "web", "--json"]
+diagnostic_place = "absent"
+file = "arrangement.contract"
+before_sha256 = "a759b7468a01eff8fd8a0269c8397ce5db9f1b8ac3c3abec17b354ecd3f3bec1"
+after_sha256 = "a759b7468a01eff8fd8a0269c8397ce5db9f1b8ac3c3abec17b354ecd3f3bec1"
+
+[web_reading.steps.undo-spacing.unthrottled]
+refusal_samples_ms = [1.92, 1.89, 1.72, 1.61, 1.80]
+refusal_median_ms = 1.80
+refusal_p95_ms = 1.92
+
+[web_reading.steps.undo-spacing.mobile_lab]
+refusal_samples_ms = [1.80, 2.51, 2.11, 2.55, 1.94]
+refusal_median_ms = 2.11
+refusal_p95_ms = 2.55
 
 [web_reading.steps.save-session]
-status = "blocked"
-detail = "No session had an accepted changeset to save. The debug CLI has no changeset save verb."
-source = "apps/duo-lab/arrangement.contract:102:11; cli/tables/operations.toml"
-blocked_by = "web_reading.duo_lab.refusal"
+status = "no operation"
+detail = "The operation table has no save verb to write an attributed changeset and inverse."
+source = "cli/tables/operations.toml"
+need = "save"
+diagnostic = "cli.unknown-verb"
+refusal = "`save` is not a verb"
+command = ["exact", "save", "--json"]
+diagnostic_place = "command:1:7"
+file = "app.forma"
+before_sha256 = "9969881b75a315917ea6a6dd646234777362eb9f0a9ff6c4ab0c8c539d268658"
+after_sha256 = "9969881b75a315917ea6a6dd646234777362eb9f0a9ff6c4ab0c8c539d268658"
+
+[web_reading.steps.save-session.unthrottled]
+refusal_samples_ms = [2.74, 1.42, 1.35, 1.37, 1.41]
+refusal_median_ms = 1.41
+refusal_p95_ms = 2.74
+
+[web_reading.steps.save-session.mobile_lab]
+refusal_samples_ms = [1.41, 3.55, 2.65, 1.41, 1.40]
+refusal_median_ms = 1.41
+refusal_p95_ms = 3.55
 
 [web_reading.steps.reopen-session]
-status = "blocked"
-detail = "No saved changeset or Duo Lab web checkpoint was issued. The reopen operation takes a checkpoint."
-source = "apps/duo-lab/arrangement.contract:102:11; cli/tables/operations.toml:1192"
-blocked_by = "web_reading.duo_lab.refusal"
+status = "refused"
+detail = "The reopen verb exists. The declared changeset save could not produce a saved checkpoint to supply to it."
+source = "cli/tables/operations.toml:1316"
+need = "checkpoint"
+diagnostic = "cli.missing-argument"
+refusal = "`reopen` needs <checkpoint>"
+command = ["exact", "reopen", "web", "--json"]
+diagnostic_place = "command:1:24"
+file = "app.forma"
+before_sha256 = "9969881b75a315917ea6a6dd646234777362eb9f0a9ff6c4ab0c8c539d268658"
+after_sha256 = "9969881b75a315917ea6a6dd646234777362eb9f0a9ff6c4ab0c8c539d268658"
+
+[web_reading.steps.reopen-session.unthrottled]
+refusal_samples_ms = [1.42, 2.25, 1.28, 1.39, 1.35]
+refusal_median_ms = 1.39
+refusal_p95_ms = 2.25
+
+[web_reading.steps.reopen-session.mobile_lab]
+refusal_samples_ms = [1.43, 1.62, 1.45, 1.86, 1.38]
+refusal_median_ms = 1.45
+refusal_p95_ms = 1.86
+
+[web_reading.duo_lab.undo_tint]
+status = "ran"
+detail = "The guarded inverse takes back tint-pane, the only accepted source edit, on /arrangement where the tint is visible. Both schemes and all eight input digests return to baseline."
+source = "apps/duo-lab/app.forma:4:3"
+command = ["exact", "undo", "web", "--expect", "<tint edit id>", "--json"]
+applied = "kept"
+budget_p50_ms = 33
+budget_p95_ms = 50
+diff = ["-  pane.primary = light-dark(rgb(36 95 147 / 0.12), rgb(142 200 250 / 0.12))", "+  pane.primary = light-dark(rgb(0 136 255 / 0.12), rgb(0 145 255 / 0.12))"]
+source_before_sha256 = "fd1b4a90400a6aa439151fb749d5dd0bccd1af892636dea8ee718509834a459f"
+source_after_sha256 = "9969881b75a315917ea6a6dd646234777362eb9f0a9ff6c4ab0c8c539d268658"
+presented_light = "rgba(0, 136, 255, 0.12)"
+presented_dark = "rgba(0, 145, 255, 0.12)"
+place = { file = "app.forma", start = 52, end = 86 }
+
+[web_reading.duo_lab.undo_tint.unthrottled]
+samples_ms = [2406.22, 2430.02, 2373.79, 2391.34, 2385.60]
+median_ms = 2391.34
+p95_ms = 2430.02
+status = "over"
+p95_routes_projected = 14
+p95_measured_preparation_ms = 2306.08
+p95_route_projection_ms = 2058.58
+p95_input_to_apply_ms = 2422.94
+p95_apply_ms = 0.54
+p95_apply_to_presentation_ms = 6.54
+p95_browser_layout_ms = 0.00
+p95_cli_round_trip_ms = 2435.69
+p95_presentation_minus_ack_ms = -0.22
+
+[web_reading.duo_lab.undo_tint.mobile_lab]
+samples_ms = [2440.87, 2454.17, 2479.48, 2470.02, 2413.51]
+median_ms = 2454.17
+p95_ms = 2479.48
+status = "over"
+p95_routes_projected = 14
+p95_measured_preparation_ms = 2307.28
+p95_route_projection_ms = 2084.40
+p95_input_to_apply_ms = 2473.06
+p95_apply_ms = 1.38
+p95_apply_to_presentation_ms = 5.04
+p95_browser_layout_ms = 0.00
+p95_cli_round_trip_ms = 2486.34
+p95_presentation_minus_ack_ms = -0.38
+feedback_after_ack_count = 1
+max_feedback_after_ack_ms = 1.10
+
+[web_reading.duo_lab.cold_release.unthrottled]
+detail = "A cold release was read with scripts blocked and with activation enabled. The same viewport, color schemes and source were used for the live comparison."
+arrangement_base_geometry_differences_before_activation = 302
+arrangement_tint_geometry_differences_before_activation = 302
+arrangement_tint_geometry_differences_after_activation = 0
+arrangement_tint_paint_differences_before_activation_light_dark = [0, 0]
+arrangement_tint_paint_differences_after_activation_light_dark = [0, 0]
+arrangement_primary_box_before_activation = [0, 40, 1280, 419.5]
+arrangement_primary_box_after_activation = [0, 40, 640, 839]
+arrangement_primary_live_box = [0, 40, 640, 839]
+panes_direction_before_activation = "column"
+panes_direction_after_activation = "row"
+panes_direction_live = "row"
+panes_gap_before_activation = "12px"
+panes_gap_after_activation = "12px"
+
+[web_reading.duo_lab.cold_release.mobile_lab]
+detail = "A cold release was read with scripts blocked and with activation enabled. The same viewport, color schemes and source were used for the live comparison."
+arrangement_base_geometry_differences_before_activation = 0
+arrangement_tint_geometry_differences_before_activation = 0
+arrangement_tint_geometry_differences_after_activation = 0
+arrangement_tint_paint_differences_before_activation_light_dark = [0, 0]
+arrangement_tint_paint_differences_after_activation_light_dark = [0, 0]
+arrangement_primary_box_before_activation = [0, 40, 390, 391.5]
+arrangement_primary_box_after_activation = [0, 40, 390, 391.5]
+arrangement_primary_live_box = [0, 40, 390, 391.5]
+panes_direction_before_activation = "column"
+panes_direction_after_activation = "column"
+panes_direction_live = "column"
+panes_gap_before_activation = "12px"
+panes_gap_after_activation = "12px"
 
 [[step]]
 id = "select-starter"

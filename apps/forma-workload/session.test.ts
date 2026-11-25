@@ -58,19 +58,27 @@ function webReadingFailures(reading: any): string[] {
   const profiles = ["unthrottled", "mobile_lab"];
   const ids = session.step.map((step: any) => step.id);
   require(Object.keys(reading.steps).sort().join(",") === [...ids].sort().join(","), "reading must name all declared steps");
-  for (const { id, values } of session.step) {
+  for (const { id, values, app, edit_class: editClass, p50_ms: p50, p95_ms: p95 } of session.step) {
     const step = reading.steps[id];
     require(Boolean(step?.source && step.detail), `${id} must name what happened and where`);
     if (!step) continue;
     if (step.status === "ran") {
       for (const profile of profiles) {
-        const { samples_ms: samples, median_ms: median, p95_ms: p95 } = step[profile];
+        const { samples_ms: samples, median_ms: median, p95_ms: tail, status } = step[profile];
         require(samples.length === 5 && samples.every((ms: number) => ms > 0), `${id}/${profile} needs five positive samples`);
         const ordered = [...samples].sort((a, b) => a - b);
-        require(median === ordered[2] && p95 === ordered[4], `${id}/${profile} must report the sample median and nearest-rank p95`);
+        require(median === ordered[2] && tail === ordered[4], `${id}/${profile} must report the sample median and nearest-rank p95`);
+        if (editClass !== "none") {
+          require(status === (median > p50 || tail > p95 ? "over" : "within"), `${id}/${profile} must use both of its E4 budgets`);
+        }
       }
     } else if (step.status === "refused") {
       require(Boolean(step.refusal), `${id} must retain the refusal`);
+      if (app === "duo-lab") {
+        require(Boolean(step.command?.length && step.diagnostic), `${id} must name its refusal command and diagnostic`);
+        require(Boolean(step.file && /^[0-9a-f]{64}$/.test(step.before_sha256) &&
+          step.before_sha256 === step.after_sha256), `${id} must prove the refused write left the input digest unchanged`);
+      }
       if (values) {
         require(step.sample_values.join(",") === values.join(",") && Boolean(step.final_presented && step.gesture_refusal), `${id} must record every sample and the settled value`);
         require(Boolean(step.sample_dispatch) && step.presented_samples_per_repeat === 0, `${id} must distinguish refused samples from presented values`);
@@ -79,6 +87,8 @@ function webReadingFailures(reading: any): string[] {
           require(medians.length === values.length && tails.length === values.length, `${id}/${profile} needs all refusal latencies`);
         }
       }
+    } else if (step.status === "no operation") {
+      require(Boolean(step.need && step.command?.length), `${id} must name the missing verb or option and the command tried`);
     } else {
       require(step.status === "blocked" && reading.duo_lab.steps.includes(id) &&
         step.blocked_by === "web_reading.duo_lab.refusal" &&
@@ -146,6 +156,24 @@ test("a changed Duo Lab manifest digest is refused", () => {
   const seeded = structuredClone(session.web_reading);
   seeded.duo_lab.inputs["app.json"] = "0".repeat(64);
   expect(sourceDigestFailures(seeded)).toEqual(["duo-lab/app.json: SHA-256 differs from the web reading"]);
+});
+
+test("a write refusal must keep the file digest and name the command", () => {
+  const seeded = structuredClone(session.web_reading);
+  seeded.steps["lab-spacing"] = {
+    status: "refused",
+    source: "apps/duo-lab/arrangement.contract:31",
+    detail: "The authored gap is an expression.",
+    diagnostic: "session.refused",
+    refusal: "Change the source expression.",
+    file: "arrangement.contract",
+    before_sha256: seeded.duo_lab.inputs["arrangement.contract"],
+    after_sha256: "0".repeat(64),
+  };
+  expect(webReadingFailures(seeded)).toEqual([
+    "lab-spacing must name its refusal command and diagnostic",
+    "lab-spacing must prove the refused write left the input digest unchanged",
+  ]);
 });
 
 test("the spacing edit and its inverse keep the panes route selected", () => {

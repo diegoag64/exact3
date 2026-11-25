@@ -22,4 +22,10 @@ test('a late presentation for the previous frame cannot settle the edit', () => 
   ];
   const { frame } = editedFrame(trace);
   expect(frame).toMatchObject({ paint: 40, commit: 50, shown: edited.ts, presented_sequence: 12 });
+
+  const earlyAck = trace.slice(0, -1).concat(on('forma-presented', 70));
+  expect(() => editedFrame(earlyAck)).toThrow('before acknowledging');
+  expect(editedFrame(earlyAck, true).frame).toEqual(frame);
+  const missingFeedback = earlyAck.filter(event => event !== edited);
+  expect(() => editedFrame(missingFeedback, true)).toThrow('no Chromium presentation feedback');
 });
