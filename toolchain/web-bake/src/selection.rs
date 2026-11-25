@@ -377,6 +377,16 @@ fn project(
     .to_string())
 }
 
+fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    match fs::read(path) {
+        Ok(current) if current == bytes => return Ok(()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::write(path, bytes)
+}
+
 pub fn build(
     app: &Path,
     package: &str,
@@ -395,8 +405,6 @@ pub fn build(
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target/web-bake"));
     let target = std::path::absolute(target).map_err(build_error)?;
-    let scratch = tempfile::tempdir().map_err(build_error)?;
-    let directory = scratch.path();
     let mut build_key = Sha256::new();
     build_key.update(edition.as_bytes());
     build_key.update(include_bytes!("wasm_abi.rs"));
@@ -425,14 +433,26 @@ panic = "abort"
 strip = true
 "#
     );
-    fs::write(directory.join("Cargo.toml"), manifest).map_err(build_error)?;
-    fs::write(directory.join("selected.rs"), source).map_err(build_error)?;
-    fs::write(
-        directory.join("module.rs"),
+    let cache = target.join("exact-web-bake").join(&crate_name);
+    fs::create_dir_all(&cache).map_err(build_error)?;
+    // Cargo publishes the same artifact name for every manifest using this crate name.
+    let lock = fs::File::options()
+        .append(true)
+        .create(true)
+        .open(cache.join(".lock"))
+        .map_err(build_error)?;
+    lock.lock().map_err(build_error)?;
+    let directory = cache.join(format!("{:x}", Sha256::digest(manifest.as_bytes())));
+    fs::create_dir_all(&directory).map_err(build_error)?;
+    write_if_changed(&directory.join("Cargo.toml"), manifest.as_bytes()).map_err(build_error)?;
+    write_if_changed(&directory.join("selected.rs"), source.as_bytes()).map_err(build_error)?;
+    write_if_changed(
+        &directory.join("module.rs"),
         concat!(
             "mod selected; use selected::{source_data, SourceData};\n",
             include_str!("wasm_abi.rs")
-        ),
+        )
+        .as_bytes(),
     )
     .map_err(build_error)?;
     // Launch from the workspace so the build keeps the hourly runner's assigned target.

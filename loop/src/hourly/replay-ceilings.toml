@@ -88,6 +88,7 @@ grow = [
   [1, "The dimension browser check builds its generated publications and kernel oracle in the shared build directory."],
   [1, "The Duo Lab publication unit builds its selected Wasm evaluator under shared build-directory ownership."],
   [2, "The asset, asset-bake, scene-text and derive rows add writers that each build in their own workspace's build directory."],
+  [2, "The evaluator work check and the Duo Lab plan oracle prepare their builds in the shared Cargo directory."],
 ]
 
 [measured_seconds]

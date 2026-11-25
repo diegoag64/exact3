@@ -1,10 +1,13 @@
 mod selection;
 
+use exact_plan::Plan;
 use exact_static_web::{RustBakeEntry, RustBakeRefusal};
 use exact_web_bake::{Module, Refusal, Work};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
+    fs::File,
     io::{self, Read, Write},
     path::Path,
 };
@@ -26,6 +29,81 @@ fn convert(error: Refusal) -> RustBakeRefusal {
     }
 }
 
+fn source_names(entry: &RustBakeEntry<'_>) -> BTreeSet<String> {
+    entry
+        .names()
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+fn build_publications(
+    plans: impl IntoIterator<Item = Result<Plan, RustBakeRefusal>>,
+    mut build: impl FnMut(&BTreeSet<String>) -> Result<(), RustBakeRefusal>,
+) -> Result<(), RustBakeRefusal> {
+    for plan in plans {
+        let plan = plan?;
+        match RustBakeEntry::new(&plan) {
+            Ok(entry) => build(&source_names(&entry))?,
+            // A plan with no source has no source to attach to the refusal.
+            Err(error) if error.id == "web.rust-bake-plan" && error.source.is_none() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn build_app(mut args: impl Iterator<Item = String>) -> Result<(), RustBakeRefusal> {
+    let usage = || protocol("Expected exact-web-bake build APP [PACKAGE SOURCE...]");
+    let app = args.next().ok_or_else(usage)?;
+    let app = Path::new(&app).canonicalize().map_err(protocol)?;
+    let work = Work::default();
+    let build = |package: &str, names: &BTreeSet<String>| {
+        selection::build(&app, package, names, &work)
+            .map(|_| ())
+            .map_err(convert)
+    };
+    if let Some(package) = args.next() {
+        let names: BTreeSet<_> = args.collect();
+        if names.is_empty() {
+            return Err(usage());
+        }
+        return build(&package, &names);
+    }
+    let manifest: Value =
+        serde_json::from_reader(File::open(app.join("app.json")).map_err(protocol)?)
+            .map_err(protocol)?;
+    let Some(package) = manifest["rust"]["module"]["package"].as_str() else {
+        return Ok(());
+    };
+    let entry = app.join("app.contract");
+    let plans = [false, true].into_iter().map(|development| {
+        contract::compile_path_mapped_with_omissions(&entry, development)
+            .map(|(plan, _)| plan)
+            .map_err(protocol)
+    });
+    build_publications(plans, |names| build(package, names))
+}
+
+#[cfg(test)]
+#[test]
+fn build_skips_release_without_data_and_prepares_development() {
+    let app =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web-fixture/data/app.contract");
+    let release = "component App\n  view\n    main\n      text \"No data\"\n";
+    let plans = [
+        contract::compile_path_source(&app, release).map_err(protocol),
+        contract::compile_path(&app).map_err(protocol),
+    ];
+    let mut selections = Vec::new();
+    build_publications(plans, |names| {
+        selections.push(names.clone());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(selections, [BTreeSet::from(["countLetters".into()])]);
+}
+
 fn plan(
     input: &mut impl Read,
     output: &mut impl Write,
@@ -39,14 +117,10 @@ fn plan(
     }
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes).map_err(protocol)?;
-    let plan = exact_plan::Plan::decode(&bytes).map_err(protocol)?;
+    let plan = Plan::decode(&bytes).map_err(protocol)?;
     drop(bytes);
     let entry = RustBakeEntry::new(&plan)?;
-    let names = entry
-        .names()
-        .iter()
-        .map(|name| (*name).to_owned())
-        .collect();
+    let names = source_names(&entry);
     #[cfg(debug_assertions)]
     let started = std::time::Instant::now();
     #[cfg(debug_assertions)]
@@ -97,7 +171,10 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
         Some("plan") => plan(&mut stdin, &mut stdout, args),
-        _ => Err(protocol("Expected exact-web-bake plan APP PACKAGE")),
+        Some("build") => build_app(args),
+        _ => Err(protocol(
+            "Expected exact-web-bake plan APP PACKAGE or build APP",
+        )),
     };
     if let Err(error) = result {
         let _ = serde_json::to_writer(&mut stdout, &error)
