@@ -9,7 +9,7 @@ export default {
   shaders: 'WGSL strings and palette in fixture.wasm; the atlas is generated at startup',
   start: options => ({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }),
   keys: { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', Space: 'gust' },
-  check: { example: 'refusal_probes', wasm: 'probes.wasm', instrument: true },
+  check: { store: 'kept', example: 'refusal_probes', wasm: 'probes.wasm', instrument: true },
   // Names a delivery still holds until their owners change: shapes written by hand in
   // exact-game-math and exact-game-store, core's sentence that names `Args`, looks a
   // producer declares by `type_name`. Stable keeps panic messages' type names. Each only falls.

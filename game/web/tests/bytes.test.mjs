@@ -13,6 +13,7 @@ import {
 } from './messages.mjs';
 import {
   refusalSources,
+  refusalCheckSources,
   refusalTable,
   assertKindCeilings,
   assertNoRefusalSentences,
@@ -129,7 +130,7 @@ describe('delivery byte table', () => {
 });
 
 test('all refusal tables parse every declaration and refuse missing or duplicate codes', async () => {
-  const parsed = await Promise.all(refusalSources(games['lantern-field']).map(async ([p, n]) => [p, await readFile(p, 'utf8'), n]));
+  const parsed = await Promise.all(refusalCheckSources(games['lantern-field']).map(async ([p, n]) => [p, await readFile(p, 'utf8'), n]));
   const tables = parsed.map(([, s, n]) => refusalTable(s, n));
   const combined = Object.assign({}, ...tables);
   assert.equal(Object.keys(combined).length, tables.reduce((a, t) => a + Object.keys(t).length, 0), 'codes unique across all crates');
@@ -149,6 +150,7 @@ test('all refusal tables parse every declaration and refuse missing or duplicate
   assert.match(combined.E0385.template, /give it a `Transform`/);
   assert.match(combined.E0400.template, /precedes/);
   assert.match(combined.E0421.template, /use 1 for the normal field/);
+  assert.equal(combined.E0740.template, 'blob name is not allowed; fix: use 1 to 64 ASCII letters, digits, `-`, `_` or `.`, without a leading `.`');
   const [, d2Source] = parsed[2], [, renderSource] = parsed[3], [, steerSource] = parsed[6];
   assert.throws(() => refusalTable(d2Source.replace('E0213', 'E99999'), 35), /expected 35 refusals/);
   assert.throws(() => refusalTable(d2Source.replace('E0213', 'E0212'), 35), /unique/);
@@ -474,8 +476,9 @@ describe('stable delivery name checking through the build path', () => {
 });
 
 describe('delivery JavaScript bundling and minification', () => {
-  const runBuild = async args => {
+  const runBuild = async (args, staleStore = false) => {
     const dir = await mkdtemp(join(tmpdir(), 'exact-game-js-min-'));
+    if (staleStore) await writeFile(join(dir, 'store.mjs'), 'export const stale = true;\n');
     const child = Bun.spawn(['bun', 'game/web/build.mjs', ...args], {
       stdout: 'pipe',
       stderr: 'pipe',
@@ -733,7 +736,7 @@ describe('delivery JavaScript bundling and minification', () => {
 
   test('delivery report check requires complete nightly and stable groups and refuses subset-only stable reports', () => {
     const fullGroup = panic => ({
-      checks: ['refusals', 'receipt-overflow', 'messages', 'split', 'picture', 'repeat', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save'],
+      checks: ['refusals', 'receipt-overflow', 'messages', 'split', 'picture', 'repeat', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save', 'durable-store'],
       fixes: [{ name: 'encoder-surface', status: 'PASS' }],
       round: [{ name: 'panic-message', status: 'PASS' }],
       visibility: { hidden: true, milliseconds: 3000, ticks: 0 },
@@ -751,17 +754,26 @@ describe('delivery JavaScript bundling and minification', () => {
     );
   });
 
-  test('two delivery builds in two distinct directories are byte-identical and carry pre-minification attribution', async () => {
-    const a = await runBuild(['--game', 'drift', '--check']);
-    const b = await runBuild(['--game', 'drift', '--check']);
+  for (const store of [false, true]) test(`two ${store ? 'store' : 'ordinary'} check builds are byte-identical and carry their own modules`, async () => {
+    const flags = ['--game', 'drift', '--check', ...(store ? ['--store'] : [])];
+    const a = await runBuild(flags);
+    const b = await runBuild(flags, true);
     try {
       assert.equal(a.code, 0, `build A failed:\n${a.err}`);
       assert.equal(b.code, 0, `build B failed:\n${b.err}`);
       assert.notEqual(a.dir, b.dir);
       const tableA = JSON.parse(await readFile(join(a.dir, 'bytes.json'), 'utf8'));
       const tableB = JSON.parse(await readFile(join(b.dir, 'bytes.json'), 'utf8'));
-      assert.deepEqual(tableA.files.map(f => f.file), ['fixture.wasm', 'index.html', 'host.mjs', 'worker.mjs']);
-      for (const file of ['fixture.wasm', 'index.html', 'host.mjs', 'worker.mjs', 'refusals.json', 'names.json']) {
+      const files = ['fixture.wasm', 'index.html', 'host.mjs', ...(store ? ['store.mjs'] : []), 'worker.mjs'];
+      const accepts = table => assert.deepEqual(table.files.map(f => f.file), files);
+      accepts(tableA);
+      accepts(tableB);
+      assert.equal(await Bun.file(join(b.dir, 'store.mjs')).exists(), store, 'an ordinary build removes a stale store chunk');
+      // The seed: a store chunk leaks into an ordinary page, or is missing from a store page.
+      const seededFiles = store ? tableA.files.filter(f => f.file !== 'store.mjs') : [...tableA.files, { file: 'store.mjs' }];
+      assert.throws(() => accepts({ ...tableA, files: seededFiles }));
+      assert.equal(tableA.ceiling, CEILING + (store ? 2 * 1024 : 0));
+      for (const file of [...files, 'refusals.json', 'names.json']) {
         const bytesA = await readFile(join(a.dir, file));
         const bytesB = await readFile(join(b.dir, file));
         assert.equal(Buffer.compare(bytesA, bytesB), 0, `${file} differs between two build directories`);

@@ -531,3 +531,71 @@ fn a_load_forgets_where_the_cursor_was_read() {
     let want = vec![at(1, 0, InputKind::Pointer(cancel))];
     expect("a drag loaded after a cursor read", got, (want, vec![])).unwrap();
 }
+
+fn live_resume(seed: Option<Seed>) -> Check {
+    let mut saved = session(None, script::bindings())?;
+    key(&mut saved, "KeyD", true)?;
+    saved.device(script::page([10.0, 20.0], PointerPhase::Down))?;
+    saved.advance(1)?;
+    let (save, saved_hash) = (saved.save()?, saved.hash()?);
+
+    let mut native = session(None, script::bindings())?;
+    native.load(&save)?;
+    key(&mut native, "KeyD", false)?;
+    native.device(script::page([10.0, 20.0], PointerPhase::Cancel))?;
+    key(&mut native, "Space", true)?;
+    native.device(script::page([30.0, 40.0], PointerPhase::Down))?;
+    native.advance(1)?;
+    let (released_hash, released_held) = (native.hash()?, world(&mut native)?);
+
+    let mut restored = session(seed, script::bindings())?;
+    restored.load(&save)?;
+    let _recording = restored.read(|sim| sim.record_inputs())?;
+    restored.resume_live()?;
+    if restored.hash()? != saved_hash {
+        return Err("a live resume changed the loaded hash before its next tick".into());
+    }
+    key(&mut restored, "Space", true)?;
+    restored.device(script::page([30.0, 40.0], PointerPhase::Down))?;
+    let queued = restored.read(|sim| sim.inputs_queued(0))??;
+    let releases_first = queued.first().is_some_and(|(_, event)| {
+        matches!(&event.kind, InputKind::Released(name) if name == "right")
+    }) && queued.get(1).is_some_and(|(_, event)| {
+        matches!(&event.kind, InputKind::Pointer(pointer) if pointer.phase == PointerPhase::Cancel)
+    });
+    if queued.len() != 4 || !releases_first {
+        return Err(format!(
+            "a live resume did not queue its releases before {} later inputs",
+            queued.len().saturating_sub(2)
+        ));
+    }
+    restored.advance(1)?;
+    let held = world(&mut restored)?;
+    if restored.hash()? != released_hash || held != released_held {
+        return Err(format!(
+            "a live resume ended at {:016x} holding {held:?}, not the ordered native release and press {:016x} holding {released_held:?}",
+            restored.hash()?,
+            released_hash
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_live_resume_releases_saved_controls_before_a_new_key_and_contact() {
+    live_resume(None).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_live_resume_that_reconciles_nothing_is_refused() {
+    let error = live_resume(Some(Seed::LiveResumeDoesNothing)).expect_err("not refused");
+    assert!(error.contains("releases before"), "{error}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn seeded_a_live_resume_that_takes_releases_at_the_tick_is_refused() {
+    let error = live_resume(Some(Seed::LiveResumeAtTick)).expect_err("not refused");
+    assert!(error.contains("releases before"), "{error}");
+}

@@ -4,12 +4,9 @@ import { join, resolve } from 'node:path';
 import { parseAst } from 'rolldown/parseAst';
 
 export const CEILING = 160 * 1024;
-/**
- * The design's ceilings under brotli by what a page links (LLP 1183 D12), each with the kinds of crate (`LINKED`) it admits
- * beyond the core and the 2D kinds: a simple 2D game; one that sounds, which fetches the mixer module, the worklet and the
- * page's and worker's parts beside its page; one that links the capability crates; and a whole 2D game, which links them
- * with sound, clips and tiles.
- */
+export const STORE = 2 * 1024;
+/** The brotli ceilings by what a page links (LLP 1183 D12): core and 2D; sound and its page parts;
+ * the capability crates; or a whole game with sound, clips and tiles. `LINKED` states what each admits. */
 export const TIERS = {
   simple: { ceiling: CEILING, admits: [] },
   sound: { ceiling: CEILING + 48 * 1024, admits: ['sound'] },
@@ -34,7 +31,17 @@ export const games = Object.fromEntries(members.filter(m => m.page).map(m => [m.
 export async function selectGame(argv) {
   const at = argv.indexOf('--game'), named = at >= 0 ? argv[at + 1] ?? '' : '', dir = games[named]?.dir ?? named.replace(/\/(?:page\.mjs)?$/, '');
   assert(named && await Bun.file(`${dir}/page.mjs`).exists(), `${named ? `unknown game ${JSON.stringify(named)}` : 'no game named'}; fix: pass --game ${Object.keys(games).join(', --game ')}, or --game <the directory of a page.mjs>`);
-  return readPage(dir);
+  const game = await readPage(dir);
+  if (!argv.includes('--store')) return game;
+  assert(argv.includes('--check') && game.check?.instrument && game.check.store, '--store needs --check and an instrumented game; fix: pass --game drift or --game sounding with --check --store');
+  return {
+    ...game,
+    entry: game.check.store,
+    dist: join(game.dist, 'kept'),
+    record: { nightly: `${game.name}-kept-nightly`, stable: `${game.name}-kept-stable` },
+    store: { save: 'whole-save', settings: 'player-settings', persist: true },
+    ceiling: game.ceiling + STORE,
+  };
 }
 /** What `start`'s object cannot be evaluated with alone, where the worker pastes it: each with its line and column in `text`. */
 const ALONE = ['options', 'BigInt'];
@@ -63,11 +70,17 @@ export async function readPage(dir) {
   assert(Object.entries(page.keys).every(([code, action]) => /^\w+$/.test(code) && /^[\w-]+$/.test(action)), `${file}'s keys are not key codes to action names; fix: write keys: ${FIELDS.keys}`);
   const { module, exports } = page.check ?? {};
   assert(!module || (Array.isArray(exports) && exports.length && exports.every(name => /^[A-Za-z_$][\w$]*$/.test(name))), `${file} has check.module and no check.exports; fix: add check.exports: ['the names the page imports from ${module}']`);
+  if (page.store !== undefined) {
+    const { save, settings, persist } = page.store ?? {};
+    const name = value => typeof value === 'string' && /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/.test(value);
+    assert(name(save) && name(settings) && typeof persist === 'boolean', `${file}'s store is invalid; fix: write store: { save: 'whole-save', settings: 'player-settings', persist: true | false }`);
+    assert(save !== settings, `${file}'s store save and settings names are the same; fix: give each a distinct name`);
+  }
   const start = parseAst(text).body.find(s => s.type === 'ExportDefaultDeclaration')?.declaration.properties?.find(p => p.key?.name === 'start')?.value;
   assert(start?.type === 'ArrowFunctionExpression' && !start.async && start.params.map(p => p.name).join() === 'options' && start.body.type === 'ObjectExpression', `${file}'s start is not written options => ({ ... }); fix: write it so, an object of the game's arguments over the page's options`);
   const loose = notAlone(start.body, text);
   assert.deepEqual(loose, [], `${file}'s start does not stand alone: ${loose.join(', ')}; fix: write the value inline, or take it from options (the worker evaluates the object by itself, where only ${ALONE.join(' and ')} are in scope)`);
-  return { ...page, dir, wasm: page.package.replaceAll('-', '_'), dist: join(dir, page.dist ?? 'web/dist'), ceiling: TIERS[page.tier].ceiling, startText: text.slice(start.body.start, start.body.end) };
+  return { ...page, dir, wasm: page.package.replaceAll('-', '_'), dist: join(dir, page.dist ?? 'web/dist'), ceiling: TIERS[page.tier].ceiling + (page.store ? STORE : 0), startText: text.slice(start.body.start, start.body.end) };
 }
 /** A page claims no lower tier than its compiler module's links, before optimization merges or inlines their names. */
 export function assertTierLinks(page, rows) {
@@ -76,10 +89,12 @@ export function assertTierLinks(page, rows) {
   const fits = Object.keys(TIERS).find(tier => linked.every(({ kind }) => TIERS[tier].admits.includes(kind)));
   assert(!outside.length, `${page.name}'s page links ${outside.map(({ crate, kind }) => `${crate} (${kind})`).join(', ')}, which its tier ${page.tier} does not admit; fix: write tier: '${fits}' in ${page.dir}/page.mjs`);
 }
-/** A page's two seams, each written once: `PAGE_KEYS` in host.mjs, its key table, and `PAGE_START` in worker.mjs, the arguments its start encodes, as its description writes them. */
+/** A page's seams, each written once: its keys, optional store, and encoded start arguments. */
 export function pageSeams(sources, game) {
   const keys = `{ ${Object.entries(game.keys).map(([code, action]) => `${code}: '${action}'`).join(', ')} }`;
-  for (const [id, seam, text] of [['./host.mjs', 'PAGE_KEYS', keys], ['./worker.mjs', 'PAGE_START', game.startText]]) {
+  const setup = game.store ? `const keeper = await import('./store.mjs').then(m => m.default('page', ${keys}, ${JSON.stringify(game.store)})).catch(error => { worker.terminate(); throw error; }), keys = keeper.keys; if (keeper.error) options.onError?.(String(keeper.error));` : `const keys = ${keys};`;
+  const seams = [['./host.mjs', 'PAGE_KEYS_SETUP', setup], ['./host.mjs', '/* PAGE_STORE_OPTIONS */', game.store ? 'workerOptions.stored = keeper.stored;' : ''], ['./host.mjs', '/* PAGE_STORE_STARTED */', game.store ? 'if (started.storeError) { await keeper.discard(); options.onError?.(started.storeError); }' : ''], ['./host.mjs', '/* PAGE_STORE_API */', game.store ? '...keeper.controls({ request, release, held, contacts, stop: () => worker.terminate() }),' : ''], ['./host.mjs', '/* PAGE_STORE_CLOSE */', game.store ? 'keeper.close();' : ''], ['./worker.mjs', '/* PAGE_STORE_RESTORE */', game.store ? "startRefusal = await import('./store.mjs').then(m => m.default('restore', options.stored, { put, invoke }));" : ''], ['./worker.mjs', 'PAGE_START', game.startText]];
+  for (const [id, seam, text] of seams) {
     assert.equal(sources[id].split(seam).length, 2, `${id} holds no single ${seam}; fix: write the seam once`);
     sources[id] = sources[id].replace(seam, () => text);
   }

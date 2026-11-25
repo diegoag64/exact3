@@ -391,3 +391,39 @@ export async function acceptance(browser, origin, seed, profile = 'release', dir
     };
   } finally { await Promise.all(pages.filter(p => !p.isClosed()).map(p => p.close())); }
 }
+
+/** Durable checks drive the separately built store page. */
+export async function durableStore(browser, origin) {
+  const pages = [];
+  try {
+    const durableOpen = async () => {
+      const keptPage = await browser.newProfilePage({ viewport: { width: 800, height: 800 }, deviceScaleFactor: 1 }); pages.push(keptPage);
+      await keptPage.goto(`${origin}/check/index.html?held`); await keptPage.evaluate(() => window.game);
+      return keptPage;
+    };
+    let page = await durableOpen();
+    await call(page, 'rebind', { KeyJ: 'right', Space: 'gust' });
+    await call(page, 'volume', 'master', 425); await call(page, 'advance', 7);
+    await page.locator('canvas').focus(); await page.keyboard.down('KeyJ');
+    const box = await page.locator('canvas').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
+    await call(page, 'barrier'); await call(page, 'keep');
+    const kept = await call(page, 'state'), status = await call(page, 'storage');
+    assert(status.available && (status.persistent || status.evictable), 'storage reports its eviction status');
+    await page.reload(); await page.evaluate(() => window.game);
+    assert.equal((await call(page, 'state')).hash, kept.hash, 'durable save survives reload');
+    await call(page, 'advance', 1);
+    await page.keyboard.press('KeyJ'); await page.mouse.down(); await page.mouse.up();
+    await call(page, 'barrier');
+    assert.deepEqual((await call(page, 'settings')).keys, { KeyJ: 'right', Space: 'gust' }, 'rebindings survive reload');
+    assert.equal((await call(page, 'settings')).volumes.master, 425, 'volume survives reload');
+    await page.close();
+    page = await durableOpen();
+    assert.equal((await call(page, 'state')).hash, kept.hash, 'durable save survives a closed and reopened page');
+    await call(page, 'advance', 1);
+    await assert.rejects(call(page, 'stopDuringKeep'), /E0741: storage is unavailable/);
+    await page.close(); page = await durableOpen();
+    assert.equal((await call(page, 'state')).hash, kept.hash, 'an interrupted transaction leaves the old save');
+    await call(page, 'forget');
+  } finally { await Promise.all(pages.filter(p => !p.isClosed()).map(p => p.close())); }
+}

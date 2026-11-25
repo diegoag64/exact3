@@ -1,7 +1,8 @@
 //! The world's side: plain events in, then the world ticked, drawn and presented,
 //! serially, on a thread of its own.
-use crate::Seed;
+use crate::{held, start, DirectoryStore, Seed};
 use exact_game_core::{PointerPhase as Phase, Sim, ViewId};
+use exact_game_durable::Store;
 pub use exact_game_session::Held;
 use exact_game_session::{At, Bindings, DeviceEvent, Pad, PointerButton};
 use exact_game_session::{Reader, Session, Turn, Unread};
@@ -282,6 +283,7 @@ pub struct World {
     turned: Option<Turn>,
     /// Whether the game stated bindings, so the session takes device events.
     takes: bool,
+    store: Option<DirectoryStore>,
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
@@ -300,7 +302,9 @@ impl World {
         };
         let takes = bindings.is_some();
         if let Some(bindings) = bindings {
-            session.devices(bindings)?;
+            if session.settings().bindings().is_none() {
+                session.devices(bindings)?;
+            }
         }
         let summary = Summary {
             display: display.describe(),
@@ -316,8 +320,73 @@ impl World {
             consumer: None,
             turned: None,
             takes,
+            store: None,
             seed: None,
         })
+    }
+
+    pub(crate) fn keeping(mut self, store: Option<DirectoryStore>) -> Self {
+        self.store = store;
+        self
+    }
+
+    /// Replaces the kept world, preserving committed settings (the durable store rule).
+    /// Store operations run synchronously under this world's exclusive borrow.
+    pub fn persist(&mut self) -> Result<(), String> {
+        let Some(mut store) = self.store.take() else {
+            return Ok(());
+        };
+        let done = (|| {
+            let save = self.session.save()?;
+            let previous = store.get(start::SAVE).map_err(|e| e.to_string())?;
+            let settings = match &previous {
+                Some(blob) => held::kept_parts(blob)?.1.to_vec(),
+                None => self.session.settings().encode(),
+            };
+            let blob = held::kept(&save, &settings, self.sim().tick().0, self.held(), true);
+            store.put(start::SAVE, &blob).map_err(|e| e.to_string())
+        })();
+        self.store = Some(store);
+        done
+    }
+
+    /// Changes one bus volume and persists settings without changing the world.
+    pub fn volume(&mut self, bus: u64, level: u16) -> Result<(), String> {
+        let mut settings = self.session.settings();
+        settings.set_volume(bus, level)?;
+        self.session.restore_settings(settings)?;
+        self.persist_settings(false)
+    }
+
+    /// Removes the kept world, preserving committed settings; refuses a failed write.
+    pub fn forget(&mut self) -> Result<(), String> {
+        self.persist_settings(true)
+    }
+
+    fn persist_settings(&mut self, forget: bool) -> Result<(), String> {
+        let Some(store) = &mut self.store else {
+            return Ok(());
+        };
+        let previous = store.get(start::SAVE).map_err(|e| e.to_string())?;
+        let (save, settings, resume) = match &previous {
+            Some(blob) => held::kept_parts(blob)?,
+            None => (&[][..], &[][..], ""),
+        };
+        let current = self.session.settings().encode();
+        let blob = if forget {
+            held::envelope(
+                &[],
+                if previous.is_some() {
+                    settings
+                } else {
+                    &current
+                },
+                "",
+            )
+        } else {
+            held::envelope(save, &current, resume)
+        };
+        store.put(start::SAVE, &blob).map_err(|e| e.to_string())
     }
 
     /// The world with `seed`, and its session with the same mutation where the
@@ -432,7 +501,10 @@ impl World {
             }
             Event::Focus(focused) => DeviceEvent::Focus(focused),
             Event::Pad(index, pad) => DeviceEvent::Pad(index, pad),
-            Event::Rebind(bindings) => return Ok(self.session.rebind(bindings)?),
+            Event::Rebind(bindings) => {
+                self.session.rebind(bindings)?;
+                return self.persist_settings(false);
+            }
             _ => return Ok(()),
         };
         Ok(self.session.device(device)?)
@@ -485,6 +557,11 @@ impl World {
             true => Ok(self.session.resume(held)?),
             false => Ok(()),
         }
+    }
+
+    /// Starts a live window with no physical control held, reconciling at its next tick.
+    pub fn resume_live(&mut self) -> Result<(), String> {
+        Ok(self.session.resume_live()?)
     }
 
     /// Follows the last size given: the view, then the surface.
@@ -663,7 +740,13 @@ impl World {
     /// left; at rest it blocks on events. A panic or a refusal stops the world and
     /// is returned once, as its message.
     pub fn run(mut self, events: Receiver<Event>) -> Note {
-        self.run_by(events, Instant::now())
+        let note = self.run_by(events, Instant::now());
+        if matches!(note, Note::Closed(_)) {
+            if let Err(error) = self.persist() {
+                return Note::Stopped(error);
+            }
+        }
+        note
     }
 
     /// Runs turns as `run` does, reading the time and waiting for events by `time`.

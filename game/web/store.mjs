@@ -1,0 +1,239 @@
+const NAME = /^(?!\.)[A-Za-z0-9._-]{1,64}$/;
+
+export function refusal(kind, size = 0) {
+  const text = {
+    name: 'E0740: blob name is not allowed; fix: use 1 to 64 ASCII letters, digits, `-`, `_` or `.`, without a leading `.`',
+    unavailable: 'E0741: storage is unavailable; fix: enable storage or choose another store',
+    quota: `E0742: storage quota refused a ${size}-byte blob; fix: free storage or write a smaller blob`,
+    fault: 'E0743: stored data or a storage operation failed; fix: reset bad data or reopen the store',
+  }[kind];
+  return Object.assign(Error(text), { code: text.slice(0, 5) });
+}
+
+export function validName(name) {
+  if (typeof name !== 'string' || !NAME.test(name)) throw refusal('name');
+  return name;
+}
+
+export function pack(save, resume) {
+  const tail = new TextEncoder().encode(JSON.stringify(resume));
+  const bytes = new Uint8Array(4 + save.length + tail.length);
+  new DataView(bytes.buffer).setUint32(0, save.length, true);
+  bytes.set(save, 4); bytes.set(tail, 4 + save.length);
+  return bytes;
+}
+
+export function unpack(bytes) {
+  if (bytes.length < 4) throw refusal('fault');
+  const n = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+  if (n > bytes.length - 4) throw refusal('fault');
+  try {
+    return { save: bytes.slice(4, 4 + n), resume: JSON.parse(new TextDecoder().decode(bytes.slice(4 + n))) };
+  } catch {
+    throw refusal('fault');
+  }
+}
+
+/** Restores a page's settings and save before its worker starts. */
+export async function page(keys, config, supplied) {
+  if (config.save === config.settings) {
+    throw Error('save and settings names are distinct; fix: rename one');
+  }
+  const storage = supplied ?? await open(config);
+  keys = { ...keys };
+  const storedSettings = await storage.get(config.settings);
+  const volumes = {};
+  let surfaced = null;
+  if (storedSettings) {
+    let value;
+    try { value = JSON.parse(new TextDecoder().decode(storedSettings)); } catch {}
+    const keysValid = value?.keys && !Array.isArray(value.keys)
+      && Object.entries(value.keys).every(([code, action]) => /^\w+$/.test(code) && /^[\w-]+$/.test(action));
+    const volumesValid = value?.volumes && !Array.isArray(value.volumes)
+      && Object.entries(value.volumes).every(([name, level]) =>
+        /^[\w-]+$/.test(name) && Number.isInteger(level) && level >= 0 && level <= 1000);
+    if (!keysValid || !volumesValid) {
+      surfaced = refusal('fault');
+      await storage.drop(config.settings);
+    } else {
+      keys = { ...value.keys };
+      Object.assign(volumes, value.volumes);
+    }
+  }
+  const storedBlob = await storage.get(config.save);
+  let stored;
+  try { stored = storedBlob ? unpack(storedBlob) : null; }
+  catch { surfaced ??= refusal('fault'); await storage.drop(config.save); stored = null; }
+  if (stored?.resume?.settings) {
+    keys = { ...stored.resume.settings.keys };
+    for (const name of Object.keys(volumes)) delete volumes[name];
+    Object.assign(volumes, stored.resume.settings.volumes);
+  }
+  const settings = () => ({ keys: { ...keys }, volumes: { ...volumes } });
+  const snapshot = (held, contacts) => ({
+    actions: [...new Set([...held].map(code => keys[code]).filter(Boolean))],
+    contacts: structuredClone([...contacts.values()]),
+    settings: settings(),
+  });
+  if (stored && stored.save.length === 0) stored = null;
+  let tail = Promise.resolve();
+  const enqueue = operation => {
+    const done = tail.then(operation);
+    tail = done.catch(() => {});
+    return done;
+  };
+  const write = async (world, next, name = config.save) => {
+    const resume = { ...world?.resume, settings: next };
+    await storage.put(name, pack(world?.save ?? [], resume));
+    if (name === config.save) stored = world;
+  };
+  const forget = () => enqueue(() => write(null, settings()));
+  return {
+    keys,
+    get stored() { return stored; },
+    error: surfaced,
+    discard: forget,
+    controls({ request, release, held, contacts, stop }) {
+      return {
+        storage: () => storage.status,
+        keep: (name = config.save) => enqueue(async () => {
+          if (name === config.settings) {
+            throw Error('save and settings names are distinct; fix: rename one');
+          }
+          const resume = snapshot(held, contacts);
+          const save = Uint8Array.from(await request('save'));
+          await write({ save, resume }, settings(), name);
+        }),
+        stopDuringKeep: () => enqueue(async () => {
+          const resume = snapshot(held, contacts);
+          const save = await request('save');
+          const put = storage.interruptedPut(config.save, pack(save, resume));
+          stop();
+          await put;
+        }),
+        forget,
+        rebind: value => enqueue(async () => {
+          if (!value || Object.entries(value).some(([code, action]) =>
+            !/^\w+$/.test(code) || !/^[\w-]+$/.test(action))) {
+            throw Error('invalid bindings; fix: map codes to actions');
+          }
+          const next = { ...settings(), keys: { ...value } };
+          await write(stored, next);
+          release();
+          for (const code of Object.keys(keys)) delete keys[code];
+          Object.assign(keys, next.keys);
+        }),
+        volume: (name, level) => enqueue(async () => {
+          if (!/^[\w-]+$/.test(name) || !Number.isInteger(level) || level < 0 || level > 1000) {
+            throw Error('invalid volume; fix: name it, 0 through 1000');
+          }
+          const next = settings();
+          next.volumes[name] = level;
+          await write(stored, next);
+          volumes[name] = level;
+        }),
+        settings,
+      };
+    },
+    close: () => storage.close(),
+  };
+}
+
+/** Installs a kept whole save and releases controls that were held in it. */
+export function restore(stored, { put, invoke }) {
+  if (!stored) return;
+  put(Uint8Array.from(stored.save));
+  try { invoke('load'); invoke('resume_live'); } catch (error) { return error; }
+}
+
+/** One dynamic-import surface keeps the optional chunk identical for both page threads. */
+export default function use(kind, ...args) {
+  if (kind === 'page') return page(...args);
+  if (kind === 'restore') return restore(...args);
+  throw Error('unknown store use; fix: choose page or restore');
+}
+
+const wait = request => new Promise((resolve, reject) => {
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+export const opened = (name, factory = indexedDB) => new Promise((resolve, reject) => {
+  const request = factory.open(name, 1);
+  let finished = false;
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore('blobs');
+    request.result.createObjectStore('meta');
+  };
+  request.onsuccess = () => {
+    if (finished) { request.result.close(); return; }
+    finished = true;
+    request.result.onversionchange = () => request.result.close();
+    resolve(request.result);
+  };
+  request.onerror = request.onblocked = () => {
+    if (!finished) { finished = true; reject(refusal('unavailable')); }
+  };
+});
+
+function transaction(db, store, mode, operation, size = 0) {
+  return new Promise((resolve, reject) => {
+    let result;
+    let tx;
+    try { tx = db.transaction(store, mode, mode === 'readwrite' ? { durability: 'strict' } : undefined); }
+    catch { reject(refusal('unavailable')); return; }
+    tx.oncomplete = () => resolve(result);
+    tx.onabort = tx.onerror = () => reject(tx.error?.name === 'QuotaExceededError' ? refusal('quota', size) : refusal('unavailable'));
+    try { operation(tx.objectStore(store), value => { result = value; }); }
+    catch { tx.abort(); }
+  });
+}
+
+/** Opens one store for a page session and asks for persistent origin storage once. */
+export async function open(config, database = 'exact-game-small-store', factory = indexedDB) {
+  validName(config.save); validName(config.settings);
+  let db;
+  try { db = await opened(database, factory); } catch (error) { throw error?.code ? error : refusal('unavailable'); }
+  const read = (store, key) => transaction(db, store, 'readonly', (object, result) => {
+    const request = object.get(key); request.onsuccess = () => result(request.result);
+  });
+  try {
+    let persistent = await navigator.storage?.persisted?.().catch(() => false) ?? false;
+    let requested = !!await read('meta', 'persistence-asked');
+    if (config.persist && !requested) {
+      requested = true;
+      persistent = await navigator.storage?.persist?.().catch(() => false) ?? false;
+      await transaction(db, 'meta', 'readwrite', object => object.put(true, 'persistence-asked'));
+    }
+    return {
+    status: { available: true, persistent, evictable: !persistent, persistenceRequested: requested },
+    async put(name, bytes) {
+      validName(name); const copy = Uint8Array.from(bytes);
+      await transaction(db, 'blobs', 'readwrite', object => object.put(copy, name), copy.byteLength);
+    },
+    async interruptedPut(name, bytes) {
+      validName(name); const copy = Uint8Array.from(bytes);
+      await transaction(db, 'blobs', 'readwrite', object => {
+        object.put(copy, name); object.transaction.abort();
+      }, copy.byteLength);
+    },
+    async get(name) {
+      validName(name); const value = await read('blobs', name);
+      return value === undefined ? undefined : new Uint8Array(value);
+    },
+    async drop(name) {
+      validName(name); await transaction(db, 'blobs', 'readwrite', object => object.delete(name));
+    },
+    async names() {
+      const keys = await transaction(db, 'blobs', 'readonly', (object, result) => {
+        const request = object.getAllKeys(); request.onsuccess = () => result(request.result);
+      });
+      return keys.map(validName).sort();
+    },
+      close() { db.close(); },
+    };
+  } catch (error) {
+    db.close();
+    throw error?.code ? error : refusal('unavailable');
+  }
+}

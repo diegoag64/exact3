@@ -137,6 +137,10 @@ pub enum Seed {
     ReconcileSkipsContacts,
     /// Device rules are installed as if the world were reconciled with them.
     InstalledSettled,
+    /// A live start leaves the controls held by its save stuck.
+    LiveResumeDoesNothing,
+    /// A live resume chooses releases at the first tick instead of when marked.
+    LiveResumeAtTick,
     /// The rules keep one pointer read for every view.
     OnePointer,
     /// A record arrives whatever its bytes hash to.
@@ -339,6 +343,11 @@ pub struct Session {
     // Installed with them: reconciles a restored world with them (`rewound`), or
     // before a tick one a load left due.
     restored: Option<Restored>,
+    // Installed only by a host restoring from its durable store. Taking it queues
+    // the saved controls' releases before input admitted after the restore.
+    resume: Option<(Resume, Vec<InputEvent>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    volumes: Vec<Volume>,
     // Installed by `shelve`: a step of its arrival, and what it steps; kept once
     // `start` has arrived, which `arriving` says has not.
     arrive: Option<(Step, Box<dyn std::any::Any>)>,
@@ -350,6 +359,9 @@ pub struct Session {
 
 /// A step of an arrival that has not finished.
 type Step = fn(&mut Session) -> Result<(), Refusal>;
+
+/// Reconciles controls after a durable restore.
+type Resume = fn(&mut Session, Vec<InputEvent>) -> Result<(), Refusal>;
 
 /// What the device rules do after a rewind (`true`) and before each tick.
 type Restored = fn(&mut Session, bool) -> Result<(), Refusal>;
@@ -376,6 +388,10 @@ macro_rules! call {
 
 mod arrive;
 mod devices;
+#[cfg(not(target_arch = "wasm32"))]
+mod settings;
+#[cfg(not(target_arch = "wasm32"))]
+pub use settings::{PlayerSettings, Volume};
 
 /// The refusal of a call that panicked, with the panic's text.
 #[cfg(not(target_arch = "wasm32"))]
@@ -407,6 +423,9 @@ impl Session {
             queue: None,
             devices: None,
             restored: None,
+            resume: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            volumes: vec![],
             arrive: None,
             arriving: false,
             seed: None,
@@ -711,6 +730,7 @@ impl Session {
     pub fn input(&mut self, event: InputEvent) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
+            s.run_resume_before_input()?;
             s.sim_mut().input(event).map_err(refusal::refused_error)?;
             s.nudged = true;
             Ok(())
@@ -740,10 +760,76 @@ impl Session {
 
     /// Reconciles a restored world with the device rules, if they are installed.
     fn follow(&mut self, rewound: bool) -> Result<(), Refusal> {
+        self.run_resume()?;
         match self.restored {
             Some(restored) if !self.seeded(Seed::RestoreCallsNobody) => restored(self, rewound),
             _ => Ok(()),
         }
+    }
+
+    fn run_resume(&mut self) -> Result<(), Refusal> {
+        match self.resume.take() {
+            Some((resume, held)) => resume(self, held),
+            None => Ok(()),
+        }
+    }
+
+    fn run_resume_before_input(&mut self) -> Result<(), Refusal> {
+        #[cfg(debug_assertions)]
+        if self.seeded(Seed::LiveResumeAtTick) {
+            return Ok(());
+        }
+        self.run_resume()
+    }
+
+    #[cfg(debug_assertions)]
+    fn release_at_tick(&mut self, _: Vec<InputEvent>) -> Result<(), Refusal> {
+        let held = self.sim.as_ref().expect("checked ready").holding();
+        self.release_saved(held)
+    }
+
+    fn release_saved(&mut self, held: Vec<InputEvent>) -> Result<(), Refusal> {
+        if self.seeded(Seed::LiveResumeDoesNothing) {
+            return Ok(());
+        }
+        let at = self.sim.as_ref().expect("checked ready").tick();
+        for event in held {
+            use exact_game_core::{InputKind as K, PointerPhase};
+            let kind = match event.kind {
+                K::Pressed(name) | K::Released(name) => K::Released(name),
+                K::Axis(name, _) => K::Axis(name, [0.0; 2]),
+                K::Pointer(mut pointer) => {
+                    pointer.phase = PointerPhase::Cancel;
+                    K::Pointer(pointer)
+                }
+                _ => continue,
+            };
+            self.sim_mut()
+                .input(InputEvent {
+                    at,
+                    player: event.player,
+                    kind,
+                })
+                .map_err(refusal::refused_error)?;
+        }
+        self.nudged = true;
+        Ok(())
+    }
+
+    /// Starts a live host from a loaded save. It queues releases for the save's
+    /// held controls before later input.
+    pub fn resume_live(&mut self) -> Result<(), Refusal> {
+        call!(self, |s| {
+            s.ready()?;
+            let held = s.sim.as_ref().expect("checked ready").holding();
+            #[cfg(debug_assertions)]
+            if s.seeded(Seed::LiveResumeAtTick) {
+                s.resume = Some((Session::release_at_tick, vec![]));
+                return Ok(());
+            }
+            s.resume = Some((Session::release_saved, held));
+            Ok(())
+        })
     }
 
     /// Reads the live clock at `now` (time since any fixed start) and runs the ticks

@@ -142,6 +142,8 @@ refusals! { pub(crate),
     refused_confirm_ahead(through: u64, now: u64) = "E0164": "tick {through} has not run (the next is {now}), so it cannot be confirmed";
     refused_delivery_other() = "E0165": "the delivery was made for another history: make one with `Delivery::new` for this simulation's lifetime";
     refused_arguments(error: Refusal) = "E0166": "an event of arguments does not decode as the game's `Args` ({error}): queue the bytes `data::encode` gives for a value of that type, or call `set_args`";
+    settings_invalid(why: String) = "E0184": "player settings are invalid ({why}); fix: keep settings bytes this engine wrote";
+    volume_invalid(bus: u64, level: u16) = "E0189": "volume {level} for bus {bus:#018x} is over 1000; fix: use a level from 0 through 1000";
 }
 // What the browser's shell refuses of its own.
 refusals! { pub,

@@ -6,7 +6,7 @@ import { record } from './record.mjs';
 import { input, argumentsShape, tickRate, seed } from './schema.mjs';
 
 export function serve() {
-let wasm, pointer, device, submitFrame, raw, refusals, names, held = true, suspended = false, failed = false;
+let wasm, pointer, device, submitFrame, raw, refusals, names, startRefusal, held = true, suspended = false, failed = false;
 let callback, submission = 0n, heard;
 let chain = Promise.resolve();
 const output = () => new Uint8Array(wasm.memory.buffer, wasm.output(pointer), wasm.output_len(pointer));
@@ -68,10 +68,8 @@ const drain = async () => {
   return true;
 };
 const ran = n => { SOUND && heard?.take(); };
-// The pixels of the target the session made for a view: what attach and resize leave.
 const pixels = () => { const o = output(), v = new DataView(o.buffer, o.byteOffset, 8); return [v.getUint32(0, true), v.getUint32(4, true)]; };
 const advance = n => { invoke('advance', BigInt(n)); ran(n); };
-// The session's turn: whether to draw, whether its clock now rests, the phase and the ticks run.
 const turn = () => { const o = output(), v = new DataView(o.buffer, o.byteOffset, o.byteLength); return { draw: o[0] & 1, rest: o[0] & 2, phase: v.getFloat32(1, true), ticks: v.getUint32(5, true) }; };
 async function draw(phase, inspect = true) {
   submitFrame(++submission, 0, phase);
@@ -86,7 +84,6 @@ const schedule = () => {
     callback = undefined; enqueue(() => live(now));
   });
 };
-// The session's clock computes the ticks due, the phase and rest; the worker gives it the time.
 async function live(now) {
   if (held || suspended || failed) return;
   invoke('live', now); const turned = turn();
@@ -123,13 +120,13 @@ async function dispatch(data) {
       const bytes = new Uint8Array(args.length + 8); bytes.set(args); new DataView(bytes.buffer).setBigUint64(args.length, seed, true);
       const assets = ASSETS && await import('./assets.mjs');
       if (ASSETS) await assets.make({ wasm, pointer, put, invoke, output, device, decodeReplies }, bytes); else { put(bytes); invoke('make'); }
-      // Only a game that registers sound fetches it (`SOUND` is the build's).
+      /* PAGE_STORE_RESTORE */
       if (SOUND) heard = (await import('./sound-worker.mjs')).worker(wasm, pointer, tickRate);
       invoke('attach', 0, facts.width, facts.height, facts.ratio); [canvas.width, canvas.height] = pixels();
       // A page shows no frame before the device holds its pictures of `start` (LLP 1183.006 B7).
       const arrived = ASSETS ? await assets.arrive(() => device.attach(0, canvas), () => draw(1)) : await device.attach(0, canvas);
-      held = options.held ?? false; const shown = ASSETS ? arrived : await draw(1, false); watchLoss(); wake(); if (ASSETS) return { ...state(), first: shown.digest, uploads: shown.uploads };
-      return SOUND ? { ...state(), sound: true } : state();
+      held = options.held ?? false; const shown = ASSETS ? arrived : await draw(1, false); watchLoss(); wake();
+      return { ...state(), ...(ASSETS ? { first: shown.digest, uploads: shown.uploads } : {}), ...(startRefusal ? { storeError: String(await describe(startRefusal)) } : {}), ...(SOUND ? { sound: true } : {}) };
     }
     case 'input':
       put(encode({ at: wasm.next_tick(pointer), player: 0, kind: data.kind }, input)); invoke('input'); schedule(); return;

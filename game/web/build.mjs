@@ -57,9 +57,10 @@ export function recordedRow(records, kind, command) {
  * as one source builds to bytes about a hundred apart from one checkout directory to the next (symbol hashes take the path).
  */
 export const SLACK = 512;
-export function assertRecorded(bytes, row, kind, ceiling = CEILING) {
+export function assertRecorded(bytes, row, kind, ceiling = CEILING, allowance = 0) {
   const limit = row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
-  assert(bytes <= limit + SLACK, `the ${kind} delivery is ${bytes} bytes under brotli, ${bytes - limit} over its record of ${limit} (${SLACK} are allowed for where the tree is checked out); fix: remove the bytes, or add {"bytes": ${bytes - limit}, "for": "what they buy"} to ${kind}.grow in ${RECORD}`);
+  const room = allowance ? `${allowance} are allowed for the page's optional parts, and ${SLACK} for where the tree is checked out` : `${SLACK} are allowed for where the tree is checked out`;
+  assert(bytes <= limit + allowance + SLACK, `the ${kind} delivery is ${bytes} bytes under brotli, ${bytes - limit} over its record of ${limit} (${room}); fix: remove the bytes, or add {"bytes": ${bytes - limit}, "for": "what they buy"} to ${kind}.grow in ${RECORD}`);
   assert(bytes >= limit - 1024, `the ${kind} delivery is ${bytes} bytes under brotli, ${limit - bytes} under its record of ${limit}; fix: write "total": ${bytes}, "grow": [] for ${kind} in ${RECORD}`);
   if (row.total <= ceiling) assert(bytes <= ceiling, `the ${kind} delivery is ${bytes} bytes under brotli, over the ceiling of ${ceiling}; fix: remove the bytes`);
 }
@@ -125,12 +126,15 @@ export function assertKindCeilings(kinds, allow = {}) {
 }
 /** The refusal tables a page's refusals.json holds, in its order: the engine's, its own game's (its description's `refusals`) and the audio crate's last. */
 export const refusalSources = game => [
-  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 69], ['game/2d/src/refusal.rs', 35],
+  ['game/data/src/refusal.rs', 3], ['game/session/src/refusal.rs', 71], ['game/2d/src/refusal.rs', 35],
   ['game/render-core/src/refusal.rs', 62], ['game/collide/src/refusal.rs', 17], ['game/kinematic/src/refusal.rs', 8],
   ['game/steer/src/refusal.rs', 18], ['game/camera/src/refusal.rs', 21], ['game/clips/src/refusal.rs', 45], ['game/replay/src/refusal.rs', 111],
   ['game/store/src/lending.rs', 1], ['game/core/src/scratch.rs', 1], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8],
+  ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []),
   ...(game.refusals ? [[join(game.dir, game.refusals.file), game.refusals.count]] : []), ['game/audio/src/refusal.rs', 33],
 ];
+/** Every engine refusal source, including optional capabilities, for the cross-crate collision check. */
+export const refusalCheckSources = game => refusalSources({ ...game, store: game.store ?? {} });
 export function refusalTable(source, expected = 14) {
   const rows = [...source.matchAll(/(\w+)\(([^)]*)\) = "(E\d{4})": "((?:[^"\\\n]|\\.)+)";/g)];
   assert.equal(rows.length, expected, `expected ${expected} refusals, found ${rows.length}`);
@@ -248,6 +252,11 @@ function functionsOf(counted) {
   counted.functions.forEach((f, i) => { const k = functionKind(names[i]); kinds[k] ??= { bytes: 0, functions: 0 }; kinds[k].bytes += f.bytes; kinds[k].functions++; });
   return { names, kinds };
 }
+/** A store entry is reached only by a game that exports it. */
+export function assertStoreLinks(game, exports, names) {
+  assert.equal(exports.includes('resume_live'), !!game.store, `resume_live export ${game.store ? 'missing from a store page' : 'linked by a page with no store'}`);
+  if (!game.store) assert(!names.some(name => /^<?exact_game_web_store::/.test(name)), 'a page with no store links its module; fix: invoke its export only for a store page');
+}
 /** Origin refusals read compiler names; optimized names attribute only surviving bodies. */
 export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = false, mixer = false }) {
   const accounting = inspectWasm(bytes), { names, kinds } = functionsOf(accounting), links = ledger(bytes, accounting, names);
@@ -295,15 +304,17 @@ export async function build(argv = process.argv) {
     const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
     if (file.endsWith('.rs')) rustLines += lines;
     else if (file === 'build-ledger.mjs') assert(lines <= 90, 'ledger source ceiling: 90 lines');
-    else if (file === 'pages.mjs') assert(lines <= 86, `page description reader ceiling: ${lines}/86 lines`);
+    else if (file === 'pages.mjs') assert(lines <= 101, `page description reader ceiling: ${lines}/101 lines`);
     else if (file === 'build.mjs') buildJsLines += lines;
     else shippedJsLines += lines;
   }
   const jsLines = shippedJsLines + buildJsLines;
   // Rust 946 and shipped JavaScript 402 (never grows for a silent game); sound adds what only a game that sounds links
-  // or fetches, Rust 685 and JavaScript 175; pictures from files, Rust 120 and JavaScript 45. The build reads each game
-  // from its description (page.mjs, through pages.mjs).
-  const ceilings = [946 + 685 + 120, 402 + 175 + 45, 495];
+  // or fetches, Rust 685 and JavaScript 175; pictures from files, Rust 120 and JavaScript 45. The optional durable
+  // store and its shared host and worker seams add 236 JavaScript lines. The build reads each game
+  // from its description (pages.mjs: 101 lines, including the separate store selection);
+  // its 511 lines check exports, bundle modules and hold each page to its own record.
+  const ceilings = [946 + 685 + 120, 402 + 175 + 45 + 236, 511];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   // Development, tests and native builds stay on the pinned stable compiler.
@@ -317,7 +328,7 @@ export async function build(argv = process.argv) {
   assert(probe.exitCode === 0, `toolchain ${toolchain.name} is not installed; fix: rustup toolchain install ${toolchain.name} --profile minimal --component rust-src --component llvm-tools`);
   toolchain.version = probe.stdout.toString().trim();
   await mkdir(dist, { recursive: true });
-  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'browser-check.mjs']) await rm(`${dist}/${old}`, { recursive: true, force: true });
+  for (const old of ['ring', 'check', 'schema.mjs', 'protocol.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'store.mjs', 'browser-check.mjs']) await rm(`${dist}/${old}`, { recursive: true, force: true });
   const sysroot = await run(['rustc', '--print', 'sysroot'], base);
   if (toolchain.nightly) for (const [path, component] of [['lib/rustlib/src/rust/library/Cargo.lock', 'rust-src'], ...(process.platform === 'darwin' ? [[`lib/rustlib/${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin/lib/libLLVM.dylib`, 'llvm-tools']] : [])]) {
     assert(await Bun.file(`${sysroot}/${path}`).exists(), `${toolchain.name} lacks ${component}; fix: rustup component add ${component} --toolchain ${toolchain.name}`);
@@ -329,21 +340,22 @@ export async function build(argv = process.argv) {
   const { soundCfg } = await import('./tests/heard.mjs');
   const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked', 'post-picture': 'exact_post_seed', 'digest-unchecked': 'web_seed_digest_unchecked', 'rebuild-gate-open': 'web_seed_rebuild_gate_open' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
   if (cfg) env.CARGO_ENCODED_RUSTFLAGS += `\x1f--cfg=${cfg}`;
-  // The registration is read natively (the schema): a seed's cfg reaches it too, built apart.
   const schemaEnv = cfg ? { ...native, CARGO_ENCODED_RUSTFLAGS: `--cfg=${cfg}`, CARGO_TARGET_DIR: resolve('game/target/web-seeded-native') } : native;
   const speed = (process.env.EXACT_GAME_WEB_SPEED ?? '').split(',').filter(Boolean).map(p => p.split(':'));
   assert(speed.every(([p, level = '3']) => ['render-core', 'store', 'core'].includes(p) && ['1', '2', '3', 's', 'z'].includes(level)), 'unknown speed package or level');
   const optimizations = development ? [] : speed.flatMap(([p, level = '3']) => ['--config', `profile.release.package.exact-game-${p}.opt-level=${isNaN(Number(level)) ? JSON.stringify(level) : level}`]);
   const wasmBuild = (extra, pkg = game.package) => run(['cargo', 'build', '--manifest-path', 'game/Cargo.toml', '-p', pkg, ...extra, ...optimizations, '--target', 'wasm32-unknown-unknown', ...(development ? [] : ['--release']), '--locked', ...(toolchain.nightly ? NIGHTLY_CARGO : [])], env);
-  await wasmBuild([]);
+  await wasmBuild(game.entry ? ['--example', game.entry] : []);
   const profile = development ? 'debug' : 'release';
-  const sourcePath = `${target}/wasm32-unknown-unknown/${profile}/${game.wasm}.wasm`;
+  const sourcePath = `${target}/wasm32-unknown-unknown/${profile}/${game.entry ? `examples/${game.entry}` : game.wasm}.wasm`;
   const compiler = await readFile(sourcePath), compilerModule = await WebAssembly.compile(compiler);
   const schema = await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'schema', '--quiet'], schemaEnv);
   const [shapes, namesLine] = schema.split('\nexport const names = ');
   const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
   await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
-  const heard = assertHeard(game.name, sidecar, WebAssembly.Module.exports(compilerModule).map(e => e.name));
+  const exports = WebAssembly.Module.exports(compilerModule).map(e => e.name);
+  assertStoreLinks(game, exports, functionsOf(inspectWasm(compiler)).names);
+  const heard = assertHeard(game.name, sidecar, exports);
   if (development) {
     const { names } = functionsOf(inspectWasm(compiler));
     assertOneCallDriver(names);
@@ -363,6 +375,7 @@ export async function build(argv = process.argv) {
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', game.package, '--example', 'description', '--quiet', '--', description], native);
     await run(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-scene-text', '--bin', 'scene-check', '--quiet', '--', description, from, '--assets', from, `${dist}/assets`], native);
   }
+
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
   const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), heard ? ['sound'] : []);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
@@ -380,6 +393,7 @@ export async function build(argv = process.argv) {
     './ring/ring.mjs': await readFile('gpu/ring/ring.mjs', 'utf8'), './ring/command-reader.mjs': await readFile('gpu/ring/command-reader.mjs', 'utf8'),
     './ring/reply-schema.mjs': await readFile('gpu/ring/reply-schema.mjs', 'utf8'), './ring/shared/replies.mjs': await readFile('gpu/web/shared/replies.mjs', 'utf8'),
   };
+  if (game.store) baseSources['./store.mjs'] = await readFile('game/web/store.mjs', 'utf8');
   // A game that sounds fetches these beside its page; a silent one bundles none (the seed `sound-eager` gives it them).
   const { soundSeed } = await import('./tests/inject.mjs'), soundFiles = ['sound.mjs', 'sound-worker.mjs', 'worklet.mjs'], gated = heard || seed === 'sound-eager';
   if (gated) for (const name of soundFiles) baseSources[`./${name}`] = soundSeed(name, await readFile(`game/web/${name}`, 'utf8'), seed);
@@ -401,7 +415,7 @@ export async function build(argv = process.argv) {
     await mkdir(`${dist}/ring/shared`, { recursive: true });
     await writeFile(`${dist}/index.html`, html);
     for (const [id, code] of Object.entries(baseSources)) { const rel = id.slice(2); await writeFile(`${dist}/${rel}`, code); files.push(rel); }
-    assertUnbundledDev(files, ['schema.mjs', 'protocol.mjs', 'host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'ring/ring.mjs', 'ring/command-reader.mjs', 'ring/reply-schema.mjs', 'ring/shared/replies.mjs', ...(heard ? soundFiles : []), ...(game.assets ? ['assets.mjs'] : [])]);
+    assertUnbundledDev(files, ['schema.mjs', 'protocol.mjs', 'host.mjs', 'worker.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', 'ring/ring.mjs', 'ring/command-reader.mjs', 'ring/reply-schema.mjs', 'ring/shared/replies.mjs', ...(game.store ? ['store.mjs'] : []), ...(heard ? soundFiles : []), ...(game.assets ? ['assets.mjs'] : [])]);
   } else {
     const hostExports = ['open'];
     prodSources = { ...baseSources, './ring/ring.mjs': stripRingFixture(baseSources['./ring/ring.mjs']) };
@@ -418,7 +432,7 @@ export async function build(argv = process.argv) {
     // The worklet runs on the audio thread, in a scope of its own: a bundle of its own.
     const workletB = heard && await bundleJs('./worklet.mjs', prodSources, { minify });
     await writeFile(`${dist}/index.html`, prodHtml);
-    for (const bundle of [hostB, workerB, ...(heard ? [workletB] : [])]) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } }
+    for (const bundle of [hostB, workerB, ...(heard ? [workletB] : [])]) { const emitted = bundle.chunks.map(c => c.file); for (const c of bundle.chunks) { assertMinifiedJs(c.file, c.code, emitted); if (files.includes(c.file)) assert.equal(await readFile(`${dist}/${c.file}`, 'utf8'), c.code, `${c.file} differs between entry bundles`); else { await writeFile(`${dist}/${c.file}`, c.code); files.push(c.file); } } }
     assertWorkerWasmUrl(workerB.main.code, false);
     if (!unpreserved) assertDeliveryPreserved(hostB.chunks.map(c => c.code).join('\n'), workerB.chunks.map(c => c.code).join('\n'), messages, hostExports, ['bindEncoder', 'encodeWire', 'decodeReplies', 'decodeReport', 'encode', 'input', 'argumentsShape', 'seed']);
     // A silent game's bundles are those of its sources with the sound glue deleted and the sound files absent.
@@ -429,6 +443,7 @@ export async function build(argv = process.argv) {
       assert(JSON.stringify(files(shipped)) === JSON.stringify(files(without)), `${game.name}'s ${entry.slice(2)} is not what it bundles to with its sound glue deleted and the sound files absent; fix: gate the glue under SOUND in a form withoutSound deletes`);
     }
     sourceModules = sourceAttribution([...hostB.chunks, ...workerB.chunks, ...(heard ? workletB.chunks : [])], prodSources);
+    if (!game.store) assert(!Object.values(sourceModules).flat().some(row => row.file === 'store.mjs'), 'a page without store includes its module; fix: keep the store source out of its bundle graph');
     assertNoCheckOnly(WebAssembly.Module.exports(module).map(e => e.name), [hostB, workerB, ...(heard ? [workletB] : [])].flatMap(b => b.chunks.map(c => c.code)).join('\n'));
   }
   // The mixer module: its own wasm, built by the same compiler with the same flags.
@@ -450,7 +465,7 @@ export async function build(argv = process.argv) {
   const accounting = inspectWasm(named), { names, kinds } = functionsOf(accounting);
   if (!development) assertKindCeilings(kinds, game.allowances?.[toolchain.kind]);
   const recordKind = toolchain.kind && (game.record?.[toolchain.kind] ?? `${game.name}-${toolchain.kind}`), wasmLedger = ledger(named, accounting, names);
-  const recordCommand = `bun game/web/build.mjs --game ${game.name}${toolchain.name === NIGHTLY ? '' : ` --toolchain ${toolchain.name}`} --record`, recording = argv.includes('--record') && recordKind && !seed;
+  const recordCommand = `bun game/web/build.mjs --game ${game.name}${argv.includes('--store') ? ' --check --store' : ''}${toolchain.name === NIGHTLY ? '' : ` --toolchain ${toolchain.name}`} --record`, recording = argv.includes('--record') && recordKind && !seed;
   const ledgers = JSON.parse(await readFile('game/web/bytes-ledger-recorded.json', 'utf8'));
   if (recording) { const { functions: _f, ...reference } = wasmLedger; ledgers[recordKind] = reference; await writeFile('game/web/bytes-ledger-recorded.json', JSON.stringify(ledgers, null, 2) + '\n'); }
   const ledgerDelta = compareLedger(wasmLedger, ledgers[recordKind], recordKind, recordCommand);
@@ -470,7 +485,7 @@ export async function build(argv = process.argv) {
     await writeFile(`${dist}/check/${probe}`, probes);
     const test = instrumented ? instrument(baseSources['./host.mjs'], baseSources['./worker.mjs'], seed, html) : probing(prodSources['./host.mjs'], baseSources['./worker.mjs'], prodHtml, checkModule);
     const checkProtocol = protocol({ ...messages, ...test.messages });
-    const shared = ['schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', ...(checkModule ? [checkModule.slice(2)] : [])];
+    const shared = ['schema.mjs', 'refusal.mjs', 'wire.mjs', 'record.mjs', ...(game.store ? ['store.mjs'] : []), ...(checkModule ? [checkModule.slice(2)] : [])];
     // The check's sound chunks are emitted beside the check page and fetch the page's worklet and mixer.
     const checkSources = { ...prodSources, './check/host.mjs': test.host, './check/worker.mjs': test.worker, './check/protocol.mjs': checkProtocol, ...Object.fromEntries([...shared.map(name => [name, baseSources[`./${name}`]]), ...Object.entries(gated ? soundCheck(prodSources) : {})].map(([name, code]) => [`./check/${name}`, code])) };
     await writeFile(`${dist}/check/index.html`, test.html); await copyFile(`${dist}/refusals.json`, `${dist}/check/refusals.json`); await copyFile(`${dist}/names.json`, `${dist}/check/names.json`);
@@ -486,8 +501,9 @@ export async function build(argv = process.argv) {
   console.log(JSON.stringify(result));
   return { game, dist };
 }
+
 if (import.meta.main) {
-  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check] [--bytes] [--record] [--serve]`);
+  if (process.argv.some(arg => arg === '--help' || arg === '-h')) console.log(`usage: bun game/web/build.mjs --game <${Object.keys(games).join(' | ')} | the directory of a page.mjs> [--development] [--toolchain stable|nightly] [--check [--store]] [--bytes] [--record] [--serve]`);
   else {
     const { game, dist } = await build();
     if (process.argv.includes('--serve')) console.log(`${game.title}: http://127.0.0.1:${serve(8000, dist).port}`);

@@ -30,6 +30,8 @@ macro_rules! export {
         $crate::calls! {
             make(s) -> u32 = s.$make::<$game>();
             load(s) -> u32 = s.$load();
+        }
+        $crate::calls! {
             allocate(s, len: u32) -> *mut u8 = s.allocate(len);
             attach(s, id: u32, width: f32, height: f32, scale: f32) -> u32 = s.attach(id, width, height, scale);
             resize(s, id: u32, width: f32, height: f32, scale: f32) -> u32 = s.resize(id, width, height, scale);

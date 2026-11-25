@@ -1783,6 +1783,15 @@ interface = "game/derive/src/lib.rs"
 ceiling = 431
 grow = []
 
+# A host's small durable store: whole blobs by name, and the fault store both hosts are held to.
+[[piece]]
+path = "game/durable"
+check = "cargo test --manifest-path game/durable/Cargo.toml"
+seeded = "cargo test --manifest-path game/durable/Cargo.toml seeded_"
+interface = "game/durable/src/lib.rs"
+ceiling = 240
+grow = []
+
 # Deterministic vectors, quaternions, poses and transcendental functions.
 [[piece]]
 path = "game/math"

@@ -181,8 +181,9 @@ export function probing(host, worker, html, module) {
 }
 
 /** Seeds any game's browser check must refuse: the first key of its description's table does nothing, its start drops its last argument, or no frame reaches the canvas (`ringSeed`). */
-export const pageSeeds = ['key-does-nothing', 'start-dropped', 'unpresented'];
+export const pageSeeds = ['key-does-nothing', 'start-dropped', 'unpresented', 'resume-always'];
 export function pageSeed(game, seed) {
+  if (seed === 'resume-always') return { ...game, package: 'exact-game-web-fixture', entry: 'kept' };
   if (seed === 'key-does-nothing') { const [[code]] = Object.entries(game.keys); return { ...game, keys: { ...game.keys, [code]: 'seeded-nothing' } }; }
   if (seed !== 'start-dropped') return game;
   const properties = parseAst(`(${game.startText})`).body[0].expression.properties;

@@ -186,3 +186,5 @@ impl WebGame for Probe {
 }
 
 exact_game_web::export!(Probe);
+
+exact_game_web_store::export!();

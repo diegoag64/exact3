@@ -5,7 +5,7 @@ import { chromium as choose } from '../../tools/browser/launch.mjs';
 import { lifecycle } from './tests/lifecycle.mjs';
 import { fix2Checks } from './tests/fix2.mjs';
 import { roundChecks } from './tests/round.mjs';
-import { acceptance, builtAborts, seeds, tableFaults } from './tests/browser.mjs';
+import { acceptance, builtAborts, durableStore, seeds, tableFaults } from './tests/browser.mjs';
 import { assertDeliveryReportComplete, assertMessagesRun } from './tests/messages.mjs';
 import { Steps, limits, deadlineSeeds } from './tests/steps.mjs';
 import { serve } from './build.mjs';
@@ -41,12 +41,20 @@ try {
   await run(['bun', 'game/2d/tests/layered.mjs']);
   await run(['bun', 'game/post/tests/lit.mjs']);
   await run(['bun', 'game/3d/tests/page.mjs']);
+  const checkStore = async (label, flags, result) => {
+    await run(['bun', 'game/web/build.mjs', '--game', 'drift', ...flags, '--store'], `${directory}/kept`);
+    const storeBrowser = await steps.launch(selected.executable, `${label}.durable-store`);
+    await steps.group(`${label}.durable-store`, () => durableStore(storeBrowser, `${origin}/kept`));
+    result.checks.push('durable-store');
+    await steps.close(`${label}.durable-store`);
+  };
   await run(['bun', 'game/web/build.mjs', '--game', 'drift', '--development', '--check']);
   let browser = await steps.launch(selected.executable, 'development');
   const development = await steps.group('development.acceptance', () => acceptance(browser, origin, '', 'development', directory, served));
-  console.log(JSON.stringify({ profile: 'development', checks: development.checks, failures: development.failures }));
   assert.equal(development.failures.length, 0, JSON.stringify(development.failures));
   await steps.close('development');
+  await checkStore('development', ['--development', '--check'], development);
+  console.log(JSON.stringify({ profile: 'development', checks: development.checks, failures: development.failures }));
   const runDelivery = async (label, flags) => {
     const begin = performance.now();
     await run(['bun', 'game/web/build.mjs', '--game', 'drift', ...flags]);
@@ -72,6 +80,7 @@ try {
     assert.deepEqual(result.messages, development.messages, `development and ${label} delivery message replies match`);
     const bytes = JSON.parse(await readFile(`${directory}/bytes.json`, 'utf8')), version = browser.version();
     await steps.close(label);
+    await checkStore(label, flags, result);
     // The sounding page, on the same toolchain: what a game with sound is heard to do.
     await run(['bun', 'game/web/build.mjs', '--game', 'sounding', ...flags], `${directory}/sounding`);
     browser = await steps.launch(selected.executable, `${label}.sound`);

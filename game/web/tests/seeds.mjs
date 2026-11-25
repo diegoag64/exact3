@@ -68,6 +68,7 @@ export const expectations = {
   'key-does-nothing': { check: BELFRY, reason: /Belfry after ten seconds of its script differs from its pins/ },
   'start-dropped': { check: BELFRY, reason: /invalid U16; fix: supply a finite value within the declared range/ },
   'unpresented': { check: BELFRY, reason: /Belfry's first room: \d+ of \d+ pixels of the canvas .* the frame drawn is not what the canvas shows/ },
+  'resume-always': { check: BELFRY, build: /resume_live export linked by a page with no store/ },
 };
 /** Refuses a declared seed with no expectation, and an expectation that names no declared seed. */
 export function assertSeedsExpected(declared = [...seeds, ...pageSeeds], expected = expectations) {

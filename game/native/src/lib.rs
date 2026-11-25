@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod display;
+mod durable;
 pub mod held;
 mod shelf;
 mod start;
@@ -21,9 +22,10 @@ mod window;
 mod world;
 
 pub use display::{shared, Gpu, Renewal, Screen, Shared, Surfaces};
+pub use durable::{DirectorySeed, DirectoryStore};
 pub use exact_game_input::Bindings;
 pub use exact_game_session::{Clock, Reader, Renderer, Session};
-pub use start::{Run, Start};
+pub use start::{default_store, Run, Start};
 pub use window::Side;
 pub use world::{
     Consume, Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed, Wake,
@@ -294,9 +296,18 @@ pub fn spawn<G: Game<Args: Send>>(
                 return Ok(Note::Closed(Summary::default()));
             }
             let mut session = options.start.session(seed)?;
+            let restored = options
+                .start
+                .restore(&mut session, options.bindings.clone())?;
+            if let Some(reason) = &restored.refusal {
+                eprintln!("{reason}");
+            }
             session.attach(VIEW, points, scale)?;
-            let mut world = World::new(session, options.bindings, display)?.seeded(seed);
+            let mut world = World::new(session, restored.bindings, display)?
+                .keeping(restored.store)
+                .seeded(seed);
             world.arrive()?;
+            world.resume_live()?;
             if let Some(make) = options.start.consumes() {
                 let reader = world.reader();
                 let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;

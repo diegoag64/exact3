@@ -28,6 +28,7 @@ impl WebGame for Inspected {
     }
 }
 exact_game_web::export!(Inspected);
+exact_game_web_store::export!();
 
 /// A game whose identity panics: making its world is a call into it.
 pub struct Unnamed;
@@ -76,9 +77,10 @@ fn inspected(seeded: bool) -> Result<(), String> {
     }
     s.bytes = vec![0; 8];
     type Export = (&'static str, fn(&mut Session) -> u32);
-    let calls: [Export; 16] = [
+    let calls: [Export; 17] = [
         ("make", |s| make(s)),
         ("load", |s| load(s)),
+        ("resume_live", |s| resume_live(s)),
         ("allocate", |s| u32::from(!allocate(s, 4).is_null()) * 3),
         ("attach", |s| attach(s, 1, 8.0, 8.0, 1.0)),
         ("resize", |s| resize(s, 0, 16.0, 16.0, 1.0)),

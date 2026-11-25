@@ -656,6 +656,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-durable"
+version = "0.1.0"
+
+[[package]]
 name = "exact-game-easel"
 version = "0.1.0"
 dependencies = [
@@ -756,6 +760,7 @@ dependencies = [
  "exact-game-audio",
  "exact-game-core",
  "exact-game-drift",
+ "exact-game-durable",
  "exact-game-input",
  "exact-game-lantern-field",
  "exact-game-render-core",
@@ -964,6 +969,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-core",
  "exact-game-session",
+ "exact-game-web-store",
  "exact-gpu-device",
 ]
 
@@ -976,6 +982,7 @@ dependencies = [
  "exact-game-drift",
  "exact-game-render-core",
  "exact-game-web",
+ "exact-game-web-store",
  "exact-gpu-device",
 ]
 
@@ -1008,6 +1015,14 @@ dependencies = [
  "exact-game-render-core",
  "exact-game-web",
  "exact-game-web-sound",
+ "exact-game-web-store",
+]
+
+[[package]]
+name = "exact-game-web-store"
+version = "0.1.0"
+dependencies = [
+ "exact-game-web",
 ]
 
 [[package]]

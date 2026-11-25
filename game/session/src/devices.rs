@@ -367,6 +367,7 @@ impl Session {
     pub fn device(&mut self, event: DeviceEvent) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
+            s.run_resume_before_input()?;
             let at = s.stamp();
             let (id, raw) = match event {
                 DeviceEvent::Key(code, down) => (KEYS, RawEvent::Key { code, down }),
@@ -416,6 +417,7 @@ impl Session {
     fn rebind_with(&mut self, bindings: Bindings, _fault: bool) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
+            s.run_resume_before_input()?;
             let (at, rules) = (s.stamp(), s.rules()?);
             let released = rules.hub.rebind(bindings, at).map_err(|error| {
                 #[cfg(debug_assertions)]
@@ -445,6 +447,11 @@ impl Session {
     /// installed.
     pub fn held(&self) -> &[Held] {
         self.rules_ref().map_or(&[], |rules| &rules.held)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn settings_bindings(&self) -> Option<Bindings> {
+        self.rules_ref().map(|rules| rules.hub.bindings().clone())
     }
 
     /// Starts the rules over, tells them the controls a save's resume data holds and

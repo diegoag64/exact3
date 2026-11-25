@@ -57,11 +57,15 @@ export class Steps {
     this.socket.onclose = () => transport.onclose?.();
     this.browser = await this.step(this.seed === 'launch-never-settles' ? this.seed : `${name}.connect`, 'Playwright browser connection', this.seed === 'launch-never-settles' ? 1000 : limits.launch,
       this.seed === 'launch-never-settles' ? never : () => chromium.connectOverCDP(transport, { timeout: limits.launch }));
-    return { version: () => this.browser.version(), newPage: options => this.page(name, options) };
+    return {
+      version: () => this.browser.version(),
+      newPage: options => this.page(name, options),
+      newProfilePage: options => this.page(name, options, this.browser.contexts()[0]),
+    };
   }
-  async page(group, options) {
+  async page(group, options, context) {
     const name = `${group}.page-${++this.pages}`;
-    const page = await this.step(`${name}.open`, 'browser page and context', limits.page, () => this.browser.newPage(options));
+    const page = await this.step(`${name}.open`, 'browser page and context', limits.page, () => context ? context.newPage() : this.browser.newPage(options));
     page.setDefaultTimeout(limits.page);
     page.setDefaultNavigationTimeout(limits.page);
     for (const method of ['goto', 'reload', 'evaluate', 'close']) {

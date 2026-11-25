@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'bun:test';
 import { assertTierLinks, games, pageSeams, readPage } from '../pages.mjs';
-import { NIGHTLY, refusalSources, selectToolchain } from '../build.mjs';
+import { NIGHTLY, refusalSources, selectGame, selectToolchain } from '../build.mjs';
 import { BUILDS as IDENTITY_BUILDS, differences, main as identityMain } from './identity.mjs';
 import { pageBuild } from './page.mjs';
 
@@ -69,6 +69,7 @@ describe('a description is refused before anything compiles', () => {
         ['no crate beside', good, /names the package exact-game-web-fixture, and the crate beside it \(.*\/Cargo\.toml\) is absent; fix: put page\.mjs beside/, ''],
         ['start', good.replace('options => ({ bodies: options.bodies ?? 64 })', 'o => ({ bodies: 1 })'), /start is not written options => \(\{ \.\.\. \}\); fix: write it so/],
         ['keys', good.replace("{ Space: 'gust' }", "{ Space: \"it's\" }"),/keys are not key codes to action names; fix: write keys:/],
+        ['same store names', good.replace('  keys:', "  store: { save: 'slot', settings: 'slot', persist: false },\n  keys:"), /store save and settings names are the same; fix: give each a distinct name/],
       ];
       // Each seed is a directory of its own: a module is read once by its path.
       for (const [name, text, expected, manifest] of seeds) {
@@ -131,15 +132,13 @@ describe('a description is refused before anything compiles', () => {
   });
 
   test('a page\'s seams are written once, as its description writes them; a missing or doubled seam is refused', async () => {
-    const drift = await readPage(games.drift.dir);
-    const sources = { './host.mjs': 'const keys = PAGE_KEYS;', './worker.mjs': 'const args = encode(PAGE_START, argumentsShape);' };
+    const drift = await selectGame(['--game', 'drift', '--check', '--store']);
+    const sources = { './host.mjs': 'PAGE_KEYS_SETUP /* PAGE_STORE_OPTIONS */ /* PAGE_STORE_STARTED */ /* PAGE_STORE_API */ /* PAGE_STORE_CLOSE */', './worker.mjs': '/* PAGE_STORE_RESTORE */ PAGE_START' };
     pageSeams(sources, drift);
-    assert.deepEqual(sources, {
-      './host.mjs': "const keys = { ArrowRight: 'right', KeyD: 'right', ArrowLeft: 'left', KeyA: 'left', Space: 'gust' };",
-      './worker.mjs': 'const args = encode({ bodies: options.bodies ?? 64, rest: !!options.rest, panic_at: BigInt(options.panic ?? 0) }, argumentsShape);',
-    });
-    assert.throws(() => pageSeams({ './host.mjs': 'const keys = {};', './worker.mjs': 'PAGE_START' }, drift), /host\.mjs holds no single PAGE_KEYS/);
-    assert.throws(() => pageSeams({ './host.mjs': 'PAGE_KEYS', './worker.mjs': 'PAGE_START PAGE_START' }, drift), /worker\.mjs holds no single PAGE_START/);
+    assert.match(sources['./host.mjs'], /import\('\.\/store\.mjs'\).*worker\.terminate.*discard.*keeper\.controls.*keeper\.close/);
+    assert.match(sources['./worker.mjs'], /import\('\.\/store\.mjs'\).*options\.stored.*bodies: options\.bodies/);
+    assert.throws(() => pageSeams({ './host.mjs': 'const keys = {};', './worker.mjs': 'PAGE_START' }, drift), /host\.mjs holds no single PAGE_KEYS_SETUP/);
+    assert.throws(() => pageSeams({ './host.mjs': 'PAGE_KEYS_SETUP /* PAGE_STORE_OPTIONS */ /* PAGE_STORE_STARTED */ /* PAGE_STORE_API */ /* PAGE_STORE_CLOSE */', './worker.mjs': '/* PAGE_STORE_RESTORE */ PAGE_START PAGE_START' }, drift), /worker\.mjs holds no single PAGE_START/);
     for (const file of ['host.mjs', 'worker.mjs']) assert.doesNotMatch(await readFile(`game/web/${file}`, 'utf8'), /'(?:right|gust|ring)'|bodies:/, `${file} holds a game's keys or arguments`);
   });
 });
@@ -189,6 +188,35 @@ test('a page\'s refusal table is the engine\'s rows and its own game\'s, and no 
   const stated = { ...games.belfry, refusals: { file: 'src/refusal.rs', count: 1 } }, own = join(games.belfry.dir, 'src/refusal.rs');
   assert.deepEqual(files(stated), [...files(games.drift).slice(0, -1), own, 'game/audio/src/refusal.rs']);
   for (const name of ['drift', 'sounding', 'lantern-field']) assert(!files(games[name]).includes(own), name);
+});
+
+test('ordinary check pages keep their descriptions; only --check --store selects a store page', async () => {
+  for (const name of Object.keys(games)) {
+    const shipped = await selectGame(['--game', name]);
+    const ordinary = await selectGame(['--game', name, '--check']);
+    assert.deepEqual(ordinary, shipped);
+    assert.equal(ordinary.store, undefined, name);
+    assert(!refusalSources(ordinary).some(([path]) => path === 'game/durable/src/refusal.rs'));
+    if (!ordinary.check?.instrument) {
+      await assert.rejects(selectGame(['--game', name, '--check', '--store']), /--store needs --check and an instrumented game/);
+      continue;
+    }
+    const kept = await selectGame(['--game', name, '--check', '--store']);
+    const accepts = candidate => {
+      assert.equal(candidate.entry, ordinary.check.store);
+      assert.equal(candidate.dist, join(ordinary.dist, 'kept'));
+      assert.equal(candidate.ceiling, ordinary.ceiling + 2 * 1024);
+      assert.deepEqual(candidate.record, { nightly: `${name}-kept-nightly`, stable: `${name}-kept-stable` });
+      assert.deepEqual(candidate.store, { save: 'whole-save', settings: 'player-settings', persist: true });
+      assert(refusalSources(candidate).some(([path]) => path === 'game/durable/src/refusal.rs'));
+    };
+    accepts(kept);
+    // Seeds: the ordinary entry, output, record or ceiling is reused, or the store is omitted.
+    for (const field of ['entry', 'dist', 'record', 'ceiling', 'store']) {
+      assert.throws(() => accepts({ ...kept, [field]: ordinary[field] }));
+    }
+    await assert.rejects(selectGame(['--game', name, '--store']), /--store needs --check and an instrumented game/);
+  }
 });
 
 describe('the byte-identity command compares something, or is refused before it builds or writes', () => {

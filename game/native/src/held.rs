@@ -130,15 +130,88 @@ fn resume_text(save: &[u8], tick: u64, held: &[Held], pads: bool) -> String {
     text
 }
 
+const KEPT: &[u8; 9] = b"EXACT3KP\x02";
+
+/// Encodes a kept world and committed settings in one envelope.
+pub(crate) fn kept(save: &[u8], settings: &[u8], tick: u64, held: &[Held], pads: bool) -> Vec<u8> {
+    let resume = resume_text(save, tick, held, pads);
+    envelope(save, settings, &resume)
+}
+
+pub(crate) fn envelope(save: &[u8], settings: &[u8], resume: &str) -> Vec<u8> {
+    let mut bytes =
+        Vec::with_capacity(KEPT.len() + 16 + save.len() + settings.len() + resume.len());
+    bytes.extend_from_slice(KEPT);
+    bytes.extend_from_slice(&(save.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&(settings.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(save);
+    bytes.extend_from_slice(settings);
+    bytes.extend_from_slice(resume.as_bytes());
+    bytes
+}
+
+pub(crate) fn kept_parts(bytes: &[u8]) -> Result<(&[u8], &[u8], &str), String> {
+    let refused = || "the durable save is cut short; fix: keep the blob the host wrote".to_string();
+    if !bytes.starts_with(KEPT) {
+        return Err(
+            "the durable save has another format; fix: keep the blob the host wrote".into(),
+        );
+    }
+    let at = KEPT.len();
+    let save_len = u64::from_le_bytes(
+        bytes
+            .get(at..at + 8)
+            .ok_or_else(refused)?
+            .try_into()
+            .unwrap(),
+    );
+    let settings_len = u64::from_le_bytes(
+        bytes
+            .get(at + 8..at + 16)
+            .ok_or_else(refused)?
+            .try_into()
+            .unwrap(),
+    );
+    let body = at.checked_add(16).ok_or_else(refused)?;
+    let save_end = body
+        .checked_add(usize::try_from(save_len).map_err(|_| refused())?)
+        .ok_or_else(refused)?;
+    let settings_end = save_end
+        .checked_add(usize::try_from(settings_len).map_err(|_| refused())?)
+        .ok_or_else(refused)?;
+    let save = bytes.get(body..save_end).ok_or_else(refused)?;
+    let settings = bytes.get(save_end..settings_end).ok_or_else(refused)?;
+    let resume =
+        std::str::from_utf8(bytes.get(settings_end..).ok_or_else(refused)?).map_err(|_| {
+            "the durable save's resume data is not text; fix: keep the blob the host wrote"
+                .to_string()
+        })?;
+    Ok((save, settings, resume))
+}
+
 /// What the save at `path`, of `bytes` at `tick`, says was held; refuses resume
 /// data that is missing, empty, cut short, or another save's.
 fn resume_data(path: &Path, bytes: &[u8], tick: u64, unchecked: bool) -> Result<Vec<Held>, String> {
     let at = devices(path);
-    let refuse = |why: String| {
-        let at = at.display();
-        format!("the resume data `{at}` {why}; fix: keep the resume data written with the save beside it")
-    };
-    let text = String::from_utf8_lossy(&read(&at).map_err(refuse)?).into_owned();
+    let label = format!("the resume data `{}`", at.display());
+    let text =
+        String::from_utf8_lossy(&read(&at).map_err(|why| format!("{label} {why}"))?).into_owned();
+    parse_resume(&text, bytes, tick, unchecked, &label)
+}
+
+pub(crate) fn resume_kept(text: &str, bytes: &[u8], tick: u64) -> Result<Vec<Held>, String> {
+    parse_resume(text, bytes, tick, false, "the durable save's resume data")
+}
+
+fn parse_resume(
+    text: &str,
+    bytes: &[u8],
+    tick: u64,
+    unchecked: bool,
+    label: &str,
+) -> Result<Vec<Held>, String> {
+    let refuse =
+        |why: String| format!("{label} {why}; fix: keep the resume data written with the save");
     let (mut lines, n) = (text.lines(), |w: &str| w.parse::<i64>().ok());
     let head: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
     let held = |words: &[&str]| match *words {
@@ -251,6 +324,12 @@ pub fn run_on<G: Game>(
     let mut lines = lines.into_iter().peekable();
     let mut session = options.start.session(command.seed)?;
     let seeded = |seed| cfg!(debug_assertions) && command.seed == Some(seed);
+    let restored = options
+        .start
+        .restore(&mut session, options.bindings.clone())?;
+    if let Some(reason) = &restored.refusal {
+        eprintln!("{reason}");
+    }
     let held = match &command.load {
         Some(path) => {
             let bytes = read(path)?;
@@ -262,7 +341,7 @@ pub fn run_on<G: Game>(
             let tick = session.next_tick().map_or(0, |t| t.0);
             resume_data(path, &bytes, tick, unchecked)?
         }
-        None => vec![],
+        None => restored.held,
     };
     let (size, scale) = (
         command.size.unwrap_or(options.size),
@@ -277,7 +356,9 @@ pub fn run_on<G: Game>(
         (None, true) => Box::new(Gpu::offscreen(session.pixels(size, scale)?)?),
         (None, false) => Box::new(()),
     };
-    let mut world = World::new(session, options.bindings.clone(), display)?.seeded(command.seed);
+    let mut world = World::new(session, restored.bindings, display)?
+        .keeping(restored.store)
+        .seeded(command.seed);
     world.frames = command.frames.as_ref().map(|_| vec![]);
     // A held run starts once every picture of `start` has arrived.
     world.arrive()?;
@@ -472,9 +553,24 @@ pub fn write(command: &Command, world: &mut World, drawn: &Drawn) -> Result<Stri
             resume_text(&save, tick, world.held(), !world.is(Seed::PadsNotWritten)).as_bytes(),
         )?;
     }
+    world.persist()?;
     Ok(match (command.hash, &drawn.sound) {
         (true, Some(sound)) => format!("{:016x}\n{sound}\n", drawn.hash),
         (true, None) => format!("{:016x}\n", drawn.hash),
         (false, _) => String::new(),
     })
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::{kept_parts, KEPT};
+
+    #[test]
+    fn an_envelope_length_that_overflows_is_malformed() {
+        let mut bytes = KEPT.to_vec();
+        bytes.extend_from_slice(&u64::MAX.to_le_bytes());
+        assert!(kept_parts(&bytes)
+            .unwrap_err()
+            .contains("durable save is cut short"));
+    }
 }

@@ -3,7 +3,7 @@ import { record } from './record.mjs';
 export async function open(canvas, options = {}) {
   const worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
   const pending = new Map(), held = new Set(), contacts = new Map(), abort = new AbortController();
-  const keys = PAGE_KEYS;
+  PAGE_KEYS_SETUP
   let sequence = 0, failed = false, facts, media;
   const request = (type, data = {}, transfer = []) => new Promise((resolve, reject) => {
     const id = ++sequence, message = record(type, { id, ...data });
@@ -44,15 +44,14 @@ export async function open(canvas, options = {}) {
     if (['Up', 'Cancel'].includes(phase)) contacts.delete(e.pointerId);
     postInput({ name: 'Pointer', 0: pointer });
   });
-  // The page forwards the box in CSS pixels and the ratio; the session decides the pixels, and refuses.
   const size = () => { const box = canvas.getBoundingClientRect(); return { width: box.width, height: box.height, ratio: devicePixelRatio }; };
   const resize = value => request('resize', { facts: value });
   facts = size(); const offscreen = canvas.transferControlToOffscreen();
   const { onError: _, ...workerOptions } = options;
+  /* PAGE_STORE_OPTIONS */
   const started = await request('start', { canvas: offscreen, facts, options: workerOptions }, [offscreen]);
-  // A game with pictures from files leaves the digest of the first frame it showed, for its check.
+  /* PAGE_STORE_STARTED */
   if (ASSETS) Object.assign(canvas.dataset, { first: started.first, uploads: started.uploads });
-  // `SOUND` is the build's: true for a game that registers sound, so a silent game bundles none of this.
   const sound = SOUND && started.sound ? import('./sound.mjs').then(m => m.page(request, listen, !!options.held)) : null;
   const resized = () => {
     const next = size(); if (JSON.stringify(next) === JSON.stringify(facts) || !next.width || !next.height) return;
@@ -70,8 +69,9 @@ export async function open(canvas, options = {}) {
     clock: value => { SOUND && sound?.then(s => s.clock(value === 'held')); return request('clock', { value }); },
     suspend: value => { if (value) release(); SOUND && sound?.then(s => s.suspend(value)); return request('suspend', { value }); },
     state: () => request('state'), save: () => request('save'), load: bytes => request('load', { bytes }),
+    /* PAGE_STORE_API */
     barrier: () => request('barrier'),
     // Test control seam.
-    close: async () => { release(); SOUND && await sound?.then(s => s.close()); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged); await request('stop'); worker.terminate(); },
+    close: async () => { release(); SOUND && await sound?.then(s => s.close()); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged); await request('stop'); worker.terminate(); /* PAGE_STORE_CLOSE */ },
   };
 }

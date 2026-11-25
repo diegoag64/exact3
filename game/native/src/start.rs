@@ -1,13 +1,22 @@
 //! What a game gives the window's host to start a world: its identity, its args,
 //! its seed and the producers that draw it.
-use crate::Seed;
-use crate::{Consumer, Reader};
+use crate::{held, Consumer, DirectoryStore, Held, Reader, Seed};
 use exact_game_asset::Shelf;
 use exact_game_core::{Game, Identity};
+use exact_game_durable::Store;
 use exact_game_render_core::Renderer;
 use exact_game_session::{NativeProducers, Origin, Session};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+pub(crate) const SAVE: &str = "whole-save";
+
+pub(crate) struct Restored {
+    pub store: Option<DirectoryStore>,
+    pub bindings: Option<exact_game_session::Bindings>,
+    pub held: Vec<Held>,
+    pub refusal: Option<String>,
+}
 
 /// Where a consumer is made: a window's live loop, or a held run, which opens no
 /// device.
@@ -28,6 +37,7 @@ pub struct Start<G: Game> {
     seed: u64,
     producers: NativeProducers,
     consumer: Option<fn(Run, Reader) -> Consumer>,
+    store: Option<PathBuf>,
     pictures: Option<(PathBuf, Add)>,
 }
 
@@ -39,6 +49,7 @@ impl<G: Game> Clone for Start<G> {
             seed: self.seed,
             producers: self.producers.clone(),
             consumer: self.consumer,
+            store: self.store.clone(),
             pictures: self.pictures.clone(),
         }
     }
@@ -55,6 +66,7 @@ impl<G: Game> Start<G> {
             seed: 0,
             producers: Arc::new(|_| {}),
             consumer: None,
+            store: None,
             pictures: None,
         }
     }
@@ -86,6 +98,19 @@ impl<G: Game> Start<G> {
     pub fn consumer(self, make: fn(Run, Reader) -> Consumer) -> Self {
         let consumer = Some(make);
         Start { consumer, ..self }
+    }
+
+    /// Keeps a whole save and its player settings in one blob in `directory`.
+    pub fn store(self, directory: impl Into<PathBuf>) -> Self {
+        Start {
+            store: Some(directory.into()),
+            ..self
+        }
+    }
+
+    /// Keeps data in the platform application-data directory for `application`.
+    pub fn store_default(self, application: &str) -> Result<Self, String> {
+        Ok(self.store(default_store(application)?))
     }
 
     pub fn args(&self) -> &G::Args {
@@ -124,6 +149,79 @@ impl<G: Game> Start<G> {
         })?;
         Ok(session)
     }
+
+    pub(crate) fn restore(
+        &self,
+        session: &mut Session,
+        defaults: Option<exact_game_session::Bindings>,
+    ) -> Result<Restored, String> {
+        let Some(directory) = &self.store else {
+            return Ok(Restored {
+                store: None,
+                bindings: defaults,
+                held: vec![],
+                refusal: None,
+            });
+        };
+        let mut store = DirectoryStore::open(directory).map_err(|e| e.to_string())?;
+        let (held, bindings, refusal) = match store.get(SAVE).map_err(|e| e.to_string())? {
+            Some(blob) => match (|| {
+                let (save, settings, resume) = held::kept_parts(&blob)?;
+                let settings = exact_game_session::PlayerSettings::decode(settings)?;
+                let bindings = settings.bindings().cloned();
+                let held = if save.is_empty() {
+                    vec![]
+                } else {
+                    session.load(save)?;
+                    let tick = session.next_tick().map_or(0, |tick| tick.0);
+                    held::resume_kept(resume, save, tick)?
+                };
+                session.restore_settings(settings)?;
+                Ok::<_, String>((held, bindings))
+            })() {
+                Ok((held, bindings)) => (held, bindings, None),
+                Err(error) => {
+                    store.drop(SAVE).map_err(|e| e.to_string())?;
+                    *session = self.session(None)?;
+                    let coded = error.as_bytes().get(0..5).is_some_and(|code| {
+                        code[0] == b'E' && code[1..].iter().all(u8::is_ascii_digit)
+                    });
+                    let reason = if coded {
+                        error
+                    } else {
+                        format!("E0743: stored data is malformed ({error}); fix: reset it and keep a new save")
+                    };
+                    (vec![], defaults, Some(reason))
+                }
+            },
+            None => (vec![], defaults, None),
+        };
+        Ok(Restored {
+            store: Some(store),
+            bindings,
+            held,
+            refusal,
+        })
+    }
+}
+
+/// The default application-data directory: `Library/Application Support/<application>`
+/// under the home directory on macOS, and `$XDG_DATA_HOME/<application>` or
+/// `.local/share/<application>` under the home directory on Linux.
+pub fn default_store(application: &str) -> Result<PathBuf, String> {
+    exact_game_durable::valid_name(application).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let base =
+        std::env::var_os("HOME").map(|home| Path::new(&home).join("Library/Application Support"));
+    #[cfg(target_os = "linux")]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")));
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let base: Option<PathBuf> = None;
+    base.map(|path| path.join(application)).ok_or_else(|| {
+        "application data directory unavailable; fix: call Start::store with a directory".into()
+    })
 }
 
 /// A session with no world, which knows sizes as a seeded session does.

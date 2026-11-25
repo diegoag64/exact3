@@ -291,7 +291,7 @@ export async function messageCases(browser, origin, messages, profile, aborts) {
 
 /** Verifies that both nightly and stable deliveries ran the complete browser check group with their distinct panic expectations. */
 export function assertDeliveryReportComplete(report) {
-  const requiredChecks = ['refusals', 'receipt-overflow', 'messages', 'split', 'picture', 'repeat', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save'];
+  const requiredChecks = ['refusals', 'receipt-overflow', 'messages', 'split', 'picture', 'repeat', 'input', 'rest', 'backlog', 'resize', 'loss', 'panic', 'save', 'durable-store'];
   for (const [label, run, panicPattern] of [
     ['nightly', report, /E0003: the game stopped/],
     ['stable', report.stable, /E0001: game panicked/],

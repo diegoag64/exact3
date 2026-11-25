@@ -18,6 +18,7 @@ exact-game-drift.workspace = true
 exact-game-render-core.workspace = true
 
 [dev-dependencies]
+exact-game-web-store = { path = "../store" }
 exact-game-audio-player.workspace = true
 
 [[example]]
@@ -35,3 +36,8 @@ test = false
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_sound_seed, values(any()))'] }
+
+[[example]]
+name = "kept"
+crate-type = ["cdylib"]
+test = false
