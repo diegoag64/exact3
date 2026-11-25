@@ -746,10 +746,7 @@ impl Loader<'_> {
         };
         let Some((home, owner)) = found.or_else(linked) else {
             // `link` refuses it at the `use` first; this is the backstop.
-            let span = Span {
-                source_id,
-                ..Default::default()
-            };
+            let span = Span::at(0, 0, 0, source_id);
             let name = match origin {
                 Origin::Package { name, .. } => name.as_str(),
                 _ => "",
@@ -1213,12 +1210,8 @@ impl Loader<'_> {
         let mut names = NameSpans::default();
         for file in &mut files {
             names
-                .extents
-                .extend(std::mem::take(&mut file.names.extents));
-            names.names.extend(std::mem::take(&mut file.names.names));
-            names
-                .sources
-                .extend(std::mem::take(&mut file.names.sources));
+                .extend(std::mem::take(&mut file.names))
+                .expect("loader assigns distinct source IDs");
         }
         let faces = |font: &contract_syntax::FontDecl| {
             let mut faces: Vec<_> = font

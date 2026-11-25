@@ -66,12 +66,7 @@ pub(crate) fn span(line: u32, col: u32) -> Option<Span> {
     let band = ((line - LINE) / BAND) as usize;
     let source_id = SOURCES.with(|s| s.borrow().get(band).copied())?;
     let line = (line - LINE) % BAND;
-    Some(Span {
-        line,
-        col,
-        end_col: col,
-        source_id,
-    })
+    Some(Span::at(line, col, col, source_id))
 }
 
 /// The namespace a package's tokens are named under: the last part of its
@@ -89,12 +84,7 @@ fn shared(word: &str) -> bool {
 }
 
 fn at(source: &DesignSource, line: u32, col: u32) -> Span {
-    Span {
-        line,
-        col,
-        end_col: col,
-        source_id: source.source_id,
-    }
+    Span::at(line, col, col, source.source_id)
 }
 
 /// `design` (the app's, or none) with each package design's tokens added,

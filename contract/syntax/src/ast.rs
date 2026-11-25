@@ -3,8 +3,12 @@ pub use crate::colours::{ColorProfileDecl, DesignSource, ThemeDecl};
 pub use crate::tap::TapForm;
 pub use crate::test_steps::{StateComparison, Step, TestDecl};
 use crate::Span;
-use std::collections::BTreeMap;
-/// Identifier ranges that are distinct from their AST construct's diagnostic span.
+use std::collections::{BTreeMap, HashMap};
+use std::num::NonZeroU32;
+
+#[cfg(test)]
+mod extent_tests;
+/// Authored source ranges beside the AST's diagnostic spans.
 /// Compiler tooling consumes these; they never enter an executable plan.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NameSpans {
@@ -14,11 +18,76 @@ pub struct NameSpans {
     pub names: BTreeMap<Span, Span>,
     /// Data source name in a resource or send, keyed by its construct.
     pub sources: BTreeMap<Span, Span>,
+    pub(crate) expressions: ExpressionRanges,
 }
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct ExpressionRanges(pub(crate) HashMap<u32, Vec<(Span, Span)>>);
+
 impl NameSpans {
+    pub(crate) fn expression(&self, expr: &Expr) -> Option<(Span, Span)> {
+        let site = expr.site();
+        let index = expr.expression_id()?.get() as usize - 1;
+        self.expressions.0.get(&site.source_id)?.get(index).copied()
+    }
+
+    /// Include another source unit. Reuse of a source ID is refused before
+    /// changing any records. Give each file a distinct ID with `parse_source`.
+    pub fn extend(&mut self, other: Self) -> Result<(), u32> {
+        for id in other.expressions.0.keys() {
+            if self.expressions.0.contains_key(id) {
+                return Err(*id);
+            }
+        }
+        self.extents.extend(other.extents);
+        self.names.extend(other.names);
+        self.sources.extend(other.sources);
+        self.expressions.0.extend(other.expressions.0);
+        Ok(())
+    }
+
     /// The exact identifier range, or the construct when it already names a token.
     pub fn name(&self, span: Span) -> Span {
         self.names.get(&span).copied().unwrap_or(span)
+    }
+}
+
+/// The location of an element attribute in the parsed file.
+pub struct AuthoredAttribute<'a> {
+    attribute: &'a Attr,
+    ranges: &'a NameSpans,
+}
+
+impl<'a> AuthoredAttribute<'a> {
+    /// The attribute at this location in the parsed file.
+    pub fn attribute(&self) -> &'a Attr {
+        self.attribute
+    }
+
+    /// The first and last tokens of this attribute's ternary condition.
+    pub fn condition_range(&self) -> Option<(Span, Span)> {
+        let Expr::Ternary(condition, ..) = &self.attribute.value else {
+            return None;
+        };
+        self.ranges.expression(condition)
+    }
+}
+
+impl File {
+    /// Visit the element attributes at their locations in this parsed file.
+    pub fn authored_attributes(&self) -> impl Iterator<Item = AuthoredAttribute<'_>> {
+        self.components
+            .iter()
+            .flat_map(|component| Node::walk(&component.view))
+            .filter_map(|node| match node {
+                Node::Element { attrs, .. } => Some(attrs),
+                _ => None,
+            })
+            .flatten()
+            .map(|attribute| AuthoredAttribute {
+                attribute,
+                ranges: &self.names,
+            })
     }
 }
 /// A name a refused declaration or member declared.
@@ -40,7 +109,7 @@ pub struct Hidden {
 /// One source file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct File {
-    /// Parser-owned identifier ranges for navigation.
+    /// Parser-owned source ranges for navigation and provenance.
     pub names: NameSpans,
     /// The app's router declaration. @ref LLP 1038 D2/D3.
     pub routes: Option<RoutesDecl>,
@@ -1237,8 +1306,43 @@ pub enum TemplatePart {
 }
 
 impl Expr {
-    /// Where.
+    pub(crate) fn expression_id(&self) -> Option<NonZeroU32> {
+        match self {
+            Self::Let { .. } | Self::Typed(..) => None,
+            _ => self.site().expression,
+        }
+    }
+
+    /// The existing token range used by diagnostics and source identities.
     pub fn span(&self) -> Span {
+        self.site().token()
+    }
+
+    pub(crate) fn mark_expression(&mut self, id: NonZeroU32) {
+        match self {
+            Expr::Number(_, s)
+            | Expr::Str(_, s)
+            | Expr::Template(_, s)
+            | Expr::Bool(_, s)
+            | Expr::None(s)
+            | Expr::List(_, s)
+            | Expr::Some(_, s)
+            | Expr::Ident(_, s)
+            | Expr::Member(_, _, s)
+            | Expr::Call(_, _, s)
+            | Expr::NamedArg(_, _, s)
+            | Expr::Unary(_, _, s)
+            | Expr::Binary(_, _, _, s)
+            | Expr::Ternary(_, _, _, s)
+            | Expr::Match { span: s, .. }
+            | Expr::Arrow { span: s, .. } => s.expression = Some(id),
+            Expr::Let { .. } | Expr::Typed(..) => {
+                unreachable!("the parser emits authored expressions")
+            }
+        }
+    }
+
+    fn site(&self) -> &Span {
         match self {
             Expr::Number(_, s)
             | Expr::Str(_, s)
@@ -1257,7 +1361,7 @@ impl Expr {
             | Expr::Match { span: s, .. }
             | Expr::Arrow { span: s, .. }
             | Expr::Let { span: s, .. }
-            | Expr::Typed(_, _, s) => *s,
+            | Expr::Typed(_, _, s) => s,
         }
     }
 }

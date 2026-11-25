@@ -271,7 +271,6 @@ fn condition_record(fixture: &str, condition: &str) -> (String, Json) {
 }
 
 #[test]
-#[ignore = "awaits the complete source range of a parenthesized condition"]
 fn condition_range_includes_the_closing_parenthesis() {
     let (source, condition) = condition_record("condition-range", "not (flag)");
     let [start, end] = serde_json::from_value::<[usize; 2]>(condition["range"].clone()).unwrap();
@@ -291,4 +290,53 @@ fn condition_lists_exactly_its_two_leaves() {
         json!([0, 1]),
         "condition must list exactly its two leaves"
     );
+}
+
+#[test]
+fn component_copies_report_the_guard_in_the_declaring_file() {
+    let tmp = Scratch::new("component-guard");
+    let path = tmp.0.join("app.contract");
+    let child =
+        "component Panel\n  props\n    flag: bool\n  view\n    column gap=(not (flag) ? 0 : 12)\n";
+    fs::write(tmp.0.join("panel.contract"), child).unwrap();
+    fs::write(
+        &path,
+        "use Panel from \"./panel.contract\"\ncomponent App\n  state show = true\n  view\n    column\n      Panel(flag=show)\n      Panel(flag=show)\n",
+    )
+    .unwrap();
+
+    let (_, _, _, payload) = capture(&path);
+    let rows = payload["attribute_rows"].as_object().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows.values() {
+        let arm = &row["arms"][0];
+        assert_eq!(arm["file"], "panel.contract");
+        let [start, end] =
+            serde_json::from_value::<[usize; 2]>(arm["conditions"][0]["range"].clone()).unwrap();
+        assert_eq!(&child[start..end], "not (flag)");
+    }
+}
+
+#[test]
+fn mapped_class_conditions_keep_the_authored_guard() {
+    let tmp = Scratch::new("mapped-class-guard");
+    let path = tmp.0.join("app.contract");
+    let source = "style A\n  gap=3\nstyle B\n  gap=4\ncomponent App\n  state flag = true\n  view\n    column class=(not (flag) ? A : B)\n";
+    fs::write(&path, source).unwrap();
+    let (plan, map) = contract::compile_path_mapped(&path).unwrap();
+    assert_eq!(
+        plan.encode(),
+        contract::compile_path(&path).unwrap().encode()
+    );
+    let table = map.selection_table(&plan.encode(), &tmp.0).unwrap();
+    let start = 40 + u32::from_le_bytes(table[36..40].try_into().unwrap()) as usize;
+    let payload: Json = serde_json::from_slice(&table[start..table.len() - 32]).unwrap();
+    let rows = payload["rows"].as_object().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows.values() {
+        let range = &row["inputs"][0]["range"];
+        let start = range["start"].as_u64().unwrap() as usize;
+        let end = range["end"].as_u64().unwrap() as usize;
+        assert_eq!(&source[start..end], "not (flag)");
+    }
 }

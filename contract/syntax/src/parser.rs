@@ -124,9 +124,13 @@ struct Parser<'src> {
     lines: Vec<&'src str>,
     #[cfg(test)]
     spelling_work: migration::SpellingWork,
+    #[cfg(test)]
+    expression_work: usize,
     tokens: Vec<Token>,
     pos: usize,
     names: NameSpans,
+    /// Expression IDs index this file's ranges, including its interpolations.
+    expression_ranges: Vec<(Span, Span)>,
     /// Expressions (and prefix operators) open around the current token.
     depth: u32,
     view_depth: usize,
@@ -307,17 +311,24 @@ impl Parser<'_> {
 
     fn block_rest<T>(&mut self, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
         let mut out = Vec::new();
+        while self.block_more() {
+            out.push(item(self)?);
+        }
+        Ok(out)
+    }
+
+    fn block_more(&mut self) -> bool {
         loop {
             match self.peek_kind() {
                 TokenKind::Dedent => {
                     self.next();
-                    return Ok(out);
+                    return false;
                 }
-                TokenKind::Eof => return Ok(out),
+                TokenKind::Eof => return false,
                 TokenKind::Newline => {
                     self.next();
                 }
-                _ => out.push(item(self)?),
+                _ => return true,
             }
         }
     }
@@ -436,6 +447,10 @@ impl Parser<'_> {
                         }));
                     }
                     file.deferred = deferred;
+                    self.names.expressions.0.insert(
+                        self.tokens[0].span.source_id,
+                        std::mem::take(&mut self.expression_ranges),
+                    );
                     file.names = std::mem::take(&mut self.names);
                     if errors.is_empty() {
                         return Ok(file);
@@ -801,29 +816,7 @@ impl Parser<'_> {
             };
             self.next();
             self.unquoted_percent(&aname)?;
-            let value = match self.expr()? {
-                // `-0.2` is a literal to anyone writing a style: fold it, so
-                // `letter-spacing=-0.2` is a constant like `0.2`.
-                // Its span the `-` through the number, as an attribute's
-                // (the `-` alone where the number is on another line).
-                Expr::Unary(UnOp::Neg, inner, span) if matches!(*inner, Expr::Number(..)) => {
-                    let Expr::Number(n, at) = *inner else {
-                        unreachable!()
-                    };
-                    Expr::Number(
-                        -n,
-                        Span {
-                            end_col: if at.line == span.line {
-                                at.end_col
-                            } else {
-                                span.end_col
-                            },
-                            ..span
-                        },
-                    )
-                }
-                other => other,
-            };
+            let value = self.attr_value()?;
             // A `timeline`'s name is a constant too (LLP 1055.002 D2).
             let timeline = matches!(aname.as_str(), "animation-timeline" | "animationTimeline")
                 && matches!(value, Expr::Ident(..));
@@ -1143,19 +1136,19 @@ impl Parser<'_> {
 
     // ---- view -------------------------------------------------------------
 
-    fn node(&mut self) -> R<Node> {
+    fn node(&mut self, out: &mut Vec<Node>) -> R<()> {
         // The compiler accepts at most 256 nested sites. Refuse before constructing
         // a deeper AST: all later compiler passes recursively walk this tree.
         if self.view_depth >= 256 {
             return self.err("syntax-view-depth", "views nest more than 256 sites deep");
         }
         self.view_depth += 1;
-        let result = self.node_inner();
+        let result = self.node_inner(out);
         self.view_depth -= 1;
         result
     }
 
-    fn node_inner(&mut self) -> R<Node> {
+    fn node_inner(&mut self, out: &mut Vec<Node>) -> R<()> {
         if self.at_state() {
             return self.err(
                 "syntax-state",
@@ -1168,7 +1161,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected-node",
                     format!("expected a view node, found {}", describe(&other)),
-                )
+                );
             }
         };
         if self.at_continuation() {
@@ -1201,20 +1194,21 @@ impl Parser<'_> {
                 self.next();
                 self.newline()?;
                 self.record_extent(span);
-                Ok(Node::Children { span })
+                out.push(Node::Children { span });
+                Ok(())
             }
-            "if" => self.node_if(span),
-            "for" => self.node_for(span),
+            "if" => self.node_if(span, out),
+            "for" => self.node_for(span, out),
             // @ref LLP 1116.015 D1 — the view's former words, refused with the edit.
             "when" => {
                 self.retired_view(span, "if");
-                self.node_if(span)
+                self.node_if(span, out)
             }
             "each" => {
                 self.retired_view(span, "for");
-                self.node_for(span)
+                self.node_for(span, out)
             }
-            "match" => self.node_match(span),
+            "match" => self.node_match(span, out),
             "else" | "case" => self.err(
                 "syntax-stray-keyword",
                 names::stray(&word),
@@ -1235,8 +1229,8 @@ impl Parser<'_> {
                     format!("`{word}.map(…)` makes a value, not view nodes: repeat children with `for x in {word} key=x.id` (LLP 1017.003)"),
                 )
             }
-            _ if word.chars().next().is_some_and(char::is_uppercase) => self.node_use(word, span),
-            _ => self.node_element(word, span),
+            _ if word.chars().next().is_some_and(char::is_uppercase) => self.node_use(word, span, out),
+            _ => self.node_element(word, span, out),
         }
     }
 
@@ -1327,19 +1321,22 @@ impl Parser<'_> {
     /// token of it where it is an attribute's name, and a string holds it
     /// anywhere else.
     fn attr_value(&mut self) -> R<Expr> {
+        let start = self.pos;
         Ok(match self.expr()? {
             Expr::Unary(UnOp::Neg, inner, minus) => match *inner {
-                Expr::Number(n, at) => Expr::Number(
-                    -n,
-                    Span {
+                Expr::Number(n, at) => {
+                    let span = Span {
                         end_col: if at.line == minus.line {
                             at.end_col
                         } else {
                             minus.end_col
                         },
                         ..minus
-                    },
-                ),
+                    };
+                    let mut expr = Expr::Number(-n, span);
+                    self.record_expression(start, &mut expr);
+                    expr
+                }
                 inner => Expr::Unary(UnOp::Neg, Box::new(inner), minus),
             },
             other => other,
@@ -1425,7 +1422,8 @@ impl Parser<'_> {
     fn call_args(&mut self) -> R<Vec<Expr>> {
         let (mut out, mut deepest) = (Vec::new(), 0);
         while !self.at_punct(")") {
-            let arg = if let Some(words) = self.dotted_name_ahead() {
+            let start = self.pos;
+            let mut arg = if let Some(words) = self.dotted_name_ahead() {
                 self.dotted_arg(words)?
             } else if matches!(self.peek_kind(), TokenKind::Ident(_))
                 && matches!(self.peek2(), TokenKind::Punct("=" | ":"))
@@ -1446,6 +1444,9 @@ impl Parser<'_> {
             } else {
                 self.expr()?
             };
+            if matches!(arg, Expr::NamedArg(..)) {
+                self.record_expression(start, &mut arg);
+            }
             deepest = deepest.max(self.last);
             out.push(arg);
             if !self.eat_punct(",") {

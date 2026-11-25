@@ -534,7 +534,7 @@ fn lower_with_sites(
                 Profile::Web => "gui",
             }
             .into(); #[cfg(exact_layout_trial)] layout_trial::finish(&mut plan, asset_root).map_err(|message| LowerError { id: "lower-layout-trial", message, span: root.span })?;
-            l.selection_program(&plan)?;
+            l.selection_program(&plan, file)?;
             Ok((plan, l.sites))
         }
         Err(fatal) => {

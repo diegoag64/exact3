@@ -388,10 +388,7 @@ pub(super) fn unquoted_token(
         return None;
     }
     let span = match at.line == minus.line {
-        true => Span {
-            end_col: at.end_col,
-            ..minus
-        },
+        true => Span::at(minus.line, minus.col, at.end_col, minus.source_id),
         false => *at,
     };
     Some(TypeError {

@@ -630,6 +630,7 @@ impl Lowerer<'_> {
                             selected,
                             base,
                             Some(state),
+                            None,
                         )?);
                     }
                     let value = choose(condition.clone(), v, under, row.span)?;

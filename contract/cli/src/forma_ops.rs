@@ -290,7 +290,7 @@ pub(crate) fn param_values(
                     .iter()
                     .filter_map(|e| {
                         let p = resolver.resolve(&e.name.value).ok()?;
-                        Some((p.token.clone(), contract_syntax::Span { line: e.name.line, col: e.name.col, end_col: e.name.col, source_id: 0 }))
+                        Some((p.token.clone(), contract_syntax::Span::at(e.name.line, e.name.col, e.name.col, 0)))
                     })
                     .collect();
                 refused.extend(

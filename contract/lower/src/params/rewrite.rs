@@ -194,12 +194,7 @@ struct At {
 const PLAIN: At = At {
     glued: (false, false),
     quote: None,
-    span: Span {
-        line: 0,
-        col: 0,
-        end_col: 0,
-        source_id: 0,
-    },
+    span: Span::at(0, 0, 0, 0),
     value: true,
     quoted: false,
 };

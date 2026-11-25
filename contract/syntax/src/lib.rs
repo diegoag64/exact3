@@ -65,7 +65,9 @@ pub use test_steps::{CallFailure, FetchFailure};
 pub use walk::{Binds, Walk};
 
 /// A token range in one source file. Lines and byte columns are 1-based.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, PartialOrd, Ord)]
+/// Expression extents describe nodes in the parsed file.
+/// The expression occurrence carried by a rewritten span is unspecified.
+#[derive(Clone, Copy, Default)]
 pub struct Span {
     /// Line.
     pub line: u32,
@@ -75,17 +77,69 @@ pub struct Span {
     pub end_col: u32,
     /// File identity assigned by the loader; zero for a standalone source.
     pub source_id: u32,
+    // Source-local ID assigned by the parser.
+    expression: Option<std::num::NonZeroU32>,
 }
 
 impl Span {
-    /// An empty position in a standalone source.
-    pub const fn point(line: u32, col: u32) -> Self {
+    /// A range at explicit token coordinates without an authored expression extent.
+    pub const fn at(line: u32, col: u32, end_col: u32, source_id: u32) -> Self {
         Self {
             line,
             col,
-            end_col: col,
-            source_id: 0,
+            end_col,
+            source_id,
+            expression: None,
         }
+    }
+
+    /// An empty position in a standalone source.
+    pub const fn point(line: u32, col: u32) -> Self {
+        Self::at(line, col, col, 0)
+    }
+
+    /// This token's diagnostic coordinates, without an expression extent.
+    pub(crate) fn token(self) -> Self {
+        Self {
+            expression: None,
+            ..self
+        }
+    }
+
+    fn coordinates(self) -> (u32, u32, u32, u32) {
+        (self.line, self.col, self.end_col, self.source_id)
+    }
+}
+
+impl std::fmt::Debug for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Span")
+            .field("line", &self.line)
+            .field("col", &self.col)
+            .field("end_col", &self.end_col)
+            .field("source_id", &self.source_id)
+            .finish()
+    }
+}
+impl PartialEq for Span {
+    fn eq(&self, other: &Self) -> bool {
+        self.coordinates() == other.coordinates()
+    }
+}
+impl Eq for Span {}
+impl PartialOrd for Span {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Span {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.coordinates().cmp(&other.coordinates())
+    }
+}
+impl std::hash::Hash for Span {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.coordinates().hash(state);
     }
 }
 

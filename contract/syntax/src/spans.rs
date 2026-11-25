@@ -106,7 +106,7 @@ macro_rules! structs {
     )* };
 }
 structs! {
-    NameSpans { extents, names, sources }
+    NameSpans { extents, names, sources, expressions }
     File { names, routes, uses, fonts, sounds, shapes, styles, decorations, decoration_scopes, atoms, atom_scopes, keyframes, timelines, color_profiles, theme, design, package_designs, library, library_packages, fns, sources, modules, tests, properties, launch, components, members, deferred }
     KeyframesDecl { name, frames, span }
     TimelineDecl { name, span }
@@ -157,6 +157,23 @@ structs! {
     Action { name, params, body, span }
     Task { name, kind, gate, key, timer, options, span }
     Attr { name, value, span, written }
+}
+
+impl VisitSpans for ExpressionRanges {
+    fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
+        for (id, mut ranges) in std::mem::take(&mut self.0) {
+            ranges.visit_spans(visit);
+            let id = if let Some((start, _)) = ranges.first() {
+                start.source_id
+            } else {
+                // Expressionless files still reserve their source IDs for merges.
+                let mut start = Span::at(1, 1, 1, id);
+                visit(&mut start);
+                start.source_id
+            };
+            self.0.insert(id, ranges);
+        }
+    }
 }
 
 macro_rules! record_variants {

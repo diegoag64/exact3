@@ -145,12 +145,8 @@ impl Queue {
             self.resolutions += 1;
         }
         let name = &names.resolve(name).ok()?.name;
-        let span = contract_syntax::Span {
-            line: name.line,
-            col: name.col,
-            end_col: name.col + name.value.len() as u32,
-            source_id: 0,
-        };
+        let span =
+            contract_syntax::Span::at(name.line, name.col, name.col + name.value.len() as u32, 0);
         Some(Target::Design(path.clone(), span))
     }
 

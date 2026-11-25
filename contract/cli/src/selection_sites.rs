@@ -26,6 +26,10 @@ impl SourceMap {
 
     pub(super) fn selection_range(&self, span: Span) -> Result<Value, String> {
         let end = self.sites.extents.get(&span).copied().unwrap_or(span);
+        self.selection_token_range(span, end)
+    }
+
+    fn selection_token_range(&self, span: Span, end: Span) -> Result<Value, String> {
         let path = self
             .sources
             .home(span.source_id as usize)
@@ -54,7 +58,17 @@ impl SourceMap {
                 .iter()
                 .map(|s| self.selection_range(*s))
                 .collect::<Result<Vec<_>, _>>()?;
-            let inputs=s.inputs.iter().map(|(name,span,code)| Ok(json!({"name":name,"range":self.selection_range(*span)?,"code":[code.offset,code.len]}))).collect::<Result<Vec<_>,String>>()?;
+            let inputs = s
+                .inputs
+                .iter()
+                .map(|(name, (first, last), code)| {
+                    Ok(json!({
+                        "name": name,
+                        "range": self.selection_token_range(*first, *last)?,
+                        "code": [code.offset, code.len],
+                    }))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             rows.insert(s.key.to_string(),json!({"candidates":candidates,"winner":[s.winner.offset,s.winner.len],"guards":s.guards.iter().map(|c|[c.offset,c.len]).collect::<Vec<_>>(),"inputs":inputs}));
         }
         let legacy = !rows.is_empty()
@@ -185,17 +199,16 @@ impl SourceMap {
             })
             .map_err(|e| format!("{e:?}"))?;
             let range = |line: u32, col: u32| {
-                self.selection_range(Span {
-                    source_id: source as u32,
+                self.selection_range(Span::at(
                     line,
                     col,
-                    end_col: text
-                        .lines()
+                    text.lines()
                         .nth(line as usize - 1)
                         .ok_or("missing token line")?
                         .len() as u32
                         + 1,
-                })
+                    source as u32,
+                ))
             };
             for (id, p) in plan.theme.iter().enumerate() {
                 let name = plan.str(p.name);

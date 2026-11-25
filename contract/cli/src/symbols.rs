@@ -831,10 +831,12 @@ impl<'a> Resolver<'a> {
                     lets += 1;
                 }
                 Stmt::Assign { target, expr, span } => {
-                    let span = Span {
-                        end_col: span.col + target.len() as u32,
-                        ..*span
-                    };
+                    let span = Span::at(
+                        span.line,
+                        span.col,
+                        span.col + target.len() as u32,
+                        span.source_id,
+                    );
                     self.target(&["state", "mutation"], target, span);
                     self.expr(expr);
                 }

@@ -16,13 +16,44 @@ impl Parser<'_> {
             .insert(span, end.map_or(span, |t| t.span));
     }
 
+    pub(super) fn view_block(&mut self) -> R<Vec<Node>> {
+        if matches!(self.peek_kind(), TokenKind::Indent) {
+            self.next();
+            self.view_rest()
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn view_rest(&mut self) -> R<Vec<Node>> {
+        let mut out = Vec::new();
+        // Push into the destination directly to keep a large Node result off
+        // each recursive frame.
+        while self.block_more() {
+            self.node(&mut out)?;
+        }
+        Ok(out)
+    }
+
+    fn required_view(&mut self, span: Span, construct: &str) -> R<Vec<Node>> {
+        let body = self.view_block()?;
+        if body.is_empty() {
+            return Err(SyntaxError {
+                id: "syntax-empty-block",
+                message: format!("`{construct}` needs a non-empty indented body"),
+                span,
+            });
+        }
+        Ok(body)
+    }
+
     /// `if cond`, with `else if` and `else` as an action's (@ref LLP 1116.015 D1).
     #[inline(never)]
-    pub(super) fn node_if(&mut self, span: Span) -> R<Node> {
+    pub(super) fn node_if(&mut self, span: Span, out: &mut Vec<Node>) -> R<()> {
         self.next();
         let cond = self.expr()?;
         self.newline()?;
-        let then = self.required_block(span, "if", |p| p.node())?;
+        let then = self.required_view(span, "if")?;
         let mut otherwise = Vec::new();
         if self.at_ident("else") {
             self.next();
@@ -30,27 +61,28 @@ impl Parser<'_> {
             if self.at_ident("if") || self.at_ident("when") {
                 let retired = self.at_ident("when");
                 let first = self.retired.len();
-                otherwise = vec![self.node()?];
+                self.node(&mut otherwise)?;
                 if retired {
                     self.retired[first].id = "syntax-else-keyword";
                 }
             } else {
                 self.after_else("if")?;
-                otherwise = self.required_block(span, "else", |p| p.node())?;
+                otherwise = self.required_view(span, "else")?;
             }
         }
         self.record_extent(span);
-        Ok(Node::When {
+        out.push(Node::When {
             tag: 0,
             cond,
             then,
             otherwise,
             span,
-        })
+        });
+        Ok(())
     }
     /// `for x in xs key=…`, or `for x, i in xs key=…` (@ref LLP 1116.015 D1).
     #[inline(never)]
-    pub(super) fn node_for(&mut self, span: Span) -> R<Node> {
+    pub(super) fn node_for(&mut self, span: Span, out: &mut Vec<Node>) -> R<()> {
         self.next();
         let var = self.named_ident(span)?;
         let index = if self.at_punct(",") {
@@ -76,9 +108,9 @@ impl Parser<'_> {
         self.expect_punct("=")?;
         let key = self.expr()?;
         self.newline()?;
-        let body = self.block(|p| p.node())?;
+        let body = self.view_block()?;
         self.record_extent(span);
-        Ok(Node::Each {
+        out.push(Node::Each {
             tag: 0,
             var,
             index,
@@ -86,10 +118,11 @@ impl Parser<'_> {
             key,
             body,
             span,
-        })
+        });
+        Ok(())
     }
     #[inline(never)]
-    pub(super) fn node_match(&mut self, span: Span) -> R<Node> {
+    pub(super) fn node_match(&mut self, span: Span, out: &mut Vec<Node>) -> R<()> {
         self.next();
         let subject = self.expr()?;
         self.newline()?;
@@ -113,12 +146,12 @@ impl Parser<'_> {
                             if some.is_some() {
                                 return duplicate("match arm", "some", case_span, span);
                             }
-                            some = Some((var, self.block(|p| p.node())?));
+                            some = Some((var, self.view_block()?));
                         } else {
                             if none.is_some() {
                                 return duplicate("match arm", "none", case_span, span);
                             }
-                            none = Some(self.block(|p| p.node())?);
+                            none = Some(self.view_block()?);
                         }
                     }
                 }
@@ -135,13 +168,14 @@ impl Parser<'_> {
             span,
         })?;
         self.record_extent(span);
-        Ok(Node::Match {
+        out.push(Node::Match {
             tag: 0,
             subject,
             some,
             none,
             span,
-        })
+        });
+        Ok(())
     }
 
     #[inline(never)]
@@ -183,22 +217,23 @@ impl Parser<'_> {
         )
     }
     #[inline(never)]
-    pub(super) fn node_use(&mut self, word: String, span: Span) -> R<Node> {
+    pub(super) fn node_use(&mut self, word: String, span: Span, out: &mut Vec<Node>) -> R<()> {
         self.next();
         self.expect_punct("(")?;
         let args = self.named_args()?;
         self.newline()?;
-        let children = self.block(|p| p.node())?;
+        let children = self.view_block()?;
         self.record_extent(span);
-        Ok(Node::Use {
+        out.push(Node::Use {
             name: word,
             args,
             children,
             span,
-        })
+        });
+        Ok(())
     }
     #[inline(never)]
-    pub(super) fn node_element(&mut self, word: String, span: Span) -> R<Node> {
+    pub(super) fn node_element(&mut self, word: String, span: Span, out: &mut Vec<Node>) -> R<()> {
         self.next();
         let mut positional = Vec::new();
         let mut attrs = Vec::new();
@@ -223,7 +258,7 @@ impl Parser<'_> {
                 self.attr_line(&mut positional, &mut attrs, true)?;
                 self.newline()?;
             }
-            children = self.block_rest(|p| p.node())?;
+            children = self.view_rest()?;
         }
         // LLP 1017.001's primary button argument is its visible text
         // child, not a prop on the pressable itself. Keeping it as a
@@ -247,14 +282,15 @@ impl Parser<'_> {
         }
         let tag = heading(word, span, &mut attrs)?;
         self.record_extent(span);
-        Ok(Node::Element {
+        out.push(Node::Element {
             tag,
             positional,
             attrs,
             children,
             span,
             instance: 0,
-        })
+        });
+        Ok(())
     }
 }
 

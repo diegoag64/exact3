@@ -54,6 +54,8 @@ pub struct Sites {
     /// The development evaluator's plan, absent when no choice needs it.
     pub selection_program: Option<exact_plan::Plan>,
     pub(crate) pending: Vec<crate::selection::Pending>,
+    #[cfg(test)]
+    pub(crate) authored_attribute_entries: usize,
     /// Authored attribute arms, independent from declaration choices.
     pub attribute_arms: Vec<crate::AttributeArms>,
     /// Arm evaluator code appended to the declaration evaluator or the release plan.
@@ -251,6 +253,8 @@ impl Sites {
             attribute_arms: Vec::new(),
             arm_program: Vec::new(),
             pending: Vec::new(),
+            #[cfg(test)]
+            authored_attribute_entries: 0,
             extents: file.names.extents.clone(),
             instances: ex.instances.clone(),
             regions: Vec::new(),

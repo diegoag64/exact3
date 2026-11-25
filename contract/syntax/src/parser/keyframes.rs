@@ -62,17 +62,7 @@ impl Parser<'_> {
                 };
                 p.next();
                 p.unquoted_percent(&aname)?;
-                let value = match p.expr()? {
-                    // `-8` is a literal to anyone writing a keyframe.
-                    Expr::Unary(UnOp::Neg, inner, span) if matches!(*inner, Expr::Number(..)) => {
-                        let Expr::Number(n, at) = *inner else {
-                            unreachable!()
-                        };
-                        let end_col = if at.line == span.line { at.end_col } else { span.end_col };
-                        Expr::Number(-n, Span { end_col, ..span })
-                    }
-                    other => other,
-                };
+                let value = p.attr_value()?;
                 // `rotate=-2deg`: a unit makes it a string, as on an element.
                 p.unquoted_unit(&aname, &value)?;
                 // A palette function (`color=accent()`, `color=tone("strong",

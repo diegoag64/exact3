@@ -44,12 +44,7 @@ impl SourceMap {
                         .ok_or("a token's source line is absent")?
                         .len() as u32
                         + 1;
-                    let span = Span {
-                        source_id: source as u32,
-                        line,
-                        col,
-                        end_col: end,
-                    };
+                    let span = Span::at(line, col, end, source as u32);
                     rows.push((6, ((index as u64) << 32) | link as u64, span, span));
                 }
             }

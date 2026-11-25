@@ -1075,12 +1075,7 @@ mod tests {
     /// literal; in an app, in what lowering judges them with, their fonts.)
     #[test]
     fn a_style_row_is_judged_per_element_and_refused_once() {
-        let row = Span {
-            line: 2,
-            col: 3,
-            end_col: 9,
-            source_id: 0,
-        };
+        let row = Span::at(2, 3, 9, 0);
         let at = |element: u32, value: &str| Row {
             attr: Attr {
                 name: "padding".into(),

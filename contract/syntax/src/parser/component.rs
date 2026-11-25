@@ -143,11 +143,14 @@ impl Parser<'_> {
                             let mut provides = Vec::new();
                             let mut names = std::collections::HashMap::new();
                             for b in self.block(|p| {
+                                let start = p.pos;
                                 let (name, span) = p.ident()?;
                                 let expr = if p.eat_punct("=") {
                                     p.expr()?
                                 } else {
-                                    Expr::Ident(name.clone(), span)
+                                    let mut read = Expr::Ident(name.clone(), span);
+                                    p.record_expression(start, &mut read);
+                                    read
                                 };
                                 p.newline()?;
                                 Ok(Binding { name, expr, span })
@@ -185,7 +188,7 @@ impl Parser<'_> {
                         "view" => {
                             self.next();
                             self.newline()?;
-                            c.view = self.block(|p| p.node())?;
+                            c.view = self.view_block()?;
                             // `part=` is the anatomy's, never a node's (LLP 1139 D2).
                             c.anatomy.marks = crate::anatomy::take_marks(&mut c.view);
                         }

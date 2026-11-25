@@ -15,6 +15,28 @@ const MAX_NESTING: u32 = 64;
 const MAX_TREE_DEPTH: usize = 100;
 
 impl Parser<'_> {
+    #[inline(never)]
+    pub(super) fn record_expression(&mut self, start: usize, expr: &mut Expr) {
+        let range = (self.tokens[start].span, self.tokens[self.pos - 1].span);
+        if let Some(id) = expr.expression_id() {
+            self.expression_ranges[id.get() as usize - 1] = range;
+        } else {
+            #[cfg(test)]
+            let capacity = self.expression_ranges.capacity();
+            self.expression_ranges.push(range);
+            #[cfg(test)]
+            if self.expression_ranges.capacity() != capacity {
+                self.expression_work += self.expression_ranges.len() - 1;
+            }
+            let id = u32::try_from(self.expression_ranges.len()).expect("source expression limit");
+            expr.mark_expression(std::num::NonZeroU32::new(id).unwrap());
+        }
+        #[cfg(test)]
+        {
+            self.expression_work += 1;
+        }
+    }
+
     pub(super) fn expr(&mut self) -> R<Expr> {
         self.nest()?;
         let e = self.ternary();
@@ -51,6 +73,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn ternary(&mut self) -> R<Expr> {
+        let start = self.pos;
         let cond = self.binary(0)?;
         if self.eat_punct("?") {
             // `x ?? d`, `x?.f`: TypeScript's absence, which Contract spells as an option.
@@ -85,17 +108,15 @@ impl Parser<'_> {
             let b = self.expr()?;
             let span = cond.span();
             self.built(below.max(self.last), span)?;
-            return Ok(Expr::Ternary(
-                Box::new(cond),
-                Box::new(a),
-                Box::new(b),
-                span,
-            ));
+            let mut expr = Expr::Ternary(Box::new(cond), Box::new(a), Box::new(b), span);
+            self.record_expression(start, &mut expr);
+            return Ok(expr);
         }
         Ok(cond)
     }
 
     pub(super) fn binary(&mut self, min_prec: u8) -> R<Expr> {
+        let start = self.pos;
         let mut left = self.unary()?;
         let mut depth = self.last;
         loop {
@@ -135,6 +156,7 @@ impl Parser<'_> {
             self.built(depth.max(self.last), span)?;
             depth = self.last;
             left = Expr::Binary(op, Box::new(left), Box::new(right), span);
+            self.record_expression(start, &mut left);
         }
         self.last = depth;
         Ok(left)
@@ -149,17 +171,22 @@ impl Parser<'_> {
         } else {
             return self.postfix();
         };
+        let start = self.pos;
         let span = self.next().span;
         self.nest()?;
         let e = self.unary();
         self.depth -= 1;
         let e = e?;
         self.built(self.last, span)?;
-        Ok(Expr::Unary(op, Box::new(e), span))
+        let mut expr = Expr::Unary(op, Box::new(e), span);
+        self.record_expression(start, &mut expr);
+        Ok(expr)
     }
 
     pub(super) fn postfix(&mut self) -> R<Expr> {
+        let start = self.pos;
         let mut e = self.primary()?;
+        self.record_expression(start, &mut e);
         loop {
             let (last, next) = (self.tokens[self.pos - 1].span, self.peek().span);
             if next.line == last.line {
@@ -193,6 +220,7 @@ impl Parser<'_> {
                     self.built(below.max(self.last), span)?;
                     self.methods.push((field.clone(), span, self.in_block));
                     e = Expr::Call(field, args, span);
+                    self.record_expression(start, &mut e);
                     continue;
                 }
                 return Err(SyntaxError {
@@ -214,6 +242,7 @@ impl Parser<'_> {
             } else {
                 Expr::Member(Box::new(e), field, span)
             };
+            self.record_expression(start, &mut e);
         }
         Ok(e)
     }
@@ -413,6 +442,7 @@ impl Parser<'_> {
 
     /// An arrow function: its parameters, `=>`, and one expression.
     pub(super) fn arrow(&mut self) -> R<Expr> {
+        let start = self.pos;
         let span = self.peek().span;
         let mut params = Vec::new();
         if self.eat_punct("(") {
@@ -437,11 +467,13 @@ impl Parser<'_> {
             });
         }
         self.built(self.last, span)?;
-        Ok(Expr::Arrow {
+        let mut expr = Expr::Arrow {
             params,
             body: Box::new(body),
             span,
-        })
+        };
+        self.record_expression(start, &mut expr);
+        Ok(expr)
     }
 
     pub(super) fn template(&mut self, raw: &str, span: Span) -> R<Expr> {
@@ -503,17 +535,30 @@ impl Parser<'_> {
                 in_block: self.in_block,
                 ..Parser::new(tokens)
             };
-            let e = sub.expr()?;
+            let mark = self.expression_ranges.len();
+            std::mem::swap(&mut self.expression_ranges, &mut sub.expression_ranges);
+            let result = sub.expr();
+            std::mem::swap(&mut self.expression_ranges, &mut sub.expression_ranges);
+            if result.is_err() {
+                self.expression_ranges.truncate(mark);
+            }
+            let e = result?;
             self.free.append(&mut sub.free);
             self.retired.append(&mut sub.retired);
             self.edits.append(&mut sub.edits);
             self.methods.append(&mut sub.methods);
             deepest = deepest.max(sub.last);
             if !matches!(sub.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
+                self.expression_ranges.truncate(mark);
                 return sub.err("syntax-template-expr", "unexpected token in `${…}`");
             }
-            self.names.names.extend(sub.names.names);
-            self.names.sources.extend(sub.names.sources);
+            #[cfg(test)]
+            {
+                self.expression_work += sub.expression_work;
+            }
+            self.names
+                .extend(sub.names)
+                .expect("interpolations declare no source units");
             parts.push(TemplatePart::Expr(e));
             pos += 2 + end + 1;
         }
@@ -522,5 +567,65 @@ impl Parser<'_> {
         }
         self.built(deepest, span)?;
         Ok(Expr::Template(parts, span))
+    }
+}
+
+#[cfg(test)]
+mod extent_work {
+    use super::*;
+
+    fn within_limit(count: usize, work: usize) -> bool {
+        work <= 4 * count + 1
+    }
+
+    fn merge_accumulated_ranges(
+        names: &NameSpans,
+        parts: &[TemplatePart],
+        mut work: usize,
+    ) -> usize {
+        let mut retained = std::collections::BTreeMap::new();
+        for part in parts {
+            let TemplatePart::Expr(expr) = part else {
+                panic!("expected an interpolation");
+            };
+            let (first, last) = names.expression(expr).unwrap();
+            let mut incoming = std::collections::BTreeMap::from([(first, last)]);
+            if !retained.is_empty() {
+                work += retained.len() + incoming.len();
+            }
+            retained.append(&mut incoming);
+        }
+        work
+    }
+
+    #[test]
+    fn interpolation_extent_work_is_proportional_to_input() {
+        let mut over = Vec::new();
+        for count in [10, 100, 1_000] {
+            let input = format!("fn f(): string = `{}`\n", "${(0)}".repeat(count));
+            let started = std::time::Instant::now();
+            let tokens = Lexer::tokenize(&input, 1).unwrap();
+            let mut parser = Parser::for_file(tokens, &input);
+            let file = parser.file().unwrap();
+            let Expr::Template(parts, _) = &file.fns[0].body else {
+                panic!("expected a template");
+            };
+            assert_eq!(parts.len(), count);
+            let work = parser.expression_work;
+            eprintln!(
+                "{count} interpolations, {work} extent operations, {:?}",
+                started.elapsed()
+            );
+            if !within_limit(count, work) {
+                over.push((count, work));
+            }
+            let excess = merge_accumulated_ranges(&file.names, parts, work);
+            assert!(
+                !within_limit(count, excess),
+                "the old merge must exceed the work bound"
+            );
+            eprintln!("retained merge of {excess} operations refused");
+        }
+        assert!(over.is_empty(), "extent work exceeds 4N + 1 at {over:?}");
     }
 }

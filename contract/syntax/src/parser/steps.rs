@@ -1271,23 +1271,44 @@ impl Parser<'_> {
                             self.next();
                             StateComparison::In
                         } else {
-                            return self.err("syntax-expected-step", "`expect state` takes `==`, `>=`, `<=`, or `in`");
+                            return self.err(
+                                "syntax-expected-step",
+                                "`expect state` takes `==`, `>=`, `<=`, or `in`",
+                            );
                         };
-                        let value = match comparison {
-                            StateComparison::AtLeast | StateComparison::AtMost => Expr::Number(self.step_number("a numeric bound")?, span),
+                        let start = self.pos;
+                        let mut value = match comparison {
+                            StateComparison::AtLeast | StateComparison::AtMost => {
+                                Expr::Number(self.step_number("a numeric bound")?, span)
+                            }
                             StateComparison::In => {
                                 let mut values = vec![self.state_literal()?];
-                                while !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof) {
+                                while !matches!(
+                                    self.peek_kind(),
+                                    TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+                                ) {
                                     values.push(self.state_literal()?);
                                 }
                                 Expr::List(values, span)
                             }
                             StateComparison::Equal => self.state_literal()?,
                         };
-                        if !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof) {
-                            return self.err("syntax-expected-step", "`expect state` compares literals, not expressions");
+                        if !matches!(
+                            self.peek_kind(),
+                            TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+                        ) {
+                            return self.err(
+                                "syntax-expected-step",
+                                "`expect state` compares literals, not expressions",
+                            );
                         }
-                        Step::ExpectState { name, comparison, value, span }
+                        self.record_expression(start, &mut value);
+                        Step::ExpectState {
+                            name,
+                            comparison,
+                            value,
+                            span,
+                        }
                     }
                     other => {
                         // A field expectation uses `expect state`, not `expect value`.
@@ -1418,28 +1439,32 @@ fn iso_date(s: &str) -> bool {
 
 impl Parser<'_> {
     fn state_literal(&mut self) -> R<Expr> {
+        let start = self.pos;
         let span = self.peek().span;
-        if self.at_punct("-") || matches!(self.peek_kind(), TokenKind::Number(_)) {
-            return self
-                .step_number("a literal number")
-                .map(|n| Expr::Number(n, span));
-        }
-        let token = self.next();
-        match token.kind {
-            TokenKind::Str(value) => Ok(Expr::Str(value, span)),
-            TokenKind::Ident(word) if word == "true" || word == "false" => {
-                Ok(Expr::Bool(word == "true", span))
+        let mut value = if self.at_punct("-") || matches!(self.peek_kind(), TokenKind::Number(_)) {
+            Expr::Number(self.step_number("a literal number")?, span)
+        } else {
+            match self.next().kind {
+                TokenKind::Str(value) => Expr::Str(value, span),
+                TokenKind::Ident(word) if word == "true" || word == "false" => {
+                    Expr::Bool(word == "true", span)
+                }
+                TokenKind::Ident(word) if word == "none" => Expr::None(span),
+                TokenKind::Punct("[") => {
+                    self.expect_punct("]")?;
+                    Expr::List(Vec::new(), span)
+                }
+                _ => {
+                    return Err(SyntaxError {
+                        id: "syntax-expected-step",
+                        message: "`expect state` takes a number, a string, a bool, `none`, or `[]`"
+                            .into(),
+                        span,
+                    });
+                }
             }
-            TokenKind::Ident(word) if word == "none" => Ok(Expr::None(span)),
-            TokenKind::Punct("[") => {
-                self.expect_punct("]")?;
-                Ok(Expr::List(Vec::new(), span))
-            }
-            _ => Err(SyntaxError {
-                id: "syntax-expected-step",
-                message: "`expect state` takes a number, a string, a bool, `none`, or `[]`".into(),
-                span,
-            }),
-        }
+        };
+        self.record_expression(start, &mut value);
+        Ok(value)
     }
 }

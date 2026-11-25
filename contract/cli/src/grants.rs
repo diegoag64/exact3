@@ -198,7 +198,7 @@ pub(crate) fn check(file: &File, root: &Path, strings: Option<&Strings>) -> Vec<
                 id: "grant-missing".into(),
                 file: Some(path.into_boxed_path()),
                 ..warn(
-                    Span { line, col: 0, end_col: 0, source_id: 0 },
+                    Span::at(line, 0, 0, 0),
                     format!("`{call}` from @exact/child-process starts only a program a `process.spawn` line names, and no file of the app's data module has one: add a line for each program, such as `{grant}` or `process.spawn /usr/bin/tar`, to the app's grants"),
                 )
             });

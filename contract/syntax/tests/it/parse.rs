@@ -385,23 +385,8 @@ fn a_leading_byte_order_mark_keeps_source_byte_columns() {
         let src = format!("\u{feff}component App{ending}  view{ending}    text \"x\"{ending}");
         let file = contract_syntax::parse_source(&src, 7).unwrap();
         assert_eq!(file.components[0].name, "App");
-        let tokens = Lexer::tokenize_at(
-            &src,
-            Span {
-                source_id: 7,
-                ..Span::point(1, 1)
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            tokens[0].span,
-            Span {
-                line: 1,
-                col: 4,
-                end_col: 13,
-                source_id: 7
-            }
-        );
+        let tokens = Lexer::tokenize_at(&src, Span::at(1, 1, 1, 7)).unwrap();
+        assert_eq!(tokens[0].span, Span::at(1, 4, 13, 7));
         for token in tokens.iter().filter(|t| t.span.col < t.span.end_col) {
             let line = src.lines().nth(token.span.line as usize - 1).unwrap();
             assert!(

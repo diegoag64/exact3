@@ -472,12 +472,7 @@ impl Lowerer<'_> {
                 .get(line.saturating_sub(1) as usize)
                 .copied()
                 .unwrap_or_default(),
-            Origin::File(source_id) => Span {
-                line,
-                col,
-                end_col: col,
-                source_id: *source_id,
-            },
+            Origin::File(source_id) => Span::at(line, col, col, *source_id),
         }
     }
 
@@ -832,11 +827,13 @@ pub(crate) fn theme_decl(file: &File) -> Option<contract_syntax::ThemeDecl> {
     let source = file.design.as_ref()?;
     let design = forma::parse(&source.text).ok()?;
     // Each at its place in the design file.
-    let at = |t: &forma::At<String>| Span {
-        line: t.line,
-        col: t.col,
-        end_col: t.col + t.value.len() as u32,
-        source_id: source.source_id,
+    let at = |t: &forma::At<String>| {
+        Span::at(
+            t.line,
+            t.col,
+            t.col + t.value.len() as u32,
+            source.source_id,
+        )
     };
     let entries = design
         .tokens

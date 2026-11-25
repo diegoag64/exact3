@@ -100,7 +100,16 @@ pub(crate) fn rows_mapped<'s>(
                             None=>crate::selection::Choice::unwritten(s.span),
                         }
                     };
-                    choices.insert(s.name.clone(), crate::selection::Choice::choose((**cond).clone(),choice(&sa,&va),choice(&sb,&vb),None)?);
+                    choices.insert(
+                        s.name.clone(),
+                        crate::selection::Choice::choose(
+                            (**cond).clone(),
+                            choice(&sa, &va),
+                            choice(&sb, &vb),
+                            None,
+                            Some(c.span),
+                        )?,
+                    );
                 }
                 // The same literal on both sides is that literal: what lets
                 // a shared `font-family` be chosen.

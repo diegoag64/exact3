@@ -28,12 +28,7 @@ pub(crate) fn read(
     origin: &crate::resolve::Origin,
     consulted: &mut Vec<std::path::PathBuf>,
 ) -> Result<File, Refusal> {
-    let span = Span {
-        line: 1,
-        col: 0,
-        end_col: 0,
-        source_id,
-    };
+    let span = Span::at(1, 0, 0, source_id);
     let refuse = |message: String| {
         (
             "contract-use-declaration",

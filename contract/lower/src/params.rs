@@ -101,11 +101,13 @@ pub fn design_tokens(design: &contract_syntax::DesignSource) -> (Vec<ParamToken>
         let declared: Vec<&str> = c.params.iter().map(|p| p.name.value.as_str()).collect();
         let named = |n: &str| declared.contains(&n).then(|| token_name(&identity, n));
         for p in &c.params {
-            let span = |at: &exact_forma::At<String>| Span {
-                line: at.line,
-                col: at.col,
-                end_col: at.col + at.value.len() as u32,
-                source_id: design.source_id,
+            let span = |at: &exact_forma::At<String>| {
+                Span::at(
+                    at.line,
+                    at.col,
+                    at.col + at.value.len() as u32,
+                    design.source_id,
+                )
             };
             let mut bad = Vec::new();
             let default = rewrite::plain(&p.value.value, &named, &mut bad);
@@ -648,12 +650,7 @@ pub fn written_ranges(
         exact_forma::check_design(probe, vocab).ok()
     };
     let errors = |t: &ParamToken, v: &exact_forma::At<String>, folding: &Folded| {
-        let span = Span {
-            line: v.line,
-            col: v.col,
-            end_col: v.col,
-            source_id: 0,
-        };
+        let span = Span::at(v.line, v.col, v.col, 0);
         folded_in(std::slice::from_ref(t), folding, &[], Some(span))
             .into_iter()
             .filter(|e| matches!(e.id, "forma-param-range" | "forma-range-unit"))
@@ -815,12 +812,7 @@ pub fn unknown(
                     "`{}` in the design's `params` block names no param of this app, so its value applies to nothing: was its declaring file moved or renamed (a new identity, D15)?",
                     entry.name.value
                 ),
-                span: Span {
-                    line: entry.name.line,
-                    col: entry.name.col,
-                    end_col: entry.name.col + entry.name.value.len() as u32,
-                    source_id,
-                },
+                span: Span::at(entry.name.line, entry.name.col, entry.name.col + entry.name.value.len() as u32, source_id),
             }),
             _ => None,
         })

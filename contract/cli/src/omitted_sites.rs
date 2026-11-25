@@ -61,17 +61,17 @@ impl SourceMap {
                             continue;
                         }
                         let range = |line: u32, col: u32| {
-                            self.selection_range(Span {
-                                source_id: *source as u32,
+                            self.selection_range(Span::at(
                                 line,
                                 col,
-                                end_col: self.sources.texts[*source]
+                                self.sources.texts[*source]
                                     .lines()
                                     .nth(line as usize - 1)
                                     .ok_or("missing omitted declaration")?
                                     .len() as u32
                                     + 1,
-                            })
+                                *source as u32,
+                            ))
                         };
                         json!({"token":name,"applying":self.selection_range(*applying)?,
                             "alias":range(token.name.line,token.name.col)?,"dial":dial.name.value,

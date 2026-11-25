@@ -115,10 +115,7 @@ impl Loader<'_> {
             } else {
                 format!("`{name}`, which serves a view the app places")
             };
-            let span = Span {
-                line: 1,
-                ..Span::default()
-            };
+            let span = Span::at(1, 0, 0, 0);
             let view_only = !imported && !self.cache.contains_key(&resolved.key);
             let unit = self.load_resolved(resolved, &described, span)?;
             for m in &mut self.units[unit].file.modules {

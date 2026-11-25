@@ -435,12 +435,7 @@ fn surface_warnings(surfaces: &contract::SurfaceFindings) {
             pass: "warning",
             id: "surface-declaration-stale".into(),
             message: ".shells/surfaces.json is older than this file: it names the arguments of the game's last GPU build; a web or native build rewrites it".into(),
-            span: contract_syntax::Span {
-                line: 1,
-                col: 1,
-                end_col: 1,
-                source_id: 0,
-            },
+            span: contract_syntax::Span::at(1, 1, 1, 0),
             file: Some(newer.as_path().into()),
             related: Box::new([]),
         };

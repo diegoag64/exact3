@@ -10,9 +10,12 @@ impl<'src> Parser<'src> {
             lines: Vec::new(),
             #[cfg(test)]
             spelling_work: SpellingWork::default(),
+            #[cfg(test)]
+            expression_work: 0,
             tokens,
             pos: 0,
             names: NameSpans::default(),
+            expression_ranges: Vec::new(),
             depth: 0,
             view_depth: 0,
             last: 0,
