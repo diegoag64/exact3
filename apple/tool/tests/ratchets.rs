@@ -607,6 +607,8 @@ fn compare_recorded_product(
         } else {
             eprintln!("{app}: matches the recorded control and product digests (LC_UUID excluded)");
         }
+    } else {
+        identity::check_stored_digest(app, &digest, recorded)?;
     }
     Ok(control_ledger)
 }

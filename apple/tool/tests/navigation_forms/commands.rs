@@ -142,6 +142,7 @@ fn image_dialog_commands_with_a_clock_and_scroller() -> Result<()> {
 #[test]
 #[ignore = "compares guard-only Back and UIKit's stock slide on an owned simulator"]
 fn guard_only_back_and_swipe_match_both_publications() -> Result<()> {
+    let started = std::time::Instant::now();
     let scratch = super::Scratch::create()?;
     build::prebuild(true)?;
     let source = include_str!("guard_only.contract");
@@ -173,17 +174,21 @@ fn guard_only_back_and_swipe_match_both_publications() -> Result<()> {
             )?;
             let map = product.bundle.parent().unwrap().join("link.map");
             let map = fs::read(map).map_err(|error| error.to_string())?;
+            let map = String::from_utf8_lossy(&map);
+            if !map.contains("GuardedNavigationController") {
+                return Err(format!("{name} must link its guarded navigation controller").into());
+            }
             let piece = if carrier == "image" {
                 "images_shown"
             } else {
                 "shown"
             };
             let archive = format!("/rust/aarch64-apple-ios-sim/release/libexact_apple_{piece}.a(");
-            if !String::from_utf8_lossy(&map).contains(&archive) {
+            if !map.contains(&archive) {
                 return Err(format!("{name} must link the base {piece} catalogue").into());
             }
             if carrier == "ordinary" && development {
-                for seed in ["premature-pop", "swipe", "no-animation"] {
+                for seed in ["premature-pop", "swipe", "no-animation", "stale-action"] {
                     profiles.push((format!("guard-only-{seed}"), product.identifier.clone()));
                 }
             }
@@ -191,6 +196,25 @@ fn guard_only_back_and_swipe_match_both_publications() -> Result<()> {
             products.push(product);
         }
     }
+    let stock = super::products::replace_once(source, " navigationBack=\"back\"", "")?;
+    let stock_source = scratch.0.join("stock.contract");
+    fs::write(&stock_source, stock).map_err(|error| error.to_string())?;
+    let stock = build::build_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "stock-back",
+        &stock_source,
+    )?;
+    let map = stock.bundle.parent().unwrap().join("link.map");
+    let map = fs::read(map).map_err(|error| error.to_string())?;
+    if String::from_utf8_lossy(&map).contains("GuardedNavigationController") {
+        return Err("stock Back must link a plain UINavigationController".into());
+    }
+    profiles.push(("stock-back".into(), stock.identifier.clone()));
+    products.push(stock);
     let device = exact_session_ios::IsolatedSimulator::create(
         &scratch.0,
         "guard-only-back",
@@ -204,7 +228,13 @@ fn guard_only_back_and_swipe_match_both_publications() -> Result<()> {
         .iter()
         .map(|(name, id)| (name.as_str(), id.as_str()))
         .collect();
-    super::journey::check(device.id(), &profiles, &scratch.0)
+    let result = super::journey::check(device.id(), &profiles, &scratch.0);
+    drop(device);
+    eprintln!(
+        "NAVIGATION FORMS GUARD DURATION: {:.3} s",
+        started.elapsed().as_secs_f64()
+    );
+    result
 }
 
 #[test]

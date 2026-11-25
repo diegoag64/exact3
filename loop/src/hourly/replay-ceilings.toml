@@ -47,6 +47,7 @@ grow = [
   [366, "The Navigation and Forms journey records stock, clean and Discard frames in both publications."],
   [3, "The asset, asset-bake, scene-text and derive rows extend the cold replay."],
   [1, "The lit crate and render core rows extend the cold replay."],
+  [288, "The Navigation and Forms row runs the guard-only Back test after the UIKit journey on the simulator path."],
 ]
 
 [shared_writers]

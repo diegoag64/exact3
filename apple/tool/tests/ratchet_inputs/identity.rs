@@ -325,6 +325,22 @@ pub fn digest(bytes: &[u8]) -> Comparison<String> {
     ))
 }
 
+pub(super) fn check_stored_digest(
+    app: &str,
+    digest: &str,
+    stored: &serde_json::Value,
+) -> Comparison<()> {
+    if matches!(app, "notes" | "images" | "list")
+        && stored["content_sha256"].as_str() != Some(digest)
+    {
+        return Err(format!(
+            "{app}: executable digest {digest} differs from the stored digest {}; set EXACT_IMAGE_MAIN_PRODUCTS to a separate current-main products.json with a {app} capture",
+            stored["content_sha256"]
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn measure(
     product: &exact_apple_tool::build::Product,
 ) -> Comparison<super::record_json::Measured> {

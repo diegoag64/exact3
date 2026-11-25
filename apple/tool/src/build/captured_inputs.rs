@@ -447,3 +447,7 @@ fn compile_clock_check_refuses_divergent_flags_and_archives() {
         .to_string()
         .contains("disagree with the plan clock selection"));
 }
+
+#[cfg(test)]
+#[path = "guard_selection_tests.rs"]
+mod guard_selection;

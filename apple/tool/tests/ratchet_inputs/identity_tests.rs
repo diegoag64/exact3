@@ -152,6 +152,39 @@ fn identical_executables_accept_renumbered_anonymous_labels() {
 }
 
 #[test]
+fn stored_unguarded_products_refuse_a_same_size_payload_change() {
+    let mut bytes = synthetic_executable();
+    let stored = serde_json::json!({
+        "content_sha256": digest(&bytes).unwrap(),
+    });
+    let product = exact_apple_tool::build::Product {
+        bundle: "synthetic/Hello.app".into(),
+        executable: "synthetic/Hello.app/Hello".into(),
+        identifier: "org.exact.synthetic".into(),
+        executable_bytes: bytes.len() as u64,
+        bundle_bytes: bytes.len() as u64,
+        ledger: Default::default(),
+    };
+    flip_uuid(&mut bytes);
+    for app in ["notes", "images", "list"] {
+        crate::compare_recorded_product(app, &product, &bytes, &stored, None).unwrap();
+    }
+    *bytes.last_mut().unwrap() ^= 1;
+    let incomplete = serde_json::json!({"navigation": {}});
+    for app in ["notes", "images", "list"] {
+        for control in [None, Some(&incomplete)] {
+            let error = crate::compare_recorded_product(app, &product, &bytes, &stored, control)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(app) && error.contains("EXACT_IMAGE_MAIN_PRODUCTS"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn device_identity_refuses_symbol_layout_and_payload_changes() {
     let before = format!("{MAP_HEADER}{MAIN_ROW}{ANON_ROWS}");
     for (case, after, change_bytes, messages) in [
