@@ -1,14 +1,15 @@
-prepare = 'cargo build --locked -p exact-web-bake && "${CARGO_TARGET_DIR:-$PWD/target}/debug/exact-web-bake" build apps/web-fixture/data web-fixture-rust-data countOtherLetters && cargo test --locked -p exact-web-bake --lib --bin exact-web-bake --test refusals --no-run'
+prepare = 'cargo build --locked -p exact-web-bake && cargo run --locked -p exact-web-bake -- build apps/web-fixture/data web-fixture-rust-data countOtherLetters && cargo test --locked -p exact-web-bake --lib --bin exact-web-bake --test refusals --no-run'
 check = '''
 case "${CARGO_TARGET_DIR:-}" in
     ""|/*) ;;
     *) export CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR" ;;
-esac
+esac &&
 cargo test --locked -p exact-web-bake --lib --bin exact-web-bake --test refusals
 '''
-# The scalar is the recorded Linux reading. Mac calibration is pending.
-measured_ms = 465
+# Processor readings are from Linux. Mac calibration is pending.
+measured_ms = 461
 budget_ms = 1000
+readings_ms = [430, 461, 445, 433, 441]
 
 gate = true
 

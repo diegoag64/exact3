@@ -18,6 +18,7 @@ const BUILD: &str = "web.rust-bake-build";
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
+    workspace_root: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -396,11 +397,21 @@ pub fn build(
     use sha2::{Digest, Sha256};
     let (source, edition) = package_selection(app, package, names)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let plan = std::env::var_os("EXACT_WEB_BAKE_PLAN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("plan"))
-        .canonicalize()
-        .map_err(build_error)?;
+    let (plan, workspace) = if let Some(path) = std::env::var_os("EXACT_WEB_BAKE_PLAN") {
+        let plan = PathBuf::from(path).canonicalize().map_err(build_error)?;
+        let workspace = metadata(&plan.join("Cargo.toml"))?.workspace_root;
+        (plan, workspace)
+    } else {
+        (
+            root.join("plan").canonicalize().map_err(build_error)?,
+            root.clone(),
+        )
+    };
+    let resolution = fs::read(workspace.join("Cargo.lock")).map_err(|error| {
+        build_error(format!(
+            "Cannot read the plan workspace's Cargo.lock: {error}. Generate that workspace's lockfile and try again"
+        ))
+    })?;
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target/web-bake"));
@@ -455,6 +466,9 @@ strip = true
         .as_bytes(),
     )
     .map_err(build_error)?;
+    // Cargo prunes the workspace resolution to this crate's dependency closure.
+    // Start from the same pins on every build while holding the artifact lock.
+    write_if_changed(&directory.join("Cargo.lock"), &resolution).map_err(build_error)?;
     // Launch from the workspace so the build keeps the hourly runner's assigned target.
     run(Command::new("cargo")
         .current_dir(&root)

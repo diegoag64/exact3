@@ -60,6 +60,7 @@ The gate reads these keys:
 - `prepare`: a command run before `check`. A preparation containing a recognized
   Cargo build or test runs unchanged under the build allowance; other preparation
   charges the unit. The complete command is one preparation action.
+  A blocking unit's `prepare` builds everything its `check` runs.
 - `measured_ms`: required on blocking rows, the largest of five process-tree user
   plus system time readings on the shared machine, excluding Cargo preparation.
 - `readings_ms`: the five readings written by `measure` into a unit file.

@@ -37,38 +37,20 @@ fn source_names(entry: &RustBakeEntry<'_>) -> BTreeSet<String> {
         .collect()
 }
 
-fn build_publications(
-    plans: impl IntoIterator<Item = Result<Plan, RustBakeRefusal>>,
-    mut build: impl FnMut(&BTreeSet<String>) -> Result<(), RustBakeRefusal>,
+fn build_app(
+    mut args: impl Iterator<Item = String>,
+    mut compile: impl FnMut(&Path, bool) -> Result<Plan, RustBakeRefusal>,
+    mut build: impl FnMut(&Path, &str, &BTreeSet<String>) -> Result<(), RustBakeRefusal>,
 ) -> Result<(), RustBakeRefusal> {
-    for plan in plans {
-        let plan = plan?;
-        match RustBakeEntry::new(&plan) {
-            Ok(entry) => build(&source_names(&entry))?,
-            // A plan with no source has no source to attach to the refusal.
-            Err(error) if error.id == "web.rust-bake-plan" && error.source.is_none() => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn build_app(mut args: impl Iterator<Item = String>) -> Result<(), RustBakeRefusal> {
     let usage = || protocol("Expected exact-web-bake build APP [PACKAGE SOURCE...]");
     let app = args.next().ok_or_else(usage)?;
     let app = Path::new(&app).canonicalize().map_err(protocol)?;
-    let work = Work::default();
-    let build = |package: &str, names: &BTreeSet<String>| {
-        selection::build(&app, package, names, &work)
-            .map(|_| ())
-            .map_err(convert)
-    };
     if let Some(package) = args.next() {
         let names: BTreeSet<_> = args.collect();
         if names.is_empty() {
             return Err(usage());
         }
-        return build(&package, &names);
+        return build(&app, &package, &names);
     }
     let manifest: Value =
         serde_json::from_reader(File::open(app.join("app.json")).map_err(protocol)?)
@@ -77,31 +59,75 @@ fn build_app(mut args: impl Iterator<Item = String>) -> Result<(), RustBakeRefus
         return Ok(());
     };
     let entry = app.join("app.contract");
-    let plans = [false, true].into_iter().map(|development| {
-        contract::compile_path_mapped_with_omissions(&entry, development)
-            .map(|(plan, _)| plan)
-            .map_err(protocol)
-    });
-    build_publications(plans, |names| build(package, names))
+    for development in [false, true] {
+        let plan = compile(&entry, development)?;
+        match RustBakeEntry::new(&plan) {
+            Ok(entry) => build(&app, package, &source_names(&entry))?,
+            // A plan with no source has no source to attach to the refusal.
+            Err(error) if error.id == "web.rust-bake-plan" && error.source.is_none() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
-#[cfg(test)]
+fn compile_publication(entry: &Path, development: bool) -> Result<Plan, RustBakeRefusal> {
+    contract::compile_path_mapped_with_omissions(entry, development)
+        .map(|(plan, _)| plan)
+        .map_err(protocol)
+}
+
 #[test]
-fn build_skips_release_without_data_and_prepares_development() {
-    let app =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web-fixture/data/app.contract");
-    let release = "component App\n  view\n    main\n      text \"No data\"\n";
-    let plans = [
-        contract::compile_path_source(&app, release).map_err(protocol),
-        contract::compile_path(&app).map_err(protocol),
-    ];
-    let mut selections = Vec::new();
-    build_publications(plans, |names| {
-        selections.push(names.clone());
-        Ok(())
-    })
+fn build_prepares_the_rust_sources_selected_in_each_publication_mode() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let app = directory.path().canonicalize().unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"name":"Mode selection","app":{"id":"org.exact.test.mode","name":"Mode selection"},"rust":{"module":{"package":"mode-data"}}}"#,
+    )
     .unwrap();
-    assert_eq!(selections, [BTreeSet::from(["countLetters".into()])]);
+    let entry = app.join("app.contract");
+    let no_data = "component App\n  view\n    main\n      text \"No data\"\n";
+    fs::write(&entry, no_data).unwrap();
+    let source = |name| {
+        format!(
+            "component App\n  resource answer = {name}(\"b\") as shape number\n  view\n    main\n      text \"${{answer}}\"\n",
+        )
+    };
+
+    for release in [None, Some("releaseAnswer")] {
+        let mut selections = Vec::new();
+        build_app(
+            [app.to_str().unwrap().to_owned()].into_iter(),
+            |path, development| {
+                assert_eq!(path, entry);
+                let selected = if development {
+                    Some("developmentAnswer")
+                } else {
+                    release
+                };
+                let text = selected.map_or_else(|| no_data.to_owned(), source);
+                contract::with_contract_texts(vec![(path.into(), text)], || {
+                    compile_publication(path, development)
+                })
+            },
+            |path, package, names| {
+                assert_eq!(path, app);
+                assert_eq!(package, "mode-data");
+                selections.push(names.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let expected: Vec<_> = release
+            .into_iter()
+            .chain(["developmentAnswer"])
+            .map(|name| BTreeSet::from([name.to_owned()]))
+            .collect();
+        assert_eq!(selections, expected);
+    }
 }
 
 fn plan(
@@ -171,7 +197,14 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
         Some("plan") => plan(&mut stdin, &mut stdout, args),
-        Some("build") => build_app(args),
+        Some("build") => {
+            let work = Work::default();
+            build_app(args, compile_publication, |app, package, names| {
+                selection::build(app, package, names, &work)
+                    .map(|_| ())
+                    .map_err(convert)
+            })
+        }
         _ => Err(protocol(
             "Expected exact-web-bake plan APP PACKAGE or build APP",
         )),

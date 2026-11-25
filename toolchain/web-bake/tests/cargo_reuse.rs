@@ -4,7 +4,7 @@ use std::{
     fs,
     io::Write,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
@@ -60,6 +60,26 @@ fn compilations(app: &Path) -> usize {
         .unwrap()
         .lines()
         .count()
+}
+
+fn generated_lock(target: &Path) -> PathBuf {
+    let cache = target.join("exact-web-bake");
+    let only_child = |directory: &Path| {
+        let mut children = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir());
+        let child = children.next().unwrap();
+        assert!(children.next().is_none(), "{directory:?}");
+        child
+    };
+    only_child(&only_child(&cache)).join("Cargo.lock")
+}
+
+fn registry_pins(lock: &str) -> impl Iterator<Item = (&str, &str)> {
+    lock.split("\n[[package]]\n")
+        .filter_map(|package| package.split_once("\nchecksum = "))
+        .map(|(identity, rest)| (identity, rest.lines().next().unwrap()))
 }
 
 #[test]
@@ -118,6 +138,14 @@ crate-type = ["cdylib"]
     let build_compilations = compilations(app);
     assert!(build_compilations > 0, "an empty target must compile");
     assert!(app.join("target/wasm32-unknown-unknown/release").is_dir());
+    let lock = generated_lock(&app.join("target"));
+    let resolution = fs::read_to_string(&lock).unwrap();
+    let (_, checksum) = registry_pins(&resolution).next().unwrap();
+    let stale = resolution.replacen(checksum, &format!("\"{}\"", "0".repeat(64)), 1);
+    assert_ne!(stale, resolution);
+    fs::write(&lock, stale).unwrap();
+    let workspace =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock")).unwrap();
 
     for development in [false, true] {
         let input = contract::compile_path_mapped_with_omissions(&contract_file, development)
@@ -130,6 +158,18 @@ crate-type = ["cdylib"]
         }
         let warm = plan(app, "target", &input);
         assert_eq!(compilations(app), 0, "plan after build ran rustc --emit");
+        let warm_lock = fs::read_to_string(&lock).unwrap();
+        assert_eq!(
+            warm_lock,
+            fs::read_to_string(generated_lock(&app.join("on-demand-target"))).unwrap()
+        );
+        assert!(registry_pins(&warm_lock).next().is_some());
+        for pin in registry_pins(&warm_lock) {
+            assert!(
+                registry_pins(&workspace).any(|entry| entry == pin),
+                "{pin:?}"
+            );
+        }
         assert_eq!(
             warm, ordinary,
             "plan output changed for development={development}"
