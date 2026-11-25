@@ -9,3 +9,6 @@ mod read_after_write;
 
 #[path = "control_names.rs"]
 mod control_names;
+
+#[path = "behavior/conditional_attribute_selection.rs"]
+mod conditional_attribute_selection;

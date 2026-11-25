@@ -911,13 +911,19 @@ impl Lowerer<'_> {
         self.data_row(tag, expanded, scope, locals, &mut bindings, &mut origins);
         // Two bindings for one row — a style's and the node's own, a
         // tag's fixed row and an attribute — the last one wins.
+        let mut competing = std::collections::BTreeSet::new();
         if bindings.len() > 1 {
             let mut seen: BTreeMap<(u8, u16), usize> = BTreeMap::new();
             let mut unique = 0;
             for index in 0..bindings.len() {
                 let b = &bindings[index];
                 let target = match seen.get(&(b.kind as u8, b.id)) {
-                    Some(&i) => i,
+                    Some(&i) => {
+                        if self.authored_choices.is_some() && b.kind == BindingKind::Style {
+                            competing.insert(b.id);
+                        }
+                        i
+                    }
                     None => {
                         seen.insert((b.kind as u8, b.id), unique);
                         unique += 1;
@@ -1121,6 +1127,19 @@ impl Lowerer<'_> {
             self.b.set_looks(id, &look_rows);
         }
         if let Some(sites) = &mut self.sites {
+            if let Some(authored) = &self.authored_choices {
+                authored.record(
+                    sites,
+                    id,
+                    self.b.plan(),
+                    &bindings,
+                    origins.as_deref().expect("site origins"),
+                    &competing,
+                    &look_rows,
+                    attrs.iter().find(|attr| attr.name == "class"),
+                    &self.styles,
+                );
+            }
             debug_assert_eq!(sites.nodes.len(), id.0 as usize);
             let mut site = sites::node_site(
                 *span,

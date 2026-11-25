@@ -17,6 +17,8 @@ pub enum CaptureSites {
     Mapped,
     /// Keep mapped sites and omitted style rows.
     WithOmissions,
+    /// Keep mapped sites and omissions and capture attribute arms for their reader.
+    Selection,
     /// Keep mapped sites and checked argument types for standalone web drawers.
     Publication {
         /// Include omitted style rows for development provenance.
@@ -52,6 +54,10 @@ pub struct Sites {
     /// The development evaluator's plan, absent when no choice needs it.
     pub selection_program: Option<exact_plan::Plan>,
     pub(crate) pending: Vec<crate::selection::Pending>,
+    /// Authored attribute arms, independent from declaration choices.
+    pub attribute_arms: Vec<crate::AttributeArms>,
+    /// Arm evaluator code appended to the declaration evaluator or the release plan.
+    pub arm_program: Vec<u8>,
     /// Last authored tokens keyed by diagnostic declaration spans.
     pub extents: std::collections::BTreeMap<Span, Span>,
     /// Every component instantiation, the root first (`Expanded::instances`).
@@ -234,12 +240,16 @@ impl Sites {
         Sites {
             capture_omissions: matches!(
                 capture,
-                CaptureSites::WithOmissions | CaptureSites::Publication { omissions: true }
+                CaptureSites::WithOmissions
+                    | CaptureSites::Selection
+                    | CaptureSites::Publication { omissions: true }
             ),
             surface_signatures: matches!(capture, CaptureSites::Publication { .. })
                 .then(Default::default),
             selections: Vec::new(),
             selection_program: None,
+            attribute_arms: Vec::new(),
+            arm_program: Vec::new(),
             pending: Vec::new(),
             extents: file.names.extents.clone(),
             instances: ex.instances.clone(),

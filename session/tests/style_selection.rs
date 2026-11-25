@@ -1,5 +1,7 @@
 //! Selection acceptance runs through the mounted engine and the real browser.
 //! Equal values on opposing declarations require the decision, not a value comparison.
+#[path = "style_selection/conditional_attribute_selection.rs"]
+mod conditional_attribute_selection;
 mod support;
 use exact_engine_api::{Answered, Engine, Event, Question, Verdict};
 use exact_engine_interim::Interim;

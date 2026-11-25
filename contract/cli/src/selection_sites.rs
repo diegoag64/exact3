@@ -1,8 +1,29 @@
 //! Compile-time declaration decisions share the plan-bound development envelope.
 use super::SourceMap;
+use contract_lower::{AttributeArms, CaptureSites, Profile};
 use contract_syntax::Span;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 impl SourceMap {
+    /// Compile with an explicit source-site request.
+    pub fn compile_path_capturing(
+        path: &std::path::Path,
+        capture: CaptureSites,
+    ) -> Result<(exact_plan::Plan, Option<SourceMap>), crate::CompileError> {
+        Self::compile_path_source_capturing(path, &crate::read_source(path)?, capture)
+    }
+
+    /// Compile the observed source snapshot with an explicit source-site request.
+    pub fn compile_path_source_capturing(
+        path: &std::path::Path,
+        source: &str,
+        capture: CaptureSites,
+    ) -> Result<(exact_plan::Plan, Option<SourceMap>), crate::CompileError> {
+        crate::compile_path_warned(path, source, capture, true, Profile::Web, None)
+            .map_err(crate::first)
+    }
+
     pub(super) fn selection_range(&self, span: Span) -> Result<Value, String> {
         let end = self.sites.extents.get(&span).copied().unwrap_or(span);
         let path = self
@@ -36,19 +57,111 @@ impl SourceMap {
             let inputs=s.inputs.iter().map(|(name,span,code)| Ok(json!({"name":name,"range":self.selection_range(*span)?,"code":[code.offset,code.len]}))).collect::<Result<Vec<_>,String>>()?;
             rows.insert(s.key.to_string(),json!({"candidates":candidates,"winner":[s.winner.offset,s.winner.len],"guards":s.guards.iter().map(|c|[c.offset,c.len]).collect::<Vec<_>>(),"inputs":inputs}));
         }
-        if rows.is_empty()
-            && tokens.as_object().is_none_or(|t| t.is_empty())
-            && omitted.as_object().is_none_or(|t| t.is_empty())
-        {
+        let legacy = !rows.is_empty()
+            || tokens.as_object().is_some_and(|t| !t.is_empty())
+            || omitted.as_object().is_some_and(|t| !t.is_empty());
+        let mut attribute_rows = serde_json::Map::new();
+        let mut lines = BTreeMap::new();
+        let mut arm_sources = BTreeSet::new();
+        let mut code = String::with_capacity(2 * self.sites.arm_program.len());
+        let base = self
+            .sites
+            .selection_program
+            .as_ref()
+            .unwrap_or(&plan)
+            .code
+            .len();
+        for arm in &self.sites.attribute_arms {
+            let source = arm.condition[0].source_id as usize;
+            let offset = base + code.len() / 2;
+            let Some(record) = self.attribute_arm(arm, offset, source, &mut lines)? else {
+                continue;
+            };
+            let start = arm.winner.offset as usize;
+            for byte in &self.sites.arm_program[start..start + arm.winner.len as usize] {
+                write!(code, "{byte:02x}").expect("writing a String succeeds");
+            }
+            arm_sources.insert(source);
+            attribute_rows.insert(arm.key.to_string(), json!({"arms": [record]}));
+        }
+        if !legacy && attribute_rows.is_empty() {
             return Ok(Value::Null);
         }
-        let inputs: Vec<_> = self.sources.digested().map(|(_, digest)| digest).collect();
+        let inputs: Vec<_> = if legacy {
+            self.sources.digested().map(|(_, digest)| digest).collect()
+        } else {
+            arm_sources
+                .into_iter()
+                .map(|id| self.sources.digests[id].as_str())
+                .collect()
+        };
         let mut out = json!({"rows":rows,"tokens":tokens,"omitted":omitted,"inputs":inputs});
         if let Some(program) = &self.sites.selection_program {
             // Keep byte-vector codecs out of shared compiler instantiations (LLP 1172.020 E10).
             out["program"] = Value::Array(program.encode().into_iter().map(Value::from).collect());
         }
+        if !attribute_rows.is_empty() {
+            out["attribute_rows"] = Value::Object(attribute_rows);
+            out["arm_program"] = json!({"code": code, "strings": []});
+        }
         Ok(out)
+    }
+
+    fn attribute_arm(
+        &self,
+        arm: &AttributeArms,
+        winner_offset: usize,
+        source: usize,
+        lines: &mut BTreeMap<usize, Vec<usize>>,
+    ) -> Result<Option<Value>, String> {
+        let file = self
+            .sources
+            .home(source)
+            .filter(|p| super::public_path(p))
+            .ok_or("attribute arm source needs a public identity")?;
+        let text = &self.sources.texts[source];
+        let lines = lines.entry(source).or_insert_with(|| {
+            std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect()
+        });
+        let offset = |span: Span, col: u32| {
+            let line = *lines.get(span.line.checked_sub(1)? as usize)?;
+            (span.source_id as usize == source).then_some(line + col.checked_sub(1)? as usize)
+        };
+        let range = |[first, last]: [Span; 2]| {
+            let start = offset(first, first.col);
+            let end = offset(last, last.end_col);
+            start
+                .zip(end)
+                .and_then(|(start, end)| text.get(start..end).map(|_| [start, end]))
+                .ok_or("invalid attribute arm range")
+        };
+        // Parentheses are erased by parsing. Check that a sign and its
+        // digits have a contiguous literal range in the observed source.
+        for [sign, number] in arm.leaves {
+            if sign != number {
+                let gap = offset(sign, sign.end_col)
+                    .zip(offset(number, number.col))
+                    .and_then(|(from, to)| text.get(from..to))
+                    .ok_or("invalid signed number range")?;
+                if !gap.chars().all(char::is_whitespace) {
+                    return Ok(None);
+                }
+            }
+        }
+        let [yes, no] = arm.leaves;
+        Ok(Some(json!({
+            "declaration": 0,
+            "attribute": arm.attribute,
+            "file": file,
+            "winner": [winner_offset, arm.winner.len],
+            "leaves": [
+                {"literal": true, "range": range(yes)?, "guard": 0},
+                {"literal": true, "range": range(no)?, "guard": 1},
+            ],
+            "conditions": [{"literal": false, "range": range(arm.condition)?, "leaves": [0, 1, 2]}],
+        })))
     }
 }
 

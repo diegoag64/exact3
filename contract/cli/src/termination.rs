@@ -227,16 +227,26 @@ pub(super) fn compile_file_warned(
             .any(|warning| termination(warning) && Some(warning.span) == root);
         if needs_map {
             let mut mapped = Vec::new();
-            if crate::compile_file_once(
+            if let Ok((mapped_plan, _sites)) = crate::compile_file_once(
                 file,
                 asset_root,
                 strings,
                 CaptureSites::Mapped,
                 profile,
                 Some(&mut mapped),
-            )
-            .is_ok()
-            {
+            ) {
+                #[cfg(test)]
+                {
+                    let sites = _sites.expect("termination retry requests a map");
+                    assert_eq!(
+                        sites.arm_program.len(),
+                        0,
+                        "the termination retry constructed an arm program"
+                    );
+                    assert_eq!(mapped_plan.encode(), result.as_ref().unwrap().0.encode());
+                }
+                #[cfg(not(test))]
+                let _ = mapped_plan;
                 let mut index = 0;
                 out.retain(|warning| {
                     let keep = index < first || !termination(warning);
@@ -248,4 +258,43 @@ pub(super) fn compile_file_warned(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn warning_placement_retries_without_attribute_programs() {
+        let source = r#"component App
+  state n = 2
+  state flag = true
+  view
+    column gap=(flag ? 1 : 2)
+      text `${range(n).map(i => range(n).map(j => i + j).length).length}`
+"#;
+        let file = contract_syntax::parse(&source).unwrap();
+        let mut initial = Vec::new();
+        crate::compile_file_once(
+            &file,
+            None,
+            None,
+            super::CaptureSites::None,
+            contract_lower::Profile::Web,
+            Some(&mut initial),
+        )
+        .unwrap();
+        assert!(initial
+            .iter()
+            .any(|warning| warning.id == "lower-termination-bound"
+                && warning.span == file.components[0].span));
+        let (plan, warnings) = crate::compile_warned(&source);
+        plan.unwrap();
+        let warning = warnings
+            .iter()
+            .find(|w| w.id == "lower-termination-bound")
+            .unwrap();
+        assert!(
+            warning.span.line == 6,
+            "the warning must be placed at the operation"
+        );
+    }
 }
