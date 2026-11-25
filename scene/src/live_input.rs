@@ -194,7 +194,6 @@ pub trait LiveCoverage: std::fmt::Debug {
     fn retain_scroll_coverage(&mut self, facts: &Facts);
     fn has_scroll_coverage(&self, authored: bool) -> bool;
     fn permits(&self, reader: &InputReader, node: InputNode, input: LiveInput) -> bool;
-    #[cfg(exact_native)]
     fn visit_binding(&self, visit: u64) -> Option<(u32, u32)>;
 }
 
@@ -613,7 +612,6 @@ impl LiveCoverage for InputBindings {
         publishable
     }
 
-    #[cfg(exact_native)]
     fn visit_binding(&self, visit: u64) -> Option<(u32, u32)> {
         self.visits.get(&visit)?.first_key_value().map(|(_, &entry)| entry)
     }

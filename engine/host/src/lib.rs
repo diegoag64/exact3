@@ -702,7 +702,6 @@ impl Host {
         self.input.borrow().authored_reads
     }
 
-    #[cfg(exact_native)]
     /// The newest publication held by the producer, including an in-flight revision.
     pub fn snapshot(&self) -> &exact_scene::Snapshot {
         self.scene.snapshot()
@@ -818,7 +817,6 @@ impl TextMeasurer for StyledMeasure {
     }
 }
 
-#[cfg(exact_native)]
 impl Host {
     /// Follow an unchanged scene with a revision that orders a presentation effect.
     #[doc(hidden)]
@@ -828,6 +826,7 @@ impl Host {
         Ok(revision)
     }
 
+    #[cfg(exact_native)]
     fn dialog_facts<'a>(&self, facts: Facts<'a>) -> Facts<'a> {
         Facts {
             dialog_popovers: self.dialog_popovers,
@@ -835,9 +834,15 @@ impl Host {
         }
     }
 
+    #[cfg(exact_native)]
     #[doc(hidden)]
     pub fn enable_dialog_popovers(&mut self) {
         self.dialog_popovers = true;
+    }
+
+    #[doc(hidden)]
+    pub fn has_live_input_bindings(&self) -> bool {
+        self.input.borrow().live_bindings().is_some()
     }
 
     /// The first live entry and its outlet for a committed visit.
@@ -848,12 +853,10 @@ impl Host {
         kernel: &Kernel,
         facts: &Facts,
     ) -> Option<(u32, u32)> {
+        #[cfg(exact_native)]
+        let facts = &self.dialog_facts(*facts);
         let mut admission = self.input.borrow_mut();
-        admission.retain(
-            kernel,
-            &self.dialog_facts(*facts),
-            AdmissionCheck::Committed,
-        );
+        admission.retain(kernel, facts, AdmissionCheck::Committed);
         admission.bindings.as_ref()?.visit_binding(visit)
     }
 
@@ -864,6 +867,7 @@ impl Host {
         self.flight = false;
     }
 
+    #[cfg(exact_native)]
     /// Select a construction-scoped generation before publishing a scene.
     #[doc(hidden)]
     pub fn select_generation(&mut self, generation: u32) -> Result<(), String> {

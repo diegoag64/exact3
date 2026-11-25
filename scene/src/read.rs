@@ -23,6 +23,42 @@ pub(crate) fn inert_at(blocked: bool, modal: impl FnOnce() -> bool) -> Option<bo
     }
 }
 
+struct StackEntry<'a>(
+    &'a (Entry, String),
+    #[cfg(all(test, exact_native))] Option<&'a std::cell::Cell<usize>>,
+);
+
+impl StackEntry<'_> {
+    fn order(&self) -> (u32, u64) {
+        let (entry, _) = self.0;
+        (entry.stack_order(), entry.visit)
+    }
+}
+
+impl Ord for StackEntry<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        #[cfg(all(test, exact_native))]
+        if let Some(comparisons) = self.1 {
+            comparisons.update(|n| n + 1);
+        }
+        self.order().cmp(&other.order())
+    }
+}
+
+impl PartialOrd for StackEntry<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Eq for StackEntry<'_> {}
+
+impl PartialEq for StackEntry<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.order() == other.order()
+    }
+}
+
 impl Snapshot {
     pub fn item(&self, node: u32) -> Option<&Item> {
         self.items.get(&node)
@@ -40,9 +76,52 @@ impl Snapshot {
 
     /// The navigation entries, each with its URL, in the router's order.
     pub fn entries(&self) -> Vec<&(Entry, String)> {
-        let mut entries: Vec<_> = self.sides.entries.values().collect();
-        entries.sort_by_key(|(e, _)| if cfg!(exact_native) { e.stack_order() } else { e.order });
-        entries
+        self.ordered_entries(
+            #[cfg(all(test, exact_native))]
+            (None, false),
+        )
+    }
+
+    fn ordered_entries<'a>(
+        &'a self,
+        #[cfg(all(test, exact_native))] (comparisons, seed_heap): (
+            Option<&'a std::cell::Cell<usize>>,
+            bool,
+        ),
+    ) -> Vec<&'a (Entry, String)> {
+        let mut entries: Vec<_> = self
+            .sides
+            .entries
+            .values()
+            .map(|row| {
+                StackEntry(
+                    row,
+                    #[cfg(all(test, exact_native))]
+                    comparisons,
+                )
+            })
+            .collect();
+        #[cfg(not(exact_native))]
+        if !entries.is_sorted() {
+            entries = std::collections::BinaryHeap::from(entries).into_sorted_vec();
+        }
+        #[cfg(exact_native)]
+        if let Some(split) = entries.windows(2).position(|pair| pair[0] > pair[1]) {
+            let middle = split + 1;
+            let (left, right) = entries.split_at(middle);
+            // Unselected tab visits commonly follow a selected stack in visit order.
+            // Move their ordered run before the selected suffix in one rotation.
+            let prefix = left.iter().take_while(|entry| *entry <= &right[0]).count();
+            let rotate = right.last() < left.get(prefix) && right.is_sorted();
+            #[cfg(all(test, exact_native))]
+            let rotate = rotate && !seed_heap;
+            if rotate {
+                entries[prefix..].rotate_left(middle - prefix);
+            } else {
+                entries = std::collections::BinaryHeap::from(entries).into_sorted_vec();
+            }
+        }
+        entries.into_iter().map(|ordered| ordered.0).collect()
     }
 
     /// The applied tables, in preorder, as a fresh walk would make them.
@@ -522,3 +601,32 @@ mod authored_inert_tests {
 #[cfg(test)]
 #[path = "authored_inert_work.rs"]
 mod authored_inert_work;
+
+#[cfg(all(test, exact_native))]
+#[test]
+fn nearly_ordered_tab_entries_take_linear_comparisons() {
+    for visits in [8u64, 64] {
+        let mut snapshot = Snapshot::default();
+        for visit in 1..=visits {
+            let order = if visit == 2 { (1 << 31) | 1 } else { 0 };
+            let presented_stack = u32::from(visit <= 2);
+            let entry = Entry { visit, order, presented_stack, ..Entry::default() };
+            snapshot.sides.entries.insert(visit, (entry, String::new()));
+        }
+        for seed_heap in [false, true] {
+            let comparisons = std::cell::Cell::new(0);
+            let start = std::time::Instant::now();
+            let entries = snapshot.ordered_entries((Some(&comparisons), seed_heap));
+            println!(
+                "{visits} visits, heap seed {seed_heap}: {} comparisons in {:?}",
+                comparisons.get(),
+                start.elapsed()
+            );
+            assert!(entries
+                .iter()
+                .map(|(e, _)| e.visit)
+                .eq([1].into_iter().chain(3..=visits).chain([2])));
+            assert_eq!(comparisons.get() < 2 * visits as usize, !seed_heap);
+        }
+    }
+}

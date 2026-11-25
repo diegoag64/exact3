@@ -191,7 +191,6 @@ fn placed(t: &Tables) -> BTreeMap<u32, (&Item, Option<u32>)> {
     t.items.iter().map(|i| (i.node.node, (i, parents.get(&i.node.node).copied()))).collect()
 }
 
-#[cfg(exact_native)]
 impl Producer {
     /// Publish an unchanged scene for an effect ordered by presentation.
     #[doc(hidden)]
@@ -214,7 +213,6 @@ impl Producer {
     }
 }
 
-#[cfg(exact_native)]
 pub(super) fn effect_revision(shown: &Snapshot, base: u64) -> Refused<Revision> {
     let revision = base.checked_add(1).ok_or("revision sequence exhausted; restart the session")?;
     let header = Header { revision, base, whole: 0, tables: 0, ..shown.header };

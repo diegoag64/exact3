@@ -636,7 +636,6 @@ pub(crate) fn dirty_scroll_routes<const SKIP_ABSENT: bool>(
     }
 }
 
-#[cfg(exact_native)]
 impl Receipts {
     pub(super) fn effect_revision(&mut self) -> Refused<Revision> {
         if self.flight || self.whole || self.acknowledged != self.sequence {

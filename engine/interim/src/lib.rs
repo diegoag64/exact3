@@ -218,7 +218,6 @@ pub struct Interim<S: Answering = Declared> {
     declarations: record::Declarations,
     #[cfg(exact_native)]
     native_decision: exact_scene::NativeDecision,
-    #[cfg(exact_native)]
     dialogs: Option<Box<dyn dialog_presentation::DialogCarrier<S>>>,
     #[cfg(exact_canvas_draw)]
     draw_surfaces: Option<drawing::Selection>,
@@ -463,7 +462,6 @@ impl<S: Answering> Interim<S> {
             declarations: Default::default(),
             #[cfg(exact_native)]
             native_decision: Default::default(),
-            #[cfg(exact_native)]
             dialogs: None,
             #[cfg(exact_canvas_draw)]
             draw_surfaces: None,
@@ -487,14 +485,20 @@ impl<S: Answering> Interim<S> {
         #[cfg(exact_native)]
         let pressed = self.native_pressed();
         #[cfg(exact_native)]
-        let (guard, input_flags) = (self.back_guard_reader(), self.input_slots.flags(runner));
+        let input_flags = self.input_slots.flags(runner);
         #[cfg(exact_native)]
         let facts = Facts {
             pressed: Some(&|id| pressed.contains(&id)),
-            back_guard: guard.as_ref().map(|read| read as &dyn Fn(u32, u32) -> bool),
             input_flags: input_flags.as_ref().map(|read| read as _),
             ..presented_stack::facts(&self.at, facts)
         };
+        if let Some(walk) = self
+            .dialogs
+            .as_ref()
+            .and_then(|carrier| carrier.hooks().walk)
+        {
+            return walk(self, runner, &facts).map(Some);
+        }
         self.scene.walk(runner.kernel(), &facts).map(Some)
     }
     fn slots(&self) -> Vec<(String, String)> {
@@ -837,12 +841,9 @@ impl<S: Answering> Interim<S> {
             {
                 return me.native_event(target, kind, request, value);
             }
-            #[cfg(exact_native)]
             if matches!(&event, Event::Back) {
-                if let Some(carrier) = &me.dialogs {
-                    if let Some(verdict) = (carrier.hooks().back)(me) {
-                        return verdict;
-                    }
+                if let Some(verdict) = me.follow_back() {
+                    return verdict;
                 }
             }
             let Some(runner) = me.runner.as_mut() else {
@@ -935,7 +936,6 @@ macro_rules! engine {
             return Verdict::OutOfOrder;
         }
         let verdict = self.scene.acknowledge(shown);
-        #[cfg(exact_native)]
         if verdict == Verdict::Accepted {
             self.interim().settle_dialog_publication(shown, dialog_presentation::DialogReceipt::Silent);
         }
@@ -945,9 +945,9 @@ macro_rules! engine {
         #[cfg(exact_native)]
         let revision = shown.revision;
         let verdict = self.scene.refuse(shown);
-        #[cfg(exact_native)]
         if verdict == Verdict::Accepted {
             self.interim().settle_dialog_publication(shown, dialog_presentation::DialogReceipt::Refused);
+            #[cfg(exact_native)]
             if let Some(receive) = self.input_slots.submit {
                 receive(input_slots::field_submit::Input::Refused(self, revision));
             }
@@ -960,51 +960,10 @@ macro_rules! engine {
         }
         self.publication_layout()?;
         let me = self.interim();
-        let facts = me.at.scene_facts();
-        #[cfg(all(exact_native, not(exact_canvas_draw)))]
-        let pressed=me.native_pressed();
-        #[cfg(all(exact_native, not(exact_canvas_draw)))]
-        let facts=Facts {pressed:Some(&|id|pressed.contains(&id)),..presented_stack::facts(&me.at,facts)};
-        #[cfg(all(exact_native, exact_canvas_draw))]
-        let bulk = me.draw_surfaces.is_none().then(|| me.native_pressed());
-        #[cfg(all(exact_native, exact_canvas_draw))]
-        let pressed = |id| match &bulk {
-            Some(pressed) => pressed.contains(&id),
-            None => me.runner.as_ref().is_some_and(|runner| {
-                runner.handlers_of(id).contains(&exact_plan::EventKind::Press)
-            }),
-        };
-        #[cfg(all(exact_native, exact_canvas_draw))]
-        let facts = Facts { pressed: Some(&pressed), ..presented_stack::facts(&me.at, facts) };
-        #[cfg(exact_native)]
-        let input_flags = me.runner.as_ref().and_then(|runner| me.input_slots.flags(runner));
-        #[cfg(exact_native)]
-        let facts = Facts {
-            input_flags: input_flags.as_ref().map(|read| read as &exact_scene::InputFlags<'_>),
-            ..facts
-        };
-        #[cfg(exact_native)]
-        let guard = dialog_presentation::guard_reader(me.runner.as_ref(), me.dialogs.as_deref());
-        #[cfg(exact_native)]
-        let facts = Facts {
-            back_guard: guard.as_ref().map(|read| read as &dyn Fn(u32, u32) -> bool),
-            ..facts
-        };
-        let revision = me.runner
-            .as_ref()
-            .map(|r| me.scene.next(r.kernel(), &facts))
-            .transpose()
-            .map(Option::flatten);
-        #[cfg(exact_native)]
-        let revision = {
-            drop(input_flags);
-            drop(guard);
-            if let Some(carrier) = &me.dialogs {
-                let publish = carrier.hooks().publish;
-                revision.and_then(|r| publish(me, r))
-            } else {
-                revision
-            }
+        let revision = if let Some(carrier) = &me.dialogs {
+            (carrier.hooks().publish)(me)
+        } else {
+            me.next_scene_revision(None)
         };
         #[cfg(exact_native)]
         if revision.is_ok() {
@@ -1102,14 +1061,15 @@ mod development;
 mod completion_identity;
 
 mod dialog_commands;
-#[cfg(exact_native)]
 mod dialog_presentation;
 #[cfg(exact_native)]
 mod native;
 pub use dialog_commands::{back_guards_required, dialog_commands_required};
+#[doc(hidden)]
+pub use dialog_presentation::CompanionDialogs;
 #[cfg(exact_native)]
 #[doc(hidden)]
-pub use dialog_presentation::{CompanionDialogs, DialogDelta, DialogScene};
+pub use dialog_presentation::{DialogDelta, DialogScene};
 // The copied runner reads eagerly without tracking dependencies. The checked router supplies
 // the canonical URL its commit was admitted with. Committed results retain the refusal cause.
 // Both engines share the dispatch body; observations resolve to their input before dispatch.
@@ -1168,21 +1128,70 @@ mod slots;
 mod field_edit_queue;
 
 impl<S: Answering> Interim<S> {
+    fn next_scene_revision(
+        &mut self,
+        guarded: Option<dialog_presentation::GuardedNext<S>>,
+    ) -> Result<Option<Revision>, String> {
+        let me = self;
+        let facts = me.at.scene_facts();
+        #[cfg(all(exact_native, not(exact_canvas_draw)))]
+        let pressed = me.native_pressed();
+        #[cfg(all(exact_native, not(exact_canvas_draw)))]
+        let facts = Facts {
+            pressed: Some(&|id| pressed.contains(&id)),
+            ..presented_stack::facts(&me.at, facts)
+        };
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let bulk = me.draw_surfaces.is_none().then(|| me.native_pressed());
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let pressed = |id| match &bulk {
+            Some(pressed) => pressed.contains(&id),
+            None => me.runner.as_ref().is_some_and(|runner| {
+                runner
+                    .handlers_of(id)
+                    .contains(&exact_plan::EventKind::Press)
+            }),
+        };
+        #[cfg(all(exact_native, exact_canvas_draw))]
+        let facts = Facts {
+            pressed: Some(&pressed),
+            ..presented_stack::facts(&me.at, facts)
+        };
+        #[cfg(exact_native)]
+        let input_flags = me
+            .runner
+            .as_ref()
+            .and_then(|runner| me.input_slots.flags(runner));
+        #[cfg(exact_native)]
+        let facts = Facts {
+            input_flags: input_flags
+                .as_ref()
+                .map(|read| read as &exact_scene::InputFlags<'_>),
+            ..facts
+        };
+        let Some(runner) = me.runner.as_ref() else {
+            return Ok(None);
+        };
+        if let Some(guarded) = guarded {
+            let carrier = me
+                .dialogs
+                .as_deref()
+                .expect("the Back publisher was selected");
+            return guarded(runner, carrier, &mut me.scene, &facts);
+        }
+        me.scene.next(runner.kernel(), &facts)
+    }
+}
+
+impl<S: Answering> Interim<S> {
     /// Retire presentation effects reconstructed from historical input.
     #[doc(hidden)]
     pub fn finish_journal_replay(&mut self) -> bool {
-        #[cfg(exact_native)]
-        {
-            let Some(carrier) = &self.dialogs else {
-                return false;
-            };
-            (carrier.hooks().discard)(self);
-            true
-        }
-        #[cfg(not(exact_native))]
-        {
-            false
-        }
+        let Some(carrier) = &self.dialogs else {
+            return false;
+        };
+        (carrier.hooks().discard)(self);
+        true
     }
 }
 

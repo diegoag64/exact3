@@ -38,6 +38,14 @@ const ABSENT: &[&str] = &[
     "InputBindings",
     "entry_coverage",
 ];
+const BACK_GUARD: &[&str] = &[
+    "guard_reader",
+    "enabled_back_guard",
+    "dispatch_dialog_back",
+    "select_back_guards",
+    "walk_with_back_guard",
+    "next_with_back_guard",
+];
 const SCROLL_ADMISSION: &[&str] = &[
     "scroll_input",
     "scroll_in_published_projection",
@@ -59,6 +67,7 @@ fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
     let found: Vec<_> = ABSENT
         .iter()
         .chain(SCROLL_ADMISSION)
+        .chain(BACK_GUARD)
         .copied()
         .filter(|s| symbols.lines().filter(code).any(|l| l.contains(s)))
         .collect();
@@ -78,6 +87,12 @@ fn drop_glue_is_not_linked_code_and_a_module_function_is() {
         Err(vec!["exact_runner8geometry"])
     );
 }
+#[test]
+fn the_link_check_refuses_a_selected_guard_reader() {
+    let reader = "t __RNvNtC1_20exact_engine_interim19dialog_presentation18enabled_back_guard";
+    assert_eq!(absent(reader), Err(vec!["enabled_back_guard"]));
+}
+
 fn stripped_bytes(binary: &Path, into: &Path) -> u64 {
     std::fs::copy(binary, into).unwrap();
     let mut strip = if cfg!(target_os = "macos") {
@@ -331,7 +346,7 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
     let main = String::from_utf8(main.stdout).unwrap();
     let control = archive_main(&root, main.trim());
     let examples = Path::new("engine/interim/examples");
-    for file in ["opaque-core.rs", "support/mod.rs"] {
+    for file in ["opaque-core.rs", "opaque-router.rs", "support/mod.rs"] {
         let target = control.path().join(examples).join(file);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::copy(root.join(examples).join(file), target).unwrap();
@@ -373,7 +388,9 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
     let router = &output.path().join("opaque-router");
     std::fs::copy(&programs["opaque-core"], core).unwrap();
     std::fs::copy(&programs["opaque-router"], router).unwrap();
-    let reference = tools::artifacts(&mut build(control.path(), &control.path().join("target")));
+    let reference = tools::artifacts(
+        build(control.path(), &control.path().join("target")).args(["--example", "opaque-router"]),
+    );
     let main_core = &reference["opaque-core"];
     let linked = |path: &Path, names: &[&'static str]| {
         let seen = symbols(path);
@@ -410,6 +427,10 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
         (main_core, include_str!("fixtures/opaque_core.contract")),
         (core, include_str!("fixtures/opaque_core.contract")),
         (router, include_str!("fixtures/opaque_router.contract")),
+        (
+            &reference["opaque-router"],
+            include_str!("fixtures/opaque_router.contract"),
+        ),
     ] {
         let plan = contract::compile(source).unwrap().encode();
         let delivered = output.path().join("opaque.plan");
@@ -437,6 +458,23 @@ fn opaque_core_leaves_binding_maintenance_to_the_selected_router() {
     if !core_bindings.is_empty() {
         errors.push(format!(
             "opaque core links binding maintenance: {core_bindings:?}"
+        ));
+    }
+    let router_guards = linked(router, BACK_GUARD);
+    if !router_guards.is_empty() {
+        errors.push(format!(
+            "opaque router links Back guards: {router_guards:?}"
+        ));
+    }
+    let main_router = stripped_bytes(
+        &reference["opaque-router"],
+        &output.path().join("main-router"),
+    );
+    let router_bytes = stripped_bytes(router, &output.path().join("stripped-router"));
+    println!("opaque router stripped bytes: {router_bytes}, main {main_router}");
+    if !within_clockless_allowance(main_router, router_bytes) {
+        errors.push(format!(
+            "opaque router grows from {main_router} to {router_bytes} stripped bytes"
         ));
     }
     if !core_scroll.is_empty() {

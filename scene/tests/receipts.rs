@@ -304,6 +304,41 @@ fn layout_only_multiple_roots_navigation_and_history_expiry_equal_the_walk() {
 }
 
 #[test]
+fn the_receipt_and_walk_publish_the_same_back_guard_bits() {
+    let mut k = fixture();
+    k.apply(
+        0,
+        2,
+        &[
+            Op::SetProp { id: 2, prop: PropId::NavigationBack, value: "back".into() },
+            Op::SetProp { id: 4, prop: PropId::NavigationKey, value: "8".into() },
+            Op::SetProp { id: 5, prop: PropId::NavigationKey, value: "7".into() },
+        ],
+    )
+    .unwrap();
+    let visits = [(8, "/guarded".into()), (7, "/other".into())];
+    let guard = |node, outlet| node == 4 && outlet == 2;
+    let unselected = Facts { visits: &visits, ..Facts::default() };
+    let selected = Facts { back_guard: Some(&guard), ..unselected };
+    let mut d = Differential::new();
+    let a = d.actual.publish(&k, &selected).unwrap();
+    let b = d.reference.publish(&k, &selected).unwrap();
+    assert_eq!(bytes(&a), bytes(&b));
+    let revision = a.unwrap();
+    let guarded = revision.entries.iter().find(|e| e.visit == 8).unwrap();
+    let other = revision.entries.iter().find(|e| e.visit == 7).unwrap();
+    assert!(guarded.back_guarded(), "both writers omitted bit 31");
+    assert_eq!((guarded.stack_order(), other.order), (0, 1));
+    let mut snapshot = Snapshot::default();
+    snapshot.apply(&revision).unwrap();
+    assert_eq!(snapshot.entries()[0].0.visit, 8);
+    assert!(snapshot.inert(guarded.node));
+    assert!(!snapshot.inert(other.node));
+    let seeded = Producer::new(1, 1).unwrap().publish(&k, &unselected).unwrap();
+    assert_ne!(bytes(&seeded), bytes(&b), "comparison accepted discarded guard bits");
+}
+
+#[test]
 fn a_refused_record_keeps_coverage_and_an_outlet_can_gain_existing_keys() {
     let mut k = fixture();
     let mut d = Differential::new();

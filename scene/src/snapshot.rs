@@ -17,8 +17,10 @@ pub struct Snapshot {
     pub(crate) authored_inert: u32,
     pub(crate) modals: Ids,
     /// Side rows copied by general applies in the selected development build.
-    #[cfg(exact_canvas_measure)]
+    #[cfg(any(test, exact_canvas_measure))]
     pub copied_side_rows: usize,
+    #[cfg(test)]
+    pub(crate) skip_empty_apply: bool,
 }
 
 impl Snapshot {
@@ -45,17 +47,17 @@ impl Snapshot {
         if let Some(x) = r.removals.iter().find(|x| Table::of(x.table).is_none()) {
             return Err(format!("removes {} from table {}, which the scene does not name; rebuild the host's readers", x.key, x.table));
         }
-        let (roots, items, rows) = decode(r)?;
-        #[cfg(exact_native)]
-        if !whole
-            && items.is_empty()
-            && r.removals.is_empty()
-            && roots == self.roots
-            && rows == Sides::default()
-        {
+        let empty_delta = !whole
+            && h.roots as usize == self.roots.len()
+            && r.children == self.roots
+            && r.size() == size_of::<Header>() + size_of_val(r.children.as_slice());
+        #[cfg(test)]
+        let empty_delta = empty_delta && !self.skip_empty_apply;
+        if empty_delta {
             self.header = *h;
             return Ok(());
         }
+        let (roots, items, rows) = decode(r)?;
         let gone = self.removed(&r.removals)?;
         self.generations(&items, &gone, whole)?;
         let empty = Snapshot::default();
@@ -66,7 +68,7 @@ impl Snapshot {
             |n: u32| ids.contains(&n) || (base.items.contains_key(&n) && !gone.contains(&n));
         let (mut held, removals, gone, rows, after) =
             (base.sides.clone(), &r.removals, &gone, &rows, &after);
-        #[cfg(exact_canvas_measure)]
+        #[cfg(any(test, exact_canvas_measure))]
         let copies = crate::sides::count_rows(&held);
         let mut apply = Apply { held: &mut held, rows, removals, gone, after, result: Ok(()) };
         each_side(&mut apply);
@@ -79,7 +81,7 @@ impl Snapshot {
         if whole {
             *self = Snapshot::default();
         }
-        #[cfg(exact_canvas_measure)]
+        #[cfg(any(test, exact_canvas_measure))]
         {
             self.copied_side_rows += copies;
         }
@@ -246,10 +248,10 @@ impl Snapshot {
                 pending = e.outlet == 0;
             }
             outlet = coverage_outlet(outlet, e);
-            top.insert(outlet, if cfg!(exact_native) { e.stack_order() } else { e.order });
+            top.insert(outlet, e.stack_order());
         }
         for (entry, _) in self.sides.entries.values().filter(|(entry, _)| entry.node != 0) {
-            let order = if cfg!(exact_native) { entry.stack_order() } else { entry.order };
+            let order = entry.stack_order();
             let covered = top.get(&entry.outlet) != Some(&order);
             #[cfg(exact_native)]
             let covered = covered || pending || (tabbed && entry.stack().is_none());
@@ -313,4 +315,52 @@ fn a_retained_modal_seed_disagrees_after_the_sheet_closes() {
     scene.cover();
     assert!(scene.inert(2), "closed modal inherits");
     assert_ne!(seeded.inert(2), scene.inert(2), "retained modal seed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_kernel::{Kernel, NodeType, Offer, Op, PropId};
+
+    #[test]
+    fn an_effect_only_apply_copies_no_retained_rows() {
+        for rows in [8, 64] {
+            let mut kernel = Kernel::with_monospace();
+            let children: Vec<_> = (2..=rows + 1).collect();
+            let mut ops = vec![Op::CreateView { id: 1, node_type: NodeType::View }];
+            for &id in &children {
+                ops.extend([
+                    Op::CreateView { id, node_type: NodeType::Text },
+                    Op::SetProp { id, prop: PropId::Text, value: "Retained".into() },
+                ]);
+            }
+            ops.extend([Op::SetChildren { id: 1, children }, Op::AttachRoot { id: 1 }]);
+            kernel.apply(0, 0, &ops).unwrap();
+            kernel.compute_layout(1, Offer::definite(300., 500.)).unwrap();
+            let mut producer = Producer::new(1, 1).unwrap();
+            let initial = producer.publish(&kernel, &Facts::default()).unwrap().unwrap();
+            let h = initial.header;
+            producer
+                .acknowledge(&Acknowledgement::new(h.session, h.revision, h.generation))
+                .unwrap();
+            let mut consumer = Snapshot::default();
+            consumer.apply(&initial).unwrap();
+            assert_eq!(consumer.sides.texts.len(), rows as usize);
+            let effect = producer.effect_revision().unwrap();
+            for skip_empty_apply in [false, true] {
+                let mut held = consumer.clone();
+                held.skip_empty_apply = skip_empty_apply;
+                let start = std::time::Instant::now();
+                held.apply(&effect).unwrap();
+                let copied = held.copied_side_rows;
+                println!(
+                    "{rows} retained rows, general apply seed {skip_empty_apply}: {copied} copies in {:?}",
+                    start.elapsed()
+                );
+                assert_eq!(copied == 0, !skip_empty_apply);
+                assert_eq!(held.header, effect.header);
+                assert_eq!(held.sides.texts, consumer.sides.texts);
+            }
+        }
+    }
 }

@@ -116,7 +116,7 @@ impl Visit for Apply<'_> {
     }
 }
 
-#[cfg(exact_canvas_measure)]
+#[cfg(any(test, exact_canvas_measure))]
 pub(crate) fn count_rows(held: &Sides) -> usize {
     struct Count<'a>(&'a Sides, usize);
     impl Visit for Count<'_> {

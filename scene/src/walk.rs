@@ -68,7 +68,7 @@ pub struct Facts<'a> {
     pub access: Option<Access>,
     #[cfg(exact_native)]
     pub pressed: Option<&'a dyn Fn(u32) -> bool>,
-    #[cfg(exact_native)]
+    /// Whether a realised entry and its outlet have an enabled authored Back press.
     pub back_guard: Option<&'a dyn Fn(u32, u32) -> bool>,
     #[cfg(exact_native)]
     pub presented: Option<crate::PresentedStack<'a>>,
@@ -106,27 +106,8 @@ impl Facts<'_> {
 impl Facts<'_> {
     pub(crate) fn write_entries(
         &self,
-        binding: impl FnMut(u64) -> Option<(u32, u32, Presentation)>,
-        write: impl FnMut(Entry, &str) -> Refusal,
-    ) -> Refusal {
-        #[cfg(exact_native)]
-        if let Some(guarded) = self.back_guard {
-            return self.write_entries_with(binding, write, guarded);
-        }
-        self.write_entries_with(
-            binding,
-            write,
-            #[cfg(exact_native)]
-            |_, _| false,
-        )
-    }
-
-    #[inline]
-    fn write_entries_with(
-        &self,
         mut binding: impl FnMut(u64) -> Option<(u32, u32, Presentation)>,
         mut write: impl FnMut(Entry, &str) -> Refusal,
-        #[cfg(exact_native)] guarded: impl Fn(u32, u32) -> bool,
     ) -> Refusal {
         for (order, (visit, url)) in self.visits.iter().enumerate() {
             let (node, outlet, presentation) =
@@ -140,13 +121,11 @@ impl Facts<'_> {
                 self.route(*visit),
             );
             #[cfg(exact_native)]
-            let entry = {
-                let entry = entry.with_selection(self.presented)?;
-                if guarded(node, outlet) {
-                    entry.with_back_guarded(true)
-                } else {
-                    entry
-                }
+            let entry = entry.with_selection(self.presented)?;
+            let entry = if self.back_guard.is_some_and(|read| node != 0 && read(node, outlet)) {
+                entry.with_back_guarded(true)
+            } else {
+                entry
             };
             write(entry, url)?;
         }
