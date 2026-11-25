@@ -103,7 +103,15 @@ fn transactional_fact(plan: &Plan) -> bool {
 // Only reachable arithmetic can make a finite input non-finite.
 pub(crate) fn guarded(plan: &Plan, root: Option<Code>) -> bool {
     match root {
-        Some(_) => arithmetic(plan, root),
+        // Component arguments are expressions evaluated at their read site.
+        // The runner does not settle these compiler thunks as root derives.
+        Some(code) => {
+            !plan
+                .derives
+                .iter()
+                .any(|d| d.body == code && crate::expr::capture_thunk(plan, d))
+                && arithmetic(plan, root)
+        }
         None => *plan.facts.guarded.get_or_init(|| arithmetic(plan, None)),
     }
 }

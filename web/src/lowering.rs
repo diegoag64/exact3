@@ -11,7 +11,7 @@ use std::{collections::BTreeSet, rc::Rc};
 type Args = Vec<Rc<Expr>>;
 type Checked<T> = Result<T, String>;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum Expr {
     Number(f64),
     Text(String),
@@ -78,7 +78,6 @@ impl Expr {
         }
     }
 
-    // A local is evaluated even when none of its uses survive lowering.
     fn extent_check(&self) -> Option<Rc<Self>> {
         match self {
             Self::Op(_, args) | Self::Function(_, args) => {
@@ -374,6 +373,7 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Bod
     let ops = exact_runner::vm::instructions(plan.code(code))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
+    let routed = plan.router.is_some();
     for (index, i) in ops.iter().enumerate() {
         while joins.last().is_some_and(|(end, ..)| *end == i.pc) {
             let (_, test, yes, prefix) = joins.pop().unwrap();
@@ -412,7 +412,10 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Bod
             }
             Opcode::BindLocal => {
                 let value = pop(&mut frame.stack)?;
-                frame.checks.extend(value.extent_check());
+                if routed {
+                    // Routed snapshots keep their existing local extent checks.
+                    frame.checks.extend(value.extent_check());
+                }
                 frame.locals.push(value);
                 continue;
             }
@@ -464,7 +467,11 @@ fn lower_at(plan: &Plan, code: Code, args: &[Expr], depth: usize) -> Checked<Bod
             Opcode::Return if index + 1 == ops.len() => break,
             op => {
                 let arity = expr::primitive_arity(op).ok_or_else(|| format!("{op:?} lowering"))?;
-                Expr::Op(op, operands(&mut frame.stack, arity)?)
+                let args = operands(&mut frame.stack, arity)?;
+                if !routed && op == Opcode::Concat {
+                    frame.checks.push(Rc::new(Expr::Fits(args.clone())));
+                }
+                Expr::Op(op, args)
             }
         };
         frame.stack.push(Rc::new(value));

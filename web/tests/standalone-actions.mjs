@@ -54,6 +54,27 @@ async function open(source, name, live) {
   await send('Page.navigate', {url: `http://127.0.0.1:${server.port}/${query}`});
   await fixtureReady({evaluate}, name, `location.search===${JSON.stringify(query)}&&document.readyState==='complete'`);
 }
+
+async function countWrites(control) {
+  await evaluate(`{
+    const own = ${node(control)}, counts = {own: 0, unrelated: 0};
+    const hooks = [[HTMLInputElement.prototype, 'value'], [CharacterData.prototype, 'data']];
+    const saved = hooks.map(([prototype, name]) => Object.getOwnPropertyDescriptor(prototype, name));
+    hooks.forEach(([prototype, name], index) => {
+      const property = saved[index];
+      Object.defineProperty(prototype, name, {...property, set(value) {
+        counts[this === own ? 'own' : 'unrelated']++;
+        return property.set.call(this, value);
+      }});
+    });
+    window.readWrites = () => {
+      hooks.forEach(([prototype, name], index) => Object.defineProperty(prototype, name, saved[index]));
+      delete window.readWrites;
+      return counts;
+    };
+  }`);
+}
+
 const failures = [];
 try {
   await send('Page.enable');
@@ -68,10 +89,18 @@ try {
         continue;
       }
       const settle = () => evaluate(`[${record.reads.map(id => `(()=>{const n=${node(id)};return n?.value??n?.textContent??null})()`).join(',')}]`);
+      const width = async phase => {
+        if (!record.width) return;
+        const found = await evaluate(`getComputedStyle(${node(record.width.child)}.parentElement).width`);
+        const expected = record.width[phase];
+        if (found !== expected) failures.push(`${name} ${mode} ${phase}: width ${found}, runner ${expected}`);
+      };
       await open(publication.html, name, false);
       const cold = await settle();
+      await width('before');
       await open(publication.html, name, true);
       const mounted = await settle();
+      await width('before');
       const scriptFailure = await evaluate(`[...document.querySelectorAll('script:not([src]):not([type])')].flatMap(node=>{try{new Function(node.textContent);return []}catch(error){return [String(error)]}})`);
       if (record.trusted) {
         await evaluate(`${node(record.control)}.focus()`);
@@ -82,8 +111,22 @@ try {
         }
         await open(publication.html, name, true);
       }
+      const measured = record.event.writes !== undefined;
+      if (measured) await countWrites(record.control);
+      const started = performance.now();
       await dispatch(record);
+      if (measured) {
+        const ms = performance.now() - started;
+        const found = await evaluate('readWrites()');
+        const limit = record.event.writes[index];
+        const excess = found.own > limit || found.unrelated > 0;
+        console.log(JSON.stringify({name, mode, writes: found, limit, ms: +ms.toFixed(3), excess}));
+        if (record.event.seed ? found.own !== limit + 1 || found.unrelated !== 0 : excess) {
+          failures.push(`${name} ${mode}: settlement work ${JSON.stringify(found)}, limit ${limit}`);
+        }
+      }
       const live = await settle();
+      await width('after');
       const verdict = await evaluate(`[...document.querySelectorAll('*')].find(n=>n.exact)?.exact?.verdict??null`);
       const pageErrors = await evaluate('pageErrors');
       console.log(JSON.stringify({name, mode, cold, mounted, live, verdict, scriptFailure, pageErrors,
@@ -94,6 +137,29 @@ try {
           || !isDeepStrictEqual(mounted, before) || !isDeepStrictEqual(live, after)
           || (mode === 'development' && refused && verdict !== 'CommitRefused')) {
         failures.push(`${name} ${mode}: ${JSON.stringify({cold, mounted, before, live, after, verdict, scriptFailure, pageErrors})}`);
+      }
+      if (record.followup) {
+        for (const value of record.event.edits) {
+          await dispatch({...record, event:{kind:'edit', value}});
+        }
+        const settled = await settle();
+        if (!isDeepStrictEqual(settled, record.followup)) {
+          failures.push(`${name} ${mode}: subsequent edits ${JSON.stringify(settled)}, runner ${JSON.stringify(record.followup)}`);
+        }
+      }
+      if (record.rebuilt) {
+        const rebuilt = record.rebuilt[index];
+        if (rebuilt.refusal) {
+          failures.push(`${name} ${mode}: cold rebuild refused: ${JSON.stringify(rebuilt.refusal)}`);
+        } else {
+          await open(rebuilt.html, name, false);
+          const settled = await settle();
+          const expected = record.followup ?? after;
+          if (!isDeepStrictEqual(settled, expected)) {
+            failures.push(`${name} ${mode}: cold rebuild ${JSON.stringify(settled)}, runner ${JSON.stringify(expected)}`);
+          }
+          await width('after');
+        }
       }
     }
   }

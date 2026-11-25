@@ -62,8 +62,18 @@ pub(crate) fn event_ended() -> Cow<'static, str> {
     )
 }
 
-pub(crate) fn platform_ended() -> Cow<'static, str> {
-    owned(include_str!("row-input.js"))
+pub(crate) fn platform_ended(allow_unbound: bool) -> Result<String, String> {
+    let template = include_str!("row-input.js");
+    if allow_unbound {
+        let editor = crate::events::replace_once(
+            template,
+            "node.value=node.model;",
+            "if(node.model!==undefined)node.value=node.model;",
+        )?;
+        Ok(owned(&editor).into_owned())
+    } else {
+        Ok(owned(template).into_owned())
+    }
 }
 
 pub(crate) fn row_binding() -> String {
@@ -175,7 +185,7 @@ impl RowHooks {
 
 #[cfg(test)]
 pub(crate) fn row_runtime() -> String {
-    platform_ended().into_owned()
+    platform_ended(false).unwrap()
         + &RowHooks::default()
             .runtime(
                 "if(row.tag==='input'){input(node);}",

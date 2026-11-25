@@ -506,9 +506,14 @@ pub(crate) fn row_wire(
         (String::new(), String::new())
     } else {
         let call = if input { "input(node);" } else { "" };
+        let input_only = !routed
+            && !cold
+            && !multi
+            && !kinds.is_empty()
+            && kinds.iter().all(|kind| *kind == EventKind::Input);
         (
             if input {
-                crate::control_emission::platform_ended().into_owned()
+                crate::control_emission::platform_ended(input_only)?
             } else {
                 String::new()
             },

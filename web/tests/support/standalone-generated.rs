@@ -10,6 +10,7 @@ use std::{fs, path::Path, process::Command};
 
 const SEED: u64 = 0x9e3779b97f4a7c15;
 const COUNT: usize = 2048;
+const OUTSIDE_CASES: usize = 64;
 const LARGE: usize = (1 << 25) + 1;
 const N: SlotsId = SlotsId(0);
 const W: SlotsId = SlotsId(1);
@@ -302,17 +303,62 @@ fn values(runner: &Runner<()>) -> Vec<Json> {
         .collect()
 }
 
+fn outside_body(builder: &mut PlanBuilder, i: usize, bound: bool) -> (&'static str, String, Asm) {
+    // The initial word starts with "a". Start the next word with a
+    // generated string absent from the initial one, or place it at index 1.
+    let marker = char::from(b'b' + (i % 24) as u8).to_string();
+    let needle = builder.str(&marker);
+    let mut derive = Asm::new();
+    derive
+        .number(1.0)
+        .load_slot(W)
+        .str(needle)
+        .call(Stdlib::IndexOf)
+        .simple(Opcode::Div);
+    let derive = builder.code(derive);
+    builder.set_derive_body(DerivesId(0), derive);
+
+    let input = if (i / 2).is_multiple_of(2) {
+        marker
+    } else {
+        format!("a{marker}")
+    };
+    let mut body = Asm::new();
+    body.load_param(0)
+        .store_slot(W)
+        .number((i + 1) as f64)
+        .store_slot(MARK)
+        .simple(Opcode::Unit);
+    let kind = if bound {
+        "field repair after a derive refuses"
+    } else {
+        "refusal outside the action body"
+    };
+    (kind, input, body)
+}
+
 #[test]
 #[ignore = "Compares generated emitted JavaScript turns with the runner in Bun."]
 fn generated_standalone_handlers_match_the_runner() {
     let started = std::time::Instant::now();
-    println!("standalone handler seed {SEED:#018x}, {COUNT} bodies");
+    println!("standalone handler seed {SEED:#018x}, {COUNT} bodies and {OUTSIDE_CASES} dependent derive cases");
     let compiled = contract::compile(PAGE).unwrap();
-    let mut rows = Vec::with_capacity(COUNT);
+    let bound_page =
+        contract::compile(&PAGE.replace("input input=run", "input value=word input=run")).unwrap();
+    let mut rows = Vec::with_capacity(COUNT + OUTSIDE_CASES);
     let mut random = Random(SEED);
-    for i in 0..COUNT {
-        let mut builder = PlanBuilder::from_plan(compiled.clone());
-        let (kind, input_len, body) = program(&mut builder, i, &mut random);
+    let mut outside_refusals = [0, 0];
+    for i in 0..COUNT + OUTSIDE_CASES {
+        let bound = i >= COUNT && i % 2 == 1;
+        let mut builder =
+            PlanBuilder::from_plan(if bound { &bound_page } else { &compiled }.clone());
+        let (kind, input_len, input, body) = if i < COUNT {
+            let (kind, input_len, body) = program(&mut builder, i, &mut random);
+            (kind, input_len, None, body)
+        } else {
+            let (kind, input, body) = outside_body(&mut builder, i, bound);
+            (kind, input.len(), Some(input), body)
+        };
         let body = builder.code(body);
         builder.set_action_body(ActionsId(0), body);
         let raw = builder.finish().unwrap();
@@ -337,9 +383,16 @@ fn generated_standalone_handlers_match_the_runner() {
         let before = values(&runner);
         let key = runner.kernel().find_first_by_test_id("run").unwrap();
         let view = runner.kernel().node_by_key(key).unwrap().id;
-        let input = "a".repeat(input_len);
-        let verdict = runner.dispatch(view, Event::Input(input.into()));
+        let event_text = input.clone().unwrap_or_else(|| "a".repeat(input_len));
+        let verdict = runner.dispatch(view, Event::Input(event_text.into()));
         let want = values(&runner);
+        if i >= COUNT {
+            if verdict.is_err() {
+                assert!(format!("{verdict:?}").contains("doubled"), "{verdict:?}");
+                outside_refusals[usize::from(bound)] += 1;
+            }
+            assert_eq!(verdict.is_ok(), !(i / 2).is_multiple_of(2));
+        }
         assert_eq!(
             verdict.is_ok(),
             want[3] == json!(["number", (i + 1) as f64])
@@ -370,9 +423,12 @@ fn generated_standalone_handlers_match_the_runner() {
         rows.push(json!({
             "i":i,"kind":kind,"code":code,"inputLen":input_len,"inputNode":input_node,"probes":probes,
             "before":before,"want":want,"runnerRefusal":verdict.err().map(|e|format!("{e:?}")),
-            "script":script,
+            "script":script,"input":input,
+            "fieldBefore":bound.then(|| before[1][1].clone()),
+            "fieldWant":bound.then(|| want[1][1].clone()),
         }));
     }
+    assert_eq!(outside_refusals, [OUTSIDE_CASES / 4; 2]);
     println!(
         "checked plans and runner in {} ms",
         started.elapsed().as_millis()

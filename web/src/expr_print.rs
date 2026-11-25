@@ -107,7 +107,8 @@ pub(crate) fn event_argument(
     value: String,
 ) -> String {
     let ty = plan.type_(param.ty);
-    if ty.kind == TypeKind::Option
+    if !plan.str(param.name).starts_with('@')
+        && ty.kind == TypeKind::Option
         && ty
             .elem
             .is_some_and(|id| plan.type_(id).kind == TypeKind::Number)

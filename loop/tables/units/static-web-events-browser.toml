@@ -1,4 +1,9 @@
-check = "bun test web/tests/events-browser.test.mjs web/tests/finite-browser.test.mjs web/tests/form-browser.test.mjs"
+check = """
+status=0
+bun test web/tests/events-browser.test.mjs web/tests/finite-browser.test.mjs || status=$?
+cargo test -p exact-static-web --test form -- form_uses_the_runner_answers_in_chromium --exact --ignored --nocapture || status=$?
+exit "$status"
+"""
 
 builds = "The script can compile generated app or oracle products through Cargo."
 

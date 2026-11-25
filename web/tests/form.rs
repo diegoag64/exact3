@@ -14,6 +14,7 @@ fn options(app: &Path, out: &Path, development: bool) -> Build {
     }
 }
 
+/// Prints publication sizes for a manual reading. The hourly units run assertions.
 #[test]
 #[ignore = "reports the same fixture with and without the routed session"]
 fn form_publication_reading() {

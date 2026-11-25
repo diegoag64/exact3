@@ -7,8 +7,8 @@ readings_ms = [6169, 5911, 6058, 6089, 6318]
 builds = "Bun prepares the pinned browser dependencies, and Cargo supplies the cold-entry test executable."
 exclusive = ["browser", "build-directory", "bun-install"]
 
-gate = true
+gate = false
 
 paths = ["web/src", "web/tests/cold-entries", "web/tests/cold-entries.rs", "tools/browser/launch.mjs", "package.json", "bun.lock"]
 
-reason = "Four generated entries compare the default and full publications in Chrome for press, reload, Back, scroll and a publication that needs the route stack. The full matrix runs in the hourly web suite."
+reason = "Four generated entries compare the default and full publications in Chrome for press, reload, Back, scroll and a publication that needs the route stack. The subset and full matrix run hourly because they launch Chrome."

@@ -40,7 +40,8 @@ fn open(plan: exact_plan::Plan, data: Count, url: &str) -> Runner<Count> {
 
 fn baked_guard_fixture(app: &std::path::Path, development: bool) -> crate::Compiled {
     use std::fs;
-    fs::create_dir(&app).unwrap();
+    fs::create_dir(app).unwrap();
+    let app = app.canonicalize().unwrap();
     fs::write(
         app.join("app.json"),
         include_str!("../../apps/web-fixture/data/app.json"),

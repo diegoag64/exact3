@@ -8,7 +8,7 @@ function run(row) {
   if (row.script.refusal) return {refusal: row.script.refusal};
   const match = /^<script>([^]*?)<\/script>$/.exec(row.script.html);
   if (!match) throw new Error('expected one standalone script');
-  const field = {value: 'a'.repeat(row.inputLen), addEventListener() {}};
+  const field = {value: row.fieldBefore ?? '', addEventListener() {}};
   const values = new Map(row.probes.map((id, index) => {
     const [type, value] = row.before[index];
     return [id, {firstChild: {data: type === 'number' && value === '-0' ? -0 : value}}];
@@ -17,8 +17,12 @@ function run(row) {
   const root = {querySelector: selector => values.get(+selector.match(/"([0-9]+)"/)[1])};
   const document = {currentScript: {parentElement: root}};
   new Function('document', match[1])(document);
+  field.value = row.input ?? 'a'.repeat(row.inputLen);
   field.oninput({target: field, stopPropagation() {}});
-  return {values: row.probes.map(id => normalize(values.get(id).firstChild.data))};
+  return {
+    values: row.probes.map(id => normalize(values.get(id).firstChild.data)),
+    field: row.fieldWant === null ? null : field.value
+  };
 }
 
 const started = performance.now();
@@ -34,12 +38,12 @@ for (const row of rows) {
   } catch (error) {
     found = {exception: String(error)};
   }
-  if (isDeepStrictEqual(found.values, row.want)) continue;
+  if (isDeepStrictEqual(found.values, row.want) && found.field === row.fieldWant) continue;
   differences++;
   const previous = smallest.get(row.kind);
   if (!previous || row.code.length < previous.code.length) {
-    const {i, kind, code, inputLen, want, runnerRefusal} = row;
-    smallest.set(kind, {i, kind, code, inputLen, want, runnerRefusal, found});
+    const {i, kind, code, inputLen, want, fieldWant, runnerRefusal} = row;
+    smallest.set(kind, {i, kind, code, inputLen, want, fieldWant, runnerRefusal, found});
   }
 }
 console.log(`${rows.length} bodies, ${emitted} evaluated in JavaScript, ${refusals} runner refusals, ${differences} differences, ${Math.round(performance.now() - started)} ms in JavaScript`);

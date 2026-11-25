@@ -18,6 +18,7 @@ struct Handler {
     checks: Vec<Rc<Expr>>,
     derives: Vec<usize>,
     settle_refusal: bool,
+    extended_input: bool,
 }
 
 impl Handler {
@@ -35,7 +36,7 @@ pub(crate) struct Active {
     derive_guards: Option<Vec<(Expr, BTreeSet<u32>)>>,
 }
 
-fn numeric(plan: &Plan, ty: TypesId) -> bool {
+pub(crate) fn numeric(plan: &Plan, ty: TypesId) -> bool {
     let ty = plan.type_(ty);
     ty.kind == TypeKind::Number
         || ty.kind == TypeKind::Option
@@ -68,6 +69,13 @@ pub(crate) fn form(plan: &Plan) -> bool {
                 .regions
                 .iter()
                 .any(|r| [r.subject, r.key].into_iter().any(|c| reads_state(plan, c)))
+            || plan.derives.iter().any(|d| {
+                d.owner.is_none()
+                    && numeric(plan, d.ty)
+                    && !d.unsettled
+                    && depends(plan, d.body)
+                    && lower(plan, d.body).is_err()
+            })
         {
             return false;
         }
@@ -196,6 +204,7 @@ impl Active {
         let event = events::admit(handler.event)?;
         let action = plan.action(handler.action);
         let mut checks = Vec::new();
+        let mut numeric_argument = false;
         let args = match (
             handler.args.len,
             action.params.len,
@@ -214,10 +223,10 @@ impl Active {
                     return Err("an event handler argument writes state".into());
                 }
                 checks.extend(body.checks);
-                let param = action.params.iter().next().unwrap();
-                if numeric(plan, plan.param(param).ty) && body.value.arithmetic() {
-                    checks.push(Rc::new(Expr::Finite(Rc::new(body.value.clone()))));
-                }
+                let param = plan.param(action.params.iter().next().unwrap());
+                numeric_argument = !plan.str(param.name).starts_with('@')
+                    && numeric(plan, param.ty)
+                    && body.value.arithmetic();
                 vec![body.value]
             }
             (0, 1, _)
@@ -242,6 +251,16 @@ impl Active {
         if !matches!(body.value, Expr::Unit) || body.writes.is_empty() {
             return Err("an event handler needs state assignments".into());
         }
+        // An unchanged argument stored in a numeric slot is checked with the
+        // staged write. Checking it here would also evaluate it twice.
+        if numeric_argument
+            && !body.writes.iter().any(|(id, value)| {
+                *value == args[0]
+                    && plan.type_(plan.slots[*id as usize].ty).kind == TypeKind::Number
+            })
+        {
+            checks.push(Rc::new(Expr::Finite(Rc::new(args[0].clone()))));
+        }
         let mut slots = BTreeSet::new();
         for (id, expr) in &body.writes {
             slots.insert(*id);
@@ -254,7 +273,7 @@ impl Active {
         let guards = self.derive_guards.get_or_insert_with(|| {
             plan.derives
                 .iter()
-                .filter(|d| d.owner.is_none() && numeric(plan, d.ty))
+                .filter(|d| d.owner.is_none() && !d.unsettled && numeric(plan, d.ty))
                 .filter_map(|d| lower(plan, d.body).ok())
                 .map(|body| body.value)
                 .filter(|value| value.arithmetic())
@@ -265,7 +284,7 @@ impl Active {
                 })
                 .collect()
         });
-        let derives = guards
+        let derives: Vec<_> = guards
             .iter()
             .enumerate()
             .filter(|(_, (_, reads))| body.writes.iter().any(|(id, _)| reads.contains(id)))
@@ -275,13 +294,16 @@ impl Active {
             })
             .collect();
         self.keep(plan, &slots)?;
+        let extended_input =
+            handler.event == EventKind::Input && crate::lowering::extended(plan, action.body);
         Ok(Handler {
             event: handler.event,
             writes: body.writes,
             settle_refusal: handler.event == EventKind::Input
-                && (!checks.is_empty() || crate::lowering::extended(plan, action.body)),
+                && (!checks.is_empty() || !derives.is_empty() || extended_input),
             checks,
             derives,
+            extended_input,
         })
     }
 
@@ -374,10 +396,12 @@ impl Active {
         }
         let shared_input = inputs.len() > 1;
         let compact_form = form(plan);
+        let settle_cancel =
+            compact_form || self.handlers.values().any(|handler| handler.extended_input);
         if shared_input {
             js.push_str(&crate::control_emission::activate_direct(
                 None,
-                compact_form,
+                settle_cancel,
             ));
         }
         if compact_form {
@@ -409,7 +433,7 @@ impl Active {
             } else if input {
                 js.push_str(&crate::control_emission::activate_direct(
                     Some(*node),
-                    compact_form,
+                    settle_cancel,
                 ));
             } else {
                 js.push_str(&format!("n{node}.onclick=e=>{{e.stopPropagation();"));
@@ -418,7 +442,7 @@ impl Active {
                 .then(|| bindings.get(&(*node, PropId::Value)))
                 .flatten()
                 .map(|value| crate::control_emission::binding_changed(*node, &value.js()));
-            if input && compact_form {
+            if input && settle_cancel {
                 let value = crate::control_emission::VALUE;
                 let repair = repair.as_deref().unwrap_or_default();
                 js.push_str(&format!(

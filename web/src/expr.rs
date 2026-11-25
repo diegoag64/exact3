@@ -408,6 +408,12 @@ fn extent_checks(checks: impl Iterator<Item = String>) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
+fn extent_guard(plan: &Plan, traps: &mut bool, check: &str, statements: &mut String) {
+    Helper::StringExtent.require(plan);
+    *traps = true;
+    statements.push_str(&format!("if(!({check}))throw Error('StringTooLong');"));
+}
+
 fn branch_extent(test: &Entry, yes: &Entry, no: &Entry) -> Option<String> {
     let check = (yes.extent.is_some() || no.extent.is_some()).then(|| {
         conditional(
@@ -538,6 +544,14 @@ pub(crate) fn startup(plan: &Plan, code: Code) -> Checked<String> {
 /// Code `code` as script inside `scope`.
 pub(crate) fn lower(plan: &Plan, code: Code, scope: &Scope) -> Checked<String> {
     lower_checked(plan, code, scope, None, &mut false, None).map(|v| v.js)
+}
+
+pub(crate) fn capture_thunk(plan: &Plan, derive: &exact_plan::DerivesRow) -> bool {
+    plan.router.is_none()
+        && derive.owner.is_none()
+        && derive.unsettled
+        && crate::active::numeric(plan, derive.ty)
+        && plan.str(derive.name).starts_with("@argument:")
 }
 
 /// Continue past refused values while retaining the compiled result shape.
@@ -716,10 +730,14 @@ fn lower_checked(
     let ops = instructions(plan.code(code))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("{e:?}"))?;
-    let strict_locals = transactional
+    let standalone = plan.router.is_none()
+        && plan.resources.is_empty()
+        && plan.mutations.is_empty()
+        && plan.timers.is_empty();
+    let check_extent = transactional
         && !scope.alternatives
-        && ops.iter().any(|i| i.op == Opcode::BindLocal)
         && ops.iter().any(|i| i.op == Opcode::Concat)
+        && (standalone || ops.iter().any(|i| i.op == Opcode::BindLocal))
         && plan.actions.iter().any(|a| a.body == code);
     let prove_id_text =
         scope.prove_id_text || ops.iter().any(|i| crate::commands::show_modal(plan, i));
@@ -824,12 +842,9 @@ fn lower_checked(
                 Opcode::Unit => Some(entry("undefined".into(), true)),
                 Opcode::BindLocal => {
                     let mut value = pop(&mut stack)?;
-                    if strict_locals {
+                    if check_extent {
                         if let Some(check) = value.extent.take() {
-                            Helper::StringExtent.require(plan);
-                            *traps = true;
-                            statements
-                                .push_str(&format!("if(!({check}))throw Error('StringTooLong');"));
+                            extent_guard(plan, traps, &check, &mut statements);
                         }
                     }
                     if !scope.alternatives
@@ -851,7 +866,21 @@ fn lower_checked(
                     let local = locals.pop().ok_or("resource local")?;
                     if let Some((argument, start)) = local.binding {
                         if let Some(body) = stack.last_mut() {
-                            body.js = format!("(({})=>{})({argument})", local.js, body.js);
+                            if body.extent.is_some() || check_extent && statements.len() > start {
+                                let mut scoped = statements.split_off(start);
+                                if let Some(check) = body.extent.take() {
+                                    extent_guard(plan, traps, &check, &mut scoped);
+                                }
+                                // The argument and its check share the same lexical scope.
+                                let result = format!("local{}", i.pc);
+                                statements.push_str(&format!(
+                                    "const {result}=(({})=>{{{scoped}return {};}})({argument});",
+                                    local.js, body.js
+                                ));
+                                body.js = result;
+                            } else {
+                                body.js = format!("(({})=>{})({argument})", local.js, body.js);
+                            }
                         } else {
                             let body = statements.split_off(start);
                             statements
@@ -970,7 +999,11 @@ fn lower_checked(
                         ..entry(scope.slot(plan, id, state()?), false)
                     })
                 }
-                Opcode::LoadDerive if plan.facts.derive_cache.get() && !scope.alternatives => {
+                Opcode::LoadDerive
+                    if plan.facts.derive_cache.get()
+                        && !scope.alternatives
+                        && !capture_thunk(plan, &plan.derives[id as usize]) =>
+                {
                     Some(Entry {
                         option: typed(Some(plan.derives[id as usize].ty)),
                         ..entry(crate::derive::call(plan, id, scope)?, false)
@@ -989,7 +1022,7 @@ fn lower_checked(
                     if scope.dimension_strings && value.condition_key.is_none() {
                         value.condition_key = Some(value.js.clone());
                     }
-                    if !scope.startup && guarded(plan, None) {
+                    if !scope.startup && !capture_thunk(plan, d) && guarded(plan, None) {
                         let t = plan.type_(d.ty);
                         let ty = t
                             .elem
@@ -1188,7 +1221,7 @@ fn lower_checked(
                         }
                         value
                     };
-                    if strict_locals {
+                    if check_extent {
                         let concat =
                             (i.op == Opcode::Concat).then(|| concat_fits(&args[0].js, &args[1].js));
                         value.extent = extent_checks(
@@ -1281,12 +1314,14 @@ fn lower_checked(
                 }
                 Opcode::StoreSlot => {
                     let slot = &plan.slots[id as usize];
-                    let value = crate::list_maximum::write(
-                        plan,
-                        slot.ty,
-                        pop(&mut stack)?.js,
-                        plan.str(slot.name),
-                    );
+                    let value = pop(&mut stack)?;
+                    if standalone && check_extent {
+                        if let Some(check) = value.extent {
+                            extent_guard(plan, traps, &check, &mut statements);
+                        }
+                    }
+                    let value =
+                        crate::list_maximum::write(plan, slot.ty, value.js, plan.str(slot.name));
                     let value = match guarded(plan, None) {
                         true => {
                             plan.facts.expr_finite.set(true);
