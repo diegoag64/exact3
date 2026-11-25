@@ -568,6 +568,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-cells-trial"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+]
+
+[[package]]
 name = "exact-game-clips"
 version = "0.1.0"
 dependencies = [

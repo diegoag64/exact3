@@ -1924,6 +1924,12 @@ path = "game/trials/compare"
 exception = "trial"
 reason = "The experiment compares fixed simulations and cost laws before production depends on its result."
 
+# The trial of a world of cells remains a trial and cannot become the production crate.
+[[piece]]
+path = "game/trials/cells"
+exception = "trial"
+reason = "The trial reads whether a sleeping world of cells equals a step of every chunk and what a step costs, before a crate depends on its result."
+
 # Exact shape tests, collider-derived rows and spatial queries.
 [[piece]]
 path = "game/collide"

@@ -1,0 +1,10 @@
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-cells-trial"
+measured_ms = 432
+budget_ms = 1000
+readings_ms = [432, 367, 314, 380, 410]
+
+gate = true
+
+paths = ["game/trials/cells", "game/core", "game/store"]
+
+reason = "The cells trial's faults, its oracle and its seeded checks block changes to the trial crate and to the paged map and store it stands on."
